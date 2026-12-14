@@ -276,6 +276,18 @@ pub struct ReplyArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct UserViewArgs {
+    /// The number the message came with.
+    pub message_id: u64,
+    /// `false` (the default): only the parts the user selected something in. `true`:
+    /// everything they saw, to see where the selected things are in the whole; what they had
+    /// hidden stays hidden.
+    #[serde(default)]
+    pub others: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LookupArgs {
     /// The point in the design's coordinates, mm: [x, y, z].
     pub point: PointArg,

@@ -209,6 +209,19 @@ pub fn chain(steps: &[ChainStep]) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// `i = 2`: the innermost loop pass, which tells copies made by one line apart.
+pub fn pass(steps: &[ChainStep]) -> Option<String> {
+    steps.iter().rev().find_map(|s| match s {
+        ChainStep::Loop {
+            var,
+            value: Some(v),
+            ..
+        } => Some(format!("{var} = {v}")),
+        ChainStep::Loop { pass, .. } => Some(format!("pass {}", pass + 1)),
+        ChainStep::Call { .. } => None,
+    })
+}
+
 fn role(r: NodeRole) -> &'static str {
     match r {
         NodeRole::Group => "group",

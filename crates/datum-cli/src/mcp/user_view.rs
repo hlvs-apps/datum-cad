@@ -1,0 +1,351 @@
+//! `user_view`: the pictures of what the user saw, each with a text that says all of it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use datum_view_proto::{MessageRecord, NodeRole, PickContext, PickScope, Scene};
+use serde_json::{json, Value};
+
+use super::names::{face_id, node_id};
+use super::text;
+use super::tools::{share, Picture, Reply};
+use crate::display::user_view::{draw, pick_color, Entry, NoPicture, Owner, Seen, Why};
+
+/// So many colours are explained, as for `render`.
+const LISTED: usize = 40;
+
+/// The answer about message `record`. `scenes`: the builds it is about, as far as they are
+/// still there. `now`: the build on screen.
+pub fn reply(
+    record: &MessageRecord,
+    scenes: &BTreeMap<u64, Arc<Scene>>,
+    others: bool,
+    now: Option<u64>,
+) -> Result<Reply, String> {
+    let m = &record.message;
+    let drawn = draw(m, scenes, others);
+    let count = drawn.len();
+    if drawn.iter().all(Result::is_err) {
+        let why: Vec<NoPicture> = drawn.into_iter().filter_map(Result::err).collect();
+        return Err(none_at_all(record, &why));
+    }
+    let mut head = format!("Message {}: \"{}\".", record.id, m.text.trim());
+    head.push_str(&match count {
+        1 if m.picks.is_empty() => " Nothing was selected, so this is the user's view when they \
+                                     sent it, with everything they saw."
+            .to_string(),
+        1 => " What the user saw when they clicked.".to_string(),
+        n => format!(
+            " What the user saw at each of their {n} clicks, in that order. The same thing has \
+             the same colour in every picture; what made it is said at the first one that shows it."
+        ),
+    });
+    if !m.picks.is_empty() {
+        head.push_str(&if others {
+            " Everything they saw is drawn.".to_string()
+        } else {
+            format!(
+                " Only the parts they selected something in are drawn; user_view(message_id = \
+                 {}, others = true) draws everything they saw.",
+                record.id
+            )
+        });
+    }
+    let mut data = Vec::new();
+    let mut pictures = Vec::new();
+    let mut told = BTreeSet::new();
+    for (i, drawn) in drawn.into_iter().enumerate() {
+        let (said, facts) = match &drawn {
+            Ok(seen) => (
+                picture_text(&m.picks, i, count, seen, now, &mut told),
+                picture_json(i, seen, now),
+            ),
+            Err(why) => (
+                format!("Picture {} of {count}: {}", i + 1, no_picture(why)),
+                json!({"picture": i + 1, "missing": true}),
+            ),
+        };
+        data.push(facts);
+        let png = match drawn {
+            Ok(seen) => {
+                Some((seen.canvas.png()).map_err(|e| format!("a picture cannot be encoded: {e}"))?)
+            }
+            Err(_) => None,
+        };
+        pictures.push(Picture { text: said, png });
+    }
+    let data = json!({"message_id": record.id, "others": others, "pictures": data});
+    let mut reply = Reply::ok(head, data);
+    reply.pictures = pictures;
+    Ok(reply)
+}
+
+fn no_picture(why: &NoPicture) -> String {
+    match why {
+        NoPicture::Gone(build) => format!(
+            "none. The user clicked on build {build}, and its geometry is not kept any more: it \
+             is while a message about it waits for an answer, and as long as it is the last \
+             build before the one on screen."
+        ),
+        NoPicture::Empty => "none. The 3D view showed nothing at that moment.".to_string(),
+    }
+}
+
+fn none_at_all(record: &MessageRecord, why: &[NoPicture]) -> String {
+    let mut builds: Vec<String> = (why.iter())
+        .filter_map(|w| match w {
+            NoPicture::Gone(build) => Some(build.to_string()),
+            NoPicture::Empty => None,
+        })
+        .collect();
+    builds.dedup();
+    if builds.is_empty() {
+        return format!(
+            "there is no picture for message {}: the 3D view showed nothing when it was sent",
+            record.id
+        );
+    }
+    let answered = match record.state {
+        datum_view_proto::MessageState::Answered => "The message is answered and the",
+        _ => "The",
+    };
+    format!(
+        "there is no picture for message {}. {answered} design was rebuilt since, and the geometry \
+         of build {}, on which the user clicked, is not kept any more. What was selected is still \
+         in the message: go by its source line and names, or call render for the design as it is \
+         now",
+        record.id,
+        builds.join(" and ")
+    )
+}
+
+/// `red, first pick`.
+fn nth(i: usize) -> String {
+    const WORDS: [&str; 6] = ["first", "second", "third", "fourth", "fifth", "sixth"];
+    match WORDS.get(i) {
+        Some(word) => format!("{word} pick"),
+        None => format!("pick {}", i + 1),
+    }
+}
+
+/// What was picked, as short as it can be told from others: `bore_hole (i = 2) in plate`.
+fn picked(scene: &Scene, p: &PickContext) -> String {
+    let Some(node) = p.path.last() else {
+        return "something".to_string();
+    };
+    let mut name = match p.scope {
+        PickScope::Face => format!("a face of {}", node.name),
+        PickScope::Part | PickScope::Feature => node.name.clone(),
+    };
+    let alike = scene.nodes.iter().filter(|n| n.name == node.name).count();
+    let mut which: Vec<String> = text::pass(&node.chain).into_iter().collect();
+    which.extend(node.copy.map(|c| format!("copy {}", c + 1)));
+    if alike > 1 && !which.is_empty() {
+        name.push_str(&format!(" ({})", which.join(", ")));
+    }
+    let part = p.path.iter().rev().find(|n| n.role == NodeRole::Part);
+    if let Some(part) = part.filter(|q| !std::ptr::eq(*q, node)) {
+        name.push_str(&format!(" in {}", part.name));
+    }
+    name
+}
+
+/// Everything there is to say about picture `i`. `told`: the nodes of which builds an earlier
+/// picture has explained; a call chain of a big machine is long.
+fn picture_text(
+    picks: &[PickContext],
+    i: usize,
+    count: usize,
+    seen: &Seen,
+    now: Option<u64>,
+    told: &mut BTreeSet<(u64, u32)>,
+) -> String {
+    let scene = &*seen.scene;
+    let build = scene.generation;
+    let mut lines = Vec::new();
+    let mut title = format!("Picture {} of {count}: what the user saw when they ", i + 1);
+    let pick = picks.get(i);
+    match pick {
+        None => title.push_str("sent the message"),
+        Some(p) => {
+            let how = if p.point.is_some() {
+                "clicked"
+            } else {
+                "selected"
+            };
+            title.push_str(&format!(
+                "{how} {} ({}, {})",
+                picked(scene, p),
+                pick_color(i),
+                nth(i)
+            ));
+            title.push_str(&match (p.point, seen.clicked) {
+                (None, _) => "; chosen in the tree, so there is no click to mark".to_string(),
+                (Some(_), None) => "; the click is outside this picture".to_string(),
+                (Some(_), Some([x, y])) => {
+                    let on = match seen.on_cut_of {
+                        Some(body) => format!(", on the cut surface of {}", name(scene, body)),
+                        None => String::new(),
+                    };
+                    format!("; clicked at pixel ({x}, {y}){on}, where the ring with the cross is")
+                }
+            });
+        }
+    }
+    lines.push(format!("{title}."));
+    lines.push(match now {
+        Some(now) if now != build => {
+            format!(
+                "It shows build {build}, the one they clicked on; on screen is build {now} now."
+            )
+        }
+        _ => format!("It shows build {build}, the one on screen."),
+    });
+    let view = match pick {
+        Some(p) => p.view.as_ref(),
+        None => None,
+    };
+    if let Some(view) = view {
+        lines.push(format!("The user's view then: {}.", text::view(view)));
+    }
+    for (j, why) in &seen.missing {
+        lines.push(format!(
+            "NOT IN THIS PICTURE: {} ({}, {}): {}.",
+            picks.get(*j).map_or_else(String::new, |p| picked(scene, p)),
+            pick_color(*j),
+            nth(*j),
+            reason(scene, why)
+        ));
+    }
+    for (j, why) in &seen.uncovered {
+        lines.push(format!(
+            "The user could not see {} ({}) from here: {}. This picture leaves that out.",
+            picks.get(*j).map_or_else(String::new, |p| picked(scene, p)),
+            pick_color(*j),
+            reason(scene, why)
+        ));
+    }
+    lines.push(
+        "Colours (white is the background, thin black lines are the borders of faces):".to_string(),
+    );
+    let all: u64 = seen.legend.iter().map(|e| e.pixels).sum();
+    for e in seen.legend.iter().take(LISTED) {
+        lines.push(format!("  {}", entry_text(picks, seen, e, all, now, told)));
+    }
+    if seen.legend.len() > LISTED {
+        lines.push(format!("  … and {} more", seen.legend.len() - LISTED));
+    }
+    lines.join("\n")
+}
+
+fn entry_text(
+    picks: &[PickContext],
+    seen: &Seen,
+    e: &Entry,
+    all: u64,
+    now: Option<u64>,
+    told: &mut BTreeSet<(u64, u32)>,
+) -> String {
+    let scene = &*seen.scene;
+    let mut line = format!("{} ({})  ", e.color, e.hex);
+    let percent = format!("  {} %", text::num(share(e.pixels, all)));
+    if e.owner == Owner::Cut {
+        let own = |b: &&u32| {
+            !seen.legend.iter().any(|e| {
+                matches!(e.owner, Owner::Pick(_))
+                    && scene.is_below(**b, e.node)
+                    && !is_face(picks, e)
+            })
+        };
+        let parts: Vec<String> = (seen.cut.iter().filter(own))
+            .take(LISTED)
+            .map(|b| name(scene, *b))
+            .collect();
+        line.push_str(&format!(
+            "cut material, where the cut plane goes through: {}{percent}",
+            parts.join(", ")
+        ));
+        return line;
+    }
+    if let Owner::Pick(i) = e.owner {
+        line.push_str(&format!("{}: ", nth(i).to_uppercase()));
+        if is_face(picks, e) {
+            line.push_str("the picked face of ");
+        }
+    }
+    line.push_str(&name(scene, e.node));
+    if let Some(part) = scene.part_of(e.node).filter(|p| *p != e.node) {
+        line.push_str(&format!(" in {}", name(scene, part)));
+    }
+    // Ids of an older build are refused everywhere.
+    if now == Some(scene.generation) {
+        let face = match e.owner {
+            Owner::Pick(i) => picks.get(i).filter(|_| is_face(picks, e)),
+            _ => None,
+        };
+        let id = match face.and_then(|p| p.face_index) {
+            Some(face) => face_id(face, scene.generation),
+            None => node_id(e.node, scene.generation),
+        };
+        line.push_str(&format!("  {id}"));
+    }
+    if let Some(n) = scene.nodes.get(e.node as usize) {
+        if let Some(s) = &n.source {
+            line.push_str(&format!("  {}", text::place(s)));
+        }
+        let first = told.insert((scene.generation, e.node));
+        if let Some(c) = text::chain(&n.chain).filter(|_| first) {
+            line.push_str(&format!(", made by {c}"));
+        }
+    }
+    line.push_str(&percent);
+    if !e.same_color_as.is_empty() {
+        let same: Vec<String> = e.same_color_as.iter().map(|n| name(scene, *n)).collect();
+        line.push_str(&format!("  SAME COLOUR AS {}", same.join(", ")));
+    }
+    line
+}
+
+fn is_face(picks: &[PickContext], e: &Entry) -> bool {
+    matches!(e.owner, Owner::Pick(i) if picks.get(i).is_some_and(|p| p.scope == PickScope::Face))
+}
+
+fn name(scene: &Scene, node: u32) -> String {
+    (scene.nodes.get(node as usize)).map_or_else(|| "?".to_string(), |n| n.name.clone())
+}
+
+fn reason(scene: &Scene, why: &Why) -> String {
+    match why {
+        Why::NotThere => format!(
+            "it was clicked on another build and is not found in build {}",
+            scene.generation
+        ),
+        Why::Same(other) => format!(
+            "it is the same thing as the {}, which has the colour ({})",
+            nth(*other),
+            pick_color(*other)
+        ),
+        Why::HiddenByUser => "the user had hidden it".to_string(),
+        Why::CutAway => "the cut takes it away".to_string(),
+        Why::OutsideTheView => "it is outside the view".to_string(),
+        Why::EdgeOn => "it is seen edge-on, or smaller than a pixel".to_string(),
+        Why::Nothing => "no face of it is left in the finished part".to_string(),
+        Why::Behind(nodes) if nodes.is_empty() => "something is in front of it".to_string(),
+        Why::Behind(nodes) => {
+            let names: Vec<String> = nodes.iter().map(|n| name(scene, *n)).collect();
+            format!("it is behind {}", names.join(", "))
+        }
+    }
+}
+
+fn picture_json(i: usize, seen: &Seen, now: Option<u64>) -> Value {
+    let build = seen.scene.generation;
+    json!({
+        "picture": i + 1,
+        "build": build,
+        "on_screen": now == Some(build),
+        "size": [seen.canvas.width, seen.canvas.height],
+        "clicked_at_pixel": seen.clicked,
+        "not_in_it": seen.missing.iter().map(|(i, _)| i + 1).collect::<Vec<_>>(),
+    })
+}

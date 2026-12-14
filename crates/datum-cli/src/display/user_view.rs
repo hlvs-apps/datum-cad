@@ -1,0 +1,606 @@
+//! What the user saw when they clicked: one picture per pick of a message, from the camera of
+//! that click, with what they picked in colours nothing else has.
+//!
+//! The pictures of one message are coloured together, so the same thing has the same colour in
+//! all of them, also when a rebuild lies between two clicks.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use datum_view_proto::{
+    ColorBy, Face, NodeRole, PickContext, PickScope, Scene, SectionPlane, ViewState, ViewerMessage,
+};
+
+use super::math::{norm, sub};
+use super::paint::{hex, Canvas, Rgb, LINE, NOTHING, PALETTE};
+use super::raster::{Draw, Model, View};
+
+/// What was picked, first pick first. Strong, and for nothing else.
+const PICKS: [(&str, Rgb); 6] = [
+    ("red", [224, 32, 32]),
+    ("blue", [24, 80, 240]),
+    ("green", [0, 140, 32]),
+    ("magenta", [236, 32, 208]),
+    ("orange", [255, 128, 0]),
+    ("purple", [112, 24, 152]),
+];
+
+/// The other steps of a picked part.
+const STEPS: [(&str, Rgb); 7] = [
+    ("light yellow", [255, 244, 112]),
+    ("light green", [164, 244, 148]),
+    ("light blue", [144, 212, 255]),
+    ("light pink", [255, 188, 224]),
+    ("peach", [255, 216, 168]),
+    ("lavender", [184, 172, 255]),
+    ("mint", [132, 248, 220]),
+];
+
+/// Every other part.
+const PARTS: [(&str, Rgb); 6] = [
+    ("gray", [160, 160, 160]),
+    ("tan", [188, 140, 88]),
+    ("blue gray", [84, 126, 156]),
+    ("sage green", [116, 156, 112]),
+    ("brown", [112, 72, 40]),
+    ("dusty rose", [188, 112, 128]),
+];
+
+/// Where the cut plane goes through material.
+const CUT: (&str, Rgb) = ("dark gray", [78, 78, 78]);
+
+/// The longer side of a picture, pixels: what a vision model takes without shrinking it.
+const LONG: f64 = 1500.0;
+
+/// Whom a face belongs to; nodes are those of the picture's scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Owner {
+    /// The picks, from 0.
+    Pick(usize),
+    /// Another step of a part that something was picked in.
+    Step(u32),
+    Part(u32),
+    /// The cut surfaces, of whatever part.
+    Cut,
+}
+
+/// One picture.
+pub(crate) struct Seen {
+    pub scene: Arc<Scene>,
+    pub canvas: Canvas,
+    /// The pixel that was clicked.
+    pub clicked: Option<[usize; 2]>,
+    /// The parts that are cut there and elsewhere in the picture, biggest cut first.
+    pub cut: Vec<u32>,
+    /// The part whose cut surface was clicked.
+    pub on_cut_of: Option<u32>,
+    /// What can be seen: the picks in their order, then the biggest first.
+    pub legend: Vec<Entry>,
+    /// Picks that are not in the picture.
+    pub missing: Vec<(usize, Why)>,
+    /// Picks that are in the picture, but the user could not see them.
+    pub uncovered: Vec<(usize, Why)>,
+}
+
+pub(crate) struct Entry {
+    pub color: &'static str,
+    pub hex: String,
+    pub owner: Owner,
+    /// The node it is; for the cut surfaces that of the first part.
+    pub node: u32,
+    pub pixels: u64,
+    /// Others in this picture with the same colour.
+    pub same_color_as: Vec<u32>,
+}
+
+/// Why a pick cannot be seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// The picture's build has nothing that answers to it.
+    NotThere,
+    /// Another pick is the same thing, or everything in it, and has the colour.
+    Same(usize),
+    HiddenByUser,
+    CutAway,
+    OutsideTheView,
+    /// Its faces are seen from the side, or are smaller than a pixel.
+    EdgeOn,
+    /// No face of it is left in the finished part.
+    Nothing,
+    /// Behind these nodes: other parts, or other steps of its own part.
+    Behind(Vec<u32>),
+}
+
+/// Why there is no picture for a pick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoPicture {
+    /// The geometry of this build is not kept any more.
+    Gone(u64),
+    /// The 3D view showed nothing yet.
+    Empty,
+}
+
+/// A picture on its way.
+struct Shot<'a> {
+    scene: &'a Arc<Scene>,
+    keys: &'a [String],
+    model: Model<'a>,
+    view: View,
+    /// Every pick in this scene, if it is there.
+    picks: Vec<Option<Place>>,
+    /// Per pixel, as [`Model::look`] gives it.
+    shown: Vec<u32>,
+    /// By the numbers in `shown`.
+    owner: Vec<Owner>,
+    pixels: BTreeMap<Owner, u64>,
+    missing: Vec<(usize, Why)>,
+    uncovered: Vec<(usize, Why)>,
+}
+
+/// Where a pick is in a scene.
+#[derive(Clone, Copy)]
+struct Place {
+    node: u32,
+    /// The single face that was picked.
+    face: Option<u32>,
+}
+
+/// The pictures of `message`, one per pick in their order, or the one of its view when nothing
+/// was picked. `scenes` has the builds it speaks of, as far as there are any left. `others`:
+/// draw everything the user saw, not only the parts that were picked.
+pub(crate) fn draw(
+    message: &ViewerMessage,
+    scenes: &BTreeMap<u64, Arc<Scene>>,
+    others: bool,
+) -> Vec<Result<Seen, NoPicture>> {
+    let keys: BTreeMap<u64, Vec<String>> = (scenes.iter()).map(|(g, s)| (*g, s.keys())).collect();
+    let picks = &message.picks;
+    let views: Vec<(u64, Option<&ViewState>)> = if picks.is_empty() {
+        vec![(message.view.generation, Some(&message.view))]
+    } else {
+        (picks.iter())
+            .map(|p| (p.generation, p.view.as_ref()))
+            .collect()
+    };
+    let shots: Vec<Result<Shot, NoPicture>> = (views.iter())
+        .map(|(generation, view)| {
+            if *generation == 0 {
+                return Err(NoPicture::Empty);
+            }
+            let gone = NoPicture::Gone(*generation);
+            let (scene, own) = (scenes.get(generation).ok_or(gone)?, &keys[generation]);
+            let picks = (picks.iter())
+                .map(|p| place(p, scene, own, scenes.get(&p.generation), &keys))
+                .collect();
+            let view = view.ok_or(NoPicture::Empty)?;
+            Shot::new(scene, own, view, picks, others).ok_or(NoPicture::Empty)
+        })
+        .collect();
+
+    let colors = Colors::new(shots.iter().flatten(), picks.is_empty());
+    (shots.into_iter().zip(0usize..))
+        .map(|(shot, i)| shot.map(|s| s.paint(&colors, picks.get(i))))
+        .collect()
+}
+
+/// Find a pick in `scene`. In another build than its own it is what has the same name there, and
+/// a single face what lies at the same place in that.
+fn place(
+    p: &PickContext,
+    scene: &Scene,
+    keys: &[String],
+    its_scene: Option<&Arc<Scene>>,
+    all_keys: &BTreeMap<u64, Vec<String>>,
+) -> Option<Place> {
+    let single = p.scope == PickScope::Face;
+    if p.generation == scene.generation {
+        let known = (p.node as usize) < scene.nodes.len();
+        let face = p.face_index.filter(|f| (*f as usize) < scene.faces.len());
+        return (known && (!single || face.is_some())).then_some(Place {
+            node: p.node,
+            face: face.filter(|_| single),
+        });
+    }
+    its_scene?;
+    let key = all_keys.get(&p.generation)?.get(p.node as usize)?;
+    let node = (0u32..).zip(keys).find(|(_, k)| *k == key)?.0;
+    if !single {
+        return Some(Place { node, face: None });
+    }
+    let was = p.face.as_ref()?;
+    let same = |f: &Face| {
+        let kind = std::mem::discriminant(&f.surface) == std::mem::discriminant(&was.surface);
+        f.node == node && kind && norm(sub(f.centroid, was.centroid)) < 1e-3
+    };
+    let face = (0u32..).zip(&scene.faces).find(|(_, f)| same(f))?.0;
+    Some(Place {
+        node,
+        face: Some(face),
+    })
+}
+
+impl<'a> Shot<'a> {
+    /// `None` when the view showed nothing.
+    fn new(
+        scene: &'a Arc<Scene>,
+        keys: &'a [String],
+        state: &ViewState,
+        picks: Vec<Option<Place>>,
+        others: bool,
+    ) -> Option<Self> {
+        let view = View::new(state.camera.as_ref()?, size(state.size)?)?;
+        let model = Model::new(scene);
+        let cut = state.section.as_ref();
+        let nodes = scene.nodes.len();
+        let below = |wanted: &dyn Fn(u32) -> bool| -> Vec<bool> {
+            let mut out: Vec<bool> = Vec::with_capacity(nodes);
+            for (n, i) in scene.nodes.iter().zip(0u32..) {
+                let above = n.parent.is_some_and(|p| out[p as usize]);
+                out.push(above || wanted(i));
+            }
+            out
+        };
+        let hidden = below(&|n| state.hidden_nodes.contains(&n));
+
+        // The pick a node belongs to: of one in the other the inner one, of equal ones the first.
+        let mut picked: Vec<Option<usize>> = Vec::with_capacity(nodes);
+        for (n, i) in scene.nodes.iter().zip(0u32..) {
+            let own =
+                (picks.iter()).position(|p| p.is_some_and(|p| p.face.is_none() && p.node == i));
+            picked.push(own.or(n.parent.and_then(|p| picked[p as usize])));
+        }
+        // Everything below a picked group, or the part a pick is in.
+        let about: Vec<u32> = (picks.iter().flatten())
+            .map(|p| match scene.nodes[p.node as usize].role {
+                NodeRole::Group => p.node,
+                _ => model.body[p.node as usize],
+            })
+            .collect();
+        let about = below(&|n| about.contains(&n));
+        let by_step = picks.is_empty() && state.color_by == ColorBy::Feature;
+
+        let mut owner: Vec<Owner> = (scene.faces.iter())
+            .map(|f| {
+                let n = f.node as usize;
+                match picked[n] {
+                    Some(i) => Owner::Pick(i),
+                    None if about[n] || by_step => Owner::Step(f.node),
+                    None => Owner::Part(model.body[n]),
+                }
+            })
+            .collect();
+        for (i, p) in picks.iter().enumerate().rev() {
+            if let Some(face) = p.and_then(|p| p.face) {
+                owner[face as usize] = Owner::Pick(i);
+            }
+        }
+        // Who picks a whole part means what is inside it too.
+        owner.extend((picked.iter()).map(|p| p.map_or(Owner::Cut, Owner::Pick)));
+
+        let seen_by_user: Vec<Draw> = (scene.faces.iter().zip(&owner))
+            .map(|(f, o)| match (hidden[f.node as usize], o) {
+                (true, _) => Draw::No,
+                (false, Owner::Pick(_)) => Draw::First,
+                (false, _) => Draw::Yes,
+            })
+            .collect();
+        let everything = model.look(&view, &seen_by_user, cut);
+        let all_about = picks.is_empty() || others || {
+            let drawn = |(f, d): (&Face, &Draw)| *d == Draw::No || about[f.node as usize];
+            scene.faces.iter().zip(&seen_by_user).all(drawn)
+        };
+        let shown = if all_about {
+            everything.clone()
+        } else {
+            let only: Vec<Draw> = (scene.faces.iter().zip(&seen_by_user))
+                .map(|(f, d)| if about[f.node as usize] { *d } else { Draw::No })
+                .collect();
+            model.look(&view, &only, cut)
+        };
+
+        let mut shot = Shot {
+            scene,
+            keys,
+            view,
+            picks,
+            shown: Vec::new(),
+            owner,
+            pixels: BTreeMap::new(),
+            missing: Vec::new(),
+            uncovered: Vec::new(),
+            model,
+        };
+        shot.pixels = shot.count(&shown);
+        let by_user = shot.count(&everything);
+        for i in 0..shot.picks.len() {
+            let Some(place) = shot.picks[i] else {
+                shot.missing.push((i, Why::NotThere));
+                continue;
+            };
+            let pick = Owner::Pick(i);
+            let (here, there) = (shot.pixels.contains_key(&pick), by_user.contains_key(&pick));
+            if !here {
+                let why = shot.why_not(i, place, &hidden, cut, &shown, &|_| true);
+                shot.missing.push((i, why));
+            } else if !there {
+                // What the user had in front of it and this picture leaves out.
+                let left_out = |n: u32| !about[n as usize];
+                let why = shot.why_not(i, place, &hidden, cut, &everything, &left_out);
+                shot.uncovered.push((i, why));
+            }
+        }
+        shot.shown = shown;
+        Some(shot)
+    }
+
+    fn count(&self, shown: &[u32]) -> BTreeMap<Owner, u64> {
+        let mut per_face: BTreeMap<u32, u64> = BTreeMap::new();
+        for f in shown.iter().filter(|f| **f != NOTHING) {
+            *per_face.entry(*f).or_default() += 1;
+        }
+        let mut out = BTreeMap::new();
+        for (f, n) in per_face {
+            *out.entry(self.owner[f as usize]).or_default() += n;
+        }
+        out
+    }
+
+    /// What keeps pick `i` from being seen, when `shown` is what is in front. Only the nodes
+    /// that `counts` takes are named.
+    fn why_not(
+        &self,
+        i: usize,
+        place: Place,
+        hidden: &[bool],
+        cut: Option<&SectionPlane>,
+        shown: &[u32],
+        counts: &dyn Fn(u32) -> bool,
+    ) -> Why {
+        const NAMED: usize = 3;
+        let scene = self.scene;
+        let faces = scene.faces.len();
+        let own = |f: u32| self.owner[f as usize] == Owner::Pick(i);
+        let mine: Vec<u32> = (0..faces as u32).filter(|f| own(*f)).collect();
+        if mine.is_empty() {
+            // Another pick has what would be its faces.
+            let of_it = |(f, n): &(&Face, u32)| match place.face {
+                Some(face) => *n == face,
+                None => scene.is_below(f.node, place.node),
+            };
+            let whose = scene.faces.iter().zip(0u32..).find(of_it);
+            return match whose.map(|(_, n)| self.owner[n as usize]) {
+                Some(Owner::Pick(other)) => Why::Same(other),
+                _ => Why::Nothing,
+            };
+        }
+        let mut alone = vec![Draw::No; faces];
+        for f in &mine {
+            if !hidden[scene.faces[*f as usize].node as usize] {
+                alone[*f as usize] = Draw::Yes;
+            }
+        }
+        if alone.iter().all(|d| *d == Draw::No) {
+            return Why::HiddenByUser;
+        }
+        let its_part = self.model.body[place.node as usize];
+        let mut in_front: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut somewhere = false;
+        for (f, front) in self.model.look(&self.view, &alone, cut).iter().zip(shown) {
+            // A cut surface there is not the pick's, but its part's.
+            if *f as usize >= faces {
+                continue;
+            }
+            somewhere = true;
+            if *front != NOTHING {
+                let node = match (*front as usize).checked_sub(faces) {
+                    Some(body) => body as u32,
+                    None => scene.faces[*front as usize].node,
+                };
+                let part = self.model.body[node as usize];
+                let name = if part == its_part { node } else { part };
+                if counts(name) {
+                    *in_front.entry(name).or_default() += 1;
+                }
+            }
+        }
+        if somewhere {
+            let mut names: Vec<(u32, u64)> = in_front.into_iter().collect();
+            names.sort_by_key(|(node, n)| (std::cmp::Reverse(*n), *node));
+            return Why::Behind(names.into_iter().take(NAMED).map(|(n, _)| n).collect());
+        }
+        let uncut = || self.model.look(&self.view, &alone, None);
+        if cut.is_some() && uncut().iter().any(|f| *f != NOTHING) {
+            return Why::CutAway;
+        }
+        let m = &scene.mesh;
+        let in_view = (m.triangles.iter().zip(&m.triangle_face))
+            .filter(|(_, f)| alone[**f as usize] == Draw::Yes)
+            .flat_map(|(t, _)| t.map(|v| m.positions[v as usize].map(f64::from)))
+            .any(|p| self.view.pixel(p).is_some());
+        if in_view {
+            Why::EdgeOn
+        } else {
+            Why::OutsideTheView
+        }
+    }
+
+    fn paint(self, colors: &Colors, pick: Option<&PickContext>) -> Seen {
+        let [width, height] = self.view.size;
+        let mut canvas = Canvas::new(width as u32, height as u32);
+        let color = |o: Owner| colors.of(o, self.keys).1;
+        let owner = |f: u32| self.owner.get(f as usize).copied();
+        let painted = canvas.faces([0, 0, width, height], &self.shown, owner, color);
+        let clicked = pick.and_then(|p| p.point).and_then(|p| self.view.pixel(p));
+        if let Some(at) = clicked {
+            mark(&mut canvas, at);
+        }
+
+        let faces = self.scene.faces.len();
+        let mut cut: BTreeMap<u32, u64> = BTreeMap::new();
+        for f in self.shown.iter().filter(|f| **f != NOTHING) {
+            if let Some(body) = (*f as usize).checked_sub(faces) {
+                *cut.entry(body as u32).or_default() += 1;
+            }
+        }
+        let mut cut: Vec<(u32, u64)> = cut.into_iter().collect();
+        cut.sort_by_key(|(node, n)| (std::cmp::Reverse(*n), *node));
+        let cut: Vec<u32> = cut.into_iter().map(|(node, _)| node).collect();
+
+        // A cut surface in a pick's colour is that pick's.
+        let not_picked = |body: &&u32| self.owner[faces + **body as usize] == Owner::Cut;
+        let first_cut = cut.iter().find(not_picked).copied();
+        let mut seen: Vec<(Owner, u64)> = (self.pixels.keys())
+            .map(|o| (*o, painted.get(o).copied().unwrap_or(0)))
+            .collect();
+        let rank = |o: Owner| match o {
+            Owner::Pick(i) => i,
+            _ => usize::MAX,
+        };
+        seen.sort_by_key(|(o, n)| (rank(*o), std::cmp::Reverse(*n), *o));
+        let node = |o: Owner| match o {
+            Owner::Pick(i) => self.picks[i].map_or(0, |p| p.node),
+            Owner::Step(n) | Owner::Part(n) => n,
+            Owner::Cut => first_cut.unwrap_or(0),
+        };
+        let legend = (seen.iter())
+            .map(|(owner, pixels)| {
+                let (name, rgb) = colors.of(*owner, self.keys);
+                let same =
+                    |(o, _): &&(Owner, u64)| o != owner && colors.of(*o, self.keys).0 == name;
+                Entry {
+                    color: name,
+                    hex: hex(rgb),
+                    owner: *owner,
+                    node: node(*owner),
+                    pixels: *pixels,
+                    same_color_as: seen.iter().filter(same).map(|(o, _)| node(*o)).collect(),
+                }
+            })
+            .collect();
+        Seen {
+            on_cut_of: clicked
+                .and_then(|[x, y]| (self.shown[y * width + x] as usize).checked_sub(faces))
+                .filter(|body| *body < self.scene.nodes.len())
+                .map(|body| body as u32),
+            scene: self.scene.clone(),
+            canvas,
+            clicked,
+            cut,
+            legend,
+            missing: self.missing,
+            uncovered: self.uncovered,
+        }
+    }
+}
+
+/// Which colour everything has, in all pictures of a message.
+struct Colors {
+    /// By name, because a node's number means nothing in the next build.
+    steps: BTreeMap<String, usize>,
+    parts: BTreeMap<String, usize>,
+    /// Nothing was picked: the colours `render` has for everything.
+    plain: bool,
+}
+
+impl Colors {
+    /// The biggest things get the colours that are told apart best.
+    fn new<'a>(shots: impl Iterator<Item = &'a Shot<'a>>, plain: bool) -> Self {
+        let mut sizes: BTreeMap<(bool, &str), u64> = BTreeMap::new();
+        for shot in shots {
+            for (owner, pixels) in &shot.pixels {
+                let key = match owner {
+                    Owner::Step(n) => (true, shot.keys[*n as usize].as_str()),
+                    Owner::Part(n) => (false, shot.keys[*n as usize].as_str()),
+                    Owner::Pick(_) | Owner::Cut => continue,
+                };
+                *sizes.entry(key).or_default() += pixels;
+            }
+        }
+        let mut ranked: Vec<((bool, &str), u64)> = sizes.into_iter().collect();
+        ranked.sort_by_key(|(key, pixels)| (std::cmp::Reverse(*pixels), *key));
+        let of = |step: bool| {
+            (ranked.iter().filter(|((s, _), _)| *s == step))
+                .zip(0usize..)
+                .map(|(((_, key), _), i)| (key.to_string(), i))
+                .collect()
+        };
+        Colors {
+            steps: of(true),
+            parts: of(false),
+            plain,
+        }
+    }
+
+    fn of(&self, owner: Owner, keys: &[String]) -> (&'static str, Rgb) {
+        let nth = |all: &BTreeMap<String, usize>, node: u32, colors: &[(&'static str, Rgb)]| {
+            let i = keys.get(node as usize).and_then(|k| all.get(k));
+            colors[i.copied().unwrap_or(0) % colors.len()]
+        };
+        match owner {
+            Owner::Pick(i) => PICKS[i % PICKS.len()],
+            Owner::Cut => CUT,
+            Owner::Step(n) if self.plain => nth(&self.steps, n, &PALETTE),
+            Owner::Part(n) if self.plain => nth(&self.parts, n, &PALETTE),
+            Owner::Step(n) => nth(&self.steps, n, &STEPS),
+            Owner::Part(n) => nth(&self.parts, n, &PARTS),
+        }
+    }
+}
+
+/// The colour of the `i`-th pick, in words.
+pub(crate) fn pick_color(i: usize) -> &'static str {
+    PICKS[i % PICKS.len()].0
+}
+
+/// As wide and high in proportion as the user's 3D view.
+fn size([width, height]: [f64; 2]) -> Option<[usize; 2]> {
+    let long = width.max(height);
+    let sane = width >= 1.0 && height >= 1.0 && long.is_finite();
+    sane.then(|| [width, height].map(|s| ((s * LONG / long).round() as usize).max(1)))
+}
+
+/// A ring with a cross, black with a white rim so it shows on every colour. Its middle stays
+/// free: there is what was clicked.
+fn mark(canvas: &mut Canvas, [x, y]: [usize; 2]) {
+    const RING: f64 = 18.0;
+    const CROSS: std::ops::RangeInclusive<f64> = 10.0..=30.0;
+    let reach = 33i64;
+    let line = |dx: f64, dy: f64, wide: f64| {
+        let ring = (dx.hypot(dy) - RING).abs() <= wide;
+        let arm = |along: f64, beside: f64| {
+            let grown = wide - 1.0;
+            let long = CROSS.start() - grown..=CROSS.end() + grown;
+            long.contains(&along.abs()) && beside.abs() <= wide
+        };
+        ring || arm(dx, dy) || arm(dy, dx)
+    };
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            let (Ok(px), Ok(py)) = (
+                usize::try_from(x as i64 + dx),
+                usize::try_from(y as i64 + dy),
+            ) else {
+                continue;
+            };
+            let (fx, fy) = (dx as f64, dy as f64);
+            if line(fx, fy, 1.0) {
+                canvas.put(px, py, LINE);
+            } else if line(fx, fy, 2.5) {
+                canvas.put(px, py, super::paint::BACKGROUND);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::paint::tests::look_different;
+    use super::*;
+
+    /// Also from the cut surfaces, which are in both kinds of pictures.
+    #[test]
+    fn every_two_colours_of_a_picture_look_different() {
+        look_different(&[&PICKS[..], &STEPS, &PARTS, &[CUT]].concat());
+        look_different(&[&PALETTE[..], &[CUT]].concat());
+    }
+}

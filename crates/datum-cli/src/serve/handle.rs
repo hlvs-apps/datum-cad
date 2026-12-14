@@ -16,8 +16,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::display::protocol::{Legend, RenderSpec};
 
+use super::build;
 use super::panel::PanelState;
-use super::session::{Claim, Cmd, Tab};
+use super::session::{Claim, Cmd, Kept, Tab};
 use super::sources::Sources;
 
 /// What to show.
@@ -366,6 +367,25 @@ impl SessionHandle {
     /// The scene on screen: the last good build of the open design.
     pub async fn scene(&self) -> Option<Arc<Scene>> {
         self.ask(|reply| Cmd::Scene { reply }).await.ok().flatten()
+    }
+
+    /// The scene of build `generation`. The one on screen, the one before it and those that a
+    /// message without an answer is about are there; `None` for any other.
+    pub async fn scene_of(&self, generation: u64) -> Option<Arc<Scene>> {
+        let kept = self.ask(move |reply| Cmd::SceneOf { generation, reply });
+        match kept.await.ok().flatten()? {
+            Kept::Scene(scene) => Some(scene),
+            Kept::Files(dir) => {
+                // A big machine has 100 MB of them.
+                let read = move || build::read_scene(&dir.out(), generation);
+                let read = tokio::task::spawn_blocking(read).await;
+                read.map_err(|e| e.to_string())
+                    .flatten()
+                    .inspect_err(|why| tracing::warn!(generation, why, "an old scene is lost"))
+                    .ok()
+                    .map(Arc::new)
+            }
+        }
     }
 
     pub async fn status(&self) -> Result<SessionStatus, SessionError> {

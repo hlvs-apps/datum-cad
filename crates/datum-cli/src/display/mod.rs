@@ -1,6 +1,9 @@
 //! The DISPLAY BUILD of the viewer: a hidden child process builds the design and writes one
 //! generation's files, others answer exact queries about them and draw them. The kernel runs
 //! only in these children, so a crash or a hang in it never takes the viewer server down.
+//! What the user saw at a click (`user_view.rs`) needs no kernel: it is drawn from the scene's
+//! own triangles (`raster.rs`), in the server itself.
+//!
 //! `datum lookup` and `datum draw --color-by` are the same code for one question on the
 //! command line.
 
@@ -20,10 +23,14 @@ mod picture;
 pub mod protocol;
 #[cfg(feature = "occt")]
 mod query;
+mod raster;
 #[cfg(feature = "occt")]
 mod source;
+#[cfg(test)]
+mod tests;
 #[cfg(feature = "occt")]
 mod tree;
+pub(crate) mod user_view;
 
 #[cfg(feature = "occt")]
 pub(crate) use commands::run;

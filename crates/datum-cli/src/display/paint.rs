@@ -61,6 +61,12 @@ impl Canvas {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn hex_at(&self, x: usize, y: usize) -> String {
+        let i = (y * self.width as usize + x) * 3;
+        hex([self.rgb[i], self.rgb[i + 1], self.rgb[i + 2]])
+    }
+
     /// Colour `area` (x, y, width, height). `shown` says for every pixel of the canvas which
     /// face it shows, `owner` whom a face belongs to (nobody: background) and `color` what
     /// colour that has. Returns how many pixels have each owner's colour.
