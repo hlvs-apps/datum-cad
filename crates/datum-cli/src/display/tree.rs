@@ -362,6 +362,7 @@ fn expanded_sizes(design: &Design) -> Vec<u64> {
 mod tests {
     use super::*;
     use datum_core::diag::SourceMap;
+    use datum_view_proto::ChainStep;
 
     /// The finished tree of the first `emit`.
     fn with_tree<R>(source: &str, look: impl FnOnce(&Tree) -> R) -> R {
@@ -475,7 +476,19 @@ fuse (fuse) :9
   box (box) :9
 "
             );
-            assert_eq!(tree.nodes[1].chain.len(), 61, "21 calls and 40 passes");
+            // 21 calls and 40 passes. Each would have its place and its excerpt, in every node.
+            let chain = &tree.nodes[1].chain;
+            assert_eq!(chain.len(), 33);
+            let step = |i: usize| match &chain[i] {
+                ChainStep::Call { function, at } => (function.as_str(), at.line),
+                ChainStep::Loop { var, at, .. } => (var.as_str(), at.line),
+            };
+            assert_eq!(
+                [step(0), step(1), step(2)],
+                [("deep", 9), ("a", 6), ("b", 6)]
+            );
+            assert_eq!(step(16), ("… 29 more steps", 6));
+            assert_eq!([step(31), step(32)], [("b", 6), ("deep", 6)]);
             let kinds: Vec<&ShapeKind> = (tree.spelled.borrow().iter())
                 .map(|s| &tree.design.shapes[s.0].kind)
                 .collect();
