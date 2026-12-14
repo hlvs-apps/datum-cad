@@ -59,7 +59,15 @@ fn two_bores_give_their_axis_distance_first_as_an_estimate_then_exactly() {
     rig.must_say("exact");
     assert!(!rig.says("estimate"));
     rig.must_say("54.00 mm");
-    rig.must_say("Δx");
+    // What is beside a number belongs to it: the walls are 54 apart, the axes 60.
+    rig.must_say("60.00   0.00   0.00");
+    let m = &rig.app().measure;
+    let line = m.entries[0].line();
+    let told = "Axis distance 60.00 mm, dx 60.00, dy 0.00, dz 0.00, ";
+    assert!(line.starts_with(told), "{line}");
+    let d = m.context(&rig.scene(), 0).unwrap();
+    assert_eq!((d.value, d.delta()), (60.0, Some([60.0, 0.0, 0.0])));
+    assert_eq!(d.line, rig.view.get().look.dimensions[0].points);
 
     // The result stays, with or without the tool, until it is taken away.
     rig.key(egui::Key::Escape);

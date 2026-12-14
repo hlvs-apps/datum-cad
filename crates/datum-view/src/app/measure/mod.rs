@@ -604,6 +604,7 @@ impl Measure {
                 value: r.value()?,
                 exact: r.trust() == Trust::Exact,
                 ends: r.points.iter().map(|p| end_of_point(scene, p)).collect(),
+                line: r.places(),
                 numbers: r.numbers(),
             },
             Entry::Things(t) => {
@@ -626,6 +627,7 @@ impl Measure {
                             plane: None,
                         })
                         .collect(),
+                    line: things::dimension(scene, t).map_or(vec![], |d| d.points),
                     numbers: t.best().cloned().unwrap_or_default(),
                 }
             }
@@ -679,7 +681,7 @@ impl Things {
             return String::new();
         };
         let mut out = format!("{label} {shown}");
-        if let Some(d) = self.best().and_then(|m| m.delta) {
+        if let Some(d) = self.delta() {
             let [x, y, z] = d.map(words::num);
             out = format!("{out}, dx {x}, dy {y}, dz {z}");
         }

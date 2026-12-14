@@ -102,8 +102,22 @@ pub struct MeasureContext {
     pub exact: bool,
     /// What it was taken from, in the order of the clicks.
     pub ends: Vec<MeasuredEnd>,
+    /// The line as the view draws it, from point to point: of two bores the one between their axes.
+    /// Empty where there is none.
+    pub line: Vec<[f64; 3]>,
     /// The other numbers.
     pub numbers: Measurement,
+}
+
+impl MeasureContext {
+    /// How far it is along X, Y and Z, where `value` is the distance between two places.
+    pub fn delta(&self) -> Option<[f64; 3]> {
+        let distance = matches!(self.kind, MeasureKind::Distance | MeasureKind::Things);
+        match (&self.line[..], self.ends.len()) {
+            ([a, b], 2) if distance => Some(std::array::from_fn(|k| b[k] - a[k])),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

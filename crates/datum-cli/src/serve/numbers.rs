@@ -73,10 +73,11 @@ pub(super) fn check(
     }
     for d in &m.measurements {
         build(d.generation)?;
-        if d.ends.len() > MOST_ENDS {
+        if d.ends.len().max(d.line.len()) > MOST_ENDS {
             return Err(format!("a measurement has more than {MOST_ENDS} points"));
         }
-        if !d.ends.iter().all(|e| e.at.iter().all(near)) {
+        let mut places = d.ends.iter().filter_map(|e| e.at.as_ref()).chain(&d.line);
+        if !places.all(near) {
             return Err("a point of a measurement is too far away".to_string());
         }
     }

@@ -24,8 +24,8 @@ pub struct Things {
     /// The query on its way.
     pub request: Option<u64>,
     /// Both ends are bores or planes and at least one a bore: what counts is where the axes
-    /// are, not where the walls are.
-    by_axis: bool,
+    /// are, not where the walls are. From one to the other.
+    axes: Option<[V; 2]>,
     /// What the distance between two axes or straight edges is called.
     lines: &'static str,
 }
@@ -46,7 +46,7 @@ impl Things {
             estimate: estimate(scene, a, None),
             exact: None,
             request: None,
-            by_axis: false,
+            axes: None,
             lines: "Axis distance",
         }
     }
@@ -55,7 +55,7 @@ impl Things {
     pub fn to(&mut self, scene: &Scene, target: Target) {
         self.b = Some(target);
         self.names.1 = Some(target_name(scene, target));
-        self.by_axis = by_axis(scene, self.a, target);
+        self.axes = between_axes(scene, self.a, target);
         let round = |t| axis_of(scene, t).is_some();
         let flat = |t| plane_of(scene, t).is_some();
         let (a, b) = (self.a, target);
@@ -90,7 +90,18 @@ impl Things {
 
     /// The number that matters most.
     pub fn headline(&self) -> Option<(&'static str, String)> {
-        headline(self.best()?, self.by_axis)
+        headline(self.best()?, self.axes.is_some())
+    }
+
+    /// Between which two places the headline is the distance.
+    fn ends(&self) -> Option<[V; 2]> {
+        let m = self.best()?;
+        self.axes.filter(|_| m.axis_distance.is_some()).or(m.points)
+    }
+
+    /// How far it is along X, Y and Z, when the headline is a distance.
+    pub fn delta(&self) -> Option<V> {
+        self.ends().map(|[a, b]| sub(b, a))
     }
 
     /// The other known numbers, as label and value.
@@ -103,6 +114,9 @@ impl Things {
                 row.0 = self.lines;
             }
         }
+        // Right below the number they belong to.
+        let delta = self.delta().map(|d| d.map(words::num).join("   "));
+        out.splice(0..0, delta.map(|d| ("Δx Δy Δz", d)));
         out
     }
 
@@ -168,10 +182,18 @@ pub fn target_name(scene: &Scene, t: Target) -> String {
     }
 }
 
-fn by_axis(scene: &Scene, a: Target, b: Target) -> bool {
-    let round = |t| axis_of(scene, t).is_some();
-    let flat = |t| plane_of(scene, t).is_some();
-    (round(a) && (round(b) || flat(b))) || (flat(a) && round(b))
+/// From the axis of one thing to that of the other, or straight onto a plane.
+fn between_axes(scene: &Scene, a: Target, b: Target) -> Option<[V; 2]> {
+    let onto = |from: V, to: Target| match (axis_of(scene, to), plane_of(scene, to)) {
+        (Some((o, d)), _) => Some(foot(from, o, d)),
+        (_, Some((o, n))) => Some(sub(from, scale(n, dot(sub(from, o), n)))),
+        _ => None,
+    };
+    match (on_axis(scene, a), on_axis(scene, b)) {
+        (Some(p), _) => Some([p, onto(p, b)?]),
+        (_, Some(q)) => Some([onto(q, a)?, q]),
+        _ => None,
+    }
 }
 
 fn headline(m: &Measurement, by_axis: bool) -> Option<(&'static str, String)> {
@@ -201,11 +223,6 @@ fn rows(m: &Measurement) -> Vec<(&'static str, String)> {
     put("Distance", m.distance.map(words::mm));
     put("Axis distance", m.axis_distance.map(words::mm));
     put("Between planes", m.plane_distance.map(words::mm));
-    if let Some(d) = m.delta {
-        put("Δx", Some(words::mm(d[0])));
-        put("Δy", Some(words::mm(d[1])));
-        put("Δz", Some(words::mm(d[2])));
-    }
     put("Angle", m.angle_deg.map(words::deg));
     put("Diameter", m.diameter.map(words::mm));
     put("Length", m.length.map(words::mm));
@@ -219,7 +236,7 @@ fn rows(m: &Measurement) -> Vec<(&'static str, String)> {
 pub fn dimension(scene: &Scene, e: &Things) -> Option<Dimension> {
     let m = e.best()?;
     let (_, text) = e.headline()?;
-    let Some(b) = e.b else {
+    if e.b.is_none() {
         // One thing alone: only a diameter has ends to draw between.
         let r = m.diameter? / 2.0;
         let c = match sphere_center(scene, e.a) {
@@ -233,27 +250,9 @@ pub fn dimension(scene: &Scene, e: &Things) -> Option<Dimension> {
             text: format!("Ø {text}"),
             ..Dimension::default()
         });
-    };
-    let ends = if e.by_axis && m.axis_distance.is_some() {
-        let (from, to, swap) = match on_axis(scene, e.a) {
-            Some(p) => (p, b, false),
-            None => (on_axis(scene, b)?, e.a, true),
-        };
-        let other = match (axis_of(scene, to), plane_of(scene, to)) {
-            (Some((o, d)), _) => foot(from, o, d),
-            (_, Some((o, n))) => sub(from, scale(n, dot(sub(from, o), n))),
-            _ => return None,
-        };
-        if swap {
-            [other, from]
-        } else {
-            [from, other]
-        }
-    } else {
-        m.points?
-    };
+    }
     Some(Dimension {
-        points: ends.into(),
+        points: e.ends()?.into(),
         text,
         ..Dimension::default()
     })

@@ -629,14 +629,8 @@ impl<'a> Shot<'a> {
     fn measure(&self, canvas: &mut Canvas, m: &MeasureContext) -> bool {
         // Enough that no pixel of the widest picture is left out.
         const STEPS: usize = 4000;
-        let clicked: Vec<[f64; 3]> = m.ends.iter().filter_map(|e| e.at).collect();
-        // Between whole things it is where they are nearest to each other.
-        let points = match m.numbers.points {
-            Some(nearest) if clicked.is_empty() => nearest.to_vec(),
-            _ => clicked,
-        };
         let mut line: Vec<[usize; 2]> = Vec::new();
-        for w in points.windows(2) {
+        for w in m.line.windows(2) {
             for k in 0..=STEPS {
                 let t = k as f64 / STEPS as f64;
                 let p = std::array::from_fn(|i| w[0][i] + t * (w[1][i] - w[0][i]));
@@ -644,7 +638,7 @@ impl<'a> Shot<'a> {
             }
         }
         line.dedup();
-        let ends: Vec<[usize; 2]> = points.iter().filter_map(|p| self.view.pixel(*p)).collect();
+        let ends: Vec<[usize; 2]> = m.line.iter().filter_map(|p| self.view.pixel(*p)).collect();
         for (color, thin, thick) in [(super::paint::BACKGROUND, 3, 8), (LINE, 1, 5)] {
             line.iter().for_each(|at| dot(canvas, *at, thin, color));
             ends.iter().for_each(|at| dot(canvas, *at, thick, color));

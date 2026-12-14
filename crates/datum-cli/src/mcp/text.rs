@@ -555,14 +555,11 @@ pub fn measured(d: &MeasureContext, now: Option<u64>) -> String {
         false => "not exact: from the mesh, or pointed at by eye",
     };
     let mut lines = vec![format!("{}{}, {how} ({sure})", num(d.value), unit(d))];
-    match d.kind {
-        MeasureKind::Distance => {
-            if let Some(delta) = d.numbers.delta {
-                lines.push(format!("dx dy dz = {} along X, Y, Z", vec3(delta)));
-            }
-        }
-        MeasureKind::Things => lines.push(measurement(&d.numbers)),
-        MeasureKind::Path | MeasureKind::Angle => {}
+    if let Some(delta) = d.delta() {
+        lines.push(format!("dx dy dz = {} along X, Y, Z", vec3(delta)));
+    }
+    if d.kind == MeasureKind::Things {
+        lines.push(measurement(&d.numbers));
     }
     let all = d.ends.len();
     for (i, e) in d.ends.iter().enumerate() {
@@ -589,7 +586,7 @@ pub fn measured_json(d: &MeasureContext, now: Option<u64>) -> Value {
         "value": d.value,
         "unit": unit(d).trim(),
         "exact": d.exact,
-        "delta": d.numbers.delta,
+        "delta": d.delta(),
         "numbers": d.numbers,
         "ends": d.ends.iter().map(|e| json!({
             "name": e.name,
@@ -792,6 +789,7 @@ mod tests {
                 ),
                 end("free space", SnapKind::Grid, [35.0, 20.0, 8.0], Some(top)),
             ],
+            line: vec![[20.0, 0.0, 8.0], [35.0, 20.0, 8.0]],
             numbers: Measurement {
                 distance: Some(25.0),
                 delta: Some([15.0, 20.0, 0.0]),
@@ -831,6 +829,25 @@ mod tests {
             (&data["unit"], &data["stale"]),
             (&json!("mm"), &json!(true))
         );
+        // Of two bores the number is that between their axes, and so is what is said beside it.
+        let walls = MeasureContext {
+            kind: MeasureKind::Things,
+            numbers: Measurement {
+                distance: Some(19.0),
+                points: Some([[21.8, 2.4, 8.0], [33.2, 17.6, 8.0]]),
+                delta: Some([11.4, 15.2, 0.0]),
+                axis_distance: Some(25.0),
+                ..Measurement::default()
+            },
+            ..d.clone()
+        };
+        let said = measured(&walls, Some(5));
+        let beside = "25 mm, of the things below (exact)\ndx dy dz = (15, 20, 0) along X, Y, Z\n\
+                      smallest distance: 19 mm, from (21.8, 2.4, 8) to (33.2, 17.6, 8), so dx dy \
+                      dz = (11.4, 15.2, 0)\nbetween the axes: 25 mm";
+        assert!(said.starts_with(beside), "{said}");
+        let data = measured_json(&walls, Some(5));
+        assert_eq!(data["delta"], json!([15.0, 20.0, 0.0]));
         d.kind = MeasureKind::Angle;
         (d.shown, d.value, d.exact) = ("53.13°".into(), 53.1301, false);
         let said = measured(&d, Some(5));

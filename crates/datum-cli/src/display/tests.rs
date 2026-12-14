@@ -660,24 +660,29 @@ fn a_message_about_nothing_shows_the_view_at_send() {
 /// another build is not.
 #[test]
 fn a_measurement_is_drawn_where_it_was_taken() {
-    use datum_view_proto::{MeasureContext, MeasureKind, MeasuredEnd, Measurement, SnapKind};
+    use datum_view_proto::{MeasureContext, MeasureKind, MeasuredEnd, Measurement};
     let scene = Arc::new(demo::machine());
     let (a, b) = ([-60.0, -40.0, 12.0], [60.0, 40.0, 12.0]);
-    let end = |at| MeasuredEnd {
-        name: "corner of plate".into(),
-        snap: Some(SnapKind::End),
-        at: Some(at),
+    let bore = MeasuredEnd {
+        name: "bore wall of bore".into(),
+        snap: None,
+        at: None,
         on: None,
         plane: None,
     };
     let measured = |generation| MeasureContext {
         generation,
-        kind: MeasureKind::Distance,
+        kind: MeasureKind::Things,
         shown: "144.22 mm".into(),
         value: 144.22,
         exact: true,
-        ends: vec![end(a), end(b)],
-        numbers: Measurement::default(),
+        ends: vec![bore.clone(), bore.clone()],
+        line: vec![a, b],
+        // Between their walls it is shorter, but what the user saw is the line between the axes.
+        numbers: Measurement {
+            points: Some([[-50.0, 0.0, 12.0], [50.0, 0.0, 12.0]]),
+            ..Measurement::default()
+        },
     };
     let state = view(&scene, [0.0, 0.0, 1.0], [600.0, 400.0], false);
     let mut m = message(vec![], state.clone());
