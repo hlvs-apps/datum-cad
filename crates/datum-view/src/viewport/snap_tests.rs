@@ -569,6 +569,29 @@ fn a_line_touches_only_the_part_of_the_round_that_is_there() {
     }
 }
 
+/// A bore whose upper end is no circle, under a plane that is above it.
+#[test]
+fn a_cut_gives_a_bore_no_middle_where_it_does_not_reach() {
+    let mut scene = plate(Place::at(0.0, 0.0, 0.0));
+    for e in &mut scene.edges {
+        let at = e.points as usize;
+        let high = scene.mesh.edge_points[at][2] == 4.0;
+        if matches!(e.curve, Curve::Circle { radius: 3.0, .. }) && high {
+            let name = "ellipse".into();
+            e.curve = Curve::Other { name };
+        }
+    }
+    let b = Bench::new(scene, [0.5, -0.3, 1.0]).only(&[SnapKind::Center]);
+    let wall = [-3.0 * 0.6, 3.0 * 0.8, 3.0];
+    let end = [0.0; 3];
+    b.must(wall, [0.0; 2], SnapKind::Center, end);
+    let b = b.cut([0.0, 0.0, 1.0], 4.5);
+    b.must(wall, [0.0; 2], SnapKind::Center, end);
+    // Where it is cut it has one.
+    let b = b.cut([0.0, 0.0, 1.0], 3.5);
+    b.must(wall, [0.0; 2], SnapKind::Center, [0.0, 0.0, 3.5]);
+}
+
 /// Cut at a slant a cylinder shows an ellipse, which only the two surfaces together describe.
 #[test]
 fn the_outline_of_a_slanted_cut_lies_on_both_surfaces() {

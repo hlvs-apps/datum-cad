@@ -455,7 +455,11 @@ impl Picker<'_> {
             let plane = cut.plane();
             ends.retain(|(c, _)| cut.height(c.center) <= cut.eps);
             let shape = &scene.faces[s.face as usize].surface;
-            ends.extend(exact::cut_circle(shape, &plane).map(|c| (c, None)));
+            // Only if the bore is as long as that: its surface is endless.
+            let mut outline = self.section.iter().flat_map(|s| &s.lines);
+            if outline.any(|l| l.face == s.face) {
+                ends.extend(exact::cut_circle(shape, &plane).map(|c| (c, None)));
+            }
         }
         let here = height(ray.at(s.t));
         let far = |c: &Circle| (height(c.center) - here).abs();
