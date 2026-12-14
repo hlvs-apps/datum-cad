@@ -1289,7 +1289,7 @@ fn message_json(record: &MessageRecord, now: Option<u64>) -> Value {
         "message_id": record.id,
         "text": m.text,
         "picks": m.picks.iter().map(|p| text::pick_json(p, now)).collect::<Vec<_>>(),
-        "view": m.view,
+        "view": text::view_json(&m.view),
         "stale": stale,
     })
 }

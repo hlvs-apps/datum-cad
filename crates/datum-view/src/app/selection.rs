@@ -3,9 +3,9 @@
 //! A click selects the deepest construction step under the pointer; Alt+click the single
 //! face; Shift+click adds. The breadcrumb, Esc and the tree go up. Everything a message says
 //! about a pick is copied out of the scene at the click, so a rebuild cannot change what
-//! "this" means.
+//! "this" means. What the 3D view showed then goes along, and stays when the pick goes up.
 
-use datum_view_proto::{Node, NodeRole, PickContext, PickScope, PickedNode, Scene};
+use datum_view_proto::{Node, NodeRole, PickContext, PickScope, PickedNode, Scene, ViewState};
 
 use crate::viewport::{Click, Hit, Marked};
 
@@ -19,23 +19,35 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// `node` itself, remembering the face and point a click met on the way to it.
-    pub fn node(scene: &Scene, node: u32, met: Option<(u32, [f64; 3])>) -> Option<Pick> {
+    /// `node` itself, remembering the face and point a click met on the way to it. `view`: what
+    /// the 3D view showed at that moment.
+    pub fn node(
+        scene: &Scene,
+        node: u32,
+        met: Option<(u32, [f64; 3])>,
+        view: Option<ViewState>,
+    ) -> Option<Pick> {
         let scope = match scene.nodes.get(node as usize)?.role {
             NodeRole::Feature => PickScope::Feature,
             NodeRole::Group | NodeRole::Part => PickScope::Part,
         };
-        Some(Self::new(scene, node, met, scope))
+        Some(Self::new(scene, node, met, scope, view))
     }
 
     /// The single face that was hit.
-    pub fn face(scene: &Scene, hit: &Hit) -> Option<Pick> {
+    fn face(scene: &Scene, hit: &Hit, view: Option<ViewState>) -> Option<Pick> {
         scene.nodes.get(hit.node as usize)?;
         let met = Some((hit.face, hit.point));
-        Some(Self::new(scene, hit.node, met, PickScope::Face))
+        Some(Self::new(scene, hit.node, met, PickScope::Face, view))
     }
 
-    fn new(scene: &Scene, node: u32, met: Option<(u32, [f64; 3])>, scope: PickScope) -> Pick {
+    fn new(
+        scene: &Scene,
+        node: u32,
+        met: Option<(u32, [f64; 3])>,
+        scope: PickScope,
+        view: Option<ViewState>,
+    ) -> Pick {
         let (face, point) = (met.map(|m| m.0), met.map(|m| m.1));
         Pick {
             node,
@@ -52,6 +64,9 @@ impl Pick {
                     .collect(),
                 face: face.and_then(|f| scene.faces.get(f as usize).cloned()),
                 point,
+                node,
+                face_index: face,
+                view,
             },
         }
     }
@@ -66,7 +81,7 @@ impl Pick {
             PickScope::Face => self.node,
             _ => scene.nodes.get(self.node as usize)?.parent?,
         };
-        Pick::node(scene, node, self.met())
+        Pick::node(scene, node, self.met(), self.context.view.clone())
     }
 
     pub fn marked(&self) -> Marked {
@@ -100,8 +115,8 @@ pub struct Selection {
 }
 
 impl Selection {
-    /// A click in the 3D view.
-    pub fn click(&mut self, scene: &Scene, click: &Click) {
+    /// A click in the 3D view, which showed `view`.
+    pub fn click(&mut self, scene: &Scene, click: &Click, view: ViewState) {
         let Some(hit) = &click.hit else {
             // Missing the model while adding must not throw away what was picked.
             if !click.shift {
@@ -110,9 +125,9 @@ impl Selection {
             return;
         };
         let pick = if click.alt {
-            Pick::face(scene, hit)
+            Pick::face(scene, hit, Some(view))
         } else {
-            Pick::node(scene, hit.node, Some((hit.face, hit.point)))
+            Pick::node(scene, hit.node, Some((hit.face, hit.point)), Some(view))
         };
         if let Some(p) = pick {
             self.put(p, click.shift);
@@ -142,7 +157,8 @@ impl Selection {
         if let Some(last) = self.picks.last_mut() {
             let met = last.met();
             if let Some(f) = met.and_then(|(f, _)| scene.faces.get(f as usize)) {
-                *last = Pick::new(scene, f.node, met, PickScope::Face);
+                let view = last.context.view.take();
+                *last = Pick::new(scene, f.node, met, PickScope::Face, view);
             }
         }
     }
@@ -150,7 +166,8 @@ impl Selection {
     /// The breadcrumb: the latest pick becomes `node`, one of those above it.
     pub fn up_to(&mut self, scene: &Scene, node: u32) {
         if let Some(last) = self.picks.last_mut() {
-            if let Some(p) = Pick::node(scene, node, last.met()) {
+            let view = last.context.view.clone();
+            if let Some(p) = Pick::node(scene, node, last.met(), view) {
                 *last = p;
             }
         }

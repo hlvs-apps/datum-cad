@@ -14,6 +14,8 @@ struct Browser(
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
 );
 
+// A box would be in the way of the patterns below.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum Got {
     Msg(ServerMsg),

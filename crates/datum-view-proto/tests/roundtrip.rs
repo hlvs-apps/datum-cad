@@ -152,3 +152,51 @@ fn session_messages_are_json_both_ways() {
     let text = serde_json::to_string(&c).unwrap();
     assert_eq!(serde_json::from_str::<ClientMsg>(&text).unwrap(), c);
 }
+
+/// The views of the clicks are drawn again on the other side, so no digit may be lost.
+#[test]
+fn a_message_arrives_with_the_view_of_every_click() {
+    let view = |x: f64| ViewState {
+        generation: 7,
+        camera: Some(Camera {
+            eye: [x, 0.1 + 0.2, 1.0 / 3.0],
+            target: [0.0, -0.0, 1e-17],
+            up: [0.0, 0.6, 0.8],
+            height: 123.456789012345,
+            perspective: true,
+        }),
+        size: [1013.3333129882813, 622.0],
+        hidden: vec!["lid".into()],
+        hidden_nodes: vec![4, 17],
+        section: Some(SectionPlane {
+            normal: [0.0, -1.0, 0.0],
+            offset: -12.7,
+        }),
+        color_by: ColorBy::Feature,
+    };
+    let pick = |x: f64, face_index| PickContext {
+        generation: 7,
+        scope: PickScope::Face,
+        path: Vec::new(),
+        face: None,
+        point: Some([1.0 / 7.0, 0.0, 2.0]),
+        node: 1,
+        face_index,
+        view: Some(view(x)),
+    };
+    let sent = ViewerMessage {
+        client_id: "a".into(),
+        text: "align this with that".into(),
+        picks: vec![pick(0.1, Some(0)), pick(0.7, None)],
+        view: view(1e9),
+    };
+    assert_eq!(sent.builds().collect::<Vec<_>>(), [7, 7]);
+    let text = serde_json::to_string(&ClientMsg::Send(sent.clone())).unwrap();
+    let got = serde_json::from_str::<ClientMsg>(&text).unwrap();
+    assert_eq!(got, ClientMsg::Send(sent.clone()));
+    let about_all = ViewerMessage {
+        picks: Vec::new(),
+        ..sent
+    };
+    assert_eq!(about_all.builds().collect::<Vec<_>>(), [7]);
+}

@@ -422,6 +422,16 @@ pub fn view(v: &ViewState) -> String {
     }
 }
 
+/// Without the numbers that only the viewer understands.
+pub fn view_json(v: &ViewState) -> Value {
+    json!({
+        "camera": v.camera,
+        "hidden": v.hidden,
+        "section": v.section,
+        "color_by": v.color_by,
+    })
+}
+
 pub fn measurement(m: &Measurement) -> String {
     let mut lines = Vec::new();
     if let Some(d) = m.distance {
@@ -608,7 +618,7 @@ mod tests {
                 normal: [0.0, 0.0, -1.0],
                 offset: -4.0,
             }),
-            color_by: ColorBy::Part,
+            ..ViewState::default()
         };
         assert_eq!(
             view(&v),

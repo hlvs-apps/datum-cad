@@ -97,7 +97,7 @@ pub enum LinkState {
 pub enum LinkEvent {
     /// The server said hello; its whole state follows.
     Online,
-    Msg(ServerMsg),
+    Msg(Box<ServerMsg>),
     Scene(Scene),
     Lost,
     /// A frame that makes no sense although the versions agree.
@@ -210,7 +210,7 @@ impl Link {
                     self.ever_online = true;
                     out.push(LinkEvent::Online);
                 }
-                out.push(LinkEvent::Msg(msg));
+                out.push(LinkEvent::Msg(Box::new(msg)));
             }
             // A server that cannot even say hello so that we understand is another version.
             Err(_) if !self.online() => self.outdated(),

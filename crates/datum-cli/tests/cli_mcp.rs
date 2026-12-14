@@ -1237,6 +1237,9 @@ async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
         path: path.collect(),
         face: Some(hit.clone()),
         point: Some(on_bore),
+        node: hit.node,
+        face_index: Some(face),
+        view: None,
     };
     tab.send("a", "this hole must be 10 mm", vec![click]).await;
     let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;

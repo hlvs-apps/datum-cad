@@ -187,6 +187,9 @@ impl Exact {
             path,
             face: Some(f.clone()),
             point: Some(point),
+            node: f.node,
+            face_index: Some(face),
+            view: None,
         }
     }
 

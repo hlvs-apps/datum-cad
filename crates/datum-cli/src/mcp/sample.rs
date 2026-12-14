@@ -141,5 +141,8 @@ pub fn pick() -> PickContext {
             .collect(),
         face: Some(scene.faces[1].clone()),
         point: Some([23.0, 0.0, 5.0]),
+        node: 4,
+        face_index: Some(1),
+        view: None,
     }
 }
