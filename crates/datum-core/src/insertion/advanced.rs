@@ -110,10 +110,29 @@ pub(super) struct Removal {
     pub path: RigidPath,
 }
 
+/// How the search for a path with turns ended without one.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum NoPath {
+    NotSearched,
+    NoneFound,
+    LimitReached,
+}
+
+/// How many stuck parts and groups are searched for a path with turns.
+const MAX_GROUPS: usize = 16;
+
 struct Blocker {
     motion: PathJoint,
     anchor: usize,
     limits: (f64, f64),
+}
+
+/// A bolt, washer or panel nut that is in: both parts it fastens are.
+struct Hardware {
+    /// The member it moves with.
+    owner: usize,
+    members: [usize; 2],
+    solid: Solid,
 }
 
 pub(super) struct RigidAssembly<'a, 'g> {
@@ -122,12 +141,11 @@ pub(super) struct RigidAssembly<'a, 'g> {
     pub present: &'a [bool],
     /// The members earlier maneuvers moved off their seated poses.
     pub moved: &'a [bool],
-    pub budget: &'a rigid_path::Budget,
 }
 
 impl RigidAssembly<'_, '_> {
-    /// The first certified removal, and whether any path was searched for.
-    pub(super) fn withdraw(&self, backend: &mut impl GeometryBackend) -> (Option<Removal>, bool) {
+    /// The first certified removal, or how the search for one ended.
+    pub(super) fn withdraw(&self, backend: &mut impl GeometryBackend) -> Result<Removal, NoPath> {
         let geom = self.geom;
         let present = self.present;
         let groups: Vec<_> = (1..present.len())
@@ -142,11 +160,15 @@ impl RigidAssembly<'_, '_> {
             .filter(|g| !g.iter().any(|&m| self.moved[m]) && free_to_remove(geom, present, g))
             .collect();
         if groups.is_empty() {
-            return (None, false);
+            return Err(NoPath::NotSearched);
         }
-        if self.budget.spent() {
-            return (None, true);
-        }
+        // Each has a work limit of its own: what one spends must not decide, by the order of
+        // the parts, whether another is found.
+        let budgets: Vec<_> = groups
+            .iter()
+            .take(MAX_GROUPS)
+            .map(|_| rigid_path::Budget::one_of(groups.len().min(MAX_GROUPS)))
+            .collect();
         let displaced = self.moved.contains(&true);
         let members: Vec<_> = geom.handles.iter().copied().map(Some).collect();
         let mut hardware = Vec::new();
@@ -160,7 +182,7 @@ impl RigidAssembly<'_, '_> {
         });
         // The hardware is measured at the solved poses only.
         if has_hardware && displaced {
-            return (None, false);
+            return Err(NoPath::NotSearched);
         }
         if has_hardware {
             for item in crate::assembly_collision::spring_hardware(
@@ -171,13 +193,17 @@ impl RigidAssembly<'_, '_> {
                 backend,
             ) {
                 let (Some(owner), Ok(handle)) = (item.owner, item.handle) else {
-                    return (None, false);
+                    return Err(NoPath::NotSearched);
                 };
                 if item.members.iter().all(|&m| present[m]) {
                     let Some(bounds) = super::member_box(backend, handle) else {
-                        return (None, false);
+                        return Err(NoPath::NotSearched);
                     };
-                    hardware.push((owner, (handle, bounds)));
+                    hardware.push(Hardware {
+                        owner,
+                        members: item.members,
+                        solid: (handle, bounds),
+                    });
                 }
             }
         }
@@ -191,9 +217,9 @@ impl RigidAssembly<'_, '_> {
             (1, false),
             (2, false),
         ] {
-            for group in groups.iter().take(16) {
-                if self.budget.spent() {
-                    return (None, true);
+            for (group, budget) in groups.iter().zip(&budgets) {
+                if budget.spent() {
+                    continue;
                 }
                 let Some(mut moving) = solids(geom, group.iter().copied()) else {
                     continue;
@@ -201,8 +227,8 @@ impl RigidAssembly<'_, '_> {
                 moving.extend(
                     hardware
                         .iter()
-                        .filter(|(m, _)| group.contains(m))
-                        .map(|&(_, h)| h),
+                        .filter(|h| group.contains(&h.owner))
+                        .map(|h| h.solid),
                 );
                 let Some(pivot) = rigid_path::center(&moving) else {
                     continue;
@@ -243,8 +269,8 @@ impl RigidAssembly<'_, '_> {
                             bodies.extend(
                                 hardware
                                     .iter()
-                                    .filter(|(m, _)| members.contains(m))
-                                    .map(|&(_, h)| h),
+                                    .filter(|h| members.contains(&h.owner))
+                                    .map(|h| h.solid),
                             );
                             excluded.extend(members);
                             Some(bodies)
@@ -268,8 +294,8 @@ impl RigidAssembly<'_, '_> {
                     fixed.extend(
                         hardware
                             .iter()
-                            .filter(|(m, _)| !excluded.contains(m))
-                            .map(|&(_, h)| h),
+                            .filter(|h| !excluded.contains(&h.owner))
+                            .map(|h| h.solid),
                     );
                     let search = rigid_path::Search {
                         moving: &moving,
@@ -278,7 +304,7 @@ impl RigidAssembly<'_, '_> {
                         joints: &joint_data,
                         pivot,
                         preferred: &axes,
-                        budget: self.budget,
+                        budget,
                     };
                     let began = std::time::Instant::now();
                     let path = search.find(backend, RigidWaypoint::default(), false, seed_only);
@@ -300,13 +326,19 @@ impl RigidAssembly<'_, '_> {
                         continue;
                     };
                     let base = super::group_base(geom, group);
-                    if let Some(bench) = self.bench_order(backend, group, base) {
-                        return (Some(Removal { base, bench, path }), true);
+                    if let Some(bench) = self.bench_order(backend, group, base, &hardware) {
+                        return Ok(Removal { base, bench, path });
                     }
                 }
             }
         }
-        (None, true)
+        Err(
+            if groups.len() > MAX_GROUPS || budgets.iter().any(|b| b.spent()) {
+                NoPath::LimitReached
+            } else {
+                NoPath::NoneFound
+            },
+        )
     }
 
     fn bench_order(
@@ -314,6 +346,7 @@ impl RigidAssembly<'_, '_> {
         backend: &mut impl GeometryBackend,
         group: &[usize],
         base: usize,
+        hardware: &[Hardware],
     ) -> Option<Vec<(usize, Withdrawal)>> {
         let mut present: Vec<_> = (0..self.present.len())
             .map(|m| group.contains(&m))
@@ -324,7 +357,10 @@ impl RigidAssembly<'_, '_> {
                 .iter()
                 .copied()
                 .filter(|&m| present[m] && m != base)
-                .find_map(|m| self.bench_withdrawal(backend, m, &present).map(|w| (m, w)))?;
+                .find_map(|m| {
+                    self.bench_withdrawal(backend, m, &present, hardware)
+                        .map(|w| (m, w))
+                })?;
             present[m] = false;
             bench.push((m, withdrawal));
         }
@@ -332,34 +368,43 @@ impl RigidAssembly<'_, '_> {
     }
 
     /// The first straight way `m` leaves the others of its group on the bench: clear on the
-    /// samples and, like a group's own way in, continuously between them.
+    /// samples and, like a group's own way in, continuously between them. The bolts and nuts
+    /// that fasten the others to each other are in.
     fn bench_withdrawal(
         &self,
         backend: &mut impl GeometryBackend,
         m: usize,
         present: &[bool],
+        hardware: &[Hardware],
     ) -> Option<Withdrawal> {
         let geom = self.geom;
         let body = geom.sboxes[m]?;
+        let others: Vec<(Solid, bool)> = remaining(present, &[m])
+            .map(|o| Some(((geom.handles[o], geom.sboxes[o]?), geom.coax.contains(m, o))))
+            .chain(
+                hardware
+                    .iter()
+                    .filter(|h| h.members.iter().all(|&o| o != m && present[o]))
+                    .map(|h| Some((h.solid, false))),
+            )
+            .collect::<Option<_>>()?;
         (0..geom.cands[m].len())
             .find(|&k| {
                 let way = geom.cands[m][k];
                 way.pre.is_none()
                     && geom.status_exhaustive_along(backend, m, k, present) == Status::Pass
-                    && remaining(present, &[m]).all(|o| {
-                        geom.sboxes[o].is_some_and(|other| {
-                            super::continuous_slide_status(
-                                backend,
-                                geom.handles[m],
-                                &body,
-                                geom.handles[o],
-                                &other,
-                                way.axis,
-                                way.retraction,
-                                super::PRESS_FIT_ALLOWANCE,
-                                geom.coax.contains(m, o),
-                            ) == Status::Pass
-                        })
+                    && others.iter().all(|&((other, bounds), coaxial)| {
+                        super::continuous_slide_status(
+                            backend,
+                            geom.handles[m],
+                            &body,
+                            other,
+                            &bounds,
+                            way.axis,
+                            way.retraction,
+                            super::PRESS_FIT_ALLOWANCE,
+                            coaxial,
+                        ) == Status::Pass
                     })
             })
             .map(|k| (geom.cands[m][k].axis, None))

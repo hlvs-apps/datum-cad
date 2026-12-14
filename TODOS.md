@@ -695,6 +695,16 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   fastenings._
   _Source: issue #28, the carry (2026-12-11)._
 
+- **[P2] A straight withdrawal does not meet the bolts already in**  
+  **Priority:** P2  
+  The located insertion search sweeps a part against the other parts, not against bolts,
+  washers and panel nuts. A cover with a 9.4 mm hole is ORDERED sliding in over an M3 head
+  (5.5 mm) that stands in its way, also before the path search was added. The path search
+  itself and its bench steps do count them (`insertion/advanced.rs`, `bench_bolt.datum`), and
+  so do the spring search's groups.  
+  _Fix: sweep every straight candidate against the hardware whose two parts are in._  
+  _Source: path search /ship review, second pass (2026-12-14)._
+
 - **[P2] A rail stop is found on the centred axial path only**  
   **Priority:** P2  
   `retention.rs` `axial_sweep` (code from main) treats a hit on the centred axial path as a

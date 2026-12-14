@@ -71,8 +71,15 @@ pub(super) struct Budget(std::cell::Cell<usize>);
 
 impl Budget {
     /// The two-bend shaft of `cli_rigid_paths` takes about two thirds of it.
+    const FULL: usize = 400_000;
+
     pub(super) fn full() -> Self {
-        Self(std::cell::Cell::new(400_000))
+        Self(std::cell::Cell::new(Self::FULL))
+    }
+
+    /// The limit of one of `n` searches: a full one each for two, the same together for more.
+    pub(super) fn one_of(n: usize) -> Self {
+        Self(std::cell::Cell::new(Self::FULL * 2 / n.max(2)))
     }
 
     pub(super) fn spent(&self) -> bool {
@@ -517,7 +524,7 @@ impl Search<'_> {
                     use crate::collide::{judge_quick, Quick, Verdict};
                     let a = a.moved(&at);
                     if !self.budget.take(1, pair, meshes)
-                        || matches!(judge_quick(&a, b, 0.0, 0.0), Quick::Done(Verdict::Apart(_)))
+                        || matches!(judge_quick(&a, b, 0.0, 0.1), Quick::Done(Verdict::Apart(_)))
                     {
                         return false;
                     }

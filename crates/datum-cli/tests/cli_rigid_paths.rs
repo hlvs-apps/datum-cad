@@ -198,3 +198,30 @@ fn a_hook_keeper_does_not_slide_in_without_its_spring() {
     let out = assemble(&fixture("hook_keeper.datum"), 3);
     assert!(!out.contains("ORDERED: a collision-free"), "{out}");
 }
+
+// Value: protects=the bench steps of a group meet the bolts already put in there: a cover that
+// would slide into a bolt's head is no order; fails_when=only the group's parts are checked
+// ("Bolt `b` to `a`", then "Bond `c` to `a`" through the head, exit 0); why_new=it did;
+// seam=none; no_claim=putting the bolt in last.
+#[test]
+fn a_cover_does_not_slide_into_a_bolt_on_the_bench() {
+    let out = assemble(&fixture("bench_bolt.datum"), 1);
+    assert!(out.contains("NO-ORDER: "), "{out}");
+}
+
+// Value: protects=two parts stuck at once: the order they are listed in does not decide whether
+// the one that can leave is found; fails_when=they share one work limit and the first spends it;
+// why_new=it did; seam=none; no_claim=more than two at once (they share the same total).
+#[test]
+fn the_order_of_stuck_parts_does_not_decide_the_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let small_first = std::fs::read_to_string(fixture("stuck_pair.datum")).unwrap();
+    let key_first = small_first.replace("(frame, small, key)", "(frame, key, small)");
+    assert_ne!(small_first, key_first);
+    for src in [small_first, key_first] {
+        let path = dir.path().join("pair.datum");
+        std::fs::write(&path, &src).unwrap();
+        let out = assemble(&path, 0);
+        assert!(out.contains("Guide `key` through these poses"), "{out}");
+    }
+}

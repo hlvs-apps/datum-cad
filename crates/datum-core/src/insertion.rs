@@ -1676,26 +1676,23 @@ fn solve_order_located_on(
                 }
             }
         }
-        // Each part that is stuck gets a full work limit of its own.
-        let rigid_budget = rigid_path::Budget::full();
-        let mut path_searched = false;
+        let mut no_path = advanced::NoPath::NotSearched;
         if chain.is_empty() && unapplied.is_none() {
             let mark = backend.arena_mark();
             let moved: Vec<bool> = (0..n)
                 .map(|m| maneuvers.iter().any(|mv| mv.members.contains(&m)))
                 .collect();
-            let (found, searched) = advanced::RigidAssembly {
+            let found = advanced::RigidAssembly {
                 geom: &geom,
                 solved,
                 present: &present,
                 moved: &moved,
-                budget: &rigid_budget,
             }
-            .withdraw(backend);
-            path_searched = searched;
+            .withdraw(backend)
+            .map_err(|why| no_path = why);
             if let Err(e) = backend.arena_truncate(mark) {
                 unapplied = Some(e.message);
-            } else if let Some(advanced::Removal { base, bench, path }) = found {
+            } else if let Ok(advanced::Removal { base, bench, path }) = found {
                 if !bench.is_empty() {
                     let members = std::iter::once(base)
                         .chain(bench.iter().rev().map(|(m, _)| *m))
@@ -1772,12 +1769,12 @@ fn solve_order_located_on(
                     "no insertion order: parts {} are trapped — none can be withdrawn along a \
                      mate axis without colliding with the others{}{}",
                     member_list(&remaining),
-                    match (path_searched, rigid_budget.spent()) {
-                        (false, _) => "",
-                        (true, false) => {
+                    match no_path {
+                        advanced::NoPath::NotSearched => "",
+                        advanced::NoPath::NoneFound => {
                             ", and a bounded search for a path with turns found no way out"
                         }
-                        (true, true) => {
+                        advanced::NoPath::LimitReached => {
                             ", and the search for a path with turns reached its work limit without \
                              finding a way out"
                         }
