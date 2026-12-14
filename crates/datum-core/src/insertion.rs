@@ -399,6 +399,10 @@ pub struct InsertionOrder {
     /// home through its closing stroke by the guides of its coils. In [`Self::order`] the
     /// closing member stands right before its carriers. Empty when none was needed.
     pub carries: Vec<Carry>,
+    /// The pose the parts are put together in when that is not the pose the deliverable is
+    /// emitted at, and the motion from there ([`crate::mounting_pose`]): the directions and
+    /// paths above are those of that pose. `None`: the emitted pose.
+    pub mounting_pose: Option<crate::mounting_pose::MountingPose>,
 }
 
 /// One carry of the mounting order (see [`InsertionOrder::carries`]): `closer` goes in to
@@ -624,6 +628,7 @@ fn fold_untraced(
         spring_steps: Vec::new(),
         subassemblies: Vec::new(),
         carries: Vec::new(),
+        mounting_pose: None,
     }
 }
 
@@ -654,6 +659,7 @@ fn solve_order_legacy(
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
+            mounting_pose: None,
         };
     }
 
@@ -697,6 +703,7 @@ fn solve_order_legacy(
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
+                mounting_pose: None,
             };
         }
     };
@@ -734,6 +741,7 @@ fn solve_order_legacy(
                     spring_steps: Vec::new(),
                     subassemblies: Vec::new(),
                     carries: Vec::new(),
+                    mounting_pose: None,
                 };
             }
         }
@@ -767,6 +775,7 @@ fn solve_order_legacy(
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
+                mounting_pose: None,
             };
         }
     };
@@ -833,6 +842,7 @@ fn solve_order_legacy(
                 spring_steps: Vec::new(),
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
+                mounting_pose: None,
             };
         }
 
@@ -907,6 +917,7 @@ fn solve_order_legacy(
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
+            mounting_pose: None,
         };
     }
 }
@@ -989,6 +1000,7 @@ fn solve_order_located_on(
         spring_steps: Vec::new(),
         subassemblies: Vec::new(),
         carries: Vec::new(),
+        mounting_pose: None,
     };
     let hinges = crate::part_plan::hinge_prints(design, graph);
     if !hinges.is_empty() {
@@ -1531,6 +1543,7 @@ fn solve_order_located_on(
                 spring_steps: Vec::new(),
                 subassemblies,
                 carries: Vec::new(),
+                mounting_pose: None,
             };
         }
         // The first clear LEAF in member order, else the first clear member.
@@ -1809,6 +1822,7 @@ fn solve_order_located_on(
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
+            mounting_pose: None,
         };
     }
 }

@@ -45,6 +45,7 @@ pub(crate) fn order(
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
+            mounting_pose: None,
         },
         Err(d) => InsertionOrder {
             outcome: if d.severity == Severity::Error {
@@ -64,6 +65,7 @@ pub(crate) fn order(
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
+            mounting_pose: None,
         },
     }
 }

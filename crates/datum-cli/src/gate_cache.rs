@@ -65,7 +65,7 @@ use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 5;
+pub const CACHE_FORMAT_VERSION: u32 = 6;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -269,6 +269,20 @@ struct OrderRec {
     /// The carries ([`datum_core::insertion::Carry`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     carries: Vec<CarryRec>,
+    /// The pose the parts are put together in ([`datum_core::mounting_pose::MountingPose`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mounting_pose: Option<MountingPoseRec>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MountingPoseRec {
+    emitted: Option<usize>,
+    joint: usize,
+    at: u64,
+    to: u64,
+    member: usize,
+    direction: [u64; 3],
+    redrawn: Vec<usize>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -557,6 +571,15 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         center_coils: c.center_coils,
                     })
                     .collect(),
+                mounting_pose: o.mounting_pose.as_ref().map(|p| MountingPoseRec {
+                    emitted: p.emitted,
+                    joint: p.joint,
+                    at: p.at.to_bits(),
+                    to: p.to.to_bits(),
+                    member: p.member,
+                    direction: vec_bits(p.direction),
+                    redrawn: p.redrawn.clone(),
+                }),
                 rigid_paths: o
                     .rigid_paths
                     .iter()
@@ -748,6 +771,17 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         center_coils: c.center_coils,
                     })
                     .collect(),
+                mounting_pose: o
+                    .mounting_pose
+                    .map(|p| datum_core::mounting_pose::MountingPose {
+                        emitted: p.emitted,
+                        joint: p.joint,
+                        at: f64::from_bits(p.at),
+                        to: f64::from_bits(p.to),
+                        member: p.member,
+                        direction: vec_of_bits(p.direction),
+                        redrawn: p.redrawn,
+                    }),
                 rigid_paths: o
                     .rigid_paths
                     .into_iter()
@@ -1248,6 +1282,15 @@ mod tests {
                         carrier_groups: vec![vec![2, 4], vec![3]],
                         center_coils: true,
                     }],
+                    mounting_pose: Some(datum_core::mounting_pose::MountingPose {
+                        emitted: Some(1),
+                        joint: 4,
+                        at: -0.0,
+                        to: tight,
+                        member: 2,
+                        direction: [0.0, tight, -1.0],
+                        redrawn: vec![5],
+                    }),
                     rigid_paths: std::collections::BTreeMap::from([(
                         1,
                         datum_core::insertion::RigidPath {
@@ -1297,6 +1340,7 @@ mod tests {
             v.orders[0].1.fastener_paths
         );
         assert_eq!(back.orders[0].1.rigid_paths, v.orders[0].1.rigid_paths);
+        assert_eq!(back.orders[0].1.mounting_pose, v.orders[0].1.mounting_pose);
         // A path with more joints than its poses have coordinates is no entry.
         let mut damaged: Entry = serde_json::from_slice(&json).unwrap();
         let joints = &mut damaged.orders[0].rigid_paths[0].joints;

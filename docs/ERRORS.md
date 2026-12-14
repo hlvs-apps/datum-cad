@@ -3227,9 +3227,33 @@ stroke or approach that collides
 breaks these rules ("more than 1 closing member would have to be held at once", "printed
 coil guide must be fixed to the first seat when the held closing member is released").
 
+A deliverable emitted OFF its end stops (a yoke lifted to check the clearances there) is not
+judged in that pose alone. When the search finds no order there, datum looks for the pose it is
+put together in, one `slide` / `rail` with an `at` away:
+
+- another `emit` of the same machine: the same parts made the same way, the same joints at the
+  same places and the same springs, whose slide or rail reaches this pose inside its range.
+  Parts marked `reference(…)` may look different, since they are drawn for one pose; imported
+  parts may not;
+- else this deliverable with its own slide or rail set back to the end its springs push it to,
+  inside its range (for a printed coil that another part guides).
+
+The order is verified in that pose and the report says so ("put together as emitted pose #1, the
+same machine, …; then #1 moves 1 mm down (−Z) along its guides into this pose"; poses are numbered
+like the report's `Springs in emitted pose #N` lines, in `emit` order without purchased parts).
+The motion check of that pose sweeps the move, so a collision there still fails the run. It meets
+the reference parts as that pose draws them. When this pose draws one differently and its own
+slide range does not cover the move, the report names it ("NOT checked on the way: the reference
+geometry #4, …"): look at that part yourself.
+
+A W0832 that says a guide "does not touch" the closing member of a pose off its stops means
+neither pose was found or proven: the slide's range may end before the stops, as it does in a
+pose whose reference geometry is drawn for one height.
+
 **Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
 and secure the closing member before releasing the preload hold — or, for a held
-closing member, give it end stops that bear on it in the finished pose. For a supported axial
+closing member, give it end stops that bear on it in the finished pose. For a pose off its stops,
+let the slide's range reach them, or `emit` the machine resting on them in the same program. For a supported axial
 carriage, provide a bonded stop with a finished contact face at the opening end of
 the rail and install it while holding preload. Hook-on requires a common removable keeper
 and an unobstructed slide. Strip and O-ring closure require a straight axial path. A

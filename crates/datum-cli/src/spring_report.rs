@@ -16,6 +16,7 @@ use datum_core::ride_assembly::note;
 use datum_core::spring::SpringBindings;
 use datum_core::spring_pose::Effort;
 
+use crate::mounting_pose::Orders;
 use crate::verdict_cache::{Hit, Prefill, Unit};
 
 static INDETERMINATE_ALLOWED: AtomicBool = AtomicBool::new(false);
@@ -73,6 +74,8 @@ pub(crate) fn check_roots(
     if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
         return Status::Pass;
     }
+    let orders = mounting.map(|(joints, gate)| Orders::new(design, roots, joints, gate));
+    let orders = orders.as_ref();
     let mut seen = std::collections::BTreeSet::new();
     let roots: Vec<Option<ShapeId>> = if roots.is_empty() {
         vec![None]
@@ -128,7 +131,7 @@ pub(crate) fn check_roots(
             }
             measured = true;
             let check = || {
-                measure_root(design, i, root, mounting, lanes)
+                measure_root(design, i, root, orders, lanes)
                     .map_or(Status::Pass, |check| check.report(source, several))
             };
             let s = match &units[n] {
@@ -142,7 +145,7 @@ pub(crate) fn check_roots(
     // Measured at once (printing nothing but profile lines: a measurement that printed more
     // stores no report, which would lack it), then reported in root order. Captured only when
     // a report may be stored.
-    let measure = || measure_roots(design, &todo, mounting, threads, lanes);
+    let measure = || measure_roots(design, &todo, orders, threads, lanes);
     let (measured, storable) = if units.iter().any(Option::is_some) {
         let (measured, printed) = crate::verdict_cache::capture(measure);
         (measured, printed.is_some_and(|p| p.is_empty()))
@@ -269,7 +272,7 @@ struct SettledRetention {
 fn measure_roots<'d>(
     design: &'d Design,
     roots: &[(usize, Option<ShapeId>)],
-    mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
+    mounting: Option<&Orders<'_>>,
     threads: usize,
     lanes: bool,
 ) -> Vec<Option<RootCheck<'d>>> {
@@ -350,7 +353,7 @@ fn has_report(scoped: &Design, springs: &SpringCollisionReport, motion: &MotionR
 
 /// The gate's insertion order of root `root` over `graph` (the scope proven for exactly that
 /// deliverable), when the gate solved one.
-fn gate_order<'a>(
+pub(crate) fn gate_order<'a>(
     scopes: &[datum_core::joint::JointScope],
     orders: &'a [(usize, InsertionOrder)],
     root: Option<ShapeId>,
@@ -381,7 +384,7 @@ fn measure_root<'d>(
     design: &'d Design,
     i: usize,
     root: Option<ShapeId>,
-    mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
+    mounting: Option<&Orders<'_>>,
     lanes: bool,
 ) -> Option<RootCheck<'d>> {
     let scoped = joint::scoped_design(design, root);
@@ -400,19 +403,14 @@ fn measure_root<'d>(
         measure_spring_collisions(&scoped, &graph, &mut datum_core::geom::StubBackend::new());
     step("spring collisions", t0);
     // The mounting order (with the gate's `mounting`): the gate's own order of this
-    // deliverable, else searched on the check view.
-    let cached =
-        mounting.and_then(|(joints, orders)| gate_order(&joints.scopes, orders, root, &graph));
-    let search = |joints: &JointReport| {
+    // deliverable, else searched on the check view and settled (`mounting_pose`).
+    let cached = mounting.and_then(|orders| orders.gate_order(root, &graph));
+    let search = |orders: &Orders<'_>| {
         let t0 = Stamp::now();
-        let solved = assembly::solve(&scoped, &graph);
-        let joints = joints.for_deliverable(root, i == 0);
-        let order = crate::insertion_order_with(
-            &check,
-            &graph,
-            &solved,
-            &crate::uncertified_joints(&joints),
-        );
+        let order = orders.order(i, || {
+            let solved = assembly::solve(&scoped, &graph);
+            crate::insertion_order_with(&check, &graph, &solved, &orders.uncertified(i))
+        });
         step("mounting order", t0);
         order
     };
@@ -423,10 +421,10 @@ fn measure_root<'d>(
     // fresh backend exactly what it computes on a shared one, so the order is the one searched
     // after the motion check. Without `lanes`: after it, on this thread.
     let reported = !springs.poses.is_empty() || !springs.diagnostics.is_empty();
-    let lane_joints = mounting.filter(|_| reported && cached.is_none());
+    let lane_orders = mounting.filter(|_| reported && cached.is_none());
     let (motion, order, retention) = std::thread::scope(|scope| {
         let mut lane = crate::phases::Lane::new(lanes);
-        let searched = lane_joints.map(|(joints, _)| lane.add(move || search(joints)));
+        let searched = lane_orders.map(|orders| lane.add(move || search(orders)));
         lane.start(scope, &format!("datum-springs-order-{}", i + 1));
         let t0 = Stamp::now();
         let motion = crate::motion_report(&check, &scoped, &graph, lanes);
@@ -437,7 +435,7 @@ fn measure_root<'d>(
         let order = match (searched, cached) {
             (Some(job), _) => Some(job.get()),
             (None, Some(order)) => Some(order.clone()),
-            (None, None) => mounting.map(|(joints, _)| search(joints)),
+            (None, None) => mounting.map(search),
         };
         let t0 = Stamp::now();
         let retention = settled_retention(&scoped, &graph, &motion, mounting.is_some());
@@ -540,6 +538,9 @@ impl RootReport<'_> {
                 status = Status::Indeterminate;
             }
         }
+        if let Some(order) = self.order.filter(|o| o.mounting_pose.is_some()) {
+            println!("mounting order: {}", order.detail);
+        }
         joint::worst(
             status,
             render(self.scoped, source, self.springs, self.motion, self.order),
@@ -610,7 +611,8 @@ pub(crate) struct Assembled<'a> {
 /// on equal inputs (the design scoped to the same root, its graph and check view; the motion
 /// check; the settled retention proofs; the springs measured on the finished design; the
 /// mounting search with the same uncertified joints), or an equal value (the gate's order, an
-/// empty spring report). Anything else stores nothing (`check_roots` then measures). Rendered
+/// empty spring report). Both settle an order the same way over the same emitted roots
+/// ([`Orders`]). Anything else stores nothing (`check_roots` then measures). Rendered
 /// silently: the assembly's own report is unchanged.
 pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
     let Some(p) = Prefill::take() else {
@@ -1147,16 +1149,20 @@ mod tests {
             .collect();
         assert_eq!(roots.len(), 3);
         let joints = datum_core::joint::JointReport::default();
-        for mounting in [None, Some((&joints, &[][..]))] {
+        let shapes: Vec<_> = roots.iter().filter_map(|&(_, root)| root).collect();
+        // Its own store per run: every run searches every order again.
+        let store = |on: bool| on.then(|| super::Orders::new(&design, &shapes, &joints, &[]));
+        for mounting in [false, true] {
             // In turn, on one fresh thread (a fresh check backend, like the first root's).
             let in_turn = std::thread::scope(|scope| {
                 std::thread::Builder::new()
                     .stack_size(crate::COMPILE_STACK_BYTES)
                     .spawn_scoped(scope, || {
+                        let orders = store(mounting);
                         let checks: Vec<_> = roots
                             .iter()
                             .map(|&(i, root)| {
-                                super::measure_root(&design, i, root, mounting, false)
+                                super::measure_root(&design, i, root, orders.as_ref(), false)
                             })
                             .collect();
                         format!("{checks:?}")
@@ -1168,12 +1174,12 @@ mod tests {
             assert!(in_turn.contains("index: 2"), "every root measured");
             assert_eq!(
                 in_turn.contains("order: Some("),
-                mounting.is_some(),
+                mounting,
                 "the mounting order with the gate's mounting only"
             );
             assert_eq!(
                 in_turn.contains("retention: Some("),
-                mounting.is_some(),
+                mounting,
                 "the settled retention with the gate's mounting only"
             );
             // 1: this thread alone; 2: a worker measures two roots in turn on one backend;
@@ -1181,15 +1187,14 @@ mod tests {
             // its own lane beside the motion check, and without.
             for threads in 1..=4 {
                 for lanes in [true, false] {
+                    let orders = store(mounting);
                     let pooled = format!(
                         "{:?}",
-                        super::measure_roots(&design, &roots, mounting, threads, lanes)
+                        super::measure_roots(&design, &roots, orders.as_ref(), threads, lanes)
                     );
                     assert_eq!(
-                        pooled,
-                        in_turn,
-                        "threads: {threads}, lanes: {lanes}, mounting: {}",
-                        mounting.is_some()
+                        pooled, in_turn,
+                        "threads: {threads}, lanes: {lanes}, mounting: {mounting}"
                     );
                 }
             }

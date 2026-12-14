@@ -1785,6 +1785,182 @@ fn fastened_guides_go_in_as_a_preassembled_carrier_group() {
     assert!(err.contains("W0832"), "{err}");
 }
 
+const TWO_POSES: &str = include_str!("fixtures/spring_two_poses.datum");
+
+/// The pressed pose's slide held to a hair below its height, as a pose whose reference geometry
+/// is drawn for one height must be.
+fn pinned() -> String {
+    let src = TWO_POSES.replace(
+        "    } else {\n        slide(guide, bush, -2mm, 0mm, at);",
+        "    } else {\n        slide(guide, bush, at, at + 0.001mm, at);",
+    );
+    assert_ne!(src, TWO_POSES);
+    src
+}
+
+/// `src` without its resting pose.
+fn pressed_alone(src: &str) -> String {
+    let alone = src
+        .replace("    let resting = machine(0mm);\n", "")
+        .replace("    emit resting;\n", "");
+    assert!(alone != src && !alone.contains("resting;"));
+    alone
+}
+
+/// `datum <command>` on `src`: its exit code and output.
+fn datum(command: &str, src: &str) -> (Option<i32>, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("poses.datum");
+    std::fs::write(&path, src).unwrap();
+    let mut run = Command::new(env!("CARGO_BIN_EXE_datum"));
+    run.env("DATUM_GATE_CACHE", "off").arg(command).arg(&path);
+    if command == "export" {
+        run.arg("-o").arg(dir.path().join("out"));
+    }
+    let out = run.output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+// Value: protects=one spring machine emitted at two poses of its slide is proven at BOTH, in
+// every command and emit order: the pose off the stops is put together as the resting one and
+// moved; fails_when=the mounting search of the pressed pose stands alone, so `verify` exits 3
+// and `export` writes nothing (a single-pose test passes meanwhile); why_new=issue #28: the
+// Hochhaus-Verschalung's lifted pose, its slide pinned because the string is drawn for that
+// height; seam=`mounting_pose::settle` in `Orders` (assembly, verify, export); no_claim=poses
+// two slides apart.
+#[test]
+fn a_spring_machine_emitted_at_two_poses_of_its_slide_is_proven_at_both() {
+    let pinned = pinned();
+    let order = |resting: usize| {
+        format!(
+            "put together as emitted pose #{resting}, the same machine, whose insertion order is \
+             verified; then #1 moves 1 mm down (−Z) along its guides into this pose (swept by \
+             the motion check of emitted pose #{resting})"
+        )
+    };
+    // Pinned to its height, nothing sweeps the pressed pose past its own gauge: that is said.
+    let unchecked = "NOT checked on the way: the reference geometry #4, drawn differently for \
+                     this pose";
+    for (src, caveat) in [(TWO_POSES, false), (&*pinned, true)] {
+        let (code, out, err) = datum("verify", src);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        assert!(
+            out.contains(&format!("mounting order: {}", order(1))),
+            "{out}"
+        );
+        assert_eq!(out.contains(unchecked), caveat, "{out}");
+        assert!(!err.contains("W0832"), "{err}");
+    }
+    let (code, out, err) = datum("export", &pinned);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+
+    let (code, out, err) = datum("assembly", &pinned);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert_eq!(
+        out.matches("#1 is carried in on #2, #3").count(),
+        1,
+        "{out}"
+    );
+    assert!(out.contains(&format!("ORDERED: {}", order(1))), "{out}");
+    assert!(
+        out.contains(
+            "1. Put the parts together as emitted pose #1: it is the same machine, and its \
+             mounting instructions are the verified ones.\n\
+             2. Move `lid` 1 mm down (−Z) along its guides, into the emitted pose. NOT checked \
+             on the way: the reference geometry `gauge`, drawn differently for this pose.\n"
+        ),
+        "{out}"
+    );
+
+    let reversed = pinned.replace(
+        "    emit resting;\n    emit pressed;",
+        "    emit pressed;\n    emit resting;",
+    );
+    assert_ne!(reversed, pinned);
+    let (code, out, err) = datum("verify", &reversed);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(out.contains(&order(2)), "{out}");
+}
+
+// Value: protects=a machine emitted only OFF its stops is searched on its stops, and the
+// instructions end with the motion into the emitted pose; fails_when=the carry is judged at the
+// pressed pose (W0832), or the steps leave the lid on its stops; why_new=issue #28 asks for the
+// closing member's home pose; seam=`mounting_pose::home` and `mounting::in_mounting_pose`;
+// no_claim=stops out of the slide's declared range (the next test).
+#[test]
+fn a_machine_emitted_off_its_stops_is_put_together_on_them() {
+    let (out, err) = assemble(&pressed_alone(TWO_POSES), 0);
+    assert!(
+        verdict(&out).starts_with("ORDERED: put together with slide #")
+            && verdict(&out).contains(" set back to 0 mm, its end stop: ")
+            && verdict(&out).contains("#1 is carried in on #2, #3"),
+        "{out}"
+    );
+    let steps = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    let carried = steps.find("short of its place").unwrap();
+    let moved = steps
+        .find("Move `lid` 1 mm down (−Z) along its guides, into the emitted pose.")
+        .unwrap();
+    assert!(carried < moved, "{steps}");
+    assert!(!err.contains("W0832"), "{err}");
+}
+
+// Value: protects=a pose off its stops passes only on a PROVEN way there; fails_when=a pinned
+// pose passes with no resting pose beside it, takes the order of a resting pose that has none,
+// or the run passes although the travel between the two poses collides; why_new=issue #28;
+// seam=`mounting_pose::settle`, the resting pose's motion sweep; no_claim=which refusal of the
+// resting pose's own search is reported.
+#[test]
+fn a_pose_off_its_stops_needs_a_proven_way_there() {
+    let pinned = pinned();
+    let (code, out, err) = datum("verify", &pressed_alone(&pinned));
+    assert_eq!(code, Some(3), "{out}\n{err}");
+    assert!(
+        err.contains("W0832") && !out.contains("mounting order:"),
+        "{out}\n{err}"
+    );
+
+    // A square shoulder in the loaded turns: the resting pose itself has no proven order.
+    let shoulder = ["15mm", "45mm"].iter().enumerate().fold(pinned.clone(), |s, (i, x)| {
+        let r = i + 1;
+        let t = s
+            .replace(
+                &format!("let shank{r} = move(cylinder(16.3mm, 17.5mm, datum_z()), {x}, 15mm, 0.5mm);"),
+                &format!("let shank{r} = move(cylinder(16.3mm, 14.5mm, datum_z()), {x}, 15mm, 3.5mm);"),
+            )
+            .replace(
+                &format!("let rod{r} = fuse(shank{r}, "),
+                &format!("let rod{r} = fuse(shank{r}, move(cylinder(14mm, 3.01mm, datum_z()), {x}, 15mm, 0.5mm), "),
+            )
+            .replace(
+                &format!("let s{r} = move(cylinder(17mm, 18mm, datum_z()), {x}, 15mm, 0.5mm);"),
+                &format!("let s{r} = move(cylinder(17mm, 15mm, datum_z()), {x}, 15mm, 3.5mm);"),
+            );
+        assert_ne!(t, s);
+        t
+    });
+    let (code, out, err) = datum("verify", &shoulder);
+    assert_eq!(code, Some(3), "{out}\n{err}");
+    assert!(
+        err.contains("square shoulder") && !out.contains("mounting order:"),
+        "{out}\n{err}"
+    );
+
+    // The gauge drawn for the resting pose stands 0.4 mm under the lid, in its way down.
+    let blocked = pinned.replace("pick(at, 0mm, 2mm)", "pick(at, 8.6mm, 2mm)");
+    assert_ne!(blocked, pinned);
+    let (code, out, err) = datum("verify", &blocked);
+    assert_eq!(code, Some(1), "{out}\n{err}");
+    assert!(out.contains("`lid` and `gauge` collide"), "{out}");
+}
+
 #[test]
 fn continuous_second_leg_distinguishes_a_box_overlap_from_a_spring_hit() {
     use datum_core::discharge::Status;

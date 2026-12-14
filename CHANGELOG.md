@@ -23,6 +23,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   The instructions say so. The 228-part Hochhaus-Verschalung with chamfered
   legs now gets a complete verified order (exit 0). With square steps it stays
   INDETERMINATE.
+- A spring machine can be emitted off its end stops, such as a yoke lifted to
+  check the clearances there, and still be proven mountable. datum verifies the
+  order where the parts really go together: in another emitted pose of the same
+  machine, or with the slide set back to its stop. The report names that pose and
+  the instructions end with the move from it. A `reference(…)` part drawn
+  differently for the two poses is named when nothing checks the move past it.
+  Before, `datum verify` ended with exit 3 and `datum export` wrote nothing
+  without `--allow-indeterminate`.
 
 ### Changed
 

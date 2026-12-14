@@ -3322,7 +3322,13 @@ diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite
   the coils to be kept centred within 0.1 mm), hardware in a guide's threading path, or a carry
   not tried in a state (a relaxed leaf standing, hardware between two of the carried units or
   to a part outside them) leaves it unproven (`W0832`), as does anything else not proven either
-  way. General coupled travel and unsupported assembly paths can remain indeterminate.
+  way. A machine emitted OFF the stops its springs press it onto (a yoke lifted to check the
+  clearances there) is put together on them: as another emitted pose of the same machine (the
+  same parts, joints and springs) whose driven slide or rail reaches this pose inside its
+  range, else with its own driven slide or rail set back to its end stop. The report names that
+  pose, and the mounting instructions end with the move from it. The motion check of the pose the
+  parts go together in sweeps that move, with the `reference(…)` parts as that pose draws them;
+  one drawn differently here is named as not checked on the way. General coupled travel and unsupported assembly paths can remain indeterminate.
 - **Writes.** `build -o`, `assembly -o`, `export` and Fusion export gate on the
   spring and statics proofs and their obligations. A failure exits 1 before writing. An undecided
   check exits 3 and writes only with `--allow-indeterminate`, still exiting 3.

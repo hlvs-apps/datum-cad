@@ -137,6 +137,9 @@ pub fn instructions(
     solved: &SolveResult,
     order: &InsertionOrder,
 ) -> Mounting {
+    if let Some(pose) = &order.mounting_pose {
+        return in_mounting_pose(design, graph, order, pose);
+    }
     let names = crate::assembly::member_display_names(design, graph);
     // A named part shows its name beside its member name (LANGUAGE.md §7.5).
     let name = |m: usize| -> String {
@@ -873,6 +876,50 @@ pub fn instructions(
         }
         steps.push(out);
     }
+    Mounting { steps }
+}
+
+/// The instructions of a deliverable put together in another pose than the emitted one: the
+/// steps of that pose (another emitted pose's are listed with it), then the motion from there.
+fn in_mounting_pose(
+    design: &Design,
+    graph: &AssemblyGraph,
+    order: &InsertionOrder,
+    pose: &crate::mounting_pose::MountingPose,
+) -> Mounting {
+    let names = crate::assembly::member_display_names(design, graph);
+    let member = match (names.get(pose.member), graph.parts.get(pose.member)) {
+        (Some(n), Some(p)) => crate::assembly::labelled(design, p.shape, n),
+        _ => format!("part #{}", pose.member),
+    };
+    let mut steps = match pose.emitted {
+        Some(number) => vec![format!(
+            "Put the parts together as emitted pose #{number}: it is the same machine, and its \
+             mounting instructions are the verified ones."
+        )],
+        None => {
+            let back = crate::mounting_pose::set_back(design, pose.joint, pose.at);
+            let solved = crate::assembly::solve(&back, graph);
+            let order = InsertionOrder {
+                mounting_pose: None,
+                ..order.clone()
+            };
+            instructions(&back, graph, &solved, &order).steps
+        }
+    };
+    let mut line = format!(
+        "Move `{member}` {}, into the emitted pose.",
+        pose.travel_words()
+    );
+    let named = |m: usize| {
+        names
+            .get(m)
+            .map_or_else(|| format!("#{m}"), |n| format!("`{n}`"))
+    };
+    if let Some(words) = pose.unchecked_words(&named) {
+        line.push_str(&format!(" {words}."));
+    }
+    steps.push(line);
     Mounting { steps }
 }
 
