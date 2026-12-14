@@ -26,10 +26,20 @@ pub enum Place {
 
 /// Where `p`, a point of the surface of `face`, lies.
 pub fn place(model: &Model, face: u32, p: Vec3) -> Place {
+    match look(model, face, p) {
+        Ok(place) => place,
+        // Right on the border as it is drawn, so neither here nor there. A little on towards the
+        // true one is as good.
+        Err(on) => look(model, face, on).unwrap_or(Place::Unsure),
+    }
+}
+
+/// `Err`: look there instead.
+fn look(model: &Model, face: u32, p: Vec3) -> Result<Place, Vec3> {
     let scene = &model.scene;
     let surface = scene.faces.get(face as usize).map(|f| &f.surface);
     let Some(up) = surface.and_then(|s| exact::normal(s, p)) else {
-        return Place::Unsure;
+        return Ok(Place::Unsure);
     };
     let mut within = is_drawn(model, face, p, up);
     // What counts is the way along the face.
@@ -43,20 +53,18 @@ pub fn place(model: &Model, face: u32, p: Vec3) -> Place {
             continue;
         }
         match on_edge(model, *edge, p) {
-            Some(q) if length(sub(q, p)) <= ON => return Place::Within,
-            // Right on the border as it is drawn, so neither here nor there. A little on towards the
-            // true one is as good.
-            Some(q) if away < 1e-6 => return place(model, face, lerp(p, q, 0.1)),
+            Some(q) if length(sub(q, p)) <= ON => return Ok(Place::Within),
+            Some(q) if away < 1e-6 => return Err(lerp(p, q, 0.1)),
             // Between the border as it is drawn and as it is.
             Some(q) => within ^= dot(flat(drawn), flat(q)) < 0.0,
-            None if away <= DRAWN => return Place::Unsure,
+            None if away <= DRAWN => return Ok(Place::Unsure),
             None => {}
         }
     }
-    match within {
+    Ok(match within {
         true => Place::Within,
         false => Place::Beside,
-    }
+    })
 }
 
 /// The point of the borders of `face` nearest to `p`, as exactly as it is known here.

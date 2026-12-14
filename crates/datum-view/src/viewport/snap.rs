@@ -850,9 +850,13 @@ impl Search<'_> {
                 continue;
             };
             if self.snaps.has(SnapKind::Perpendicular) {
+                // Where the cut ends the edge it has no foot, though it may have one beyond.
+                let cut = picker.shown.cut;
+                let there = |p: &Vec3| cut.is_none_or(|c| c.height(*p) < -c.eps);
                 let feet: Vec<Vec3> = match &e.curve {
                     Curve::Other { .. } => {
-                        (mine.iter().filter_map(|n| foot_between(n.a, n.b, from))).collect()
+                        let feet = mine.iter().filter_map(|n| foot_between(n.a, n.b, from));
+                        feet.filter(there).collect()
                     }
                     // Near the pointer, or on the far side of it.
                     _ => vec![mine[0].at],

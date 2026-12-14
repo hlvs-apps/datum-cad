@@ -195,6 +195,19 @@ impl Shown {
         replies.into_iter().map(|r| r.result).collect()
     }
 
+    /// `ask` for thousands of questions, by several children.
+    fn ask_many(&self, queries: &[Query]) -> Vec<Result<Answer, QueryError>> {
+        let lanes = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let share = queries.len().div_ceil(lanes).max(200);
+        std::thread::scope(|s| {
+            let all: Vec<_> = (queries.chunks(share))
+                .map(|some| s.spawn(|| self.ask(some)))
+                .collect();
+            let answers = all.into_iter().flat_map(|a| a.join().expect("answers"));
+            answers.collect()
+        })
+    }
+
     fn measure(&self, a: Target, b: Option<Target>) -> Measurement {
         match self.ask(&[Query::Measure { a, b }]).pop() {
             Some(Ok(Answer::Measure(m))) => m,
@@ -1256,14 +1269,15 @@ impl Dice {
     }
 }
 
-/// What the viewer caught somewhere, and the plane of the cut there.
-type Caught = (snap::Caught, Option<SectionPlane>);
+/// What the viewer caught somewhere, the plane of the cut there, and how far (mm) it is beside the
+/// line of sight.
+type Caught = (snap::Caught, Option<SectionPlane>, f64);
 
 /// What is caught in `views` random views of a scene: from near and far, cut and whole, with and
 /// without a point to begin at.
 fn caught_at_random(scene: &Scene, views: usize) -> Vec<Caught> {
     use datum_view_proto::{NamedView, SnapKind};
-    use math::{along, dot, lerp, plane_axes, wide};
+    use math::{along, cross, dot, length, lerp, plane_axes, sub, wide};
     const SIZE: [f64; 2] = [1200.0, 800.0];
     let kinds = [
         SnapKind::End,
@@ -1385,9 +1399,11 @@ fn caught_at_random(scene: &Scene, views: usize) -> Vec<Caught> {
                 let spot = found
                     .and_then(|f| f.spot)
                     .filter(|s| s.caught.face.is_some());
-                if let Some(s) = spot {
+                if let (Some(s), Some(at)) = (spot, at) {
                     before = Some(s.at);
-                    out.push((s.caught, cut));
+                    let ray = view.ray(at, SIZE);
+                    let d = sub(s.at, ray.origin);
+                    out.push((s.caught, cut, length(cross(d, ray.dir))));
                 }
                 found.and_then(|f| f.foot)
             };
@@ -1458,7 +1474,7 @@ fn what_random_views_catch_is_where_the_kernel_says() {
             })
             .collect();
         let mut at: Vec<Option<[f64; 3]>> = caught.iter().map(|c| Some(c.0.at)).collect();
-        for (i, answer) in open.iter().zip(shown.ask(&questions)) {
+        for (i, answer) in open.iter().zip(shown.ask_many(&questions)) {
             at[*i] = match answer {
                 Ok(Answer::Point { at }) => Some(at),
                 _ => None,
@@ -1480,14 +1496,14 @@ fn what_random_views_catch_is_where_the_kernel_says() {
             })
             .collect();
         let mut counts: BTreeMap<SnapKind, [usize; 4]> = BTreeMap::new();
-        for ((c, _), at) in caught.iter().zip(&at) {
+        for ((c, ..), at) in caught.iter().zip(&at) {
             let n = counts.entry(c.snap).or_default();
             n[0] += 1;
             n[1] += usize::from(c.asks);
             n[2] += usize::from(at.is_none());
         }
-        for ((i, at), answer) in known.iter().zip(shown.ask(&questions)) {
-            let (c, cut) = &caught[*i];
+        for ((i, at), answer) in known.iter().zip(shown.ask_many(&questions)) {
+            let (c, cut, beside) = &caught[*i];
             let Ok(Answer::Measure(Measurement {
                 distance: Some(d), ..
             })) = answer
@@ -1515,14 +1531,19 @@ fn what_random_views_catch_is_where_the_kernel_says() {
                 _ => d,
             };
             // Nothing is caught that the cut took away, but for the middle of half a circle. The mesh
-            // is cut, so as far as that is off.
-            let cut = cut.filter(|_| c.snap != SnapKind::Center);
+            // is cut, so as far as that is off. The foot on a free curve can be a good way from where
+            // the mesh has it, and so behind the cut.
+            let cut = cut.filter(|_| c.snap != SnapKind::Center && !c.asks);
             let gone = cut.map_or(0.0, |p| math::dot(p.normal, *at) - p.offset);
-            if off > 1e-4 || gone > 0.06 {
+            // Where no point was near, it is right under the pointer.
+            let here = !matches!(c.snap, SnapKind::Face | SnapKind::Cut) || *beside < 0.3;
+            if off > 1e-4 || gone > 0.06 || !here {
                 counts.entry(c.snap).or_default()[3] += 1;
                 wrong.push((
                     off,
-                    format!("{design}: {off:.1e} mm off, {gone:.1e} gone: {c:?}"),
+                    format!(
+                        "{design}: {off:.1e} mm off, {gone:.1e} gone, {beside:.1e} beside: {c:?}"
+                    ),
                 ));
             }
         }
