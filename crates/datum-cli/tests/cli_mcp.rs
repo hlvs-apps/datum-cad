@@ -1235,7 +1235,7 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
     for (i, needed) in [
         (0, "It shows build 3, the one they looked at; on screen is build 4 now."),
         (0, "NOT IN THIS PICTURE: measurement 1 (144.22 mm): taken on build 1, see picture 2."),
-        (1, "Picture 2 of 2: what the user saw when they attached measurement 1 (144.22 mm), everything they saw."),
+        (1, "Picture 2 of 2: what the user saw when they attached measurement 1 (144.22 mm), with everything they saw."),
         (1, "It shows build 1, the one they measured on; on screen is build 4 now."),
         (1, "is what they measured: measurement 1 (144.22 mm)."),
     ] {

@@ -313,7 +313,7 @@ fn picture_text(
     };
     match (moment, pick) {
         (Moment::Measured(i), _) => title.push_str(&format!(
-            "attached {}, everything they saw",
+            "attached {}, with everything they saw",
             length(message, i)
         )),
         (_, None) => title.push_str("sent the message"),
