@@ -208,6 +208,9 @@ fn message(id: &str, generation: u64) -> ViewerMessage {
             path: Vec::new(),
             face: None,
             point: Some([1.0, 2.0, 3.0]),
+            node: 0,
+            face_index: None,
+            view: None,
         }],
         view: ViewState::default(),
     }

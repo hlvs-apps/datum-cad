@@ -209,6 +209,19 @@ pub fn chain(steps: &[ChainStep]) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// `i = 2`: the innermost loop pass, which tells copies made by one line apart.
+pub fn pass(steps: &[ChainStep]) -> Option<String> {
+    steps.iter().rev().find_map(|s| match s {
+        ChainStep::Loop {
+            var,
+            value: Some(v),
+            ..
+        } => Some(format!("{var} = {v}")),
+        ChainStep::Loop { pass, .. } => Some(format!("pass {}", pass + 1)),
+        ChainStep::Call { .. } => None,
+    })
+}
+
 fn role(r: NodeRole) -> &'static str {
     match r {
         NodeRole::Group => "group",
@@ -422,6 +435,16 @@ pub fn view(v: &ViewState) -> String {
     }
 }
 
+/// Without the numbers that only the viewer understands.
+pub fn view_json(v: &ViewState) -> Value {
+    json!({
+        "camera": v.camera,
+        "hidden": v.hidden,
+        "section": v.section,
+        "color_by": v.color_by,
+    })
+}
+
 pub fn measurement(m: &Measurement) -> String {
     let mut lines = Vec::new();
     if let Some(d) = m.distance {
@@ -608,7 +631,7 @@ mod tests {
                 normal: [0.0, 0.0, -1.0],
                 offset: -4.0,
             }),
-            color_by: ColorBy::Part,
+            ..ViewState::default()
         };
         assert_eq!(
             view(&v),

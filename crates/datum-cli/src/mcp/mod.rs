@@ -19,6 +19,7 @@ mod sample;
 mod server;
 mod text;
 mod tools;
+mod user_view;
 
 use std::pin::Pin;
 use std::process::ExitCode;

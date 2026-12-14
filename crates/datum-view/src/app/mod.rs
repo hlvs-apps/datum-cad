@@ -272,7 +272,7 @@ impl ViewerApp {
         for event in self.link.poll(ctx, self.now) {
             match event {
                 LinkEvent::Online => self.resync(),
-                LinkEvent::Msg(m) => self.heard(m),
+                LinkEvent::Msg(m) => self.heard(*m),
                 LinkEvent::Scene(s) => self.new_scene(s),
                 LinkEvent::Lost => self.measure.forget_asked(),
                 LinkEvent::Garbage(why) => self.toasts.add(
@@ -882,7 +882,9 @@ impl ViewerApp {
             }
             return;
         }
-        self.selection.click(&scene, &click);
+        // The second thing may be clicked from another side: each pick keeps its own view.
+        let view = self.view_state();
+        self.selection.click(&scene, &click, view);
         // "Move this", click, "so it aligns with that", click: the sentence goes on.
         if self.now - self.wrote < CLICK {
             self.draft.focus = true;
@@ -992,7 +994,8 @@ impl ViewerApp {
                 self.measure.pick(&scene, Target::Node { node });
             }
             Action::Pick { node, add } => {
-                if let Some(p) = Pick::node(&scene, node, None) {
+                let view = Some(self.view_state());
+                if let Some(p) = Pick::node(&scene, node, None, view) {
                     self.selection.put(p, add);
                     self.new_subject(add);
                 }
@@ -1138,9 +1141,17 @@ impl ViewerApp {
             let s = self.scene.as_ref()?;
             Some(s.nodes.get(*n as usize)?.name.clone())
         };
+        // Without a model the view was never laid out.
+        let size = match self.view_rect.is_positive() {
+            true => self.view_rect.size(),
+            false => egui::Vec2::ZERO,
+        };
         ViewState {
+            generation: self.scene.as_ref().map_or(0, |s| s.generation),
             camera: self.view.camera(),
+            size: [size.x.into(), size.y.into()],
             hidden: self.look.hidden.iter().filter_map(name).collect(),
+            hidden_nodes: self.look.hidden.iter().copied().collect(),
             section: self.section.plane(),
             color_by: self.look.color_by,
         }

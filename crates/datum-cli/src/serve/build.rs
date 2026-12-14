@@ -160,7 +160,7 @@ fn read(job: Job, status: std::process::ExitStatus, begun: Instant) -> Outcome {
         stderr_tail: child::stderr_tail(&job.dir.build_log()),
     };
     match status.code() {
-        Some(0) => match read_scene(&out, job.generation) {
+        Some(0) => match read_good(&out, job.generation) {
             Ok((scene, frame, summary)) => Outcome::Done(Box::new(Built {
                 scene: Arc::new(scene),
                 frame,
@@ -178,14 +178,20 @@ fn read(job: Job, status: std::process::ExitStatus, begun: Instant) -> Outcome {
     }
 }
 
-fn read_scene(out: &Path, generation: u64) -> Result<(Scene, Bytes, Summary), String> {
-    let bytes = std::fs::read(out.join(SCENE_FILE)).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
-    let mut scene = decode_scene(&bytes).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
+fn read_good(out: &Path, generation: u64) -> Result<(Scene, Bytes, Summary), String> {
+    let scene = read_scene(out, generation)?;
     let summary = read_json(&out.join(SUMMARY_FILE))?;
-    // The child counts nothing: only the session knows which build this is.
-    scene.generation = generation;
     let frame = encode_scene(&scene).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
     Ok((scene, frame.into(), summary))
+}
+
+/// The scene the build child wrote into `out`.
+pub(super) fn read_scene(out: &Path, generation: u64) -> Result<Scene, String> {
+    let bytes = std::fs::read(out.join(SCENE_FILE)).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
+    let mut scene = decode_scene(&bytes).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
+    // The child counts nothing: only the session knows which build this is.
+    scene.generation = generation;
+    Ok(scene)
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(file: &Path) -> Result<T, String> {

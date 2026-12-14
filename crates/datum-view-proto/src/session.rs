@@ -45,7 +45,18 @@ pub struct ViewerMessage {
     pub text: String,
     /// What was selected, first pick first. "Move this so it aligns with that" has two.
     pub picks: Vec<PickContext>,
+    /// What the 3D view showed when they pressed Send. What it showed at each click is in the
+    /// picks: between two clicks the user turns the model.
     pub view: ViewState,
+}
+
+impl ViewerMessage {
+    /// The builds it is about: those the user clicked on, or the one they looked at when
+    /// nothing is selected.
+    pub fn builds(&self) -> impl Iterator<Item = u64> + '_ {
+        let shown = self.picks.is_empty().then_some(self.view.generation);
+        self.picks.iter().map(|p| p.generation).chain(shown)
+    }
 }
 
 /// One selected thing, captured at the moment of the click.
@@ -60,6 +71,13 @@ pub struct PickContext {
     pub face: Option<Face>,
     /// Where the click hit, mm.
     pub point: Option<[f64; 3]>,
+    /// The selected node and the number of `face`, in build `generation`. Only for finding them
+    /// in that build again; everything there is to say about them is above.
+    pub node: u32,
+    pub face_index: Option<u32>,
+    /// What the 3D view showed at the click, or when the thing was chosen in the tree. `None`
+    /// when nobody looked: the kernel found it at a point.
+    pub view: Option<ViewState>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,12 +136,18 @@ pub enum ColorBy {
     Plain,
 }
 
-/// What the user's 3D view shows right now.
+/// What the user's 3D view shows at one moment: enough to draw it again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ViewState {
+    /// The build it shows; 0 before there is one.
+    pub generation: u64,
     pub camera: Option<Camera>,
+    /// Width and height of the 3D view on the screen, in points (CSS pixels).
+    pub size: [f64; 2],
     /// Names of the hidden parts.
     pub hidden: Vec<String>,
+    /// The same as nodes of `generation`; what is below them is hidden too.
+    pub hidden_nodes: Vec<u32>,
     pub section: Option<SectionPlane>,
     pub color_by: ColorBy,
 }

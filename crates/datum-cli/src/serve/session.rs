@@ -105,6 +105,11 @@ pub(super) enum Cmd {
     Scene {
         reply: Reply<Option<Arc<Scene>>>,
     },
+    /// The scene of that build, if it is still there.
+    SceneOf {
+        generation: u64,
+        reply: Reply<Option<Kept>>,
+    },
     Status {
         reply: Reply<SessionStatus>,
     },
@@ -211,6 +216,14 @@ struct Shows {
     desk: Option<Desk>,
 }
 
+/// The geometry of a build.
+pub(super) enum Kept {
+    /// It is on screen.
+    Scene(Arc<Scene>),
+    /// Its files.
+    Files(Arc<GenDir>),
+}
+
 struct Running {
     cancel: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -236,6 +249,9 @@ pub(super) struct Session {
     /// What the last finished build was made from, good or not.
     finished_from: Option<Arc<Sources>>,
     shows: Option<Shows>,
+    /// The files of builds that are not on screen any more, but what the user saw of them may
+    /// still be asked for ([`Session::forget`]).
+    kept: BTreeMap<u64, Arc<GenDir>>,
     running: Option<Running>,
     /// `show` calls waiting for the running build, with the generation each asked for.
     waiting: Vec<(u64, Reply<Result<Shown, SessionError>>)>,
@@ -281,6 +297,7 @@ impl Session {
             },
             finished_from: None,
             shows: None,
+            kept: BTreeMap::new(),
             running: None,
             waiting: Vec::new(),
             drawing: Vec::new(),
@@ -397,6 +414,7 @@ impl Session {
                 if let Ok(record) = &record {
                     tracing::info!(message = id, "answered");
                     self.tell(&ServerMsg::Message(record.clone()));
+                    self.forget();
                 }
                 let _ = reply.send(record);
             }
@@ -408,6 +426,14 @@ impl Session {
             Cmd::Render { spec, reply } => self.render(spec, reply),
             Cmd::Scene { reply } => {
                 let _ = reply.send(self.shows.as_ref().map(|s| s.scene.clone()));
+            }
+            Cmd::SceneOf { generation, reply } => {
+                let shown = self.shows.as_ref().filter(|s| s.generation == generation);
+                let kept = match shown {
+                    Some(shows) => Some(Kept::Scene(shows.scene.clone())),
+                    None => self.kept.get(&generation).cloned().map(Kept::Files),
+                };
+                let _ = reply.send(kept);
             }
             Cmd::Status { reply } => {
                 let _ = reply.send(SessionStatus {
@@ -712,12 +738,26 @@ impl Session {
         }
     }
 
-    /// Forget the scene; questions still open about it are answered `why`.
+    /// Take the scene off the screen; questions still open about it are answered `why`.
     fn drop_scene(&mut self, why: QueryError) {
         self.status.shown = None;
-        if let Some(desk) = self.shows.take().and_then(|s| s.desk) {
+        let Some(shows) = self.shows.take() else {
+            return;
+        };
+        self.kept.insert(shows.generation, shows.dir);
+        self.forget();
+        if let Some(desk) = shows.desk {
             self.reaping.push(desk.retire(why));
         }
+    }
+
+    /// Delete the files of builds that nothing points to any more. The one that was on screen
+    /// last stays: what the user picked there may be in a message they are still writing.
+    fn forget(&mut self) {
+        let last = self.kept.keys().next_back().copied();
+        let messages = &self.messages;
+        self.kept
+            .retain(|generation, _| Some(*generation) == last || messages.need(*generation));
     }
 
     // -----------------------------------------------------------------------

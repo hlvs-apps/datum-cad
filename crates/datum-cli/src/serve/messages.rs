@@ -147,6 +147,13 @@ impl Messages {
         self.all.iter().map(|e| e.record.clone()).collect()
     }
 
+    /// Whether a message that waits for an answer is about build `generation`.
+    pub fn need(&self, generation: u64) -> bool {
+        (self.all.iter())
+            .filter(|e| e.record.state != MessageState::Answered)
+            .any(|e| e.record.message.builds().any(|g| g == generation))
+    }
+
     /// The messages nobody has taken yet.
     pub fn unread(&self) -> Unread {
         let mut unread = Unread::default();

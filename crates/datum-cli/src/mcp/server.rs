@@ -41,6 +41,9 @@ arrive by themselves from then on.
 The viewer does not notice edits by itself.
 5. reply(message_id, text): say in a sentence or two what you changed. Answer every message.
 
+When it is not clear what a message means, user_view(message_id) gives you pictures of what the \
+user saw when they clicked, with the selected things in red, blue and so on.
+
 Ask instead of guessing: measure, lookup and section give exact numbers from the geometry, and \
 are always better than judging a picture (render draws one, with a legend). Use layout to point the user at what you mean (hide, \
 highlight, camera, cut plane).
@@ -130,6 +133,25 @@ fn tool_list() -> Vec<Tool> {
              answers to one message are kept in order.",
             false,
         ),
+        tool::<UserViewArgs>(
+            "user_view",
+            "See what the user saw at their clicks",
+            "Pictures of the 3D view as the user had it when they clicked what a message is \
+             about. Use it when the words of the message and the facts about the selected things \
+             do not settle what the user means: which side, which of several, what \"next to \
+             it\", \"here\" or \"like that\" points at. You get one picture per selected thing, in \
+             the order of the clicks, each from the user's camera at that click, with their cut; \
+             for a message without a selection one picture of their view. The selected things \
+             have strong colours that nothing else has, the same in every picture: red the \
+             first, blue the second, then green, magenta, orange, purple. The other steps of \
+             their parts are light, cut material is dark gray. A ring with a cross marks the \
+             click. The text before each picture says what every colour is, with its source line. \
+             By default only the parts something was selected in are drawn; with others = true \
+             also everything around them. The pictures are of the build the user clicked on, also \
+             after you have called show; they are kept until you reply. Sizes are not to be read \
+             off them: use measure.",
+            true,
+        ),
         tool::<LookupArgs>(
             "lookup",
             "What is at a point",
@@ -189,6 +211,7 @@ impl Server {
             "layout" => t.layout(parse(name, args)?).await,
             "inbox" => t.inbox(parse(name, args)?).await,
             "reply" => t.reply(parse(name, args)?).await,
+            "user_view" => t.user_view(parse(name, args)?).await,
             "lookup" => t.lookup(parse(name, args)?).await,
             "measure" => t.measure(parse(name, args)?).await,
             "section" => t.section(parse(name, args)?).await,
@@ -221,23 +244,26 @@ fn parse<T: DeserializeOwned>(tool: &str, args: Map<String, Value>) -> Result<T,
 /// INSTEAD of everything else when there is one. So the text is in both, and a picture comes
 /// with its data as a second text.
 fn result(reply: Result<Reply, String>) -> CallToolResult {
-    let (text, data, failed, picture) = match reply {
-        Ok(r) => (r.text, r.data, r.failed, r.picture),
-        Err(why) => (why, Value::Null, true, None),
+    let (text, data, failed, pictures) = match reply {
+        Ok(r) => (r.text, r.data, r.failed, r.pictures),
+        Err(why) => (why, Value::Null, true, Vec::new()),
     };
     let mut content = vec![ContentBlock::text(text.clone())];
     let mut structured = None;
-    match (picture, data) {
-        (Some(png), data) => {
-            let png = base64::engine::general_purpose::STANDARD.encode(png);
-            content.push(ContentBlock::image(png, "image/png"));
-            content.push(ContentBlock::text(data.to_string()));
+    if !pictures.is_empty() {
+        for picture in pictures {
+            if !picture.text.is_empty() {
+                content.push(ContentBlock::text(picture.text));
+            }
+            if let Some(png) = picture.png {
+                let png = base64::engine::general_purpose::STANDARD.encode(png);
+                content.push(ContentBlock::image(png, "image/png"));
+            }
         }
-        (None, Value::Object(mut data)) => {
-            data.insert("summary".to_string(), Value::String(text));
-            structured = Some(Value::Object(data));
-        }
-        (None, _) => {}
+        content.push(ContentBlock::text(data.to_string()));
+    } else if let Value::Object(mut data) = data {
+        data.insert("summary".to_string(), Value::String(text));
+        structured = Some(Value::Object(data));
     }
     let mut result = if failed {
         CallToolResult::error(content)

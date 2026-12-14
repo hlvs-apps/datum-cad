@@ -12,6 +12,15 @@ fn ids(records: &[MessageRecord]) -> Vec<u64> {
     records.iter().map(|r| r.id).collect()
 }
 
+/// Build once more; the folder the build wrote into.
+async fn rebuild(bench: &Bench, title: &str) -> PathBuf {
+    bench.scene(title, &Summary::default());
+    bench.build("good; echo \"$out\" > \"$here/out\"");
+    bench.show().await;
+    let out = bench.read("out");
+    Path::new(out.trim()).parent().unwrap().to_path_buf()
+}
+
 /// Start an `inbox` call and wait until the session knows of it.
 async fn waiting_inbox(
     bench: &Bench,
@@ -264,4 +273,64 @@ async fn a_repeat_is_ignored_and_a_bad_message_refused() {
         ..message("b", 0)
     };
     assert_eq!(bench.session.send_message(longest).await.unwrap().id, 2);
+}
+
+/// The agent may ask for what the user saw as long as it has not answered, however often it
+/// builds meanwhile. Answered, the files go.
+#[tokio::test]
+async fn a_build_is_kept_while_a_message_about_it_waits() {
+    let bench = Bench::new().await;
+    let session = &bench.session;
+    let title = async |generation| {
+        let scene = session.scene_of(generation).await?;
+        assert_eq!(scene.generation, generation);
+        Some(scene.title.clone())
+    };
+    let first = rebuild(&bench, "first").await;
+    bench.send("a", 1).await;
+    let second = rebuild(&bench, "second").await;
+    // Nothing selected: it is about the build on screen.
+    let about_all = ViewerMessage {
+        picks: Vec::new(),
+        view: ViewState {
+            generation: 2,
+            ..ViewState::default()
+        },
+        ..message("b", 0)
+    };
+    session.send_message(about_all).await.unwrap();
+    let third = rebuild(&bench, "third").await;
+    let fourth = rebuild(&bench, "fourth").await;
+    let fifth = rebuild(&bench, "fifth").await;
+    let there = || [&first, &second, &third, &fourth, &fifth].map(|f| f.exists());
+    // The fourth is what a message still being written may be about.
+    assert_eq!(there(), [true, true, false, true, true]);
+    assert_eq!(title(1).await.as_deref(), Some("first"));
+    assert_eq!(title(2).await.as_deref(), Some("second"));
+    assert_eq!(title(3).await, None);
+    assert_eq!(title(4).await.as_deref(), Some("fourth"));
+    assert_eq!(title(5).await.as_deref(), Some("fifth"));
+
+    session.inbox(NOW).await.unwrap().confirm();
+    session.reply(1, "done".into()).await.unwrap();
+    assert_eq!(there(), [false, true, false, true, true]);
+    assert_eq!(title(1).await, None);
+    session.reply(2, "done".into()).await.unwrap();
+    assert_eq!(there(), [false, false, false, true, true]);
+
+    // Another design: the last one was on screen, so a message about it may still come.
+    let other = bench.path("other.datum");
+    std::fs::write(&other, DESIGN).unwrap();
+    let open = Open {
+        design: other,
+        panel: None,
+    };
+    session.open(open).await.unwrap();
+    assert_eq!(there(), [false, false, false, false, true]);
+    assert_eq!(title(5).await.as_deref(), Some("fifth"));
+    // Files somebody else deleted are no more than lost.
+    std::fs::remove_dir_all(&fifth).unwrap();
+    assert_eq!(title(5).await, None);
+    soon(session.shutdown()).await;
+    assert!(!fifth.parent().unwrap().exists());
 }

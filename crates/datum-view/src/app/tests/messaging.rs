@@ -6,7 +6,7 @@ pub fn conversation() -> Vec<MessageRecord> {
     let scene = demo::scene(11);
     let pick = |name: &str| {
         let node = demo::node(&scene, name, 0);
-        crate::app::selection::Pick::node(&scene, node, None)
+        crate::app::selection::Pick::node(&scene, node, None, None)
             .unwrap()
             .context
     };
@@ -64,6 +64,88 @@ fn a_message_carries_both_picks_and_the_view() {
     assert_eq!(sent[0].picks[0].path[3].chain.len(), 2);
     assert_eq!(sent[0].view.hidden, ["M6x20_ISO4762"]);
     assert!(sent[0].view.camera.is_some());
+}
+
+/// The agent can ask for a picture of what was on screen at a click, so each pick takes the
+/// whole view of its moment along, and keeps it.
+#[test]
+fn every_pick_keeps_the_view_it_was_made_in() {
+    let mut rig = Rig::ready();
+    let turn = |rig: &Rig, x: f64, perspective: bool| {
+        let mut seen = rig.view.get();
+        let c = seen.camera.as_mut().unwrap();
+        c.eye[0] = x;
+        c.perspective = perspective;
+        *c
+    };
+    let size = |rig: &Rig| {
+        let s = rig.app().view_rect.size();
+        [f64::from(s.x), f64::from(s.y)]
+    };
+    let first = (turn(&rig, 100.0, false), size(&rig));
+    rig.hit("bore_hole", 2, "");
+    // The user turns on, hides a part, cuts, and clicks the second thing.
+    let screw = rig.node("M6x20_ISO4762", 0);
+    rig.h.get_by_label("Hide M6x20_ISO4762").click_accesskit();
+    rig.key(egui::Key::S);
+    let second = (turn(&rig, -300.0, true), size(&rig));
+    rig.hit("2102_leg", 1, "shift alt");
+    let cut = rig.app().section.plane();
+    assert!(cut.is_some());
+    // What happens afterwards is in neither: not a step up, not another camera.
+    rig.key(egui::Key::S);
+    let last = turn(&rig, 7.0, false);
+    rig.key(egui::Key::Escape);
+    rig.type_message("Move this so it aligns with that");
+    rig.click("Send");
+
+    let server = rig.server.get();
+    let sent = server.sent()[0];
+    let views: Vec<_> = sent.picks.iter().map(|p| p.view.clone().unwrap()).collect();
+    for (view, (camera, size)) in views.iter().zip([first, second]) {
+        assert_eq!(
+            (view.generation, view.camera, view.size),
+            (12, Some(camera), size)
+        );
+    }
+    assert!(views[0].hidden_nodes.is_empty());
+    assert_eq!((views[0].section, views[1].section), (None, cut));
+    assert_eq!(views[1].hidden_nodes, [screw]);
+    assert_eq!(views[1].hidden, ["M6x20_ISO4762"]);
+    assert_eq!(sent.view.camera, Some(last));
+    assert_eq!((sent.view.generation, sent.view.section), (12, None));
+    let (bore, leg) = (&sent.picks[0], &sent.picks[1]);
+    assert_eq!(
+        (bore.scope, leg.scope),
+        (PickScope::Feature, PickScope::Part)
+    );
+    let scene = demo::scene(12);
+    for (pick, name, nth) in [(bore, "bore_hole", 2), (leg, "2102_leg", 1)] {
+        let node = demo::node(&scene, name, nth);
+        assert_eq!(
+            (pick.node, pick.face_index),
+            (node, Some(demo::face_of(&scene, node)))
+        );
+    }
+}
+
+/// Chosen in the tree there is a view, but no click in it. Nothing chosen: the view at Send.
+#[test]
+fn a_pick_in_the_tree_takes_the_view_of_that_moment() {
+    let mut rig = Rig::ready();
+    rig.h.get_by_label("2101_kopf, part").click();
+    rig.settle();
+    let pick = rig.app().selection.picks[0].context.clone();
+    assert_eq!((pick.point, pick.face_index), (None, None));
+    assert_eq!(pick.node, rig.node("2101_kopf", 0));
+    assert_eq!(pick.view.unwrap().camera, rig.view.get().camera);
+
+    let mut empty = Rig::new(FakeServer::idle());
+    empty.type_message("hello?");
+    empty.click("Send");
+    let server = empty.server.get();
+    // It arrived, so it went over the wire as numbers.
+    assert_eq!(server.sent()[0].view.generation, 0);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! What each tool does. Every answer is a short text the agent can act on without a picture,
 //! and the same facts as data.
 
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
@@ -19,6 +20,7 @@ use super::args::*;
 use super::names::{self, face_id, node_id, stale_id, Resolved};
 use super::push::{self, Push};
 use super::text::{self, indented, num, vec3};
+use super::user_view;
 use crate::display::protocol::{Legend, RenderSpec};
 use crate::serve::{
     self, Answered, CameraRequest, Claim, Id, IdKind, LayoutRequest, Open, Panel, SessionConfig,
@@ -36,22 +38,29 @@ pub struct Reply {
     pub data: Value,
     /// What was asked for did not happen; `text` says why and what to do.
     pub failed: bool,
-    /// A PNG.
-    pub picture: Option<Vec<u8>>,
+    pub pictures: Vec<Picture>,
     /// The messages it carries: delivered only when it goes out ([`Tools::hand_over`]).
     messages: Option<Claim>,
 }
 
 impl Reply {
-    fn ok(text: String, data: Value) -> Self {
+    pub fn ok(text: String, data: Value) -> Self {
         Reply {
             text,
             data,
             failed: false,
-            picture: None,
+            pictures: Vec::new(),
             messages: None,
         }
     }
+}
+
+/// One of the pictures of an answer.
+pub struct Picture {
+    /// What stands right before it; nothing when the answer's text says it all.
+    pub text: String,
+    /// `None`: there is none, and the text says why.
+    pub png: Option<Vec<u8>>,
 }
 
 /// A refused call: the sentence for the agent.
@@ -418,7 +427,7 @@ impl Tools {
             text,
             data,
             failed: !ok,
-            picture: None,
+            pictures: Vec::new(),
             messages: None,
         })
     }
@@ -555,22 +564,31 @@ impl Tools {
             }
             Err(SessionError::NoSuchMessage(id)) => {
                 let all = handle.messages().await.map_err(|e| ended(&e))?;
-                let open: Vec<String> = all
-                    .iter()
-                    .filter(|m| m.state == MessageState::Delivered)
-                    .map(|m| m.id.to_string())
-                    .collect();
-                Err(if open.is_empty() {
-                    format!("there is no message {id}, and no message waits for an answer")
-                } else {
-                    format!(
-                        "there is no message {id}. Still without an answer: {}",
-                        open.join(", ")
-                    )
-                })
+                Err(no_such_message(id, &all))
             }
             Err(e) => Err(refused(&e, "The answer was not sent")),
         }
+    }
+
+    pub async fn user_view(&self, args: UserViewArgs) -> Result<Reply, Refused> {
+        let Session { handle, .. } = self.session().await?;
+        let all = handle.messages().await.map_err(|e| ended(&e))?;
+        let Some(record) = all.iter().find(|r| r.id == args.message_id) else {
+            return Err(no_such_message(args.message_id, &all));
+        };
+        let mut scenes = BTreeMap::new();
+        for build in record.message.builds() {
+            if let Entry::Vacant(free) = scenes.entry(build) {
+                if let Some(scene) = handle.scene_of(build).await {
+                    free.insert(scene);
+                }
+            }
+        }
+        let now = handle.scene().await.map(|s| s.generation);
+        let record = record.clone();
+        tokio::task::spawn_blocking(move || user_view::reply(&record, &scenes, args.others, now))
+            .await
+            .map_err(|e| format!("the pictures could not be drawn: {e}"))?
     }
 
     // -----------------------------------------------------------------------
@@ -703,7 +721,10 @@ impl Tools {
             text = format!("Cut open at {}. {text}", text::cut(p));
         }
         let mut reply = self.answer(&session, drawn.generation, text, data).await;
-        reply.picture = Some(drawn.png);
+        reply.pictures.push(Picture {
+            text: String::new(),
+            png: Some(drawn.png),
+        });
         Ok(reply)
     }
 
@@ -737,6 +758,22 @@ fn refused(e: &SessionError, what: &str) -> Refused {
     match e {
         SessionError::Ended => ended(e),
         _ => format!("{what}: {e}"),
+    }
+}
+
+fn no_such_message(id: u64, all: &[MessageRecord]) -> Refused {
+    let open: Vec<String> = all
+        .iter()
+        .filter(|m| m.state == MessageState::Delivered)
+        .map(|m| m.id.to_string())
+        .collect();
+    if open.is_empty() {
+        format!("there is no message {id}, and no message waits for an answer")
+    } else {
+        format!(
+            "there is no message {id}. Still without an answer: {}",
+            open.join(", ")
+        )
     }
 }
 
@@ -927,7 +964,7 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
         text: format!("{text}\n{still}"),
         data: json!({"build": n, "state": state, "on_screen": status.shown}),
         failed: true,
-        picture: None,
+        pictures: Vec::new(),
         messages: None,
     };
     match &status.state {
@@ -1273,6 +1310,15 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
     }
     lines.push(format!("The user's view: {}", text::view(&m.view)));
     lines.push(format!(
+        "To see {}: user_view(message_id = {}).",
+        match m.picks.len() {
+            0 => "it".to_string(),
+            1 => "a picture of what they saw when they clicked".to_string(),
+            n => format!("what they saw at each click ({n} pictures)"),
+        },
+        record.id
+    ));
+    lines.push(format!(
         "Change the source, call show, then reply(message_id = {}, text = what you did).",
         record.id
     ));
@@ -1289,7 +1335,7 @@ fn message_json(record: &MessageRecord, now: Option<u64>) -> Value {
         "message_id": record.id,
         "text": m.text,
         "picks": m.picks.iter().map(|p| text::pick_json(p, now)).collect::<Vec<_>>(),
-        "view": m.view,
+        "view": text::view_json(&m.view),
         "stale": stale,
     })
 }
@@ -1367,7 +1413,7 @@ fn legend_text(legend: &Legend, generation: u64) -> (String, Value) {
 }
 
 /// Percent with one decimal.
-fn share(pixels: u64, all: u64) -> f64 {
+pub fn share(pixels: u64, all: u64) -> f64 {
     (pixels as f64 * 1000.0 / all.max(1) as f64).round() / 10.0
 }
 

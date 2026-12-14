@@ -13,6 +13,7 @@ use datum_view_proto::{
 };
 
 use super::build::{Body, Built};
+use super::math::{cross, dot, norm, sub};
 use super::protocol::{SavedBody, BODIES_FILE, SCENE_FILE};
 use super::tree::joined;
 use crate::inspect::MAX_COORDINATE_MM;
@@ -186,6 +187,9 @@ impl Exact {
             path,
             face: Some(f.clone()),
             point: Some(point),
+            node: f.node,
+            face_index: Some(face),
+            view: None,
         }
     }
 
@@ -748,26 +752,6 @@ fn meets(b: &BBox, normal: [f64; 3], offset: f64) -> bool {
         high += f64::max(x, y);
     }
     low - BOX_SLACK <= offset && offset <= high + BOX_SLACK
-}
-
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-
-pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
-}
-
-pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-pub(crate) fn norm(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
 }
 
 /// `p` turned by `angle` (rad) about the unit `axis` through the origin.
