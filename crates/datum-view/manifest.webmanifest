@@ -1,0 +1,11 @@
+{
+  "name": "datum viewer",
+  "short_name": "datum",
+  "description": "Look at a datum design and tell the agent what to change.",
+  "id": "/",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f6f8",
+  "theme_color": "#f5f6f8",
+  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
+}

@@ -5,8 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>datum viewer</title>
-<!-- No icon: without this line every browser asks the server for /favicon.ico. -->
-<link rel="icon" href="data:,">
+<link rel="icon" href="icon.png">
+<!-- For a window of its own, without the browser's bars: "Install page as app", "Add to Dock".
+     The colours are those of the bar at the top, which the window's title joins. -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1d2024">
 <style>
   /* Two fingers scroll the viewer: they must not bounce the page or go back to the last one. */
   html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: Canvas; color: CanvasText; }

@@ -105,6 +105,16 @@ full screen: Firefox from 151, Safari from 26.4, and Chrome or Edge for pages ov
 same computer. In Chrome over plain http, Esc only ends full screen, and the key for a step back is
 Backspace. The list of keys in the viewer names the one that works.
 
+Chrome and a page from another machine over plain http (`--bind 0.0.0.0:8123`, see AGENTS.md):
+
+| To | Do this once | Checked |
+| --- | --- | --- |
+| have Esc work in full screen | enter the page's address (`http://10.0.0.5:8123`) at `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and enable it; Chrome then trusts this one address | Chrome 159 on Linux |
+| have a window without any browser bars | start it with `--app=http://10.0.0.5:8123/`, on a Mac `open -na "Google Chrome" --args --app=http://10.0.0.5:8123/`. The system's own full screen (F11, Ctrl + Cmd + F) then shows the viewer alone, and Esc does not end it | Chrome 159 on Linux, not on a Mac |
+| have it as an app | ⋮ → Cast, save and share → Install page as app. Over http the window keeps a bar that says "Not secure", unless the address is trusted as above | Chrome 159 on Linux |
+
+In Safari from macOS 14, File → Add to Dock makes such an app (not checked).
+
 The agent starts it. Register it once, then ask the agent to show you a design:
 
 ```sh
