@@ -191,6 +191,7 @@ fn draw(exact: &mut Exact, spec: &RenderSpec) -> Result<(Vec<u8>, Legend), Faile
         why: format!("the picture could not be drawn: {}", e.message),
     })?;
     let png = picture
+        .canvas
         .png()
         .map_err(|e| usage(format!("cannot encode the picture: {e}")))?;
     Ok((png, picture.legend))

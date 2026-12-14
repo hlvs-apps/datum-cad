@@ -13,6 +13,8 @@ mod build;
 mod commands;
 #[cfg(feature = "occt")]
 mod lookup;
+mod math;
+mod paint;
 #[cfg(feature = "occt")]
 mod picture;
 pub mod protocol;

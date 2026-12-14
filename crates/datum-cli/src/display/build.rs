@@ -674,7 +674,7 @@ impl Assembling {
         }
         let b = self.backend.measure_bbox(handle)?;
         let size: [f64; 3] = std::array::from_fn(|i| b.max[i] - b.min[i]);
-        Ok(deflection(super::query::norm(size)))
+        Ok(deflection(super::math::norm(size)))
     }
 
     fn add_mesh(&mut self, mesh: &DisplayMesh, first_face: u32) -> Result<(), String> {
