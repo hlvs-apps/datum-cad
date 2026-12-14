@@ -293,6 +293,9 @@ fn entry_text(
         }
     }
     line.push_str(&percent);
+    if e.wider {
+        line.push_str("  less than 3 pixels wide here, so it is drawn wider than it is");
+    }
     if !e.same_color_as.is_empty() {
         let same: Vec<String> = e.same_color_as.iter().map(|n| name(scene, *n)).collect();
         line.push_str(&format!("  SAME COLOUR AS {}", same.join(", ")));

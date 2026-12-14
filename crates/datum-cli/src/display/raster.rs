@@ -13,6 +13,7 @@ use super::math::{cross, dot, norm, sub};
 use super::paint::NOTHING;
 
 /// The user's camera over a picture of `size` pixels.
+#[derive(Clone)]
 pub(super) struct View {
     right: [f64; 3],
     up: [f64; 3],
@@ -24,6 +25,8 @@ pub(super) struct View {
     /// Pixels per mm at the target.
     scale: f64,
     pub size: [usize; 2],
+    /// Everything is moved by so much of a pixel.
+    shift: [f64; 2],
 }
 
 impl View {
@@ -44,6 +47,22 @@ impl View {
             distance: c.perspective.then(|| norm(sub(c.eye, c.target))),
             scale: size[1] as f64 / c.height,
             size,
+            shift: [0.0; 2],
+        })
+    }
+
+    /// Four more places in every pixel to look at, all in another quarter of its width and of
+    /// its height: what is thinner than a pixel may lie between the middles of two.
+    pub fn finer(&self) -> impl Iterator<Item = View> + '_ {
+        const SHIFTS: [[f64; 2]; 4] = [
+            [-0.375, 0.125],
+            [-0.125, -0.375],
+            [0.125, 0.375],
+            [0.375, -0.125],
+        ];
+        SHIFTS.into_iter().map(|shift| View {
+            shift,
+            ..self.clone()
         })
     }
 
@@ -61,7 +80,8 @@ impl View {
             None => (self.scale, 1.0),
         };
         let [width, height] = self.size.map(|s| 0.5 * s as f64);
-        ([width + x * k, height - y * k], w)
+        let [right, down] = self.shift;
+        ([width + x * k + right, height - y * k + down], w)
     }
 
     /// The pixel that shows `p`, as if nothing were in front of it; `None` outside the picture.

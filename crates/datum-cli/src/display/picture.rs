@@ -79,7 +79,7 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
             _ => PALETTE[color_of[&node]].1,
         };
         let area = [t.x, t.y, t.width, t.height].map(|v| v as usize);
-        for (node, n) in canvas.faces(area, &shown, owner_of, color) {
+        for (node, n) in canvas.faces(area, &shown, owner_of, color, |_| false) {
             *pixels.entry(node).or_default() += n;
         }
         label(&mut canvas, t);

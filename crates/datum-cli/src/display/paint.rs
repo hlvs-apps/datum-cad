@@ -30,6 +30,8 @@ pub(super) const LINE: Rgb = [0, 0, 0];
 pub(super) const NOTHING: u32 = u32::MAX;
 /// Lines between the faces of one thing keep this distance, pixels.
 const LINE_GAP: usize = 6;
+/// A line inside something picked needs so many pixels of that on both sides.
+const LINE_ROOM: usize = 3;
 
 pub(super) fn hex(c: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
@@ -70,12 +72,16 @@ impl Canvas {
     /// Colour `area` (x, y, width, height). `shown` says for every pixel of the canvas which
     /// face it shows, `owner` whom a face belongs to (nobody: background) and `color` what
     /// colour that has. Returns how many pixels have each owner's colour.
+    ///
+    /// What is `picked` may be a pixel wide and must be seen all the same: the line around it
+    /// is drawn beside it.
     pub(super) fn faces<O: Ord + Copy>(
         &mut self,
         [left, top, width, height]: [usize; 4],
         shown: &[u32],
         owner: impl Fn(u32) -> Option<O>,
         color: impl Fn(O) -> Rgb,
+        picked: impl Fn(O) -> bool,
     ) -> BTreeMap<O, u64> {
         let across = self.width as usize;
         let face_at = |x: usize, y: usize| shown[y * across + x];
@@ -91,12 +97,30 @@ impl Canvas {
                     (x + 1 < right).then(|| face_at(x + 1, y)),
                     (y + 1 < bottom).then(|| face_at(x, y + 1)),
                 ];
-                let between = |i: usize| next[i].is_some_and(|n| n != face);
-                let outline = (next.into_iter().flatten()).any(|n| owner(n) != owner(face));
+                let here = owner(face);
+                let pick = here.is_some_and(&picked);
+                let outline = !pick && {
+                    let last = [
+                        (x > left).then(|| face_at(x - 1, y)),
+                        (y > top).then(|| face_at(x, y - 1)),
+                    ];
+                    (next.into_iter().flatten()).any(|n| owner(n) != here)
+                        || (last.into_iter().flatten()).any(|n| owner(n).is_some_and(&picked))
+                };
+                let room = |at: usize, from: usize, to: usize, along: &dyn Fn(usize) -> u32| {
+                    at >= from + LINE_ROOM
+                        && at + LINE_ROOM < to
+                        && (at - LINE_ROOM..=at + LINE_ROOM).all(|i| owner(along(i)) == here)
+                };
                 let column = &mut above[x - left];
                 // A tooth flank of fifty facets would be black with a line at each.
-                let inner_x = between(0) && x >= before + LINE_GAP;
-                let inner_y = between(1) && y >= *column + LINE_GAP;
+                let between = |i: usize| next[i].is_some_and(|n| n != face);
+                let inner_x = between(0)
+                    && x >= before + LINE_GAP
+                    && (!pick || room(x, left, right, &|x| face_at(x, y)));
+                let inner_y = between(1)
+                    && y >= *column + LINE_GAP
+                    && (!pick || room(y, top, bottom, &|y| face_at(x, y)));
                 if inner_x {
                     before = x;
                 }
@@ -186,8 +210,50 @@ pub(super) mod tests {
             }
         }
     }
+
     #[test]
     fn every_two_colours_look_different() {
         look_different(&PALETTE);
+    }
+
+    /// A picture of digits: a face each, where 1 to 4 belong to the pick and 0 is nothing.
+    fn drawn(picture: &[&str]) -> Vec<String> {
+        let width = picture[0].len();
+        let shown: Vec<u32> = (picture.iter().flat_map(|row| row.bytes()))
+            .map(|b| match b - b'0' {
+                0 => NOTHING,
+                face => face.into(),
+            })
+            .collect();
+        let mut canvas = Canvas::new(width as u32, picture.len() as u32);
+        let owner = |face| (face != NOTHING).then_some(face <= 4);
+        let color = |pick| if pick { PALETTE[0].1 } else { PALETTE[1].1 };
+        let area = [0, 0, width, picture.len()];
+        canvas.faces(area, &shown, owner, color, |pick| pick);
+        let sign = |x, y| match canvas.hex_at(x, y).as_str() {
+            "#000000" => '|',
+            "#ffffff" => ' ',
+            "#e02020" => 'P',
+            _ => '.',
+        };
+        (0..picture.len())
+            .map(|y| (0..width).map(|x| sign(x, y)).collect())
+            .collect()
+    }
+
+    /// What is beside a pick has the line between them, on whichever side that is.
+    #[test]
+    fn no_border_takes_a_pixel_of_a_pick_from_it() {
+        assert_eq!(
+            drawn(&["7777777", "7771177", "7777777", "7771000", "0000000"]),
+            ["...||..", "..|PP|.", "...||||", "|||P|  ", "   |   "]
+        );
+    }
+
+    /// A picked part would be a flat patch without its own edges, a thin one is nothing but edges.
+    #[test]
+    fn a_pick_has_lines_of_its_own_where_there_is_room() {
+        assert_eq!(drawn(&["71111111222227"]), ["|PPPPPP|PPPPP|"]);
+        assert_eq!(drawn(&["71111111227777"]), ["|PPPPPPPPP|..."]);
     }
 }

@@ -487,6 +487,66 @@ fn the_innermost_pick_has_the_colour() {
     assert_eq!((seen.legend[0].owner, seen.cut.len()), (Owner::Pick(0), 2));
 }
 
+/// Of the rows with pixels of this colour, the one with the fewest side by side.
+fn narrowest_row(seen: &Seen, hex: &str) -> usize {
+    let (width, height) = (seen.canvas.width as usize, seen.canvas.height as usize);
+    (0..height)
+        .map(|y| {
+            let (mut run, mut most) = (0, 0);
+            for x in 0..width {
+                let is = seen.canvas.hex_at(x, y) == hex;
+                run = if is { run + 1 } else { 0 };
+                most = most.max(run);
+            }
+            most
+        })
+        .filter(|n| *n > 0)
+        .min()
+        .unwrap_or(0)
+}
+
+/// A groove of 0.3 mm in a plate of 300: one or two pixels of a picture, and all of them next to
+/// a border. It is there in its colour all the same, and wide enough to be found.
+#[test]
+fn a_thin_pick_is_not_lost_among_the_borders() {
+    let mut b = Builder::default();
+    let part = b.node(None, NodeRole::Part, "plate", "cut");
+    let body = b.node(Some(part), NodeRole::Feature, "body", "box");
+    let groove = b.node(Some(part), NodeRole::Feature, "groove", "box");
+    b.block_in(body, [-150.0, -150.0, 0.0], [-0.15, 150.0, 10.0]);
+    b.block_in(body, [0.15, -150.0, 0.0], [150.0, 150.0, 10.0]);
+    b.block_in(groove, [-0.15, -150.0, 0.0], [0.15, 150.0, 8.0]);
+    let scene = Arc::new(b.finish(""));
+    let floor = (0u32..)
+        .zip(&scene.faces)
+        .find(|(_, f)| f.node == groove && f.bbox.min[2] > 7.0);
+    for (from, size) in [
+        ([0.0, 0.0, 1.0], [1012.0, 700.0]),
+        ([0.0, 0.0, 1.0], [2400.0, 1600.0]),
+        ([0.3, -1.0, 2.0], [1012.0, 700.0]),
+    ] {
+        let state = view(&scene, from, size, false);
+        let step = chosen(&scene, groove, PickScope::Feature, &state);
+        let face = PickContext {
+            scope: PickScope::Face,
+            face_index: Some(floor.unwrap().0),
+            ..step.clone()
+        };
+        let part = chosen(&scene, part, PickScope::Part, &state);
+        // Alone, and within something else that was picked.
+        for picks in [vec![step], vec![face, part]] {
+            let m = message(picks, state.clone());
+            let seen = pictures(&m, &[&scene], false).remove(0);
+            assert_eq!(seen.missing, []);
+            let first = &seen.legend[0];
+            assert_eq!((first.color, first.wider), ("red", true));
+            assert!(seen.legend[1..].iter().all(|e| !e.wider));
+            let across = narrowest_row(&seen, &first.hex);
+            assert!((3..=5).contains(&across), "{from:?} {size:?}: {across}");
+        }
+    }
+}
+
 /// A cut surface belongs to no step, so it has a colour of its own and is no hole.
 #[test]
 fn cut_material_has_its_own_colour() {

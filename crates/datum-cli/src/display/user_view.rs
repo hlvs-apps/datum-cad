@@ -91,6 +91,8 @@ pub(crate) struct Entry {
     /// The face it is, where a single one was picked.
     pub face: Option<u32>,
     pub pixels: u64,
+    /// It is drawn wider than it is, or it could hardly be found.
+    pub wider: bool,
     /// Others in this picture with the same colour.
     pub same_color_as: Vec<u32>,
 }
@@ -286,19 +288,15 @@ impl<'a> Shot<'a> {
                 (false, _) => Draw::Yes,
             })
             .collect();
-        let everything = model.look(&view, &seen_by_user, cut);
         let all_about = picks.is_empty() || others || {
             let drawn = |(f, d): (&Face, &Draw)| *d == Draw::No || about[f.node as usize];
             scene.faces.iter().zip(&seen_by_user).all(drawn)
         };
-        let shown = if all_about {
-            everything.clone()
-        } else {
-            let only: Vec<Draw> = (scene.faces.iter().zip(&seen_by_user))
+        let only_about = (!all_about).then(|| {
+            (scene.faces.iter().zip(&seen_by_user))
                 .map(|(f, d)| if about[f.node as usize] { *d } else { Draw::No })
-                .collect();
-            model.look(&view, &only, cut)
-        };
+                .collect::<Vec<Draw>>()
+        });
 
         let mut shot = Shot {
             scene,
@@ -311,6 +309,27 @@ impl<'a> Shot<'a> {
             missing: Vec::new(),
             uncovered: Vec::new(),
             model,
+        };
+        let everything = shot.model.look(&shot.view, &seen_by_user, cut);
+        // A pick between the middles of two pixels is looked for at more places in each.
+        let slips: Vec<bool> = (0..shot.picks.len())
+            .map(|i| !shot.has(i, &everything) && shot.slips_through(i, &hidden, cut))
+            .collect();
+        let finer = |mut shown: Vec<u32>, draw: &[Draw]| {
+            for view in (shot.view.finer()).filter(|_| slips.contains(&true)) {
+                let more = shot.model.look(&view, draw, cut);
+                for (at, f) in more.into_iter().enumerate() {
+                    if shot.pick_of(f).is_some_and(|i| slips[i]) {
+                        shown[at] = f;
+                    }
+                }
+            }
+            shown
+        };
+        let everything = finer(everything, &seen_by_user);
+        let shown = match only_about {
+            Some(draw) => finer(shot.model.look(&shot.view, &draw, cut), &draw),
+            None => everything.clone(),
         };
         shot.pixels = shot.count(&shown);
         let by_user = shot.count(&everything);
@@ -333,6 +352,38 @@ impl<'a> Shot<'a> {
         }
         shot.shown = shown;
         Some(shot)
+    }
+
+    /// Which pick has this face, or this cut surface.
+    fn pick_of(&self, face: u32) -> Option<usize> {
+        match self.owner.get(face as usize) {
+            Some(Owner::Pick(i)) => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// Whether `shown` has a pixel of pick `i`.
+    fn has(&self, i: usize, shown: &[u32]) -> bool {
+        shown.iter().any(|f| self.pick_of(*f) == Some(i))
+    }
+
+    /// Whether pick `i` has no pixel because it is so thin that it lies between their middles.
+    fn slips_through(&self, i: usize, hidden: &[bool], cut: Option<&SectionPlane>) -> bool {
+        let alone = self.alone(i, hidden);
+        let seen = |view: &View| self.has(i, &self.model.look(view, &alone, cut));
+        alone.contains(&Draw::Yes) && !seen(&self.view) && self.view.finer().any(|v| seen(&v))
+    }
+
+    /// Pick `i` with nothing around it.
+    fn alone(&self, i: usize, hidden: &[bool]) -> Vec<Draw> {
+        (self.scene.faces.iter().zip(0u32..))
+            .map(
+                |(f, n)| match self.pick_of(n) == Some(i) && !hidden[f.node as usize] {
+                    true => Draw::Yes,
+                    false => Draw::No,
+                },
+            )
+            .collect()
     }
 
     fn count(&self, shown: &[u32]) -> BTreeMap<Owner, u64> {
@@ -361,27 +412,20 @@ impl<'a> Shot<'a> {
         const NAMED: usize = 3;
         let scene = self.scene;
         let faces = scene.faces.len();
-        let own = |f: u32| self.owner[f as usize] == Owner::Pick(i);
-        let mine: Vec<u32> = (0..faces as u32).filter(|f| own(*f)).collect();
-        if mine.is_empty() {
+        if !(0..faces as u32).any(|f| self.pick_of(f) == Some(i)) {
             // Another pick has what would be its faces.
             let of_it = |(f, n): &(&Face, u32)| match place.face {
                 Some(face) => *n == face,
                 None => scene.is_below(f.node, place.node),
             };
             let whose = scene.faces.iter().zip(0u32..).find(of_it);
-            return match whose.map(|(_, n)| self.owner[n as usize]) {
-                Some(Owner::Pick(other)) => Why::Same(other),
-                _ => Why::Nothing,
+            return match whose.and_then(|(_, n)| self.pick_of(n)) {
+                Some(other) => Why::Same(other),
+                None => Why::Nothing,
             };
         }
-        let mut alone = vec![Draw::No; faces];
-        for f in &mine {
-            if !hidden[scene.faces[*f as usize].node as usize] {
-                alone[*f as usize] = Draw::Yes;
-            }
-        }
-        if alone.iter().all(|d| *d == Draw::No) {
+        let alone = self.alone(i, hidden);
+        if !alone.contains(&Draw::Yes) {
             return Why::HiddenByUser;
         }
         let its_part = self.model.body[place.node as usize];
@@ -426,12 +470,41 @@ impl<'a> Shot<'a> {
         }
     }
 
+    /// What to paint: a pick that is nowhere three pixels wide is one wider to every side, or it
+    /// could hardly be found in the picture. Also which picks those are.
+    fn widened(&self) -> (Vec<u32>, Vec<bool>) {
+        let [width, height] = self.view.size;
+        let mut thin = vec![true; self.picks.len()];
+        for at in (0..self.shown.len()).filter(|at| at % width + 2 < width) {
+            let whose = |at: usize| self.pick_of(*self.shown.get(at)?);
+            if let Some(i) = whose(at).filter(|i| thin[*i]) {
+                let mut block = (0..9).map(|k| at + k / 3 * width + k % 3);
+                thin[i] = !block.all(|at| whose(at) == Some(i));
+            }
+        }
+        let is_thin = |f: u32| self.pick_of(f).is_some_and(|i| thin[i]);
+        let mut wide = self.shown.clone();
+        for (at, f) in (self.shown.iter().enumerate()).filter(|(_, f)| is_thin(**f)) {
+            let (x, y) = (at % width, at / width);
+            for y in y.saturating_sub(1)..(y + 2).min(height) {
+                for beside in y * width + x.saturating_sub(1)..y * width + (x + 2).min(width) {
+                    if !is_thin(self.shown[beside]) {
+                        wide[beside] = *f;
+                    }
+                }
+            }
+        }
+        (wide, thin)
+    }
+
     fn paint(self, colors: &Colors, pick: Option<&PickContext>) -> Seen {
         let [width, height] = self.view.size;
+        let (wide, thin) = self.widened();
         let mut canvas = Canvas::new(width as u32, height as u32);
         let color = |o: Owner| colors.of(o, self.keys).1;
         let owner = |f: u32| self.owner.get(f as usize).copied();
-        let painted = canvas.faces([0, 0, width, height], &self.shown, owner, color);
+        let picked = |o| matches!(o, Owner::Pick(_));
+        let painted = canvas.faces([0, 0, width, height], &wide, owner, color, picked);
         let clicked = pick.and_then(|p| p.point).and_then(|p| self.view.pixel(p));
         if let Some(at) = clicked {
             mark(&mut canvas, at);
@@ -479,6 +552,7 @@ impl<'a> Shot<'a> {
                         _ => None,
                     },
                     pixels: *pixels,
+                    wider: matches!(owner, Owner::Pick(i) if thin[*i]),
                     same_color_as: seen.iter().filter(same).map(|(o, _)| node(*o)).collect(),
                 }
             })
