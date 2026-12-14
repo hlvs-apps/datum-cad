@@ -189,7 +189,7 @@ pub(crate) fn draw(
     };
     let shots: Vec<Result<Shot, NoPicture>> = (views.iter())
         .map(|(generation, view)| {
-            if *generation == 0 {
+            if *generation == 0 && picks.is_empty() {
                 return Err(NoPicture::Empty);
             }
             let gone = NoPicture::Gone(*generation);

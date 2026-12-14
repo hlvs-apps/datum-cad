@@ -172,12 +172,21 @@ fn in_part(scene: &Scene, node: u32) -> String {
     }
 }
 
+/// `build 4`, if it is one of this session's.
+fn called(build: u64) -> String {
+    match build {
+        0 => "a build of an earlier session".to_string(),
+        n => format!("build {n}"),
+    }
+}
+
 fn no_picture(why: &NoPicture) -> String {
     match why {
         NoPicture::Gone(build) => format!(
-            "none. The user clicked on build {build}, and its geometry is not kept any more: it \
-             is while they write about it and until the message is answered, but not when their \
-             page was closed or lost its connection in between."
+            "none. The user clicked on {}, and its geometry is not kept any more: it is while \
+             they write about it and until the message is answered, but not when their page was \
+             closed or lost its connection in between.",
+            called(*build)
         ),
         NoPicture::Empty => "none. The 3D view showed nothing at that moment.".to_string(),
     }
@@ -186,7 +195,7 @@ fn no_picture(why: &NoPicture) -> String {
 fn none_at_all(record: &MessageRecord, why: &[NoPicture]) -> String {
     let mut builds: Vec<String> = (why.iter())
         .filter_map(|w| match w {
-            NoPicture::Gone(build) => Some(build.to_string()),
+            NoPicture::Gone(build) => Some(called(*build)),
             NoPicture::Empty => None,
         })
         .collect();
@@ -203,7 +212,7 @@ fn none_at_all(record: &MessageRecord, why: &[NoPicture]) -> String {
     };
     format!(
         "there is no picture for message {}. {answered} design was rebuilt since, and the geometry \
-         of build {}, on which the user clicked, is not kept any more. What was selected is still \
+         of {}, on which the user clicked, is not kept any more. What was selected is still \
          in the message: go by its source line and names, or call render for the design as it is \
          now",
         record.id,
@@ -403,8 +412,9 @@ fn reason(scene: &Scene, why: &Why) -> String {
             scene.generation
         ),
         Why::Gone(build) => format!(
-            "it was clicked on build {build}, and the geometry of that build is not kept any \
-             more, so it could not be looked for here"
+            "it was clicked on {}, and the geometry of that build is not kept any more, so it \
+             could not be looked for here",
+            called(*build)
         ),
         Why::Same(other) => format!(
             "it is the same thing as the {}, which has the colour ({})",

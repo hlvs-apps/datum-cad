@@ -260,6 +260,8 @@ struct Wanted {
 }
 
 pub(super) struct Session {
+    /// Told to the tabs, so that one from before knows that another server answers.
+    id: u64,
     cfg: SessionConfig,
     cmds: mpsc::UnboundedSender<Cmd>,
     spawner: Spawner,
@@ -300,7 +302,9 @@ pub(super) struct Session {
 
 impl Session {
     pub fn new(cfg: SessionConfig, cmds: mpsc::UnboundedSender<Cmd>) -> Result<Self, StartError> {
+        let started = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         Ok(Session {
+            id: started.map_or(0, |t| t.as_micros() as u64),
             link: if cfg.agent {
                 AgentLink::NotListening
             } else {
@@ -1035,7 +1039,8 @@ impl Session {
 
     fn hello(&self) -> ServerMsg {
         let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned());
-        hello(self.design.as_ref().and_then(name).unwrap_or_default())
+        let title = self.design.as_ref().and_then(name).unwrap_or_default();
+        hello(title, self.id)
     }
 
     fn tell(&self, msg: &ServerMsg) {
@@ -1092,10 +1097,11 @@ impl Session {
 const NO_PANEL: &str = "the design was opened without a parameter panel";
 
 /// The server's greeting; also what a tab of another protocol version gets, and only that.
-pub(super) fn hello(title: String) -> ServerMsg {
+pub(super) fn hello(title: String, session: u64) -> ServerMsg {
     ServerMsg::Hello {
         proto: PROTO_VERSION,
         datum: env!("CARGO_PKG_VERSION").into(),
         title,
+        session,
     }
 }

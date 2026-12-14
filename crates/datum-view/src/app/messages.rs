@@ -147,7 +147,8 @@ fn record(ui: &mut Ui, m: &MessageRecord, link: Option<AgentLink>) {
     ) {
         ui.label(
             RichText::new(format!(
-                "Picked in build {then}; the model was already at build {now} when this was sent."
+                "Picked in {}; the model was already at build {now} when this was sent.",
+                words::build(then)
             ))
             .small()
             .color(t.warn),
@@ -221,7 +222,7 @@ fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> boo
             }
             if stale {
                 ui.label(
-                    RichText::new(format!("build {}", p.generation))
+                    RichText::new(words::build(p.generation))
                         .small()
                         .color(t.warn),
                 )

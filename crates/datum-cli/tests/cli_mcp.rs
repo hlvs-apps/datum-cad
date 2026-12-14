@@ -1069,9 +1069,9 @@ async fn an_id_in_a_picture_is_of_the_build_in_the_picture() {
     let here = two_faces(&scenes[1]).map(|(face, _)| face);
     assert_eq!(picks[0].face_index, Some(here[0] + 1));
     let view = picks[1].view.clone().unwrap();
-    tab.unwrap()
-        .send_from("a", "this to that", picks, view)
-        .await;
+    // It must outlive the message: closed with a scene unread, the connection is reset.
+    let mut tab = tab.unwrap();
+    tab.send_from("a", "this to that", picks, view).await;
     agent.ok("inbox", json!({"wait_seconds": 100})).await;
     let seen = pictures(&agent.call("user_view", json!({"message_id": 1})).await);
     for needed in [
@@ -1154,6 +1154,22 @@ async fn a_build_that_is_being_written_about_has_its_picture() {
              the geometry of that build is not kept any more, so it could not be looked for here."
         ),
         "{said:?}"
+    );
+
+    // Clicked before this server was there.
+    let mut older = pick(3, 0);
+    (older.generation, older.view) = (0, None);
+    tab.send_from("c", "and this", vec![older], ViewState::default())
+        .await;
+    let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    assert!(
+        said.contains("build: one of an earlier session, STALE"),
+        "{said}"
+    );
+    let why = agent.refused("user_view", json!({"message_id": 3})).await;
+    assert!(
+        why.contains("the geometry of a build of an earlier session, on which the user clicked"),
+        "{why}"
     );
     agent.close().await;
 }
@@ -1767,9 +1783,13 @@ async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
         })
         .expect("the bore of the base plate")
         .0;
+    let seen = ViewState {
+        generation: 1,
+        ..ViewState::default()
+    };
     let click = PickContext {
         scope: PickScope::Face,
-        ..click_on(&scene, face, on_bore, &ViewState::default())
+        ..click_on(&scene, face, on_bore, &seen)
     };
     tab.send("a", "this hole must be 10 mm", vec![click]).await;
     let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;

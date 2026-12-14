@@ -36,8 +36,8 @@ use std::sync::Arc;
 
 use datum_view_proto::{
     AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Face, Layout,
-    MessageRecord, NamedView, Params, Scene, SectionPlane, ServerMsg, Target, Trigger, ViewState,
-    ViewerMessage,
+    MessageRecord, NamedView, Params, PickContext, Scene, SectionPlane, ServerMsg, Target, Trigger,
+    ViewState, ViewerMessage,
 };
 use egui::{Key, Panel, Rect, Ui};
 
@@ -69,6 +69,7 @@ pub struct ViewerApp {
     view: Box<dyn View3d>,
 
     // What the server says.
+    session: Option<u64>,
     title: String,
     scene: Option<Arc<Scene>>,
     build: Option<BuildStatus>,
@@ -219,6 +220,7 @@ impl ViewerApp {
         ViewerApp {
             link,
             view,
+            session: None,
             title: String::new(),
             scene: None,
             build: None,
@@ -297,14 +299,31 @@ impl ViewerApp {
         self.agent = None;
         self.params = None;
         self.params_panel.reset();
-        for m in &self.outbox {
-            self.link.send(&ClientMsg::Send(m.clone()));
+    }
+
+    /// The first message of a connection; a later one only has another title.
+    fn greeted(&mut self, title: String, session: u64) {
+        self.title = title;
+        let before = self.session.replace(session);
+        if before.is_some_and(|old| old != session) {
+            self.draft.keep(&self.selection);
+            self.selection.picks.clear();
+            self.draft.kept.iter_mut().for_each(of_earlier_session);
+            for m in &mut self.outbox {
+                m.picks.iter_mut().for_each(of_earlier_session);
+                m.view = ViewState::default();
+            }
+        }
+        if self.reconnected {
+            for m in &self.outbox {
+                self.link.send(&ClientMsg::Send(m.clone()));
+            }
         }
     }
 
     fn heard(&mut self, msg: ServerMsg) {
         match msg {
-            ServerMsg::Hello { title, .. } => self.title = title,
+            ServerMsg::Hello { title, session, .. } => self.greeted(title, session),
             ServerMsg::Build(b) => self.new_build(b),
             ServerMsg::Layout(l) => self.new_layout(l),
             ServerMsg::Messages { all } => {
@@ -1197,6 +1216,15 @@ impl ViewerApp {
             self.draft.focus = true;
         }
     }
+}
+
+/// The server whose build this was clicked on is gone. What the user saw stays true, the numbers
+/// would be taken for those of the new server's builds.
+fn of_earlier_session(p: &mut PickContext) {
+    p.generation = 0;
+    p.node = 0;
+    p.face_index = None;
+    p.view = None;
 }
 
 /// The face a section can follow: that of the last pick, if a plane fits it.

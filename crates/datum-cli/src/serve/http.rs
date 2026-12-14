@@ -192,10 +192,10 @@ async fn greet(stream: &mut SplitStream<WebSocket>) -> Result<(), Vec<ServerMsg>
         // and shows "reload the page".
         Ok(ClientMsg::Hello { proto }) => {
             tracing::warn!(theirs = proto, ours = PROTO_VERSION, "protocol mismatch");
-            Err(vec![hello(String::new())])
+            Err(vec![hello(String::new(), 0)])
         }
         _ => Err(vec![
-            hello(String::new()),
+            hello(String::new(), 0),
             ServerMsg::Failed {
                 what: "connection".into(),
                 why: "the first frame must be a hello".into(),
