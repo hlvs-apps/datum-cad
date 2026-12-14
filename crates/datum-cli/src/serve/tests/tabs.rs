@@ -501,7 +501,7 @@ async fn the_questions_of_a_tab_have_a_limit_and_go_with_it() {
     let held = gate.reached().await;
 
     bench.query("read -r line; echo \"$line\" >> \"$here/heard\"; \
-                 echo '{\"request\":1,\"result\":{\"Ok\":{\"answer\":\"measure\",\"distance\":7}}}'; \
+                 echo '{\"request\":1,\"missing\":[],\"result\":{\"Ok\":{\"answer\":\"measure\",\"distance\":7}}}'; \
                  cat > /dev/null");
     drop(greedy);
     let mut other = Browser::connect(&bench).await;

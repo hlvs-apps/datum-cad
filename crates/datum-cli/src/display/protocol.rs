@@ -24,7 +24,8 @@
 //! None of them writes anything else to stdout. All log to stderr.
 
 use datum_view_proto::{
-    Answer, CameraSpec, ChainStep, ColorBy, Diagnostic, Query, QueryError, SectionPlane, SourceRef,
+    Answer, CameraSpec, ChainStep, ColorBy, Diagnostic, Query, QueryError, Scene, SectionPlane,
+    SourceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -79,6 +80,22 @@ pub enum Missing {
     Hardware(u32),
 }
 
+impl Missing {
+    /// What it is and why it is missing, for a sentence about an answer without it.
+    pub fn said(self, scene: &Scene) -> String {
+        let name = |node: u32| scene.nodes.get(node as usize).map_or("?", |n| &n.name);
+        match self {
+            Missing::Part(part) => {
+                format!("`{}`, which was built but could not be meshed", name(part))
+            }
+            Missing::Hardware(group) => format!(
+                "the bolts, nuts and springs of `{}`, which could not be placed",
+                name(group)
+            ),
+        }
+    }
+}
+
 /// A question to the query child.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
@@ -91,6 +108,8 @@ pub struct Ask {
 pub struct Reply {
     pub request: u64,
     pub result: Result<Answer, QueryError>,
+    /// What the whole design has and no answer knows of.
+    pub missing: Vec<Missing>,
 }
 
 /// A picture to draw.

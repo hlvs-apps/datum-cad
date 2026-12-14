@@ -21,7 +21,7 @@ use super::names::{self, face_id, node_id, stale_id, Resolved};
 use super::push::{self, Push};
 use super::text::{self, indented, num, vec3};
 use super::user_view;
-use crate::display::protocol::{Legend, RenderSpec};
+use crate::display::protocol::{Legend, Missing, RenderSpec};
 use crate::serve::{
     self, Answered, CameraRequest, Claim, Id, IdKind, LayoutRequest, Open, Panel, SessionConfig,
     SessionError, SessionHandle, Sources, StartError,
@@ -625,7 +625,8 @@ impl Tools {
             return Err(wrong_answer());
         };
         let generation = answered.generation;
-        let mut lines = vec![if found.distance < 1e-6 {
+        let (mut lines, without) = without(&scene, &answered.missing);
+        lines.push(if found.distance < 1e-6 {
             format!("{} lies on:", vec3(point))
         } else {
             format!(
@@ -633,10 +634,11 @@ impl Tools {
                 vec3(point),
                 num(found.distance)
             )
-        }];
+        });
         lines.push(indented(&text::found(&found.pick), "  "));
         let mut data = text::pick_json(&found.pick, Some(generation));
         data["distance_mm"] = json!(found.distance);
+        data["without"] = without;
         data["face_id"] = json!(face_id(found.face, generation));
         let (said, around) = text::face_and_edges(&scene, found.face);
         lines.push(format!("For measure, {said}"));
@@ -691,8 +693,13 @@ impl Tools {
         let Answer::Section(outline) = &answered.answer else {
             return Err(wrong_answer());
         };
-        let (text, data) = section_text(&scene, &plane, &outline.curves);
-        Ok(self.answer(&session, answered.generation, text, data).await)
+        let (mut lines, without) = without(&scene, &answered.missing);
+        let (text, mut data) = section_text(&scene, &plane, &outline.curves);
+        lines.push(text);
+        data["without"] = without;
+        Ok(self
+            .answer(&session, answered.generation, lines.join("\n"), data)
+            .await)
     }
 
     pub async fn render(&self, args: RenderArgs) -> Result<Reply, Refused> {
@@ -814,6 +821,17 @@ async fn ask(
         Err(QueryError::StaleRef { .. }) => Err(rebuilt(tool)),
         Err(e) => Err(unanswered(session, e).await),
     }
+}
+
+/// The first line of an answer that looked at everything but what is `missing`, and that as data.
+fn without(scene: &Scene, missing: &[Missing]) -> (Vec<String>, Value) {
+    let all: Vec<String> = missing.iter().map(|m| m.said(scene)).collect();
+    let line = format!(
+        "Without {}, so this is only about the rest:",
+        all.join("; ")
+    );
+    let lines = if all.is_empty() { vec![] } else { vec![line] };
+    (lines, json!(all))
 }
 
 /// The scene changed under a call.

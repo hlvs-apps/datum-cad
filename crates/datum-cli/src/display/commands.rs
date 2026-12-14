@@ -160,6 +160,7 @@ fn display_query(dir: &Path) -> Result<ExitCode, Failed> {
             Ok(ask) => Reply {
                 request: ask.request,
                 result: exact.answer(&ask.query),
+                missing: exact.missing.clone(),
             },
             // Answered too: the parent counts on one line for each of its own.
             Err(e) => Reply {
@@ -167,6 +168,7 @@ fn display_query(dir: &Path) -> Result<ExitCode, Failed> {
                 result: Err(QueryError::Kernel {
                     why: format!("not a question: {e}"),
                 }),
+                missing: Vec::new(),
             },
         };
         let mut bytes = json(&reply)?;

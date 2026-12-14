@@ -67,6 +67,7 @@ async fn a_looked_up_pick_names_the_build_on_screen() {
             distance: 0.0,
             pick,
         })),
+        missing: Vec::new(),
     };
     bench.put("reply.json", &serde_json::to_vec(&reply).unwrap());
     bench.query("read -r line; cat \"$here/reply.json\"; echo; meet gate");
@@ -91,7 +92,7 @@ async fn an_abandoned_question_does_not_hold_up_the_next() {
     let held = gate.reached().await;
     let child: i32 = bench.read("asked").trim().parse().unwrap();
     bench.query("read -r line; echo \"$line\" >> \"$here/heard\"; \
-                 echo '{\"request\":1,\"result\":{\"Ok\":{\"answer\":\"measure\",\"distance\":7}}}'; \
+                 echo '{\"request\":1,\"missing\":[],\"result\":{\"Ok\":{\"answer\":\"measure\",\"distance\":7}}}'; \
                  cat > /dev/null");
     working.abort();
     waiting.abort();

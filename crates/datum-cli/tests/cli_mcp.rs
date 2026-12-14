@@ -1474,7 +1474,7 @@ async fn a_rejected_source_is_an_error_with_the_diagnostics_and_the_old_scene_st
         "query.sh",
         r#"while read -r line; do
             request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
-            echo "{\"request\":$request,\"result\":{\"Ok\":{\"answer\":\"measure\",\"diameter\":6.0}}}"
+            echo "{\"request\":$request,\"missing\":[],\"result\":{\"Ok\":{\"answer\":\"measure\",\"diameter\":6.0}}}"
         done"#,
     );
     agent.build(
@@ -1565,7 +1565,7 @@ async fn lookup_and_section_answer_in_words_with_ids() {
         r#"while read -r line; do
             request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
             case "$line" in *lookup*) result=$(cat "$here/found") ;; *) result=$(cat "$here/cut") ;; esac
-            echo "{\"request\":$request,\"result\":$result}"
+            echo "{\"request\":$request,\"missing\":[],\"result\":$result}"
         done"#,
     );
     let (said, data) = agent.ok("lookup", json!({"point": "20, 0, 4"})).await;
@@ -1759,7 +1759,7 @@ async fn an_answer_never_mixes_the_ids_of_two_builds() {
         "query.sh",
         r#"result=$(cat "$here/cut"); n=0
         while read -r line; do
-            n=$((n + 1)); echo "{\"request\":$n,\"result\":$result}"
+            n=$((n + 1)); echo "{\"request\":$n,\"missing\":[],\"result\":$result}"
         done"#,
     );
     let (mut tab, _) = agent.open().await;
@@ -2451,6 +2451,46 @@ async fn an_imported_body_is_said_to_come_from_a_file() {
     std::fs::write(&step, text).unwrap();
     let (said, _) = agent.ok("lookup", json!({"point": [10, 10, 20]})).await;
     assert!(said.starts_with("STALE: cube.step was changed"), "{said}");
+    agent.close().await;
+}
+
+/// What could not be meshed may lie right where the question points, so the answer says that it
+/// was not looked at.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_says_which_part_it_could_not_look_at() {
+    let agent = Agent::with(false, false).await;
+    let source = |bad: &str| {
+        format!(
+            "fn pair() -> Solid {{\n    let post = box(9mm, 9mm, 9mm);\n    \
+             let bad = move({bad}, 30mm, 0mm, 0mm);\n    return union(post, bad);\n}}\n\
+             fn main() {{ process fdm; emit pair(); }}\n"
+        )
+    };
+    agent.put("plate.datum", source("fillet(box(20mm, 20mm, 5mm), 4mm)"));
+    agent.ok("open", json!({"design": agent.design()})).await;
+    let questions = [
+        ("section", json!({"plane": "x=40"}), "cuts nothing"),
+        ("section", json!({"plane": "z=2"}), "cuts 1 part"),
+        (
+            "lookup",
+            json!({"point": [40, 10, 5]}),
+            "mm away from the nearest face",
+        ),
+    ];
+    let without = "Without `bad`, which was built but could not be meshed";
+    for (tool, args, says) in &questions {
+        let (said, data) = agent.ok(tool, args.clone()).await;
+        assert!(said.starts_with(without) && said.contains(says), "{said}");
+        assert_eq!(data["without"].as_array().unwrap().len(), 1, "{data}");
+    }
+    agent.put("plate.datum", source("box(20mm, 20mm, 5mm)"));
+    agent.ok("show", json!({})).await;
+    for (tool, args, _) in &questions {
+        let (said, data) = agent.ok(tool, args.clone()).await;
+        assert!(!said.contains("Without"), "{said}");
+        assert_eq!(data["without"], json!([]));
+    }
     agent.close().await;
 }
 

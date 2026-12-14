@@ -730,14 +730,12 @@ impl Exact {
                 "`{}` was built but could not be meshed, so nothing of it can be measured",
                 name(part)
             )),
-            Missing::Part(part) if self.scene.is_below(part, node) => Some(lacks(format!(
-                "its part `{}`, which was built but could not be meshed",
-                name(part)
-            ))),
-            Missing::Hardware(group) if self.scene.is_below(group, node) => Some(lacks(format!(
-                "the bolts, nuts and springs of `{}`, which could not be placed",
-                name(group)
-            ))),
+            Missing::Part(part) if self.scene.is_below(part, node) => {
+                Some(lacks(format!("its part {}", m.said(&self.scene))))
+            }
+            Missing::Hardware(group) if self.scene.is_below(group, node) => {
+                Some(lacks(m.said(&self.scene)))
+            }
             _ => None,
         });
         why.map_or(Ok(()), |why| Err(GeometryError::new(why)))

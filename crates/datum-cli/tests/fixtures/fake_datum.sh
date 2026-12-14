@@ -23,7 +23,7 @@ answer() {
     while read -r line; do
         request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
         [ "$#" -eq 0 ] || "$@"
-        echo "{\"request\":$request,\"result\":{\"Ok\":{\"answer\":\"measure\",\"distance\":$$}}}"
+        echo "{\"request\":$request,\"missing\":[],\"result\":{\"Ok\":{\"answer\":\"measure\",\"distance\":$$}}}"
     done
 }
 

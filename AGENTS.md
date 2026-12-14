@@ -225,6 +225,8 @@ names and source lines; sizes and gaps are not to be read off it.
 A build can warn that a part cannot be shown (`E0471`), or that an assembly is shown without its
 bolts, nuts and springs. `measure` then refuses that part and every group it belongs to and names
 what is missing, because the numbers would be those of the rest. Measure the other parts one by one.
+`lookup` and `section` answer about the rest and start with `Without …`, which names what is missing: it
+may lie right there.
 
 `user_view(message_id)` gives one picture per thing the user selected, in the order of the clicks,
 each from their camera at that click and with their cut; for a message without a selection one
