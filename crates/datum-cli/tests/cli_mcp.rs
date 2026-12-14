@@ -1827,6 +1827,93 @@ async fn the_picture_has_everything_where_the_user_saw_it() {
     agent.close().await;
 }
 
+/// The agent puts another cut around the first step between two clicks. The steps that were there
+/// before are the same things, further down in the tree and on other lines.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn things_keep_their_colour_when_the_source_around_them_changes() {
+    let agent = Agent::with(false, false).await;
+    let plate = |slot: &str, slotted: &str, result: &str| {
+        format!(
+            "fn main() {{ process fdm; emit plate(); }}\n\
+             fn plate() -> Solid {{\n{slot}\
+                 let body = box(40mm, 30mm, 8mm);\n\
+                 let bore = move(cylinder(12mm, 12mm, datum_z()), 25mm, 12mm, -2mm);\n{slotted}\
+                 return cut({result}, bore);\n\
+             }}\n"
+        )
+    };
+    agent.put("plate.datum", plate("", "", "body"));
+    let (mut tab, _) = {
+        let (_, data) = agent.ok("open", json!({"design": agent.design()})).await;
+        (Tab::connect(data["url"].as_str().unwrap()).await, data)
+    };
+    let before = tab.scene().await;
+    let slot = "let slot = move(box(4mm, 40mm, 4mm), 5mm, -5mm, 6mm);\n";
+    let slotted = "let slotted = cut(body, slot);\n";
+    agent.put("plate.datum", plate(slot, slotted, "slotted"));
+    agent.ok("show", json!({})).await;
+    let after = tab.scene().await;
+
+    let on = |scene: &Scene, name: &str, at: [f64; 3]| {
+        let view = seen_from(scene, [0.5, -1.0, 1.1], [1000.0, 700.0], false);
+        let there = |f: &datum_view_proto::Face| {
+            scene.nodes[f.node as usize].name == name
+                && (0..3).all(|k| (f.bbox.min[k] - 1e-3..=f.bbox.max[k] + 1e-3).contains(&at[k]))
+        };
+        let face = (0u32..).zip(&scene.faces).find(|(_, f)| there(f));
+        click_on(scene, face.unwrap().0, at, &view)
+    };
+    // Its other end is cut off, so even the face is not quite the same.
+    let top = PickContext {
+        scope: PickScope::Face,
+        ..on(&before, "body", [35.0, 25.0, 8.0])
+    };
+    let a = 100f64.to_radians();
+    let wall = [25.0 + 6.0 * a.cos(), 12.0 + 6.0 * a.sin(), 6.0];
+    let picks = vec![
+        on(&before, "bore", wall),
+        top,
+        on(&after, "slot", [7.0, 10.0, 6.0]),
+    ];
+    let view = picks[2].view.clone().unwrap();
+    let two = vec![picks[0].clone(), on(&after, "body", [35.0, 25.0, 8.0])];
+    tab.send_from("a", "as deep as this", picks, view.clone())
+        .await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let result = agent.call("user_view", json!({"message_id": 1})).await;
+    let seen = pictures(&result);
+    let colour = |i: usize, what: &str| {
+        let line = seen[i].said.lines().find(|l| l.contains(what));
+        let line = line.unwrap_or_else(|| panic!("no {what} in:\n{}", seen[i].said));
+        line.split(" (").next().unwrap().trim().to_string()
+    };
+    for i in [1, 2] {
+        assert_eq!(colour(i, "FIRST PICK: bore in plate"), "red");
+        assert_eq!(colour(i, "SECOND PICK: the picked face of body"), "blue");
+        assert_eq!(colour(i, ")  body in plate"), colour(0, ")  body in plate"));
+    }
+    assert_eq!(colour(2, "THIRD PICK: slot"), "green");
+    let said = text(&result);
+    assert!(
+        said.contains(
+            "The same thing has the same colour in every picture, in builds 1 and 2 as far as it \
+             could be recognised; what made"
+        ),
+        "{said}"
+    );
+
+    // What is in one build only is named, as its colour promises nothing.
+    tab.send_from("b", "further from that", two, view).await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let said = text(&agent.call("user_view", json!({"message_id": 2})).await);
+    assert!(
+        said.contains("as far as it could be recognised (not found in the other: slot in plate of build 2); what made"),
+        "{said}"
+    );
+    agent.close().await;
+}
+
 /// Ordinary edits of the source while one part is shown alone: errors of the source, with their
 /// place, and not a crash of datum.
 #[cfg(feature = "occt")]

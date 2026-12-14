@@ -24,6 +24,7 @@ pub mod protocol;
 #[cfg(feature = "occt")]
 mod query;
 mod raster;
+mod same;
 #[cfg(feature = "occt")]
 mod source;
 #[cfg(test)]

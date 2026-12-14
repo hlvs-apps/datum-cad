@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::names::{face_id, node_id};
 use super::text;
 use super::tools::{share, Picture, Reply};
-use crate::display::user_view::{draw, pick_color, Entry, NoPicture, Owner, Seen, Why};
+use crate::display::user_view::{draw, pick_color, Drawn, Entry, NoPicture, Owner, Seen, Why};
 
 /// So many colours are explained, as for `render`.
 const LISTED: usize = 40;
@@ -23,7 +23,9 @@ pub fn reply(
     now: Option<u64>,
 ) -> Result<Reply, String> {
     let m = &record.message;
-    let drawn = draw(m, scenes, others);
+    let all = draw(m, scenes, others);
+    let alike = same_colours(&all, scenes);
+    let drawn = all.pictures;
     let count = drawn.len();
     if drawn.iter().all(Result::is_err) {
         let why: Vec<NoPicture> = drawn.into_iter().filter_map(Result::err).collect();
@@ -36,8 +38,8 @@ pub fn reply(
             .to_string(),
         1 => " What the user saw when they clicked.".to_string(),
         n => format!(
-            " What the user saw at each of their {n} clicks, in that order. The same thing has \
-             the same colour in every picture; what made it is said at the first one that shows it."
+            " What the user saw at each of their {n} clicks, in that order. {alike}; what made \
+             it is said at the first one that shows it."
         ),
     });
     if !m.picks.is_empty() {
@@ -78,6 +80,54 @@ pub fn reply(
     let mut reply = Reply::ok(head, data);
     reply.pictures = pictures;
     Ok(reply)
+}
+
+/// What can be said of a colour that is in several pictures.
+fn same_colours(drawn: &Drawn, scenes: &BTreeMap<u64, Arc<Scene>>) -> String {
+    let mut said = "The same thing has the same colour in every picture".to_string();
+    if drawn.builds.len() < 2 {
+        return said;
+    }
+    let builds = listed(drawn.builds.iter().map(u64::to_string).collect());
+    said.push_str(&format!(
+        ", in builds {builds} as far as it could be recognised"
+    ));
+    if !drawn.not_in_all.is_empty() {
+        const NAMED: usize = 10;
+        let mut names: Vec<String> = (drawn.not_in_all.iter().take(NAMED))
+            .filter_map(|(build, node)| Some((build, node, scenes.get(build)?)))
+            .map(|(build, node, scene)| format!("{} of build {build}", in_part(scene, *node)))
+            .collect();
+        if let Some(more) = drawn.not_in_all.len().checked_sub(NAMED).filter(|n| *n > 0) {
+            names.push(format!("{more} more"));
+        }
+        said.push_str(&format!(
+            " (not found in {}: {})",
+            if drawn.builds.len() == 2 {
+                "the other"
+            } else {
+                "all of them"
+            },
+            names.join(", ")
+        ));
+    }
+    said
+}
+
+/// `4, 5 and 8`.
+fn listed(mut words: Vec<String>) -> String {
+    match words.pop() {
+        Some(last) if !words.is_empty() => format!("{} and {last}", words.join(", ")),
+        last => last.unwrap_or_default(),
+    }
+}
+
+/// `bore in plate`.
+fn in_part(scene: &Scene, node: u32) -> String {
+    match scene.part_of(node).filter(|p| *p != node) {
+        Some(part) => format!("{} in {}", name(scene, node), name(scene, part)),
+        None => name(scene, node),
+    }
 }
 
 fn no_picture(why: &NoPicture) -> String {
@@ -271,10 +321,7 @@ fn entry_text(
             line.push_str("the picked face of ");
         }
     }
-    line.push_str(&name(scene, e.node));
-    if let Some(part) = scene.part_of(e.node).filter(|p| *p != e.node) {
-        line.push_str(&format!(" in {}", name(scene, part)));
-    }
+    line.push_str(&in_part(scene, e.node));
     // Ids of an older build are refused everywhere.
     if now == Some(scene.generation) {
         let id = match e.face {
@@ -309,8 +356,8 @@ fn name(scene: &Scene, node: u32) -> String {
 
 fn reason(scene: &Scene, why: &Why) -> String {
     match why {
-        Why::NotThere => format!(
-            "it was clicked on another build and is not found in build {}",
+        Why::NotThere(build) => format!(
+            "it was clicked on build {build}, and nothing in build {} is surely the same",
             scene.generation
         ),
         Why::Same(other) => format!(
