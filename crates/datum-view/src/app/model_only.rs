@@ -56,7 +56,7 @@ impl ViewerApp {
         };
         self.left.slide(self.left.pinned);
         self.right.slide(self.right.pinned);
-        self.problems = false;
+        self.problems &= self.scene.is_none();
     }
 
     /// Open or close the line to write in. Whoever opens it wants to write, and to see what they
@@ -101,7 +101,9 @@ impl ViewerApp {
         self.only.typing = ui.memory(|m| m.has_focus(messages::box_id()));
         if let Some(trouble) = self.trouble().filter(|_| self.problems) {
             let at = room.center_bottom() - vec2(0.0, 8.0);
-            let size = vec2((room.width() - 16.0).min(900.0), room.height() * 0.42);
+            // Without a model there is nothing it could hide.
+            let share = if self.scene.is_some() { 0.42 } else { 0.8 };
+            let size = vec2((room.width() - 16.0).min(900.0), room.height() * share);
             let (pivot, id) = (Align2::CENTER_BOTTOM, "problems");
             let card = overlay::card(ui, room, id, "Problems", pivot, at, |ui| {
                 ui.set_width(size.x - 12.0);

@@ -130,16 +130,39 @@ pub struct OnModel {
     pub quiet: bool,
 }
 
-pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
-    let wide = view.width() > 640.0 && tools.alone.is_none();
-    // The view cube has the right corner; where the middle is too near to it, go left. Without
-    // bars the state of the build is in the left one.
-    let (pivot, at) = if view.width() > 760.0 {
+/// Where the tools hang. The view cube has the right corner; where the middle is too near to it, go
+/// left. Without bars the state of the build is in the left one.
+fn hook(view: Rect, alone: bool) -> (Align2, egui::Pos2) {
+    if view.width() > 760.0 {
         (Align2::CENTER_TOP, view.center_top() + egui::vec2(0.0, 8.0))
     } else {
-        let left = if tools.alone.is_some() { 48.0 } else { 8.0 };
+        let left = if alone { 48.0 } else { 8.0 };
         (Align2::LEFT_TOP, view.left_top() + egui::vec2(left, 8.0))
-    };
+    }
+}
+
+/// There are no bars, and no model either: what is left of the tools.
+pub fn window_toolbar(ui: &Ui, view: Rect, on_model: &OnModel, out: &mut Vec<Action>) {
+    let (pivot, at) = hook(view, true);
+    card(ui, view, "toolbar", "View tools", pivot, at, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            window_tools(ui, on_model, out);
+        });
+    });
+}
+
+fn window_tools(ui: &mut Ui, on_model: &OnModel, out: &mut Vec<Action>) {
+    if let Some(unread) = on_model.unread {
+        message_button(ui, unread, on_model.writing, out);
+    }
+    screen::button(ui);
+    model_only_button(ui, true, out);
+}
+
+pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
+    let wide = view.width() > 640.0 && tools.alone.is_none();
+    let (pivot, at) = hook(view, tools.alone.is_some());
     let opacity = match &tools.alone {
         Some(on_model) => {
             let tell = on_model.unread.is_some_and(|n| n > 0);
@@ -221,11 +244,7 @@ pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
             });
             if let Some(on_model) = &tools.alone {
                 ui.separator();
-                if let Some(unread) = on_model.unread {
-                    message_button(ui, unread, on_model.writing, out);
-                }
-                screen::button(ui);
-                model_only_button(ui, true, out);
+                window_tools(ui, on_model, out);
             }
         });
     });

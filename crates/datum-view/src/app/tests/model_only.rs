@@ -425,6 +425,51 @@ fn only_what_is_wrong_is_said_in_words() {
     rig.h.get_by_label("Try now");
 }
 
+/// Without a model there is nothing to measure or to cut, but the window is the same: one can leave
+/// the mode, write to the agent, and read what is wrong.
+#[test]
+fn a_design_that_was_rejected_leaves_the_tools_of_the_window() {
+    let before = Rig::only(FakeServer::state(states::rejected(), None));
+    let mut during = Rig::only(FakeServer::idle());
+    during.server.get().status(BuildStatus {
+        generation: 1,
+        state: states::rejected(),
+        shown: None,
+        finished: Some(1),
+    });
+    during.settle();
+    for mut rig in [before, during] {
+        // There is no model it could hide, so nobody has to ask for it.
+        rig.must_say("The source has 1 error");
+        rig.must_say("E0402");
+        rig.must_say("───┬──");
+        rig.click("Hide this list");
+        assert!(!rig.says("E0402"));
+        rig.click("Show what went wrong");
+        rig.must_say("E0402");
+        rig.h.get_by_label("Full screen");
+        assert!(rig.h.query_by_label("Measure").is_none());
+        rig.click("Message");
+        rig.type_message("What is wrong?");
+        rig.click("Send");
+        assert_eq!(rig.server.get().sent()[0].text, "What is wrong?");
+        rig.click("Leave model only");
+        assert!(!rig.app().only.on);
+        rig.must_say("E0402");
+    }
+    // Nor while there is nothing at all.
+    for server in [
+        FakeServer::idle(),
+        FakeServer::state(states::running(), None),
+    ] {
+        let mut rig = Rig::only(server);
+        rig.h.get_by_label("Message");
+        rig.h.get_by_label("Full screen");
+        rig.click("Leave model only");
+        assert!(!rig.app().only.on);
+    }
+}
+
 /// Esc and Backspace do the same here, and neither leaves the mode.
 #[test]
 fn one_step_back_at_a_time_and_never_out_of_the_mode() {

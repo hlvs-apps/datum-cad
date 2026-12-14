@@ -495,9 +495,10 @@ impl ViewerApp {
         }
         // Errors come forward by themselves; warnings wait to be looked at.
         let bad = problems::trouble(&b, self.alone).is_some_and(|t| !t.mild);
-        // Over the model they wait too, unless one is looking at them.
+        // Over a model they wait too, unless one is looking at them.
         if !running {
-            self.problems = bad && (self.problems || !self.only.on);
+            let over = self.only.on && b.shown.is_some();
+            self.problems = bad && (self.problems || !over);
         }
         self.build = Some(b);
     }
@@ -1006,6 +1007,9 @@ impl ViewerApp {
             }
         } else {
             self.section.pull(None);
+            if let Some(on_model) = self.on_model() {
+                overlay::window_toolbar(ui, self.room, &on_model, out);
+            }
         }
         self.notice(ui, rect);
     }
