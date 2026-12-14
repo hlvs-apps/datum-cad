@@ -268,6 +268,9 @@ pub struct ViewState {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
     pub generation: u64,
+    /// Which of the agent's requests this is, counted by the server. It sends one again for every
+    /// build and every new tab, and that may then name other nodes; it is still the same view.
+    pub request: u64,
     pub camera: Option<CameraSpec>,
     /// Node indices to hide, with everything below them.
     pub hidden: Vec<u32>,

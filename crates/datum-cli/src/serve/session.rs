@@ -29,7 +29,7 @@ use super::handle::{
     Answered, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus, Shown, Unread,
 };
 use super::http::HttpServer;
-use super::layout;
+use super::layout::{self, Wanted};
 use super::messages::{Accepted, Messages};
 use super::numbers::{self, Counts};
 use super::outbox::Outbox;
@@ -251,14 +251,6 @@ struct Running {
     task: JoinHandle<()>,
 }
 
-struct Wanted {
-    request: LayoutRequest,
-    /// What the ids in it stand for in later builds.
-    ids: layout::Ids,
-    /// The tabs did not get its camera yet.
-    camera_due: bool,
-}
-
 pub(super) struct Session {
     /// Told to the tabs, so that one from before knows that another server answers.
     id: u64,
@@ -285,6 +277,8 @@ pub(super) struct Session {
     /// Tasks that still have to reap a child.
     reaping: Vec<JoinHandle<()>>,
     layout: Option<Wanted>,
+    /// How many layouts the agent asked for.
+    layouts: u64,
 
     messages: Messages,
     push: bool,
@@ -333,6 +327,7 @@ impl Session {
             drawing: Vec::new(),
             reaping: Vec::new(),
             layout: None,
+            layouts: 0,
             messages: Messages::default(),
             push: false,
             inbox: Vec::new(),
@@ -392,7 +387,9 @@ impl Session {
             }
             Cmd::SetLayout { request, reply } => {
                 let shown = self.shows.as_ref().map(|s| &*s.scene);
+                self.layouts += 1;
                 self.layout = Some(Wanted {
+                    number: self.layouts,
                     ids: shown.map_or_else(Default::default, |s| layout::ids(&request, s)),
                     request,
                     camera_due: true,
@@ -877,7 +874,7 @@ impl Session {
         let (Some(wanted), Some(shows)) = (&mut self.layout, &self.shows) else {
             return (None, Vec::new());
         };
-        let (layout, unknown) = layout::resolve(&wanted.request, &wanted.ids, &shows.scene);
+        let (layout, unknown) = layout::resolve(wanted, &shows.scene);
         tracing::info!(generation = layout.generation, ?unknown, "layout");
         let mut sent = layout.clone();
         if !std::mem::take(&mut wanted.camera_due) {
@@ -1026,9 +1023,7 @@ impl Session {
         let id = self.next_tab;
         let outbox = Arc::new(Outbox::default());
         let layout = match (&self.layout, &self.shows) {
-            (Some(wanted), Some(shows)) => {
-                Some(layout::resolve(&wanted.request, &wanted.ids, &shows.scene).0)
-            }
+            (Some(wanted), Some(shows)) => Some(layout::resolve(wanted, &shows.scene).0),
             _ => None,
         };
         outbox.put(|w| {

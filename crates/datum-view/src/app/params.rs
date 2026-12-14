@@ -132,6 +132,41 @@ pub fn typed(text: &str, unit: &str) -> Option<f64> {
     number.filter(|v: &f64| v.is_finite())
 }
 
+/// Draws a number field; with it what the user typed there, once, when they leave the field.
+///
+/// The field shows fewer digits than the value has, so it must not be read after a mere visit.
+/// Whether one typed cannot be seen from the text: the number it showed already is an answer too.
+pub fn number_field(
+    ui: &mut Ui,
+    field: egui::DragValue<'_>,
+    add: impl FnOnce(&mut Ui, egui::DragValue<'_>) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    let focused = ui.memory(|m| m.focused());
+    // The field asks what its text means after every key, and once more when it is left, unless
+    // that was by Esc. It gets no answer, so its number stays as it is until then.
+    let asked = RefCell::new(None);
+    let field = field.update_while_editing(true).custom_parser(|text| {
+        asked.replace(Some(text.to_owned()));
+        None
+    });
+    let r = add(ui, field);
+    let asked = asked.into_inner();
+    let id = r.id.with("typed");
+    if focused == Some(r.id) {
+        if let Some(text) = asked {
+            ui.data_mut(|d| d.insert_temp(id, text));
+        }
+        if r.lost_focus() {
+            // The text comes in the next frame.
+            ui.ctx().request_repaint();
+        }
+        return (r, None);
+    }
+    // When the number changed meanwhile, by an arrow key or a build, the text is another one.
+    let typed = ui.data_mut(|d| d.remove_temp::<String>(id));
+    (r, typed.filter(|text| asked.as_ref() == Some(text)))
+}
+
 /// The change per pixel of dragging.
 fn speed(dimension: &str) -> f64 {
     match dimension {
@@ -217,10 +252,7 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
     let mut v = panel.value(r).unwrap_or(0.0);
     let before = v;
     let mut done = false;
-    // What stands in the field while nobody types, with fewer digits than the value has.
-    let shown = RefCell::new(String::new());
-    // What was typed, as a pin.
-    let entered = RefCell::new(None);
+    let mut entered = None;
     let mut dragged = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new(&r.name).color(t.strong));
@@ -249,39 +281,22 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
             let field = egui::DragValue::new(&mut v)
                 .speed(speed(&r.dimension))
                 .suffix(suffix)
-                .custom_formatter(|v, decimals| {
-                    let text = match needs {
-                        // A 0 would look like a value.
-                        true => String::new(),
-                        false => format.format(v, decimals),
-                    };
-                    shown.replace(text.clone());
-                    text
+                .custom_formatter(|v, decimals| match needs {
+                    // A 0 would look like a value.
+                    true => String::new(),
+                    false => format.format(v, decimals),
                 })
-                // Also asked when the field was only visited.
-                .custom_parser(|text| {
-                    if text == *shown.borrow() || text.trim().is_empty() {
-                        return None;
-                    }
-                    let number = typed(text, &r.unit);
-                    entered.replace(Some(match number {
-                        Some(v) => format!("{v}{}", r.unit),
-                        // Not a number in this unit. The server says what is wrong with it;
-                        // dropped silently it would look as if the field were broken.
-                        None => text.trim().to_owned(),
-                    }));
-                    number
-                })
-                .max_decimals(if whole { 0 } else { 6 })
-                .update_while_editing(false);
-            let resp = ui
+                .max_decimals(if whole { 0 } else { 6 });
+            let (resp, text) = ui
                 .scope(|ui| {
                     if follows {
                         ui.visuals_mut().override_text_color = Some(t.weak);
                     }
-                    ui.add(field)
+                    number_field(ui, field, |ui, field| ui.add(field))
                 })
-                .inner
+                .inner;
+            entered = text.filter(|text| !text.trim().is_empty());
+            let resp = resp
                 .accessible_name(&r.name)
                 .on_hover_text("Drag to change, click to type");
             dragged = resp.dragged();
@@ -305,8 +320,14 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
         dragged |= s.changed();
         done |= s.drag_stopped();
     }
-    if let Some(text) = entered.into_inner() {
-        // The field hands over the same text twice, in the frame it is left and in the next.
+    if let Some(text) = entered {
+        let text = match typed(&text, &r.unit) {
+            Some(v) => format!("{v}{}", r.unit),
+            // Not a number in this unit. The server says what is wrong with it; dropped silently
+            // it would look as if the field were broken.
+            None => text.trim().to_owned(),
+        };
+        // Held at that already.
         if pin.as_ref() != Some(&text) {
             panel.edit(p, &r.name, Some(text), now);
             done = true;

@@ -154,6 +154,7 @@ fn the_agents_layout_is_applied_once_its_build_is_here() {
     let bore = rig.node("bore_hole", 2);
     let layout = Layout {
         generation: 13,
+        request: 1,
         camera: Some(CameraSpec::Named {
             name: NamedView::Top,
             fit: vec![bore],
@@ -328,6 +329,7 @@ fn a_view_framed_on_a_part_is_known_again_in_the_next_build() {
 
     // Framed on something else it is another view.
     let mut other = layout(&next, true);
+    other.request += 1;
     let fit = vec![demo::node(&next, "2102_leg", 0)];
     other.camera = Some(CameraSpec::Named {
         name: NamedView::Top,
@@ -379,14 +381,99 @@ fn the_agents_old_layout_does_not_come_back_over_the_users_changes() {
     assert_eq!(rig.view.get().views.len(), 1);
 
     // What the agent newly asks for counts, also when it asks for the same again.
-    let say = |rig: &mut Rig, l| {
+    for (request, node) in [(1, leg), (2, plate)] {
+        let l = Layout {
+            request,
+            ..layout(13, &[node], None)
+        };
         rig.server.get().say(ServerMsg::Layout(l));
         rig.settle();
-    };
-    say(&mut rig, layout(13, &[leg], None));
-    assert_eq!(hidden(&rig), [leg]);
-    say(&mut rig, layout(13, &[plate], None));
+        assert_eq!(hidden(&rig), [node]);
+    }
+
+    // Another server counts from the start again: what its agent asks for is new.
+    rig.click("Show all");
+    let mut other = FakeServer::with(demo::scene(13));
+    other.session += 1;
+    other.layout = Some(Layout {
+        request: 2,
+        ..layout(13, &[plate], None)
+    });
+    rig.server.get().restart(other);
+    for _ in 0..3 {
+        rig.settle();
+    }
     assert_eq!(hidden(&rig), [plate]);
+}
+
+/// The names of an old view may mean other nodes in the next build. The view stays an old one.
+#[test]
+fn a_rebuild_does_not_make_an_old_view_a_new_one() {
+    let layout = |scene: &Scene, camera: bool| {
+        let named = |name: &str| -> Vec<u32> {
+            let nodes = (0u32..).zip(&scene.nodes);
+            nodes
+                .filter(|(_, n)| n.name == name)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        Layout {
+            generation: scene.generation,
+            request: 1,
+            camera: camera.then(|| CameraSpec::Named {
+                name: NamedView::Top,
+                fit: named("2102_leg"),
+            }),
+            highlight: named("2102_leg"),
+            hidden: named("washer"),
+            ..Default::default()
+        }
+    };
+    for taken_back in [false, true] {
+        let first = demo::scene(12);
+        let [near, far] = [0, 1].map(|nth| demo::node(&first, "2102_leg", nth));
+        let plate = demo::node(&first, "plate", 0);
+        let mut server = FakeServer::with(first.clone());
+        server.layout = Some(layout(&first, true));
+        let mut rig = Rig::new(server);
+        if taken_back {
+            rig.click("Take the marks away");
+        }
+        rig.app_mut().look.hidden.insert(plate);
+        rig.settle();
+        let build = |rig: &mut Rig, generation, change: &dyn Fn(&mut Scene)| {
+            let mut next = demo::scene(generation);
+            change(&mut next);
+            rig.server.get().rebuilt(next.clone());
+            let again = ServerMsg::Layout(layout(&next, false));
+            rig.server.get().say(again);
+            rig.settle();
+            rig.server.get().layout = Some(layout(&next, true));
+            rig.server.get().hang_up();
+            for _ in 0..3 {
+                rig.settle();
+            }
+            let view = rig.view.get();
+            assert_eq!(view.views.len(), 1, "{taken_back} {generation}");
+            let list = |set: &std::collections::BTreeSet<u32>| Vec::from_iter(set.iter().copied());
+            (list(&view.look.hidden), list(&view.look.highlight))
+        };
+        // One of the two it was framed on has another name.
+        let rename = |s: &mut Scene| s.nodes[far as usize].name = "2103_foot".into();
+        let marked = if taken_back { vec![] } else { vec![near] };
+        assert_eq!(build(&mut rig, 13, &rename), (vec![plate], marked));
+        // It has its name again. And what the agent wanted hidden is there for the first time.
+        let washer = demo::scene(14).nodes.len() as u32;
+        let add = |s: &mut Scene| {
+            let washer = Node {
+                name: "washer".into(),
+                ..s.nodes[far as usize].clone()
+            };
+            s.nodes.push(washer);
+        };
+        let marked = if taken_back { vec![] } else { vec![near, far] };
+        assert_eq!(build(&mut rig, 14, &add), (vec![plate, washer], marked));
+    }
 }
 
 #[test]

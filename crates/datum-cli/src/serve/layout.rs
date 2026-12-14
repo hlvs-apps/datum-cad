@@ -81,8 +81,20 @@ pub(super) fn ids(request: &LayoutRequest, scene: &Scene) -> Ids {
         .collect()
 }
 
+/// What the agent wants the users to see.
+pub(super) struct Wanted {
+    pub request: LayoutRequest,
+    /// [`Layout::request`].
+    pub number: u64,
+    /// What the ids in it stand for in later builds.
+    pub ids: Ids,
+    /// The tabs did not get its camera yet.
+    pub camera_due: bool,
+}
+
 /// The layout for this scene and the names that match nothing in it, each once.
-pub(super) fn resolve(request: &LayoutRequest, ids: &Ids, scene: &Scene) -> (Layout, Vec<String>) {
+pub(super) fn resolve(wanted: &Wanted, scene: &Scene) -> (Layout, Vec<String>) {
+    let Wanted { request, ids, .. } = wanted;
     let keys = if ids.is_empty() {
         Vec::new()
     } else {
@@ -112,6 +124,7 @@ pub(super) fn resolve(request: &LayoutRequest, ids: &Ids, scene: &Scene) -> (Lay
     };
     let layout = Layout {
         generation: scene.generation,
+        request: wanted.number,
         camera: request.camera.as_ref().map(|camera| match camera {
             CameraRequest::Named { view, fit } => CameraSpec::Named {
                 name: *view,

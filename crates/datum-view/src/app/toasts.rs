@@ -6,6 +6,11 @@ use super::icons::{self, Icon};
 use super::theme::{tokens, tokens_of, Tokens};
 use super::words;
 
+/// So many failures are shown at a time, the newest. More would cover the model.
+const FAILURES: usize = 3;
+/// So many notes can be read again, and any number that nobody has seen yet.
+const KEPT: usize = 20;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Info,
@@ -51,7 +56,7 @@ pub enum Done {
 #[derive(Debug, Default)]
 pub struct Toasts {
     pub shown: Vec<Toast>,
-    /// Failures that went by themselves.
+    /// Failures that went by themselves or had to make room for newer ones.
     pub missed: Vec<Toast>,
     /// What was said by the app, the newest last.
     log: Vec<Toast>,
@@ -74,6 +79,7 @@ impl Toasts {
             drawn: None,
         };
         self.shown.retain(|t| t.text != note.text);
+        self.missed.retain(|t| t.text != note.text);
         // What the agent said is in the conversation.
         if !matches!(tone, Tone::Reply { .. }) {
             self.log.push(note.clone());
@@ -85,14 +91,22 @@ impl Toasts {
         if let Some(i) = oldest.filter(|_| others >= 4) {
             self.shown.remove(i);
         }
-        if self.log.len() > 20 {
-            self.log.remove(0);
-        }
+        let mut over = self.log.len().saturating_sub(KEPT);
+        let unseen = |n: &Toast| {
+            let mut waiting = self.missed.iter().chain(&self.shown);
+            waiting.any(|w| w.came == n.came && w.text == n.text)
+        };
+        self.log.retain(|n| {
+            let goes = over > 0 && !unseen(n);
+            over -= usize::from(goes);
+            !goes
+        });
     }
 
     /// Take away the notes that begin like this: a newer one says what matters now.
     pub fn forget(&mut self, start: &str) {
         self.shown.retain(|t| !t.text.starts_with(start));
+        self.missed.retain(|t| !t.text.starts_with(start));
     }
 
     /// The conversation is in sight, with all that the agent said.
@@ -101,11 +115,37 @@ impl Toasts {
     }
 
     /// `all_go`: also a failure goes by itself, and is one of [`Self::missed`] then. Otherwise it
-    /// stays until it is closed, so that none goes by unseen.
+    /// stays until it is closed, so that none goes by unseen; for those there is no room for, a
+    /// line says how many they are.
     pub fn show(&mut self, ui: &Ui, view: Rect, now: f64, all_go: bool) -> Option<Done> {
+        // Above the line that names what the pointer is on.
+        let at = view.center_bottom() + egui::vec2(0.0, -36.0);
+        let list = egui::Id::unique("earlier notes");
+        if egui::Popup::is_id_open(ui.ctx(), list) {
+            // All that the notes say is in there.
+            egui::Popup::new(list, ui.ctx().clone(), at, ui.layer_id())
+                .open_memory(None)
+                .align(egui::RectAlign::TOP)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .accessible_name("Earlier notes")
+                .show(|ui| {
+                    ui.set_width((view.width() - 40.0).clamp(100.0, 420.0));
+                    egui::ScrollArea::vertical()
+                        .max_height((view.height() * 0.6).clamp(80.0, 400.0))
+                        .show(ui, |ui| self.earlier(ui, now));
+                });
+            return None;
+        }
         if !all_go {
             self.shown.splice(0..0, self.missed.drain(..));
         }
+        let failures = self.shown.iter().filter(|n| n.tone == Tone::Bad).count();
+        let mut over = failures.saturating_sub(FAILURES);
+        self.missed.extend(self.shown.extract_if(.., |n| {
+            let goes = over > 0 && n.tone == Tone::Bad;
+            over -= usize::from(goes);
+            goes
+        }));
         for note in &mut self.shown {
             note.drawn.get_or_insert(now);
         }
@@ -129,8 +169,8 @@ impl Toasts {
         }
         let theme = ui.ctx().theme();
         let mut done = None;
-        // Above the line that names what the pointer is on.
-        let at = view.center_bottom() + egui::vec2(0.0, -36.0);
+        let failed = self.shown.iter().any(|n| n.tone == Tone::Bad);
+        let more = self.missed.len() * usize::from(failed);
         let area = egui::Area::new(egui::Id::unique("toasts"))
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_BOTTOM)
@@ -139,17 +179,30 @@ impl Toasts {
             .accessible_name("Notes");
         let area = area.show(ui.ctx(), |ui| {
             let t = tokens_of(theme);
-            for (i, note) in self.shown.iter().enumerate() {
+            let card = |edge| {
                 egui::Frame::new()
                     .fill(t.card)
-                    .stroke(egui::Stroke::new(1.0, note.edge(t)))
+                    .stroke(egui::Stroke::new(1.0, edge))
                     .corner_radius(8)
                     .inner_margin(egui::Margin::symmetric(10, 5))
-                    .show(ui, |ui| {
-                        if let Some(what) = one(ui, note) {
-                            done = Some((i, what));
+            };
+            if more > 0 {
+                card(t.error).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let text = words::some(more, "more failure");
+                        ui.label(RichText::new(text).color(t.strong));
+                        if ui.small_button("Show them").clicked() {
+                            egui::Popup::open_id(ui.ctx(), list);
                         }
                     });
+                });
+            }
+            for (i, note) in self.shown.iter().enumerate() {
+                card(note.edge(t)).show(ui, |ui| {
+                    if let Some(what) = one(ui, note) {
+                        done = Some((i, what));
+                    }
+                });
             }
         });
         if area.response.contains_pointer() {
@@ -241,5 +294,26 @@ mod tests {
         }
         let texts: Vec<&str> = t.shown.iter().map(|n| n.text.as_str()).collect();
         assert_eq!(texts, ["bad", "2", "3", "4", "5"]);
+    }
+
+    /// Failures nobody has seen yet are all kept, whatever the list holds otherwise.
+    #[test]
+    fn the_list_drops_only_what_was_seen() {
+        let mut t = Toasts::default();
+        for n in 0..60 {
+            t.add(n.into(), Tone::Bad, n.to_string());
+        }
+        assert_eq!(t.log.len(), 60);
+        t.missed.extend(t.shown.drain(..57));
+        t.add(60.0, Tone::Info, "seen");
+        t.shown.pop();
+        assert_eq!(t.log.len(), 61);
+        t.missed.clear();
+        for n in 61..100 {
+            t.add(n.into(), Tone::Bad, "the same again");
+        }
+        let texts: Vec<&str> = t.log.iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(texts[..4], ["57", "58", "59", "the same again"]);
+        assert_eq!(texts.len(), 20);
     }
 }

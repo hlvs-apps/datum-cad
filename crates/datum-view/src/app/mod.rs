@@ -41,8 +41,8 @@ use std::sync::Arc;
 
 use datum_view_proto::{
     AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MeasureContext,
-    MessageRecord, NamedView, Params, PickContext, Scene, SectionPlane, ServerMsg, Target, Trigger,
-    ViewState, ViewerMessage, MAX_CLIENT_FRAME,
+    MessageRecord, NamedView, Params, PickContext, Scene, ServerMsg, Target, Trigger, ViewState,
+    ViewerMessage, MAX_CLIENT_FRAME,
 };
 use egui::{Key, Modifiers, Panel, Rect, Ui};
 
@@ -116,7 +116,7 @@ pub struct ViewerApp {
     layout: Option<Layout>,
     /// The last view of the agent that was applied.
     arranged: Option<Arranged>,
-    /// The next layout may be the one known from before the connection was lost.
+    /// This connection is new: the server has not told the messages it has yet.
     reconnected: bool,
     /// Another design comes next: look at it afresh.
     reframe: bool,
@@ -184,16 +184,12 @@ enum Tab {
     Params,
 }
 
-/// What the agent wanted to be seen, in names that hold across builds.
-#[derive(PartialEq)]
+/// The last view of the agent: which of its requests, and in names that hold across builds the
+/// nodes it was about last.
 struct Arranged {
+    request: u64,
     hidden: BTreeSet<String>,
     highlight: BTreeSet<String>,
-    color_by: ColorBy,
-    section: Option<SectionPlane>,
-    /// And what it is framed on, which the camera itself then does not say.
-    camera: Option<(CameraSpec, BTreeSet<String>)>,
-    generation: u64,
 }
 
 /// Something the user asked for.
@@ -390,6 +386,8 @@ impl ViewerApp {
         let before = self.session.replace(session);
         if before.is_some_and(|old| old != session) {
             self.read.clear();
+            // It counts its agent's requests from the start again.
+            self.arranged = None;
             self.outlived = self.scene.is_some();
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
@@ -442,7 +440,6 @@ impl ViewerApp {
             ServerMsg::Build(b) => self.new_build(b),
             ServerMsg::Layout(l) => self.new_layout(l),
             ServerMsg::Messages { all } => {
-                // These come after the layout, so there was none to recognise.
                 self.reconnected = false;
                 for m in &all {
                     self.replied(m, 0);
@@ -670,7 +667,7 @@ impl ViewerApp {
         };
         // Node numbers of an older build mean nothing in this one.
         let current = l.generation == scene.generation;
-        if current && self.known_layout(&scene, &l) {
+        if self.known_layout(&scene, &l) {
             return;
         }
         if current {
@@ -700,9 +697,15 @@ impl ViewerApp {
             .add(self.now, Tone::Info, "The agent set the view.");
     }
 
-    /// The server sends the agent's layout again with every build and every connection. What
-    /// the user changed since then must survive that, so only a new one counts.
+    /// The server sends the agent's layout again with every build and every connection, for the
+    /// nodes its names mean by then. What the user changed since it was new must survive that. So
+    /// only what is hidden or marked follows the names, and that only as long as the user has not
+    /// taken back any of it.
     fn known_layout(&mut self, scene: &Scene, l: &Layout) -> bool {
+        let is_it = |old: &Arranged| old.request == l.request;
+        if l.generation != scene.generation {
+            return self.arranged.as_ref().is_some_and(is_it);
+        }
         let keys = scene.keys();
         let named = |v: &[u32]| -> BTreeSet<String> {
             v.iter()
@@ -710,35 +713,24 @@ impl ViewerApp {
                 .collect()
         };
         let new = Arranged {
+            request: l.request,
             hidden: named(&l.hidden),
             highlight: named(&l.highlight),
-            color_by: l.color_by,
-            section: l.section,
-            camera: l.camera.clone().map(|camera| match camera {
-                CameraSpec::Named { name, fit } => {
-                    (CameraSpec::Named { name, fit: vec![] }, named(&fit))
-                }
-                exact => (exact, BTreeSet::new()),
-            }),
-            generation: l.generation,
         };
-        let reconnected = std::mem::take(&mut self.reconnected);
-        let known = self.arranged.as_ref().is_some_and(|old| {
-            let again = reconnected || new.generation > old.generation;
-            let turned = new.camera.is_some() && new.camera != old.camera;
-            again
-                && !turned
-                && old.hidden == new.hidden
-                && old.highlight == new.highlight
-                && old.color_by == new.color_by
-                && old.section == new.section
-        });
-        let camera = match (&new.camera, self.arranged.take()) {
-            (None, Some(old)) => old.camera,
-            _ => new.camera.clone(),
+        let Some(old) = self.arranged.replace(new).filter(is_it) else {
+            return false;
         };
-        self.arranged = Some(Arranged { camera, ..new });
-        known
+        for (was, nodes, now) in [
+            (&old.hidden, &l.hidden, &mut self.look.hidden),
+            (&old.highlight, &l.highlight, &mut self.look.highlight),
+        ] {
+            let mut left = (0u32..).zip(&keys).filter(|(_, key)| was.contains(*key));
+            if left.all(|(n, _)| now.contains(&n)) {
+                now.extend(nodes.iter().filter(|n| (**n as usize) < keys.len()));
+            }
+        }
+        self.visibility();
+        true
     }
 
     // ---- the window ----------------------------------------------------------------------
