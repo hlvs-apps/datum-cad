@@ -1083,7 +1083,8 @@ impl ViewerApp {
     /// what the pointer looks for.
     fn look_measured(&mut self) {
         let towards = self.view.camera().map(|c| geo::sub(c.eye, c.target));
-        self.measure.follow(towards, self.look.section);
+        let by_hand = self.section.by_hand;
+        self.measure.follow(towards, self.look.section, by_hand);
         let (drawn, dimensions) = match &self.scene {
             Some(s) => self.measure.dimensions(s).into_iter().unzip(),
             None => Default::default(),

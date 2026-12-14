@@ -203,10 +203,15 @@ impl Measure {
         self.open.is_some() || self.lift.is_some()
     }
 
-    /// Once per frame, before the view is drawn.
-    pub fn follow(&mut self, back: Option<V>, cut: Option<datum_view_proto::SectionPlane>) {
+    /// Once per frame, before the view is drawn. `by_hand`: the user put the cut there by eye.
+    pub fn follow(
+        &mut self,
+        back: Option<V>,
+        cut: Option<datum_view_proto::SectionPlane>,
+        by_hand: bool,
+    ) {
         let held = self.busy();
-        self.board.follow(back, cut, held);
+        self.board.follow(back, cut, by_hand, held);
     }
 
     /// The point before the next one.
@@ -308,7 +313,8 @@ impl Measure {
     /// The place that was pointed at. `rail`: the line it was kept on, unless that is an axis.
     fn place(&self, scene: &Scene, spot: &Spot, rail: Option<Rail>) -> Point {
         let rail = spot.line.map(|l| rail.unwrap_or(Rail::Axis(l.dir)));
-        Point::new(scene, spot, rail, self.from(), self.board.free())
+        let (grid, by_hand) = (self.board.free(), self.board.cut_by_hand);
+        Point::new(scene, spot, rail, self.from(), grid, by_hand)
     }
 
     /// What is open is done: kept when it is enough for a number, else dropped.

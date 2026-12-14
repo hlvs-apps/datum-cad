@@ -86,13 +86,14 @@ pub struct Point {
 
 impl Point {
     /// `before`: the point before. `grid`: where points in free space lie, and whether the geometry
-    /// gave that.
+    /// gave that. `cut_by_hand`: what lies on the cut is no better than where the user put it.
     pub fn new(
         scene: &Scene,
         spot: &Spot,
         rail: Option<Rail>,
         before: Option<V>,
         grid: (FreePlane, bool),
+        cut_by_hand: bool,
     ) -> Point {
         let caught = spot.caught;
         let by_eye = match caught.snap {
@@ -102,7 +103,7 @@ impl Point {
                 !spot.line.is_some_and(|l| is_level(scene, &caught, &l))
             }
             _ => false,
-        };
+        } || cut_by_hand && caught.is_on_cut();
         let free = matches!(caught.snap, SnapKind::Free | SnapKind::Grid);
         let mut p = Point {
             at: spot.at,

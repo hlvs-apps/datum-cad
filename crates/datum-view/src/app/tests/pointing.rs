@@ -819,6 +819,73 @@ fn a_place_chosen_by_eye_is_never_called_exact() {
     }
 }
 
+/// So is one on a cut that was put there by hand: its grid, and where it goes through an edge.
+#[test]
+fn a_place_on_a_cut_is_as_good_as_the_cut() {
+    use crate::app::measure::board::Choice;
+    use crate::app::section::Section;
+    use crate::viewport::{Pull, PullStep};
+    type Put = fn(&mut Section);
+    let put: [(&str, Put, Trust); 4] = [
+        (
+            "arrow",
+            |s| {
+                s.pull(Some(Pull {
+                    offset: 50.3,
+                    step: PullStep::LetGo,
+                }));
+            },
+            Trust::ByEye,
+        ),
+        ("slider", |s| s.move_to(50.3, true), Trust::ByEye),
+        ("typed", |s| s.move_to(50.3, false), Trust::Exact),
+        (
+            "typed after the slider",
+            |s| {
+                s.move_to(40.0, true);
+                s.move_to(50.3, false);
+            },
+            Trust::Exact,
+        ),
+    ];
+    for (how, put, wanted) in put {
+        let mut rig = Rig::new(demo::scene(12));
+        rig.key(Key::S);
+        // Of which half is taken away nothing depends here.
+        put(&mut rig.h.state_mut().section);
+        rig.settle();
+        assert_eq!(
+            rig.app().section.plane().map(|p| p.offset.abs()),
+            Some(50.3)
+        );
+        rig.key(Key::M);
+        let trust = |rig: &Rig| rig.runs().last().unwrap().trust();
+        // Through the upper front edge of the plate.
+        let corner = match rig.app().section.flipped {
+            true => RIGHT,
+            false => FRONT,
+        };
+        rig.click(corner);
+        rig.click([50.3, 0.0, 72.0]);
+        same(&rig.last(), &[corner, [50.3, 0.0, 72.0]]);
+        assert_eq!(trust(&rig), wanted, "edge, {how}");
+
+        rig.press("Snap to the grid");
+        rig.h.state_mut().measure.board.choose(Choice::Cut);
+        rig.settle();
+        rig.click(corner);
+        rig.click([50.3, -30.0, 0.0]);
+        same(&rig.last(), &[corner, [50.3, -30.0, 0.0]]);
+        assert_eq!(trust(&rig), wanted, "grid, {how}");
+        // Where nothing comes from the cut it does not matter.
+        rig.h.state_mut().measure.board.home();
+        rig.settle();
+        rig.click(corner);
+        rig.click([corner[0], 0.0, 60.0]);
+        assert_eq!(trust(&rig), Trust::Exact, "corner, {how}");
+    }
+}
+
 /// Where a line comes from a place that only the kernel knows, it has to be asked for that too.
 #[test]
 fn a_line_from_a_spline_waits_for_the_kernel() {

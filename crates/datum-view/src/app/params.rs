@@ -123,7 +123,7 @@ fn snapped(v: f64, dimension: &str) -> f64 {
 }
 
 /// The number typed into a field: with or without the unit, with a point or a comma.
-fn typed(text: &str, unit: &str) -> Option<f64> {
+pub fn typed(text: &str, unit: &str) -> Option<f64> {
     let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     let number = text.strip_suffix(unit).unwrap_or(&text);
     let number = number.strip_suffix('°').unwrap_or(number);

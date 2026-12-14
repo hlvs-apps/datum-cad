@@ -226,7 +226,7 @@ fn a_section_starts_in_the_middle_of_what_is_selected_and_owns_up_to_missing() {
     let p = plane(&rig).unwrap();
     assert_eq!((p.normal, p.offset), ([0.0, -1.0, 0.0], -40.0));
 
-    rig.h.state_mut().section.move_to(1e4);
+    rig.h.state_mut().section.move_to(1e4, true);
     rig.settle();
     rig.must_say("The plane misses the model");
     rig.key(egui::Key::S);

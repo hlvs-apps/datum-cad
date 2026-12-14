@@ -241,10 +241,10 @@ made it, and what an id named stays hidden or marked over rebuilds.
 A message can carry measurements the user attached ("make this 10 mm"): `Measured:` with the
 number, dx dy dz, whether it is exact, and for both ends the coordinates and what they lie on (part,
 step, source line) like a pick. It is called exact only when the geometry gave both places. When the
-user chose one by eye, also on a face or an edge, it says "not exact": the number is right for the
-two places, but nobody meant them to 0.01 mm. A point "in free space" lies on nothing: its plane and
-its height above that are said instead, or what it is level with. `user_view` draws the line black
-with a white rim.
+user chose one by eye, also on a face or an edge, or on a cut they moved with the mouse, it says
+"not exact": the number is right for the two places, but nobody meant them to 0.01 mm. A point "in
+free space" lies on nothing: its plane and its height above that are said instead, or what it is
+level with. `user_view` draws the line black with a white rim.
 
 An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
 file and `datum.toml` count too) was changed after the last build, or the last build failed. Call

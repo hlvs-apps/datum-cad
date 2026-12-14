@@ -99,7 +99,7 @@ pub struct MeasureContext {
     /// The same number in full, mm or degrees.
     pub value: f64,
     /// The geometry gave both places, exactly. Else one is from the mesh, or the user chose it, or
-    /// the direction or the grid it was found with, by eye.
+    /// the direction, the grid or the cut it was found with, by eye.
     pub exact: bool,
     /// What it was taken from, in the order of the clicks.
     pub ends: Vec<MeasuredEnd>,

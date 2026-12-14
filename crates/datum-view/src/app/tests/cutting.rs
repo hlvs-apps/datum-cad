@@ -163,7 +163,7 @@ fn the_cut_opens_towards_the_user() {
     let plane = s.plane().unwrap();
     assert_eq!((plane.normal, plane.offset), ([0.0, 0.0, -1.0], -6.0));
     near(s.value(), 6.0);
-    s.move_to(2.0);
+    s.move_to(2.0, true);
     assert_eq!(s.plane().unwrap().offset, -10.0);
     // Near the edge of a perspective picture one sees a face that is turned away from the
     // middle of it.
@@ -194,9 +194,9 @@ fn the_arrow_says_what_the_number_says() {
     s.flipped = !s.flipped;
     assert_eq!(says(&s), "6.00 mm deep");
     // Beyond both ends.
-    s.move_to(-3.0);
+    s.move_to(-3.0, true);
     assert_eq!(says(&s), "-3.00 mm deep");
-    s.move_to(500.0);
+    s.move_to(500.0, true);
     assert_eq!(says(&s), "500.00 mm deep");
     assert!(s.misses());
     assert_eq!(says(&along(&scene, BORE, &EYE)), "0.00 mm from the axis");
@@ -382,6 +382,39 @@ fn a_click_on_another_face_takes_the_cut_there_until_the_user_moves_it() {
         assert_eq!(plane(&rig), there, "{moved}");
         assert_eq!(rig.selected(), ["plate"]);
     }
+}
+
+/// The field shows two decimals. Looking into it must not move the cut to what it shows.
+#[test]
+fn the_position_is_moved_by_typing_not_by_a_visit() {
+    let mut rig = Rig::ready();
+    rig.key(egui::Key::S);
+    pull(&mut rig, 50.12345, PullStep::LetGo);
+    let enter = |rig: &mut Rig, text: Option<&str>| {
+        let at = rig.h.get_by_label("Section position").rect().center();
+        rig.point_at(at);
+        rig.mouse_click(at);
+        if let Some(text) = text {
+            rig.h
+                .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            rig.settle();
+            rig.h.event(egui::Event::Text(text.into()));
+        }
+        rig.key(egui::Key::Enter);
+        (plane(rig).offset.abs(), rig.app().section.by_hand)
+    };
+    assert_eq!(enter(&mut rig, None), (50.12345, true));
+    assert_eq!(enter(&mut rig, Some("30,125 mm")), (30.125, false));
+    assert_eq!(enter(&mut rig, None), (30.125, false));
+    let rail = rig.h.get_by_label("Where the section is").rect();
+    rig.mouse_click(rail.center());
+    assert!(rig.app().section.by_hand);
+    // The number it has already is a number all the same.
+    pull(&mut rig, 50.0, PullStep::LetGo);
+    assert_eq!(enter(&mut rig, Some("50")), (50.0, false));
+    // Another cut is another place.
+    rig.click("Cut across Y");
+    assert!(!rig.app().section.by_hand);
 }
 
 fn pull(rig: &mut Rig, offset: f64, step: PullStep) {
