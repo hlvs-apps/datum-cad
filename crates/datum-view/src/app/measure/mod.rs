@@ -52,6 +52,14 @@ pub enum Entry {
 }
 
 impl Entry {
+    /// Good for as long as the result is what it is, whatever the kernel still says about it.
+    pub fn id(&self) -> u64 {
+        match self {
+            Entry::Things(t) => t.id,
+            Entry::Points(r) => r.id,
+        }
+    }
+
     /// The number alone, as it is copied: with every digit that counts.
     pub fn number(&self) -> Option<String> {
         let v = match self {
@@ -121,6 +129,8 @@ pub struct Measure {
     /// The result the pointer is on, in the list or in the view.
     pub hovered: Option<usize>,
     requests: u64,
+    /// Counts the results.
+    made: u64,
 }
 
 impl Default for Measure {
@@ -143,6 +153,7 @@ impl Default for Measure {
             selected: None,
             hovered: None,
             requests: 0,
+            made: 0,
         }
     }
 }
@@ -293,7 +304,9 @@ impl Measure {
         let point = self.place(scene, spot, rail);
         self.selected = None;
         let shape = self.shape;
+        self.made += 1;
         let run = self.open.get_or_insert_with(|| Run {
+            id: self.made,
             shape,
             points: Vec::new(),
             plane: (!plane.is_level()).then_some(plane),
@@ -340,7 +353,9 @@ impl Measure {
                 Some(Entry::Points(r)) if r.shape != Shape::Angle
             );
             if let Some(Entry::Points(run)) = goes_on.then(|| self.entries.pop()).flatten() {
-                self.open = Some(run);
+                self.made += 1;
+                let id = self.made;
+                self.open = Some(Run { id, ..run });
             }
             self.selected = None;
             self.hovered = None;
@@ -450,16 +465,18 @@ impl Measure {
 
     /// The next thing picked: the second end of the open measurement, or a new one.
     pub fn pick(&mut self, scene: &Scene, target: Target) {
+        self.made += 1;
+        let id = self.made;
         match self.entries.last_mut() {
             Some(Entry::Things(e)) if self.half => {
                 // The same thing twice is still one thing.
                 if e.a != target {
-                    e.to(scene, target);
+                    e.to(scene, id, target);
                     self.half = false;
                 }
             }
             _ => {
-                let things = Things::new(scene, target);
+                let things = Things::new(scene, id, target);
                 self.entries.push(Entry::Things(Box::new(things)));
                 self.half = true;
             }

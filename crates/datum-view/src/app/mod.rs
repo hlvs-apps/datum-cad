@@ -47,8 +47,8 @@ use egui::{Key, Modifiers, Panel, Rect, Ui};
 
 use self::link::{Link, LinkEvent, LinkState};
 use self::measure::card;
-use self::measure::{Act, Measure};
-use self::messages::{Draft, Refused};
+use self::measure::{Act, Entry, Measure};
+use self::messages::{Attached, Draft, Refused};
 use self::model_only::ModelOnly;
 use self::panels::{At, Side};
 use self::params::ParamsPanel;
@@ -393,7 +393,8 @@ impl ViewerApp {
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             self.draft.kept.iter_mut().for_each(of_earlier_session);
-            self.draft.measured.iter_mut().for_each(measured_earlier);
+            let measured = self.draft.measured.iter_mut().map(|a| &mut a.context);
+            measured.for_each(measured_earlier);
             let refused = self.refused.iter_mut().map(|r| &mut r.message);
             for m in self.outbox.iter_mut().chain(refused) {
                 m.picks.iter_mut().for_each(of_earlier_session);
@@ -408,13 +409,29 @@ impl ViewerApp {
         }
     }
 
+    /// What is in the message says what its result says now.
+    fn measured_better(&mut self) {
+        let Some(scene) = self.scene.as_ref().filter(|_| !self.outlived) else {
+            return;
+        };
+        for a in &mut self.draft.measured {
+            let is_it = |e: &Entry| a.entry == Some(e.id());
+            let i = self.measure.entries.iter().position(is_it);
+            if let Some(m) = i.and_then(|i| self.measure.context(scene, i)) {
+                let view = a.context.view.take();
+                a.context = MeasureContext { view, ..m };
+            }
+        }
+    }
+
     /// Say of what was picked and measured on a scene of an earlier server that it is of one.
     fn date_back(&mut self) {
         if self.outlived {
             let picked = self.selection.picks.iter_mut().map(|p| &mut p.context);
             let kept = self.draft.kept.iter_mut();
             picked.chain(kept).for_each(of_earlier_session);
-            self.draft.measured.iter_mut().for_each(measured_earlier);
+            let measured = self.draft.measured.iter_mut().map(|a| &mut a.context);
+            measured.for_each(measured_earlier);
         }
     }
 
@@ -454,6 +471,7 @@ impl ViewerApp {
             ServerMsg::Answer { request, result } => {
                 if let Some(scene) = &self.scene {
                     self.measure.answer(scene, request, result);
+                    self.measured_better();
                 }
             }
             ServerMsg::Params { params } => {
@@ -497,7 +515,13 @@ impl ViewerApp {
     fn take_back(&mut self, message: ViewerMessage) {
         self.draft.text = message.text;
         self.draft.kept = message.picks;
-        self.draft.measured = message.measurements;
+        let measured = message.measurements.into_iter();
+        self.draft.measured = measured
+            .map(|context| Attached {
+                context,
+                entry: None,
+            })
+            .collect();
         self.selection.picks.clear();
         self.only.line = self.only.on;
     }
@@ -574,6 +598,7 @@ impl ViewerApp {
         // The same build again, after the connection came back: nothing changed.
         if self.scene.as_deref() == Some(&scene) {
             self.outlived = false;
+            self.measured_better();
             return;
         }
         if self.scene.as_ref().is_some_and(|s| s.title != scene.title) {
@@ -839,7 +864,7 @@ impl ViewerApp {
         }
         let shown = self.scene.iter().map(|s| s.generation);
         let kept = self.draft.kept.iter().map(|p| p.generation);
-        let measured = self.draft.measured.iter().map(|m| m.generation);
+        let measured = self.draft.measured.iter().map(|a| a.context.generation);
         let refused = self.refused.iter().map(|r| &r.message);
         let sent = self.outbox.iter().chain(refused);
         let sent = sent.flat_map(ViewerMessage::builds);
@@ -1451,15 +1476,20 @@ impl ViewerApp {
             Action::ClearMeasures => self.measure.clear(),
             Action::Unmeasure(i) => self.measure.remove(i),
             Action::Measuring(Act::Attach(i)) => {
+                let entry = self.measure.entries.get(i).map(Entry::id);
                 if let Some(m) = self.measure.context(&scene, i) {
                     // Seen from somewhere else it is still the same.
-                    let is_it = |old: &MeasureContext| {
-                        let old = old.clone();
-                        MeasureContext { view: None, ..old } == m
+                    let is_it = |old: &Attached| {
+                        let same = MeasureContext {
+                            view: None,
+                            ..old.context.clone()
+                        };
+                        old.entry == entry || same == m
                     };
                     if !self.draft.measured.iter().any(is_it) {
                         let view = Some(self.view_state());
-                        self.draft.measured.push(MeasureContext { view, ..m });
+                        let context = MeasureContext { view, ..m };
+                        self.draft.measured.push(Attached { context, entry });
                     }
                     // The words that belong to it come next.
                     match self.only.on {
@@ -1607,7 +1637,9 @@ impl ViewerApp {
             client_id: format!("{}-{}", self.instance, self.sent),
             text,
             picks: self.draft.picks(&self.selection),
-            measurements: self.draft.measured.clone(),
+            measurements: (self.draft.measured.iter())
+                .map(|a| a.context.clone())
+                .collect(),
             view: match self.outlived {
                 true => ViewState::default(),
                 false => self.view_state(),

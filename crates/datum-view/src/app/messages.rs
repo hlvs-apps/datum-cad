@@ -19,6 +19,13 @@ const SEND: f32 = 80.0;
 /// So much of the line is for the words, or the chips get a line of their own.
 const WORDS: f32 = 320.0;
 
+/// A measurement in the message.
+pub struct Attached {
+    pub context: MeasureContext,
+    /// The result it is, while that is there: its exact number may still be on the way.
+    pub entry: Option<u64>,
+}
+
 /// What the user is writing.
 #[derive(Default)]
 pub struct Draft {
@@ -26,7 +33,7 @@ pub struct Draft {
     /// Picks from earlier builds that were attached while this was being written.
     pub kept: Vec<PickContext>,
     /// Measurements the user attached.
-    pub measured: Vec<MeasureContext>,
+    pub measured: Vec<Attached>,
     /// Room for more of the conversation.
     tall: bool,
     /// Put the cursor into the box.
@@ -326,7 +333,7 @@ fn attached(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Actio
     }
     let stale = |m: &MeasureContext| Some(m.generation) != around.generation;
     let mut gone = None;
-    for (i, m) in draft.measured.iter().enumerate() {
+    for (i, m) in draft.measured.iter().map(|a| &a.context).enumerate() {
         if measured(ui, m, true, stale(m)) {
             gone = Some(i);
         }

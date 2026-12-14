@@ -348,6 +348,8 @@ pub enum Trust {
 /// The points of one measurement.
 #[derive(Clone, Debug)]
 pub struct Run {
+    /// Another one for every result.
+    pub id: u64,
     pub shape: Shape,
     pub points: Vec<Point>,
     /// The construction plane, when its axes are not X, Y and Z.

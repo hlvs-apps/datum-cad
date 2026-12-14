@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::app::link::{dial, LinkEvent, LinkState};
+use crate::app::messages::Attached;
 
 fn wait(rig: &mut Rig, seconds: f64) {
     // One step is a quarter of a second.
@@ -149,7 +150,10 @@ fn what_is_done_before_the_model_of_another_server_arrives_names_none_of_its_bui
     rig.hit("bore_hole", 2, "");
     let measured = {
         let app = rig.app();
-        vec![app.measure.context(&rig.scene(), 0).unwrap()]
+        vec![Attached {
+            context: app.measure.context(&rig.scene(), 0).unwrap(),
+            entry: None,
+        }]
     };
     rig.app_mut().draft.measured = measured;
     rig.type_message("wider");

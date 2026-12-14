@@ -14,6 +14,8 @@ const MAX_TESTS: u64 = 4_000_000;
 /// One measurement: `a` alone (its own size) or from `a` to `b`.
 #[derive(Debug)]
 pub struct Things {
+    /// Another one for every result.
+    pub id: u64,
     pub a: Target,
     pub b: Option<Target>,
     pub names: (String, Option<String>),
@@ -38,8 +40,9 @@ impl Things {
         }
     }
 
-    pub fn new(scene: &Scene, a: Target) -> Things {
+    pub fn new(scene: &Scene, id: u64, a: Target) -> Things {
         Things {
+            id,
             a,
             b: None,
             names: (target_name(scene, a), None),
@@ -51,8 +54,9 @@ impl Things {
         }
     }
 
-    /// The second thing.
-    pub fn to(&mut self, scene: &Scene, target: Target) {
+    /// The second thing, which makes another result of it.
+    pub fn to(&mut self, scene: &Scene, id: u64, target: Target) {
+        self.id = id;
         self.b = Some(target);
         self.names.1 = Some(target_name(scene, target));
         self.axes = between_axes(scene, self.a, target);
