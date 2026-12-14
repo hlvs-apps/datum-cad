@@ -89,8 +89,6 @@
 #include <BinTools_ShapeSet.hxx>
 #include <sstream>
 #include <STEPConstruct_ExternRefs.hxx>
-#include <BRepAlgoAPI_Cut.hxx>
-#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -158,7 +156,9 @@
 #include <ShapeFix_ShapeTolerance.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <gp_Lin.hxx>
+#include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Section.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
 #include <GProp_PrincipalProps.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepGProp.hxx>
@@ -1579,33 +1579,275 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
   }
 }
 
-// The boolean difference `a − b` (`cut`'s body): reads only its two operands and keeps
-// nothing, so `cut_measures` runs it on many pairs at once. Throws on any failure.
-static TopoDS_Shape cut_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-  // Build the boolean difference and REQUIRE it to report success before reading
-  // the result: an un-checked .Shape() on a failed BRepAlgoAPI_Cut hands back a
-  // null or half-built shape that a later op silently consumes (a no-silent-failure
-  // violation). Surface a failed/null difference as a clean Err instead.
-  BRepAlgoAPI_Cut op;
-  {
-    TopTools_ListOfShape objects, tools;
-    objects.Append(a);
-    tools.Append(b);
-    op.SetArguments(objects);
-    op.SetTools(tools);
+// ---- booleans of solids ----------------------------------------------------------------------
+// Every boolean of solids goes through `boolean_of`, which first draws the section lines into
+// twisted walls that OCCT's surface intersection loses (`imprint_crossings`). A lost line leaves
+// faces unsplit, and the builder then drops the solids it cannot close, without an error and
+// mostly without a warning.
+
+// What a boolean of `objects` and `tools` keeps.
+enum class BooleanKind { Cut, Fuse, Common };
+
+// The corners of `face` when its surface is ONE bilinear patch (what a loft between two
+// polygons makes of a wall): S(0,0), S(1,0), S(1,1), S(0,1).
+static bool bilinear_corners(const TopoDS_Face& face, std::array<gp_Pnt, 4>& p) {
+  TopLoc_Location loc;
+  const Handle(Geom_BSplineSurface) s =
+      Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face, loc));
+  if (s.IsNull() || s->UDegree() != 1 || s->VDegree() != 1 || s->NbUPoles() != 2 ||
+      s->NbVPoles() != 2 || s->IsURational() || s->IsVRational()) {
+    return false;
   }
-  // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
-  // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
+  p = {s->Pole(1, 1), s->Pole(2, 1), s->Pole(2, 2), s->Pole(1, 2)};
+  if (!loc.IsIdentity()) {
+    for (gp_Pnt& q : p) {
+      q.Transform(loc.Transformation());
+    }
+  }
+  return true;
+}
+
+// The plane through four corners, when they lie in one (within the kernel's confusion).
+static bool corner_plane(const std::array<gp_Pnt, 4>& p, gp_Pln& plane) {
+  const gp_Vec n = gp_Vec(p[0], p[2]).Crossed(gp_Vec(p[1], p[3]));
+  if (!(n.Magnitude() > 1e-12)) {
+    return false;
+  }
+  const gp_XYZ mid = (p[0].XYZ() + p[1].XYZ() + p[2].XYZ() + p[3].XYZ()) / 4.0;
+  plane = gp_Pln(gp_Pnt(mid), gp_Dir(n));
+  for (const gp_Pnt& q : p) {
+    if (plane.Distance(q) > Precision::Confusion()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The section lines between a TWISTED wall of one operand and a FLAT wall of another that
+// share a ruling, as edges of the twisted wall. `out[k]` gets the edges of operand k.
+//
+// A loft between two polygons has bilinear walls. Where two lofts overlap end to end, the end
+// edge of a wall S of one lies in the flat wall F of the other. S turns about that edge as it
+// leaves it, so S and F meet in the edge AND in a second line that branches off from it, where
+// S passes from one side of F to the other. OCCT's surface intersection (IntTools_FaceFace)
+// returns the edge and loses the branch, whichever operand comes first and with any fuzzy
+// value. Without the branch neither wall is split.
+//
+// The branch is known exactly. The distance from S(u,v) to the plane of F is bilinear in u, v;
+// it is zero along the shared ruling v = 0, hence v (c + d u), hence zero again along the
+// straight ruling u = -c/d. With that line drawn into S, each half of S stays on one side of F,
+// and the kernel has only edges that lie in a face to find, which it does reliably.
+static bool crossing_edges(const std::vector<TopoDS_Shape>& shapes,
+                           std::vector<TopTools_ListOfShape>& out) {
+  struct Twisted {
+    std::size_t operand;
+    std::array<gp_Pnt, 4> p;
+    double tol;
+  };
+  std::vector<Twisted> twisted;
+  for (std::size_t k = 0; k < shapes.size(); ++k) {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shapes[k], TopAbs_FACE, faces);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face& face = TopoDS::Face(faces(i));
+      Twisted t{k, {}, BRep_Tool::Tolerance(face)};
+      gp_Pln plane;
+      if (bilinear_corners(face, t.p) && !corner_plane(t.p, plane)) {
+        twisted.push_back(t);
+      }
+    }
+  }
+  out.assign(shapes.size(), TopTools_ListOfShape());
+  if (twisted.empty()) {
+    return false;
+  }
+  bool any = false;
+  for (std::size_t k = 0; k < shapes.size(); ++k) {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shapes[k], TopAbs_FACE, faces);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face& face = TopoDS::Face(faces(i));
+      gp_Pln plane;
+      std::array<gp_Pnt, 4> corners;
+      if (bilinear_corners(face, corners)) {
+        if (!corner_plane(corners, plane)) {
+          continue;
+        }
+      } else {
+        const BRepAdaptor_Surface surface(face, Standard_False);
+        if (surface.GetType() != GeomAbs_Plane) {
+          continue;
+        }
+        plane = surface.Plane();
+      }
+      Bnd_Box box;  // of the flat wall, made when the first branch asks
+      for (const Twisted& t : twisted) {
+        if (t.operand == k) {
+          continue;
+        }
+        const double on = t.tol + BRep_Tool::Tolerance(face) + Precision::Confusion();
+        double d[4];
+        for (int c = 0; c < 4; ++c) {
+          d[c] = gp_Vec(plane.Location(), t.p[c]).Dot(gp_Vec(plane.Axis().Direction()));
+        }
+        for (int c = 0; c < 4; ++c) {
+          // The ruling a-b lies in the plane; c2 is opposite b, c3 opposite a.
+          const int a = c, b = (c + 1) % 4, c2 = (c + 2) % 4, c3 = (c + 3) % 4;
+          if (std::fabs(d[a]) > on || std::fabs(d[b]) > on || std::fabs(d[c2]) <= on ||
+              std::fabs(d[c3]) <= on || (d[c2] > 0.0) == (d[c3] > 0.0)) {
+            continue;
+          }
+          const double u = d[c3] / (d[c3] - d[c2]);
+          const gp_Pnt from(t.p[a].XYZ() * (1.0 - u) + t.p[b].XYZ() * u);
+          const gp_Pnt to(t.p[c3].XYZ() * (1.0 - u) + t.p[c2].XYZ() * u);
+          if (from.Distance(to) <= on) {
+            continue;
+          }
+          if (box.IsVoid()) {
+            BRepBndLib::Add(face, box);
+          }
+          Bnd_Box line;
+          line.Add(from);
+          line.Add(to);
+          if (box.IsOut(line)) {
+            continue;  // the branch runs past the flat wall
+          }
+          const TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(from, to).Edge();
+          // The shared ruling may miss the plane by the tolerances: so does the branch.
+          BRep_Builder().UpdateEdge(edge, on);
+          out[t.operand].Append(edge);
+          any = true;
+        }
+      }
+    }
+  }
+  return any;
+}
+
+// `shape` with its flat bilinear walls on planes: a copy, or `shape` itself when it has none.
+// The wall keeps its edges and only its surface changes. A plane and a twisted wall meet
+// through the kernel's exact plane intersection; two bilinear patches go through its general
+// one, which traces pieces of the shared edge more than once and then misplaces faces.
+static TopoDS_Shape flat_walls_on_planes(const TopoDS_Shape& shape) {
+  bool any = false;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More() && !any; ex.Next()) {
+    std::array<gp_Pnt, 4> corners;
+    gp_Pln plane;
+    any = bilinear_corners(TopoDS::Face(ex.Current()), corners) && corner_plane(corners, plane);
+  }
+  if (!any) {
+    return shape;
+  }
+  const TopoDS_Shape copy = BRepBuilderAPI_Copy(shape).Shape();
+  BRep_Builder builder;
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(copy, TopAbs_FACE, faces);
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    const TopoDS_Face& face = TopoDS::Face(faces(i));
+    std::array<gp_Pnt, 4> corners;
+    gp_Pln plane;
+    if (!bilinear_corners(face, corners) || !corner_plane(corners, plane)) {
+      continue;
+    }
+    bool degenerated = false;
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+      degenerated = degenerated || BRep_Tool::Degenerated(TopoDS::Edge(ex.Current()));
+    }
+    if (degenerated) {
+      continue;  // an edge that only its curve on the patch describes
+    }
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+      builder.UpdateEdge(edge, Handle(Geom2d_Curve)(), face, BRep_Tool::Tolerance(edge));
+    }
+    TopLoc_Location loc;
+    BRep_Tool::Surface(face, loc);
+    if (!loc.IsIdentity()) {
+      plane.Transform(loc.Transformation().Inverted());
+    }
+    builder.UpdateFace(face, new Geom_Plane(plane), loc, BRep_Tool::Tolerance(face));
+  }
+  return copy;
+}
+
+// `shapes` with the lines of `crossing_edges` drawn into their walls, and their flat walls on
+// planes; the shapes themselves when no wall crosses another like that (nearly always: only
+// lofts have twisted walls).
+static std::vector<TopoDS_Shape> imprint_crossings(const std::vector<TopoDS_Shape>& shapes) {
+  std::vector<TopTools_ListOfShape> edges;
+  if (!crossing_edges(shapes, edges)) {
+    return shapes;
+  }
+  std::vector<TopoDS_Shape> out;
+  out.reserve(shapes.size());
+  for (std::size_t k = 0; k < shapes.size(); ++k) {
+    out.push_back(flat_walls_on_planes(shapes[k]));
+    if (edges[k].IsEmpty()) {
+      continue;
+    }
+    BRepAlgoAPI_Splitter split;
+    TopTools_ListOfShape arguments;
+    arguments.Append(out[k]);
+    split.SetArguments(arguments);
+    split.SetTools(edges[k]);
+    split.SetNonDestructive(Standard_True);
+    split.Build();
+    if (!split.IsDone() || split.Shape().IsNull()) {
+      continue;  // the boolean gets the operand without the lines
+    }
+    TopTools_IndexedMapOfShape before, after;
+    TopExp::MapShapes(out[k], TopAbs_SOLID, before);
+    TopExp::MapShapes(split.Shape(), TopAbs_SOLID, after);
+    if (before.Extent() == after.Extent()) {
+      out[k] = split.Shape();
+    }
+  }
+  return out;
+}
+
+// One boolean of solids: the first operand against the rest. Non-destructive (no tolerance of
+// an operand bumped in place): a shape's later uses — another boolean on a shared tool, a memo
+// copy, the geometry cache — see it exactly as built. Throws when the kernel reports a
+// failure or returns no shape; an un-checked `.Shape()`
+// would hand a null or half-built shape to the next operation. Reads only its operands, so
+// `booleans` and `cut_measures` run it on many pairs at once.
+static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
+                               const std::vector<TopoDS_Shape>& operands) {
+  const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
+  BRepAlgoAPI_BooleanOperation op;
+  op.SetOperation(kind == BooleanKind::Cut    ? BOPAlgo_CUT
+                  : kind == BooleanKind::Fuse ? BOPAlgo_FUSE
+                                              : BOPAlgo_COMMON);
+  TopTools_ListOfShape objects, tools;
+  objects.Append(shapes.front());
+  for (std::size_t k = 1; k < shapes.size(); ++k) {
+    tools.Append(shapes[k]);
+  }
+  op.SetArguments(objects);
+  op.SetTools(tools);
   op.SetNonDestructive(Standard_True);
   op.Build();
   if (!op.IsDone()) {
-    throw std::runtime_error("cut: the boolean difference failed");
+    throw std::runtime_error(std::string(name) +
+                             (kind == BooleanKind::Cut    ? ": the boolean difference failed"
+                              : kind == BooleanKind::Fuse ? ": the boolean union failed"
+                                                          : ": the boolean intersection failed"));
   }
-  TopoDS_Shape s = op.Shape();
-  if (s.IsNull()) {
-    throw std::runtime_error("cut: produced a null shape");
+  const TopoDS_Shape result = op.Shape();
+  if (result.IsNull()) {
+    throw std::runtime_error(std::string(name) + ": produced a null shape");
   }
-  return s;
+  return result;
+}
+
+// The boolean difference `a − b` (`cut`'s body). Throws on any failure.
+static TopoDS_Shape cut_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  return boolean_of(BooleanKind::Cut, "cut", {a, b});
+}
+
+// The boolean intersection `a ∩ b` (`intersect`'s body). Throws on any failure.
+static TopoDS_Shape intersect_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  return boolean_of(BooleanKind::Common, "intersect", {a, b});
 }
 
 // `cut`'s message for the exception being handled (call it only from a catch clause).
@@ -1635,31 +1877,7 @@ std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
 
 std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
   try {
-    // As in cut(): REQUIRE the boolean union to report success before reading the
-    // result. A bare `.Shape()` on a failed/invalid BRepAlgoAPI_Fuse hands back a
-    // null or half-built shape that a later export/volume/cut silently consumes and
-    // then FAULTs far from the source span (a no-silent-failure violation). Surface
-    // a failed/null fuse as a clean Err instead.
-    BRepAlgoAPI_Fuse op;
-    {
-      TopTools_ListOfShape objects, tools;
-      objects.Append(at(a));
-      tools.Append(at(b));
-      op.SetArguments(objects);
-      op.SetTools(tools);
-    }
-    // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
-    // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
-    op.SetNonDestructive(Standard_True);
-    op.Build();
-    if (!op.IsDone()) {
-      throw std::runtime_error("fuse: the boolean union failed");
-    }
-    TopoDS_Shape s = op.Shape();
-    if (s.IsNull()) {
-      throw std::runtime_error("fuse: produced a null shape");
-    }
-    return push(s);
+    return push(boolean_of(BooleanKind::Fuse, "fuse", {at(a), at(b)}));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -1685,25 +1903,12 @@ std::size_t OcctCtx::fuse_many(rust::Slice<const std::size_t> parts) {
     if (parts.size() < 2) {
       throw std::runtime_error("fuse_many: needs at least two parts");
     }
-    TopTools_ListOfShape objects, tools;
-    objects.Append(at(parts[0]));
-    for (std::size_t i = 1; i < parts.size(); ++i) {
-      tools.Append(at(parts[i]));
+    std::vector<TopoDS_Shape> operands;
+    operands.reserve(parts.size());
+    for (const std::size_t h : parts) {
+      operands.push_back(at(h));
     }
-    BRepAlgoAPI_Fuse op;
-    op.SetArguments(objects);
-    op.SetTools(tools);
-    op.SetNonDestructive(Standard_True);
-    op.SetRunParallel(Standard_False);
-    op.Build();
-    if (!op.IsDone()) {
-      throw std::runtime_error("fuse: the boolean union failed");
-    }
-    TopoDS_Shape s = op.Shape();
-    if (s.IsNull()) {
-      throw std::runtime_error("fuse: produced a null shape");
-    }
-    return push(s);
+    return push(boolean_of(BooleanKind::Fuse, "fuse", operands));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -1711,33 +1916,6 @@ std::size_t OcctCtx::fuse_many(rust::Slice<const std::size_t> parts) {
   } catch (...) {
     throw std::runtime_error("OCCT fuse: unknown C++ exception");
   }
-}
-
-// The boolean intersection `a ∩ b` (`intersect`'s body): reads only its two operands and
-// keeps nothing, so `booleans` runs it on many pairs at once. Throws on any failure.
-static TopoDS_Shape intersect_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-  // As in cut(): REQUIRE success before reading the result, so a failed Common can
-  // never hand a half-built shape to a later op.
-  BRepAlgoAPI_Common op;
-  {
-    TopTools_ListOfShape objects, tools;
-    objects.Append(a);
-    tools.Append(b);
-    op.SetArguments(objects);
-    op.SetTools(tools);
-  }
-  // Never touch the operands (no tolerance bumped in place): a shape's later uses — another
-  // boolean on a shared tool, a memo copy, the geometry cache — see it exactly as built.
-  op.SetNonDestructive(Standard_True);
-  op.Build();
-  if (!op.IsDone()) {
-    throw std::runtime_error("intersect: the boolean intersection failed");
-  }
-  TopoDS_Shape s = op.Shape();
-  if (s.IsNull()) {
-    throw std::runtime_error("intersect: produced a null shape");
-  }
-  return s;
 }
 
 // `intersect`'s message for the exception being handled (call it only from a catch clause).
@@ -2598,24 +2776,7 @@ std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz)
     // Every fuse is non-destructive: a wall prism SHARES its base face with `solid`, so a
     // destructive fuse would bump the tolerances of the input solid itself in place (and a
     // geometry-cache hit that skips this build would then see a different solid).
-    BRepAlgoAPI_Fuse caps;
-    {
-      TopTools_ListOfShape objects, tools;
-      objects.Append(solid);
-      tools.Append(end_cap);
-      caps.SetArguments(objects);
-      caps.SetTools(tools);
-    }
-    caps.SetNonDestructive(Standard_True);
-    caps.Build();
-    if (!caps.IsDone()) {
-      throw std::runtime_error(
-          "prism_solid: could not union the swept end caps");
-    }
-    TopoDS_Shape result = caps.Shape();
-    if (result.IsNull()) {
-      throw std::runtime_error("prism_solid: the swept end caps are null");
-    }
+    TopoDS_Shape result = boolean_of(BooleanKind::Fuse, "prism_solid", {solid, end_cap});
     std::size_t face_count = 0;
     for (TopExp_Explorer ex(boundary, TopAbs_FACE); ex.More(); ex.Next()) {
       const TopoDS_Face face = TopoDS::Face(ex.Current());
@@ -2630,24 +2791,7 @@ std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz)
       if (wall.IsNull()) {
         continue;  // a degenerate (zero-area) face contributes no wall.
       }
-      BRepAlgoAPI_Fuse acc;
-      {
-        TopTools_ListOfShape objects, tools;
-        objects.Append(result);
-        tools.Append(wall);
-        acc.SetArguments(objects);
-        acc.SetTools(tools);
-      }
-      acc.SetNonDestructive(Standard_True);
-      acc.Build();
-      if (!acc.IsDone()) {
-        throw std::runtime_error(
-            "prism_solid: could not union a swept side wall");
-      }
-      result = acc.Shape();
-      if (result.IsNull()) {
-        throw std::runtime_error("prism_solid: a side-wall union produced a null shape");
-      }
+      result = boolean_of(BooleanKind::Fuse, "prism_solid", {result, wall});
       ++face_count;
     }
     if (face_count == 0) {
@@ -4389,22 +4533,14 @@ static std::vector<TopoDS_Shape> disjoint_region_solids(const std::vector<Region
       out.push_back(rsolids[g[0]].shape);
       continue;
     }
-    TopTools_ListOfShape objects, tools;
-    objects.Append(rsolids[g[0]].shape);
-    for (std::size_t k = 1; k < g.size(); ++k) {
-      tools.Append(rsolids[g[k]].shape);
+    std::vector<TopoDS_Shape> operands;
+    for (const std::size_t i : g) {
+      operands.push_back(rsolids[i].shape);
     }
-    BRepAlgoAPI_Fuse op;
-    op.SetArguments(objects);
-    op.SetTools(tools);
-    op.SetNonDestructive(Standard_True);
-    op.SetRunParallel(Standard_False);
-    op.Build();
-    if (!op.IsDone() || op.HasErrors() || op.Shape().IsNull()) {
-      throw std::runtime_error("the union of the region's overlapping solids failed");
-    }
+    const TopoDS_Shape merged =
+        boolean_of(BooleanKind::Fuse, "the region's overlapping solids", operands);
     bool any = false;
-    for (TopExp_Explorer ex(op.Shape(), TopAbs_SOLID); ex.More(); ex.Next()) {
+    for (TopExp_Explorer ex(merged, TopAbs_SOLID); ex.More(); ex.Next()) {
       out.push_back(ex.Current());
       any = true;
     }
@@ -4868,15 +5004,7 @@ static bool face_on_plane(const TopoDS_Face& face, std::size_t axis, double offs
 // differences catches blind features, internal cavities and undercuts even when
 // the top and bottom faces have identical outlines.
 static bool laser_difference_empty(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-  BRepAlgoAPI_Cut cut;
-  TopTools_ListOfShape objects, tools;
-  objects.Append(a);
-  tools.Append(b);
-  cut.SetArguments(objects);
-  cut.SetTools(tools);
-  cut.SetNonDestructive(true);
-  cut.Build();
-  return cut.IsDone() && !cut.Shape().IsNull() && !TopExp_Explorer(cut.Shape(), TopAbs_SOLID).More();
+  return !TopExp_Explorer(boolean_of(BooleanKind::Cut, "laser outline", {a, b}), TopAbs_SOLID).More();
 }
 
 // Each vertex carries the DXF bulge of its outgoing segment. Circular edges
@@ -5103,10 +5231,12 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
       if (dropped) {
         continue;
       }
+      // `boolean_of`'s steps, spelled out: the cut faces are read from the operation's history.
+      const std::vector<TopoDS_Shape> operands = imprint_crossings({solid, halfspace});
       BRepAlgoAPI_Common op;
       TopTools_ListOfShape args, tools;
-      args.Append(solid);
-      tools.Append(halfspace);
+      args.Append(operands[0]);
+      tools.Append(operands[1]);
       op.SetArguments(args);
       op.SetTools(tools);
       op.SetNonDestructive(Standard_True);
@@ -5851,21 +5981,9 @@ static bool sub_stretches_meet(const TopoDS_Shape& a, const TopoDS_Shape& b, gp_
       return true;
     }
   }
-  BRepAlgoAPI_Common common;
-  {
-    TopTools_ListOfShape objects, tools;
-    objects.Append(a);
-    tools.Append(b);
-    common.SetArguments(objects);
-    common.SetTools(tools);
-  }
-  common.SetNonDestructive(Standard_True);
-  common.Build();
-  if (!common.IsDone() || common.Shape().IsNull()) {
-    throw std::runtime_error("could not check the sweep for self-intersection");
-  }
+  const TopoDS_Shape common = boolean_of(BooleanKind::Common, "the sweep's self-intersection", {a, b});
   GProp_GProps props;
-  BRepGProp::VolumeProperties(common.Shape(), props);
+  BRepGProp::VolumeProperties(common, props);
   if (std::fabs(props.Mass()) > 1e-9) {
     where = props.CentreOfMass();
     return true;
@@ -8649,10 +8767,11 @@ static double operand_mass(const SolidFacts* facts, const TopoDS_Shape& s) {
 static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
                         TopoDS_Shape& result, const SolidFacts* facts_a,
                         const SolidFacts* facts_b) {
+  const std::vector<TopoDS_Shape> shapes = imprint_crossings({a, b});
   BRepAlgoAPI_Common common;
   TopTools_ListOfShape args, tools;
-  args.Append(a);
-  tools.Append(b);
+  args.Append(shapes[0]);
+  tools.Append(shapes[1]);
   common.SetArguments(args);
   common.SetTools(tools);
   // Never touch the operands: a fuzzy (or a hard exact) common bumps tolerances in place,
@@ -8661,7 +8780,8 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
   common.SetNonDestructive(Standard_True);
   if (fuzzy > 0.0) {
     common.SetFuzzyValue(fuzzy);
-  } else if (facts_a != nullptr && facts_b != nullptr && none_inverted(*facts_a, a) &&
+  } else if (facts_a != nullptr && facts_b != nullptr && shapes[0].IsEqual(a) &&
+             shapes[1].IsEqual(b) && none_inverted(*facts_a, a) &&
              none_inverted(*facts_b, b)) {
     common.SetCheckInverted(Standard_False);
     ++t_common_checks_skipped;
@@ -9066,22 +9186,13 @@ static std::vector<PathSolid> fuse_groups(const std::vector<PathSolid>& side,
       out.push_back(side[g[0]]);
       continue;
     }
-    TopTools_ListOfShape objects, tools;
-    objects.Append(side[g[0]].solid);
-    for (std::size_t k = 1; k < g.size(); ++k) {
-      tools.Append(side[g[k]].solid);
+    std::vector<TopoDS_Shape> operands;
+    for (const std::size_t i : g) {
+      operands.push_back(side[i].solid);
     }
-    BRepAlgoAPI_Fuse op;
-    op.SetArguments(objects);
-    op.SetTools(tools);
-    op.SetNonDestructive(Standard_True);
-    op.SetRunParallel(Standard_False);
-    op.Build();
-    if (!op.IsDone() || op.Shape().IsNull()) {
-      throw std::runtime_error(
-          "common_volume: the union of an operand's overlapping solids failed");
-    }
-    for (TopExp_Explorer ex(op.Shape(), TopAbs_SOLID); ex.More(); ex.Next()) {
+    const TopoDS_Shape merged =
+        boolean_of(BooleanKind::Fuse, "common_volume: an operand's overlapping solids", operands);
+    for (TopExp_Explorer ex(merged, TopAbs_SOLID); ex.More(); ex.Next()) {
       PathSolid p;
       p.path = side[g[0]].path;
       p.solid = ex.Current();
@@ -10227,29 +10338,8 @@ std::size_t OcctCtx::connected_pieces(std::size_t h) {
     // members is ONE printed piece): one multi-argument fuse.
     TopoDS_Shape merged = solids.First();
     if (solids.Extent() > 1) {
-      TopTools_ListOfShape args;
-      TopTools_ListOfShape tools;
-      bool first = true;
-      for (TopTools_ListIteratorOfListOfShape it(solids); it.More(); it.Next()) {
-        if (first) {
-          args.Append(it.Value());
-          first = false;
-        } else {
-          tools.Append(it.Value());
-        }
-      }
-      BRepAlgoAPI_Fuse op;
-      op.SetArguments(args);
-      op.SetTools(tools);
-      op.SetNonDestructive(Standard_True);
-      op.Build();
-      if (!op.IsDone()) {
-        throw std::runtime_error("connected_pieces: fusing the solids failed");
-      }
-      merged = op.Shape();
-      if (merged.IsNull()) {
-        throw std::runtime_error("connected_pieces: fusing the solids produced a null shape");
-      }
+      std::vector<TopoDS_Shape> operands(solids.begin(), solids.end());
+      merged = boolean_of(BooleanKind::Fuse, "connected_pieces", operands);
     }
     for (TopExp_Explorer ex(merged, TopAbs_SOLID); ex.More(); ex.Next()) {
       const TopoDS_Solid solid = TopoDS::Solid(ex.Current());

@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `fuse`, `cut` and `intersect` of two lofts that overlap end to end no longer lose one of them.
+  Where a twisted wall of one starts in a flat wall of the other, OpenCASCADE loses a line in
+  which the two cross, and then drops the solids it cannot close: a lane piece of 74367 mm³
+  fused with the next one of 27564 mm³ came back as 27564 mm³. datum now draws that line into
+  the twisted wall first. Collision checks had the same gap and could measure such an overlap
+  as zero.
+
 ## [0.26.0.0] - 2026-12-11
 
 ### Added
