@@ -215,8 +215,10 @@ impl FullScreen {
     /// Whether the page is all there is to see. Then full screen began outside of the page, which
     /// is told nothing about it.
     fn covers_the_screen(&self) -> bool {
-        // The bar next to the camera of a MacBook is never the page's.
+        // The strip next to the camera of a MacBook is never the page's.
         const CAMERA: f64 = 40.0;
+        // Less than any title. Sizes are rounded, and a zoomed page's twice.
+        const NO_TITLE: f64 = 4.0;
         let number = |v: Result<JsValue, JsValue>| v.ok().and_then(|v| v.as_f64());
         let w = &self.window;
         let measured = || {
@@ -225,7 +227,7 @@ impl FullScreen {
             let screen = f64::from(w.screen().ok()?.height().ok()?);
             // A zoomed page counts in points of its own.
             let page = page * outer / inner.max(1.0);
-            Some(screen - page <= CAMERA && window - page <= CAMERA)
+            Some(screen - page <= CAMERA && window - page <= NO_TITLE)
         };
         measured().unwrap_or(false)
     }
