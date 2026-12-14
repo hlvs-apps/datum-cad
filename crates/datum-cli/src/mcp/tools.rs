@@ -1327,10 +1327,7 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
 
 fn message_json(record: &MessageRecord, now: Option<u64>) -> Value {
     let m = &record.message;
-    let stale = m
-        .picks
-        .iter()
-        .any(|p| now.is_some_and(|now| now != p.generation));
+    let stale = m.picks.iter().any(|p| now != Some(p.generation));
     json!({
         "message_id": record.id,
         "text": m.text,

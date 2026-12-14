@@ -193,13 +193,14 @@ fn picture_text(
         }
     }
     lines.push(format!("{title}."));
+    let then = match pick {
+        Some(_) => "the one they clicked on",
+        None => "the one they looked at",
+    };
     lines.push(match now {
-        Some(now) if now != build => {
-            format!(
-                "It shows build {build}, the one they clicked on; on screen is build {now} now."
-            )
-        }
-        _ => format!("It shows build {build}, the one on screen."),
+        Some(now) if now == build => format!("It shows build {build}, the one on screen."),
+        Some(now) => format!("It shows build {build}, {then}; on screen is build {now} now."),
+        None => format!("It shows build {build}, {then}; no scene is on screen now."),
     });
     let view = match pick {
         Some(p) => p.view.as_ref(),

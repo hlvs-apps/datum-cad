@@ -1093,6 +1093,48 @@ async fn an_id_in_a_picture_is_of_the_build_in_the_picture() {
     agent.close().await;
 }
 
+/// Another design is open and its source has errors: what the user clicked before is not on
+/// screen, and neither is anything else.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_nothing_on_screen_no_build_is_said_to_be() {
+    let agent = Agent::new().await;
+    agent.scene(&demo::machine());
+    let (mut tab, _) = agent.open().await;
+    let view = seen_from(&demo::machine(), [1.0, -1.0, 1.0], [1000.0, 700.0], false);
+    let view = ViewState {
+        generation: 1,
+        ..view
+    };
+    let scene = Scene {
+        generation: 1,
+        ..demo::machine()
+    };
+    let (face, at) = two_faces(&scene)[0];
+    let pick = click_on(&scene, face, at, &view);
+    tab.send_from("a", "wider", vec![pick], view).await;
+
+    agent.put("other.datum", "fn main() {}\n");
+    agent.build("echo '[]' > \"$out/diagnostics.json\"; exit 1");
+    let other = agent.dir.path().join("other.datum");
+    agent.refused("open", json!({"design": other})).await;
+    let (said, data) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    assert!(
+        said.contains("build: 1, STALE: no scene is on screen now"),
+        "{said}"
+    );
+    assert_eq!(data["messages"][0]["stale"], true);
+    let seen = pictures(&agent.call("user_view", json!({"message_id": 1})).await);
+    assert!(
+        seen[0]
+            .said
+            .contains("It shows build 1, the one they clicked on; no scene is on screen now.")
+            && !seen[0].said.contains("node:"),
+        "{}",
+        seen[0].said
+    );
+    agent.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_source_is_an_error_with_the_diagnostics_and_the_old_scene_stays() {
     let agent = Agent::new().await;
