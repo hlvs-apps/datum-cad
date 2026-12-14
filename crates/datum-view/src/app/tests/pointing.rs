@@ -775,6 +775,34 @@ fn a_line_from_a_spline_waits_for_the_kernel() {
 
 // ---- for the agent -------------------------------------------------------------------------
 
+/// A point kept on a line is not where the thing is that says how far along.
+#[test]
+fn a_point_level_with_a_corner_is_not_said_to_be_the_corner() {
+    let mut rig = Rig::measuring();
+    rig.press("Snap to the grid");
+    let end = |rig: &Rig| {
+        let scene = rig.app().scene.clone().unwrap();
+        let m = &rig.app().measure;
+        let d = m.context(&scene, m.entries.len() - 1).unwrap();
+        (d.exact, d.ends[1].clone())
+    };
+    rig.click(FRONT);
+    rig.click_with([60.0, -30.0, 0.0], Modifiers::COMMAND);
+    rig.click(BACK);
+    same(&rig.last(), &[FRONT, [60.0, -30.0, 72.0]]);
+    let (exact, e) = end(&rig);
+    assert!(exact);
+    assert_eq!(e.name, "level with corner of plate, in free space");
+    assert_eq!((e.snap, &e.on, &e.plane), (None, &None, &None));
+    assert_eq!(e.at, Some([60.0, -30.0, 72.0]));
+    // Where the line goes right through the corner it is the corner.
+    rig.click(FRONT);
+    rig.click_with(RIGHT, Modifiers::SHIFT);
+    let (_, e) = end(&rig);
+    assert_eq!(e.name, "corner of plate");
+    assert!(e.on.is_some() && e.snap == Some(SnapKind::End));
+}
+
 #[test]
 fn a_measurement_goes_along_with_a_message_only_when_asked_to() {
     let mut rig = Rig::measuring();

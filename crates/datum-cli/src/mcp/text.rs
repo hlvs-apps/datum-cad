@@ -812,6 +812,18 @@ mod tests {
              to: in free space at (35, 20, 8), 8 mm above the construction plane \"Top\" through (0, 0, 0), normal +Z\n\
              build: 5 (the one on screen)"
         );
+        // A point that is only as high as a corner lies on nothing.
+        let level = MeasuredEnd {
+            name: "level with corner of base, in free space".into(),
+            snap: None,
+            at: Some([35.0, 20.0, 12.0]),
+            on: None,
+            plane: None,
+        };
+        assert_eq!(
+            measured_end(&level),
+            "level with corner of base, in free space at (35, 20, 12)"
+        );
         let data = measured_json(&d, Some(6));
         assert_eq!(data["ends"][0]["on"]["source"]["line"], 42);
         assert_eq!(data["ends"][1]["free_space_plane"]["height"], 8.0);

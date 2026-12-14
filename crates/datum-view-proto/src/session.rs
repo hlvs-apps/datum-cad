@@ -97,7 +97,8 @@ pub struct MeasureContext {
     pub shown: String,
     /// The same number in full, mm or degrees.
     pub value: f64,
-    /// It comes from the exact geometry. Else from the mesh, or a place was chosen by eye.
+    /// The geometry gave both places, exactly. Else one is from the mesh, or the user chose it, or
+    /// the direction or the grid it was found with, by eye.
     pub exact: bool,
     /// What it was taken from, in the order of the clicks.
     pub ends: Vec<MeasuredEnd>,
@@ -121,9 +122,11 @@ pub enum MeasureKind {
 /// One point, or one thing, a measurement was taken from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MeasuredEnd {
-    /// `corner of plate`, `bore wall of bore_hole`, `in free space`.
+    /// `corner of plate`, `bore wall of bore_hole`, `free space`, `level with corner of plate, in
+    /// free space`.
     pub name: String,
-    /// What the point was caught by; `None` for a whole thing.
+    /// What the point was caught by; `None` for a whole thing, and for a point that is only level
+    /// with what was caught.
     pub snap: Option<SnapKind>,
     pub at: Option<[f64; 3]>,
     /// What it lies on.

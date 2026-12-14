@@ -634,6 +634,16 @@ impl Measure {
 }
 
 fn end_of_point(scene: &Scene, p: &Point) -> MeasuredEnd {
+    // What it is only level with is somewhere else.
+    if p.is_level() {
+        return MeasuredEnd {
+            name: format!("{}, in free space", p.name()),
+            snap: None,
+            at: Some(p.at),
+            on: None,
+            plane: None,
+        };
+    }
     let face = p.caught.face;
     let node = face.and_then(|f| Some(scene.faces.get(f as usize)?.node));
     let on = node.and_then(|n| Pick::node(scene, n, Some((face?, p.at)), None));
