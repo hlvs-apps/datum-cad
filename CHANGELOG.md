@@ -4,6 +4,55 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.28.0.0] - 2026-12-14
+
+### Added
+
+- A 3D viewer in the browser, contained in the `datum` binary, for working on a
+  design together with an AI agent. You click a part, one bore of a plate or a
+  single face and write what should change. The agent gets your words together
+  with the source line that made what you clicked, the calls and loop passes
+  that led there and its exact size. It edits the source and builds again, and
+  the page shows the new model with the agent's answer under your message.
+- `datum mcp` gives the agent the tools of the viewer. It can open a design, set
+  the view, read your messages, reply, look up a point, measure, cut and draw
+  pictures in named colours. `user_view` shows the agent what you saw at each click. Claude
+  Code can get messages pushed, every other client fetches them. See "Viewer" in
+  `AGENTS.md`.
+- Free measuring as in Rhino, from any point to any other, on the model, on a
+  cut surface or on a grid beside it, with snaps to ends, middles, centres,
+  quadrants, crossings and perpendiculars. Each result says whether it is exact
+  or placed by eye, and can go into your message.
+- A cut view with filled faces. "Face" cuts into the part you clicked, parallel
+  to that face, and an arrow in the model moves the cut.
+- Touchpad gestures, full screen, and a "model only" mode without panels.
+- `datum lookup FILE --at x,y,z` says what lies at a point: the part, the source
+  line and calls that made the surface, and the exact surface.
+- `datum draw --color-by part|feature` draws every part or construction step in
+  one flat, named colour, with a legend of their source lines.
+
+### Changed
+
+- `datum configure` opens in the browser, with sliders and value fields for the
+  arguments of a part. `--headless` works as before. `--render` draws with the
+  geometry kernel, so its pictures look different. An earlier output file of a
+  part that no longer exists is replaced with a note; one you edited by hand, or
+  that belongs to another part, is still refused (`E0479`).
+- Building `datum` needs Rust's wasm target once:
+  `rustup target add wasm32-unknown-unknown`. A missing target is an error that
+  names this command.
+
+### Fixed
+
+- `datum build` and `datum draw` of a design that emits several purchased parts
+  now give the part each `emit` names. Before, it could be the last purchased
+  part of the design, such as a screw instead of the bearing.
+
+### Removed
+
+- The old `datum configure` window (`datum-gui`), and with it the 2D plans whose
+  dimensions could be dragged.
+
 ## [0.27.0.0] - 2026-12-14
 
 ### Added

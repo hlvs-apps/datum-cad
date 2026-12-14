@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>datum viewer</title>
+<link rel="icon" href="icon.png">
+<!-- For a window of its own, without the browser's bars: "Install page as app", "Add to Dock".
+     The colours are those of the bar at the top, which the window's title joins. -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1d2024">
+<style>
+  /* Two fingers scroll the viewer: they must not bounce the page or go back to the last one. */
+  html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: Canvas; color: CanvasText; }
+  #viewer { display: block; width: 100%; height: 100%; touch-action: none; }
+  /* Covers the page while it loads, and again if the viewer cannot run. */
+  #notice {
+    position: fixed; inset: 0; box-sizing: border-box; padding: 2rem; overflow: auto;
+    display: flex; align-items: center; justify-content: center;
+    background: Canvas; font: 16px/1.5 system-ui, sans-serif;
+  }
+  #notice[hidden] { display: none; }
+  #notice-text { max-width: 44rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<canvas id="viewer"></canvas>
+<div id="notice"><div id="notice-text" role="status">Loading the viewer…</div></div>
+<script type="module">
+  // Only the module's own loading can fail here; everything later is src/web.rs.
+  import("./datum_view.js").then((viewer) => viewer.default()).catch((error) => {
+    document.getElementById("notice-text").textContent = `The viewer did not load.\n\n${error}`;
+  });
+</script>
+</body>
+</html>

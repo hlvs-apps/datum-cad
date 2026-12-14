@@ -28,6 +28,8 @@
 //! - `datum inspect <PATH>` — measure a geometry file (STEP / STL) or a design's built
 //!   deliverables: bodies, `--section` curves, `--ray` crossings, `--thread` fits and
 //!   screw / hole pairs (see [`inspect`]).
+//! - `datum lookup <PATH> --at x,y,z` — what lies at a point: the part, the construction
+//!   step and source line that made the surface there (see [`display`]).
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
 //!
 //! Exit codes:
@@ -49,11 +51,14 @@ use datum_core::pipeline::{compile_path, CompileResult};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod configure;
+mod display;
 mod fusion_push;
 mod fusion_sync;
 mod gate_cache;
 mod inspect;
 mod laser;
+mod mcp;
 mod memory;
 mod motion;
 mod mounting_pose;
@@ -61,10 +66,14 @@ mod names;
 mod param_export;
 mod part_export;
 mod phases;
+#[cfg(feature = "occt")]
+mod plan_view;
+mod serve;
 mod simulate;
 mod spring_report;
 mod threemf;
 mod verdict_cache;
+mod web_assets;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design
@@ -539,7 +548,39 @@ enum Command {
         /// internal features (slots, pockets, channels).
         #[arg(long = "section", value_name = "AXIS=OFFSET")]
         section: Vec<String>,
+
+        /// Instead of a drawing, a PICTURE (`.png`) where every `part` or every construction
+        /// step (`feature`) has ONE flat colour with a plain name, and a legend that says what
+        /// each colour is: part, source line, call chain. An assembly is shown as assembled,
+        /// several `emit`s together. With `--section`, the cut-away side is gone in every view.
+        #[arg(long = "color-by", value_enum, conflicts_with = "color")]
+        color_by: Option<display::ColorByArg>,
+
+        /// With `--color-by`: write the legend here as JSON (else it is printed, short).
+        #[arg(long, requires = "color_by")]
+        legend: Option<PathBuf>,
     },
+
+    /// Say what lies at a point: the part, the step that made the surface, its source line.
+    ///
+    /// Builds the design as `datum build` does (an assembly solved, as `datum assembly -o`
+    /// writes it) and finds the surface nearest to `--at`. Prints the distance, the part, the
+    /// construction step that made that surface, where its builder stands in the source, the
+    /// calls and loop passes that led there, and the exact surface (a bore's diameter and
+    /// axis). A point on an edge lies on two surfaces; both are printed. Exit 0 when
+    /// something was found, 1 when the design is rejected or emits nothing, 2 for a usage
+    /// error, 3 when the kernel could not measure it (`E0792`).
+    Lookup(display::LookupArgs),
+
+    /// The viewer's display build (internal; `src/display/protocol.rs`).
+    #[command(name = "__display-build", hide = true)]
+    DisplayBuild(display::DisplayBuildArgs),
+    /// The viewer's exact queries (internal).
+    #[command(name = "__display-query", hide = true)]
+    DisplayQuery { dir: PathBuf },
+    /// The viewer's pictures (internal).
+    #[command(name = "__display-render", hide = true)]
+    DisplayRender(display::DisplayRenderArgs),
 
     /// Measure what a geometry file or a design contains: bodies, sections, rays, threads.
     ///
@@ -608,18 +649,18 @@ enum Command {
         infer: bool,
     },
 
-    /// Generate a configured wrapper for a part function's arguments.
+    /// Try a part function's arguments in the browser and save them as a wrapper function.
     ///
-    /// Discovers the tunable arguments of a part function (a number of any named
-    /// dimension: Length, Angle, Count, Force, Stress, Area, Mass, …), pins each to
-    /// a value (its default, overridden by `--set name=value`), and
-    /// writes a Go-style private-sibling wrapper `fn <part>_configured()` to `-o`
-    /// — no `pub`, no `import`, no `fn main`, so other files in the same module
-    /// folder call it directly. The generated file is compile-checked; a function
-    /// the wrapper cannot resolve in its folder is the usage error E0476.
+    /// Serves the viewer with a parameter panel: change a value, see the part rebuilt, save
+    /// the wrapper. It opens in the browser and runs until Ctrl+C. `--headless` and
+    /// `--render` open nothing.
     ///
-    /// (The interactive 3D/2D configure GUI launches from this command in an
-    /// OCCT-enabled build; this headless form drives the same wrapper generation.)
+    /// Every argument that is a number of a named dimension (Length, Angle, Count, Force,
+    /// Stress, Area, Mass, …) can be tuned. The wrapper at `-o`, `fn <part>_configured()`,
+    /// pins each to its value (its default, overridden by `--set name=value`). It is a
+    /// private function beside the part — no `pub`, no `fn main` — that other files in the
+    /// same module folder call. It is compile-checked; a function it cannot resolve in its
+    /// folder is the usage error E0476.
     Configure {
         /// The .datum source file containing the part function.
         file: PathBuf,
@@ -638,14 +679,19 @@ enum Command {
         #[arg(long = "set")]
         set: Vec<String>,
 
-        /// Skip the window: generate the wrapper headlessly from defaults + `--set`.
+        /// No viewer: write the wrapper from the defaults + `--set`.
         #[arg(long)]
         headless: bool,
 
-        /// Headless render: write PNGs (3D view + each feature plan) to this dir and
-        /// exit — for inspecting the output without a display.
+        /// No viewer: write PNGs (the shaded part and its three plans with the arguments as
+        /// dimensions) to this folder.
         #[arg(long)]
         render: Option<PathBuf>,
+
+        /// The address the viewer is served at; port 0 takes a free one. Anyone who can
+        /// reach it can use the viewer, e.g. `--bind 0.0.0.0:8080` to watch over a VPN.
+        #[arg(long, default_value = "127.0.0.1:0", value_name = "ADDRESS:PORT")]
+        bind: std::net::SocketAddr,
     },
 
     /// Part names and the project's name REGISTRY (LANGUAGE.md §7.5): list the design's
@@ -653,6 +699,28 @@ enum Command {
     Names {
         #[command(subcommand)]
         action: names::NamesAction,
+    },
+
+    /// Show designs to the user in a browser and bring their messages to an AI agent: an MCP
+    /// server on stdin / stdout, started by the agent's client (AGENTS.md "Viewer").
+    ///
+    /// Register it once, e.g. `claude mcp add datum -- /path/to/datum mcp`. The agent then
+    /// opens a design, gives the user the link, reads what they say about the parts they
+    /// click, edits the source and shows the result.
+    Mcp {
+        /// Where the viewer is served. Port 0 takes a free one. `0.0.0.0:8123` lets other
+        /// machines watch; there is no password, so who can reach it is up to you.
+        #[arg(long, value_name = "ADDR:PORT", default_value = "127.0.0.1:0")]
+        bind: std::net::SocketAddr,
+
+        /// Stop a build for the viewer after this many seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = serve::DEFAULT_BUILD_TIMEOUT.as_secs(),
+              value_parser = clap::value_parser!(u64).range(1..))]
+        build_timeout: u64,
+
+        /// Build and measure with this program instead of this binary (the tests' stand-in).
+        #[arg(long, hide = true)]
+        datum_exe: Option<PathBuf>,
     },
 
     /// Print the token stream for a source file (front-end debugging).
@@ -814,7 +882,22 @@ fn main() -> ExitCode {
             output,
             color,
             section,
-        } => run_draw(&file, &output, color, &section),
+            color_by,
+            legend,
+        } => match color_by {
+            None => run_draw(&file, &output, color, &section),
+            Some(by) => display::run(display::DisplayCommand::Draw(display::ColorDrawArgs {
+                file,
+                output,
+                by,
+                legend,
+                sections: section,
+            })),
+        },
+        Command::Lookup(args) => display::run(display::DisplayCommand::Lookup(args)),
+        Command::DisplayBuild(args) => display::run(display::DisplayCommand::Build(args)),
+        Command::DisplayQuery { dir } => display::run(display::DisplayCommand::Query { dir }),
+        Command::DisplayRender(args) => display::run(display::DisplayCommand::Render(args)),
         Command::Inspect {
             path,
             section,
@@ -844,6 +927,7 @@ fn main() -> ExitCode {
             set,
             headless,
             render,
+            bind,
         } => run_configure(
             &file,
             fn_name.as_deref(),
@@ -851,7 +935,17 @@ fn main() -> ExitCode {
             &set,
             headless,
             render.as_deref(),
+            bind,
         ),
+        Command::Mcp {
+            bind,
+            build_timeout,
+            datum_exe,
+        } => mcp::run(mcp::Setup {
+            bind,
+            build_timeout: std::time::Duration::from_secs(build_timeout),
+            datum_exe,
+        }),
         Command::Lex { file } => run_lex(&file),
     }
 }
@@ -896,7 +990,7 @@ fn compile_input(file: &Path) -> CompileResult {
 
 /// The stack reserved for the compile thread (virtual memory — pages are committed only
 /// as they are touched).
-const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Guard the documented "missing file = exit 2" convention BEFORE compiling.
 ///
@@ -1085,85 +1179,20 @@ fn run_configure(
     sets: &[String],
     headless: bool,
     render: Option<&Path>,
+    bind: std::net::SocketAddr,
 ) -> ExitCode {
-    use datum_core::configure::{discover_args, render_wrapper, resolve_target};
-
     if let Some(code) = missing_file_guard(file) {
         return code;
     }
-    let filename = file.display().to_string();
-
-    // The module loader: every `import` resolved, imported names mangled, cross-module
-    // paths rewritten — the flat program `build` would evaluate. A PREVIOUS generated
-    // wrapper at `-o` (a sibling inside the entry module) is left out of this load, so
-    // a stale one (e.g. its `import` no longer resolves) can always be regenerated.
-    let stale_wrapper = std::fs::read_to_string(output)
-        .ok()
-        .filter(|t| t.contains(datum_core::configure::GENERATED_HEADER))
-        .is_some()
-        && !same_file(output, file);
-    let loaded = if stale_wrapper {
-        datum_core::module::load_with_sibling(file, output, "")
-    } else {
-        datum_core::module::load(file)
+    let target = match configure::load(file, fn_name, output) {
+        Ok(target) => target,
+        Err(fail) => return fail.print(),
     };
-    let sources = SourceMap::new(
-        filename.clone(),
-        loaded.source.clone(),
-        loaded.files.clone(),
-    );
-    if loaded.has_errors() {
-        eprint!("{}", render_all_mapped(&loaded.diagnostics, &sources));
-        eprintln!("error: `{}` rejected at load/parse time", filename);
-        return ExitCode::FAILURE;
-    }
-    let program = loaded.program;
-
-    // Resolve the part function: `--fn` (local or `alias::name`), else the FIRST
-    // `emit` in `fn main` (local or `alias::name`).
-    let target = match resolve_target(&program, &loaded.entry_imports, fn_name) {
-        Ok(t) => t,
-        Err(e) => {
-            match fn_name {
-                Some(_) => eprintln!("error: [{}] {}", e.code(), e.message()),
-                None => eprintln!(
-                    "error: [E0473] no `--fn <name>` given and the first `emit` in \
-                     `fn main` does not name a user function to configure"
-                ),
-            }
-            return ExitCode::from(2);
-        }
-    };
-    // The evaluator runs the flat-program symbol (mangled for an imported module).
-    let chosen = target.symbol.clone();
-
-    let model = match discover_args(&program, &chosen) {
-        Ok(m) => m.for_target(&target),
-        Err(e) => {
-            eprintln!("error: [{}] {}", e.code(), e.message());
-            return ExitCode::from(2);
-        }
-    };
-
-    // Seed pins from the FREE (non-derived) rows' defaults only — a DERIVED row
-    // stays live (unpinned) so it follows its formula off its drivers. `--set` then
-    // pins any row (free or derived).
-    let mut pinned = std::collections::BTreeMap::new();
-    for row in &model.rows {
-        if !row.derived {
-            if let Some(d) = row.default {
-                pinned.insert(row.name.clone(), d);
-            }
-        }
-    }
-    // The explicit `--set` overrides, kept separately so they can layer on top of an
-    // existing wrapper's re-seeded pins when opening the GUI (C7).
     let mut set_pins = std::collections::BTreeMap::new();
     for spec in sets {
-        match parse_set(spec, &model) {
+        match parse_set(spec, &target.model) {
             Ok((name, q)) => {
-                set_pins.insert(name.clone(), q);
-                pinned.insert(name, q);
+                set_pins.insert(name, q);
             }
             Err(msg) => {
                 eprintln!("error: [E0477] {msg}");
@@ -1174,236 +1203,79 @@ fn run_configure(
 
     // `--render <dir>`: write PNGs of the views and exit (no window, no wrapper).
     if let Some(dir) = render {
-        return run_configure_render(&program, &chosen, &pinned, dir);
+        return run_configure_render(&target, &set_pins, dir);
     }
 
-    // Default: open the interactive window. `--headless` generates the wrapper below.
+    // Default: the viewer with a parameter panel. It starts from the pins of an existing
+    // wrapper at `-o`, the only record of an earlier session, overlaid with any `--set`.
     if !headless {
-        // C7 — Wrapper round-trip: an existing `-o` is the SOLE record of the user's
-        // pin set (the wrapper is pinned-only). Re-seed the GUI from it so a returning
-        // user's tuned values (and pin choices) survive, overlaid with any `--set`.
-        // A `-o` that is NOT one of our generated wrappers is a hand-written user file
-        // — REFUSE to overwrite it (E0479) rather than clobber it on the next Save.
-        let mut seed = std::collections::BTreeMap::new();
-        let mut have_seed = false;
-        if let Ok(existing) = std::fs::read_to_string(output) {
-            match datum_core::configure::parse_generated_wrapper(&existing, &model) {
-                Some(map) => {
-                    seed.extend(map);
-                    have_seed = true;
-                }
-                None => {
-                    eprintln!(
-                        "error: [E0479] `{}` already exists and is not a `datum configure` \
-                         generated wrapper — refusing to overwrite a hand-written file; \
-                         choose a different `-o`",
-                        output.display()
-                    );
-                    return ExitCode::from(2);
-                }
+        if let Err(theirs) = configure::earlier(output, &target.model) {
+            return theirs.fail().print();
+        }
+        let typed = sets.iter().filter_map(|spec| spec.split_once('='));
+        let panel = serve::Panel {
+            function: Some(target.model.callee),
+            output: output.to_path_buf(),
+            pins: typed.map(|(n, v)| (n.into(), v.into())).collect(),
+        };
+        return open_configure_viewer(file, panel, bind);
+    }
+
+    match configure::write_wrapper(file, output, &target, &set_pins) {
+        Ok(written) => {
+            println!("{}", written.line);
+            for note in written.notes {
+                eprintln!("{note}");
             }
+            ExitCode::SUCCESS
         }
-        // `--set` overrides layer on top of the re-seeded pins (each pins its row).
-        if !set_pins.is_empty() {
-            seed.extend(set_pins);
-            have_seed = true;
-        }
-        let seed = have_seed.then_some(seed);
-        return launch_configure_gui(program, chosen, model, output, seed);
-    }
-
-    // E0478: a REQUIRED parameter (no default at all, not derived) with no pinned
-    // value has nothing to write — the old silent-0mm hole. Fail loudly (exit 2).
-    for row in &model.rows {
-        if row.is_required() && !pinned.contains_key(&row.name) {
-            eprintln!(
-                "error: [E0478] required parameter `{}` of `{}` has no value — pass \
-                 `--set {}=<value>` or set it in the GUI",
-                row.name, model.fn_name, row.name
-            );
-            return ExitCode::from(2);
-        }
-    }
-
-    // V5: a default that FAILS to evaluate (divide-by-zero, unit mismatch, …) is a
-    // SOURCE error (exit 1) with its real span — what `datum build` would say — not
-    // a usage code. Validate the pinned + derived resolution BEFORE the E0476
-    // wrapper compile-check. `evaluate_for_configure` is pure datum-core (no OCCT).
-    let cfg = datum_core::eval::evaluate_for_configure(&program, &chosen, &pinned);
-    let cfg_errors: Vec<datum_core::Diagnostic> = cfg
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == datum_core::Severity::Error)
-        .cloned()
-        .collect();
-    if !cfg_errors.is_empty() {
-        eprint!("{}", render_all_mapped(&cfg_errors, &sources));
-        eprintln!(
-            "error: `{}` rejected — a parameter default failed to evaluate",
-            filename
-        );
-        return ExitCode::FAILURE;
-    }
-
-    let text = render_wrapper(&model, &pinned);
-
-    // A `-o` that already exists and is NOT one of our generated wrappers is a
-    // hand-written user file (or the input source itself — `configure part.datum
-    // --headless -o part.datum`). REFUSE to clobber it (E0479) rather than destroy
-    // source with the wrapper text. Checked BEFORE the compile-check, which would
-    // otherwise judge the wrapper standing in for that very file.
-    if let Ok(existing) = std::fs::read_to_string(output) {
-        if datum_core::configure::parse_generated_wrapper(&existing, &model).is_none() {
-            eprintln!(
-                "error: [E0479] `{}` already exists and is not a `datum configure` \
-                 generated wrapper — refusing to overwrite a hand-written file; \
-                 choose a different `-o`",
-                output.display()
-            );
-            return ExitCode::from(2);
-        }
-    }
-
-    // Compile-check the wrapper as a SIBLING file of the entry module (the Go-style
-    // folder, through the same module loader): its call resolves the part and its
-    // `import` (an imported part) resolves against the entry's directory. A wrapper
-    // that cannot resolve the part is E0476.
-    let check = datum_core::pipeline::compile_path_with_sibling(file, output, &text);
-    if !check.accepted() {
-        let check_sources = check.source_map(&filename);
-        eprint!("{}", render_all_mapped(&check.diagnostics, &check_sources));
-        eprintln!(
-            "error: [E0476] the generated wrapper does not compile against `{}` — put \
-             the part in its own single-module directory so the Go-style sibling resolves it",
-            filename
-        );
-        return ExitCode::FAILURE;
-    }
-
-    if let Err(e) = std::fs::write(output, &text) {
-        eprintln!("error: cannot write `{}`: {}", output.display(), e);
-        return ExitCode::from(2);
-    }
-    println!(
-        "OK: wrote {} — fn {}_configured() pins {} argument(s)",
-        output.display(),
-        model.fn_name,
-        pinned.len()
-    );
-    // The wrapper is a Go-style SIBLING: its call (and its `import`, written relative
-    // to the entry module's directory) resolve only when it is saved in that folder.
-    let module_dir = if file.is_dir() {
-        Some(file.to_path_buf())
-    } else {
-        file.parent().map(|p| {
-            if p.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                p
-            }
-            .to_path_buf()
-        })
-    };
-    let out_dir = output.parent().map(|p| {
-        if p.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            p
-        }
-        .to_path_buf()
-    });
-    if let (Some(m), Some(o)) = (module_dir, out_dir) {
-        if !same_file(&m, &o) {
-            eprintln!(
-                "note: `{}` is not in the entry module's folder `{}`: the wrapper is a Go-style \
-                 sibling — move it there for `{}_configured()` (and its import) to resolve",
-                output.display(),
-                m.display(),
-                model.fn_name
-            );
-        }
-    }
-    ExitCode::SUCCESS
-}
-
-/// Whether two paths name the same file / directory on disk (canonicalized; a path
-/// that cannot be resolved is never "the same").
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => false,
+        Err(fail) => fail.print(),
     }
 }
 
-/// Open the interactive configure window for an already-validated part (OCCT build).
+/// Serve the viewer for an already-validated part until Ctrl+C.
 #[cfg(feature = "occt")]
-fn launch_configure_gui(
-    program: datum_core::ast::Program,
-    fn_name: String,
-    model: datum_core::configure::ArgModel,
-    output: &Path,
-    seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
-) -> ExitCode {
-    match datum_gui::launch(program, fn_name, model, output.to_path_buf(), seed) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: configure GUI failed: {e}");
-            ExitCode::FAILURE
-        }
-    }
+fn open_configure_viewer(file: &Path, panel: serve::Panel, bind: std::net::SocketAddr) -> ExitCode {
+    serve::host_configure(file, panel, bind)
 }
 
-/// Without the OCCT backend there is no geometry to preview, so the window cannot run.
+/// Without the OCCT backend there is no geometry to show.
 #[cfg(not(feature = "occt"))]
-fn launch_configure_gui(
-    _program: datum_core::ast::Program,
-    _fn_name: String,
-    _model: datum_core::configure::ArgModel,
-    _output: &Path,
-    _seed: Option<std::collections::BTreeMap<String, datum_core::units::Quantity>>,
+fn open_configure_viewer(
+    _file: &Path,
+    _panel: serve::Panel,
+    _bind: std::net::SocketAddr,
 ) -> ExitCode {
     eprintln!(
-        "error: the configure GUI needs the `occt` build; re-run with `--headless` to \
-         generate the wrapper without a window"
+        "error: the viewer needs the `occt` build; re-run with `--headless` to \
+         generate the wrapper without it"
     );
     ExitCode::from(2)
 }
 
-/// Headless render: write PNGs of the 3D view + feature plans to `dir` (OCCT build).
+/// Write PNGs of the part and its plans to `dir`.
 #[cfg(feature = "occt")]
 fn run_configure_render(
-    program: &datum_core::ast::Program,
-    fn_name: &str,
-    pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
+    target: &configure::Target,
+    sets: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
     dir: &Path,
 ) -> ExitCode {
-    match datum_gui::render_to_dir(program, fn_name, pinned, dir) {
-        Ok(paths) => {
-            for p in &paths {
+    match configure::render(target, sets, dir) {
+        Ok(written) => {
+            for p in &written {
                 println!("wrote {}", p.display());
             }
             ExitCode::SUCCESS
         }
-        Err(diags) => {
-            for d in &diags {
-                // Keep the localized `[Exxxx]` code, like every other configure path
-                // (E0473/E0475/E0476/…) — a bare message drops the diagnostic code.
-                match &d.code {
-                    Some(c) => eprintln!("error: [{c}] {}", d.message),
-                    None => eprintln!("error: {}", d.message),
-                }
-            }
-            ExitCode::FAILURE
-        }
+        Err(fail) => fail.print(),
     }
 }
 
 /// Without the OCCT backend there is no geometry to render.
 #[cfg(not(feature = "occt"))]
 fn run_configure_render(
-    _program: &datum_core::ast::Program,
-    _fn_name: &str,
-    _pinned: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
+    _target: &configure::Target,
+    _sets: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
     _dir: &Path,
 ) -> ExitCode {
     eprintln!("error: `--render` needs the `occt` build");
@@ -1420,12 +1292,7 @@ fn parse_set(
     let (name, valstr) = spec
         .split_once('=')
         .ok_or_else(|| format!("`--set {spec}` must be `name=value`"))?;
-    let row = model
-        .rows
-        .iter()
-        .find(|r| r.name == name)
-        .ok_or_else(|| format!("`{name}` is not a tunable argument of `{}`", model.fn_name))?;
-    let q = datum_core::configure::parse_value(name, valstr, row.dim)?;
+    let q = configure::parse_pin(model, name, valstr)?;
     Ok((name.to_string(), q))
 }
 
@@ -1591,9 +1458,9 @@ fn run_build(
 }
 
 /// Decide WHICH emitted deliverable a single `-o` should export (BUG D2: `emit`
-/// controls export). Returns the chosen deliverable's geometry id:
-/// - exactly one `emit`  => export THAT emit's shape (`None` => a pure purchased
-///   part, whose envelope is exported);
+/// controls export):
+/// - exactly one `emit`  => export THAT deliverable (its shape, or the envelope of a pure
+///   purchased part);
 /// - multiple `emit`s + one `-o` => a usage error (exit 2): one output path cannot
 ///   name which of N deliverables to write, and silently picking one would ship the
 ///   WRONG artifact. The user must disambiguate (split the emits, or build per
@@ -1601,14 +1468,13 @@ fn run_build(
 /// - zero `emit`s => unreachable for an entry program (the entry check rejects a
 ///   `main` that emits nothing), but handled defensively as a usage error.
 ///
-/// `Ok(Some(id))` is the made-solid shape to lower; `Ok(None)` is a pure purchased
-/// part (the export falls back to its envelope). `Err(code)` is the exit code.
-fn select_export_target(
-    result: &CompileResult,
+/// `Err(code)` is the exit code.
+fn select_export_target<'r>(
+    result: &'r CompileResult,
     output: &Path,
-) -> Result<Option<datum_core::ir::ShapeId>, ExitCode> {
+) -> Result<&'r datum_core::eval::EmittedDeliverable, ExitCode> {
     match result.emits.as_slice() {
-        [one] => Ok(one.shape),
+        [one] => Ok(one),
         [] => {
             eprintln!("error: nothing to export: the program declared no `emit <deliverable>;`");
             Err(ExitCode::from(2))
@@ -3950,9 +3816,8 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
 /// (vector text), `.pdf` (vector bytes), or `.png` (raster bytes). All three serialize
 /// the SAME projected `Drawing` (via `render_svg` / `render_pdf` / `render_png`), so they
 /// can never disagree. Mirrors [`export`] (the lowering is IDENTICAL): a made-solid emit
-/// lowers its recorded shape; a pure purchased part (`emitted` is `None`) lowers its
-/// envelope via the design's last standard part. `title` names the deliverable in the
-/// title block. The per-view warnings from `project_drawing` are printed as `note:` lines
+/// lowers its recorded shape; a pure purchased part lowers its envelope. `title` names the
+/// deliverable in the title block. The per-view warnings from `project_drawing` are printed as `note:` lines
 /// (amendment D/F — a dropped view is never silent). An all-views-empty projection
 /// surfaces as the E0470 diagnostic. The extension is already validated by [`run_draw`]
 /// (exit 2 for anything but svg/pdf/png), so the dispatch never panics on a bad one.
@@ -3960,7 +3825,7 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
 #[cfg(feature = "occt")]
 fn draw(
     design: &datum_core::ir::Design,
-    emitted: Option<datum_core::ir::ShapeId>,
+    emitted: &datum_core::eval::EmittedDeliverable,
     output: &Path,
     title: &str,
     color: bool,
@@ -3973,7 +3838,7 @@ fn draw(
     use datum_occt::OcctBackend;
 
     let mut backend = OcctBackend::new();
-    let (handle, build_warnings) = match emitted {
+    let (handle, build_warnings) = match emitted.shape {
         Some(root) => {
             if let Some((plan, warnings)) = plan_spring_assembly(design, root, &mut backend)? {
                 let handle = plan
@@ -3986,7 +3851,7 @@ fn draw(
             }
         }
         None => {
-            let Some(part) = design.standard_parts.last() else {
+            let Some(part) = emitted.purchased(design) else {
                 return Err(vec![Diagnostic::error(
                     "nothing to draw: the emitted deliverable has no buildable geometry",
                     Span::new(0, 0),
@@ -4095,7 +3960,7 @@ fn draw(
 #[cfg(not(feature = "occt"))]
 fn draw(
     _design: &datum_core::ir::Design,
-    _emitted: Option<datum_core::ir::ShapeId>,
+    _emitted: &datum_core::eval::EmittedDeliverable,
     _output: &Path,
     _title: &str,
     _color: bool,
@@ -5585,15 +5450,14 @@ fn channel_report(design: &datum_core::ir::Design) -> datum_core::channel::Chann
 }
 
 /// Lower the EMITTED deliverable (`emitted`, BUG D2) and write it to `output`,
-/// choosing the format by extension. `emitted` is the `emit`-declared shape id;
-/// `None` is a pure purchased part, whose envelope is exported via the design's
-/// last standard part. Either way this exports the DECLARED deliverable, never the
-/// design's last unconsumed shape. Returns a human-readable success line, or
-/// diagnostics on failure.
+/// choosing the format by extension: its shape, or the envelope of a pure purchased part.
+/// Either way this exports the DECLARED deliverable, never the design's last unconsumed
+/// shape or last standard part. Returns a human-readable success line, or diagnostics on
+/// failure.
 #[cfg(feature = "occt")]
 fn export(
     design: &datum_core::ir::Design,
-    emitted: Option<datum_core::ir::ShapeId>,
+    emitted: &datum_core::eval::EmittedDeliverable,
     output: &Path,
     deflection: f64,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
@@ -5611,9 +5475,9 @@ fn export(
         .to_ascii_lowercase();
     let to_diag = |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
     // Export EXACTLY the emitted deliverable. A made-solid emit lowers its recorded
-    // shape; a pure purchased part (no made solid: `emitted` is `None`) exports its
+    // shape; a pure purchased part (no made solid) exports its
     // envelope. We never fall back to the design's last unconsumed shape.
-    let (handle, warnings) = match emitted {
+    let (handle, warnings) = match emitted.shape {
         Some(root) => {
             if let Some((plan, warnings)) = plan_spring_assembly(design, root, &mut backend)? {
                 if matches!(ext.as_str(), "step" | "stp") {
@@ -5638,7 +5502,7 @@ fn export(
             }
         }
         None => {
-            let Some(part) = design.standard_parts.last() else {
+            let Some(part) = emitted.purchased(design) else {
                 return Err(vec![datum_core::Diagnostic::error(
                     "nothing to export: the emitted deliverable has no buildable geometry",
                     datum_core::Span::new(0, 0),
@@ -5652,12 +5516,14 @@ fn export(
     };
 
     match ext.as_str() {
-        "svg" | "dxf" => laser::write_single(design, emitted, &mut backend, handle, output, &ext)
-            .map(|message| (message, warnings)),
+        "svg" | "dxf" => {
+            laser::write_single(design, emitted.shape, &mut backend, handle, output, &ext)
+                .map(|message| (message, warnings))
+        }
         "stl" => {
             // The STL is a print file: a SINGLE part is written in its print orientation
             // (W7 B7, like `datum export`); an assembly's STL is the assembled picture.
-            let up = emitted
+            let up = (emitted.shape)
                 .filter(|&root| datum_core::assembly::leaf_members(design, root) == [root])
                 .map(|root| design.manufacturing_resolver().part(root).print_up);
             let rotation = up.and_then(datum_core::process::print_rotation);
@@ -5693,7 +5559,9 @@ fn export(
                 .and_then(|s| s.to_str())
                 .unwrap_or("part")
                 .to_string();
-            match emitted.and_then(|root| datum_core::step_names::named_tree(design, root, &stem)) {
+            match (emitted.shape)
+                .and_then(|root| datum_core::step_names::named_tree(design, root, &stem))
+            {
                 Some(tree) => backend.write_step_named(handle, &tree, output),
                 None => backend.write_step(handle, output),
             }
@@ -5716,7 +5584,7 @@ fn export(
 #[cfg(not(feature = "occt"))]
 fn export(
     _design: &datum_core::ir::Design,
-    _emitted: Option<datum_core::ir::ShapeId>,
+    _emitted: &datum_core::eval::EmittedDeliverable,
     _output: &Path,
     _deflection: f64,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {

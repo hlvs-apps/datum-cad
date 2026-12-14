@@ -4313,6 +4313,22 @@ Subcommands (each accepts a `.datum` file or a module directory):
   ship, but there are still no fit/GD&T tolerance callouts, no per-feature dimension witness/extension
   lines, no `drawing { view … }` declaration grammar, and no detail (zoom) views; section views are
   axis-aligned planes only (`--section`).
+- `datum draw FILE -o out.png --color-by part|feature [--legend out.json] [--section <axis>=<offset>]`
+  — a picture to look things up in instead of a drawing: every part (or every construction step) in
+  one flat, named colour, and a legend with each one's source line. `--section` removes the near
+  side in every view; at most one, and a plane that misses the design is `E0484`. PNG only.
+- `datum lookup FILE --at x,y,z [--json]` — what lies at a point (mm, the coordinates of the
+  exported STEP): the part, the construction step that made the surface, its source line, the calls
+  that led there and the exact surface. Exit `1` rejected or nothing emitted, `3` not measurable
+  (`E0792`).
+- `datum configure FILE -o out.gen.datum [--fn <part>] [--set name=value]…` — try the arguments of a
+  part function in the browser: the viewer with a parameter panel, until Ctrl+C. Save writes
+  `fn <part>_configured()`, which pins the values, to `-o`. `--headless` writes the same file from
+  the defaults and `--set` and opens nothing; `--render DIR` writes pictures of the part and its
+  dimensioned plans instead. `--bind ADDR:PORT` serves the viewer to another machine. Usage errors
+  (exit `2`, only `E0476` exit `1`): `docs/ERRORS.md` §6, `E0473`–`E0479`, `E0491`.
+- `datum mcp [--bind ADDR:PORT] [--build-timeout SECONDS]` — the viewer for an AI agent: an
+  MCP server on stdin / stdout, started by the agent's client (`AGENTS.md`, "Viewer").
 - `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
   (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
   manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip

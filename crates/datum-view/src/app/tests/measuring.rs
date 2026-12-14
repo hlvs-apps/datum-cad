@@ -1,0 +1,259 @@
+//! Measuring whole things: two picks, the estimate at once, the exact number when it comes.
+
+use super::*;
+
+/// The measuring tool, for whole things.
+pub fn things(rig: &mut Rig) {
+    rig.key(egui::Key::M);
+    rig.click("Things");
+}
+
+/// The server answers the last query with something exact.
+pub fn answer(rig: &mut Rig) {
+    let (request, _, _) = rig.server.get().last_query().expect("a query was asked");
+    rig.server.get().say(ServerMsg::Answer {
+        request,
+        result: Ok(Answer::Measure(Measurement {
+            distance: Some(54.0),
+            points: Some([[18.0, 40.0, 66.0], [72.0, 40.0, 66.0]]),
+            delta: Some([54.0, 0.0, 0.0]),
+            angle_deg: Some(0.0),
+            axis_distance: Some(60.0),
+            ..Default::default()
+        })),
+    });
+    rig.settle();
+}
+
+fn query(rig: &Rig) -> (u64, u64, Query) {
+    rig.server.get().last_query().expect("a query was asked")
+}
+
+#[test]
+fn two_bores_give_their_axis_distance_first_as_an_estimate_then_exactly() {
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.must_say("Click a corner, an edge, a face, or a name in the tree.");
+    rig.hit("bore_hole", 0, "");
+    rig.must_say("Click a second thing for the distance to it.");
+    let scene = rig.scene();
+    let face = |n| demo::face_of(&scene, demo::node(&scene, "bore_hole", n));
+    let a = Target::Face { face: face(0) };
+    assert_eq!(query(&rig).2, Query::Measure { a, b: None });
+
+    rig.hit("bore_hole", 2, "");
+    let b = Some(Target::Face { face: face(2) });
+    let (_, generation, q) = query(&rig);
+    assert_eq!((generation, q), (12, Query::Measure { a, b }));
+    rig.must_say("60.00 mm");
+    rig.must_say("estimate");
+    // Measuring is not selecting.
+    assert!(rig.selected().is_empty());
+    let dims = rig.view.get().look.dimensions.clone();
+    assert_eq!(dims.len(), 1);
+    assert_eq!(dims[0].text, "60.00 mm");
+    let x: Vec<f64> = dims[0].points.iter().map(|p| p[0]).collect();
+    assert_eq!(x, [15.0, 75.0]);
+
+    answer(&mut rig);
+    rig.must_say("exact");
+    assert!(!rig.says("estimate"));
+    rig.must_say("54.00 mm");
+    // What is beside a number belongs to it: the walls are 54 apart, the axes 60.
+    rig.must_say("60.00   0.00   0.00");
+    let m = &rig.app().measure;
+    let line = m.entries[0].line();
+    let told = "Axis distance 60.00 mm, dx 60.00, dy 0.00, dz 0.00, ";
+    assert!(line.starts_with(told), "{line}");
+    let d = m.context(&rig.scene(), 0).unwrap();
+    assert_eq!((d.value, d.delta()), (60.0, Some([60.0, 0.0, 0.0])));
+    assert_eq!(d.line, rig.view.get().look.dimensions[0].points);
+
+    // The result stays, with or without the tool, until it is taken away.
+    rig.key(egui::Key::Escape);
+    assert!(!rig.app().measure.on);
+    assert_eq!(rig.view.get().look.dimensions.len(), 1);
+    rig.must_say("1 measurement");
+    rig.click("Remove all measurements");
+    assert!(rig.view.get().look.dimensions.is_empty());
+}
+
+/// In the panel on the right while that is open, so that the model stays in sight; else over
+/// the view.
+#[test]
+fn the_numbers_are_seen_with_and_without_the_side_panel() {
+    for width in [1280.0, 800.0] {
+        let server = FakeServer::with(demo::scene(12));
+        let mut rig = Rig::sized(server, [width, 700.0], egui::Theme::Light);
+        things(&mut rig);
+        rig.hit("bore_hole", 0, "");
+        rig.hit("bore_hole", 2, "");
+        let number = rig.h.get_by_label("60.00 mm").rect();
+        assert_eq!(rig.app().view_rect.contains_rect(number), width < 900.0);
+        rig.click("Stop measuring");
+        assert!(!rig.app().measure.on);
+    }
+}
+
+/// Put into the message as an estimate, it gets the exact number when that comes.
+#[test]
+fn an_attached_measurement_takes_the_exact_answer() {
+    let attached = |rig: &Rig| -> Vec<(String, bool)> {
+        let all = rig.app().draft.measured.iter().map(|a| &a.context);
+        all.map(|d| (d.shown.clone(), d.exact)).collect()
+    };
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.hit("plate", 0, "");
+    rig.hit("2102_leg", 0, "");
+    rig.click("Add to message");
+    let estimate = attached(&rig)[0].clone();
+    assert!(!estimate.1 && estimate.0 != "54.00 mm", "{estimate:?}");
+    let view = rig.app().draft.measured[0].context.view.clone();
+    assert!(view.is_some());
+    // Pressed again before and after the answer it is still one.
+    rig.click("Add to message");
+    answer(&mut rig);
+    let exact = ("54.00 mm".to_owned(), true);
+    assert_eq!(attached(&rig), std::slice::from_ref(&exact));
+    rig.click("Add to message");
+    assert_eq!(attached(&rig), std::slice::from_ref(&exact));
+    assert_eq!(rig.app().draft.measured[0].context.view, view);
+
+    // Another one is another one, also when it begins with the same thing.
+    rig.hit("plate", 0, "");
+    rig.h
+        .get_all_by_label("Add to message")
+        .last()
+        .unwrap()
+        .click();
+    rig.settle();
+    rig.hit("2102_leg", 1, "");
+    answer(&mut rig);
+    let both = attached(&rig);
+    assert_eq!((both.len(), &both[0]), (2, &exact));
+    assert!(both[1].0.ends_with("mm²"), "{both:?}");
+
+    // What was taken from a build that is gone stays as it was.
+    rig.type_message("wider");
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.settle();
+    assert_eq!(attached(&rig), both);
+    rig.click("Send");
+    let server = rig.server.get();
+    let sent: Vec<_> = server.sent()[0]
+        .measurements
+        .iter()
+        .map(|d| d.generation)
+        .collect();
+    assert_eq!(sent, [12, 12]);
+}
+
+#[test]
+fn a_late_answer_to_the_first_pick_does_not_pass_for_the_pair() {
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.hit("bore_hole", 0, "");
+    let (first, _, _) = query(&rig);
+    rig.hit("bore_hole", 2, "");
+    rig.server.get().say(ServerMsg::Answer {
+        request: first,
+        result: Ok(Answer::Measure(Measurement {
+            diameter: Some(6.0),
+            ..Default::default()
+        })),
+    });
+    rig.settle();
+    rig.must_say("estimate");
+    rig.must_say("60.00 mm");
+}
+
+#[test]
+fn a_name_in_the_tree_is_a_target_too() {
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.click("M6x20_ISO4762, part");
+    rig.must_say("10.00 × 10.00 × 6.00 mm");
+    let leg = rig.node("2102_leg", 0);
+    rig.hit("2102_leg", 0, "");
+    let screw = rig.node("M6x20_ISO4762", 0);
+    let Query::Measure { a, b: Some(_) } = query(&rig).2 else {
+        panic!("a pair was expected");
+    };
+    assert_eq!(a, Target::Node { node: screw });
+    // From the screw's foot at z = 72 to the top of the leg at z = 60.
+    rig.must_say("12.00 mm");
+    assert!(rig.selected().is_empty(), "{leg}");
+}
+
+#[test]
+fn a_failed_exact_measurement_keeps_the_estimate_and_says_why() {
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.hit("bore_hole", 0, "");
+    rig.hit("plate", 0, "");
+    let (request, _, _) = query(&rig);
+    rig.server.get().say(ServerMsg::Answer {
+        request,
+        result: Err(QueryError::Kernel {
+            why: "the query process died".into(),
+        }),
+    });
+    rig.settle();
+    rig.must_say("No exact value: the query process died");
+    rig.must_say("estimate");
+}
+
+#[test]
+fn a_rebuild_clears_measurements_and_a_new_connection_asks_again() {
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.hit("bore_hole", 0, "");
+    let asked = |rig: &Rig| {
+        let s = rig.server.get();
+        let q = |m: &&ClientMsg| matches!(m, ClientMsg::Query { .. });
+        s.heard.iter().filter(q).count()
+    };
+    assert_eq!(asked(&rig), 1);
+    rig.server.get().hang_up();
+    for _ in 0..8 {
+        rig.settle();
+    }
+    assert_eq!(asked(&rig), 2);
+
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.settle();
+    rig.must_say("The measurements were cleared.");
+    assert!(rig.app().measure.on && rig.app().measure.entries.is_empty());
+}
+
+#[test]
+fn estimates_agree_with_hand_computed_distances() {
+    use crate::app::measure::estimate;
+    let mut b = demo::Build::default();
+    let n = b.node(None, NodeRole::Part, "p", "box");
+    let m = b.node(None, NodeRole::Part, "q", "box");
+    b.cuboid(n, [0.0; 3], [10.0, 10.0, 10.0]);
+    b.cuboid(m, [13.0, 14.0, 2.0], [20.0, 20.0, 8.0]);
+    let s = b.scene;
+    let (a, c) = (Target::Node { node: n }, Target::Node { node: m });
+    // Between the two facing upright edges: 3 and 4 across.
+    let e = estimate(&s, a, Some(c)).unwrap();
+    assert!((e.distance.unwrap() - 5.0).abs() < 1e-6);
+    let d = e.delta.unwrap();
+    assert!((d[0] - 3.0).abs() < 1e-6 && (d[1] - 4.0).abs() < 1e-6);
+    // Faces 0 and 1 are the two ends across x.
+    let e = estimate(&s, Target::Face { face: 0 }, Some(Target::Face { face: 1 })).unwrap();
+    assert_eq!(e.plane_distance, Some(10.0));
+    assert_eq!(e.angle_deg, Some(0.0));
+    // A point above the middle of a face reaches the face, not a corner.
+    let e = estimate(
+        &s,
+        Target::Point {
+            at: [5.0, 5.0, 12.5],
+        },
+        Some(Target::Node { node: n }),
+    )
+    .unwrap();
+    assert!((e.distance.unwrap() - 2.5).abs() < 1e-6);
+}

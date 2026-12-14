@@ -74,7 +74,7 @@ pub fn default_fn_context(symbol: &str) -> Option<&str> {
 }
 
 /// The module prefix of a flat-program function symbol (`""` = the entry module).
-fn module_of(symbol: &str) -> &str {
+pub(crate) fn module_of(symbol: &str) -> &str {
     match symbol.split_once(SEP) {
         Some((m, _)) => m,
         None => "",

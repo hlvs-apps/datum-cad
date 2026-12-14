@@ -85,9 +85,9 @@ fn parse_line(spec: &str, what: &str) -> Result<([f64; 3], [f64; 3]), String> {
 
 /// The largest coordinate (mm) a `--ray` / `--axis` point may have: 10 km, far beyond any
 /// part, far below where the kernel's line casts stop terminating.
-const MAX_COORDINATE_MM: f64 = 1e7;
+pub(crate) const MAX_COORDINATE_MM: f64 = 1e7;
 
-fn f4(v: f64) -> String {
+pub(crate) fn f4(v: f64) -> String {
     // never print `-0.0000`
     let s = format!("{v:.4}");
     if s.trim_start_matches('-')
@@ -100,7 +100,7 @@ fn f4(v: f64) -> String {
     }
 }
 
-fn p3(p: [f64; 3]) -> String {
+pub(crate) fn p3(p: [f64; 3]) -> String {
     format!("({}, {}, {})", f4(p[0]), f4(p[1]), f4(p[2]))
 }
 

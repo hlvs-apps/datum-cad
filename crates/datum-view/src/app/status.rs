@@ -1,0 +1,595 @@
+//! The bar on top, the strip under it when something about the connection matters, and the
+//! middle of the window while there is no model to show.
+
+use std::sync::Arc;
+
+use datum_view_proto::{AgentLink, BuildState, BuildStatus, Scene, Trigger};
+use egui::{Color32, RichText, Ui};
+
+use super::icons::{self, Icon};
+use super::link::LinkState;
+use super::theme::tokens;
+use super::{overlay, screen, words, Action, ViewerApp};
+
+/// More than this and turning the model may stutter.
+const MANY_TRIANGLES: u64 = 5_000_000;
+
+impl ViewerApp {
+    pub(super) fn status_bar(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+        let width = ui.available_width();
+        ui.horizontal(|ui| {
+            let label = if self.left.open {
+                "Hide the parts"
+            } else {
+                "Show the parts"
+            };
+            if icons::button(ui, Icon::Panel, label, "", self.left.open).clicked() {
+                self.toggle_left();
+            }
+            let title = if self.title.is_empty() {
+                "datum"
+            } else {
+                &self.title
+            };
+            ui.label(RichText::new(title).color(tokens(ui).strong));
+            ui.separator();
+            self.build_chip(ui, out);
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if self.right.open {
+                    "Hide the details"
+                } else {
+                    "Show the details"
+                };
+                if icons::button(ui, Icon::PanelRight, label, "", self.right.open).clicked() {
+                    self.toggle_right();
+                }
+                overlay::model_only_button(ui, false, out);
+                screen::button(ui);
+                theme_button(ui);
+                self.reload_button(ui, out);
+                ui.separator();
+                self.agent_chip(ui, width > 760.0);
+                if width > 1060.0 {
+                    self.coverage(ui);
+                }
+                self.override_badge(ui);
+            });
+        });
+    }
+
+    /// The build and the agent as one dot, for over the model. Only what is wrong says so in
+    /// words; the rest is in the menu the dot opens, and so is what the bar has besides.
+    pub(super) fn dot(&mut self, ui: &Ui, view: egui::Rect, out: &mut Vec<Action>) {
+        const ID: &str = "state";
+        let t = tokens(ui);
+        let lost = self.banner_text().filter(|(lost, _)| *lost);
+        let bad = self.trouble().is_some_and(|p| !p.mild);
+        let running = matches!(
+            self.build.as_ref().map(|b| &b.state),
+            Some(BuildState::Running { .. })
+        );
+        let ended = self.agent == Some(AgentLink::Ended);
+        let warns = self.trouble().is_some() || self.agent == Some(AgentLink::NotListening);
+        let color = if bad || ended || !self.toasts.missed.is_empty() {
+            t.error
+        } else if warns || !self.link.online() {
+            t.warn
+        } else {
+            t.ok
+        };
+        let loud = lost.is_some() || bad || ended;
+        let menu = egui::Popup::is_id_open(ui.ctx(), egui::Id::unique("state menu"));
+        // Beside the tools while there is room.
+        let room = view.width() > 1000.0 || !(loud || running);
+        let down = if room {
+            8.0
+        } else {
+            8.0 + overlay::covered(&self.section)
+        };
+        let at = view.left_top() + egui::vec2(8.0, down);
+        let wanted = !self.only.quiet || loud || running || menu || !self.toasts.missed.is_empty();
+        let opacity = overlay::presence(ui, ID, overlay::place(ui, ID), wanted);
+        let (pivot, name) = (egui::Align2::LEFT_TOP, (ID, "State"));
+        overlay::faint_card(ui, view, opacity, name, pivot, at, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, r) =
+                    ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+                let label = "The build and the agent";
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                ui.painter().circle_filled(rect.center(), 5.0, color);
+                if menu || r.hovered() {
+                    ui.painter()
+                        .circle_stroke(rect.center(), 9.0, egui::Stroke::new(1.5, t.weak));
+                }
+                egui::Popup::menu(&r)
+                    .id(egui::Id::unique("state menu"))
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.state_menu(ui, out));
+                r.on_hover_text(self.in_words());
+                if let Some((_, text)) = lost {
+                    ui.label(RichText::new(text).color(t.strong));
+                    if ui.small_button("Try now").clicked() {
+                        self.link.retry_now();
+                    }
+                } else if ended {
+                    ui.label(RichText::new(self.ended()).color(t.strong));
+                }
+                if bad || running {
+                    self.build_chip(ui, out);
+                }
+            });
+        });
+    }
+
+    fn ended(&self) -> &'static str {
+        if self.alone {
+            "datum configure has ended"
+        } else {
+            "The agent session has ended"
+        }
+    }
+
+    /// What the dot stands for.
+    fn in_words(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some(BuildStatus {
+            generation,
+            state: BuildState::Done { seconds, .. },
+            ..
+        }) = &self.build
+        {
+            lines.push(format!("Build {generation}, {}", words::seconds(*seconds)));
+        }
+        if let Some(p) = self.trouble() {
+            lines.push(p.title);
+        }
+        let agent = self.agent.filter(|_| self.link.online() && !self.alone);
+        lines.extend(
+            agent
+                .and_then(words::agent_link)
+                .map(|(text, _)| text.to_owned()),
+        );
+        lines.join("\n")
+    }
+
+    /// All that the bar says and does.
+    fn state_menu(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+        ui.set_width(300.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&self.title).color(tokens(ui).strong));
+            self.build_chip(ui, out);
+        });
+        self.agent_chip(ui, true);
+        self.coverage(ui);
+        self.override_badge(ui);
+        ui.horizontal(|ui| {
+            self.reload_button(ui, out);
+            theme_button(ui);
+        });
+        if !self.toasts.is_empty() {
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| self.toasts.earlier(ui, self.now));
+        }
+    }
+
+    fn reload_button(&self, ui: &mut Ui, out: &mut Vec<Action>) {
+        let opened = self
+            .build
+            .as_ref()
+            .is_some_and(|b| b.state != BuildState::Idle || b.shown.is_some());
+        let (on, tip) = if !self.link.online() {
+            (false, "Not connected")
+        } else if self.agent == Some(AgentLink::Ended) {
+            (false, "The session has ended")
+        } else if !opened {
+            (false, "There is no design yet")
+        } else {
+            (true, "Build again from the source as it is now")
+        };
+        let r = ui.add_enabled_ui(on, |ui| {
+            icons::text_button(ui, Icon::Reload, "Reload", tip, false)
+        });
+        if r.inner.clicked() {
+            out.push(Action::Reload);
+        }
+    }
+
+    fn build_chip(&self, ui: &mut Ui, out: &mut Vec<Action>) {
+        let t = tokens(ui);
+        let Some(build) = &self.build else {
+            let text = match self.link.state {
+                LinkState::Connecting { .. } => "Connecting",
+                LinkState::Online => "Connected",
+                LinkState::Waiting { .. } | LinkState::Outdated => "Not connected",
+            };
+            ui.weak(text);
+            return;
+        };
+        let showing = match build.shown {
+            Some(n) if n != build.generation => format!(", showing build {n}"),
+            _ => String::new(),
+        };
+        let problem = |ui: &mut Ui, color: Color32, text: String, out: &mut Vec<Action>| {
+            let b = egui::Button::selectable(self.problems, RichText::new(text).color(color));
+            if ui
+                .add(b)
+                .on_hover_text("Show or hide the details")
+                .clicked()
+            {
+                out.push(Action::ShowProblems(!self.problems));
+            }
+        };
+        let n = build.generation;
+        match &build.state {
+            BuildState::Idle => {
+                ui.weak("No design yet");
+            }
+            // Whether it still runs, nobody here knows.
+            BuildState::Running { .. } if !self.link.online() => {
+                ui.weak("Not connected");
+            }
+            BuildState::Running { trigger } => {
+                ui.add(egui::Spinner::new().size(13.0).color(t.accent));
+                let time = words::seconds((self.now - self.build_since).floor());
+                let why = match trigger {
+                    Trigger::Agent if self.alone => "datum configure started this build",
+                    Trigger::Agent => "The agent asked for this build",
+                    Trigger::Reload => "You asked for this build",
+                    Trigger::Params => "Built because a parameter changed",
+                };
+                let r = ui.label(format!("Building… {}", time.replace(".0", "")));
+                r.on_hover_text(format!(
+                    "{why}.{}",
+                    match build.shown {
+                        Some(n) => format!(" You see build {n} meanwhile."),
+                        None => String::new(),
+                    }
+                ));
+                ui.ctx().request_repaint_after_secs(1.0);
+            }
+            BuildState::Done {
+                seconds,
+                triangles,
+                warnings,
+                ..
+            } => {
+                let r = ui.colored_label(t.ok, format!("Build {n}"));
+                r.on_hover_text(format!("{} triangles", words::count(*triangles)));
+                ui.weak(words::seconds(*seconds));
+                let here = |s: &Arc<Scene>| Some(s.generation) == build.shown && !self.outlived;
+                if !self.scene.as_ref().is_some_and(here) {
+                    ui.add(egui::Spinner::new().size(13.0));
+                    ui.weak("receiving the model");
+                }
+                if *triangles > MANY_TRIANGLES {
+                    ui.colored_label(t.warn, "very detailed")
+                        .on_hover_text(format!(
+                            "{} triangles. Turning the model may be slow; hiding parts helps.",
+                            words::count(*triangles)
+                        ));
+                }
+                if !warnings.is_empty() {
+                    problem(ui, t.warn, words::some(warnings.len(), "warning"), out);
+                }
+            }
+            BuildState::Rejected { diagnostics } => {
+                let errors = diagnostics.iter().filter(|d| d.error).count();
+                let text = format!("{}{showing}", words::some(errors, "error"));
+                problem(ui, t.error, text, out);
+            }
+            BuildState::Crashed { .. } => {
+                problem(ui, t.error, format!("Build crashed{showing}"), out);
+            }
+            BuildState::TimedOut { .. } => {
+                problem(ui, t.error, format!("Build took too long{showing}"), out);
+            }
+            BuildState::SourceMissing { .. } => {
+                problem(ui, t.error, format!("Source file is gone{showing}"), out);
+            }
+        }
+    }
+
+    fn agent_chip(&self, ui: &mut Ui, words_fit: bool) {
+        let Some(link) = self.agent.filter(|_| self.link.online() && !self.alone) else {
+            return;
+        };
+        let t = tokens(ui);
+        let Some((text, tip)) = words::agent_link(link) else {
+            return;
+        };
+        let color = match link {
+            AgentLink::Push | AgentLink::Polling => t.ok,
+            AgentLink::NotListening | AgentLink::Absent => t.warn,
+            AgentLink::Ended => t.error,
+        };
+        let dot = |ui: &mut Ui| {
+            ui.colored_label(color, "●")
+                .on_hover_text(format!("{text}. {tip}"));
+        };
+        // In the bar it is right to left: the words first, then the dot before them.
+        if !ui.layout().prefer_right_to_left() {
+            ui.horizontal(|ui| {
+                dot(ui);
+                ui.label(text).on_hover_text(tip);
+            });
+            return;
+        }
+        if words_fit {
+            ui.label(text).on_hover_text(tip);
+        }
+        dot(ui);
+        ui.add_space(6.0);
+    }
+
+    /// Where a click cannot be trusted fully; silent when all of them can.
+    fn coverage(&self, ui: &mut Ui) {
+        let Some(BuildState::Done {
+            faces_exact, faces, ..
+        }) = self.build.as_ref().map(|b| &b.state)
+        else {
+            return;
+        };
+        let vague = faces.saturating_sub(*faces_exact);
+        if vague == 0 {
+            return;
+        }
+        let read = self.scene.as_ref().map_or(0, |s| s.vague_faces().0);
+        let read = read.min(vague);
+        let made = vague - read;
+        let share = match vague * 100 / faces {
+            0 => "Under 1 %".to_owned(),
+            p => format!("{p} %"),
+        };
+        let all = words::count(*faces);
+        let mut tip = Vec::new();
+        if read > 0 {
+            tip.push(format!(
+                "{} of {all} faces belong to bodies read from a file. datum did not build them, \
+                 so no source line belongs to a single face; a click names the line that reads \
+                 the file.",
+                words::count(read),
+            ));
+        }
+        if made > 0 {
+            tip.push(format!(
+                "For {} of {all} faces datum knows only the operation they came out of, not the \
+                 exact step inside it. A click on such a face selects that operation, and the \
+                 details say “approximate”.",
+                words::count(made),
+            ));
+        }
+        tip.push("Clicks on all other faces are exact.".to_owned());
+        let what = if made == 0 {
+            "read from a file"
+        } else {
+            "origin approximate"
+        };
+        ui.weak(format!("{share} of faces: {what}"))
+            .on_hover_text(tip.join("\n\n"));
+        ui.add_space(6.0);
+    }
+
+    fn override_badge(&mut self, ui: &mut Ui) {
+        let Some(n) = self.params.as_ref().map(|p| self.params_panel.pinned(p)) else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        let t = tokens(ui);
+        let b = egui::Button::new(RichText::new("parameters overridden").small().color(t.warn));
+        let tip = format!(
+            "You hold {}. Every build uses your values until you reset them.",
+            words::some(n, "parameter")
+        );
+        if ui.add(b).on_hover_text(tip).clicked() {
+            self.show_params();
+        }
+    }
+
+    /// The strip under the bar; `None` when all is well.
+    pub(super) fn banner_text(&self) -> Option<(bool, String)> {
+        if self.agent == Some(AgentLink::Ended) {
+            let rest = if self.alone {
+                "You can still look at the model; to change and save parameters, start it again."
+            } else {
+                "You can still look at the model, but messages reach nobody."
+            };
+            return Some((false, format!("{}. {rest}", self.ended())));
+        }
+        if !self.link.ever_online || self.link.online() {
+            return None;
+        }
+        let next = match self.link.state {
+            LinkState::Waiting { until } => {
+                let s = (until - self.now).ceil().max(0.0);
+                format!("Trying again in {s:.0} s.")
+            }
+            _ => "Trying again now.".into(),
+        };
+        let why = if self.link.tries > 5 {
+            format!(" {} has probably ended.", self.opener())
+        } else {
+            String::new()
+        };
+        Some((true, format!("Connection lost.{why} {next}")))
+    }
+
+    /// What has to run for this page to work.
+    fn opener(&self) -> &'static str {
+        if self.alone {
+            "The datum configure that opened this page"
+        } else {
+            "The agent session that opened this page"
+        }
+    }
+
+    pub(super) fn banner(&mut self, ui: &mut Ui) {
+        let Some((lost, text)) = self.banner_text() else {
+            return;
+        };
+        let t = tokens(ui);
+        let color = if lost { t.warn } else { t.accent };
+        egui::Panel::top("banner")
+            .frame(
+                egui::Frame::new()
+                    .fill(t.card)
+                    .inner_margin(egui::Margin::symmetric(12, 5)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(color, "●");
+                    let r = ui.label(RichText::new(text).color(t.strong));
+                    ui.ctx().accesskit_node_builder(r.id, |b| {
+                        b.set_live(egui::accesskit::Live::Polite);
+                    });
+                    if lost && ui.small_button("Try now").clicked() {
+                        self.link.retry_now();
+                        ui.ctx().request_repaint();
+                    }
+                });
+            });
+    }
+
+    /// What stands in the middle when there is no model (or an empty one).
+    pub(super) fn notice(&mut self, ui: &mut Ui, view: egui::Rect) {
+        let has_model = self.scene.as_ref().is_some_and(|s| !s.faces.is_empty());
+        if has_model {
+            return;
+        }
+        let none = |_: &mut Ui| {};
+        let state = self.build.as_ref().map(|b| &b.state);
+        let name = if self.title.is_empty() {
+            "the design".to_owned()
+        } else {
+            self.title.clone()
+        };
+        if self.build.is_none() || !self.link.online() {
+            self.no_server(ui, view);
+        } else if matches!(state, Some(BuildState::Idle)) {
+            overlay::notice(
+                ui,
+                view,
+                false,
+                "No design yet",
+                if self.alone {
+                    "The model appears here as soon as it is built."
+                } else {
+                    "The agent opens one with its open tool. The model appears here as soon as \
+                     it is built."
+                },
+                none,
+            );
+        } else if matches!(state, Some(BuildState::Running { .. })) {
+            let time = (self.now - self.build_since).floor();
+            overlay::notice(
+                ui,
+                view,
+                true,
+                &format!("Building {name}"),
+                &format!(
+                    "{time:.0} s so far. Big assemblies can take a minute the first time; later \
+                     builds reuse what did not change."
+                ),
+                none,
+            );
+        } else if matches!(state, Some(BuildState::Done { empty: true, .. })) {
+            overlay::notice(
+                ui,
+                view,
+                false,
+                "This design makes nothing",
+                "It builds without errors, but emits no part. Add a line like \
+                 emit\u{a0}bracket(); to main, then press Reload.",
+                none,
+            );
+        } else if matches!(state, Some(BuildState::Done { .. })) {
+            overlay::notice(ui, view, true, "Receiving the model", "", none);
+        } else if self.trouble().is_some() && !self.problems {
+            overlay::notice(ui, view, false, "There is no model to show", "", |ui| {
+                if ui.button("Show what went wrong").clicked() {
+                    self.problems = true;
+                }
+            });
+        }
+    }
+
+    fn no_server(&mut self, ui: &mut Ui, view: egui::Rect) {
+        match self.link.state {
+            LinkState::Waiting { until } => {
+                let s = (until - self.now).ceil().max(0.0);
+                let text = format!(
+                    "Nothing answers at this address. Is the agent session or the datum \
+                     configure that opened this page still running? Trying again in {s:.0} s."
+                );
+                overlay::notice(ui, view, false, "datum does not answer", &text, |ui| {
+                    if !self.link.why.is_empty() {
+                        ui.weak(RichText::new(&self.link.why).small());
+                    }
+                    if ui.button("Try now").clicked() {
+                        self.link.retry_now();
+                    }
+                });
+            }
+            LinkState::Connecting { since } if self.now - since > 8.0 => overlay::notice(
+                ui,
+                view,
+                true,
+                "Connecting to datum",
+                "This takes longer than usual. Is the agent session or the datum configure that \
+                 opened this page still running?",
+                |_| {},
+            ),
+            _ => overlay::notice(ui, view, true, "Connecting to datum", "", |_| {}),
+        }
+    }
+
+    /// The whole window, when this page and the server do not understand each other.
+    pub(super) fn outdated(&self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        overlay::notice(
+            ui,
+            rect,
+            false,
+            "This page is out of date",
+            "It was loaded from another version of datum than the one that is running now, so \
+             they do not understand each other. Reloading the page fixes it.",
+            |ui| {
+                if ui.button("Reload the page").clicked() {
+                    reload_page();
+                }
+            },
+        );
+    }
+}
+
+fn theme_button(ui: &mut Ui) {
+    let dark = ui.visuals().dark_mode;
+    let (icon, label) = if dark {
+        (Icon::Sun, "Light colours")
+    } else {
+        (Icon::Moon, "Dark colours")
+    };
+    if icons::button(ui, icon, label, "", false).clicked() {
+        ui.ctx().set_theme(if dark {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn reload_page() {
+    if let Some(w) = web_sys::window() {
+        // A refused reload leaves the page as it is, with the advice still on it.
+        let _ = w.location().reload();
+    }
+}
+
+/// Natively there is no page; the advice then means starting the viewer again.
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_page() {}

@@ -798,6 +798,9 @@ pub(crate) fn leaf_views(
             .flatten()
             .ok_or_else(|| fail("integral leaf host placement is missing".into(), "W0831"))?;
         let mut scratch = design.clone();
+        // Which nodes of `design` the added ones stand for, so that a face of the result still
+        // names its maker there.
+        let mut stands_for = Vec::new();
         let mut ns = Vec::new();
         for &(pose, leaf) in &leaves {
             let (base, _, _) = printed::trace(design, leaf.placed).ok_or_else(|| {
@@ -825,15 +828,22 @@ pub(crate) fn leaf_views(
                 let step = design.shapes.get(at.0).ok_or_else(|| {
                     fail("printed leaf placement step is missing".into(), "E0831")
                 })?;
-                steps.push((step.kind.clone(), step.span));
+                steps.push(step);
                 at = *step.inputs.first().ok_or_else(|| {
                     fail("printed leaf placement input is missing".into(), "E0831")
                 })?;
             }
             let mut shape = *root;
-            for (step, span) in steps.into_iter().rev() {
-                shape = scratch.add_shape(step, span, vec![shape]);
+            stands_for.push((shape, base));
+            let mut path = vec![*flexible, base];
+            for step in steps.into_iter().rev() {
+                shape = scratch.add_shape(step.kind.clone(), step.span, vec![shape]);
+                stands_for.push((shape, step.id));
+                path.push(step.id);
             }
+            // The path has come to `leaf.placed`, where this one starts.
+            let up = printed::material_path(design, lf.host, leaf.placed);
+            path.extend(up.into_iter().skip(1));
             let node = scratch
                 .shapes
                 .get_mut(leaf.placed.0)
@@ -844,7 +854,7 @@ pub(crate) fn leaf_views(
                 dz: Quantity::mm(0.0),
             };
             node.inputs = vec![shape];
-            ns.push((pose, leaf, *root, *flexible, node.span));
+            ns.push((pose, leaf, *root, *flexible, path, node.span));
         }
         for node in &mut scratch.shapes {
             if node.kind == ShapeKind::Cut {
@@ -862,10 +872,11 @@ pub(crate) fn leaf_views(
                 )
             })?
             .0;
+        crate::geom::origin::carry_over(&scratch, design, backend, &stands_for);
         let rigid = place(backend, local, &host_frame).map_err(measure)?;
         let mut reconstructed = rigid;
         let mut working = rigid;
-        for (pose, leaf, root, flexible, span) in ns {
+        for (pose, leaf, root, flexible, path, span) in ns {
             let lower = |backend: &mut _, shape| {
                 lower_shape_to(design, backend, shape)
                     .map(|r| r.0)
@@ -921,6 +932,7 @@ pub(crate) fn leaf_views(
             }
             reconstructed = joined;
             let moving = pose.lower_world(design, backend)?;
+            crate::geom::origin::reshaped(design, backend, &path, moving);
             working = backend.fuse(working, moving).map_err(measure)?;
         }
         let a = backend.volume(host).map_err(measure)?;
