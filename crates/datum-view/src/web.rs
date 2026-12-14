@@ -12,10 +12,11 @@ use wasm_bindgen::prelude::{wasm_bindgen, Closure, JsValue};
 use wasm_bindgen::JsCast as _;
 use web_sys::{
     AddEventListenerOptions, Document, Event, HtmlCanvasElement, HtmlDocument, HtmlElement,
-    HtmlTextAreaElement, WheelEvent,
+    HtmlTextAreaElement, PointerEvent, WheelEvent, Window,
 };
 
 use crate::app::ViewerApp;
+use crate::buttons::Buttons;
 use crate::scroll::{Reader, Wheel};
 
 /// Runs when the page has loaded the module.
@@ -74,7 +75,7 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
         .start(
             canvas,
             eframe::WebOptions::default(),
-            Box::new(|cc| {
+            Box::new(move |cc| {
                 if let Some(gpu) = &cc.wgpu_render_state {
                     gpu.device.set_device_lost_callback(|reason, _| {
                         // Destroyed: by ourselves, when the page goes away.
@@ -83,9 +84,12 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
                         }
                     });
                 }
+                let buttons = Rc::default();
+                watch_buttons(&window, &buttons, &cc.egui_ctx).map_err(|e| format!("{e:?}"))?;
                 Ok(Box::new(Page {
                     app: ViewerApp::new(cc, server),
                     sources,
+                    buttons,
                     frames: 0,
                 }))
             }),
@@ -142,11 +146,75 @@ fn watch_scrolling(canvas: &HtmlCanvasElement, sources: Sources) -> Result<(), J
     Ok(())
 }
 
+/// Notes what is pressed, from every pointer event of the page and before eframe hears of it.
+fn watch_buttons(
+    window: &Window,
+    buttons: &Rc<RefCell<Buttons>>,
+    ctx: &egui::Context,
+) -> Result<(), JsValue> {
+    let options = AddEventListenerOptions::new();
+    options.set_capture(true);
+    options.set_passive(true);
+
+    let (held, egui) = (buttons.clone(), ctx.clone());
+    let pointer = Closure::<dyn FnMut(PointerEvent)>::new(move |event: PointerEvent| {
+        let cancelled = event.type_() == "pointercancel";
+        let down = event.buttons() != 0 && !cancelled;
+        held.borrow_mut().heard(event.pointer_id(), down);
+        if cancelled {
+            // Nothing else asks for a frame then.
+            egui.request_repaint();
+        }
+    });
+    // It leaves the window with a `pointerout`, the last there is for now.
+    for name in [
+        "pointerdown",
+        "pointermove",
+        "pointerup",
+        "pointerout",
+        "pointercancel",
+    ] {
+        window.add_event_listener_with_callback_and_add_event_listener_options(
+            name,
+            pointer.as_ref().unchecked_ref(),
+            &options,
+        )?;
+    }
+    pointer.forget();
+
+    // Safari says of no `wheel` event that a button is down. But where there is no pointer,
+    // none is.
+    let (held, egui) = (buttons.clone(), ctx.clone());
+    let wheel = Closure::<dyn FnMut(WheelEvent)>::new(move |event: WheelEvent| {
+        if event.buttons() == 0 && !egui.input(|i| i.pointer.has_pointer()) {
+            let at = [event.client_x(), event.client_y()].map(|x| x as f32 / egui.zoom_factor());
+            held.borrow_mut().back(at.into());
+        }
+    });
+    window.add_event_listener_with_callback_and_add_event_listener_options(
+        "wheel",
+        wheel.as_ref().unchecked_ref(),
+        &options,
+    )?;
+    wheel.forget();
+
+    // Another window comes to the front, and may get the release.
+    let (held, egui) = (buttons.clone(), ctx.clone());
+    let blur = Closure::<dyn FnMut()>::new(move || {
+        held.borrow_mut().lost();
+        egui.request_repaint();
+    });
+    window.add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref())?;
+    blur.forget();
+    Ok(())
+}
+
 /// The app, and the notice over it until there is something to see. The first frame is slow:
 /// the browser compiles our shaders for it, and until then the canvas is an empty white page.
 struct Page {
     app: ViewerApp,
     sources: Sources,
+    buttons: Rc<RefCell<Buttons>>,
     /// Drawn so far, counted up to [`Page::SEEN`].
     frames: u8,
 }
@@ -158,8 +226,10 @@ impl Page {
 }
 
 impl eframe::App for Page {
-    /// On the web eframe leaves open what a scroll event comes from.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+    /// On the web eframe leaves open what a scroll event comes from, and passes on only the
+    /// releases that the browser reports.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.buttons.borrow_mut().complete(ctx, &mut input.events);
         let mut noted = self.sources.borrow_mut();
         let mut noted = noted.drain(..);
         for event in &mut input.events {
