@@ -1018,6 +1018,81 @@ async fn the_agent_gets_a_picture_of_every_click() {
     agent.close().await;
 }
 
+/// The same geometry in a build whose faces are counted from one further on.
+fn counted_anew(mut scene: Scene) -> Scene {
+    scene.faces.rotate_left(1);
+    let last = scene.faces.len() as u32 - 1;
+    let moved = |f: &mut u32| *f = f.checked_sub(1).unwrap_or(last);
+    scene.mesh.triangle_face.iter_mut().for_each(moved);
+    (scene.edges.iter_mut().flat_map(|e| &mut e.faces)).for_each(moved);
+    scene
+}
+
+/// The face on top of the wheel's disc and the one on top of the base plate.
+fn two_faces(scene: &Scene) -> [(u32, [f64; 3]); 2] {
+    [("disc", [8.0, 0.0, 85.0]), ("plate", [60.0, 0.0, 12.0])].map(|(name, p)| {
+        let on = |f: &datum_view_proto::Face| {
+            scene.nodes[f.node as usize].name == name
+                && (0..3).all(|k| (f.bbox.min[k] - 0.01..=f.bbox.max[k] + 0.01).contains(&p[k]))
+        };
+        let face = (0u32..).zip(&scene.faces).find(|(_, f)| on(f));
+        (face.unwrap().0, p)
+    })
+}
+
+/// The agent builds between two clicks. An id in a picture is good for that picture's build: a
+/// face clicked in the one before has another number there, and the old one is another face.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_in_a_picture_is_of_the_build_in_the_picture() {
+    let agent = Agent::new().await;
+    let scenes = [demo::machine(), counted_anew(demo::machine())];
+    let mut picks = Vec::new();
+    let mut tab = None;
+    for (i, scene) in scenes.iter().enumerate() {
+        agent.scene(scene);
+        let scene = Scene {
+            generation: i as u64 + 1,
+            ..scene.clone()
+        };
+        if i == 0 {
+            tab = Some(agent.open().await.0);
+        } else {
+            agent.ok("show", json!({})).await;
+        }
+        let view = seen_from(&scene, [1.0, -1.0, 1.0], [1000.0, 700.0], false);
+        let (face, at) = two_faces(&scene)[i];
+        picks.push(PickContext {
+            scope: PickScope::Face,
+            ..click_on(&scene, face, at, &view)
+        });
+    }
+    let here = two_faces(&scenes[1]).map(|(face, _)| face);
+    assert_eq!(picks[0].face_index, Some(here[0] + 1));
+    let view = picks[1].view.clone().unwrap();
+    tab.unwrap()
+        .send_from("a", "this to that", picks, view)
+        .await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let seen = pictures(&agent.call("user_view", json!({"message_id": 1})).await);
+    for needed in [
+        format!(
+            "FIRST PICK: the picked face of disc in wheel  face:{}@2",
+            here[0]
+        ),
+        format!(
+            "SECOND PICK: the picked face of plate in base_plate  face:{}@2",
+            here[1]
+        ),
+    ] {
+        assert!(
+            seen[1].said.contains(&needed),
+            "`{needed}` is missing in:\n{}",
+            seen[1].said
+        );
+    }
+    agent.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_source_is_an_error_with_the_diagnostics_and_the_old_scene_stays() {
     let agent = Agent::new().await;

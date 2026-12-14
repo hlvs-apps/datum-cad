@@ -230,7 +230,7 @@ fn picture_text(
     );
     let all: u64 = seen.legend.iter().map(|e| e.pixels).sum();
     for e in seen.legend.iter().take(LISTED) {
-        lines.push(format!("  {}", entry_text(picks, seen, e, all, now, told)));
+        lines.push(format!("  {}", entry_text(seen, e, all, now, told)));
     }
     if seen.legend.len() > LISTED {
         lines.push(format!("  … and {} more", seen.legend.len() - LISTED));
@@ -239,7 +239,6 @@ fn picture_text(
 }
 
 fn entry_text(
-    picks: &[PickContext],
     seen: &Seen,
     e: &Entry,
     all: u64,
@@ -252,9 +251,7 @@ fn entry_text(
     if e.owner == Owner::Cut {
         let own = |b: &&u32| {
             !seen.legend.iter().any(|e| {
-                matches!(e.owner, Owner::Pick(_))
-                    && scene.is_below(**b, e.node)
-                    && !is_face(picks, e)
+                matches!(e.owner, Owner::Pick(_)) && scene.is_below(**b, e.node) && e.face.is_none()
             })
         };
         let parts: Vec<String> = (seen.cut.iter().filter(own))
@@ -269,7 +266,7 @@ fn entry_text(
     }
     if let Owner::Pick(i) = e.owner {
         line.push_str(&format!("{}: ", nth(i).to_uppercase()));
-        if is_face(picks, e) {
+        if e.face.is_some() {
             line.push_str("the picked face of ");
         }
     }
@@ -279,11 +276,7 @@ fn entry_text(
     }
     // Ids of an older build are refused everywhere.
     if now == Some(scene.generation) {
-        let face = match e.owner {
-            Owner::Pick(i) => picks.get(i).filter(|_| is_face(picks, e)),
-            _ => None,
-        };
-        let id = match face.and_then(|p| p.face_index) {
+        let id = match e.face {
             Some(face) => face_id(face, scene.generation),
             None => node_id(e.node, scene.generation),
         };
@@ -304,10 +297,6 @@ fn entry_text(
         line.push_str(&format!("  SAME COLOUR AS {}", same.join(", ")));
     }
     line
-}
-
-fn is_face(picks: &[PickContext], e: &Entry) -> bool {
-    matches!(e.owner, Owner::Pick(i) if picks.get(i).is_some_and(|p| p.scope == PickScope::Face))
 }
 
 fn name(scene: &Scene, node: u32) -> String {

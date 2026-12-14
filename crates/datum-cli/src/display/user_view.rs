@@ -52,7 +52,7 @@ const CUT: (&str, Rgb) = ("dark gray", [78, 78, 78]);
 /// The longer side of a picture, pixels: what a vision model takes without shrinking it.
 const LONG: f64 = 1500.0;
 
-/// Whom a face belongs to; nodes are those of the picture's scene.
+/// Whom a face belongs to. Nodes and faces are, here and below, those of the picture's scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Owner {
     /// The picks, from 0.
@@ -88,6 +88,8 @@ pub(crate) struct Entry {
     pub owner: Owner,
     /// The node it is; for the cut surfaces that of the first part.
     pub node: u32,
+    /// The face it is, where a single one was picked.
+    pub face: Option<u32>,
     pub pixels: u64,
     /// Others in this picture with the same colour.
     pub same_color_as: Vec<u32>,
@@ -472,6 +474,10 @@ impl<'a> Shot<'a> {
                     hex: hex(rgb),
                     owner: *owner,
                     node: node(*owner),
+                    face: match owner {
+                        Owner::Pick(i) => self.picks[*i].and_then(|p| p.face),
+                        _ => None,
+                    },
                     pixels: *pixels,
                     same_color_as: seen.iter().filter(same).map(|(o, _)| node(*o)).collect(),
                 }
