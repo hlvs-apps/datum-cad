@@ -58,10 +58,11 @@ pub struct ViewerMessage {
 
 impl ViewerMessage {
     /// The builds it is about: those the user clicked on, or the one they looked at when
-    /// nothing is selected.
+    /// nothing is selected, and those they measured.
     pub fn builds(&self) -> impl Iterator<Item = u64> + '_ {
         let shown = self.picks.is_empty().then_some(self.view.generation);
-        self.picks.iter().map(|p| p.generation).chain(shown)
+        let clicked = self.picks.iter().map(|p| p.generation).chain(shown);
+        clicked.chain(self.measurements.iter().map(|m| m.generation))
     }
 }
 
@@ -107,6 +108,8 @@ pub struct MeasureContext {
     pub line: Vec<[f64; 3]>,
     /// The other numbers.
     pub numbers: Measurement,
+    /// What the 3D view showed when it was attached to the message.
+    pub view: Option<ViewState>,
 }
 
 impl MeasureContext {

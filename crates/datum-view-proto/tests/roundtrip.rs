@@ -247,10 +247,11 @@ fn a_message_arrives_with_every_view_and_measurement() {
                 delta: Some([0.1, 0.2, 0.3]),
                 ..Default::default()
             },
+            view: Some(view(0.4)),
         }],
         view: view(1e9),
     };
-    assert_eq!(sent.builds().collect::<Vec<_>>(), [7, 7]);
+    assert_eq!(sent.builds().collect::<Vec<_>>(), [7, 7, 6]);
     let text = serde_json::to_string(&ClientMsg::Send(sent.clone())).unwrap();
     let got = serde_json::from_str::<ClientMsg>(&text).unwrap();
     assert_eq!(got, ClientMsg::Send(sent.clone()));
@@ -258,5 +259,5 @@ fn a_message_arrives_with_every_view_and_measurement() {
         picks: Vec::new(),
         ..sent
     };
-    assert_eq!(about_all.builds().collect::<Vec<_>>(), [7]);
+    assert_eq!(about_all.builds().collect::<Vec<_>>(), [7, 6]);
 }

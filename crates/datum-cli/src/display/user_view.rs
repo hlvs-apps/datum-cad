@@ -1,5 +1,6 @@
 //! What the user saw when they clicked: one picture per pick of a message, from the camera of
-//! that click, with what they picked in colours nothing else has.
+//! that click, with what they picked in colours nothing else has, and one of a build that they
+//! measured on when no other shows it.
 //!
 //! The pictures of one message are coloured together, so the same thing has the same colour in
 //! all of them, also when a rebuild lies between two clicks and it is found again ([`same`]).
@@ -166,15 +167,40 @@ struct Place {
     face: Option<u32>,
 }
 
-/// How many pictures there are of a message: one per pick, or the one of its view when nothing
-/// was picked.
-pub(crate) fn count(message: &ViewerMessage) -> usize {
-    message.picks.len().max(1)
+/// What a picture is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Moment {
+    /// The click of this pick, from 0.
+    Pick(usize),
+    /// Nothing was picked: when the message was sent.
+    Send,
+    /// When this measurement was attached, from 0. No other picture shows the build it is of.
+    Measured(usize),
+}
+
+/// What there are pictures of, and the build and the view of each.
+pub(crate) fn moments(message: &ViewerMessage) -> Vec<(Moment, u64, Option<&ViewState>)> {
+    let m = message;
+    let mut out: Vec<_> = (m.picks.iter().enumerate())
+        .map(|(i, p)| (Moment::Pick(i), p.generation, p.view.as_ref()))
+        .collect();
+    if out.is_empty() {
+        out.push((Moment::Send, m.view.generation, Some(&m.view)));
+    }
+    for (i, d) in m.measurements.iter().enumerate() {
+        // One of an earlier session is of a build nobody has any more.
+        let shown = d.generation == 0 || out.iter().any(|(_, build, _)| *build == d.generation);
+        if !shown {
+            out.push((Moment::Measured(i), d.generation, d.view.as_ref()));
+        }
+    }
+    out
 }
 
 /// Those pictures of `message` that are in `which`, counted from 0. `scenes` has the builds it
 /// speaks of, as far as there are any left. `others`: draw everything the user saw, not only the
-/// parts that were picked.
+/// parts that were picked. Who measured has not picked what they measured, so there it all is
+/// drawn anyway.
 pub(crate) fn draw(
     message: &ViewerMessage,
     scenes: &BTreeMap<u64, Arc<Scene>>,
@@ -183,15 +209,13 @@ pub(crate) fn draw(
 ) -> Drawn {
     let things = same::things(scenes);
     let picks = &message.picks;
-    let views: Vec<(u64, Option<&ViewState>)> = if picks.is_empty() {
-        vec![(message.view.generation, Some(&message.view))]
-    } else {
-        (picks.iter().skip(which.start).take(which.len()))
-            .map(|p| (p.generation, p.view.as_ref()))
-            .collect()
-    };
-    let shots: Vec<Result<Shot, NoPicture>> = (views.iter())
-        .map(|(generation, view)| {
+    let moments: Vec<_> = (moments(message).into_iter())
+        .skip(which.start)
+        .take(which.len())
+        .collect();
+    let shots: Vec<Result<Shot, NoPicture>> = (moments.iter())
+        .map(|(moment, generation, view)| {
+            let others = others || matches!(moment, Moment::Measured(_));
             if *generation == 0 && picks.is_empty() {
                 return Err(NoPicture::Empty);
             }
@@ -225,8 +249,14 @@ pub(crate) fn draw(
     }
 
     let colors = Colors::new(shots.iter().flatten(), picks.is_empty());
-    let pictures = (shots.into_iter().zip(which))
-        .map(|(shot, i)| shot.map(|s| s.paint(&colors, picks.get(i), &message.measurements)))
+    let pictures = (shots.into_iter().zip(&moments))
+        .map(|(shot, (moment, ..))| {
+            let pick = match moment {
+                Moment::Pick(i) => picks.get(*i),
+                _ => None,
+            };
+            shot.map(|s| s.paint(&colors, pick, &message.measurements))
+        })
         .collect();
     Drawn {
         pictures,

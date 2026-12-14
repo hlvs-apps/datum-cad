@@ -776,9 +776,11 @@ impl ViewerApp {
     fn refer(&mut self) {
         let shown = self.scene.iter().map(|s| s.generation);
         let kept = self.draft.kept.iter().map(|p| p.generation);
+        let measured = self.draft.measured.iter().map(|m| m.generation);
         let sent = self.outbox.iter().flat_map(ViewerMessage::builds);
         // What is selected is of the build on screen.
-        let builds: BTreeSet<u64> = shown.chain(kept).chain(sent).filter(|b| *b > 0).collect();
+        let all = shown.chain(kept).chain(measured).chain(sent);
+        let builds: BTreeSet<u64> = all.filter(|b| *b > 0).collect();
         let msg = ClientMsg::RefersTo {
             builds: builds.iter().copied().collect(),
         };
@@ -1380,8 +1382,14 @@ impl ViewerApp {
             Action::Unmeasure(i) => self.measure.remove(i),
             Action::Measuring(Act::Attach(i)) => {
                 if let Some(m) = self.measure.context(&scene, i) {
-                    if !self.draft.measured.contains(&m) {
-                        self.draft.measured.push(m);
+                    // Seen from somewhere else it is still the same.
+                    let is_it = |old: &MeasureContext| {
+                        let old = old.clone();
+                        MeasureContext { view: None, ..old } == m
+                    };
+                    if !self.draft.measured.iter().any(is_it) {
+                        let view = Some(self.view_state());
+                        self.draft.measured.push(MeasureContext { view, ..m });
                     }
                     // The words that belong to it come next.
                     match self.only.on {
@@ -1549,6 +1557,7 @@ fn of_earlier_session(p: &mut PickContext) {
 
 fn measured_earlier(m: &mut MeasureContext) {
     m.generation = 0;
+    m.view = None;
     let on = m.ends.iter_mut().filter_map(|e| e.on.as_mut());
     on.for_each(of_earlier_session);
 }

@@ -606,6 +606,7 @@ impl Measure {
                 ends: r.points.iter().map(|p| end_of_point(scene, p)).collect(),
                 line: r.places(),
                 numbers: r.numbers(),
+                view: None,
             },
             Entry::Things(t) => {
                 let (shown, value) = t.value()?;
@@ -629,6 +630,7 @@ impl Measure {
                         .collect(),
                     line: things::dimension(scene, t).map_or(vec![], |d| d.points),
                     numbers: t.best().cloned().unwrap_or_default(),
+                    view: None,
                 }
             }
         })

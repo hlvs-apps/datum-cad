@@ -580,8 +580,7 @@ impl Tools {
             return Err(no_such_message(args.message_id, &all));
         };
         let which = user_view::which(record, args.first)?;
-        let drawn: Vec<u64> = record.message.builds().collect();
-        let drawn = &drawn[which.clone()];
+        let drawn = user_view::builds(&record.message, which.clone());
         // A call that was given up goes on drawing, so the turn is over when that is.
         let my_turn = self.drawing.clone().lock_owned().await;
         let mut scenes = BTreeMap::new();
@@ -1338,10 +1337,12 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
     lines.push(format!("The user's view: {}", text::view(&m.view)));
     lines.push(format!(
         "To see {}: user_view(message_id = {}).",
-        match m.picks.len() {
-            0 => "it".to_string(),
-            1 => "a picture of what they saw when they clicked".to_string(),
-            n => format!("what they saw at each click ({n} pictures)"),
+        match (m.picks.len(), user_view::count(m)) {
+            (0, 1) => "it".to_string(),
+            (0, n) => format!("it, and what they measured ({n} pictures)"),
+            (1, 1) => "a picture of what they saw when they clicked".to_string(),
+            (p, n) if p == n => format!("what they saw at each click ({n} pictures)"),
+            (_, n) => format!("what they clicked, and what they measured ({n} pictures)"),
         },
         record.id
     ));

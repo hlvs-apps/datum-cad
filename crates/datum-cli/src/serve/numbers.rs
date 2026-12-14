@@ -72,7 +72,15 @@ pub(super) fn check(
         }
     }
     for d in &m.measurements {
-        build(d.generation)?;
+        let of = d.generation;
+        build(of)?;
+        if let Some(v) = &d.view {
+            if v.generation != of {
+                let seen = v.generation;
+                return Err(format!("measured on build {of} in a view of build {seen}"));
+            }
+            view(v)?;
+        }
         if d.ends.len().max(d.line.len()) > MOST_ENDS {
             return Err(format!("a measurement has more than {MOST_ENDS} points"));
         }

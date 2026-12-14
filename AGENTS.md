@@ -224,7 +224,8 @@ names and source lines; sizes and gaps are not to be read off it.
 
 `user_view(message_id)` gives one picture per thing the user selected, in the order of the clicks,
 each from their camera at that click and with their cut; for a message without a selection one
-picture of their view. Use it when the words and the facts in the message do not settle what they
+picture of their view. What they measured on a build that none of these shows has a picture of its
+own. Use it when the words and the facts in the message do not settle what they
 mean. The first pick is red, the second blue, in every picture; the other steps of their parts are
 light, cut material is dark gray, a ring with a cross marks the click, and the text before each
 picture says what every colour is. Only the parts something was selected in are drawn;

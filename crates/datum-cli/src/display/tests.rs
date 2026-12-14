@@ -36,7 +36,7 @@ use datum_view_proto::{
 use self::demo::{Builder, Outline, Place};
 use super::paint::NOTHING;
 use super::raster::{self, Draw};
-use super::user_view::{count, draw, Entry, NoPicture, Owner, Seen, Why};
+use super::user_view::{draw, moments, Entry, NoPicture, Owner, Seen, Why};
 
 /// As in `viewport/mod.rs`, for `pick.rs`.
 #[derive(Clone, Copy, Debug)]
@@ -163,9 +163,11 @@ fn pictures(m: &ViewerMessage, scenes: &[&Arc<Scene>], others: bool) -> Vec<Seen
     let scenes: BTreeMap<u64, Arc<Scene>> = (scenes.iter())
         .map(|s| (s.generation, (*s).clone()))
         .collect();
-    (draw(m, &scenes, others, 0..count(m)).pictures.into_iter())
-        .map(|p| p.expect("a picture"))
-        .collect()
+    (draw(m, &scenes, others, 0..moments(m).len())
+        .pictures
+        .into_iter())
+    .map(|p| p.expect("a picture"))
+    .collect()
 }
 
 fn named(scene: &Scene, name: &str, nth: usize) -> u32 {
@@ -683,13 +685,24 @@ fn a_measurement_is_drawn_where_it_was_taken() {
             points: Some([[-50.0, 0.0, 12.0], [50.0, 0.0, 12.0]]),
             ..Measurement::default()
         },
+        view: None,
     };
     let state = view(&scene, [0.0, 0.0, 1.0], [600.0, 400.0], false);
     let mut m = message(vec![], state.clone());
     let plain = pictures(&m, &[&scene], false).remove(0);
     assert!(plain.measured.is_empty());
-    m.measurements = vec![measured(scene.generation + 1), measured(scene.generation)];
-    let seen = pictures(&m, &[&scene], false).remove(0);
+    let mut next = demo::machine();
+    next.generation = scene.generation + 1;
+    let next = Arc::new(next);
+    m.measurements = vec![measured(next.generation), measured(scene.generation)];
+    // Seen from the side, where it was measured on the other build.
+    m.measurements[0].view = Some(view(&next, [0.0, -1.0, 0.3], [600.0, 400.0], false));
+    let mut both = pictures(&m, &[&scene, &next], false);
+    assert_eq!(both.len(), 2);
+    let other = both.remove(1);
+    assert_eq!(other.scene.generation, next.generation);
+    assert_eq!(other.measured, [0]);
+    let seen = both.remove(0);
     assert_eq!(seen.measured, [1]);
     let pixels = [seen.canvas.width, seen.canvas.height].map(|s| s as usize);
     let eye = raster::View::new(&state.camera.unwrap(), pixels);

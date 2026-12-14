@@ -4,14 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use datum_view_proto::{MessageRecord, NodeRole, PickContext, PickScope, Scene, ViewerMessage};
+use datum_view_proto::{
+    MessageRecord, NodeRole, PickContext, PickScope, Scene, ViewState, ViewerMessage,
+};
 use serde_json::{json, Value};
 
 use super::names::{face_id, node_id};
 use super::text;
 use super::tools::{share, Picture, Reply};
 use crate::display::user_view::{
-    count, draw, pick_color, Drawn, Entry, NoPicture, Owner, Seen, Why,
+    draw, moments, pick_color, Drawn, Entry, Moment, NoPicture, Owner, Seen, Why,
 };
 
 /// So many colours are explained, as for `render`.
@@ -19,6 +21,17 @@ const LISTED: usize = 40;
 
 /// So many pictures are in one answer.
 const MOST: usize = 8;
+
+/// How many pictures there are of a message.
+pub fn count(message: &ViewerMessage) -> usize {
+    moments(message).len()
+}
+
+/// The builds the pictures `which` are of.
+pub fn builds(message: &ViewerMessage, which: Range<usize>) -> Vec<u64> {
+    let all = moments(message);
+    all[which].iter().map(|(_, build, _)| *build).collect()
+}
 
 /// The pictures one answer has, counted from 0, when the agent asks for them from `first` on.
 pub fn which(record: &MessageRecord, first: Option<usize>) -> Result<Range<usize>, String> {
@@ -43,7 +56,8 @@ pub fn reply(
     now: Option<u64>,
 ) -> Result<Reply, String> {
     let m = &record.message;
-    let count = count(m);
+    let moments = moments(m);
+    let count = moments.len();
     let all = draw(m, scenes, others, which.clone());
     let alike = same_colours(&all, scenes);
     let drawn = all.pictures;
@@ -52,16 +66,23 @@ pub fn reply(
         return Err(none_at_all(record, &why));
     }
     let mut head = format!("Message {}: \"{}\".", record.id, m.text.trim());
-    head.push_str(&match count {
-        1 if m.picks.is_empty() => " Nothing was selected, so this is the user's view when they \
-                                     sent it, with everything they saw."
-            .to_string(),
-        1 => " What the user saw when they clicked.".to_string(),
-        n => format!(
-            " What the user saw at each of their {n} clicks, in that order. {alike}; what made \
-             it is said at the first one that shows it."
+    head.push_str(&match m.picks.len() {
+        0 => format!(
+            " Nothing was selected, so {} is the user's view when they sent it, with everything \
+             they saw.",
+            if count > 1 { "the first" } else { "this" }
         ),
+        1 => " What the user saw when they clicked.".to_string(),
+        n => format!(" What the user saw at each of their {n} clicks, in that order."),
     });
+    if count > m.picks.len().max(1) {
+        head.push_str(" Then what they saw when they measured, on a build the others do not show.");
+    }
+    if count > 1 {
+        head.push_str(&format!(
+            " {alike}; what made it is said at the first one that shows it."
+        ));
+    }
     if which.len() < count {
         head.push_str(&format!(
             " There are {count} pictures; these are {} to {}.",
@@ -93,11 +114,15 @@ pub fn reply(
     for (i, drawn) in which.zip(drawn) {
         let (said, facts) = match &drawn {
             Ok(seen) => (
-                picture_text(m, i, count, seen, now, &mut told),
+                picture_text(m, i, &moments, seen, now, &mut told),
                 picture_json(i, seen, now),
             ),
             Err(why) => (
-                format!("Picture {} of {count}: {}", i + 1, no_picture(why)),
+                format!(
+                    "Picture {} of {count}: {}",
+                    i + 1,
+                    no_picture(moments[i].0, why)
+                ),
                 json!({"picture": i + 1, "missing": true}),
             ),
         };
@@ -180,10 +205,15 @@ fn called(build: u64) -> String {
     }
 }
 
-fn no_picture(why: &NoPicture) -> String {
+fn no_picture(moment: Moment, why: &NoPicture) -> String {
+    let did = match moment {
+        Moment::Pick(_) => "clicked on",
+        Moment::Send => "looked at",
+        Moment::Measured(_) => "measured on",
+    };
     match why {
         NoPicture::Gone(build) => format!(
-            "none. The user clicked on {}, and its geometry is not kept any more: it is while \
+            "none. The user {did} {}, and its geometry is not kept any more: it is while \
              they write about it and until the message is answered, but not when their page was \
              closed or lost its connection in between.",
             called(*build)
@@ -251,12 +281,18 @@ fn picked(scene: &Scene, p: &PickContext) -> String {
     name
 }
 
+/// `measurement 1 (25.00 mm)`.
+fn length(message: &ViewerMessage, i: usize) -> String {
+    let shown = message.measurements.get(i).map_or("", |m| &m.shown);
+    format!("measurement {} ({shown})", i + 1)
+}
+
 /// Everything there is to say about picture `i`. `told`: the nodes of which builds an earlier
 /// picture has explained; a call chain of a big machine is long.
 fn picture_text(
     message: &ViewerMessage,
     i: usize,
-    count: usize,
+    moments: &[(Moment, u64, Option<&ViewState>)],
     seen: &Seen,
     now: Option<u64>,
     told: &mut BTreeSet<(u64, u32)>,
@@ -265,11 +301,23 @@ fn picture_text(
     let scene = &*seen.scene;
     let build = scene.generation;
     let mut lines = Vec::new();
-    let mut title = format!("Picture {} of {count}: what the user saw when they ", i + 1);
-    let pick = picks.get(i);
-    match pick {
-        None => title.push_str("sent the message"),
-        Some(p) => {
+    let (moment, _, view) = moments[i];
+    let mut title = format!(
+        "Picture {} of {}: what the user saw when they ",
+        i + 1,
+        moments.len()
+    );
+    let pick = match moment {
+        Moment::Pick(i) => picks.get(i),
+        _ => None,
+    };
+    match (moment, pick) {
+        (Moment::Measured(i), _) => title.push_str(&format!(
+            "attached {}, everything they saw",
+            length(message, i)
+        )),
+        (_, None) => title.push_str("sent the message"),
+        (_, Some(p)) => {
             let how = if p.point.is_some() {
                 "clicked"
             } else {
@@ -295,30 +343,42 @@ fn picture_text(
         }
     }
     lines.push(format!("{title}."));
-    let then = match pick {
-        Some(_) => "the one they clicked on",
-        None => "the one they looked at",
+    let then = match moment {
+        Moment::Pick(_) => "the one they clicked on",
+        Moment::Send => "the one they looked at",
+        Moment::Measured(_) => "the one they measured on",
     };
     lines.push(match now {
         Some(now) if now == build => format!("It shows build {build}, the one on screen."),
         Some(now) => format!("It shows build {build}, {then}; on screen is build {now} now."),
         None => format!("It shows build {build}, {then}; no scene is on screen now."),
     });
-    let view = match pick {
-        Some(p) => p.view.as_ref(),
-        None => None,
-    };
-    if let Some(view) = view {
+    // That at Send is told with the message.
+    if let Some(view) = view.filter(|_| moment != Moment::Send) {
         lines.push(format!("The user's view then: {}.", text::view(view)));
     }
-    let lengths = seen.measured.iter().map(|i| (i, &message.measurements[*i]));
-    let lengths: Vec<String> = lengths
-        .map(|(i, m)| format!("{} (measurement {})", m.shown, i + 1))
-        .collect();
+    let lengths = seen.measured.iter().map(|i| length(message, *i));
+    let lengths: Vec<String> = lengths.collect();
     if !lengths.is_empty() {
         lines.push(format!(
             "Black with a white rim and a dot at each point is what they measured: {}.",
             listed(lengths)
+        ));
+    }
+    for (j, d) in message.measurements.iter().enumerate() {
+        if seen.measured.contains(&j) {
+            continue;
+        }
+        let there = moments.iter().position(|(_, b, _)| *b == d.generation);
+        let why = match there {
+            _ if d.generation == build && d.line.is_empty() => "no line belongs to it".to_string(),
+            _ if d.generation == build => "it is outside the view".to_string(),
+            Some(k) => format!("taken on build {}, see picture {}", d.generation, k + 1),
+            None => format!("taken on {}", called(d.generation)),
+        };
+        lines.push(format!(
+            "NOT IN THIS PICTURE: {}: {why}.",
+            length(message, j)
         ));
     }
     for (j, why) in &seen.missing {
@@ -453,6 +513,7 @@ fn picture_json(i: usize, seen: &Seen, now: Option<u64>) -> Value {
         "on_screen": now == Some(build),
         "size": [seen.canvas.width, seen.canvas.height],
         "clicked_at_pixel": seen.clicked,
+        "measurements": seen.measured.iter().map(|i| i + 1).collect::<Vec<_>>(),
         "not_in_it": seen.missing.iter().map(|(i, _)| i + 1).collect::<Vec<_>>(),
     })
 }

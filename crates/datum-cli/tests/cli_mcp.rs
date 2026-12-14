@@ -27,7 +27,9 @@ use datum_view_proto::{
     encode_scene, AgentLink, BuildState, ClientMsg, MessageRecord, MessageState, PickContext,
     Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,
 };
-use datum_view_proto::{PickScope, PickedNode};
+use datum_view_proto::{
+    MeasureContext, MeasureKind, MeasuredEnd, Measurement, PickScope, PickedNode, SnapKind,
+};
 #[cfg(feature = "occt")]
 use datum_view_proto::{SectionPlane, Surface};
 use futures_util::{SinkExt, StreamExt};
@@ -1172,6 +1174,74 @@ async fn a_build_that_is_being_written_about_has_its_picture() {
         why.contains("the geometry of a build of an earlier session, on which the user clicked"),
         "{why}"
     );
+    agent.close().await;
+}
+
+/// The user measures, the agent builds, the user sends. What they measured is on the earlier build,
+/// and so is its picture.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_measured_on_an_earlier_build_has_its_picture() {
+    let agent = Agent::new().await;
+    agent.scene(&demo::machine());
+    let (mut tab, _) = agent.open().await;
+    let before = Scene {
+        generation: 1,
+        ..demo::machine()
+    };
+    let there = seen_from(&before, [0.0, 0.0, 1.0], [1000.0, 700.0], false);
+    let line = [[-60.0, -40.0, 12.0], [60.0, 40.0, 12.0]];
+    let corner = |at| MeasuredEnd {
+        name: "corner of plate".into(),
+        snap: Some(SnapKind::End),
+        at: Some(at),
+        on: None,
+        plane: None,
+    };
+    let measured = MeasureContext {
+        generation: 1,
+        kind: MeasureKind::Distance,
+        shown: "144.22 mm".into(),
+        value: 144.222,
+        exact: true,
+        ends: line.map(corner).into(),
+        line: line.into(),
+        numbers: Measurement::default(),
+        view: Some(there.clone()),
+    };
+    tab.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    for _ in 0..2 {
+        agent.ok("show", json!({})).await;
+    }
+    let now = ViewState {
+        generation: 3,
+        ..seen_from(&before, [1.0, -1.0, 1.0], [1000.0, 700.0], false)
+    };
+    tab.say(&ClientMsg::Send(ViewerMessage {
+        client_id: "a".into(),
+        text: "make this 150".into(),
+        picks: vec![],
+        measurements: vec![measured],
+        view: now,
+    }))
+    .await;
+    // Another tab is of the last build. The message alone keeps the first one now.
+    tab.say(&ClientMsg::RefersTo { builds: vec![3] }).await;
+    let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let offer = "To see it, and what they measured (2 pictures): user_view(message_id = 1).";
+    assert!(said.contains(offer), "{said}");
+    agent.ok("show", json!({})).await;
+    let seen = pictures(&agent.call("user_view", json!({"message_id": 1})).await);
+    assert_eq!(seen.len(), 2);
+    for (i, needed) in [
+        (0, "It shows build 3, the one they looked at; on screen is build 4 now."),
+        (0, "NOT IN THIS PICTURE: measurement 1 (144.22 mm): taken on build 1, see picture 2."),
+        (1, "Picture 2 of 2: what the user saw when they attached measurement 1 (144.22 mm), everything they saw."),
+        (1, "It shows build 1, the one they measured on; on screen is build 4 now."),
+        (1, "is what they measured: measurement 1 (144.22 mm)."),
+    ] {
+        assert!(seen[i].said.contains(needed), "`{needed}` is missing in:\n{}", seen[i].said);
+    }
+    assert_eq!(seen[1].at_point(&there, [-30.0, -20.0, 12.0]), "black");
     agent.close().await;
 }
 

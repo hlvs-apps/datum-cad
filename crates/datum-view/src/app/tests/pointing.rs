@@ -829,12 +829,19 @@ fn a_measurement_goes_along_with_a_message_only_when_asked_to() {
     rig.press("Send");
     let server = rig.server.get();
     let sent = server.sent()[1].clone();
+    // The server kept the build while the user was writing, or nobody could draw it any more.
+    let told = server.heard.iter().filter_map(|m| match m {
+        ClientMsg::RefersTo { builds } => Some(builds.clone()),
+        _ => None,
+    });
+    assert_eq!(told.collect::<Vec<_>>()[..2], [vec![12], vec![12, 13]]);
     drop(server);
     assert_eq!(sent.measurements.len(), 1);
     let d = &sent.measurements[0];
     assert_eq!((d.generation, d.shown.as_str()), (12, "144.222 mm"));
     assert!((d.value - 14400.0_f64.hypot(0.0).sqrt().hypot(80.0)).abs() < 1e-9);
     assert_eq!(d.numbers.delta, Some([120.0, 80.0, 0.0]));
+    assert_eq!(d.view.as_ref().map(|v| v.generation), Some(12));
     let on = d.ends[1].on.as_ref().unwrap();
     assert_eq!(on.path.last().unwrap().source.as_ref().unwrap().line, 28);
     assert!(!rig.says("Remove 144.222 mm from the message"));

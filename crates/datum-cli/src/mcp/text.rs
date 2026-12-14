@@ -795,6 +795,7 @@ mod tests {
                 delta: Some([15.0, 20.0, 0.0]),
                 ..Measurement::default()
             },
+            view: None,
         };
         assert_eq!(
             measured(&d, Some(5)),
