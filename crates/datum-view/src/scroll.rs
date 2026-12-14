@@ -47,13 +47,19 @@
 //! Chrome says which events are momentum, from version 151 on. For Safari and Firefox we go by
 //! the speed: momentum only ever gets slower.
 //!
+//! # A button held
+//!
+//! Two fingers pressed and dragged are a drag with the right button, and macOS may send scroll
+//! events along with it and momentum after it. None of them count: scrolling that began while a
+//! button was down, or right after two fingers let go of it, does nothing to its end.
+//!
 //! # Pinching
 //!
 //! Chrome and Firefox send a `wheel` event with a Ctrl key that nobody presses, and `deltaY` =
 //! −100 ln(scale). Safari has gesture events with the scale. eframe makes an
 //! [`Event::Zoom`] of both, with the scale of the fingers, so [`Reader`] never sees them.
 
-use egui::{Event, MouseWheelSource, MouseWheelUnit, Vec2};
+use egui::{Event, MouseWheelSource, MouseWheelUnit, PointerButton, Vec2};
 
 /// So many seconds without an event end a gesture. Fingers and momentum leave gaps of up to
 /// 0.07 s.
@@ -211,8 +217,8 @@ pub enum Act {
 /// What the events of one frame ask for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Step {
-    /// `None` also for a gesture that began outside the view. What a wheel did is still given
-    /// after its last event, while egui spreads it.
+    /// `None` also for a gesture that began outside the view or with a button held. What a
+    /// wheel did is still given after its last event, while egui spreads it.
     pub act: Option<Act>,
     /// The gesture began in this frame.
     pub fresh: bool,
@@ -227,6 +233,10 @@ pub struct Step {
 pub struct Gestures {
     live: Option<Live>,
     act: Option<Act>,
+    /// A button was down at the end of the last frame.
+    down: bool,
+    /// When the right button was last let go.
+    let_go: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -235,22 +245,28 @@ struct Live {
     pinch: bool,
     shift: bool,
     command: bool,
+    /// Its last event was momentum.
+    coasting: bool,
     /// Time of its last event.
     last: f64,
 }
 
 impl Gestures {
-    /// `events` are all of the frame, `over` is whether the pointer is over the view, and
-    /// `page` is the view's height in points.
+    /// `events` are all of the frame, `over` is whether the pointer is over the view, `down`
+    /// whether a button is held, and `page` is the view's height in points.
     pub fn step(
         &mut self,
         events: &[Event],
         now: f64,
         scrolling: Scrolling,
         over: bool,
+        down: bool,
         page: f32,
     ) -> Step {
         self.rest(events, now);
+        // Let go in this frame, it was still held for the events before.
+        let held = std::mem::replace(&mut self.down, down) || down;
+        let over = over && !held;
         let mut step = Step {
             act: None,
             fresh: false,
@@ -265,6 +281,10 @@ impl Gestures {
                     repeat: false,
                     ..
                 } => self.stop(),
+                Event::PointerButton {
+                    button: PointerButton::Secondary,
+                    ..
+                } => self.let_go = Some(now),
                 Event::Zoom(factor) => {
                     if !self.live.is_some_and(|l| l.pinch) {
                         let pinch = Live {
@@ -272,6 +292,7 @@ impl Gestures {
                             pinch: true,
                             shift: false,
                             command: false,
+                            coasting: false,
                             last: now,
                         };
                         self.begin(pinch, over, &mut step);
@@ -290,6 +311,7 @@ impl Gestures {
                         pinch: false,
                         shift: modifiers.shift,
                         command: modifiers.command,
+                        coasting: *source == MouseWheelSource::Momentum,
                         last: now,
                     };
                     let pinching = self.live.is_some_and(|l| l.pinch);
@@ -297,12 +319,22 @@ impl Gestures {
                         // The fingers of a pinch move a little as well.
                         continue;
                     }
-                    if !self.live.is_some_and(|l| l.goes_on(&new)) {
-                        if *source == MouseWheelSource::Momentum {
+                    let goes_on = self.live.is_some_and(|l| {
+                        // One that does nothing need not pause before the next.
+                        let again = self.act.is_none() && l.coasting && !new.coasting;
+                        l.goes_on(&new) && !again
+                    });
+                    if !goes_on {
+                        if new.coasting {
                             self.stop();
                             continue;
                         }
-                        self.begin(new, over, &mut step);
+                        // Safari and Firefox do not say that this is only momentum.
+                        let after = self.let_go.is_some_and(|t| now - t < PAUSE);
+                        self.begin(new, over && !(after && new.touchpad), &mut step);
+                    }
+                    if let Some(live) = &mut self.live {
+                        live.coasting = new.coasting;
                     }
                     step.by += match unit {
                         MouseWheelUnit::Point => *delta,
@@ -412,8 +444,10 @@ mod tests {
         /// Scale against the event before.
         Pinch(f64, f64),
         Press(f64),
+        /// A button, or the touchpad pressed: down or up.
+        Button(f64, bool),
     }
-    use Sent::{Lines, Pixels, Press};
+    use Sent::{Button, Lines, Pixels, Press};
 
     /// The view at the far end of a browser.
     struct Page {
@@ -421,6 +455,7 @@ mod tests {
         gestures: Gestures,
         scrolling: Scrolling,
         keys: Modifiers,
+        down: bool,
         time: f64,
         /// What the browser says of momentum.
         momentum: Option<bool>,
@@ -435,6 +470,7 @@ mod tests {
                 gestures: Gestures::default(),
                 scrolling: Scrolling::Auto,
                 keys: Modifiers::NONE,
+                down: false,
                 time: 100.0,
                 momentum: None,
                 moved: Vec2::ZERO,
@@ -443,12 +479,17 @@ mod tests {
         }
 
         fn send(&mut self, sent: Sent) -> Option<Act> {
-            let (Pixels(after, _) | Lines(after, _) | Sent::Pinch(after, _) | Press(after)) = sent;
+            let (Pixels(after, _)
+            | Lines(after, _)
+            | Sent::Pinch(after, _)
+            | Press(after)
+            | Button(after, _)) = sent;
             self.time += after / 1000.0;
             if after / 1000.0 > PAUSE {
                 // The view asks for a frame when a gesture may be over.
                 let before = self.time - 0.001;
-                self.gestures.step(&[], before, self.scrolling, true, 600.0);
+                self.gestures
+                    .step(&[], before, self.scrolling, true, self.down, 600.0);
             }
             let mut wheel = |unit, delta: [f64; 2], wheel_delta| {
                 let source = self.reader.source(&Wheel {
@@ -477,10 +518,19 @@ mod tests {
                     repeat: false,
                     modifiers: self.keys,
                 },
+                Button(_, pressed) => {
+                    self.down = pressed;
+                    Event::PointerButton {
+                        pos: egui::Pos2::ZERO,
+                        button: PointerButton::Secondary,
+                        pressed,
+                        modifiers: self.keys,
+                    }
+                }
             };
-            let step = self
-                .gestures
-                .step(&[event], self.time, self.scrolling, true, 600.0);
+            let step =
+                self.gestures
+                    .step(&[event], self.time, self.scrolling, true, self.down, 600.0);
             if matches!(step.act, Some(Move | Turn)) {
                 self.moved += step.by;
             }
@@ -707,6 +757,34 @@ mod tests {
     }
 
     #[test]
+    fn nothing_scrolls_while_a_button_is_held_nor_by_the_momentum_after_it() {
+        let mut page = Page::new();
+        page.play(&mac(16.7, &down(&FINGERS[..4])));
+        let moved = page.moved;
+        page.send(Button(5.0, true));
+        // Faster to the end, so the first of the momentum still looks like fingers.
+        assert_eq!(page.play(&mac(16.7, &down(&FINGERS[..6]))), [None]);
+        page.send(Button(5.0, false));
+        assert_eq!(page.play(&mac(16.7, &down(&COASTS))), [None]);
+        assert_eq!(page.moved, moved);
+        // The next movement need not wait for a pause.
+        page.play(&mac(16.7, &down(&FINGERS)));
+        assert_eq!(page.gestures.act, Some(Move));
+
+        // Nothing while it is held, and then momentum after all.
+        page.send(Button(5.0, true));
+        page.send(Button(400.0, false));
+        assert_eq!(page.play(&mac(16.7, &down(&COASTS))), [None]);
+        // The wheel of a mouse has no momentum.
+        page.send(Button(400.0, true));
+        page.send(Button(5.0, false));
+        assert_eq!(page.send(Lines(20.0, 1.0)), Some(Zoom));
+
+        page.send(Button(5.0, true));
+        assert_eq!(page.send(Sent::Pinch(5.0, 1.1)), None);
+    }
+
+    #[test]
     fn a_pinch_ends_the_momentum_too() {
         let mut page = Page::new();
         page.play(&mac(16.7, &down(&FINGERS)));
@@ -753,13 +831,13 @@ mod tests {
                 source: MouseWheelSource::Trackpad,
                 modifiers: Modifiers::NONE,
             };
-            gestures.step(&[event], time, Scrolling::Auto, over, 600.0)
+            gestures.step(&[event], time, Scrolling::Auto, over, false, 600.0)
         };
         assert_eq!(scroll(1.0, &mut gestures, false).act, None);
         assert_eq!(scroll(1.02, &mut gestures, true).act, None);
         // The frame after a pause ends it, a slow one does not.
         assert_eq!(scroll(1.5, &mut gestures, true).act, None);
-        let rest = gestures.step(&[], 1.7, Scrolling::Auto, true, 600.0);
+        let rest = gestures.step(&[], 1.7, Scrolling::Auto, true, false, 600.0);
         assert!(rest.act.is_none() && !gestures.live());
         let step = scroll(1.72, &mut gestures, true);
         assert_eq!((step.act, step.fresh), (Some(Move), true));

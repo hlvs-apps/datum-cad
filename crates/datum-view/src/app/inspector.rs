@@ -147,6 +147,7 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
     ui.add_space(10.0);
     let agent = !hints.alone;
     let touchpad = hints.scrolling != Scrolling::Mouse;
+    let fingers = touchpad && ui.ctx().os().is_mac();
     let keys = [
         ("Click", true, "the step under the pointer"),
         ("Alt + click", true, "just that face"),
@@ -157,11 +158,12 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
         ),
         ("Esc", true, "one level up, then nothing"),
         ("Double-click", true, "zoom to it"),
-        ("Drag", true, "turn the model"),
-        ("Two fingers", touchpad, "move it, on a touchpad"),
-        ("Shift + two fingers", touchpad, "turn it"),
-        ("Pinch or wheel", true, "zoom to the pointer"),
-        ("Right drag", true, "move it"),
+        ("Two fingers pressed, drag", fingers, "turn"),
+        ("Right button, drag", !fingers, "turn"),
+        ("Shift + drag", true, "move"),
+        ("Two fingers", touchpad, "move"),
+        ("Shift + two fingers", touchpad, "turn as well"),
+        ("Pinch or wheel", true, "zoom"),
         ("M", true, "measure"),
         ("S", true, "section"),
         ("F", true, "fit everything"),

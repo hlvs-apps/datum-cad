@@ -14,8 +14,9 @@
 //!
 //! | Input | Does |
 //! |---|---|
-//! | left drag, one finger | turn around the point under the pointer |
-//! | middle drag, right drag, Shift + left drag | move |
+//! | right drag, one finger on a touch screen | turn around the point under the pointer |
+//! | middle drag, Shift + left drag | move |
+//! | left drag | nothing, and it is no click |
 //! | two fingers on a touchpad | move |
 //! | Shift + two fingers on a touchpad | turn around the point under the pointer |
 //! | wheel, pinch | zoom to the pointer |
@@ -24,7 +25,8 @@
 //! | click on the view cube | look from that face, edge or corner |
 //! | drag on the view cube | turn around the middle of the picture |
 //!
-//! [`crate::scroll`] tells two fingers from a wheel.
+//! Two fingers pressed on a touchpad are the right button, and so is Ctrl + the left one on a
+//! Mac. [`crate::scroll`] tells two fingers that are not pressed from a wheel.
 
 mod bvh;
 mod camera;
@@ -170,6 +172,8 @@ pub struct Viewport {
     /// Where the widget and the whole window were in the last frame.
     place: Option<(Rect, Rect)>,
     drag: Option<Drag>,
+    /// The left button is, or was last, held as the right one: pressed with Ctrl on a Mac.
+    ctrl_press: bool,
     /// What the user says they scroll with.
     scrolling: Scrolling,
     gestures: Gestures,
@@ -243,6 +247,7 @@ impl Viewport {
             size: None,
             place: None,
             drag: None,
+            ctrl_press: false,
             scrolling: Scrolling::Auto,
             gestures: Gestures::default(),
             held: None,
@@ -347,9 +352,25 @@ impl Viewport {
         }
 
         let at = |p: Pos2| [f64::from(p.x - rect.min.x), f64::from(p.y - rect.min.y)];
+        let mac = ui.ctx().os().is_mac();
+        let pressed = ui.input(|i| {
+            i.raw.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some(*modifiers),
+                _ => None,
+            })
+        });
+        // As it was when pressed: the key may be let go before the button.
+        if let Some(keys) = pressed {
+            self.ctrl_press = mac && keys.ctrl;
+        }
         out.camera_moved |= self.navigate(ui, &response, size, &at);
 
-        if response.clicked_by(PointerButton::Primary) {
+        if response.clicked_by(PointerButton::Primary) && !self.ctrl_press {
             let modifiers = ui.input(|i| i.modifiers);
             let hit = response
                 .interact_pointer_pos()
@@ -364,7 +385,7 @@ impl Viewport {
             ui.ctx().request_repaint();
         }
 
-        let moving = self.drag.is_some() || self.motion.is_some() || self.gestures.touching();
+        let moving = response.dragged() || self.motion.is_some() || self.gestures.touching();
         let pointer = response.hover_pos().filter(|_| zone.is_none() && !moving);
         let before = self.hover.as_ref().and_then(|h| h.hit);
         match pointer {
@@ -640,11 +661,29 @@ impl Viewport {
         }
 
         if response.drag_started() {
-            let (origin, shift) = ui.input(|i| (i.pointer.press_origin(), i.modifiers.shift));
+            let (origin, shift, touch) = ui.input(|i| {
+                let origin = i.pointer.press_origin();
+                (origin, i.modifiers.shift, i.any_touches())
+            });
             let pos = origin.or(response.interact_pointer_pos()).map(at);
-            self.stop();
-            let turn = response.drag_started_by(PointerButton::Primary) && !shift;
-            self.drag = pos.map(|pos| self.take_hold(turn, pos, size));
+            let left = response.drag_started_by(PointerButton::Primary);
+            let right = response.drag_started_by(PointerButton::Secondary);
+            let turn = if right || (left && self.ctrl_press) {
+                Some(true)
+            } else if left && touch {
+                // A touch screen has no other button to turn with.
+                Some(!shift)
+            } else if left {
+                shift.then_some(false)
+            } else {
+                Some(false)
+            };
+            self.drag = turn
+                .zip(pos)
+                .map(|(turn, pos)| self.take_hold(turn, pos, size));
+            if self.drag.is_some() {
+                self.stop();
+            }
             // Egui waits a few points before it calls it a drag. Catch up, so what was
             // grabbed is under the pointer.
             if let (Some(drag), Some(d)) = (self.drag, response.total_drag_delta()) {
@@ -693,9 +732,15 @@ impl Viewport {
     fn scroll(&mut self, ui: &egui::Ui, pos: Option<[f64; 2]>, size: [f64; 2]) {
         let (step, scrolled, zoomed) = ui.input_mut(|i| {
             let height = size[1] as f32;
-            let step =
-                self.gestures
-                    .step(&i.raw.events, i.time, self.scrolling, pos.is_some(), height);
+            let down = i.pointer.any_down();
+            let step = self.gestures.step(
+                &i.raw.events,
+                i.time,
+                self.scrolling,
+                pos.is_some(),
+                down,
+                height,
+            );
             let scrolled = match pos {
                 Some(_) => std::mem::take(&mut i.smooth_scroll_delta).y,
                 None => 0.0,

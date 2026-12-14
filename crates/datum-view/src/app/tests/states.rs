@@ -296,12 +296,12 @@ fn the_view_menus_turn_the_camera_and_the_colours() {
 #[test]
 fn the_user_can_say_what_they_scroll_with() {
     let mut rig = Rig::ready();
-    rig.must_say("Shift + two fingers");
+    rig.must_say("Two fingers");
     rig.click("View ▾");
     rig.click("Mouse");
     assert_eq!(rig.view.get().scrolling, Scrolling::Mouse);
     // What two fingers do now, the wheel's line says.
-    assert!(!rig.says("two fingers"));
+    assert!(!rig.says("Two fingers"));
     rig.click("View ▾");
     rig.click("Touchpad");
     assert_eq!(rig.view.get().scrolling, Scrolling::Touchpad);
@@ -311,6 +311,7 @@ fn the_user_can_say_what_they_scroll_with() {
 fn a_mac_has_other_keys() {
     let mut rig = Rig::ready();
     rig.must_say("Alt + click");
+    rig.must_say("Right button, drag");
     rig.h.ctx.set_os(egui::os::OperatingSystem::Mac);
     // None of our fonts has ⌥. In the browser eframe asks the browser to draw it.
     rig.h
@@ -318,6 +319,7 @@ fn a_mac_has_other_keys() {
         .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
     rig.settle();
     rig.must_say("⌥ + click");
+    rig.must_say("Two fingers pressed, drag");
     assert!(!rig.says("Alt"));
 }
 

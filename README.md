@@ -87,9 +87,11 @@ measure exactly. The viewer never changes source itself.
 
 | To | Mouse | Touchpad |
 | --- | --- | --- |
-| turn the model | drag | press and drag, or Shift and two fingers |
-| move it | right or middle drag, or Shift and the wheel | two fingers |
+| turn the model | drag with the right button | two fingers pressed and dragged, or Shift and two fingers |
+| move it | drag with the middle button, or Shift and drag | two fingers |
 | zoom to the pointer | wheel | pinch |
+
+Dragging with the left button alone does nothing. One finger on a touch screen turns the model.
 
 The page finds out by itself whether you scroll with a wheel or with two fingers. Where it is wrong
 (a Magic Mouse is a touchpad to macOS), say so under **View → Scrolling**.

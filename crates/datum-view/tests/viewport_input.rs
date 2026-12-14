@@ -19,6 +19,8 @@ struct Window {
     look: Look,
     time: f64,
     repaint: bool,
+    /// The last one that was not the usual arrow.
+    cursor: egui::CursorIcon,
     /// So much of the window's lower end is taken by something else.
     below: f32,
 }
@@ -31,6 +33,7 @@ impl Window {
             look: Look::default(),
             time: 0.0,
             repaint: false,
+            cursor: egui::CursorIcon::Default,
             below: 0.0,
         }
     }
@@ -61,6 +64,9 @@ impl Window {
             });
         });
         full.textures_delta.clear();
+        if full.platform_output.cursor_icon != egui::CursorIcon::Default {
+            self.cursor = full.platform_output.cursor_icon;
+        }
         self.repaint = full
             .viewport_output
             .values()
@@ -184,7 +190,7 @@ fn no_scene_and_an_empty_scene_are_fine_and_the_first_real_one_is_framed() {
 #[test]
 fn another_scene_keeps_the_camera() {
     let mut w = Window::with_cube();
-    w.drag(PointerButton::Primary, MIDDLE, vec2(120.0, 60.0));
+    w.drag(PointerButton::Secondary, MIDDLE, vec2(120.0, 60.0));
     let before = w.camera();
     w.view.set_scene(Arc::new(cube(500.0)));
     w.settle();
@@ -218,13 +224,14 @@ fn the_keys_held_come_with_the_click() {
 }
 
 #[test]
-fn a_left_drag_turns_around_the_grabbed_point() {
+fn a_right_drag_turns_around_the_grabbed_point() {
     let mut w = Window::with_cube();
     let at = pos2(330.0, 260.0);
     let grabbed = w.frame(vec![Event::PointerMoved(at)]).hover.unwrap().point;
     let before = w.camera();
-    let out = w.drag(PointerButton::Primary, at, vec2(60.0, 40.0));
+    let out = w.drag(PointerButton::Secondary, at, vec2(60.0, 40.0));
     assert!(out.camera_moved && out.click.is_none());
+    assert_eq!(w.cursor, egui::CursorIcon::Grabbing);
     let after = w.camera();
     assert_ne!(back(&before), back(&after));
     assert_eq!(before.height, after.height);
@@ -237,10 +244,99 @@ fn a_left_drag_turns_around_the_grabbed_point() {
 }
 
 #[test]
-fn middle_right_and_shift_drags_move_the_model_with_the_pointer() {
+fn a_plain_left_drag_does_nothing_and_is_no_click() {
+    let mut w = Window::with_cube();
+    let before = w.camera();
+    let out = w.drag(PointerButton::Primary, MIDDLE, vec2(60.0, 40.0));
+    assert!(!out.camera_moved && out.click.is_none());
+    assert_eq!(w.camera(), before);
+    assert_eq!(w.cursor, egui::CursorIcon::Default, "nothing is grabbed");
+    assert!(w.click(MIDDLE).click.is_some(), "a click still is one");
+}
+
+#[test]
+fn a_right_click_does_nothing() {
+    let mut w = Window::with_cube();
+    let before = w.camera();
+    w.frame(vec![Event::PointerMoved(MIDDLE)]);
+    for pressed in [true, false] {
+        let out = w.frame(vec![press(MIDDLE, PointerButton::Secondary, pressed)]);
+        assert_eq!(out.click, None);
+    }
+    w.settle();
+    assert_eq!(w.camera(), before);
+}
+
+/// macOS makes a right click of it, but the browser still calls the button the left one.
+#[test]
+fn ctrl_and_the_left_button_are_the_right_one_on_a_mac() {
+    let ctrl = |pressed| Event::PointerButton {
+        pos: MIDDLE,
+        button: PointerButton::Primary,
+        pressed,
+        // Let go of the key before the button.
+        modifiers: if pressed {
+            Modifiers::CTRL
+        } else {
+            Modifiers::NONE
+        },
+    };
+    for mac in [true, false] {
+        let mut w = Window::with_cube();
+        if mac {
+            w.ctx.set_os(egui::os::OperatingSystem::Mac);
+        }
+        w.frame(vec![Event::PointerMoved(MIDDLE)]);
+        w.frame(vec![ctrl(true)]);
+        let out = w.frame(vec![ctrl(false)]);
+        assert_eq!(out.click.is_some(), !mac);
+
+        let before = back(&w.camera());
+        w.frame(vec![ctrl(true)]);
+        w.frame(vec![Event::PointerMoved(MIDDLE + vec2(40.0, 10.0))]);
+        w.frame(vec![Event::PointerMoved(MIDDLE + vec2(60.0, 20.0))]);
+        let out = w.frame(vec![ctrl(false)]);
+        assert_eq!(out.click, None);
+        assert_eq!(back(&w.camera()) != before, mac);
+    }
+}
+
+/// Two fingers pressed are the right button, and macOS scrolls along with it.
+#[test]
+fn scrolling_with_a_button_held_changes_nothing() {
+    let by = vec2(60.0, 40.0);
+    let mut calm = Window::with_cube();
+    calm.drag(PointerButton::Secondary, MIDDLE, by);
+
+    let mut w = Window::with_cube();
+    let scroll = || fingers(vec2(9.0, 30.0), Modifiers::NONE);
+    w.frame(vec![Event::PointerMoved(MIDDLE)]);
+    w.frame(vec![press(MIDDLE, PointerButton::Secondary, true)]);
+    for part in [0.1, 0.5, 1.0] {
+        let moved = Event::PointerMoved(MIDDLE + by * part);
+        w.frame(vec![
+            scroll(),
+            moved,
+            wheel(vec2(0.0, 1.0), Modifiers::NONE),
+        ]);
+    }
+    let up = press(MIDDLE + by, PointerButton::Secondary, false);
+    w.frame(vec![scroll(), up]);
+    for _ in 0..5 {
+        w.frame(vec![coasting(vec2(9.0, 30.0))]);
+    }
+    w.settle();
+    let (now, calm) = (w.camera(), calm.camera());
+    assert_eq!(now.height, calm.height);
+    for k in 0..3 {
+        assert!((now.eye[k] - calm.eye[k]).abs() < 1e-6, "{now:?} {calm:?}");
+    }
+}
+
+#[test]
+fn middle_and_shift_drags_move_the_model_with_the_pointer() {
     for (button, shift) in [
         (PointerButton::Middle, false),
-        (PointerButton::Secondary, false),
         (PointerButton::Primary, true),
     ] {
         let mut w = Window::with_cube();
@@ -351,7 +447,7 @@ fn shift_and_two_fingers_turn_around_the_point_under_the_pointer() {
     assert_eq!(before.height, after.height);
     // As far as a drag with the button held.
     let mut dragged = Window::with_cube();
-    dragged.drag(PointerButton::Primary, at, vec2(60.0, 40.0));
+    dragged.drag(PointerButton::Secondary, at, vec2(60.0, 40.0));
     for k in 0..3 {
         assert!((back(&after)[k] - back(&dragged.camera())[k]).abs() < 1e-6);
     }
@@ -400,6 +496,7 @@ fn momentum_stops_for_a_click_a_key_and_the_camera() {
                 calm.camera()
             }
         };
+        w.frame(vec![press(MIDDLE, PointerButton::Primary, false)]);
         for _ in 0..40 {
             w.frame(vec![coasting(push)]);
         }
@@ -418,8 +515,8 @@ fn scrolling_that_began_beside_the_view_leaves_it_alone() {
     let before = w.camera();
     w.frame(vec![fingers(vec2(0.0, 20.0), Modifiers::NONE)]);
     w.frame(vec![Event::PointerMoved(MIDDLE)]);
-    w.frame(vec![coasting(vec2(0.0, 20.0))]);
     w.frame(vec![fingers(vec2(0.0, 20.0), Modifiers::NONE)]);
+    w.frame(vec![coasting(vec2(0.0, 20.0))]);
     assert_eq!(w.camera(), before);
 }
 
@@ -503,6 +600,32 @@ fn two_fingers_on_a_touch_screen_move_and_zoom_but_do_not_turn() {
     let factor = before.height / after.height;
     assert!((1.7..2.2).contains(&factor), "{factor}");
     assert!(after.target[2] > before.target[2] + 1.0, "{after:?}");
+}
+
+#[test]
+fn one_finger_on_a_touch_screen_turns() {
+    let mut w = Window::with_cube();
+    let before = w.camera();
+    let touch = |phase, pos: Pos2| Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(0),
+        phase,
+        pos,
+        force: None,
+    };
+    w.frame(vec![
+        touch(egui::TouchPhase::Start, MIDDLE),
+        Event::PointerMoved(MIDDLE),
+        press(MIDDLE, PointerButton::Primary, true),
+    ]);
+    for i in 1..=5 {
+        let at = MIDDLE + vec2(12.0, 4.0) * i as f32;
+        w.frame(vec![
+            touch(egui::TouchPhase::Move, at),
+            Event::PointerMoved(at),
+        ]);
+    }
+    assert_ne!(back(&w.camera()), back(&before));
 }
 
 #[test]
