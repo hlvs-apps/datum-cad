@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use datum_view::viewport::{node_colors, Dimension, Look, Marked, Viewport};
-use datum_view_proto::{ColorBy, NamedView, Scene, SectionPlane};
+use datum_view_proto::{Camera, ColorBy, NamedView, NodeRole, Scene, SectionPlane};
 use headless::{Headless, Picture};
 
 const SIZE: [u32; 2] = [480, 360];
@@ -208,6 +208,23 @@ fn caps_are_filled_in_the_colour_of_each_part() {
     }
 }
 
+/// All caps of one plane are in the same place: also seen at a slant the order decides, not how
+/// their depths were rounded.
+#[test]
+fn the_cap_of_a_part_within_another_is_whole_from_every_side() {
+    let mut s = Stage::new(parts(), NamedView::Iso, false);
+    let p = s.shoot(&cut([0.0, 0.0, 1.0], 10.0));
+    let wanted = palette(&s.scene, s.node("inside"));
+    for x in 0..8 {
+        for y in 0..10 {
+            let at = [-21.0 + f64::from(x), -4.5 + f64::from(y), 10.0];
+            let [px, py] = s.pixel(at);
+            let c = p.at(px, py).map(f64::from);
+            assert!(like(c, wanted), "{at:?}: {c:?}");
+        }
+    }
+}
+
 #[test]
 fn a_cap_is_hatched_and_a_bore_in_it_stays_open() {
     let mut s = Stage::new(demo::machine(), NamedView::Top, false);
@@ -248,6 +265,60 @@ fn a_plane_on_a_face_leaves_no_film_of_the_part_above() {
     for at in [[17.0, 0.0, 0.0], [-27.0, 0.0, 0.0], [5.0, 0.0, 0.0]] {
         let c = s.color(&p, at);
         assert!(differ(c, background) < 4.0, "{at:?}: {c:?}");
+    }
+}
+
+/// A 60 x 40 x 20 block with a 10 mm bore, whose top face has long thin triangles, and one
+/// slanted side.
+fn bored() -> Scene {
+    let mut b = demo::Builder::default();
+    let part = b.node(None, NodeRole::Part, "block", "cut");
+    let outline =
+        demo::Outline::polygon(&[[-30., -20.], [30., -20.], [30., 20.], [0., 20.], [-30., 5.]]);
+    let bore = demo::Outline::circle([-8.0, 1.0], 5.0);
+    let place = demo::Place::at(0.0, 0.0, 0.0);
+    b.extrude(part, place, &outline, &[(part, bore)], [0.0, 20.0]);
+    b.finish("")
+}
+
+/// Where the plane lies exactly on a face, cap and face are in the same place. The face shows,
+/// all of it: streaks of hatch came through along its thin triangles.
+#[test]
+fn a_plane_exactly_on_a_face_shows_the_face_without_streaks() {
+    let slanted = {
+        let l = 15.0_f64.hypot(30.0);
+        [-15.0 / l, 30.0 / l, 0.0]
+    };
+    let on_slant = slanted[1] * 20.0;
+    for (normal, offset, eye) in [
+        ([0.0, 0.0, 1.0], 20.0, [1.0, -1.0, 1.0]),
+        ([0.0, 0.0, 1.0], 20.0, [-0.3, -2.0, 0.6]),
+        (slanted, on_slant, [-1.0, 1.0, 0.7]),
+    ] {
+        for perspective in [false, true] {
+            let mut s = Stage::new(bored(), NamedView::Iso, false);
+            s.shoot(&Look::default());
+            let c = s.view.camera().unwrap();
+            s.view.set_camera(Camera {
+                eye: std::array::from_fn(|k| c.target[k] + eye[k]),
+                up: [0.0, 0.0, 1.0],
+                perspective,
+                ..c
+            });
+            let whole = s.shoot(&Look::default());
+            let on_it = s.shoot(&cut(normal, offset));
+            // Only the lines around it get thicker.
+            let far = |a: [u8; 3], b: [u8; 3]| differ(a.map(f64::from), b.map(f64::from)) > 8.0;
+            let inner = |x: u32, y: u32| {
+                let around = (0..25).map(|i| whole.at(x + i % 5 - 2, y + i / 5 - 2));
+                around.into_iter().all(|c| !far(c, whole.at(x, y)))
+            };
+            let changed = (2..SIZE[0] - 2)
+                .flat_map(|x| (2..SIZE[1] - 2).map(move |y| (x, y)))
+                .filter(|(x, y)| far(whole.at(*x, *y), on_it.at(*x, *y)) && inner(*x, *y))
+                .count();
+            assert_eq!(changed, 0, "{normal:?} {perspective}");
+        }
     }
 }
 

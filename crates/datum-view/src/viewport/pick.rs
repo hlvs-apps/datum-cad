@@ -34,6 +34,8 @@ pub struct Picker<'a> {
 pub struct Surface {
     pub t: f64,
     pub face: u32,
+    /// A filled cap, not the face itself.
+    pub cut: bool,
 }
 
 impl Picker<'_> {
@@ -42,6 +44,7 @@ impl Picker<'_> {
         let ray = self.view.ray(pos, self.size);
         let surface = self.surface(&ray);
         let snapped = self.snap(&ray);
+        let cut = surface.is_some_and(|s| s.cut);
         let (face, point) = match (&surface, &snapped) {
             (Some(s), _) => (s.face, ray.at(s.t)),
             // Just beside the silhouette: the edge still counts.
@@ -65,6 +68,7 @@ impl Picker<'_> {
                 Some(s) => Snap::Edge(s.edge),
                 None => Snap::Face(face),
             },
+            cut,
         })
     }
 
@@ -78,13 +82,13 @@ impl Picker<'_> {
                 return None;
             }
             let t = -s.cut.height(ray.origin) / down;
-            // A face lying in the plane is drawn over the cap.
+            // A face lying in the plane shows instead of the cap.
             let covered = hit.is_some_and(|h| h.t <= t + 2.0 * s.cut.eps / -down);
             if t <= ray.t_min || covered {
                 return None;
             }
             let (_, face) = s.at(ray.at(t))?;
-            Some(Surface { t, face })
+            Some(Surface { t, face, cut: true })
         });
         cap.or(hit)
     }
@@ -126,7 +130,11 @@ impl Picker<'_> {
                 *reach = reach.min(t + same);
             }
         });
-        best.map(|(t, _, face)| Surface { t, face })
+        best.map(|(t, _, face)| Surface {
+            t,
+            face,
+            cut: false,
+        })
     }
 
     fn snap(&self, ray: &Ray) -> Option<Snapped> {

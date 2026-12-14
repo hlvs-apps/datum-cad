@@ -7,8 +7,11 @@
 //! or overlap cannot mix.
 //!
 //! Vertices ON the plane count as cut away. A part standing on the plane then gives no
-//! outline, and a part reaching up to the plane gives one just below its own top face,
-//! which is drawn over the cap.
+//! outline, and a part reaching up to the plane gives one just below its own top face.
+//!
+//! So there a cap and a face are in the same place, and everywhere the face is what shows: at
+//! depth 0 below a face nothing is cut open yet. The depth buffer cannot tell the two apart,
+//! so [`Section::flush`] says where it is.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -25,6 +28,9 @@ pub struct Section {
     /// smaller one (a pin in a block) shows.
     pub bodies: Vec<CutBody>,
     pub lines: Vec<CutLine>,
+    /// The visible triangles that lie in the plane with their material below it. No cap is
+    /// drawn there.
+    pub flush: Vec<[Vec3; 3]>,
 }
 
 /// The outline of one body: `lines` of the section.
@@ -87,6 +93,18 @@ impl Section {
             }
         }
 
+        let mut flush = Vec::new();
+        model.triangle_bvh.crossing(cut.normal, cut.offset, |t| {
+            let corners = model.corners(t);
+            let lies = corners.iter().all(|p| cut.height(*p).abs() <= cut.eps);
+            if lies && shown.faces[model.triangle_face[t as usize] as usize] {
+                let [a, b, c] = corners;
+                if dot(cross(sub(b, a), sub(c, a)), cut.normal) > 0.0 {
+                    flush.push(corners);
+                }
+            }
+        });
+
         let mut order: Vec<(u32, Vec<CutLine>)> = by_body.into_iter().collect();
         let size = |node: u32| model.body_box[node as usize].diagonal();
         order.sort_by(|a, b| size(b.0).total_cmp(&size(a.0)).then(a.0.cmp(&b.0)));
@@ -116,6 +134,7 @@ impl Section {
             v,
             bodies,
             lines,
+            flush,
         })
     }
 

@@ -30,9 +30,15 @@ const STATE_WIDTH: u32 = 2048;
 /// Beyond this many separate runs of triangles, drawing everything and dropping the rest in
 /// the vertex shader is cheaper than the draw calls.
 const MAX_RUNS: usize = 256;
-/// Each cap lies this much (in depth, 0 to 1) in front of the larger ones: some steps of a
-/// 24 bit depth buffer.
-const CAP_STEP: f32 = 5e-7;
+
+// All caps lie in one plane, and so may faces. Their depths differ only by rounding, so what
+// is in front of what there is settled in the stencil buffer, which begins as `FREE | BARE`.
+/// No face lies in the plane here, so caps may be drawn.
+const FREE: u32 = 0x80;
+/// No cap was drawn here yet.
+const BARE: u32 = 0x40;
+/// How often the outline of the body at hand runs around here.
+const COUNT: u32 = 0x3f;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -80,7 +86,7 @@ struct CurvedTriangle {
 struct CapVertex {
     position: [f32; 3],
     color: [u8; 4],
-    plane: [f32; 3],
+    plane: [f32; 2],
 }
 
 /// The colours that depend on the theme, as 0 to 255.
@@ -132,8 +138,10 @@ pub struct Shot {
 
 struct Pipelines {
     faces: wgpu::RenderPipeline,
+    cap_flush: wgpu::RenderPipeline,
     cap_count: wgpu::RenderPipeline,
     cap_fill: wgpu::RenderPipeline,
+    cap_depth: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
     outline: wgpu::RenderPipeline,
     silhouettes: wgpu::RenderPipeline,
@@ -170,8 +178,12 @@ struct StateTextures {
 
 struct CapBuffers {
     vertices: wgpu::Buffer,
+    /// The faces lying in the plane, where no cap is drawn.
+    flush: Range<u32>,
     /// Per body: the triangles that count, then the two that fill.
     bodies: Vec<(Range<u32>, Range<u32>)>,
+    /// Two triangles over all of them.
+    all: Range<u32>,
     outline: wgpu::Buffer,
     outline_count: u32,
 }
@@ -421,14 +433,21 @@ impl Renderer {
         };
         let mut vertices: Vec<CapVertex> = Vec::new();
         let mut bodies = Vec::new();
-        for (i, (body, look)) in s.bodies.iter().zip(colors).enumerate() {
+        let corners = |lo: [f64; 2], hi: [f64; 2]| {
+            let c = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+            [0, 1, 2, 0, 2, 3].map(|k: usize| c[k])
+        };
+        let (mut lowest, mut highest) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for (body, look) in s.bodies.iter().zip(colors) {
+            for k in 0..2 {
+                lowest[k] = lowest[k].min(body.min[k]);
+                highest[k] = highest[k].max(body.max[k]);
+            }
             let [r, g, b] = look.color;
-            // Behind everything in the plane, the last body least.
-            let behind = (s.bodies.len() - i) as f32 * CAP_STEP;
             let vertex = |p: [f64; 2]| CapVertex {
                 position: narrow(s.point(p)),
                 color: [r, g, b, look.bits],
-                plane: [p[0] as f32, p[1] as f32, behind],
+                plane: [p[0] as f32, p[1] as f32],
             };
             let from = vertices.len() as u32;
             // A triangle from one fixed point to every piece of outline. Counted with their
@@ -438,11 +457,19 @@ impl Renderer {
                 vertices.extend([vertex(fixed), vertex(l.a), vertex(l.b)]);
             }
             let mid = vertices.len() as u32;
-            let (lo, hi) = (body.min, body.max);
-            let corner = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]].map(vertex);
-            vertices.extend([0, 1, 2, 0, 2, 3].map(|k: usize| corner[k]));
+            vertices.extend(corners(body.min, body.max).map(vertex));
             bodies.push((from..mid, mid..vertices.len() as u32));
         }
+        let unseen = |p: Vec3| CapVertex {
+            position: narrow(p),
+            color: [0; 4],
+            plane: [0.0; 2],
+        };
+        let from = vertices.len() as u32;
+        vertices.extend(corners(lowest, highest).map(|p| unseen(s.point(p))));
+        let mid = vertices.len() as u32;
+        vertices.extend(s.flush.iter().flatten().map(|p| unseen(*p)));
+        let (all, flush) = (from..mid, mid..vertices.len() as u32);
         let outline: Vec<LineVertex> = s
             .lines
             .iter()
@@ -456,7 +483,9 @@ impl Renderer {
         let usage = wgpu::BufferUsages::VERTEX;
         self.caps = Some(CapBuffers {
             vertices: self.buffer("caps", bytemuck::cast_slice(&vertices), usage),
+            flush,
             bodies,
+            all,
             outline: self.buffer("cap outlines", bytemuck::cast_slice(&outline), usage),
             outline_count: outline.len() as u32,
         });
@@ -510,7 +539,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0),
+                        load: wgpu::LoadOp::Clear(FREE | BARE),
                         store: wgpu::StoreOp::Discard,
                     }),
                 }),
@@ -566,14 +595,20 @@ impl Renderer {
                 }
             });
             if in_front {
-                pass.set_stencil_reference(0);
+                pass.set_stencil_reference(FREE);
                 pass.set_vertex_buffer(0, caps.vertices.slice(..));
+                // Whatever hides the face hides the cap in the same place too, so this needs no
+                // look at the depth.
+                pass.set_pipeline(&self.pipelines.cap_flush);
+                pass.draw(caps.flush.clone(), 0..1);
                 for (count, fill) in &caps.bodies {
                     pass.set_pipeline(&self.pipelines.cap_count);
                     pass.draw(count.clone(), 0..1);
                     pass.set_pipeline(&self.pipelines.cap_fill);
                     pass.draw(fill.clone(), 0..1);
                 }
+                pass.set_pipeline(&self.pipelines.cap_depth);
+                pass.draw(caps.all.clone(), 0..1);
             }
             pass.set_pipeline(&self.pipelines.outline);
             pass.set_vertex_buffer(0, caps.outline.slice(..));
@@ -919,7 +954,7 @@ fn pipelines(
     let corner = [
         attribute(Format::Float32x3, 0, 0),
         attribute(Format::Unorm8x4, 12, 1),
-        attribute(Format::Float32x3, 16, 2),
+        attribute(Format::Float32x2, 16, 2),
     ];
     let cap = [buffer(
         std::mem::size_of::<CapVertex>() as u64,
@@ -975,7 +1010,8 @@ fn pipelines(
             cache: None,
         })
     };
-    let depth = |write, compare, front: wgpu::StencilFaceState, back: wgpu::StencilFaceState| {
+    let depth = |write, compare, stencil: Stencils| {
+        let Stencils([front, back], read_mask, write_mask) = stencil;
         Some(wgpu::DepthStencilState {
             format: DEPTH,
             depth_write_enabled: Some(write),
@@ -983,26 +1019,20 @@ fn pipelines(
             stencil: wgpu::StencilState {
                 front,
                 back,
-                read_mask: 0xff,
-                write_mask: 0xff,
+                read_mask,
+                write_mask,
             },
             bias: wgpu::DepthBiasState::default(),
         })
     };
-    let keep = wgpu::StencilFaceState::IGNORE;
-    let count = |pass_op| wgpu::StencilFaceState {
-        compare: Compare::Always,
+    let state = |compare, depth_fail_op, pass_op| wgpu::StencilFaceState {
+        compare,
         fail_op: Stencil::Keep,
-        depth_fail_op: Stencil::Keep,
+        depth_fail_op,
         pass_op,
     };
-    // Fills where the count is not 0 and clears it for the next body.
-    let fill = wgpu::StencilFaceState {
-        compare: Compare::NotEqual,
-        fail_op: Stencil::Keep,
-        depth_fail_op: Stencil::Zero,
-        pass_op: Stencil::Zero,
-    };
+    let always = |pass_op| state(Compare::Always, Stencil::Keep, pass_op);
+    let keep = || Stencils([wgpu::StencilFaceState::IGNORE; 2], 0, 0);
     let all = wgpu::ColorWrites::ALL;
     let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
     let lines = |vertex, fragment, buffers, compare| {
@@ -1013,7 +1043,20 @@ fn pipelines(
             strip: true,
             blend: over,
             writes: all,
-            depth: depth(false, compare, keep, keep),
+            depth: depth(false, compare, keep()),
+            samples: SAMPLES,
+            layout: &scene_only,
+        })
+    };
+    let uncoloured = |depth| {
+        pipeline(Kind {
+            vertex: "vs_cap",
+            fragment: "fs_cap",
+            buffers: &cap,
+            strip: false,
+            blend: None,
+            writes: wgpu::ColorWrites::empty(),
+            depth,
             samples: SAMPLES,
             layout: &scene_only,
         })
@@ -1031,26 +1074,24 @@ fn pipelines(
             strip: false,
             blend: None,
             writes: all,
-            depth: depth(true, Compare::Less, keep, keep),
+            depth: depth(true, Compare::Less, keep()),
             samples: SAMPLES,
             layout: &scene_only,
         }),
-        cap_count: pipeline(Kind {
-            vertex: "vs_cap",
-            fragment: "fs_cap",
-            buffers: &cap,
-            strip: false,
-            blend: None,
-            writes: wgpu::ColorWrites::empty(),
-            depth: depth(
-                false,
-                Compare::Always,
-                count(Stencil::IncrementWrap),
-                count(Stencil::DecrementWrap),
+        cap_flush: uncoloured(depth(
+            false,
+            Compare::Always,
+            Stencils([always(Stencil::Zero); 2], 0, FREE),
+        )),
+        cap_count: uncoloured(depth(
+            false,
+            Compare::Always,
+            Stencils(
+                [Stencil::IncrementWrap, Stencil::DecrementWrap].map(always),
+                0,
+                COUNT,
             ),
-            samples: SAMPLES,
-            layout: &scene_only,
-        }),
+        )),
         cap_fill: pipeline(Kind {
             vertex: "vs_cap",
             fragment: "fs_cap",
@@ -1058,10 +1099,30 @@ fn pipelines(
             strip: false,
             blend: None,
             writes: all,
-            depth: depth(true, Compare::Less, fill, fill),
+            // Where it is free and the count is not 0, so together more than `FREE`. Clears the
+            // count for the next body, which is drawn over this one.
+            depth: depth(
+                false,
+                Compare::Less,
+                Stencils(
+                    [state(Compare::Less, Stencil::Zero, Stencil::Zero); 2],
+                    FREE | COUNT,
+                    BARE | COUNT,
+                ),
+            ),
             samples: SAMPLES,
             layout: &scene_only,
         }),
+        // Not `BARE` any more. `FREE`, the reference for all of them, has not that bit.
+        cap_depth: uncoloured(depth(
+            true,
+            Compare::Less,
+            Stencils(
+                [state(Compare::Equal, Stencil::Keep, Stencil::Keep); 2],
+                BARE,
+                0,
+            ),
+        )),
         edges: lines("vs_edge", "fs_line", &line, Compare::LessEqual),
         outline: lines("vs_outline", "fs_line", &line, Compare::LessEqual),
         silhouettes: lines("vs_silhouette", "fs_line", &curved, Compare::LessEqual),
@@ -1094,6 +1155,10 @@ fn pipelines(
         }),
     }
 }
+
+/// What happens to the stencil buffer on front and back faces, which of its bits are compared
+/// and which are written.
+struct Stencils([wgpu::StencilFaceState; 2], u32, u32);
 
 #[cfg(test)]
 mod tests {

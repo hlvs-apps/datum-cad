@@ -43,6 +43,8 @@ pub struct Hit {
     pub point: [f64; 3],
     #[allow(dead_code)]
     pub snap: Snap,
+    #[allow(dead_code)]
+    pub cut: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -95,11 +97,7 @@ impl Viewer {
     fn surface(&self, at: [f64; 2]) -> Option<(u32, bool)> {
         let ray = self.view.ray(at, self.size);
         let hit = self.picker().surface(&ray)?;
-        let on_cut = self.shown.cut.is_some_and(|c| {
-            let way = math::dot(ray.dir, c.normal);
-            way.abs() > 1e-9 && c.height(ray.at(hit.t)).abs() < 1e-9
-        });
-        Some((hit.face, on_cut))
+        Some((hit.face, hit.cut))
     }
 
     /// A click, as the app makes a pick of it.
@@ -213,6 +211,11 @@ fn every_pixel_shows_what_a_click_there_would_hit() {
         normal: [0.6, -0.8, 0.0],
         offset: 3.0,
     };
+    // Exactly on the top of the base plate, and on the feet of the blocks that stand on it.
+    let on_face = |z| SectionPlane {
+        normal: [0.0, 0.0, 1.0],
+        offset: z,
+    };
     let (mut cuts_seen, mut borders) = (0, 0);
     for perspective in [false, true] {
         for (from, size) in [
@@ -225,6 +228,8 @@ fn every_pixel_shows_what_a_click_there_would_hit() {
                 (None, vec![wheel]),
                 (Some(CUT), vec![]),
                 (Some(slanted), vec![wheel]),
+                (Some(on_face(12.0)), vec![]),
+                (Some(on_face(22.0)), vec![]),
             ] {
                 let mut state = view(&scene, from, size, perspective);
                 state.section = cut;

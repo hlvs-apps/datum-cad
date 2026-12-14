@@ -298,6 +298,36 @@ fn a_plane_exactly_between_two_parts_shows_the_lower_ones_own_face() {
     }
 }
 
+/// Exactly on a face the face is what is there, and the renderer draws no cap over it. Where its
+/// step is hidden there is no face, and one sees into the material.
+#[test]
+fn a_plane_on_a_face_meets_the_face_and_not_the_cut() {
+    let top = [10.0, 10.0, 10.0];
+    let b = Bench::new(plate(), Z).look(&[], Some((Z, 10.0)));
+    let hit = b.at(top, [0.0; 2]).unwrap();
+    assert_eq!((hit.face, hit.cut), (b.face("body", Z), false));
+    let area = |s: &Section| {
+        let twice = |[a, b, c]: &[Vec3; 3]| length(cross(sub(*b, *a), sub(*c, *a)));
+        0.5 * s.flush.iter().map(twice).sum::<f64>()
+    };
+    let bore = std::f64::consts::PI * 25.0;
+    let flush = area(b.section.as_ref().unwrap());
+    assert!((flush - (900.0 - bore)).abs() < 1.0, "{flush}");
+
+    let b = Bench::new(plate(), Z).look(&[1], Some((Z, 10.0)));
+    assert!(b.at(top, [0.0; 2]).unwrap().cut);
+    assert!(b.section.unwrap().flush.is_empty());
+    // A little deeper it is the cut, and the bottom faces the other way.
+    for z in [9.99, 0.0] {
+        let b = Bench::new(plate(), Z).look(&[], Some((Z, z)));
+        assert!(b.section.as_ref().unwrap().flush.is_empty(), "{z}");
+        assert_eq!(
+            b.at(top, [0.0; 2]).map(|h| h.cut),
+            (z > 0.0).then_some(true)
+        );
+    }
+}
+
 /// Area inside a body's outline.
 fn area(s: &Section, body: usize) -> f64 {
     let lines = &s.lines[s.bodies[body].lines.clone()];

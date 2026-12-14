@@ -94,6 +94,7 @@ fn ten_thousand_nodes_draw_only_the_rows_in_sight() {
         node,
         point: [0.0; 3],
         snap: crate::viewport::Snap::Face(0),
+        cut: false,
     };
     rig.view.click(Some(hit), "");
     rig.settle();

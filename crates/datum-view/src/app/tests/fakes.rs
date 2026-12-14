@@ -318,6 +318,7 @@ impl View {
                 node: f.node,
                 point: f.centroid,
                 snap: Snap::Face(face),
+                cut: false,
             }),
             how,
         );

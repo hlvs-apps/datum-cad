@@ -120,6 +120,8 @@ pub struct Hit {
     pub point: [f64; 3],
     /// What a measurement would take here; corners win over edges, edges over the face.
     pub snap: Snap,
+    /// It is a filled cap that was met, not the face itself.
+    pub cut: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

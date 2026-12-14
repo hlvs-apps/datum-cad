@@ -418,13 +418,12 @@ fn vs_cap(
     @location(0) position: vec3<f32>,
     // a: flags; FLIP turns the hatch the other way.
     @location(1) color: vec4<f32>,
-    // Position in the plane (mm) and how far to stay behind it, in depth units.
-    @location(2) plane: vec3<f32>,
+    // Position in the plane, mm.
+    @location(2) plane: vec2<f32>,
 ) -> CapOut {
     var out: CapOut;
     let rel = position - frame.origin.xyz;
     out.clip = frame.clip * vec4<f32>(rel, 1.0);
-    out.clip.z += plane.z * out.clip.w;
     let flags = u32(round(color.a * 255.0));
     let marks = vec3<f32>(has(flags, SELECTED), has(flags, MARKED), has(flags, HOVERED));
     out.color = tint(maybe_grey(color.rgb), marks);
