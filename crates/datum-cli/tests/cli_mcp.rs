@@ -891,6 +891,15 @@ async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
     );
     // Now it could be of either.
     agent.put("other.datum", source);
+    // So its values are not taken over, and the panel says where they are.
+    let open = json!({"design": there("plate.datum"), "function": "plate"});
+    let (said, data) = agent.ok("open", open.clone()).await;
+    for said in [&said, data["wrapper_lost"].as_str().unwrap()] {
+        assert!(
+            said.contains("`plate.gen.datum`") && said.contains("not taken over"),
+            "{said}"
+        );
+    }
     assert_eq!(
         save("other.datum", None).await,
         is("other.plate.gen.datum", "20mm")
@@ -903,6 +912,9 @@ async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
         save("other.datum", None).await,
         is("other.plate.gen.datum", "20mm")
     );
+    // Once a design has a file of its own there is nothing to say.
+    let (_, data) = agent.ok("open", open).await;
+    assert_eq!(data["wrapper_lost"], Value::Null);
     assert_eq!(
         save("plate.datum", None).await,
         is("plate.plate.gen.datum", "31mm")

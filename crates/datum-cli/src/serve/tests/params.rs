@@ -243,7 +243,24 @@ async fn the_wrapper_of_another_part_is_replaced_only_when_that_is_gone() {
     }
     assert_eq!(bench.read("tuned.gen.datum"), tuned);
 
+    // Gone from this design, but nobody can say what is in one that is being edited.
     two("angle");
+    bench.put("other.datum", b"fn main() {}\nfn bracket(w: Length = 2");
+    let lost = session.open(plate()).await.unwrap().unwrap();
+    assert!(
+        lost.contains("(`other.datum` has errors), so Save is refused"),
+        "{lost}"
+    );
+    match soon(session.save_params()).await {
+        Err(SessionError::Refused(why)) => assert!(
+            why.starts_with("[E0479]") && why.contains("`other.datum` has errors"),
+            "{why}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(bench.read("tuned.gen.datum"), tuned);
+
+    std::fs::remove_file(bench.path("other.datum")).unwrap();
     let lost = session.open(plate()).await.unwrap().unwrap();
     assert!(lost.contains("Save replaces them"), "{lost}");
     soon(session.save_params()).await.unwrap();

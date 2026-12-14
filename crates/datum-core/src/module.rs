@@ -173,7 +173,7 @@ pub fn load_with_sibling(entry: &Path, sibling: &Path, text: &str) -> LoadedModu
 /// of independent scripts (two or more files each declaring `fn main`, e.g. the
 /// flat `examples/` directory) is loaded alone, exactly as before — promoting it
 /// would collide their duplicate `main`/helper symbols.
-fn resolve_entry(entry: &Path) -> PathBuf {
+pub fn resolve_entry(entry: &Path) -> PathBuf {
     if !entry.is_file() || entry.extension().and_then(|e| e.to_str()) != Some("datum") {
         return entry.to_path_buf();
     }

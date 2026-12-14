@@ -259,9 +259,11 @@ if that matters.
 parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for
 `alias::part`, and `<file>.<function>.gen.datum` in a folder of designs with a `fn main` each, where
 another one can have a part of that name); the answer says which file. Take the values over into the
-source. An earlier file of that kind gives the panel its values back; those the part has no parameter
+source. If a second design with such a part came later, the values in `<function>.gen.datum` are not taken
+over, since they may be of either, and the answer says so. An earlier file of that kind gives the panel its values back; those the part has no parameter
 for any more are dropped, and the answer says which. Save never replaces a file that somebody has
-changed by hand, nor the values of another part that is still there.
+changed by hand, nor the values of another part that is still there, or may be: a design beside the file
+has errors, for example.
 
 ### How messages reach you
 

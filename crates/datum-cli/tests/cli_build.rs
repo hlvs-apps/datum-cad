@@ -3399,6 +3399,92 @@ fn configure_replaces_the_wrapper_of_another_function_only_when_that_is_gone() {
     assert!(case.out().contains("fn plate_configured"));
 }
 
+/// Neither where the mistyped `-o` lies nor a design in the middle of an edit may hide that the
+/// other function is still there. Refused until it is certain.
+#[test]
+fn configure_refuses_to_replace_a_wrapper_whose_function_may_still_be_there() {
+    let design = |part: &str| {
+        format!(
+            "fn main() {{ process fdm; emit {part}(); }}\n\
+             fn {part}(w: Length = 5mm) -> Solid {{ return box(w, w, w); }}\n"
+        )
+    };
+    let (lid, hinge) = (design("lid"), design("hinge"));
+    let broken = hinge.replace("w, w);", "w, w;");
+    let with_lib = format!("import \"lib\";\n{hinge}").replace("emit hinge", "emit lib::hinge");
+    let gone = "which is gone; it is replaced";
+    // The file the values were saved for, what happened to it since, the design configured then,
+    // and what is said.
+    for (name, saved, now, other, said) in [
+        (
+            "folder",
+            &hinge,
+            Some(&hinge),
+            "lid/lid.datum",
+            "which is still there",
+        ),
+        (
+            "edit",
+            &hinge,
+            Some(&broken),
+            "lid.datum",
+            "`hinge.datum` has errors",
+        ),
+        (
+            "both",
+            &hinge,
+            Some(&broken),
+            "lid/lid.datum",
+            "`hinge.datum` has errors",
+        ),
+        (
+            "import",
+            &with_lib,
+            None,
+            "lid.datum",
+            "which is still there",
+        ),
+        (
+            "alone",
+            &hinge,
+            None,
+            "lid/lid.datum",
+            "no design lies beside the file",
+        ),
+        ("gone", &hinge, Some(&lid), "lid.datum", gone),
+        ("far", &hinge, Some(&lid), "lid/lid.datum", gone),
+    ] {
+        let case = Configured::new(&format!("datum_cli_cfg_may_{name}"), &[]);
+        for folder in ["lib", "lid"] {
+            std::fs::create_dir(case.dir.join(folder)).unwrap();
+        }
+        case.put(
+            "lib/lib.datum",
+            "pub fn hinge(w: Length = 5mm) -> Solid { return box(w, w, w); }\n",
+        );
+        case.put("hinge.datum", saved);
+        let (code, stderr) = case.run("hinge.datum", &["--set", "w=33mm"]);
+        assert_eq!(code, Some(0), "{name}: {stderr}");
+        let tuned = case.out();
+        match now {
+            Some(now) => case.put("hinge.datum", now),
+            None => std::fs::remove_file(case.dir.join("hinge.datum")).unwrap(),
+        }
+        case.put(other, &lid);
+        let (code, stderr) = case.run(other, &[]);
+        assert!(stderr.contains(said), "{name}: {stderr}");
+        assert!(stderr.contains("hinge`, which"), "{name}: {stderr}");
+        if said == gone {
+            assert_eq!(code, Some(0), "{name}: {stderr}");
+            assert!(case.out().contains("fn lid_configured"), "{name}");
+        } else {
+            assert_eq!(code, Some(2), "{name}: {stderr}");
+            assert!(stderr.contains("E0479"), "{name}: {stderr}");
+            assert_eq!(case.out(), tuned, "{name}");
+        }
+    }
+}
+
 /// W7 bug 2: two located-bolt plates `plates()` (fully constrained, clear) and a LOOSE
 /// two-box `rig()`; `main_body` decides what is emitted and what is only built.
 fn emitted_vs_built(main_body: &str) -> std::path::PathBuf {

@@ -233,9 +233,7 @@ impl Tools {
             }
         }
         if let Some(lost) = lost {
-            notes.push(format!(
-                "The earlier wrapper does not fit any more: {lost}."
-            ));
+            notes.push(format!("About the earlier values: {lost}."));
             reply.data["wrapper_lost"] = json!(lost);
         }
         if let Some(path) = wrapper {
