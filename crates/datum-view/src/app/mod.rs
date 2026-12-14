@@ -186,7 +186,8 @@ struct Arranged {
     highlight: BTreeSet<String>,
     color_by: ColorBy,
     section: Option<SectionPlane>,
-    camera: Option<CameraSpec>,
+    /// And what it is framed on, which the camera itself then does not say.
+    camera: Option<(CameraSpec, BTreeSet<String>)>,
     generation: u64,
 }
 
@@ -676,7 +677,7 @@ impl ViewerApp {
     /// the user changed since then must survive that, so only a new one counts.
     fn known_layout(&mut self, scene: &Scene, l: &Layout) -> bool {
         let keys = scene.keys();
-        let named = |v: &[u32]| {
+        let named = |v: &[u32]| -> BTreeSet<String> {
             v.iter()
                 .filter_map(|n| keys.get(*n as usize).cloned())
                 .collect()
@@ -686,7 +687,12 @@ impl ViewerApp {
             highlight: named(&l.highlight),
             color_by: l.color_by,
             section: l.section,
-            camera: l.camera.clone(),
+            camera: l.camera.clone().map(|camera| match camera {
+                CameraSpec::Named { name, fit } => {
+                    (CameraSpec::Named { name, fit: vec![] }, named(&fit))
+                }
+                exact => (exact, BTreeSet::new()),
+            }),
             generation: l.generation,
         };
         let reconnected = std::mem::take(&mut self.reconnected);
