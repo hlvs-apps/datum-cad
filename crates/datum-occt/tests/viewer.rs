@@ -994,7 +994,7 @@ fn points_of_free_form_faces_and_edges_are_exact() {
     let m = b.display_mesh(thread, 0.05).expect("mesh");
     let (normal, offset) = ([0.6, 0.8, 0.0], 0.25);
     let from = [9.0, 11.0, 4.3];
-    let mut seen = [0; 6];
+    let mut seen = [0; 7];
     for (k, e) in m.edges.iter().enumerate() {
         if !matches!(e.curve, EdgeCurve::Other { .. }) || e.points.len() < 3 {
             continue;
@@ -1061,6 +1061,20 @@ fn points_of_free_form_faces_and_edges_are_exact() {
             assert!(d < 1e-8 && (dot(p, normal) - offset).abs() < 1e-9, "{d}");
             assert!(close(p, mid, 0.1), "{p:?} near {mid:?}");
             seen[2] += 1;
+            // Beside a corner of the triangle, most of them on the border: the cut ends there, and
+            // only the surface goes on.
+            let beside: V3 = std::array::from_fn(|i| c[0][i] + 0.05 * (c[0][i] - mid[i]));
+            let offset = dot(beside, normal);
+            let rule = PointRule::OnPlane { normal, offset };
+            if let Ok(p) = b.point_on(on, rule, beside) {
+                let d = b
+                    .closest_points(on, SubShape::Point(p))
+                    .expect("measured")
+                    .distance;
+                assert!(d < 1e-6 && (dot(p, normal) - offset).abs() < 1e-9, "{d}");
+                seen[6] += 1;
+            }
+            let offset = dot(mid, normal);
             // Seen from straight above a place of the face, the foot is that place.
             let up = b
                 .closest_points(on, SubShape::Point(mid))

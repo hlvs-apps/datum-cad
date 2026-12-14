@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -23,6 +24,7 @@
 #include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
 #include <TColStd_Array1OfReal.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 
 namespace datum_occt {
@@ -52,9 +54,9 @@ std::vector<double> places(const BRepAdaptor_Curve& c) {
   return out;
 }
 
-// The place nearest to `near` at which `f(t)` is 0.
+// The place nearest to `near` at which `f(t)` is 0, if there is any.
 template <typename F>
-gp_XYZ root_near(const BRepAdaptor_Curve& c, const gp_XYZ& near, const F& f, const char* none) {
+std::optional<gp_XYZ> root_near(const BRepAdaptor_Curve& c, const gp_XYZ& near, const F& f) {
   const std::vector<double> ts = places(c);
   double best = std::numeric_limits<double>::infinity();
   gp_XYZ out;
@@ -87,10 +89,14 @@ gp_XYZ root_near(const BRepAdaptor_Curve& c, const gp_XYZ& near, const F& f, con
     }
     before = after;
   }
-  if (!std::isfinite(best)) {
+  return std::isfinite(best) ? std::optional<gp_XYZ>(out) : std::nullopt;
+}
+
+gp_XYZ found(const std::optional<gp_XYZ>& p, const char* none) {
+  if (!p) {
     throw std::runtime_error(none);
   }
-  return out;
+  return *p;
 }
 
 double nearest_place(const BRepAdaptor_Curve& c, const gp_XYZ& near) {
@@ -244,21 +250,18 @@ gp_XYZ on_edge(const OcctCtx& ctx, const TopoDS_Edge& edge, const PointRuleRaw& 
     }
     case PointKindRaw::Plane: {
       const gp_XYZ n = xyz(rule.normal);
-      return root_near(
-          c, near, [&](double t) { return value(c, t).Dot(n) - rule.offset; },
-          "the edge does not go through the plane");
+      return found(root_near(c, near, [&](double t) { return value(c, t).Dot(n) - rule.offset; }),
+                   "the edge does not go through the plane");
     }
     case PointKindRaw::Foot: {
       const gp_XYZ from = xyz(rule.from);
-      return root_near(
-          c, near,
-          [&](double t) {
-            gp_Pnt p;
-            gp_Vec d;
-            c.D1(t, p, d);
-            return (p.XYZ() - from).Dot(d.XYZ());
-          },
-          "no perpendicular from there meets the edge");
+      const auto square = [&](double t) {
+        gp_Pnt p;
+        gp_Vec d;
+        c.D1(t, p, d);
+        return (p.XYZ() - from).Dot(d.XYZ());
+      };
+      return found(root_near(c, near, square), "no perpendicular from there meets the edge");
     }
     case PointKindRaw::Crossing: {
       const TopoDS_Shape other = sub_shape(ctx, rule.other);
@@ -270,6 +273,30 @@ gp_XYZ on_edge(const OcctCtx& ctx, const TopoDS_Edge& edge, const PointRuleRaw& 
     default:
       throw std::runtime_error("an edge has no such point");
   }
+}
+
+// Where the border of a face goes through the plane, nearest to `near`.
+gp_XYZ border_on_plane(const TopoDS_Face& face, const gp_XYZ& n, double offset,
+                       const gp_XYZ& near) {
+  double best = std::numeric_limits<double>::infinity();
+  gp_XYZ out;
+  for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(e.Current());
+    if (BRep_Tool::Degenerated(edge)) {
+      continue;
+    }
+    const BRepAdaptor_Curve c(edge);
+    const std::optional<gp_XYZ> p =
+        root_near(c, near, [&](double t) { return value(c, t).Dot(n) - offset; });
+    if (p && (*p - near).SquareModulus() < best) {
+      best = (*p - near).SquareModulus();
+      out = *p;
+    }
+  }
+  if (!std::isfinite(best)) {
+    throw std::runtime_error("the plane does not cut the face there");
+  }
+  return out;
 }
 
 gp_XYZ on_face(const TopoDS_Face& face, const PointRuleRaw& rule, const gp_XYZ& near) {
@@ -290,8 +317,8 @@ gp_XYZ on_face(const TopoDS_Face& face, const PointRuleRaw& rule, const gp_XYZ& 
   gp_XYZ out;
   switch (rule.kind) {
     case PointKindRaw::Plane:
-      // The surface goes on beyond its border, so a point at the very end is right as well.
-      return walk(s, x, along_the_cut(near));
+      out = walk(s, x, along_the_cut(near));
+      break;
     case PointKindRaw::FootOnPlane:
       out = walk(s, x, along_the_cut(from));
       break;
@@ -308,6 +335,10 @@ gp_XYZ on_face(const TopoDS_Face& face, const PointRuleRaw& rule, const gp_XYZ& 
   }
   BRepTopAdaptor_FClass2d inside(face, Precision::Confusion());
   if (inside.Perform(gp_Pnt2d(x)) == TopAbs_OUT) {
+    if (rule.kind == PointKindRaw::Plane) {
+      // The triangles go a little beyond the border, so this is its very end.
+      return border_on_plane(face, n, rule.offset, near);
+    }
     throw std::runtime_error("the perpendicular from there meets the surface beside the face");
   }
   return out;

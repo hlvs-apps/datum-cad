@@ -491,8 +491,6 @@ impl Picker<'_> {
         match border::place(self.model, face, c.at) {
             Place::Within => Some(c),
             Place::Beside => None,
-            // Of the outline of a cut the kernel does not say where it ends.
-            Place::Unsure if matches!(rule, PointRule::OnPlane { .. }) => None,
             Place::Unsure => Some(Caught { asks: true, ..c }),
         }
     }
