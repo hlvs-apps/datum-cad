@@ -198,6 +198,57 @@ async fn a_wrapper_from_before_an_edit_is_taken_over_as_far_as_it_fits() {
     assert_eq!(bench.read("tuned.gen.datum"), more);
 }
 
+/// The file holds the values of another part: the part can be shown and tuned, and only Save is
+/// refused, until that other part is gone.
+#[tokio::test]
+async fn the_wrapper_of_another_part_is_replaced_only_when_that_is_gone() {
+    let bench = Bench::new().await;
+    let two = |other: &str| {
+        let other = format!("fn {other}(w: Length = 20mm) -> Solid {{ return box(w, w, w); }}\n");
+        bench.put("design.datum", format!("{DESIGN}{other}").as_bytes());
+    };
+    two("bracket");
+    let panel = |function: &str, pins| Open {
+        panel: Some(Panel {
+            function: Some(function.into()),
+            output: bench.path("tuned.gen.datum"),
+            pins,
+        }),
+        ..bench.plain()
+    };
+    let session = &bench.session;
+    let bracket = panel("bracket", pins(&[("w", "42mm")]));
+    session.open(bracket).await.unwrap();
+    soon(session.save_params()).await.unwrap();
+    let tuned = bench.read("tuned.gen.datum");
+
+    let plate = || panel("plate", BTreeMap::new());
+    let lost = session.open(plate()).await.unwrap().unwrap();
+    assert!(
+        lost.contains("`bracket`") && lost.contains("refused"),
+        "{lost}"
+    );
+    // Its `w` is not this part's.
+    bench.show().await;
+    assert_eq!(bench.row("w").await.pin, None);
+    match soon(session.save_params()).await {
+        Err(SessionError::Refused(why)) => assert!(
+            why.starts_with("[E0479]") && why.contains("`bracket`") && !why.contains("-o"),
+            "{why}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(bench.read("tuned.gen.datum"), tuned);
+
+    two("angle");
+    let lost = session.open(plate()).await.unwrap().unwrap();
+    assert!(lost.contains("Save replaces them"), "{lost}");
+    soon(session.save_params()).await.unwrap();
+    assert!(bench
+        .read("tuned.gen.datum")
+        .contains("fn plate_configured"));
+}
+
 #[tokio::test]
 async fn a_file_of_the_user_is_never_overwritten() {
     let bench = Bench::new().await;

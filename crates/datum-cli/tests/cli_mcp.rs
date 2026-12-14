@@ -798,6 +798,90 @@ async fn a_saved_wrapper_does_not_lock_the_part_function() {
     agent.close().await;
 }
 
+/// A folder of designs that have nothing to do with each other: a part of the same name in two of
+/// them is two parts, each with a file of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
+    let agent = Agent::new().await;
+    let source = "fn main() { process fdm; emit plate(); }\n\
+                  fn plate(w: Length = 20mm) -> Solid { return box(w, w, w); }\n";
+    let there = |name: &str| agent.dir.path().join(name);
+    // Opens `plate` of a design, saves it with this width, and says where that went.
+    let save = async |design: &str, w: Option<&str>| {
+        let open = json!({"design": there(design), "function": "plate"});
+        let (_, data) = agent.ok("open", open).await;
+        let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+        if let Some(w) = w {
+            let pins = [("w".to_string(), w.to_string())].into();
+            tab.say(&ClientMsg::SetParams { pins }).await;
+        }
+        tab.say(&ClientMsg::SaveParams).await;
+        let path = tab
+            .until(|m| match m {
+                ServerMsg::ParamsSaved { path } => Some(path),
+                ServerMsg::Failed { why, .. } => panic!("{why}"),
+                _ => None,
+            })
+            .await;
+        assert_eq!(data["wrapper"], path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let width = text.split_once("w: ").unwrap().1.split_once(',').unwrap().0;
+        (
+            there("")
+                .join(path)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string(),
+            width.to_string(),
+        )
+    };
+    let is = |name: &str, w: &str| (name.to_string(), w.to_string());
+
+    // One design: the name says only the part.
+    agent.put("plate.datum", source);
+    assert_eq!(
+        save("plate.datum", Some("30mm")).await,
+        is("plate.gen.datum", "30mm")
+    );
+    // A second design without such a part: the file still is of the first, with its values.
+    agent.put("other.datum", source.replace("plate", "lid"));
+    assert_eq!(
+        save("plate.datum", None).await,
+        is("plate.gen.datum", "30mm")
+    );
+    // Now it could be of either.
+    agent.put("other.datum", source);
+    assert_eq!(
+        save("other.datum", None).await,
+        is("other.plate.gen.datum", "20mm")
+    );
+    assert_eq!(
+        save("plate.datum", Some("31mm")).await,
+        is("plate.plate.gen.datum", "31mm")
+    );
+    assert_eq!(
+        save("other.datum", None).await,
+        is("other.plate.gen.datum", "20mm")
+    );
+    assert_eq!(
+        save("plate.datum", None).await,
+        is("plate.plate.gen.datum", "31mm")
+    );
+
+    // One module again. Two wrappers of one part would be an error there (E0383), so the one that
+    // is there is used, under its name.
+    for gone in ["other.datum", "other.plate.gen.datum", "plate.gen.datum"] {
+        std::fs::remove_file(there(gone)).unwrap();
+    }
+    assert_eq!(
+        save("plate.datum", None).await,
+        is("plate.plate.gen.datum", "31mm")
+    );
+    agent.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_picture_comes_with_what_its_colours_mean() {
     let agent = Agent::new().await;

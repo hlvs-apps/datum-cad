@@ -253,8 +253,11 @@ if that matters.
 
 `open(design, function)` shows one part function alone and gives the user a panel to try its
 parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for
-`alias::part`); take the values over into the source. An earlier file of that kind gives the panel
-its values back; those the part has no parameter for any more are dropped, and the answer says which.
+`alias::part`, and `<file>.<function>.gen.datum` in a folder of designs with a `fn main` each, where
+another one can have a part of that name); the answer says which file. Take the values over into the
+source. An earlier file of that kind gives the panel its values back; those the part has no parameter
+for any more are dropped, and the answer says which. Save never replaces a file that somebody has
+changed by hand, nor the values of another part that is still there.
 
 ### How messages reach you
 

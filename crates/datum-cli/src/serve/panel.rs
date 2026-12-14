@@ -63,7 +63,7 @@ impl PanelState {
             })?;
             Ok(PanelState {
                 function: target.model.callee.clone(),
-                lost: earlier.lost(&panel.output),
+                lost: earlier.lost(&panel.output, &target),
                 output: panel.output,
                 values: evaluate(&target, &pins),
                 model: target.model,
@@ -191,7 +191,7 @@ impl PanelJob {
                 .map_err(|fail| plain(&fail))?;
             let pins = quantities(&target.model, &self.pins)
                 .map_err(|errors| errors.into_values().collect::<Vec<_>>().join("; "))?;
-            configure::earlier(&self.output, &target.model).map_err(|e| e.to_string())?;
+            configure::replaceable(&self.output, &target).map_err(|e| e.to_string())?;
             configure::write_wrapper(&self.design, &self.output, &target, &pins)
                 .map_err(|fail| plain(&fail))?;
             Ok(self.output)
@@ -294,7 +294,7 @@ pub(super) struct Compiler(Arc<Mutex<()>>);
 
 impl Compiler {
     /// `Err` when it panicked.
-    async fn run<T: Send + 'static>(
+    pub async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, String> {
