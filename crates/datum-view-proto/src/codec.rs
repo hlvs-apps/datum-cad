@@ -154,7 +154,8 @@ fn check(s: &Scene) -> Result<(), ProtoError> {
         return bad("a node's parent");
     }
     if s.edges.iter().any(|e| {
-        e.points as usize + e.count as usize > m.edge_points.len()
+        // Not in usize, which has 32 bits in the browser and would wrap.
+        u64::from(e.points) + u64::from(e.count) > m.edge_points.len() as u64
             || e.faces.iter().any(|f| *f as usize >= s.faces.len())
     }) {
         return bad("an edge's points or faces");
