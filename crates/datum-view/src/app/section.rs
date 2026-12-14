@@ -349,20 +349,9 @@ impl Section {
         let Some(was) = self.face.take() else {
             return;
         };
-        let found = old.faces.get(was.face as usize).and_then(|face| {
-            let key = old.keys().into_iter().nth(face.node as usize)?;
-            let node = new.keys().iter().position(|k| *k == key)? as u32;
-            let kind = std::mem::discriminant(&face.surface);
-            let same = new.faces.iter().zip(0u32..).filter_map(|(f, i)| {
-                let like = f.node == node && std::mem::discriminant(&f.surface) == kind;
-                let zero = offset_along(&f.surface, self.normal).filter(|_| like)?;
-                Some((f, i, zero))
-            });
-            let away = |zero: f64| (zero - was.zero).abs();
-            same.min_by(|a, b| away(a.2).total_cmp(&away(b.2)))
-        });
-        match found {
-            Some((face, index, zero)) => {
+        match find_again(old, new, was.face, self.normal) {
+            Some((index, zero)) => {
+                let face = &new.faces[index as usize];
                 self.face = Some(OnFace {
                     face: index,
                     zero,
@@ -393,6 +382,23 @@ impl Section {
                 self.offset <= a + hair || self.offset >= b - hair
             })
     }
+}
+
+/// The face of the next build that one of the last has become, and the offset of the plane with
+/// this normal along it: made by the same step, of the same kind, and of several the one that moved
+/// least.
+pub fn find_again(old: &Scene, new: &Scene, face: u32, normal: V) -> Option<(u32, f64)> {
+    let face = old.faces.get(face as usize)?;
+    let before = offset_along(&face.surface, normal)?;
+    let key = old.keys().into_iter().nth(face.node as usize)?;
+    let node = new.keys().iter().position(|k| *k == key)? as u32;
+    let kind = std::mem::discriminant(&face.surface);
+    let same = new.faces.iter().zip(0u32..).filter_map(|(f, i)| {
+        let like = f.node == node && std::mem::discriminant(&f.surface) == kind;
+        Some((i, offset_along(&f.surface, normal).filter(|_| like)?))
+    });
+    let away = |zero: f64| (zero - before).abs();
+    same.min_by(|a, b| away(a.1).total_cmp(&away(b.1)))
 }
 
 /// From `point` to the eye; in a parallel view towards the user.
@@ -435,7 +441,7 @@ fn plane_of(s: &Surface, eye: V) -> Result<(V, f64, bool), Ask> {
 }
 
 /// The offset of a plane with this normal along a face, if it can go along it.
-fn offset_along(s: &Surface, n: V) -> Option<f64> {
+pub fn offset_along(s: &Surface, n: V) -> Option<f64> {
     match s {
         Surface::Plane { origin, normal } => {
             (dot(*normal, n) > 1.0 - 1e-9).then(|| dot(*origin, n))

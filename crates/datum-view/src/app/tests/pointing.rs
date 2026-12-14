@@ -655,6 +655,84 @@ fn the_grid_is_put_through_a_point_or_on_a_face() {
     assert_eq!(name(&rig), "Top");
 }
 
+/// The demo machine with its plate `by` thicker.
+fn thicker(generation: u64, by: f64) -> Scene {
+    let mut s = demo::scene(generation);
+    let up = |p: &mut V| p[2] += if p[2] == 72.0 { by } else { 0.0 };
+    let m = &mut s.mesh;
+    for p in m.positions.iter_mut().chain(&mut m.edge_points) {
+        let mut q = p.map(f64::from);
+        up(&mut q);
+        *p = q.map(|x| x as f32);
+    }
+    m.edge_ends.iter_mut().flatten().for_each(up);
+    for f in &mut s.faces {
+        if let Surface::Plane { origin, .. } = &mut f.surface {
+            up(origin);
+        }
+    }
+    for e in &mut s.edges {
+        if let Curve::Circle { center, .. } = &mut e.curve {
+            up(center);
+        }
+    }
+    s
+}
+
+/// After a rebuild the grid is where the face is, or the corner it was put through, and the agent
+/// is told that place.
+#[test]
+fn a_grid_moves_with_what_it_was_put_on() {
+    use crate::app::measure::board::Ask;
+    for (ask, at, name, now) in [
+        (Ask::Face, [60.0, 70.0, 72.0], "On a face", "On a face"),
+        (Ask::Point, BACK, "Top at z 72.00", "Top at z 87.00"),
+        (
+            Ask::Point,
+            [45.0, 40.0, 72.0],
+            "Top at z 72.00",
+            "Top at z 87.00",
+        ),
+        (
+            Ask::Point,
+            [60.0, 70.0, 72.0],
+            "Top at z 72.00",
+            "Top at z 87.00",
+        ),
+    ] {
+        let mut rig = Rig::measuring();
+        rig.press("Snap to the grid");
+        rig.h.state_mut().measure.board.ask = Some(ask);
+        rig.settle();
+        rig.click(at);
+        let grid = |rig: &Rig| rig.app().look.grid.clone().expect("a grid");
+        assert_eq!(grid(&rig).name, name);
+        let before = grid(&rig).plane.origin;
+        // By more than the plate was thick: the corner nearest to the old one is another now.
+        rig.server.get().rebuilt(thicker(13, 15.0));
+        rig.settle();
+        let after = grid(&rig);
+        assert_eq!(after.name, now);
+        assert_eq!(after.plane.origin, [before[0], before[1], 87.0], "{at:?}");
+        rig.click([-20.0, 10.0, 87.0]);
+        rig.click([0.0, 0.0, 87.0]);
+        let scene = rig.app().scene.clone().unwrap();
+        let d = rig.app().measure.context(&scene, 0).unwrap();
+        let plane = d.ends[0].plane.as_ref().unwrap();
+        assert_eq!((plane.name.as_str(), plane.origin[2]), (now, 87.0));
+
+        // The step that made it is gone. The grid stays, and says where that is.
+        let mut other = thicker(14, 15.0);
+        for n in &mut other.nodes {
+            n.name = format!("new {}", n.name);
+        }
+        rig.server.get().rebuilt(other);
+        rig.settle();
+        assert_eq!(grid(&rig).name, "Top at z 87.00");
+        assert_eq!(grid(&rig).plane, after.plane);
+    }
+}
+
 /// Up from the plane: the key and a click say where, the next click how high.
 #[test]
 fn a_point_is_lifted_off_the_plane() {

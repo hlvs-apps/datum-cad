@@ -541,6 +541,7 @@ impl ViewerApp {
             self.look.hidden = tree::carried(&self.look.hidden, old, &scene);
             self.look.highlight = tree::carried(&self.look.highlight, old, &scene);
             self.section.rebuilt(old, &scene);
+            self.measure.board.rebuilt(old, &scene);
             let what = match (cleared, measured, self.draft.kept.is_empty()) {
                 (true, _, false) => " Your message still refers to what you picked before.",
                 (true, _, true) => " The selection was cleared.",

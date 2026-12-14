@@ -1,9 +1,11 @@
 //! The construction plane the user chose: where points in empty space lie.
 
-use datum_view_proto::{FreePlane, NamedView, SectionPlane};
+use datum_view_proto::{FreePlane, NamedView, Scene, SectionPlane, Surface};
 
 use super::super::geo::*;
+use super::super::section::{find_again, offset_along};
 use super::super::words;
+use crate::viewport::exact;
 use crate::viewport::plane::Plane;
 use crate::viewport::Grid;
 
@@ -12,8 +14,8 @@ pub enum Choice {
     /// The world plane that faces the user best.
     Auto,
     View(NamedView),
-    /// On a face that was clicked.
-    Face(Plane),
+    /// Along a flat face that was clicked, with this normal.
+    Face(V),
     /// Where the section is.
     Cut,
 }
@@ -27,6 +29,14 @@ pub enum Ask {
     FlatFace,
 }
 
+/// The face the origin lies on, to find it again in the next build.
+#[derive(Clone, Copy, Debug)]
+struct On {
+    face: u32,
+    /// All of the plane lies on it.
+    flat: bool,
+}
+
 #[derive(Debug)]
 pub struct Board {
     pub choice: Choice,
@@ -35,6 +45,7 @@ pub struct Board {
     origin: V,
     /// The geometry gave the origin. Else the user chose it, or it is from the mesh.
     given: bool,
+    on: Option<On>,
     cut: Option<SectionPlane>,
     /// Shown also while nothing is measured.
     pub always: bool,
@@ -48,6 +59,7 @@ impl Default for Board {
             auto: NamedView::Top,
             origin: [0.0; 3],
             given: true,
+            on: None,
             cut: None,
             always: false,
             ask: None,
@@ -92,29 +104,52 @@ impl Board {
         self.ask = None;
     }
 
-    /// The origin goes to this point; a plane on a face stays parallel to it.
-    pub fn through(&mut self, p: V, given: bool) {
+    /// The origin goes to this point of `face`; a plane on a face stays parallel to it.
+    pub fn through(&mut self, p: V, given: bool, face: Option<u32>) {
         self.ask = None;
         self.origin = p;
         self.given = given;
-        match &mut self.choice {
-            Choice::Face(plane) => plane.origin = p,
-            Choice::Cut => self.choice = Choice::Auto,
-            Choice::Auto | Choice::View(_) => {}
+        self.on = face.map(|face| On { face, flat: false });
+        if self.choice == Choice::Cut {
+            self.choice = Choice::Auto;
         }
     }
 
-    pub fn on_face(&mut self, normal: V, p: V, given: bool) {
-        self.ask = None;
-        self.origin = p;
-        self.given = given;
-        self.choice = Choice::Face(Plane::facing(normal, p));
+    /// On the face that was clicked at `p`, and it begins at the nearest corner, or else in the
+    /// middle of a circle on it: there its numbers mean something.
+    pub fn on_face(&mut self, scene: &Scene, face: Option<u32>, p: V) {
+        let surface = face.and_then(|f| Some(&scene.faces.get(f as usize)?.surface));
+        let (Some(face), Some(Surface::Plane { normal, .. })) = (face, surface) else {
+            self.ask = Some(Ask::FlatFace);
+            return;
+        };
+        let [corners, middles] = marks(scene, face);
+        let mark = nearest(&corners, p).or_else(|| nearest(&middles, p));
+        self.through(mark.unwrap_or(p), mark.is_some(), None);
+        self.on = Some(On { face, flat: true });
+        self.choice = Choice::Face(*normal);
+    }
+
+    /// Another build of the design. The plane moves with the face it lies on or begins at. Where
+    /// that is gone it stays, and is called by its place.
+    pub fn rebuilt(&mut self, old: &Scene, new: &Scene) {
+        let Some(on) = self.on.take() else {
+            return;
+        };
+        let Some((face, origin, marked)) = follow(old, new, on.face, self.origin) else {
+            self.given = false;
+            return;
+        };
+        self.origin = origin;
+        self.given &= marked;
+        self.on = Some(On { face, ..on });
     }
 
     pub fn home(&mut self) {
         self.ask = None;
         self.origin = [0.0; 3];
         self.given = true;
+        self.on = None;
         if matches!(self.choice, Choice::Face(_) | Choice::Cut) {
             self.choice = Choice::Auto;
         }
@@ -129,7 +164,7 @@ impl Board {
         let found = match (self.choice, self.cut) {
             (Choice::Auto, _) => view(self.auto),
             (Choice::View(v), _) => view(v),
-            (Choice::Face(plane), _) => Some(plane),
+            (Choice::Face(normal), _) => Some(Plane::facing(normal, self.origin)),
             (Choice::Cut, Some(cut)) => unit(cut.normal).map(|n| {
                 // The origin of the world, straight onto the cut.
                 Plane::facing(n, scale(n, cut.offset / len(cut.normal)))
@@ -145,14 +180,18 @@ impl Board {
 
     /// What to call it: `Top`, `Front at y 12.00`, `On a face`.
     pub fn name(&self) -> String {
+        let n = self.plane().normal();
         let view = match self.choice {
-            Choice::Auto => self.auto,
-            Choice::View(v) => v,
-            Choice::Face(_) => return "On a face".into(),
+            Choice::Auto => Some(self.auto),
+            Choice::View(v) => Some(v),
+            Choice::Face(_) if self.on.is_some_and(|on| on.flat) => return "On a face".into(),
+            Choice::Face(_) => side(n),
             Choice::Cut => return "On the cut".into(),
         };
+        let Some(view) = view else {
+            return format!("Through {}", words::point(self.origin));
+        };
         let name = view_name(view);
-        let n = self.plane().normal();
         let axis = (0..3).find(|k| n[*k].abs() > 0.5).unwrap_or(2);
         match self.origin[axis] {
             0.0 => name.into(),
@@ -179,4 +218,66 @@ impl Board {
             on_top: !self.is_home(),
         }
     }
+}
+
+/// The standard view that has a plane with this normal.
+fn side(n: V) -> Option<NamedView> {
+    use NamedView::*;
+    let has = |view: &NamedView| {
+        let plane = Plane::of_view(*view, [0.0; 3]);
+        plane.is_some_and(|p| dot(p.normal(), n) > 1.0 - 1e-9)
+    };
+    [Top, Bottom, Front, Back, Right, Left]
+        .into_iter()
+        .find(has)
+}
+
+/// The corners of a face, and the middles of the circles around it and in it.
+fn marks(scene: &Scene, face: u32) -> [Vec<V>; 2] {
+    let around = || {
+        (0u32..)
+            .zip(&scene.edges)
+            .filter(|(_, e)| e.faces.contains(&face))
+            .map(|(i, _)| i)
+    };
+    [
+        around()
+            .filter_map(|e| exact::ends_of(scene, e))
+            .flatten()
+            .collect(),
+        around()
+            .filter_map(|e| Some(exact::circle_of(scene, e)?.center))
+            .collect(),
+    ]
+}
+
+fn nearest(points: &[V], p: V) -> Option<V> {
+    let far = |q: &&V| len(sub(**q, p));
+    points
+        .iter()
+        .min_by(|a, b| far(a).total_cmp(&far(b)))
+        .copied()
+}
+
+/// Where a point of a face is in the next build: its face there, the place, and whether that is a
+/// corner or a middle as before.
+fn follow(old: &Scene, new: &Scene, face: u32, p: V) -> Option<(u32, V, bool)> {
+    let surface = &old.faces.get(face as usize)?.surface;
+    let normal = match surface {
+        Surface::Plane { normal, .. } => *normal,
+        Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. } => across(*axis),
+        _ => return None,
+    };
+    let (there, zero) = find_again(old, new, face, normal)?;
+    let by = zero - offset_along(surface, normal)?;
+    let moved = add(p, scale(normal, by));
+    for (before, now) in marks(old, face).iter().zip(marks(new, there)) {
+        if let Some(i) = before.iter().position(|q| len(sub(*q, p)) < 1e-6) {
+            // As many as before: then they are the same ones, however far they moved.
+            let same = now.get(i).filter(|_| now.len() == before.len());
+            let now = same.copied().or_else(|| nearest(&now, moved));
+            return Some((there, now.unwrap_or(moved), now.is_some()));
+        }
+    }
+    Some((there, moved, false))
 }

@@ -15,7 +15,7 @@ mod things;
 
 use datum_view_proto::{
     Answer, MeasureContext, MeasureKind, MeasuredEnd, Measurement, Query, QueryError, Scene,
-    SnapKind, Surface, Target,
+    SnapKind, Target,
 };
 
 use self::board::{Ask, Board};
@@ -25,7 +25,6 @@ pub use self::things::{target_of, Things};
 use super::geo::*;
 use super::selection::Pick;
 use super::words;
-use crate::viewport::exact;
 use crate::viewport::snap::{Aim, Snaps, Spot};
 use crate::viewport::{Dimension, Marked, Pointing, Shape};
 
@@ -259,11 +258,13 @@ impl Measure {
         match self.board.ask {
             Some(Ask::Point) => {
                 let p = self.place(scene, spot, None);
-                self.board.through(p.at, p.is_given());
+                let face = spot.caught.face.filter(|_| !spot.is_cut());
+                self.board.through(p.at, p.is_given(), face);
                 return;
             }
             Some(Ask::Face | Ask::FlatFace) => {
-                self.put_on_face(scene, spot);
+                let face = spot.caught.face.filter(|_| !spot.is_cut());
+                self.board.on_face(scene, face, spot.at);
                 return;
             }
             None => {}
@@ -308,32 +309,6 @@ impl Measure {
     fn place(&self, scene: &Scene, spot: &Spot, rail: Option<Rail>) -> Point {
         let rail = spot.line.map(|l| rail.unwrap_or(Rail::Axis(l.dir)));
         Point::new(scene, spot, rail, self.from(), self.board.free())
-    }
-
-    /// The grid goes on the face that was clicked, and begins at its nearest corner, or else in
-    /// the middle of a circle on it: there its numbers mean something.
-    fn put_on_face(&mut self, scene: &Scene, spot: &Spot) {
-        let face = spot.caught.face.filter(|_| !spot.is_cut());
-        let surface = face.and_then(|f| Some(&scene.faces.get(f as usize)?.surface));
-        let (Some(face), Some(Surface::Plane { normal, .. })) = (face, surface) else {
-            self.board.ask = Some(Ask::FlatFace);
-            return;
-        };
-        let around = || {
-            (0u32..)
-                .zip(&scene.edges)
-                .filter(|(_, e)| e.faces.contains(&face))
-        };
-        let far = |p: &V| len(sub(*p, spot.at));
-        let nearest = |a: V, b: V| if far(&b) < far(&a) { b } else { a };
-        let corners = around()
-            .filter_map(|(e, _)| exact::ends_of(scene, e))
-            .flatten();
-        let middles = around().filter_map(|(e, _)| Some(exact::circle_of(scene, e)?.center));
-        let origin = corners.reduce(nearest).or_else(|| middles.reduce(nearest));
-        let given = origin.is_some();
-        self.board
-            .on_face(*normal, origin.unwrap_or(spot.at), given);
     }
 
     /// What is open is done: kept when it is enough for a number, else dropped.
