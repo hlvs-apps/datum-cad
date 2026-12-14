@@ -55,10 +55,12 @@ pub fn build(crates: &Path) -> Result<(), String> {
 
     let bindgen_version = check_bindgen_versions(&workspace.join("Cargo.lock"))?;
     check_target_installed()?;
-    let wasm = compile(workspace, &target_dir(&out_dir))?;
+    let wasm = compile(workspace, &target_dir(&out_dir, workspace))?;
+    // Read once: what is hashed is what is bound, whatever another build writes there now.
+    let module = std::fs::read(&wasm).map_err(|e| failed("read", &wasm, &e))?;
 
     let pages = out_dir.join("viewer");
-    bindgen(&wasm, &bindgen_version, &pages)?;
+    bindgen(module, &bindgen_version, &pages)?;
     for name in PAGES {
         std::fs::copy(page(name), pages.join(name)).map_err(|e| failed("copy", &page(name), &e))?;
     }
@@ -124,7 +126,10 @@ fn check_target_installed() -> Result<(), String> {
 /// One folder for every profile and feature set of `datum-cli`, so `cargo check`, a debug and
 /// a release build share one compiled viewer. It is never the folder this build itself is
 /// in: cargo holds that one's lock until we return.
-fn target_dir(out_dir: &Path) -> PathBuf {
+///
+/// And one for each checkout, also where several share a target folder: cargo tells them
+/// apart only by the times of their files, and took the viewer of one for the other's.
+fn target_dir(out_dir: &Path, workspace: &Path) -> PathBuf {
     out_dir
         .ancestors()
         // <target folder>/<profile>/build/<one or two folders of this package>/out
@@ -132,6 +137,7 @@ fn target_dir(out_dir: &Path) -> PathBuf {
         .and_then(|build| build.parent()?.parent())
         .unwrap_or(out_dir)
         .join("viewer-wasm")
+        .join(hash([workspace.as_os_str().as_encoded_bytes()]))
 }
 
 fn compile(workspace: &Path, target_dir: &Path) -> Result<PathBuf, String> {
@@ -178,8 +184,7 @@ fn compile(workspace: &Path, target_dir: &Path) -> Result<PathBuf, String> {
 
 /// Skipped when `out` already comes from this module: the script also runs after every edit
 /// of datum-core, and wasm-bindgen in a debug build takes 2 s.
-fn bindgen(wasm: &Path, version: &str, out: &Path) -> Result<(), String> {
-    let module = std::fs::read(wasm).map_err(|e| failed("read", wasm, &e))?;
+fn bindgen(module: Vec<u8>, version: &str, out: &Path) -> Result<(), String> {
     let source = [
         &include_bytes!("build_viewer.rs")[..],
         version.as_bytes(),
@@ -187,7 +192,7 @@ fn bindgen(wasm: &Path, version: &str, out: &Path) -> Result<(), String> {
     ];
     make_once(out, &hash(source), |out| {
         wasm_bindgen_cli_support::Bindgen::new()
-            .input_path(wasm)
+            .input_bytes("datum_view", module)
             // The script fetches the module from beside itself.
             .omit_default_module_path(false)
             .typescript(false)
