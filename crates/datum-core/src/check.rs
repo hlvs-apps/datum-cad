@@ -62,8 +62,9 @@ pub fn check_design(design: &Design) -> CheckResult {
     check_design_for_roots(design, root)
 }
 
-/// Check a compiled entry against its explicit deliverable roots.
-pub(crate) fn check_design_for_roots(
+/// Check a compiled entry, or a part function evaluated at given values, against its explicit
+/// deliverable roots.
+pub fn check_design_for_roots(
     design: &Design,
     roots: impl IntoIterator<Item = ShapeId>,
 ) -> CheckResult {

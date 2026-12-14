@@ -1244,6 +1244,24 @@ fn run_configure(
         return ExitCode::FAILURE;
     }
 
+    // The values have to satisfy the part as `datum check` would judge it: its `require` and
+    // `ensure` statements and its connections. Nothing calls the wrapper yet, so the
+    // compile-check below never evaluates the part at these values.
+    let broken: Vec<datum_core::Diagnostic> =
+        datum_core::check::check_design_for_roots(&cfg.design, cfg.root)
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.severity == datum_core::Severity::Error)
+            .collect();
+    if !broken.is_empty() {
+        eprint!("{}", render_all_mapped(&broken, &sources));
+        eprintln!(
+            "error: `{}` fails its own checks at these values; no wrapper was written",
+            target.callee
+        );
+        return ExitCode::FAILURE;
+    }
+
     let text = render_wrapper(&model, &pinned);
 
     // A `-o` that already exists and is NOT one of our generated wrappers is a

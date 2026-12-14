@@ -4217,7 +4217,9 @@ measured failure — not a false alarm.
   part function, discover its tunable args, and (headless) write a Go-style pinned wrapper.
   **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0476` the wrapper does not
   compile against the original, `E0477` a bad `--set`, `E0478` a **required** param with no value);
-  **1** if the source is rejected or a parameter **default fails to evaluate** (its real spanned E-code);
+  **1** if the source is rejected, a parameter **default fails to evaluate**, or the part fails its own
+  checks at the given values (a `require`: `E0402`, an `ensure`: `E0403`, a connection), each with its
+  real spanned E-code and no wrapper written;
   **0** on a written wrapper. A **derived** default (one that references an earlier param) is left
   live/unpinned in the wrapper unless the user pins it via `--set`, so editing a driver keeps its
   dependents following.

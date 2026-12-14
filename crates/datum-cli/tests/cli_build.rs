@@ -2181,6 +2181,74 @@ fn configure_required_param_without_a_value_is_e0478() {
 }
 
 #[test]
+fn configure_headless_refuses_values_the_part_rejects() {
+    let dir = std::env::temp_dir().join("datum_cli_configure_rejected_values");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.datum"),
+        "fn main() { process fdm; emit funnel(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("funnel.datum"),
+        "struct Bore { d: Length, fit: FitClass }
+struct Shaft { d: Length, fit: FitClass }
+fn pin_of(d: Length) -> Solid {
+    let body = cylinder(d, 6mm, datum_z());
+    provide(body.outer, Shaft { d: d, fit: s6 });
+    return body;
+}
+fn funnel(mouth: Length = 120mm, wall: Length = 3mm, pin: Length = 8mm) -> Part {
+    require(mouth <= 180mm);
+    ensure(wall == 3mm);
+    let ring = bore_hole(cylinder(mouth, 20mm, datum_z()), 8mm, datum_z());
+    provide(ring.inner, Bore { d: 8mm, fit: H7 });
+    let p = pin_of(pin);
+    connect(ring.inner, p.outer);
+    return assembly(ring, p);
+}
+",
+    )
+    .unwrap();
+    let out = dir.join("w.datum");
+    let configure = |set: &str| {
+        Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(["configure", dir.to_str().unwrap(), "-o"])
+            .args([out.to_str().unwrap(), "--headless", "--set", set])
+            .output()
+            .expect("run datum configure")
+    };
+
+    // Each broken value: the check's own code at its own line, exit 1, nothing written.
+    for (set, code, line) in [
+        ("mouth=500mm", "E0402", "funnel.datum:9:"),
+        ("wall=4mm", "E0403", "funnel.datum:10:"),
+        ("pin=9mm", "E0407", "funnel.datum:14:"),
+    ] {
+        let rejected = configure(set);
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert_eq!(rejected.status.code(), Some(1), "{set}: {stderr}");
+        assert!(stderr.contains(code), "{set}: {stderr}");
+        assert!(
+            stderr.contains(line) && stderr.contains("no wrapper was written"),
+            "{set}: {stderr}"
+        );
+        assert!(rejected.stdout.is_empty(), "{set}: no OK line");
+        assert!(!out.exists(), "{set}: nothing is written");
+    }
+
+    // A value the part accepts is written, and a rejected one leaves that wrapper alone.
+    let accepted = configure("mouth=150mm");
+    assert_eq!(accepted.status.code(), Some(0));
+    let wrapper = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(wrapper.contains("mouth: 150mm,"), "{wrapper}");
+    assert_eq!(configure("mouth=500mm").status.code(), Some(1));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), wrapper);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn configure_unknown_fn_is_usage_error() {
     let out = std::env::temp_dir().join("datum_cli_cfg_badfn.datum");
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
