@@ -1454,9 +1454,22 @@ async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
     let agent = Agent::new().await;
     agent.put("query.sh", "answer");
     agent.put("numbers.datum", "pub fn t() -> Length { return 5mm; }\n");
-    let files = json!([agent.design(), agent.dir.path().join("numbers.datum")]);
-    let read = format!("echo '{files}' > \"$out/sources.json\"");
-    agent.build(&format!("{read}; good"));
+    // What the real child says it has read.
+    let reads = || {
+        let file = |path: PathBuf| {
+            let on_disk = std::fs::metadata(&path).unwrap();
+            let modified = on_disk.modified().unwrap();
+            let modified = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
+            let number = std::os::unix::fs::MetadataExt::ino(&on_disk);
+            let modified = modified.as_nanos() as u64;
+            let stamp = json!({"size": on_disk.len(), "modified": modified, "number": number});
+            json!({"path": path, "stamp": stamp})
+        };
+        let numbers = agent.dir.path().join("numbers.datum");
+        let sources = json!({"files": [file(agent.design()), file(numbers)], "folders": []});
+        format!("echo '{sources}' > \"$out/sources.json\"")
+    };
+    agent.build(&format!("{}; good", reads()));
     let (mut tab, _) = agent.open().await;
     assert!(!agent.stale().await.0);
 
@@ -1472,6 +1485,7 @@ async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
     );
 
     // An import that only holds numbers makes no shape, so no shape names it.
+    agent.build(&format!("{}; good", reads()));
     tab.say(&ClientMsg::Reload).await;
     tab.built(3).await;
     assert!(!agent.stale().await.0);
@@ -1485,7 +1499,8 @@ async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
     // A build fails, the source is repaired, and the next build runs: all that time the scene
     // is from before the mistake.
     agent.build(&format!(
-        "{read}; echo '[]' > \"$out/diagnostics.json\"; exit 1"
+        "{}; echo '[]' > \"$out/diagnostics.json\"; exit 1",
+        reads()
     ));
     agent.refused("show", json!({})).await;
     let (_, said) = agent.stale().await;
@@ -1505,6 +1520,56 @@ async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
         said.starts_with("STALE: the last build failed") && said.contains("build is running"),
         "{said}"
     );
+    agent.close().await;
+}
+
+/// A backup put back has an older time than the build, and a new file in the folder was never
+/// read: both make another design than the one on screen.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_old_after_a_backup_is_put_back_or_a_file_is_added() {
+    let agent = Agent::with(false, false).await;
+    let source = |width: &str| {
+        format!(
+            "fn main() {{ process fdm; emit plate(); }}\n\
+             fn plate(w: Length = {width}) -> Solid {{ return box(w, w, w); }}\n"
+        )
+    };
+    agent.put("plate.datum.bak", source("10mm"));
+    agent.put("plate.datum", source("77mm"));
+    let there = |name: &str| agent.dir.path().join(name);
+    agent.ok("open", json!({"design": agent.design()})).await;
+    assert!(!agent.stale().await.0);
+    std::fs::rename(there("plate.datum.bak"), agent.design()).unwrap();
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: plate.datum was changed"), "{said}");
+
+    agent.ok("show", json!({})).await;
+    assert!(!agent.stale().await.0);
+    agent.put("more.datum", "fn more() {}\n");
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: more.datum was changed"), "{said}");
+    agent.ok("show", json!({})).await;
+    assert!(!agent.stale().await.0);
+
+    // The panel's own file is no part of the design.
+    let open = json!({"design": agent.design(), "function": "plate"});
+    let (_, data) = agent.ok("open", open).await;
+    let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+    tab.say(&ClientMsg::SaveParams).await;
+    tab.until(|m| match m {
+        ServerMsg::ParamsSaved { .. } => Some(()),
+        ServerMsg::Failed { why, .. } => panic!("{why}"),
+        _ => None,
+    })
+    .await;
+    assert!(!agent.stale().await.0);
+
+    // A folder of designs that have nothing to do with each other: one more changes none.
+    agent.put("other.datum", source("5mm"));
+    agent.ok("open", json!({"design": agent.design()})).await;
+    agent.put("third.datum", source("6mm"));
+    assert!(!agent.stale().await.0);
     agent.close().await;
 }
 

@@ -247,8 +247,9 @@ its height above that are said instead, or what it is level with. `user_view` dr
 with a white rim.
 
 An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
-file and `datum.toml` count too) was changed after the last build, or the last build failed. Call
-`show` first if that matters.
+file and `datum.toml` count too) is not the one the last build read, also when an older version was
+put back, a `.datum` file was added to a module folder, or the last build failed. Call `show` first
+if that matters.
 
 `open(design, function)` shows one part function alone and gives the user a panel to try its
 parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for

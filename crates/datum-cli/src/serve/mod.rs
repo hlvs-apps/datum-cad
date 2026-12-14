@@ -32,7 +32,7 @@ mod panel;
 mod query;
 mod render;
 mod session;
-mod sources;
+pub(crate) mod sources;
 #[cfg(all(test, unix))]
 mod tests;
 mod workdir;

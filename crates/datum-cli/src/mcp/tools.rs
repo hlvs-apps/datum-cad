@@ -922,7 +922,7 @@ async fn changed(sources: Option<Arc<Sources>>, design: &Path) -> Option<String>
     let (sources, design) = (sources?, design.to_path_buf());
     tokio::task::spawn_blocking(move || {
         let file = sources.changed()?;
-        let shown = file.strip_prefix(folder(&design)).unwrap_or(file);
+        let shown = file.strip_prefix(folder(&design)).unwrap_or(&file);
         Some(shown.display().to_string())
     })
     .await

@@ -3,6 +3,7 @@
 use super::*;
 use crate::serve::build::{Built, Finished, Outcome};
 use crate::serve::session::{Cmd, Ended, Session};
+use crate::serve::sources::{Folder, Source};
 use crate::serve::workdir::Workdir;
 use datum_view_proto::{Diagnostic, Trigger};
 
@@ -107,10 +108,7 @@ async fn a_result_that_comes_after_a_newer_request_is_dropped() {
                     seconds: 0.0,
                     dir: std::sync::Arc::new(files.generation(generation).unwrap()),
                 })),
-                sources: Sources {
-                    started: std::time::SystemTime::now(),
-                    files: Vec::new(),
-                },
+                sources: Sources::default(),
             },
             reading: None,
         }))
@@ -207,8 +205,15 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     let import = bench.path("import.datum");
     std::fs::write(&import, "").unwrap();
     let list = |files: &[&Path]| {
-        let files = serde_json::to_string(files).unwrap();
-        format!("echo '{files}' > \"$out/sources.json\"; ")
+        let sources = Sources {
+            files: files.iter().map(|f| Source::now(f)).collect(),
+            folders: Vec::new(),
+        };
+        let sources = serde_json::to_string(&sources).unwrap();
+        format!("echo '{sources}' > \"$out/sources.json\"; ")
+    };
+    let paths = |sources: &Sources| -> Vec<PathBuf> {
+        sources.files.iter().map(|f| f.path.clone()).collect()
     };
     let fails = format!(
         "{}echo '[]' > \"$out/diagnostics.json\"; exit 1",
@@ -218,7 +223,7 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     bench.show().await;
     let status = || async { bench.session.status().await.unwrap() };
     let shown_from = status().await.shown_from.unwrap();
-    assert_eq!(shown_from.files, [design.clone(), import]);
+    assert_eq!(paths(&shown_from), [design.clone(), import]);
     assert_eq!(status().await.finished_from.unwrap(), shown_from);
 
     bench.build(&fails);
@@ -231,8 +236,7 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     let after = status().await;
     assert_eq!(after.shown_from.unwrap(), shown_from);
     let tried = after.finished_from.unwrap();
-    assert_eq!(tried.files, [design]);
-    assert!(tried.started > shown_from.started);
+    assert_eq!(paths(&tried), [design]);
 
     let gate = bench.pause_point("gate");
     bench.build("meet gate; kill -SEGV $$");
@@ -246,6 +250,45 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     // Replaces the crash or comes after it: either way this one is good.
     bench.build("good");
     assert!(!bench.show().await.status.stale());
+}
+
+/// Every way a file can become another one, the time going back included.
+#[test]
+fn a_change_of_a_source_is_seen_whatever_its_time_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let put = |name: &str, text: &str| std::fs::write(file(name), text).unwrap();
+    let aged = |name: &str| {
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let file = File::options().write(true).open(file(name)).unwrap();
+        file.set_modified(hour_ago).unwrap();
+    };
+    put("a.datum", "w = 77mm");
+    put("a.bak", "w = 10mm");
+    aged("a.bak");
+    let read = || Sources {
+        files: vec![Source::read_as(&file("a.datum"), "w = 77mm")],
+        folders: vec![Folder {
+            path: dir.path().to_path_buf(),
+            known: vec!["a.datum".into(), "tuned.gen.datum".into()],
+        }],
+    };
+    let built = read();
+    assert_eq!(built.changed(), None);
+    // Neither the panel's own file nor one the loader would not take is a source.
+    put("tuned.gen.datum", "");
+    put("notes.txt", "");
+    assert_eq!(built.changed(), None);
+    put("b.datum", "");
+    assert_eq!(built.changed(), Some(file("b.datum")));
+    std::fs::remove_file(file("b.datum")).unwrap();
+
+    std::fs::rename(file("a.bak"), file("a.datum")).unwrap();
+    assert_eq!(built.changed(), Some(file("a.datum")));
+    // Put back while the build was still reading: what it lists is not what it has read.
+    assert_eq!(read().changed(), Some(file("a.datum")));
+    std::fs::remove_file(file("a.datum")).unwrap();
+    assert_eq!(built.changed(), Some(file("a.datum")));
 }
 
 /// What a build child starts must not outlive it: not when the build is replaced, and not when

@@ -564,19 +564,16 @@ impl Session {
 
     /// Start building the design as it is now; whatever was building is replaced.
     fn build(&mut self, trigger: Trigger) -> Result<u64, SessionError> {
-        let started = SystemTime::now();
         let design = self.design.clone().ok_or(SessionError::NoDesign)?;
+        // Before anything of it is read, so no edit from here on is missed.
+        let sources = Sources::of_design(&design);
         let replaced = self.stop_build();
         self.status.generation += 1;
         let generation = self.status.generation;
         tracing::info!(generation, ?trigger, replaced, "build started");
-        let of_design = || Sources {
-            started,
-            files: vec![design.clone()],
-        };
         if !design.exists() {
             let path = design.display().to_string();
-            self.finish(BuildState::SourceMissing { path }, of_design().into());
+            self.finish(BuildState::SourceMissing { path }, sources.into());
             return Ok(generation);
         }
         let dir = match self.workdir.generation(generation) {
@@ -588,7 +585,7 @@ impl Session {
                     status,
                     stderr_tail: String::new(),
                 };
-                self.finish(state, of_design().into());
+                self.finish(state, sources.into());
                 return Ok(generation);
             }
         };
@@ -600,7 +597,7 @@ impl Session {
             part: None,
             timeout: self.cfg.build_timeout,
             generation,
-            started,
+            sources,
             dir,
         };
         let panel = self.panel.as_ref().map(|p| p.job(&design));

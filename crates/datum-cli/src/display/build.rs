@@ -6,7 +6,7 @@
 //! back instead of built again. An assembly is shown SOLVED, with its bolts, nuts and
 //! springs, by the planner `datum assembly -o` and `datum draw` use.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -32,6 +32,7 @@ use datum_view_proto::{BBox, Curve, Diagnostic, Edge, Face, NodeRole, Scene, Sur
 use super::protocol::Summary;
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, joined, Tree};
+use crate::serve::sources::{name, Folder, Source, Sources};
 
 /// What to build.
 #[derive(Clone, Debug, Default)]
@@ -228,24 +229,75 @@ pub(crate) struct Compiled {
 
 impl Compiled {
     /// Every file the build depends on, absolute: what the loader read, and the STEP and STL
-    /// files the kernel will.
-    pub(crate) fn files(&self) -> Vec<PathBuf> {
-        let read = self.source.files.iter().map(|f| &f.path);
+    /// files the kernel will. Ask before the kernel runs. `beside`: the `.datum` files that lay
+    /// beside the design before it was read.
+    pub(crate) fn sources(
+        &self,
+        design: &Path,
+        beside: &[PathBuf],
+        wrapper: Option<&Path>,
+    ) -> Sources {
+        let absolute = |path: &Path| std::path::absolute(path).ok().map(|p| clean(&p));
+        let mut files = Vec::new();
+        // The `.datum` files by folder, and the folders that are modules.
+        let mut read: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+        let mut modules = BTreeSet::new();
+        if design.is_dir() {
+            modules.extend(absolute(design));
+        }
+        for file in &self.source.files {
+            let Some(path) = absolute(Path::new(&file.path)) else {
+                continue;
+            };
+            let (from, to) = (file.start, file.start + file.len);
+            let text = self.source.text.get(from..to).unwrap_or_default();
+            if let (Some(folder), Some("datum")) =
+                (path.parent(), path.extension().and_then(|e| e.to_str()))
+            {
+                let known = read.entry(folder.to_path_buf()).or_default();
+                known.push(name(&path));
+                // A folder that is imported is read whole.
+                for item in &datum_core::parser::parse_source(text).program {
+                    if let Item::Import(import) = item {
+                        let imported = absolute(&folder.join(&import.path.node));
+                        modules.extend(imported.filter(|path| path.is_dir()));
+                    }
+                }
+            }
+            files.push(Source::read_as(&path, text));
+        }
         let imported = self.program.iter().filter_map(|item| match item {
             Item::ImportGeometry(d) => Some(&d.path.node),
             Item::ImportAssembly(d) => Some(&d.path.node),
             _ => None,
         });
-        let mut files: Vec<PathBuf> = read
-            .chain(imported)
-            .filter_map(|path| std::path::absolute(path).ok())
-            .map(|path| clean(&path))
-            // A missing one is an error of this build, not a file that could change.
-            .filter(|path| path.is_file())
-            .collect();
-        files.sort();
-        files.dedup();
-        files
+        let imported = imported.filter_map(|path| absolute(Path::new(path)));
+        files.extend(imported.map(|path| Source::now(&path)));
+        // A missing one is an error of this build, not a file that could change.
+        files.retain(|file| file.path.is_file());
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files.dedup_by(|a, b| a.path == b.path);
+
+        // What the panel saves is no part of the design.
+        if let Some(wrapper) = wrapper.and_then(absolute) {
+            if let Some(known) = wrapper.parent().and_then(|folder| read.get_mut(folder)) {
+                known.push(name(&wrapper));
+            }
+        }
+        // A design that is one file was read as a module when all files beside it were.
+        if let Some(folder) = absolute(design).as_deref().and_then(Path::parent) {
+            let known = read.get(folder);
+            let whole = |known: &Vec<String>| beside.iter().all(|f| known.contains(&name(f)));
+            if !design.is_dir() && known.is_some_and(whole) {
+                modules.insert(folder.to_path_buf());
+            }
+        }
+        read.retain(|folder, _| modules.contains(folder));
+        let folder = |(path, known)| Folder { path, known };
+        Sources {
+            files,
+            folders: read.into_iter().map(folder).collect(),
+        }
     }
 }
 
