@@ -222,6 +222,10 @@ The client starts it and ends it with the session. One server shows one design a
 Measure instead of judging a picture. `render` gives every part one flat colour and a legend with
 names and source lines; sizes and gaps are not to be read off it.
 
+A build can warn that a part cannot be shown (`E0471`), or that an assembly is shown without its
+bolts, nuts and springs. `measure` then refuses that part and every group it belongs to and names
+what is missing, because the numbers would be those of the rest. Measure the other parts one by one.
+
 `user_view(message_id)` gives one picture per thing the user selected, in the order of the clicks,
 each from their camera at that click and with their cut; for a message without a selection one
 picture of their view. What they measured on a build that none of these shows has a picture of its
@@ -876,12 +880,15 @@ with it). Give concurrent containerised gates distinct displays — `xvfb-run -n
   rewrite — it must stay byte-identical except a reviewed intended-change list.
 - **Export bytes golden** — `crates/datum-cli/tests/cli_export_bytes_golden.rs` pins the
   SHA-256 of every file `datum export` writes for every example, with the geometry cache
-  empty and filled. The first line of the snapshot is the OpenCASCADE version: if that moved
-  too, the kernel is the likely cause. After an INTENDED change:
+  empty and filled. The bytes depend on the kernel, so there is one snapshot per
+  OpenCASCADE version (`golden/snapshots/export_bytes_occt_<version>.snap`; recorded: 7.9.2).
+  With any other version (the containerised gate's 7.9.3) the test only compares the two
+  runs, passes, and prints `NOT CHECKED` with the command that records a snapshot. After an
+  INTENDED change:
 
   ```sh
   INSTA_UPDATE=always cargo test -p datum-cli --test cli_export_bytes_golden
-  git diff crates/datum-cli/tests/golden/snapshots/export_bytes.snap
+  git diff crates/datum-cli/tests/golden/snapshots/export_bytes_occt_7.9.2.snap
   ```
 - **`docs/ERRORS.md` sync** — `cargo test -p datum-core errors_doc_sync` (see
   the *Every emitted code is documented* invariant below).

@@ -35,10 +35,12 @@ pub(crate) struct Tree<'a> {
     heads: Vec<Option<ShapeId>>,
     /// Where a shape below a node went. Faces and the expansion find their node here.
     below: BTreeMap<(u32, ShapeId, Option<u32>), u32>,
-    chains: Vec<Vec<BuildStep>>,
     /// Nodes each shape expands to.
     sizes: Vec<u64>,
     part_names: BTreeSet<String>,
+    /// The shapes whose chain was written out.
+    #[cfg(test)]
+    spelled: std::cell::RefCell<BTreeSet<ShapeId>>,
 }
 
 impl<'a> Tree<'a> {
@@ -57,14 +59,19 @@ impl<'a> Tree<'a> {
             heads: vec![None; nodes.len()],
             nodes,
             below: BTreeMap::new(),
-            chains: design
-                .shapes
-                .iter()
-                .map(|s| design.build_chain(s.id))
-                .collect(),
             sizes: expanded_sizes(design),
             part_names,
+            #[cfg(test)]
+            spelled: Default::default(),
         }
+    }
+
+    /// The build chain of `shape`, written out. Only for a shape that gets a node: a small
+    /// source can build thousands of shapes below thousands of steps each.
+    fn chain(&self, shape: ShapeId) -> Vec<BuildStep> {
+        #[cfg(test)]
+        self.spelled.borrow_mut().insert(shape);
+        self.design.build_chain(shape)
     }
 
     pub(crate) fn design(&self) -> &'a Design {
@@ -112,7 +119,7 @@ impl<'a> Tree<'a> {
         let role = self.part_role(shape);
         let (kind, source) = self.kind_and_source(shape);
         let node = self.add_part(parent, role, name, kind, source);
-        self.nodes[node as usize].chain = self.places.chain(&self.chains[shape.0]);
+        self.nodes[node as usize].chain = self.places.chain(&self.chain(shape));
         self.heads[node as usize] = Some(shape);
         node
     }
@@ -192,7 +199,8 @@ impl<'a> Tree<'a> {
 
     fn add_step(&mut self, parent: u32, above: ShapeId, shape: ShapeId, copy: Option<u32>) -> u32 {
         let (kind, source) = self.kind_and_source(shape);
-        let name = self.feature_name(shape);
+        let chain = self.chain(shape);
+        let name = self.name_in(shape, &chain);
         if self.nodes[parent as usize].role == NodeRole::Group {
             let name = self
                 .member_name(above, shape)
@@ -202,10 +210,7 @@ impl<'a> Tree<'a> {
             self.nodes[node as usize].copy = copy;
             return node;
         }
-        let chain = match self.chains.get(shape.0) {
-            Some(steps) => self.places.chain(steps),
-            None => Vec::new(),
-        };
+        let chain = self.places.chain(&chain);
         let node = self.push(Node {
             parent: Some(parent),
             role: NodeRole::Feature,
@@ -235,10 +240,9 @@ impl<'a> Tree<'a> {
             return false;
         };
         // The same text run twice (a helper, a loop) is two things: the chains tell.
-        if s.span.is_empty() || self.chains[above.0] != self.chains[shape.0] {
-            return false;
-        }
-        s.span == a.span || (self.is_move(above) && contains(a.span, s.span))
+        !s.span.is_empty()
+            && (s.span == a.span || (self.is_move(above) && contains(a.span, s.span)))
+            && self.design.same_build_chain(above, shape)
     }
 
     fn is_move(&self, shape: ShapeId) -> bool {
@@ -295,8 +299,12 @@ impl<'a> Tree<'a> {
 
     /// The name the source gives `shape`, if any.
     pub(crate) fn feature_name(&self, shape: ShapeId) -> Option<String> {
+        self.name_in(shape, &self.chain(shape))
+    }
+
+    fn name_in(&self, shape: ShapeId, chain: &[BuildStep]) -> Option<String> {
         let s = self.design.shapes.get(shape.0)?;
-        self.names.of_shape(s.span, &self.chains[shape.0])
+        self.names.of_shape(s.span, chain)
     }
 }
 
@@ -355,8 +363,8 @@ mod tests {
     use super::*;
     use datum_core::diag::SourceMap;
 
-    /// The tree of the first `emit`, one node a line: name, builder, copy, source line.
-    fn outline(source: &str) -> String {
+    /// The finished tree of the first `emit`.
+    fn with_tree<R>(source: &str, look: impl FnOnce(&Tree) -> R) -> R {
         let r = datum_core::pipeline::compile(source);
         assert!(r.accepted(), "{:?}", r.diagnostics);
         let design = r.design.expect("a design");
@@ -367,7 +375,15 @@ mod tests {
         let mut tree = Tree::new(&design, &names, places, Vec::new(), BTreeSet::new());
         let top = tree.add_shape_part(None, root, &r.emits[0].name);
         tree.expand(top, root);
-        let (nodes, _) = tree.into_nodes();
+        look(&tree)
+    }
+
+    /// The tree of the first `emit`, one node a line: name, builder, copy, source line.
+    fn outline(source: &str) -> String {
+        with_tree(source, |tree| outline_of(&tree.nodes))
+    }
+
+    fn outline_of(nodes: &[Node]) -> String {
         let depth = |mut i: usize| {
             let mut d = 0;
             while let Some(p) = nodes[i].parent {
@@ -436,6 +452,45 @@ row (linear_pattern) :5
   peg (cylinder) #2 :4
 "
         );
+    }
+
+    /// A small source can build thousands of shapes below thousands of steps each.
+    #[test]
+    fn only_a_shape_with_a_node_has_its_chain_written_out() {
+        let source = "fn deep(k: Count) -> Solid {
+                if k == 0 {
+                    let unused = [box(1mm, 1mm, 1mm) for i in 0..50];
+                    return move(cylinder(6mm, 9mm, datum_z()), 1mm, 0mm, 0mm);
+                }
+                for a in 0..1 { for b in 0..1 { return deep(k - 1); } }
+                return box(1mm, 1mm, 1mm);
+            }
+            fn main() { process fdm; emit fuse(deep(20), box(3mm, 3mm, 3mm)); }";
+        with_tree(source, |tree| {
+            assert_eq!(
+                outline_of(&tree.nodes),
+                "\
+fuse (fuse) :9
+  deep (cylinder) :4
+  box (box) :9
+"
+            );
+            assert_eq!(tree.nodes[1].chain.len(), 61, "21 calls and 40 passes");
+            let kinds: Vec<&ShapeKind> = (tree.spelled.borrow().iter())
+                .map(|s| &tree.design.shapes[s.0].kind)
+                .collect();
+            assert!(
+                matches!(
+                    kinds[..],
+                    [
+                        ShapeKind::Translate { .. },
+                        ShapeKind::Box { .. },
+                        ShapeKind::Fuse
+                    ]
+                ),
+                "{kinds:?}"
+            );
+        });
     }
 
     #[test]

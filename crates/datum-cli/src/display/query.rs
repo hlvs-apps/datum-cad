@@ -15,7 +15,7 @@ use datum_view_proto::{
 
 use super::build::{Body, Built};
 use super::math::{cross, dot, norm, sub};
-use super::protocol::{SavedBody, BODIES_FILE, SCENE_FILE};
+use super::protocol::{Missing, SavedBody, BODIES_FILE, MISSING_FILE, SCENE_FILE};
 use super::tree::joined;
 use crate::inspect::MAX_COORDINATE_MM;
 
@@ -33,6 +33,7 @@ const BOX_SLACK: f64 = 1e-3;
 pub(crate) struct Exact {
     pub scene: Scene,
     bodies: Vec<Body>,
+    pub missing: Vec<Missing>,
     pub backend: datum_occt::OcctBackend,
     /// The solids of each body with their runs of scene faces, once something asked.
     solids: Vec<Option<Vec<Solid>>>,
@@ -66,16 +67,22 @@ enum Direction {
 
 impl From<Built> for Exact {
     fn from(b: Built) -> Self {
-        Exact::new(b.scene, b.bodies, b.backend)
+        Exact::new(b.scene, b.bodies, b.missing, b.backend)
     }
 }
 
 impl Exact {
-    fn new(scene: Scene, bodies: Vec<Body>, backend: datum_occt::OcctBackend) -> Self {
+    fn new(
+        scene: Scene,
+        bodies: Vec<Body>,
+        missing: Vec<Missing>,
+        backend: datum_occt::OcctBackend,
+    ) -> Self {
         Exact {
             solids: vec![None; bodies.len()],
             scene,
             bodies,
+            missing,
             backend,
         }
     }
@@ -90,6 +97,8 @@ impl Exact {
             .map_err(|e| format!("cannot read `{}`: {e}", dir.join(SCENE_FILE).display()))?;
         let saved: Vec<SavedBody> = serde_json::from_slice(&read(BODIES_FILE)?)
             .map_err(|e| format!("cannot read `{}`: {e}", dir.join(BODIES_FILE).display()))?;
+        let missing: Vec<Missing> = serde_json::from_slice(&read(MISSING_FILE)?)
+            .map_err(|e| format!("cannot read `{}`: {e}", dir.join(MISSING_FILE).display()))?;
         let mut backend = datum_occt::OcctBackend::new();
         let mut bodies = Vec::with_capacity(saved.len());
         for b in saved {
@@ -104,7 +113,7 @@ impl Exact {
                 edges: b.edges[0]..b.edges[1],
             });
         }
-        Ok(Exact::new(scene, bodies, backend))
+        Ok(Exact::new(scene, bodies, missing, backend))
     }
 
     pub(crate) fn answer(&mut self, query: &Query) -> Result<Answer, QueryError> {
@@ -275,6 +284,7 @@ impl Exact {
                 })
             }
             Target::Node { node } => {
+                self.check_whole(node)?;
                 if let Some(face) = self.only_face(node)? {
                     // A bore is one face: its diameter is what the user clicked it for.
                     return self.size(Target::Face { face });
@@ -419,7 +429,7 @@ impl Exact {
                 bbox: None,
             }],
             Target::Node { node } => {
-                self.check_node(node)?;
+                self.check_whole(node)?;
                 let mut out = Vec::new();
                 for i in 0..self.bodies.len() {
                     let body = self.bodies[i].clone();
@@ -453,26 +463,26 @@ impl Exact {
 
     /// The nearest pair, nearest boxes first so most pairs need no kernel call.
     fn closest(&mut self, from: &[Piece], to: &[Piece]) -> GeometryResult<ClosestPoints> {
-        let mut pairs: Vec<(f64, usize, usize)> = Vec::with_capacity(from.len() * to.len());
-        for (i, a) in from.iter().enumerate() {
-            for (k, b) in to.iter().enumerate() {
-                let least = match (&a.bbox, &b.bbox) {
-                    (Some(x), Some(y)) => gap(x, y) - BOX_SLACK,
-                    _ => 0.0,
-                };
-                pairs.push((least, i, k));
-            }
-        }
-        pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+        let boxes = |pieces: &[Piece]| pieces.iter().map(|p| p.bbox).collect::<Vec<_>>();
+        let (from_boxes, to_boxes) = (boxes(from), boxes(to));
         let mut best: Option<ClosestPoints> = None;
-        for (least, i, k) in pairs {
-            if best.is_some_and(|b| least >= b.distance) {
+        let mut last = None;
+        loop {
+            let within = best.map(|b| b.distance);
+            let pairs = nearest_pairs(&from_boxes, &to_boxes, last, within, PAIRS);
+            for &(least, i, k) in &pairs {
+                if best.is_some_and(|b| least >= b.distance) {
+                    break;
+                }
+                let c = self.backend.closest_points(from[i].shape, to[k].shape)?;
+                if best.is_none_or(|b| c.distance < b.distance) {
+                    best = Some(c);
+                }
+            }
+            if pairs.len() < PAIRS {
                 break;
             }
-            let c = self.backend.closest_points(from[i].shape, to[k].shape)?;
-            if best.is_none_or(|b| c.distance < b.distance) {
-                best = Some(c);
-            }
+            last = pairs.last().copied();
         }
         best.ok_or_else(|| GeometryError::new("there is nothing to measure"))
     }
@@ -705,6 +715,34 @@ impl Exact {
         Err(GeometryError::new(format!("the scene has no node {node}")))
     }
 
+    /// Refuses a node the scene does not have whole: its numbers would be those of the rest.
+    fn check_whole(&self, node: u32) -> GeometryResult<()> {
+        self.check_node(node)?;
+        let name = |i: u32| &self.scene.nodes[i as usize].name;
+        let lacks = |what: String| {
+            format!(
+                "`{}` cannot be measured as a whole: the numbers would be without {what}",
+                name(node)
+            )
+        };
+        let why = self.missing.iter().find_map(|m| match *m {
+            Missing::Part(part) if self.scene.is_below(node, part) => Some(format!(
+                "`{}` was built but could not be meshed, so nothing of it can be measured",
+                name(part)
+            )),
+            Missing::Part(part) if self.scene.is_below(part, node) => Some(lacks(format!(
+                "its part `{}`, which was built but could not be meshed",
+                name(part)
+            ))),
+            Missing::Hardware(group) if self.scene.is_below(group, node) => Some(lacks(format!(
+                "the bolts, nuts and springs of `{}`, which could not be placed",
+                name(group)
+            ))),
+            _ => None,
+        });
+        why.map_or(Ok(()), |why| Err(GeometryError::new(why)))
+    }
+
     fn scene_face(&self, face: u32) -> GeometryResult<&Face> {
         self.scene
             .faces
@@ -780,6 +818,52 @@ fn at(p: [f64; 3]) -> BBox {
     BBox { min: p, max: p }
 }
 
+/// The least two pieces can be apart by their boxes, and their places in the two lists.
+type Pair = (f64, usize, usize);
+
+/// How many pairs of pieces are looked at together. Two groups of 10 000 pieces make 10^8
+/// pairs (2.4 GB), and the first few usually decide.
+const PAIRS: usize = 1 << 16;
+
+/// The first `most` pairs in the order nearest boxes first, then as listed. Only those after
+/// `last` in that order, and only those that may be nearer than `within`.
+fn nearest_pairs(
+    from: &[Option<BBox>],
+    to: &[Option<BBox>],
+    last: Option<Pair>,
+    within: Option<f64>,
+    most: usize,
+) -> Vec<Pair> {
+    let order = |a: &Pair, b: &Pair| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2)));
+    let mut kept: Vec<Pair> = Vec::new();
+    // No pair after this one is among the first `most`.
+    let mut end: Option<Pair> = None;
+    for (i, a) in from.iter().enumerate() {
+        for (k, b) in to.iter().enumerate() {
+            let least = match (a, b) {
+                (Some(x), Some(y)) => gap(x, y) - BOX_SLACK,
+                _ => 0.0,
+            };
+            let pair = (least, i, k);
+            if within.is_some_and(|w| least >= w)
+                || last.is_some_and(|l| order(&pair, &l).is_le())
+                || end.is_some_and(|e| order(&pair, &e).is_gt())
+            {
+                continue;
+            }
+            kept.push(pair);
+            if kept.len() == 2 * most {
+                kept.select_nth_unstable_by(most - 1, order);
+                kept.truncate(most);
+                end = kept.last().copied();
+            }
+        }
+    }
+    kept.sort_unstable_by(order);
+    kept.truncate(most);
+    kept
+}
+
 /// The distance between two boxes, 0 when they touch.
 fn gap(a: &BBox, b: &BBox) -> f64 {
     (0..3)
@@ -806,4 +890,53 @@ fn rotated(p: [f64; 3], axis: [f64; 3], angle: f64) -> [f64; 3] {
     let side = cross(axis, p);
     let along = dot(axis, p) * (1.0 - c);
     std::array::from_fn(|i| p[i] * c + side[i] * s + axis[i] * along)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Boxes of one size in a row of rows, so many pairs are equally near.
+    fn boxes(n: usize, z: f64) -> Vec<Option<BBox>> {
+        (0..n)
+            .map(|i| {
+                let min = [3.0 * (i % 7) as f64, 3.0 * (i / 7) as f64, z];
+                // An edge has no box.
+                (i != 11).then(|| BBox {
+                    min,
+                    max: min.map(|v| v + 2.0),
+                })
+            })
+            .collect()
+    }
+
+    // The memory for two big groups: what is kept at once, not the number of pairs.
+    #[test]
+    fn pairs_come_in_the_same_order_however_few_are_kept() {
+        let (from, to) = (boxes(40, 0.0), boxes(30, 5.0));
+        let in_batches = |most: usize, within: Option<f64>| {
+            let mut all: Vec<Pair> = Vec::new();
+            loop {
+                let next = nearest_pairs(&from, &to, all.last().copied(), within, most);
+                assert!(next.len() <= most && next.capacity() <= 4 * most.max(4));
+                all.extend(&next);
+                if next.len() < most {
+                    return all;
+                }
+            }
+        };
+        let mut sorted: Vec<Pair> = Vec::new();
+        for (i, a) in from.iter().enumerate() {
+            for (k, b) in to.iter().enumerate() {
+                let boxes = a.as_ref().zip(b.as_ref());
+                sorted.push((boxes.map_or(0.0, |(x, y)| gap(x, y) - BOX_SLACK), i, k));
+            }
+        }
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+        for most in [1, 7, 100, 1200, 5000] {
+            assert_eq!(in_batches(most, None), sorted, "{most} at once");
+        }
+        let near = sorted.iter().filter(|p| p.0 < 4.0).copied();
+        assert_eq!(in_batches(7, Some(4.0)), near.collect::<Vec<_>>());
+    }
 }

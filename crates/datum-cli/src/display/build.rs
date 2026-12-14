@@ -29,7 +29,7 @@ use datum_core::{Severity, Span};
 use datum_occt::OcctBackend;
 use datum_view_proto::{BBox, Curve, Diagnostic, Edge, Face, NodeRole, Scene, Surface};
 
-use super::protocol::Summary;
+use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, joined, Tree};
 
@@ -57,6 +57,7 @@ pub(crate) struct Built {
     pub scene: Scene,
     pub summary: Summary,
     pub bodies: Vec<Body>,
+    pub missing: Vec<Missing>,
     pub backend: OcctBackend,
 }
 
@@ -100,6 +101,7 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
                     .map(|e| Emit {
                         name: e.name.clone(),
                         shape: e.shape,
+                        standard_part: e.standard_part,
                     })
                     .collect(),
                 program: r.program,
@@ -144,6 +146,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
                 ..Summary::default()
             },
             bodies: Vec::new(),
+            missing: Vec::new(),
             backend: OcctBackend::new(),
         }));
     }
@@ -172,6 +175,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         own_boxes: BTreeMap::new(),
         deflection: args.deflection,
         missing: Vec::new(),
+        unmeshed: Vec::new(),
     };
     let mut part_names = std::collections::BTreeSet::new();
     for emit in &compiled.emits {
@@ -194,14 +198,15 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         bodies,
         backend,
         own_boxes,
-        mut missing,
+        missing,
+        mut unmeshed,
         ..
     } = scene;
-    if bodies.is_empty() && !missing.is_empty() {
-        return Outcome::Rejected(places.diagnostics(&missing));
+    if bodies.is_empty() && !unmeshed.is_empty() {
+        return Outcome::Rejected(places.diagnostics(&unmeshed));
     }
-    (missing.iter_mut()).for_each(|d| d.severity = Severity::Warning);
-    warnings.extend(places.diagnostics(&missing));
+    (unmeshed.iter_mut()).for_each(|d| d.severity = Severity::Warning);
+    warnings.extend(places.diagnostics(&unmeshed));
     add_boxes(&mut scene.nodes, &own_boxes);
     let summary = Summary {
         triangles: scene.mesh.triangles.len() as u64,
@@ -214,6 +219,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         scene,
         summary,
         bodies,
+        missing,
         backend,
     }))
 }
@@ -253,6 +259,8 @@ struct Emit {
     name: String,
     /// `None`: a purchased part emitted on its own.
     shape: Option<ShapeId>,
+    /// Which one, in [`Design::standard_parts`].
+    standard_part: Option<usize>,
 }
 
 /// The parameter panel's build: one part function run with the pinned arguments, as `datum
@@ -307,22 +315,27 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
                     format!("requirement does not hold: {}", r.description),
                     r.span,
                 )
+                .with_code("E0402")
             }),
     );
     match eval.root {
         Some(root) => out.emits.push(Emit {
             name: function.to_string(),
             shape: Some(root),
+            standard_part: None,
         }),
         None if out
             .diagnostics
             .iter()
             .all(|d| d.severity != Severity::Error) =>
         {
-            out.diagnostics.push(datum_core::Diagnostic::error(
-                format!("`{function}` builds no solid to show"),
-                Span::new(0, 0),
-            ));
+            out.diagnostics.push(
+                datum_core::Diagnostic::error(
+                    format!("`{function}` builds no solid to show"),
+                    Span::new(0, 0),
+                )
+                .with_code("E0400"),
+            );
         }
         None => {}
     }
@@ -382,8 +395,9 @@ struct Assembling {
     /// The box of each node's own faces.
     own_boxes: BTreeMap<u32, BBox>,
     deflection: Option<f64>,
-    /// Bodies that were built but could not be meshed.
-    missing: Diagnostics,
+    missing: Vec<Missing>,
+    /// Why each [`Missing::Part`] is.
+    unmeshed: Diagnostics,
 }
 
 type Diagnostics = Vec<datum_core::Diagnostic>;
@@ -396,7 +410,7 @@ impl Assembling {
         emit: &Emit,
     ) -> Result<Diagnostics, Diagnostics> {
         let Some(root) = emit.shape else {
-            return self.add_purchased(tree);
+            return self.add_purchased(tree, emit);
         };
         let started = Stamp::now();
         let DeliverablePlan {
@@ -408,6 +422,7 @@ impl Assembling {
         } = plan_deliverable(tree.design(), root, &mut self.backend)?;
         note("display: build and place every body", started);
         warnings.extend(layout_warnings(tree.design(), &graph, &solved));
+        let no_hardware = !unplaced.is_empty();
         let shown = if graph.parts.len() > 1 {
             "the assembly is shown without its bolts, nuts and springs"
         } else {
@@ -420,6 +435,12 @@ impl Assembling {
         }));
         let display = member_display_names(tree.design(), &graph);
         let top = self.add_members(tree, emit, root, &display, plan.items.len() > plan.members);
+        // A single part is there whole, only its springs are not.
+        let whole = top.group.or_else(|| top.members.get(&root).copied());
+        let group = whole.filter(|n| tree.nodes[*n as usize].role == NodeRole::Group);
+        if let Some(group) = group.filter(|_| no_hardware) {
+            self.missing.push(Missing::Hardware(group));
+        }
         let mut new = Vec::with_capacity(plan.items.len());
         for (part, item) in graph.parts.iter().zip(&plan.items) {
             if let Some(&node) = top.members.get(&part.shape) {
@@ -469,8 +490,9 @@ impl Assembling {
     }
 
     /// A bolt or bearing emitted on its own.
-    fn add_purchased(&mut self, tree: &mut Tree) -> Result<Diagnostics, Diagnostics> {
-        let Some(part) = tree.design().standard_parts.last() else {
+    fn add_purchased(&mut self, tree: &mut Tree, emit: &Emit) -> Result<Diagnostics, Diagnostics> {
+        let parts = &tree.design().standard_parts;
+        let Some(part) = emit.standard_part.and_then(|i| parts.get(i)) else {
             return Ok(Vec::new());
         };
         let handle = lower_standard_part(part, &mut self.backend)
@@ -574,8 +596,7 @@ impl Assembling {
 
     /// Mesh `new` and add them to the scene, in order. All at once, because meshing is most
     /// of the wait for a big machine and the kernel does several bodies side by side.
-    /// One that cannot be meshed goes to [`Assembling::missing`], so a bad part does not hide
-    /// a machine.
+    /// One that cannot be meshed is noted as missing, so a bad part does not hide a machine.
     fn add_bodies(&mut self, tree: &mut Tree, new: Vec<NewBody>) -> Result<(), Diagnostics> {
         let span = |b: &NewBody| {
             b.made_from
@@ -597,10 +618,14 @@ impl Assembling {
                 Ok(mesh) => self.add_body(tree, body, mesh, span)?,
                 Err(e) => {
                     let name = &tree.nodes[body.node as usize].name;
-                    self.missing.push(datum_core::Diagnostic::error(
-                        format!("`{name}` cannot be shown: {}", e.message),
-                        span,
-                    ));
+                    self.missing.push(Missing::Part(body.node));
+                    self.unmeshed.push(
+                        datum_core::Diagnostic::error(
+                            format!("`{name}` cannot be shown: {}", e.message),
+                            span,
+                        )
+                        .with_code("E0471"),
+                    );
                 }
             }
         }
@@ -658,7 +683,7 @@ impl Assembling {
         }
         let first_edge = self.scene.edges.len() as u32;
         self.add_mesh(&mesh, first_face)
-            .map_err(|why| vec![datum_core::Diagnostic::error(why, span)])?;
+            .map_err(|why| vec![datum_core::Diagnostic::error(why, span).with_code("E0471")])?;
         self.bodies.push(Body {
             node,
             handle,

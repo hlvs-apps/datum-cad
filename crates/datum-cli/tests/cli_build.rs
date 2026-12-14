@@ -636,6 +636,44 @@ fn build_exports_the_emitted_shape_not_a_trailing_shape() {
 }
 
 #[test]
+fn an_emitted_purchased_part_is_exported_and_drawn_not_a_later_one() {
+    let design = |after: &str| {
+        let path = unique_tmp("datum_cli_purchased", "datum");
+        let source = format!(
+            "fn bearing() -> StandardPart {{ return ball_bearing(608); }}\n\
+             fn main() {{ process fdm; emit bearing();{after} }}\n"
+        );
+        std::fs::write(&path, source).expect("write the design");
+        path
+    };
+    let (alone, followed) = (design(""), design(" let s = cap_screw(M8, 20);"));
+    for (verb, ext) in [("build", "stl"), ("draw", "svg")] {
+        let [want, got] = [&alone, &followed].map(|path| {
+            let out = unique_tmp("datum_cli_purchased", ext);
+            let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+                .arg(verb)
+                .arg(path)
+                .arg("-o")
+                .arg(&out)
+                .output()
+                .expect("run datum");
+            let err = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{verb}: {err}");
+            let file = std::fs::read(&out).expect("the file");
+            let _ = std::fs::remove_file(&out);
+            file
+        });
+        assert!(
+            want == got,
+            "`datum {verb}` wrote the screw, not the bearing"
+        );
+    }
+    for path in [alone, followed] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
 fn build_multiple_emits_with_one_output_is_a_usage_error_exit_two() {
     // BUG D2: TWO emits and a single `-o` must NOT silently pick one — it is a usage
     // error (exit 2) telling the user to disambiguate. No file is written.

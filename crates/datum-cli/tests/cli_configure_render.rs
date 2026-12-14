@@ -173,6 +173,7 @@ fn values_the_part_forbids_draw_nothing() {
         err.contains("requirement does not hold: base_thick < channel_thick"),
         "{err}"
     );
+    assert!(err.contains("E0402"), "{err}");
     assert!(err.contains("cabinet_hinge_mount.datum:"), "{err}");
     assert_eq!(
         std::fs::read_dir(dir.path()).expect("folder").count(),

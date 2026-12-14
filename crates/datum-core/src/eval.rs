@@ -80,7 +80,9 @@ pub struct EvalResult {
 }
 
 /// A build deliverable declared by `emit <expr>;` in `fn main`.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// `Debug` is implemented by hand (below) because the golden IR snapshots freeze its text.
+#[derive(Clone, PartialEq)]
 pub struct EmittedDeliverable {
     /// A short, deterministic name for the deliverable — the emitted call's
     /// callee function name (`gear_pair`), or a structural fallback.
@@ -100,8 +102,40 @@ pub struct EmittedDeliverable {
     /// envelope). Lowering this id with [`crate::geom::lower_shape_to`] produces the
     /// exact deliverable the program declared.
     pub shape: Option<ShapeId>,
+    /// The index into [`Design::standard_parts`] of the PURE purchased part the `emit`
+    /// declared; `None` for a made one ([`Self::shape`]). The design can hold other standard
+    /// parts, before this one and after it.
+    pub standard_part: Option<usize>,
     /// The source span of the `emit` statement (for diagnostics).
     pub span: Span,
+}
+
+impl EmittedDeliverable {
+    /// The purchased part this deliverable is, if it is one.
+    pub fn purchased<'d>(&self, design: &'d Design) -> Option<&'d crate::ir::StandardPart> {
+        design.standard_parts.get(self.standard_part?)
+    }
+}
+
+impl std::fmt::Debug for EmittedDeliverable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let EmittedDeliverable {
+            name,
+            process,
+            part,
+            shape,
+            // Not rendered, so the golden dump of a purchased deliverable stays the same.
+            standard_part: _,
+            span,
+        } = self;
+        f.debug_struct("EmittedDeliverable")
+            .field("name", name)
+            .field("process", process)
+            .field("part", part)
+            .field("shape", shape)
+            .field("span", span)
+            .finish()
+    }
 }
 
 impl EvalResult {
@@ -2721,7 +2755,7 @@ impl<'a> Evaluator<'a> {
             Value::Shape(id) => self.check_part_process_consistent(*id, None, value.span())?,
             _ => {}
         }
-        let (process, part, shape) = match &v {
+        let (process, part, shape, standard_part) = match &v {
             Value::Part {
                 process,
                 part,
@@ -2730,9 +2764,10 @@ impl<'a> Evaluator<'a> {
                 process.clone().or_else(|| self.default_process.clone()),
                 *part,
                 Some(*shape),
+                None,
             ),
-            Value::Shape(id) => (self.default_process.clone(), None, Some(*id)),
-            Value::StandardPart(_) => (Some("purchased".to_string()), None, None),
+            Value::Shape(id) => (self.default_process.clone(), None, Some(*id), None),
+            Value::StandardPart(idx) => (Some("purchased".to_string()), None, None, Some(*idx)),
             other => {
                 self.fatal(
                     format!(
@@ -2752,6 +2787,7 @@ impl<'a> Evaluator<'a> {
                 process,
                 part,
                 shape,
+                standard_part,
                 span,
             });
         }

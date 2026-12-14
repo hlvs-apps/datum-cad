@@ -3375,9 +3375,9 @@ disambiguation.
 
 | code | meaning in **check** | meaning in **geom-lower** / **CLI export** |
 |---|---|---|
-| E0400 | `shape #a references non-existent shape #b` (dangling ref) | `no geometry to build: the design produced no solid shape` |
+| E0400 | `shape #a references non-existent shape #b` (dangling ref) | `no geometry to build: the design produced no solid shape`; (parameter panel) `` `f` builds no solid to show `` |
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
-| E0402 | `requirement `X` does not hold` (a `require(...)` is false) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
+| E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure` and the parameter panel say `requirement does not hold: X` | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
 | E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify` | a gear has `< 1` tooth / module or width `<= 0` / pressure angle not in (0°, 85°) / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B` | `bore_hole's blank is a construction datum, not a solid` |
@@ -3767,6 +3767,10 @@ disambiguation.
   `DATUM_XVFB` at an Xvfb executable, or set `DISPLAY` — or drop `--color` to emit the wireframe line
   drawing. (macOS renders through its own OpenGL and needs neither `DISPLAY` nor Xvfb; there the message
   names the GL failure itself.)
+  Also, in the viewer and in `datum draw --color-by`: **`` `<part>` cannot be shown: … ``** — the part was
+  built, but the kernel could not mesh it, so the picture is without it. A warning as long as anything else
+  is shown. **Fix:** change the step that made the bad faces (often a fillet almost as big as the part is
+  thick).
 - **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
   <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
   `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along

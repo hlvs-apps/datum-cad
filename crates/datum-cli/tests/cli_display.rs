@@ -435,6 +435,31 @@ fn main() {
 }
 
 #[test]
+fn every_purchased_emit_is_shown_as_itself() {
+    let s = show_source(
+        "\
+fn bearing() -> StandardPart { return ball_bearing(608); }
+fn screw() -> StandardPart { return cap_screw(M8, 20); }
+fn main() {
+    process fdm;
+    emit bearing();
+    emit screw();
+    let unused = plain_washer(M8);
+}
+",
+    );
+    s.check();
+    let shown: Vec<(&str, u32, f64)> = (s.scene.nodes.iter())
+        .map(|n| {
+            let b = n.bbox.expect("its box");
+            let line = n.source.as_ref().expect("its line").line;
+            (n.kind.as_str(), line, (b.max[0] - b.min[0]).round())
+        })
+        .collect();
+    assert_eq!(shown, [("608", 1, 22.0), ("M8x20", 2, 13.0)]);
+}
+
+#[test]
 fn what_cannot_be_placed_or_drawn_is_said_and_the_rest_is_shown() {
     // Holes of 6 mm under washers of 5 mm: the bolts have nothing to sit on.
     let source = std::fs::read_to_string(example("glued_assembly.datum")).expect("the example");
@@ -461,7 +486,81 @@ fn what_cannot_be_placed_or_drawn_is_said_and_the_rest_is_shown() {
     assert_eq!(s.summary.faces, 6);
     let why = s.summary.warnings.last().expect("why it is missing");
     assert!(why.message.contains("`fillet` cannot be shown"), "{why:?}");
+    assert_eq!(why.code.as_deref(), Some("E0471"));
     assert_eq!(why.source.as_ref().map(|s| s.excerpt.as_str()), Some(bad));
+}
+
+/// The numbers of a group are the whole group's or none: what could not be shown is in none of
+/// its faces.
+#[test]
+fn a_group_that_lacks_something_is_not_measured_as_if_it_were_whole() {
+    let refused = |s: &Shown, a: &str, b: Option<&str>| -> String {
+        let node = |name: &str| Target::Node { node: s.node(name) };
+        let (a, b) = (node(a), b.map(node));
+        match s.ask(&[Query::Measure { a, b }]).remove(0) {
+            Err(QueryError::Kernel { why }) => why,
+            other => panic!("{other:?}"),
+        }
+    };
+    let dir = Dir::new("lacking");
+    let path = dir.write(
+        "lacking.datum",
+        "\
+fn pair() -> Solid {
+    let post = box(9mm, 9mm, 9mm);
+    let bad = fillet(box(20mm, 20mm, 5mm), 4mm);
+    return union(post, bad);
+}
+fn main() { process fdm; emit pair(); let cube = box(1mm, 1mm, 1mm); emit cube; }
+",
+    );
+    let path = path.to_string_lossy().into_owned();
+    let s = show(&path, &[]);
+    for other in [None, Some("post"), Some("cube")] {
+        let why = refused(&s, "pair", other);
+        assert!(why.contains("`pair`") && why.contains("`bad`"), "{why}");
+    }
+    let why = refused(&s, "cube", Some("bad"));
+    assert!(why.starts_with("`bad` was built but"), "{why}");
+    // What is whole is measured as ever.
+    let post = Target::Node {
+        node: s.node("post"),
+    };
+    let size = s.measure(post, None);
+    assert!(size.volume.is_some_and(|v| near(v, 729.0)), "{size:?}");
+
+    // A picture is without it too.
+    let (png, legend) = (dir.join("p.png"), dir.join("p.json"));
+    let [png, legend] = [png, legend].map(|p| p.to_string_lossy().into_owned());
+    ok(&[
+        "draw",
+        &path,
+        "--color-by",
+        "part",
+        "-o",
+        &png,
+        "--legend",
+        &legend,
+    ]);
+    let legend: Legend =
+        serde_json::from_slice(&std::fs::read(&legend).expect("the legend")).expect("a legend");
+    assert_eq!(legend.not_visible, ["bad"]);
+
+    // The bolts have nothing to sit on, so the machine is shown without them.
+    let source = std::fs::read_to_string(example("glued_assembly.datum")).expect("the example");
+    let s = show_source(
+        &source
+            .replace("cap_screw(M2, 6))", "cap_screw(M2, 6), plain_washer(M2))")
+            .replace("2.4mm, 4.0mm", "6mm, 4.0mm"),
+    );
+    let machine = s.scene.nodes[0].name.clone();
+    let why = refused(&s, &machine, None);
+    assert!(why.contains("bolts, nuts and springs"), "{why}");
+    let part = (s.scene.nodes.iter().zip(0u32..))
+        .find(|(n, _)| n.role == NodeRole::Part)
+        .map(|(_, node)| Target::Node { node })
+        .expect("a part");
+    assert!(s.measure(part, None).volume.is_some());
 }
 
 #[test]
@@ -556,10 +655,6 @@ fn main() { process fdm; emit bar(length: 99mm); }
         let r = run(&args);
         (r.status.code(), text(&r.stderr))
     };
-    // A value the part itself forbids is the design's error.
-    let (code, err) = build(&["bar", "--set", "length=0.5mm"]);
-    assert_eq!(code, Some(1), "{err}");
-
     // The panel checked the function and its pins before. What is wrong with them now is an
     // edit of the source, not a crash of ours.
     let rejected = |more: &[&str]| -> Diagnostic {
@@ -571,6 +666,10 @@ fn main() { process fdm; emit bar(length: 99mm); }
         assert_eq!(all.len(), 1, "{all:?}");
         all.remove(0)
     };
+    // A value the part itself forbids is the design's error, with the code of `datum check`.
+    let d = rejected(&["bar", "--set", "length=0.5mm"]);
+    assert_eq!(d.code.as_deref(), Some("E0402"));
+    assert_eq!(d.source.expect("the require").line, 2);
     let d = rejected(&["bar", "--set", "length=3kg"]);
     assert_eq!(d.code.as_deref(), Some("E0477"));
     assert_eq!(d.source.expect("the function").line, 1);
@@ -583,6 +682,12 @@ fn main() { process fdm; emit bar(length: 99mm); }
         d.rendered
     );
     let edited = std::fs::read_to_string(&path).expect("the source");
+    dir.write(
+        "bar.datum",
+        &format!("{edited}fn bought() -> StandardPart {{ return cap_screw(M8, 20); }}\n"),
+    );
+    let d = rejected(&["bought"]);
+    assert_eq!(d.code.as_deref(), Some("E0400"));
     dir.write(
         "bar.datum",
         &edited.replace("width: Length = length / 2", "solid: Solid"),

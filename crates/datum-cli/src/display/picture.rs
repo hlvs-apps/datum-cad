@@ -15,7 +15,7 @@ use datum_view_proto::{BBox, CameraSpec, ColorBy, NamedView, NodeRole, Scene, Se
 
 use super::math::{cross, dot, norm};
 use super::paint::{hex, Canvas, Rgb, BACKGROUND, LINE, NOTHING, PALETTE};
-use super::protocol::{Legend, LegendEntry, LegendView, RenderSpec};
+use super::protocol::{Legend, LegendEntry, LegendView, Missing, RenderSpec};
 use super::query::{Exact, Solid};
 use super::tree::joined;
 
@@ -85,7 +85,7 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
         label(&mut canvas, t);
     }
 
-    let legend = legend(&exact.scene, spec, &tiles, &ranked, &color_of, &pixels);
+    let legend = legend(exact, spec, &tiles, &ranked, &color_of, &pixels);
     Ok(Picture { canvas, legend })
 }
 
@@ -196,13 +196,14 @@ fn owners(scene: &Scene, drawn: &Drawn, by: ColorBy) -> Vec<u32> {
 }
 
 fn legend(
-    scene: &Scene,
+    exact: &Exact,
     spec: &RenderSpec,
     tiles: &[Tile],
     ranked: &[(u32, u64)],
     color_of: &BTreeMap<u32, usize>,
     pixels: &BTreeMap<u32, u64>,
 ) -> Legend {
+    let scene = &exact.scene;
     let path = |node: u32| -> Vec<String> {
         (scene.path(node).iter())
             .map(|i| scene.nodes[*i as usize].name.clone())
@@ -255,7 +256,10 @@ fn legend(
             .collect(),
         ambiguous: entries.iter().any(|e| !e.same_color_as.is_empty()),
         not_visible: (scene.nodes.iter().zip(0u32..))
-            .filter(|(n, i)| n.role == NodeRole::Part && n.bbox.is_some() && !seen.contains(i))
+            .filter(|(n, i)| {
+                let there = n.bbox.is_some() || exact.missing.contains(&Missing::Part(*i));
+                n.role == NodeRole::Part && there && !seen.contains(i)
+            })
             .map(|(n, _)| n.name.clone())
             .collect(),
         entries,
