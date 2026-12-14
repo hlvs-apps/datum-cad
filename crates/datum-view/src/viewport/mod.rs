@@ -24,10 +24,12 @@
 //! | two fingers on a touch screen | move and zoom |
 //! | click on the view cube | look from that face, edge or corner |
 //! | drag on the view cube | turn around the middle of the picture |
+//! | drag on the arrow of the cut | move the plane; with Shift finely, Esc puts it back |
 //!
 //! Two fingers pressed on a touchpad are the right button, and so is Ctrl + the left one on a
 //! Mac. [`crate::scroll`] tells two fingers that are not pressed from a wheel.
 
+mod arrow;
 mod bvh;
 mod camera;
 mod gizmo;
@@ -47,6 +49,7 @@ mod demo;
 #[cfg(test)]
 mod tests;
 
+pub use arrow::{CutArrow, Pull, PullStep, Reading};
 pub use palette::{node_colors, palette_color};
 
 use std::collections::BTreeSet;
@@ -80,6 +83,8 @@ pub struct Look {
     pub color_by: ColorBy,
     /// The cut view, with filled caps in the colour of the cut part.
     pub section: Option<SectionPlane>,
+    /// With a `section`: the arrow to move it with.
+    pub arrow: Option<CutArrow>,
     /// The scene is older than the source: drawn greyed.
     pub stale: bool,
     /// Measurement lines and labels, drawn over everything.
@@ -87,6 +92,21 @@ pub struct Look {
     /// So many points along the upper edge are under the app's tools. Whatever is framed
     /// stays clear of them.
     pub covered: f32,
+}
+
+impl Look {
+    /// Whether the faces, edges and caps get the same colours and marks.
+    fn colors_like(&self, other: &Look) -> bool {
+        self.cuts_like(other)
+            && self.selected == other.selected
+            && self.hovered == other.hovered
+            && self.highlight == other.highlight
+            && self.color_by == other.color_by
+    }
+
+    fn cuts_like(&self, other: &Look) -> bool {
+        self.hidden == other.hidden && self.section == other.section
+    }
 }
 
 /// Something marked in the view.
@@ -148,6 +168,8 @@ pub struct ViewportOutput {
     pub click: Option<Click>,
     /// The user moved the camera this frame.
     pub camera_moved: bool,
+    /// The user has hold of the arrow on the cut plane. Then there is no hover and no click.
+    pub pull: Option<Pull>,
 }
 
 /// Zoom per point of scrolling. A notch of a wheel arrives as about 40 points natively and
@@ -183,6 +205,7 @@ pub struct Viewport {
     held: Option<Drag>,
     seen: Option<Seen>,
     hover: Option<Hovered>,
+    stand: arrow::Stand,
     /// The last picture's inputs; the picture is still good while they stay the same.
     drawn: Option<Shot>,
 }
@@ -255,6 +278,7 @@ impl Viewport {
             held: None,
             seen: None,
             hover: None,
+            stand: arrow::Stand::default(),
             drawn: None,
         }
     }
@@ -314,6 +338,18 @@ impl Viewport {
             self.framing = Framing::Done;
         }
         self.follow(rect, ui.ctx().content_rect(), look);
+        // The arrow comes before all else: this very picture shows the plane where it puts it.
+        let mut pulling = self.stand.held();
+        out.pull = self.pull(ui, &response, rect, look);
+        pulling |= self.stand.held();
+        let pulled = out.pull.zip(look.section).map(|(pull, plane)| Look {
+            section: Some(SectionPlane {
+                offset: pull.offset,
+                ..plane
+            }),
+            ..look.clone()
+        });
+        let look = pulled.as_ref().unwrap_or(look);
         self.look_at(look);
 
         let now = ui.input(|i| i.time);
@@ -370,13 +406,19 @@ impl Viewport {
         if let Some(keys) = pressed {
             self.ctrl_press = mac && keys.ctrl;
         }
-        out.camera_moved |= self.navigate(ui, &response, size, &at);
+        if pulling {
+            // A wheel that turns meanwhile is heard, and does nothing with a button held.
+            self.scroll(ui, None, size);
+        } else {
+            out.camera_moved |= self.navigate(ui, &response, size, &at);
+        }
+        self.place_arrow(ui, rect, size, look);
 
-        if response.clicked_by(PointerButton::Primary) && !self.ctrl_press {
+        let clicked = response.interact_pointer_pos().map(at);
+        let on_arrow = pulling || clicked.is_some_and(|p| self.stand.grabs(p));
+        if response.clicked_by(PointerButton::Primary) && !self.ctrl_press && !on_arrow {
             let modifiers = ui.input(|i| i.modifiers);
-            let hit = response
-                .interact_pointer_pos()
-                .and_then(|p| self.pick(at(p), size));
+            let hit = clicked.and_then(|p| self.pick(p, size));
             out.click = Some(Click {
                 hit,
                 alt: modifiers.alt,
@@ -389,6 +431,8 @@ impl Viewport {
 
         let moving = response.dragged() || self.motion.is_some() || self.gestures.touching();
         let pointer = response.hover_pos().filter(|_| zone.is_none() && !moving);
+        let over_arrow = pointer.is_some_and(|p| self.stand.grabs(at(p)));
+        let pointer = pointer.filter(|_| !over_arrow && !pulling);
         let before = self.hover.as_ref().and_then(|h| h.hit);
         match pointer {
             None => self.hover = None,
@@ -417,6 +461,7 @@ impl Viewport {
         let painter = ui.painter_at(rect);
         self.paint_picture(&painter, rect, dark, look.stale);
         self.paint_overlay(&painter, rect, size, dark, look);
+        self.paint_arrow(&painter, rect, look, over_arrow, dark);
         if let Some(area) = cube {
             gizmo::paint(&painter, &self.camera, area, dark, zone);
         }
@@ -554,13 +599,11 @@ impl Viewport {
         let Some(model) = &self.model else {
             return;
         };
-        if self.seen.as_ref().is_some_and(|s| s.look == *look) {
+        let before = self.seen.as_ref().map(|s| &s.look);
+        if before.is_some_and(|l| l.colors_like(look)) {
             return;
         }
-        let same_geometry = self
-            .seen
-            .as_ref()
-            .is_some_and(|s| s.look.hidden == look.hidden && s.look.section == look.section);
+        let same_geometry = before.is_some_and(|l| l.cuts_like(look));
         let (shown, section) = match self.seen.take() {
             Some(s) if same_geometry => (s.shown, s.section),
             _ => {

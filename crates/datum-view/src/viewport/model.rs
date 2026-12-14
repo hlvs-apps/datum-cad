@@ -31,6 +31,8 @@ pub struct Model {
     /// The solid a face belongs to, for the cut view: its part, or its topmost node when
     /// it is below no part.
     pub face_body: Vec<u32>,
+    /// The same for a node.
+    pub node_body: Vec<u32>,
     /// By node; empty for a node that is no body.
     pub body_box: Vec<Aabb>,
     pub pieces: Vec<Piece>,
@@ -81,11 +83,11 @@ impl Model {
             }
         }
 
-        let bodies = bodies(&scene);
+        let node_body = bodies(&scene);
         let face_body: Vec<u32> = scene
             .faces
             .iter()
-            .map(|f| bodies.get(f.node as usize).copied().unwrap_or(f.node))
+            .map(|f| node_body.get(f.node as usize).copied().unwrap_or(f.node))
             .collect();
         let mut body_box = vec![Aabb::EMPTY; scene.nodes.len()];
         for (f, b) in face_body.iter().enumerate() {
@@ -147,6 +149,7 @@ impl Model {
             face_start,
             face_box,
             face_body,
+            node_body,
             body_box,
             pieces,
             bounds,

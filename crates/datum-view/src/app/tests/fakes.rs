@@ -333,7 +333,7 @@ impl View {
                 shift: how.contains("shift"),
                 double: how.contains("double"),
             }),
-            camera_moved: false,
+            ..Default::default()
         });
     }
 }

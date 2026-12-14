@@ -6,8 +6,10 @@ mod demo;
 use std::sync::Arc;
 
 use datum_view::scroll::Scrolling;
-use datum_view::viewport::{Look, Marked, Snap, Viewport, ViewportOutput};
-use datum_view_proto::{Camera, NamedView, Scene};
+use datum_view::viewport::{
+    CutArrow, Look, Marked, Pull, PullStep, Reading, Snap, Viewport, ViewportOutput,
+};
+use datum_view_proto::{Camera, NamedView, Scene, SectionPlane};
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2};
 
 const SIZE: [f32; 2] = [800.0, 600.0];
@@ -23,6 +25,8 @@ struct Window {
     cursor: egui::CursorIcon,
     /// So much of the window's lower end is taken by something else.
     below: f32,
+    /// Pixels per point.
+    ratio: f32,
 }
 
 impl Window {
@@ -35,6 +39,7 @@ impl Window {
             repaint: false,
             cursor: egui::CursorIcon::Default,
             below: 0.0,
+            ratio: 1.0,
         }
     }
 
@@ -49,12 +54,14 @@ impl Window {
 
     fn frame(&mut self, events: Vec<Event>) -> ViewportOutput {
         self.time += 0.02;
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, SIZE.into())),
             time: Some(self.time),
             events,
             ..Default::default()
         };
+        (input.viewports.entry(egui::ViewportId::ROOT).or_default()).native_pixels_per_point =
+            Some(self.ratio);
         let mut out = ViewportOutput::default();
         let mut full = self.ctx.run_ui(input, |ui| {
             let mut rect = ui.max_rect();
@@ -776,4 +783,411 @@ fn a_look_with_indices_of_another_scene_is_survived() {
     let out = w.click(MIDDLE);
     let hit = out.click.unwrap().hit.unwrap();
     assert!(matches!(hit.snap, Snap::Face(_)));
+}
+
+// ---- the arrow of the cut ----------------------------------------------------------------
+
+/// The cube from the front, cut across `normal`. The arrow stands in the middle of the picture.
+fn cut_cube(normal: [f64; 3], offset: f64) -> Window {
+    let mut w = Window::with_cube();
+    w.look.section = Some(SectionPlane { normal, offset });
+    w.look.arrow = Some(CutArrow {
+        at: Some([0.0, -20.0, 0.0]),
+        node: None,
+        cut: 1,
+        reading: Reading {
+            zero: 0.0,
+            backwards: false,
+            before: "X ",
+            after: "",
+        },
+    });
+    w.settle();
+    w
+}
+
+impl Window {
+    /// A frame, and what the app does with the answer: the plane goes where the arrow put it.
+    fn pulled(&mut self, events: Vec<Event>) -> Option<Pull> {
+        let out = self.frame(events);
+        assert!(out.click.is_none() && out.hover.is_none() && !out.camera_moved);
+        if let (Some(pull), Some(plane)) = (out.pull, &mut self.look.section) {
+            plane.offset = pull.offset;
+        }
+        out.pull
+    }
+
+    fn take_arrow(&mut self, at: Pos2) {
+        self.pulled(vec![Event::PointerMoved(at)]);
+        let pull = self.pulled(vec![press(at, PointerButton::Primary, true)]);
+        assert_eq!(pull.expect("the arrow is there").step, PullStep::Held);
+    }
+
+    fn let_go(&mut self, at: Pos2) -> Pull {
+        let pull = self.pulled(vec![press(at, PointerButton::Primary, false)]);
+        assert_eq!(pull.unwrap().step, PullStep::LetGo);
+        pull.unwrap()
+    }
+
+    fn pull_arrow(&mut self, from: Pos2, by: egui::Vec2) -> f64 {
+        self.take_arrow(from);
+        for part in [0.01, 0.1, 0.5, 1.0] {
+            self.pulled(vec![Event::PointerMoved(from + by * part)]);
+        }
+        self.let_go(from + by).offset
+    }
+
+    fn offset(&self) -> f64 {
+        self.look.section.unwrap().offset
+    }
+
+    /// Where a point is seen, with the eye anywhere.
+    fn seen(&self, p: [f64; 3]) -> Pos2 {
+        let c = self.camera();
+        let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| a[k] - b[k]) };
+        let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
+        let b = back(&c);
+        let right = [
+            c.up[1] * b[2] - c.up[2] * b[1],
+            c.up[2] * b[0] - c.up[0] * b[2],
+            c.up[0] * b[1] - c.up[1] * b[0],
+        ];
+        let d = sub(p, c.target);
+        let mut scale = f64::from(SIZE[1]) / c.height;
+        if c.perspective {
+            let far = dot(sub(c.eye, c.target), b);
+            scale *= far / (far - dot(d, b));
+        }
+        MIDDLE
+            + vec2(
+                (dot(d, right) * scale) as f32,
+                (-dot(d, c.up) * scale) as f32,
+            )
+    }
+}
+
+const X: [f64; 3] = [1.0, 0.0, 0.0];
+
+/// The plane goes as far as the pointer along the arrow, whatever it does across it, and at every
+/// pixel ratio. Nothing else reacts (see `pulled`).
+#[test]
+fn pulling_the_arrow_moves_the_plane_with_the_pointer() {
+    for ratio in [1.0, 1.25, 2.0, 3.0] {
+        let mut w = cut_cube(X, 5.0);
+        w.ratio = ratio;
+        w.settle();
+        let before = w.camera();
+        let mm = before.height / f64::from(SIZE[1]);
+        let on = w.seen([5.0, -20.0, 0.0]) + vec2(40.0, 3.0);
+        let offset = w.pull_arrow(on, vec2(70.0, 45.0));
+        assert!(
+            (offset - (5.0 + 70.0 * mm)).abs() < 1e-3,
+            "{ratio}: {offset}"
+        );
+        assert_eq!(w.camera(), before);
+        // Where it is now it is taken again, and goes back.
+        let offset = w.pull_arrow(on + vec2(70.0, 0.0), vec2(-70.0, -20.0));
+        assert!((offset - 5.0).abs() < 1e-3, "{ratio}: {offset}");
+        // The other half is gone: the arrow points there and the plane still follows.
+        w.look.section = Some(SectionPlane {
+            normal: [-1.0, 0.0, 0.0],
+            offset: -5.0,
+        });
+        w.settle();
+        let on = w.seen([5.0, -20.0, 0.0]) - vec2(40.0, 3.0);
+        let offset = w.pull_arrow(on, vec2(-30.0, 0.0));
+        assert!((offset - (-5.0 + 30.0 * mm)).abs() < 1e-3, "{offset}");
+    }
+}
+
+/// Also where the arrow goes into the depth: what was grabbed is under the pointer.
+#[test]
+fn in_perspective_the_grabbed_point_stays_under_the_pointer() {
+    let mut w = cut_cube(X, 5.0);
+    let c = w.camera();
+    w.view.set_camera(Camera {
+        eye: [60.0, -90.0, 50.0],
+        perspective: true,
+        ..c
+    });
+    w.settle();
+    let foot = |offset: f64| [offset, -20.0, 0.0];
+    let dir = (w.seen(foot(6.0)) - w.seen(foot(5.0))).normalized();
+    let on = w.seen(foot(5.0)) + dir * 40.0;
+    w.take_arrow(on);
+    for way in [12.0, 80.0, 150.0, -90.0, -200.0] {
+        let offset = w
+            .pulled(vec![Event::PointerMoved(on + dir * way)])
+            .unwrap()
+            .offset;
+        // 40 points ahead of the foot it was grabbed, there the pointer still is.
+        let went = (w.seen(foot(offset)) - w.seen(foot(5.0))).dot(dir);
+        let grabbed = on + dir * way - w.seen(foot(offset));
+        assert!((went - way).abs() < 40.0, "{way}: {went}");
+        assert!(grabbed.dot(dir.rot90()).abs() < 0.1, "{grabbed:?}");
+        // The point of the line that was under it is what moves, so it is exact there.
+        let line = |p: Pos2| {
+            (0..4000)
+                .map(|i| f64::from(i) * 0.05 - 100.0)
+                .min_by(|a, b| {
+                    let off = |x: &f64| (w.seen(foot(*x)) - p).length();
+                    off(a).total_cmp(&off(b))
+                })
+        };
+        let (from, to) = (line(on).unwrap(), line(on + dir * way).unwrap());
+        assert!((offset - 5.0 - (to - from)).abs() < 0.11, "{way}: {offset}");
+    }
+    w.let_go(on - dir * 200.0);
+}
+
+/// Straight along the normal the arrow points down, as it does seen a little from above, and
+/// down is then to the user.
+#[test]
+fn seen_along_the_normal_up_and_down_move_the_plane() {
+    let mut w = cut_cube([0.0, -1.0, 0.0], 5.0);
+    let mm = w.camera().height / f64::from(SIZE[1]);
+    let on = w.seen([0.0, -5.0, 0.0]) + vec2(0.0, 30.0);
+    let offset = w.pull_arrow(on, vec2(25.0, 80.0));
+    assert!((offset - (5.0 + 80.0 * mm)).abs() < 1e-3, "{offset}");
+    let offset = w.pull_arrow(on, vec2(0.0, -60.0));
+    assert!((offset - (5.0 + 20.0 * mm)).abs() < 1e-3, "{offset}");
+}
+
+/// Ten times finer, and no jump when the key comes or goes on the way.
+#[test]
+fn shift_pulls_finely() {
+    let mut w = cut_cube(X, 5.0);
+    let before = w.camera();
+    let mm = before.height / f64::from(SIZE[1]);
+    let on = w.seen([5.0, -20.0, 0.0]) + vec2(40.0, 0.0);
+    w.take_arrow(on);
+    w.pulled(vec![Event::PointerMoved(on + vec2(50.0, 0.0))]);
+    w.pulled(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
+    assert!((w.offset() - (5.0 + 50.0 * mm)).abs() < 1e-3);
+    w.pulled(vec![Event::PointerMoved(on + vec2(90.0, 0.0))]);
+    assert!((w.offset() - (5.0 + 54.0 * mm)).abs() < 1e-3);
+    w.pulled(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    w.pulled(vec![Event::PointerMoved(on + vec2(80.0, 0.0))]);
+    assert!((w.offset() - (5.0 + 44.0 * mm)).abs() < 1e-3);
+    w.let_go(on + vec2(80.0, 0.0));
+
+    // Pressed from the start it is the arrow's too, and does not move the model.
+    w.pulled(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
+    let from = w.offset();
+    let offset = w.pull_arrow(on + vec2(44.0, 0.0), vec2(30.0, 0.0));
+    assert!((offset - (from + 3.0 * mm)).abs() < 1e-3);
+    assert_eq!(w.camera(), before);
+}
+
+#[test]
+fn esc_puts_the_plane_back_and_the_rest_of_that_drag_is_nothing() {
+    let mut w = cut_cube(X, 5.0);
+    let on = w.seen([5.0, -20.0, 0.0]) + vec2(40.0, 0.0);
+    w.take_arrow(on);
+    w.pulled(vec![Event::PointerMoved(on + vec2(90.0, 0.0))]);
+    assert!(w.offset() > 6.0);
+    let escape = Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let pull = w.pulled(vec![escape]).unwrap();
+    assert_eq!((pull.offset, pull.step), (5.0, PullStep::Back));
+    let end = on + vec2(10.0, 150.0);
+    assert_eq!(w.pulled(vec![Event::PointerMoved(end)]), None);
+    assert_eq!(
+        w.pulled(vec![press(end, PointerButton::Primary, false)]),
+        None
+    );
+    assert_eq!(w.offset(), 5.0);
+    // And the next one counts again.
+    assert!(w.pull_arrow(on, vec2(50.0, 0.0)) > 6.0);
+}
+
+/// The arrow is in front of the model: over it nothing is hovered, a click on it selects nothing
+/// and moves nothing, not even the plane. Right beside it the model is there again.
+#[test]
+fn the_arrow_comes_before_the_model() {
+    let mut w = cut_cube(X, 5.0);
+    let foot = w.seen([5.0, -20.0, 0.0]);
+    for at in [
+        vec2(0.0, 0.0),
+        vec2(40.0, 0.0),
+        vec2(60.0, 20.0),
+        vec2(82.0, -8.0),
+    ] {
+        w.cursor = egui::CursorIcon::Default;
+        assert_eq!(w.frame(vec![Event::PointerMoved(foot + at)]).hover, None);
+        assert_eq!(w.cursor, egui::CursorIcon::ResizeHorizontal, "{at:?}");
+        let out = w.click(foot + at);
+        assert_eq!(out.click, None);
+        assert_eq!(out.pull.map(|p| p.offset), Some(5.0));
+        // So fast that press and release come together.
+        let fast = [true, false].map(|down| press(foot + at, PointerButton::Primary, down));
+        let out = w.frame(fast.into());
+        assert_eq!((out.click, out.camera_moved), (None, false));
+        w.settle();
+    }
+    for at in [vec2(40.0, 30.0), vec2(-30.0, 0.0), vec2(40.0, -30.0)] {
+        let place = foot + at - vec2(60.0, 0.0) * f32::from(u8::from(at.x > 0.0));
+        let out = w.click(place);
+        assert!(out.click.unwrap().hit.is_some(), "{at:?}");
+        assert_eq!(out.pull, None);
+    }
+    // Without a cut there is no arrow.
+    w.look.section = None;
+    w.settle();
+    assert!(w.click(foot - vec2(5.0, 0.0)).click.unwrap().hit.is_some());
+}
+
+/// The other buttons do on the arrow what they do everywhere, and turning the model the arrow
+/// stays at its point of it.
+#[test]
+fn the_model_turns_with_the_arrow_on_it() {
+    let mut w = cut_cube(X, 5.0);
+    let on = w.seen([5.0, -20.0, 0.0]) + vec2(40.0, 0.0);
+    let out = w.drag(PointerButton::Secondary, on, vec2(-120.0, 50.0));
+    assert!(out.camera_moved && out.pull.is_none());
+    let foot = w.seen([5.0, -20.0, 0.0]);
+    let dir = (w.seen([6.0, -20.0, 0.0]) - foot).normalized();
+    assert!(w.pull_arrow(foot + dir * 30.0, dir * 60.0) > 6.0);
+    // On a Mac Ctrl makes the left button the right one, also here.
+    w.ctx.set_os(egui::os::OperatingSystem::Mac);
+    let offset = w.offset();
+    let on = w.seen([offset, -20.0, 0.0]) + dir * 30.0;
+    let before = back(&w.camera());
+    w.frame(vec![Event::PointerMoved(on)]);
+    for pressed in [true, false] {
+        let out = w.frame(vec![Event::PointerButton {
+            pos: on
+                + if pressed {
+                    vec2(0.0, 0.0)
+                } else {
+                    vec2(40.0, 9.0)
+                },
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::CTRL,
+        }]);
+        assert_eq!(out.pull, None);
+        w.frame(vec![Event::PointerMoved(on + vec2(40.0, 9.0))]);
+    }
+    assert_ne!(back(&w.camera()), before);
+}
+
+/// Out of the model, out of the picture: the arrow waits at the edge and brings the plane back.
+#[test]
+fn the_arrow_stays_within_reach() {
+    let mut w = cut_cube(X, 5.0);
+    let on = w.seen([5.0, -20.0, 0.0]) + vec2(40.0, 0.0);
+    let offset = w.pull_arrow(on, vec2(1500.0, 0.0));
+    let foot = w.seen([offset, -20.0, 0.0]);
+    assert!(offset > 40.0 && foot.x > SIZE[0], "{offset} {foot}");
+    w.settle();
+    // All of it is in the picture: the tip at the right edge.
+    let on = pos2(SIZE[0] - 40.0, foot.y);
+    assert!(w.pull_arrow(on, vec2(-400.0, 0.0)) < offset - 10.0);
+
+    // Zoomed in on something else, and from the other side.
+    for eye in [[0.0, -100.0, 0.0], [70.0, 70.0, 60.0]] {
+        let mut w = cut_cube(X, 5.0);
+        let c = w.camera();
+        w.view.set_camera(Camera {
+            eye: std::array::from_fn(|k| eye[k] + [300.0, 20.0, 300.0][k]),
+            target: [300.0, 20.0, 300.0],
+            ..c
+        });
+        w.settle();
+        let mut found = 0;
+        for x in (0..80).map(|i| i as f32 * 10.0) {
+            for y in (0..60).map(|i| i as f32 * 10.0) {
+                w.cursor = egui::CursorIcon::Default;
+                w.frame(vec![Event::PointerMoved(pos2(x, y))]);
+                let cube = x > 660.0 && y < 140.0;
+                found += usize::from(!cube && w.cursor != egui::CursorIcon::Default);
+            }
+        }
+        assert!(found > 20, "{eye:?}: {found}");
+    }
+}
+
+/// One finger takes the arrow without having been over it before, and a second one that touches
+/// the screen meanwhile moves nothing.
+#[test]
+fn a_finger_pulls_the_arrow() {
+    let mut w = cut_cube(X, 5.0);
+    let before = w.camera();
+    let touch = |finger: u64, phase, pos: Pos2| Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(finger),
+        phase,
+        pos,
+        force: None,
+    };
+    let on = w.seen([5.0, -20.0, 0.0]) + vec2(40.0, 12.0);
+    w.pulled(vec![
+        touch(0, egui::TouchPhase::Start, on),
+        Event::PointerMoved(on),
+        press(on, PointerButton::Primary, true),
+    ]);
+    w.pulled(vec![touch(1, egui::TouchPhase::Start, MIDDLE)]);
+    for i in 1..=5 {
+        let at = on + vec2(12.0, 4.0) * i as f32;
+        w.pulled(vec![
+            touch(0, egui::TouchPhase::Move, at),
+            Event::PointerMoved(at),
+            touch(
+                1,
+                egui::TouchPhase::Move,
+                MIDDLE - vec2(0.0, 9.0) * i as f32,
+            ),
+        ]);
+    }
+    let end = on + vec2(60.0, 20.0);
+    w.pulled(vec![
+        touch(0, egui::TouchPhase::End, end),
+        press(end, PointerButton::Primary, false),
+        Event::PointerGone,
+    ]);
+    let mm = before.height / f64::from(SIZE[1]);
+    assert!(
+        (w.offset() - (5.0 + 60.0 * mm)).abs() < 1e-3,
+        "{}",
+        w.offset()
+    );
+    assert_eq!(w.camera(), before);
+}
+
+/// A wheel turned while the arrow is held does nothing, and a plane the agent sets meanwhile is
+/// not dragged along.
+#[test]
+fn nothing_gets_into_the_way_of_a_pull() {
+    let mut w = cut_cube(X, 5.0);
+    let before = w.camera();
+    let on = w.seen([5.0, -20.0, 0.0]) + vec2(40.0, 0.0);
+    w.take_arrow(on);
+    w.pulled(vec![
+        Event::PointerMoved(on + vec2(30.0, 0.0)),
+        wheel(vec2(0.0, 2.0), Modifiers::NONE),
+    ]);
+    w.pulled(vec![fingers(vec2(0.0, 30.0), Modifiers::NONE)]);
+    assert_eq!(w.camera(), before);
+
+    let agents = SectionPlane {
+        normal: [0.0, 0.0, 1.0],
+        offset: 3.0,
+    };
+    w.look.section = Some(agents);
+    w.look.arrow.as_mut().unwrap().cut = 2;
+    for at in [60.0, 90.0] {
+        assert_eq!(
+            w.pulled(vec![Event::PointerMoved(on + vec2(at, 0.0))]),
+            None
+        );
+    }
+    let up = press(on + vec2(90.0, 0.0), PointerButton::Primary, false);
+    assert_eq!(w.pulled(vec![up]), None);
+    assert_eq!(w.look.section, Some(agents));
 }

@@ -440,3 +440,58 @@ fn perspective_and_an_empty_scene_are_drawn() {
     let middle = p.at(SIZE[0] / 2, SIZE[1] / 2).map(f64::from);
     assert!(differ(middle, background) < 4.0);
 }
+
+/// The arrow is drawn over the model, also where material is in front of its foot; as large in
+/// points at every pixel ratio; and it stands out from a selection in either theme.
+#[test]
+fn the_arrow_of_the_cut_is_seen_on_everything() {
+    use datum_view::viewport::{CutArrow, Reading};
+    for (dark, ratio) in [(false, 1.0), (true, 1.0), (false, 2.0), (true, 1.5)] {
+        let size = SIZE.map(|s| (s as f32 * ratio) as u32);
+        let mut screen = Headless::new(size, ratio, dark).unwrap_or_else(|e| panic!("{e}"));
+        let mut view = Viewport::new();
+        view.attach_gpu(screen.state.clone());
+        view.set_scene(Arc::new(parts()));
+        view.look_from(NamedView::Front, &[], &Look::default());
+        for selected in [vec![], vec![Marked::Node(2)]] {
+            let mut look = cut([1.0, 0.0, 0.0], 12.0);
+            look.selected = selected;
+            screen.settle(&mut view, &look);
+            let without = screen.settle(&mut view, &look);
+            // Within `right`, behind its front.
+            look.arrow = Some(CutArrow {
+                at: Some([12.0, 0.0, 10.0]),
+                node: None,
+                cut: 1,
+                reading: Reading {
+                    zero: 0.0,
+                    backwards: false,
+                    before: "X ",
+                    after: "",
+                },
+            });
+            let with = screen.settle(&mut view, &look);
+            let far = |x: u32, y: u32| {
+                let (a, b) = (
+                    with.at(x, y).map(f64::from),
+                    without.at(x, y).map(f64::from),
+                );
+                differ(a, b) > 25.0
+            };
+            let changed: Vec<[u32; 2]> = (0..size[0])
+                .flat_map(|x| (0..size[1]).map(move |y| [x, y]))
+                .filter(|[x, y]| far(*x, *y))
+                .collect();
+            let reach = |k: usize| {
+                let all = changed.iter().map(|p| p[k]);
+                (all.clone().max().unwrap() - all.min().unwrap()) as f32 / ratio
+            };
+            let (wide, high) = (reach(0), reach(1));
+            assert!((82.0..98.0).contains(&wide), "{dark} {ratio}: {wide} wide");
+            assert!((18.0..30.0).contains(&high), "{dark} {ratio}: {high} high");
+            // A solid thing, and all of it: not only its rim differs.
+            let points = changed.len() as f32 / (ratio * ratio);
+            assert!(points > 700.0, "{dark} {ratio}: {points}");
+        }
+    }
+}

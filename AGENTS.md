@@ -366,7 +366,7 @@ crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; s
   tests/cli_mcp.rs           `datum mcp` over stdio as a client sees it; tests/cli_viewer.rs: `datum configure` over the socket; tests/cli_configure_render.rs: `--render`
   tests/cli_export_bytes_golden.rs  the bytes of every file `datum export` writes for every example
 crates/datum-view/    the viewer itself, an egui + wgpu app (wasm in the browser, native in its tests)
-  src/viewport/              the 3D view: camera, picking (BVH), section caps, dimensions, shaders
+  src/viewport/              the 3D view: camera, picking (BVH), section caps and the arrow that moves the cut, dimensions, shaders
   src/scroll.rs              what scrolling does: tells two fingers on a touchpad from a mouse wheel, per gesture, and what browsers send for each
   src/app/                   everything around it: tree, inspector, messages, measuring, parameter panel, connection
   src/web.rs                 the browser's entry, compiled only for wasm32

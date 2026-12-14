@@ -1,12 +1,16 @@
 //! What is painted over the picture: measurements, marked points, the orbit pivot.
 
-use egui::{vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape, Stroke};
+use std::sync::Arc;
+
+use egui::{
+    vec2, Align2, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke, Vec2,
+};
 
 use super::Dimension;
 
-/// A measurement from `a` to `b` on the screen.
-pub fn dimension(painter: &Painter, a: Pos2, b: Pos2, d: &Dimension, dark: bool) {
-    let (ink, paper, border) = if dark {
+/// Text, background and border of a label.
+fn colors(dark: bool) -> (Color32, Color32, Color32) {
+    if dark {
         (
             Color32::from_rgb(240, 244, 248),
             Color32::from_rgb(28, 32, 38),
@@ -18,7 +22,50 @@ pub fn dimension(painter: &Painter, a: Pos2, b: Pos2, d: &Dimension, dark: bool)
             Color32::from_rgb(255, 255, 255),
             Color32::from_rgb(150, 160, 172),
         )
-    };
+    }
+}
+
+/// A few words in a box.
+pub struct Label {
+    text: Arc<Galley>,
+    dark: bool,
+}
+
+impl Label {
+    pub fn new(painter: &Painter, text: String, dark: bool) -> Label {
+        let font = FontId::proportional(13.0);
+        Label {
+            text: painter.layout_no_wrap(text, font, colors(dark).0),
+            dark,
+        }
+    }
+
+    pub fn size(&self) -> Vec2 {
+        self.text.size() + vec2(14.0, 6.0)
+    }
+
+    pub fn paint(self, painter: &Painter, place: Rect) {
+        let (ink, paper, border) = colors(self.dark);
+        painter.rect(
+            place,
+            CornerRadius::same(5),
+            paper,
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        let at = place.center() - 0.5 * self.text.size();
+        painter.galley(at, self.text, ink);
+    }
+}
+
+/// `place` moved as far as needed to be within `room`.
+pub fn within(place: Rect, room: Rect) -> Rect {
+    place.translate((room.min - place.min).max(Vec2::ZERO) + (room.max - place.max).min(Vec2::ZERO))
+}
+
+/// A measurement from `a` to `b` on the screen.
+pub fn dimension(painter: &Painter, a: Pos2, b: Pos2, d: &Dimension, dark: bool) {
+    let (ink, paper, _) = colors(dark);
     let halo = paper.gamma_multiply(0.75);
     let along = b - a;
     let length = along.length();
@@ -56,8 +103,8 @@ pub fn dimension(painter: &Painter, a: Pos2, b: Pos2, d: &Dimension, dark: bool)
     if d.text.is_empty() {
         return;
     }
-    let text = painter.layout_no_wrap(d.text.clone(), FontId::proportional(13.0), ink);
-    let size = text.size() + vec2(14.0, 6.0);
+    let text = Label::new(painter, d.text.clone(), dark);
+    let size = text.size();
     let needed = (dir.x * size.x).abs() + (dir.y * size.y).abs();
     let center = if length > needed + 3.0 * head {
         a + along * 0.5
@@ -71,21 +118,11 @@ pub fn dimension(painter: &Painter, a: Pos2, b: Pos2, d: &Dimension, dark: bool)
     // Never out of the picture, as long as the line itself is in it.
     let clip = painter.clip_rect().shrink(4.0);
     let pill = if clip.intersects(Rect::from_two_pos(a, b)) {
-        pill.translate(
-            (clip.min - pill.min).max(egui::Vec2::ZERO)
-                + (clip.max - pill.max).min(egui::Vec2::ZERO),
-        )
+        within(pill, clip)
     } else {
         pill
     };
-    painter.rect(
-        pill,
-        CornerRadius::same(5),
-        paper,
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(pill.center() - 0.5 * text.size(), text, ink);
+    text.paint(painter, pill);
 }
 
 /// A marked point; `strong` for a selected one.

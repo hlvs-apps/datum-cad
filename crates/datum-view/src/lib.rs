@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! app/       window layout, tree, inspector, measuring, parameters, message bar, connection
-//!   │ set_scene · Look            ▲ ViewportOutput (hover, click, camera moved)
+//!   │ set_scene · Look            ▲ ViewportOutput (hover, click, arrow, camera moved)
 //!   ▼                             │
 //! viewport/  camera, picking (BVH), wgpu renderer (faces, edges, highlight, cut view)
 //! scroll.rs  what scrolling means: two fingers on a touchpad or the wheel of a mouse
