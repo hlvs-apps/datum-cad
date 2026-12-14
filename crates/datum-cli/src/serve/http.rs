@@ -253,8 +253,11 @@ async fn react(session: &SessionHandle, tab: &Tab, msg: ClientMsg) {
         // What became of it the session itself tells. A record written into the outbox here
         // could be overtaken by "delivered" and then undo it on screen.
         ClientMsg::Send(message) => {
+            let client_id = message.client_id.clone();
             if let Err(e) = session.send_message(message).await {
-                failed("message", e);
+                let why = e.to_string();
+                tracing::warn!(client_id, why, "message refused");
+                outbox.event(ServerMsg::Refused { client_id, why });
             }
         }
         ClientMsg::RefersTo { builds } => tab.refers_to(builds),

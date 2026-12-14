@@ -344,9 +344,14 @@ pub enum ServerMsg {
     ParamsSaved {
         path: String,
     },
-    /// Something the user asked for failed (a message refused, a wrapper not written).
+    /// Something the user asked for failed (a wrapper not written, a frame not understood).
     Failed {
         what: String,
+        why: String,
+    },
+    /// The [`ViewerMessage`] with this `client_id` was not taken.
+    Refused {
+        client_id: String,
         why: String,
     },
 }

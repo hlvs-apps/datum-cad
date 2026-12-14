@@ -319,6 +319,29 @@ fn a_message_about_too_many_things_stays_here() {
     assert_eq!(rig.server.get().sent()[0].picks.len(), MAX_PICKS);
 }
 
+/// The server reads no frame above its limit, and could not say which message that was.
+#[test]
+fn a_message_too_large_to_be_sent_stays_here_and_says_why() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    rig.type_message("all of these");
+    let mut pick = rig.app().selection.picks[0].context.clone();
+    pick.view.as_mut().unwrap().hidden = vec!["a part that is hidden".into(); 2000];
+    rig.h.state_mut().draft.kept = vec![pick; MAX_PICKS - 1];
+    rig.settle();
+    rig.key(egui::Key::Enter);
+    assert!(rig.server.get().sent().is_empty());
+    rig.must_say("The message is too large");
+    rig.must_say("at most 4 194 304 can be sent");
+    let text = rig.h.get_by_label("Message to the agent");
+    assert_eq!(text.value().as_deref(), Some("all of these"));
+
+    rig.h.state_mut().draft.kept.truncate(50);
+    rig.key(egui::Key::Enter);
+    assert_eq!(rig.server.get().sent()[0].picks.len(), 51);
+    assert!(!rig.says("The message is too large"));
+}
+
 #[test]
 fn the_conversation_takes_the_room_it_needs_and_more_on_demand() {
     let mut rig = Rig::ready();

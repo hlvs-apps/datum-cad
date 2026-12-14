@@ -174,6 +174,86 @@ fn another_design_in_the_same_session_keeps_the_conversation() {
     assert_eq!(views, [(NamedView::Iso, vec![])]);
 }
 
+/// The server does not take the message with this text.
+fn refuse(rig: &mut Rig, text: &str) {
+    let mut server = rig.server.get();
+    let sent = server.sent();
+    let client_id = sent.iter().find(|m| m.text == text).unwrap();
+    let client_id = client_id.client_id.clone();
+    server.say(ServerMsg::Refused {
+        client_id,
+        why: "the text is too long".into(),
+    });
+    drop(server);
+    rig.settle();
+}
+
+fn written(rig: &Rig) -> Option<String> {
+    rig.h.get_by_label("Message to the agent").value()
+}
+
+#[test]
+fn the_message_that_was_refused_comes_back_and_no_other() {
+    let mut rig = Rig::ready();
+    rig.server.get().mute = true;
+    for text in ["first", "second"] {
+        rig.type_message(text);
+        rig.click("Send");
+    }
+    refuse(&mut rig, "second");
+    assert_eq!(written(&rig).as_deref(), Some("second"));
+    let waiting: Vec<_> = rig.app().outbox.iter().map(|m| &m.text).collect();
+    assert_eq!(waiting, ["first"]);
+}
+
+#[test]
+fn a_refused_message_waits_while_the_next_one_is_written() {
+    for over_the_model in [false, true] {
+        let mut rig = Rig::ready();
+        if over_the_model {
+            rig.key(egui::Key::O);
+            rig.h.event(egui::Event::Text("/".into()));
+            rig.settle();
+        }
+        rig.server.get().mute = true;
+        rig.hit("bore_hole", 2, "");
+        rig.type_message("wider");
+        rig.key(egui::Key::Enter);
+        if over_the_model {
+            rig.h.event(egui::Event::Text("/".into()));
+            rig.settle();
+        }
+        rig.type_message("next");
+        refuse(&mut rig, "wider");
+        assert_eq!(written(&rig).as_deref(), Some("next"));
+        rig.must_say("not taken: the text is too long");
+        let off = rig.h.get_by_label("Write it again");
+        assert!(off.accesskit_node().is_disabled());
+
+        // Its builds are still needed.
+        rig.server.get().rebuilt(demo::scene(13));
+        rig.settle();
+        assert!(rig.app().referred.contains(&12));
+
+        rig.key(egui::Key::Enter);
+        if over_the_model {
+            rig.h.event(egui::Event::Text("/".into()));
+            rig.settle();
+            if !rig.says("Write it again") {
+                rig.click("Show the conversation");
+            }
+        }
+        rig.click("Write it again");
+        assert_eq!(written(&rig).as_deref(), Some("wider"));
+        assert!(rig.h.query_by_label("Write it again").is_none());
+        rig.click("Send");
+        let server = rig.server.get();
+        let texts: Vec<_> = server.sent().iter().map(|m| m.text.clone()).collect();
+        assert_eq!(texts, ["wider", "next", "wider"]);
+        assert_eq!(server.sent()[2].picks, server.sent()[0].picks);
+    }
+}
+
 #[test]
 fn a_refused_message_comes_back_to_be_corrected() {
     let mut rig = Rig::ready();
@@ -181,11 +261,7 @@ fn a_refused_message_comes_back_to_be_corrected() {
     rig.hit("bore_hole", 2, "");
     rig.type_message("wider");
     rig.click("Send");
-    rig.server.get().say(ServerMsg::Failed {
-        what: "message".into(),
-        why: "the text is too long".into(),
-    });
-    rig.settle();
+    refuse(&mut rig, "wider");
     rig.must_say("The message was not taken: the text is too long");
     let text = rig.h.get_by_label("Message to the agent");
     assert_eq!(text.value().as_deref(), Some("wider"));

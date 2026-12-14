@@ -41,14 +41,14 @@ use std::sync::Arc;
 use datum_view_proto::{
     AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MeasureContext,
     MessageRecord, NamedView, Params, PickContext, Scene, SectionPlane, ServerMsg, Target, Trigger,
-    ViewState, ViewerMessage,
+    ViewState, ViewerMessage, MAX_CLIENT_FRAME,
 };
 use egui::{Key, Modifiers, Panel, Rect, Ui};
 
 use self::link::{Link, LinkEvent, LinkState};
 use self::measure::card;
 use self::measure::{Act, Measure};
-use self::messages::Draft;
+use self::messages::{Draft, Refused};
 use self::model_only::ModelOnly;
 use self::panels::{At, Side};
 use self::params::ParamsPanel;
@@ -68,6 +68,9 @@ const NARROW: f32 = 900.0;
 
 /// A press and release longer than this, in seconds, is not a click any more.
 const CLICK: f64 = 0.8;
+
+/// How the note begins that says why a message stays here.
+const TOO_LARGE: &str = "The message is too large";
 
 /// What is remembered from one visit to the next, by name: what the user scrolls with, how wide
 /// the panels are, which snaps are on, and whether the grid stays.
@@ -129,6 +132,8 @@ pub struct ViewerApp {
     /// Sent and not yet seen in the server's list; sent again after a reconnect, which the
     /// `client_id` makes harmless.
     outbox: Vec<ViewerMessage>,
+    /// What the server did not take and the user has not taken back yet.
+    refused: Vec<Refused>,
     /// What this connection was told by [`ClientMsg::RefersTo`].
     referred: BTreeSet<u64>,
     /// Makes `client_id`s unique among all tabs and page loads.
@@ -216,6 +221,8 @@ enum Action {
     Unmark,
     Copy(String),
     Send,
+    /// Write this refused message again.
+    Correct(usize),
     Reload,
     SetParams(BTreeMap<String, String>),
     ResetParams,
@@ -301,6 +308,7 @@ impl ViewerApp {
             scrolling: Scrolling::Auto,
             draft: Draft::default(),
             outbox: Vec::new(),
+            refused: Vec::new(),
             referred: BTreeSet::new(),
             instance,
             sent: 0,
@@ -374,7 +382,8 @@ impl ViewerApp {
             self.selection.picks.clear();
             self.draft.kept.iter_mut().for_each(of_earlier_session);
             self.draft.measured.iter_mut().for_each(measured_earlier);
-            for m in &mut self.outbox {
+            let refused = self.refused.iter_mut().map(|r| &mut r.message);
+            for m in self.outbox.iter_mut().chain(refused) {
                 m.picks.iter_mut().for_each(of_earlier_session);
                 m.measurements.iter_mut().for_each(measured_earlier);
                 m.view = ViewState::default();
@@ -437,26 +446,42 @@ impl ViewerApp {
                     .add(self.now, Tone::Good, format!("Saved to {path}"));
             }
             ServerMsg::Failed { what, why } => self.failed(&what, &why),
+            ServerMsg::Refused { client_id, why } => self.refused(&client_id, why),
         }
+    }
+
+    /// A message was not taken. Its words go back where they can be corrected, or, when the next
+    /// ones are there already, into the conversation.
+    fn refused(&mut self, client_id: &str, why: String) {
+        self.toasts.add(
+            self.now,
+            Tone::Bad,
+            format!("The message was not taken: {why}"),
+        );
+        let Some(i) = self.outbox.iter().position(|m| m.client_id == client_id) else {
+            return;
+        };
+        let message = self.outbox.remove(i);
+        if self.draft.is_free() {
+            self.take_back(message);
+        } else {
+            self.refused.push(Refused { message, why });
+            self.only.line = self.only.on;
+            self.only.talk = self.only.on;
+        }
+    }
+
+    /// What was sent is the draft again.
+    fn take_back(&mut self, message: ViewerMessage) {
+        self.draft.text = message.text;
+        self.draft.kept = message.picks;
+        self.draft.measured = message.measurements;
+        self.selection.picks.clear();
+        self.only.line = self.only.on;
     }
 
     fn failed(&mut self, what: &str, why: &str) {
         let what = match what {
-            "message" => {
-                // Frames are handled in order, so it is the oldest unconfirmed one. Its words
-                // go back where they can be corrected.
-                if !self.outbox.is_empty() {
-                    let back = self.outbox.remove(0);
-                    if self.draft.text.is_empty() {
-                        self.draft.text = back.text;
-                        self.draft.kept = back.picks;
-                        self.draft.measured = back.measurements;
-                        self.selection.picks.clear();
-                        self.only.line = self.only.on;
-                    }
-                }
-                "The message was not taken"
-            }
             "save" => "The parameters were not saved",
             "parameters" => "The parameters were not changed",
             "parameter" => "A value was dropped",
@@ -779,7 +804,9 @@ impl ViewerApp {
         let shown = self.scene.iter().map(|s| s.generation);
         let kept = self.draft.kept.iter().map(|p| p.generation);
         let measured = self.draft.measured.iter().map(|m| m.generation);
-        let sent = self.outbox.iter().flat_map(ViewerMessage::builds);
+        let refused = self.refused.iter().map(|r| &r.message);
+        let sent = self.outbox.iter().chain(refused);
+        let sent = sent.flat_map(ViewerMessage::builds);
         // What is selected is of the build on screen.
         let all = shown.chain(kept).chain(measured).chain(sent);
         let builds: BTreeSet<u64> = all.filter(|b| *b > 0).collect();
@@ -961,6 +988,7 @@ impl ViewerApp {
         let around = messages::Around {
             messages: &self.messages,
             outbox: &self.outbox,
+            refused: &self.refused,
             selection: &self.selection,
             link: self.agent,
             online: self.link.online(),
@@ -1432,6 +1460,13 @@ impl ViewerApp {
                 self.toasts.add(self.now, Tone::Good, "Copied.");
             }
             Action::Send => self.send_message(),
+            Action::Correct(i) => {
+                if i < self.refused.len() && self.draft.is_free() {
+                    let refused = self.refused.remove(i);
+                    self.take_back(refused.message);
+                    self.draft.focus = true;
+                }
+            }
             Action::Reload => {
                 self.link.send(&ClientMsg::Reload);
             }
@@ -1537,7 +1572,20 @@ impl ViewerApp {
             measurements: self.draft.measured.clone(),
             view: self.view_state(),
         };
-        if self.link.send(&ClientMsg::Send(msg.clone())) {
+        // The server would not say which message it was that it could not read.
+        self.toasts.forget(TOO_LARGE);
+        let frame = ClientMsg::Send(msg.clone());
+        let size = serde_json::to_string(&frame).map_or(0, |text| text.len());
+        if size > MAX_CLIENT_FRAME {
+            let [size, most] = [size, MAX_CLIENT_FRAME].map(|n| words::count(n as u64));
+            let text = format!(
+                "{TOO_LARGE}: with all it is about it has {size} bytes, at most {most} can be \
+                 sent. Take some of the selected things or measurements out of it."
+            );
+            self.toasts.add(self.now, Tone::Bad, text);
+            return;
+        }
+        if self.link.send(&frame) {
             self.outbox.push(msg);
             self.draft.text.clear();
             self.draft.kept.clear();
