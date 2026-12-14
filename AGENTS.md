@@ -876,12 +876,15 @@ with it). Give concurrent containerised gates distinct displays — `xvfb-run -n
   rewrite — it must stay byte-identical except a reviewed intended-change list.
 - **Export bytes golden** — `crates/datum-cli/tests/cli_export_bytes_golden.rs` pins the
   SHA-256 of every file `datum export` writes for every example, with the geometry cache
-  empty and filled. The first line of the snapshot is the OpenCASCADE version: if that moved
-  too, the kernel is the likely cause. After an INTENDED change:
+  empty and filled. The bytes depend on the kernel, so there is one snapshot per
+  OpenCASCADE version (`golden/snapshots/export_bytes_occt_<version>.snap`; recorded: 7.9.2).
+  With any other version (the containerised gate's 7.9.3) the test only compares the two
+  runs, passes, and prints `NOT CHECKED` with the command that records a snapshot. After an
+  INTENDED change:
 
   ```sh
   INSTA_UPDATE=always cargo test -p datum-cli --test cli_export_bytes_golden
-  git diff crates/datum-cli/tests/golden/snapshots/export_bytes.snap
+  git diff crates/datum-cli/tests/golden/snapshots/export_bytes_occt_7.9.2.snap
   ```
 - **`docs/ERRORS.md` sync** — `cargo test -p datum-core errors_doc_sync` (see
   the *Every emitted code is documented* invariant below).

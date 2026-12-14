@@ -7,20 +7,23 @@
 //! Each example runs twice with its own geometry cache, first empty and then filled, and both
 //! runs must write the same bytes.
 //!
-//! The bytes depend on the OpenCASCADE version, which is the snapshot's first line: if that
-//! line moved too, the kernel is the likely cause.
+//! The bytes depend on the OpenCASCADE version, so each version has its own snapshot,
+//! `export_bytes_occt_<version>.snap`. With a kernel nobody recorded one for, only the two
+//! runs are compared, and the test says so.
 //!
-//! After an INTENDED change, bless and then review the diff:
+//! After an INTENDED change, or to record a new kernel, bless and then review the diff. A
+//! change moves the snapshots of the other versions too: bless each with its kernel.
 //!
 //! ```sh
 //! INSTA_UPDATE=always cargo test -p datum-cli --test cli_export_bytes_golden
-//! git diff crates/datum-cli/tests/golden/snapshots/export_bytes.snap
+//! git status crates/datum-cli/tests/golden/snapshots/ && git diff crates/datum-cli/tests/golden/
 //! ```
 #![cfg(feature = "occt")]
 
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -138,7 +141,8 @@ fn every_example_exports_the_pinned_bytes_cold_and_warm() {
     let names = examples(&root);
     let runs = export_all(&root, &names);
 
-    let mut body = format!("OCCT {}\n", datum_occt::occt_version());
+    let occt = datum_occt::occt_version();
+    let mut body = format!("OCCT {occt}\n");
     let mut warm_differs = Vec::new();
     for (name, (cold, warm)) in names.iter().zip(&runs) {
         match cold {
@@ -161,9 +165,24 @@ fn every_example_exports_the_pinned_bytes_cold_and_warm() {
         warm_differs.join("\n")
     );
 
+    let snapshots = root.join("crates/datum-cli/tests/golden/snapshots");
+    let name = format!("export_bytes_occt_{occt}");
+    let recording = std::env::var("INSTA_UPDATE").is_ok_and(|v| v == "always" || v == "new");
+    if !recording && !snapshots.join(format!("{name}.snap")).exists() {
+        // Past the test harness, which shows what a passing test prints to nobody.
+        let _ = writeln!(
+            std::io::stderr(),
+            "\nNOT CHECKED: the bytes `datum export` writes. No snapshot is recorded for \
+             OpenCASCADE {occt} ({name}.snap); only the runs with an empty and a filled \
+             geometry cache were compared, and they agree. To record one, at a commit whose \
+             bytes are known to be good:\n  \
+             INSTA_UPDATE=always cargo test -p datum-cli --test cli_export_bytes_golden\n"
+        );
+        return;
+    }
     let mut settings = insta::Settings::clone_current();
-    settings.set_snapshot_path(root.join("crates/datum-cli/tests/golden/snapshots"));
+    settings.set_snapshot_path(snapshots);
     settings.set_prepend_module_to_snapshot(false);
     settings.set_omit_expression(true);
-    settings.bind(|| insta::assert_snapshot!("export_bytes", body));
+    settings.bind(|| insta::assert_snapshot!(name, body));
 }
