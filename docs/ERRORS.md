@@ -3353,6 +3353,7 @@ disambiguation.
 | E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the default `datum draw` HLR op on a no-OCCT build) |
 | E0415 | — | *(retired)* was the old `project_faces()` painter's-fill stub; the op was removed when `datum draw --color` became an OCCT shaded render — the code is now unused |
 | E0416 | — | (stub) `render_shaded() is unrenderable without a real kernel` (the `datum draw --color` OCCT shaded-render op on a no-OCCT build) |
+| E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, or a face that is missing or should not be there) |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | — | `a gear's helix angle must be at most 45°` |
 | E0422 | — | `a box's x, y and z extents must all be positive` |
@@ -3703,7 +3704,8 @@ disambiguation.
   separable compound), or cut one solid
   at a time; or `move`/`rotate` the tool so it actually overlaps the material you mean to remove. (A `tool`
   that fully **contains** the base — an empty result — is `E0467`, not this.) This guard needs a real kernel
-  to measure, so it fires under the default `occt` build, not the stub.
+  to measure, so it fires under the default `occt` build, not the stub. An operand whose solids overlap *each
+  other* is `E0417`.
 - **`E0469` (geom): degenerate cone.** A `cone(base_diameter, top_diameter, height, axis)` whose dimensions
   cannot build a valid frustum. `lower_cone` rejects, before any geometry is built (the no-silent-failures
   invariant), any of: a non-positive `height`; a **negative** diameter; **both** diameters zero (a
@@ -3913,9 +3915,30 @@ disambiguation.
   when the tool's measured overlap with the base is zero it returns the base unchanged and warns
   instead of failing. **Fix:** nothing, if the miss is intended (that is what `cut_opt` is for);
   otherwise move the tool so it reaches the base — and use plain `cut` to make a miss the hard `E0468`.
-  A `cut_opt` that overlaps the base yet removes nothing (a compound operand) is still `E0468`.
+  A `cut_opt` that overlaps the base yet removes nothing is still `E0468`; with an operand whose solids overlap
+  each other it is `E0417`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
+- **`E0417` (geom): the geometry kernel returned a wrong solid.** A `cut`, `fuse` or `intersect` ran without
+  reporting a failure, and its result contradicts its operands. Every boolean is compared with them:
+  - **Volume.** `cut(a, b)`: between a − b and a. `fuse`: between the largest operand and the sum.
+    `intersect`: at most the smallest operand. Allowed error: 1e-6 of the operands' volumes together.
+  - **Faces.** The kernel splits the operands' faces where they meet and keeps or drops each piece. A piece
+    outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
+    so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
+    their surface.
+
+  The message names the boolean and the volume, or the operand and a point on the face. It has two causes:
+  - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
+    each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
+    group returned without it. The message then says so and names the operand. **Fix:** weld the group with
+    `fuse` first. A group of separate solids is fine.
+  - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
+    coincide. **Fix:** change how the operands meet, so that their walls no longer run almost into each
+    other: let them overlap further, end one at the other's end face instead of a little inside it, or make
+    the walls in the overlap truly the same.
+
+  A collision check that meets it is INDETERMINATE, never clear.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
   These appear only on a build **without** the `occt` feature
   (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`/`render_shaded` — the last is the

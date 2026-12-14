@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "rust/cxx.h"
@@ -57,6 +58,9 @@ struct BBoxResult;
 struct CentroidResult;
 struct PairAnswerRaw;
 
+// A checked boolean's result (`shim.cpp`).
+struct CheckedBoolean;
+
 struct OcctCtx {
   // The shape arena. A handle is `(generation << 32) | slot`: `slot` indexes `shapes`,
   // and `generation` must equal `gens[slot]` (see `push` / `at` / `arena_truncate`).
@@ -64,11 +68,23 @@ struct OcctCtx {
   std::vector<TopoDS_Shape> shapes;
   // Per-slot generation: the `epoch` current when the slot was filled.
   std::vector<std::uint32_t> gens;
+  // Per-slot volume once measured (NaN: not yet), behind `volumes_lock` (the batches measure
+  // from several threads). A boolean needs its operands' volumes and measures its own, and its
+  // caller asks for both again.
+  mutable std::vector<double> volumes;
+  mutable std::mutex volumes_lock;
+  // Per-slot handle of the shape this one is a rigid copy of: their volumes are the same but
+  // for rounding, which is all a bound needs (`bound_volume`).
+  std::vector<std::size_t> moved_from;
+  std::size_t push_moved(const TopoDS_Shape& s, std::size_t from);
+  double bound_volume(std::size_t h) const;
   // Advances once per (non-empty) `arena_truncate`; new slots are stamped with it.
   std::uint32_t epoch = 0;
 
   // Append `s` to the arena and return its (generation-tagged) handle.
   std::size_t push(const TopoDS_Shape& s);
+  // The same for a checked boolean, whose volume is known.
+  std::size_t push(const CheckedBoolean& b);
 
   // Arena mark / truncate (P3 — bounded memory in long sampling loops). A MARK is the
   // pair (`arena_len()`, `arena_epoch()`). `arena_truncate(len, epoch)` releases every
@@ -91,6 +107,7 @@ struct OcctCtx {
   // a FRESH deep copy of the kept shape into the arena and returns its handle, so two
   // instances never share kernel topology (exactly like two independent builds).
   std::vector<TopoDS_Shape> memo_shapes;
+  std::vector<std::size_t> memo_from;  // the handle each was kept from
   std::size_t memo_keep(std::size_t h);
   std::size_t memo_instance(std::size_t slot);
   // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
@@ -730,6 +747,9 @@ std::uint64_t gap_engine_queries();
 // boolean checks its solids for inversion itself, every operand volume is measured anew (the
 // same values, bit for bit).
 void set_common_reference(bool on);
+// TESTS: `false` runs this thread's booleans without the section lines `boolean_of` draws
+// into twisted walls: the kernel's own, wrong, result then meets the consistency check.
+void set_imprint_crossings(bool on);
 // TESTS: how many booleans on this thread left their inverted-solid check to the facts.
 std::uint64_t common_checks_skipped();
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.

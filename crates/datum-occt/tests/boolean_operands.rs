@@ -3,12 +3,16 @@
 //! `fuse` of two lofts that overlap by 0.2 mm end to end returned one of the two, or nothing,
 //! and reported success. Where the lofts overlap, the end edge of a twisted wall of one lies
 //! in a flat wall of the other. The two walls meet in that edge and in a second line that
-//! branches off from it, and OCCT's surface intersection loses the branch.
+//! branches off from it, and OCCT's surface intersection loses the branch. Two things keep
+//! that from happening again, and both are tested here:
 //!
-//! The shim draws the branch into the twisted wall before the boolean, so the result is the right
-//! solid.
+//! * the shim draws the branch into the twisted wall before the boolean, so the result is the
+//!   right solid;
+//! * every boolean is compared with its operands, so a wrong solid is `E0417` at the
+//!   expression that asked for it. The tests switch the drawing off to get the kernel's own
+//!   wrong results.
 
-use datum_core::geom::{lower, GeometryBackend, Handle};
+use datum_core::geom::{lower, BooleanOp, GeometryBackend, GeometryResult, Handle};
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
 
@@ -43,6 +47,22 @@ fn bend() -> Solid {
         (section(zs + 14.8934mm * tan(24.6deg), 2.375mm, 2.375mm), (-160mm + 160mm * cos(turn), 41mm + 160mm * sin(turn), 0mm), (90deg, 0deg, turn))]);
 }
 ";
+
+/// The kernel's own booleans while this lives: without the lines the shim draws first.
+struct KernelAlone;
+
+impl KernelAlone {
+    fn new() -> Self {
+        datum_occt::imprint_boolean_crossings(false);
+        KernelAlone
+    }
+}
+
+impl Drop for KernelAlone {
+    fn drop(&mut self) {
+        datum_occt::imprint_boolean_crossings(true);
+    }
+}
 
 fn source(functions: &str, expr: &str) -> String {
     format!(
@@ -191,5 +211,144 @@ fn two_pieces_of_a_lane_that_overlap_end_to_end_weld_into_one() {
         ] {
             close(volume_of(LANE, &expr), vx + vy - shared, 1e-7, &expr);
         }
+    }
+}
+
+/// The kernel alone loses the branch on every one of these pairs. Whatever it makes of them,
+/// the check lets only the right volume through.
+#[test]
+fn a_wrong_solid_from_the_kernel_is_an_error_and_never_a_result() {
+    type Boolean = fn(&mut OcctBackend, Handle, Handle) -> GeometryResult<Handle>;
+    let ops: [(&str, Boolean); 3] = [
+        ("fuse", |b, x, y| b.fuse(x, y)),
+        ("cut", |b, x, y| b.cut(x, y)),
+        ("intersect", |b, x, y| b.intersect(x, y)),
+    ];
+    let mut caught = 0;
+    for (functions, first, second) in [
+        (BAR, "bar(@mm)", "twist(8deg)"),
+        (BAR, "bar(@mm)", "twist(20deg)"),
+        (LANE, "straight(@mm)", "bend()"),
+    ] {
+        for lap in ["0.05", "0.2", "1"] {
+            let mut b = backend();
+            let x = build(&mut b, functions, &first.replace('@', lap));
+            let y = build(&mut b, functions, second);
+            for (name, op) in ops {
+                for (p, q) in [(x, y), (y, x)] {
+                    let right = op(&mut b, p, q).expect("the right solid");
+                    let right = b.volume(right).expect("volume");
+                    let _alone = KernelAlone::new();
+                    match op(&mut b, p, q) {
+                        Ok(h) => {
+                            let got = b.volume(h).expect("volume");
+                            let size = b.volume(p).unwrap() + b.volume(q).unwrap();
+                            assert!(
+                                (got - right).abs() < 2e-5 * size,
+                                "{name} of {first} and {second} at {lap}: {got} for {right}"
+                            );
+                        }
+                        Err(e) => {
+                            assert_eq!(e.code.as_deref(), Some("E0417"), "{}", e.message);
+                            caught += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(caught >= 27, "the check fired on {caught} of 54 booleans");
+}
+
+#[test]
+fn the_error_points_at_the_expression_that_asked_for_the_solid() {
+    let _alone = KernelAlone::new();
+    for expr in [
+        "fuse(straight(0.2mm), bend())",
+        "fuse(bend(), straight(0.2mm))",
+        "intersect(straight(0.2mm), bend())",
+        "cut(bend(), straight(0.2mm))",
+        "fuse(straight(0.2mm), bend(), box(1mm, 1mm, 1mm))",
+    ] {
+        let src = source(LANE, expr);
+        let design = compile(&src);
+        assert!(design.accepted(), "{:?}", design.diagnostics);
+        let errors = lower(design.design.as_ref().unwrap(), &mut backend())
+            .expect_err("the kernel's wrong solid");
+        let d = errors
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0417"))
+            .unwrap_or_else(|| panic!("{expr}: {errors:?}"));
+        assert_eq!(&src[d.span.start..d.span.end], expr);
+        assert!(d.message.contains("wrong solid"), "{}", d.message);
+        assert!(!d.message.contains("E0417"), "{}", d.message);
+    }
+}
+
+#[test]
+fn a_common_volume_the_kernel_loses_is_never_measured_as_clear() {
+    let mut b = backend();
+    let x = build(&mut b, LANE, "straight(0.2mm)");
+    let y = build(&mut b, LANE, "bend()");
+    let right = b.common_volume(x, y).expect("common");
+    let _alone = KernelAlone::new();
+    for (p, q) in [(x, y), (y, x)] {
+        if let Ok(v) = b.common_volume(p, q) {
+            close(v, right, 1e-2, "a common volume that was let through");
+        }
+    }
+}
+
+#[test]
+fn the_batches_report_a_wrong_solid_with_the_same_code() {
+    let mut b = backend();
+    let x = build(&mut b, LANE, "straight(0.2mm)");
+    let y = build(&mut b, LANE, "bend()");
+    let _alone = KernelAlone::new();
+    let serial = b.cut(y, x).expect_err("a wrong cut");
+    assert_eq!(serial.code.as_deref(), Some("E0417"), "{}", serial.message);
+    let batch = b.booleans_on(&[(BooleanOp::Cut, y, x)], 1);
+    assert_eq!(batch[0].as_ref().err(), Some(&serial));
+    let measured = b.cut_measures_on(&[(y, x)], 1);
+    assert_eq!(measured[0].as_ref().err(), Some(&serial));
+}
+
+/// The kernel does not split the solids of ONE operand against each other: a fuse with a
+/// `union` of two overlapping boxes returned the other operand alone.
+#[test]
+fn an_operand_whose_parts_overlap_is_an_error_that_names_it() {
+    const PARTS: &str = "fn a() -> Solid { return box(20mm, 20mm, 20mm); }
+fn b() -> Solid { return move(box(20mm, 20mm, 20mm), 10mm, 5mm, 5mm); }
+fn c() -> Solid { return move(box(20mm, 20mm, 20mm), 20mm, 0mm, 0mm); }
+fn pin() -> Solid { return move(cylinder(6mm, 60mm, datum_z()), 14mm, 10mm, -10mm); }
+";
+    for (expr, operand) in [
+        ("fuse(union(a(), b()), pin())", "Operand 1"),
+        ("fuse(pin(), union(a(), b()))", "Operand 2"),
+        ("cut(pin(), union(a(), b()))", "Operand 2"),
+        ("intersect(union(a(), b()), pin())", "Operand 1"),
+    ] {
+        let design = compile(&source(PARTS, expr));
+        assert!(design.accepted(), "{:?}", design.diagnostics);
+        let errors =
+            lower(design.design.as_ref().unwrap(), &mut backend()).expect_err("a wrong solid");
+        assert_eq!(errors[0].code.as_deref(), Some("E0417"), "{errors:?}");
+        assert!(
+            errors[0].message.contains(operand) && errors[0].message.contains("weld"),
+            "{expr}: {}",
+            errors[0].message
+        );
+    }
+    // Welded first, parts that only touch, and the same part twice are all fine.
+    let pin = 9.0 * std::f64::consts::PI;
+    let welded = 16000.0 - 10.0 * 15.0 * 15.0;
+    for (expr, want) in [
+        ("fuse(fuse(a(), b()), pin())", welded + pin * 35.0),
+        ("fuse(union(a(), c()), pin())", 16000.0 + pin * 40.0),
+        ("fuse(union(a(), a()), pin())", 8000.0 + pin * 40.0),
+    ] {
+        let mut b = backend();
+        let h = build(&mut b, PARTS, expr);
+        close(b.volume(h).expect("volume"), want, 1e-9, expr);
     }
 }

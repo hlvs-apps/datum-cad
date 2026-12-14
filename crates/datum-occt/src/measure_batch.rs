@@ -51,7 +51,7 @@ struct Shared<'a>(&'a ffi::OcctCtx);
 unsafe impl Sync for Shared<'_> {}
 
 fn kernel(e: cxx::Exception) -> GeometryError {
-    GeometryError::new(e.what())
+    crate::message_err(e.what())
 }
 
 impl Shared<'_> {

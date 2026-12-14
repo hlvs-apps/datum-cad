@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Every `cut`, `fuse` and `intersect` is compared with its operands: its volume, and for each
+  piece of their faces whether it belongs in the result. A solid from the kernel that
+  contradicts them is the new error `E0417` at the expression that asked for it. Before, it was
+  passed on as a success.
+
+### Changed
+
+- An operand that is a `union` whose parts overlap each other is now `E0417`, and the message
+  names the operand to weld with `fuse` first. Before, `cut` reported it as `E0468`, `intersect`
+  as `E0490`, and `fuse` returned a solid without that operand and no error.
+
 ### Fixed
 
 - `fuse`, `cut` and `intersect` of two lofts that overlap end to end no longer lose one of them.
