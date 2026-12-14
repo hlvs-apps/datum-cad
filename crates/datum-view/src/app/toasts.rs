@@ -76,8 +76,11 @@ impl Toasts {
             self.log.push(note.clone());
         }
         self.shown.push(note);
-        if self.shown.len() > 4 {
-            self.shown.remove(0);
+        // Four at a time, but for the failures: those stay until they are closed.
+        let mut going = (0..self.shown.len()).filter(|i| self.shown[*i].tone != Tone::Bad);
+        let (oldest, others) = (going.next(), going.count());
+        if let Some(i) = oldest.filter(|_| others >= 4) {
+            self.shown.remove(i);
         }
         if self.log.len() > 20 {
             self.log.remove(0);
@@ -216,4 +219,21 @@ fn one(ui: &mut Ui, note: &Toast) -> Option<Done> {
         }
     });
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newer_notes_push_out_the_oldest_but_never_a_failure() {
+        let mut t = Toasts::default();
+        t.add(0.0, Tone::Info, "0");
+        t.add(0.0, Tone::Bad, "bad");
+        for n in 1..=5 {
+            t.add(0.0, Tone::Info, n.to_string());
+        }
+        let texts: Vec<&str> = t.shown.iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(texts, ["bad", "2", "3", "4", "5"]);
+    }
 }
