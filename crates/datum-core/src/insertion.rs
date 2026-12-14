@@ -1774,6 +1774,9 @@ fn solve_order_located_on(
                         advanced::NoPath::NoneFound => {
                             ", and a bounded search for a path with turns found no way out"
                         }
+                        advanced::NoPath::NotOnTheBench => {
+                            ", and the group that has a way out cannot be put together on its own"
+                        }
                         advanced::NoPath::LimitReached => {
                             ", and the search for a path with turns reached its work limit without \
                              finding a way out"
@@ -3080,6 +3083,23 @@ impl SpringSearch<'_> {
                     }
                     continue;
                 }
+                if self.sub_base.is_some() {
+                    let mark = backend.arena_mark();
+                    let clear = self.clears_bench_hardware(backend, m, candidate, &present);
+                    if let Err(e) = backend.arena_truncate(mark) {
+                        return Err(self.warning(&e.message));
+                    }
+                    if !clear {
+                        if unresolved.is_none() {
+                            unresolved = Some(self.warning(&format!(
+                                "the approach of {} is not certified clear of the bolts and nuts \
+                                 already in its group",
+                                self.member(m)
+                            )));
+                        }
+                        continue;
+                    }
+                }
                 let mark = backend.arena_mark();
                 let result = (|| {
                     let step = self.scene.transition(
@@ -3209,6 +3229,59 @@ impl SpringSearch<'_> {
         }
         self.failed.insert((present, self.sub_base), d.clone());
         Err(d)
+    }
+
+    /// Whether `m` leaves its group on the bench past the bolts, washers and nuts that
+    /// fasten the others to each other: certified continuously along each leg.
+    fn clears_bench_hardware(
+        &self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        way: &Candidate,
+        present: &[bool],
+    ) -> bool {
+        let mut others = present.to_vec();
+        others[m] = false;
+        let Some(hardware) = self.scene.carried_hardware(&others) else {
+            return false;
+        };
+        if hardware.is_empty() {
+            return true;
+        }
+        let Some(mut bounds) = self.geom.sboxes[m] else {
+            return false;
+        };
+        let mut body = self.geom.handles[m];
+        let legs = way
+            .pre
+            .into_iter()
+            .chain(std::iter::once((way.axis, way.retraction)));
+        for (axis, travel) in legs {
+            if !hardware.iter().all(|(other, other_bounds)| {
+                continuous_slide_status(
+                    backend,
+                    body,
+                    &bounds,
+                    *other,
+                    other_bounds,
+                    axis,
+                    travel,
+                    PRESS_FIT_ALLOWANCE,
+                    false,
+                ) == Status::Pass
+            }) {
+                return false;
+            }
+            let Ok(moved) = translate_sample(backend, body, axis, travel) else {
+                return false;
+            };
+            body = moved;
+            for k in 0..3 {
+                bounds.min[k] += axis[k] * travel;
+                bounds.max[k] += axis[k] * travel;
+            }
+        }
+        true
     }
 
     fn withdraw_rigid_paths(

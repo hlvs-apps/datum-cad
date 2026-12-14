@@ -206,7 +206,13 @@ fn a_hook_keeper_does_not_slide_in_without_its_spring() {
 #[test]
 fn a_cover_does_not_slide_into_a_bolt_on_the_bench() {
     let out = assemble(&fixture("bench_bolt.datum"), 1);
-    assert!(out.contains("NO-ORDER: "), "{out}");
+    assert!(
+        out.contains("NO-ORDER: ") && out.contains("cannot be put together on its own"),
+        "{out}"
+    );
+    // With a spring the group is put together by the spring mounting search.
+    let out = assemble(&fixture("bench_bolt_spring.datum"), 3);
+    assert!(!out.contains("ORDERED: a collision-free"), "{out}");
 }
 
 // Value: protects=two parts stuck at once: the order they are listed in does not decide whether

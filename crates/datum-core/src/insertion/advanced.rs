@@ -116,6 +116,8 @@ pub(super) enum NoPath {
     NotSearched,
     NoneFound,
     LimitReached,
+    /// A group has a way out, but its parts cannot be put together first.
+    NotOnTheBench,
 }
 
 /// How many stuck parts and groups are searched for a path with turns.
@@ -207,6 +209,7 @@ impl RigidAssembly<'_, '_> {
                 }
             }
         }
+        let mut not_on_the_bench = false;
         // Try cheap poses first. Add nearby joint coordinates before spending
         // the wider search's budget on any one choice of moving bodies.
         for (count, seed_only) in [
@@ -329,16 +332,17 @@ impl RigidAssembly<'_, '_> {
                     if let Some(bench) = self.bench_order(backend, group, base, &hardware) {
                         return Ok(Removal { base, bench, path });
                     }
+                    not_on_the_bench = true;
                 }
             }
         }
-        Err(
-            if groups.len() > MAX_GROUPS || budgets.iter().any(|b| b.spent()) {
-                NoPath::LimitReached
-            } else {
-                NoPath::NoneFound
-            },
-        )
+        Err(if not_on_the_bench {
+            NoPath::NotOnTheBench
+        } else if groups.len() > MAX_GROUPS || budgets.iter().any(|b| b.spent()) {
+            NoPath::LimitReached
+        } else {
+            NoPath::NoneFound
+        })
     }
 
     fn bench_order(
