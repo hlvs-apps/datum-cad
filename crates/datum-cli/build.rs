@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+mod build_once;
 mod build_viewer;
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
