@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use datum_core::assembly::Transform;
+use datum_core::assembly_export::plan_deliverable;
 use datum_core::geom::origin::{FaceOrigin, OriginStep};
 use datum_core::geom::parallel::jobs_adopted;
 use datum_core::geom::{
@@ -19,6 +20,7 @@ use datum_core::geom::{
     BrepSurface, GeometryBackend, Handle, GEOM_CACHE_MIN_BUILD,
 };
 use datum_core::ir::{Design, ShapeId, ShapeKind};
+use datum_core::joint::scoped_design;
 use datum_core::pipeline::{compile, compile_path};
 use datum_core::placement::{self, Xform};
 use datum_occt::OcctBackend;
@@ -885,11 +887,14 @@ fn makes_faces(kind: &ShapeKind) -> bool {
 /// built on its own and put where the construction puts it, must have a face on the same
 /// surface, and its inputs must not (then the face would be theirs). Returns how many faces
 /// could be held against it (all shapes have to have an exact description), and what failed.
+///
+/// `placed`: where `h` stands, seen from where `root` builds it.
 fn held_against_the_geometry(
     design: &Design,
     b: &mut OcctBackend,
     root: ShapeId,
     h: Handle,
+    placed: &Xform,
 ) -> (usize, Vec<String>) {
     let found = origins(design, b, root, h);
     let (mut checked, mut wrong) = (0, Vec::new());
@@ -917,7 +922,7 @@ fn held_against_the_geometry(
             continue;
         };
         checked += 1;
-        let at = frame_of(design, root, &mut poses, o);
+        let at = placed.compose(&frame_of(design, root, &mut poses, o));
         let on = |d: &BrepDesc| {
             let mut faces = d.faces.iter();
             faces.any(|f| same_surface(&f.surface, &at, &face.surface))
@@ -953,50 +958,240 @@ fn examples() -> Vec<PathBuf> {
     out
 }
 
-// Value: protects=on real designs too, every face of every part has an origin, the same one on
-// every path, only supplied geometry is approximate, and an exact origin is TRUE: its maker has
-// that very surface; fails_when=a design reaches an operation the fixtures do not, or a history
-// names the wrong operand; why_new=the fixtures are small; seam=none; no_claim=designs outside
-// examples/
+/// One part of a deliverable as the viewer shows it.
+struct Shown {
+    part: ShapeId,
+    /// Where it stands, seen from where it is built.
+    placed: Xform,
+    handle: Handle,
+    origins: Vec<FaceOrigin>,
+}
+
+/// The parts of deliverable `root`, planned and asked as the viewer does it: at their places,
+/// and in the shape the springs give them.
+fn shown(design: &Design, b: &mut OcctBackend, root: ShapeId) -> Option<Vec<Shown>> {
+    let plan = plan_deliverable(design, root, b).ok()?;
+    let parts = plan.graph.parts.iter().enumerate().zip(&plan.plan.items);
+    let parts = parts.map(|((i, part), item)| {
+        let at = plan.solved.placement(i).unwrap_or(Transform::IDENTITY);
+        Shown {
+            part: part.shape,
+            placed: Xform {
+                r: at.rot,
+                t: at.trans,
+            },
+            handle: item.handle,
+            origins: origins(design, b, part.shape, item.handle),
+        }
+    });
+    Some(parts.collect())
+}
+
+/// Whether `o` ends at a step that has no construction to name further: supplied geometry, or
+/// the span of a printed leaf, which its spring has bent.
+fn may_be_approximate(design: &Design, o: &FaceOrigin) -> bool {
+    let end = o.node().expect("a path");
+    let supplied = matches!(
+        design.shapes[end.0].kind,
+        ShapeKind::ImportedSolid { .. } | ShapeKind::ImportedAssembly { .. }
+    );
+    let mut leaves = design.printed_leaves.keys();
+    supplied || leaves.any(|leaf| design.shapes[leaf.0].inputs[1] == end)
+}
+
+#[derive(Debug, Default)]
+struct Tally {
+    designs: usize,
+    faces: usize,
+    exact: usize,
+    held: usize,
+}
+
+/// Every deliverable of `path`, on every way to come by its shapes.
+fn an_example(path: &Path) -> Tally {
+    let r = compile_path(path);
+    let mut tally = Tally::default();
+    let Some(ir) = r.design else {
+        return tally;
+    };
+    for root in r.emits.iter().filter_map(|e| e.shape) {
+        let design = scoped_design(&ir, Some(root));
+        let mut b = backend(false, false, None);
+        let Some(expected) = shown(&design, &mut b, root) else {
+            continue;
+        };
+        tally.designs += 1;
+        for part in &expected {
+            let (checked, wrong) =
+                held_against_the_geometry(&design, &mut b, part.part, part.handle, &part.placed);
+            assert!(wrong.is_empty(), "{}: {wrong:?}", path.display());
+            tally.held += checked;
+            for o in &part.origins {
+                tally.faces += 1;
+                tally.exact += usize::from(o.exact);
+                let fine = o.exact || may_be_approximate(&design, o);
+                assert!(fine, "{}: {}", path.display(), show(&design, o));
+            }
+        }
+        // The same parts, and the lowering they come from with the whole of it.
+        let whole = all_origins(&design, &mut b).expect("lowers");
+        on_every_way(|how, b| {
+            let how = format!("{} ({how})", path.display());
+            let found = shown(&design, b, root).expect("lowers");
+            assert_eq!(found.len(), expected.len(), "{how}");
+            for (found, expected) in found.iter().zip(&expected) {
+                assert_faces(&design, &found.origins, &expected.origins, &how);
+            }
+            let found = all_origins(&design, b).expect("lowers");
+            assert_same(&design, &found, &whole, &how);
+        });
+    }
+    tally
+}
+
+// Value: protects=on real designs too, every face of every part the viewer shows has an origin,
+// the same one on every path, only supplied geometry and bent leaves are approximate, and an
+// exact origin is TRUE: its maker has that very surface; fails_when=a design reaches an
+// operation the fixtures do not, a history names the wrong operand, or a node of a design built
+// on the side (a spring, a seal) is taken for one of this design; why_new=the fixtures are
+// small; seam=none; no_claim=designs outside examples/
 #[test]
 fn the_examples_have_exact_origins_on_every_path() {
     let _turn = workers_for_me();
-    let (mut faces, mut exact, mut designs, mut held) = (0usize, 0usize, 0usize, 0usize);
-    for path in examples() {
-        let Some(design) = compile_path(&path).design else {
-            continue;
+    let paths = examples();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let mut all = Tally::default();
+    std::thread::scope(|scope| {
+        let work = || {
+            let mut all = Tally::default();
+            while let Some(path) =
+                paths.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            {
+                let one = an_example(path);
+                all.designs += one.designs;
+                all.faces += one.faces;
+                all.exact += one.exact;
+                all.held += one.held;
+            }
+            all
         };
-        let Some(expected) = all_origins(&design, &mut backend(false, false, None)) else {
-            continue;
-        };
-        on_every_way(|how, b| {
-            let found = all_origins(&design, b).expect("lowers");
-            let how = format!("{} ({how})", path.display());
-            assert_same(&design, &found, &expected, &how);
-        });
-        designs += 1;
-        let mut b = backend(false, false, None);
-        let (h, placements) = lower_with_placements(&design, &mut b).expect("lowers");
-        let &(root, _) = placements.last().expect("the root");
-        let (checked, wrong) = held_against_the_geometry(&design, &mut b, root, h);
-        assert!(wrong.is_empty(), "{}: {wrong:?}", path.display());
-        held += checked;
-        for o in &expected.root {
-            faces += 1;
-            exact += usize::from(o.exact);
-            let supplied = o.node().is_some_and(|n| {
-                let kind = &design.shapes[n.0].kind;
-                matches!(
-                    kind,
-                    ShapeKind::ImportedSolid { .. } | ShapeKind::ImportedAssembly { .. }
-                )
-            });
-            assert!(o.exact || supplied, "{}: {o:?}", path.display());
+        let running: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        for one in running {
+            let one = one.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            all.designs += one.designs;
+            all.faces += one.faces;
+            all.exact += one.exact;
+            all.held += one.held;
+        }
+    });
+    eprintln!("{all:?}");
+    assert!(all.designs > 40, "{all:?}");
+    assert!(all.held * 10 > all.exact * 9, "{all:?}");
+}
+
+/// A printed leaf on a base whose other pieces are called like the pieces of a spring: the
+/// node numbers of the designs the leaf is built in fall on them.
+const LEAF: &str = "
+    struct Seat { d: Length }
+    fn main() {
+        process fdm;
+        let foot = box(8mm, 24mm, 6mm);
+        let floor = move(box(40mm, 24mm, 2mm), 0mm, 0mm, -2mm);
+        let pad_foot = box(10mm, 10mm, 1mm);
+        let deck = move(rotate(box(8mm, 8mm, 2mm), 0, 0, 1, 90deg), 48mm, 0mm, -1mm);
+        let key = move(box(4mm, 4mm, 15mm), 42mm, 2mm, 0mm);
+        let pin = move(cylinder(5mm, 15mm, datum_z()), 35mm, 4mm, 0mm);
+        let shoulder = move(cylinder(9mm, 4mm, datum_z()), 35mm, 4mm, 0mm);
+        let leaf = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), 8mm, 16mm, 4mm);
+        let base = fuse(foot, floor, pad_foot, pin, shoulder, deck, key, leaf);
+        base.material = petg;
+        base.print_up = (0, 0, 1);
+
+        let bore = move(cylinder(5.5mm, 5mm, datum_z()), 35mm, 4mm, 0mm);
+        let slot = move(box(4.5mm, 4.5mm, 5mm), 41.75mm, 1.75mm, 0mm);
+        let pad = cut(cut(move(box(21mm, 20mm, 3mm), 28mm, 0mm, 0mm), bore), slot);
+        let slide_a = provide(base.slide, Seat { d: 5mm }, pin);
+        let slide_b = provide(pad.slide, Seat { d: 5.5mm }, bore);
+        rail(slide_a, slide_b, 4mm, 4.5mm, 4.5mm);
+
+        let keeper_bore = move(cylinder(5.1mm, 4mm, datum_z()), 35mm, 4mm, 0mm);
+        let keeper = cut(move(cylinder(9mm, 3mm, datum_z()), 35mm, 4mm, 0mm), keeper_bore);
+        let keeper_seat = move(cylinder(1mm, 1mm, datum_z()), 35mm, 4mm, 7.5mm);
+        glue(provide(base.keeper_seat, Seat { d: 5mm }, keeper_seat),
+             provide(keeper.mount, Seat { d: 5mm }, keeper_bore));
+
+        let tip = move(cylinder(1mm, 1mm, datum_z()), 38mm, 16mm, 0mm);
+        let bias = leaf_between(leaf, provide(pad.tip, Seat { d: 3mm }, tip));
+        obligation(spring_force(bias) >= 0.15N, fdm);
+        emit assembly(base, pad, keeper);
+    }";
+
+// Value: protects=the bent span of a printed leaf is the leaf's and nobody else's, and the rest
+// of its host keeps its makers though the host is built a second time without the leaf;
+// fails_when=a mark made while another design was lowered is read against this one;
+// why_new=only `plan_deliverable` builds a leaf at its working height; seam=none; no_claim=none
+#[test]
+fn the_faces_of_a_bent_leaf_name_the_leaf() {
+    let example = |name: &str| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        compile_path(&dir.join(name)).design.expect("compiles")
+    };
+    for (what, design, bent) in [
+        ("without a stem", example("printed_leaf_spring.datum"), 7),
+        ("with a stem", example("printed_leaf_stem.datum"), 8),
+        ("beside its likes", source(LEAF), 7),
+    ] {
+        let root = emitted(&design);
+        let mut b = plain();
+        let parts = shown(&design, &mut b, root).expect("lowers");
+        let vague: Vec<String> = (parts.iter().flat_map(|p| &p.origins))
+            .filter(|o| !o.exact)
+            .map(|o| show(&design, o))
+            .collect();
+        assert_eq!(vague, vec!["~fuse > move_ > fuse > fuse"; bent], "{what}");
+        for part in &parts {
+            let (held, wrong) =
+                held_against_the_geometry(&design, &mut b, part.part, part.handle, &part.placed);
+            assert!(wrong.is_empty(), "{what}: {wrong:?}");
+            let exact = part.origins.iter().filter(|o| o.exact).count();
+            assert_eq!(held, exact, "{what}");
+            for o in part.origins.iter().filter(|o| !o.exact) {
+                assert!(may_be_approximate(&design, o), "{what}: {o:?}");
+            }
         }
     }
-    eprintln!("{designs} designs, {faces} faces, {exact} exact, {held} held against the geometry");
-    assert!(designs > 40, "{designs}");
-    assert!(held * 10 > exact * 9, "{held} of {exact}");
+}
+
+// Value: protects=two lowerings of designs with the same node numbers on one backend never
+// answer for each other, and two equal designs do, because the second is served the first
+// one's shapes; fails_when=marks are told apart by number alone, or by the design's address;
+// why_new=new; seam=none; no_claim=none
+#[test]
+fn a_shape_answers_only_for_the_design_it_was_built_for() {
+    let plate = "fn main() { process fdm; emit cut(box(20mm, 20mm, 5mm), \
+                 move(cylinder(6mm, 20mm, datum_z()), 10mm, 10mm, -5mm)); }";
+    let design = source(plate);
+    let other = source(&plate.replace("6mm, 20mm", "8mm, 20mm"));
+    let root = emitted(&design);
+    let mut b = plain();
+    b.set_lowering_memo(true);
+    let (h, _) = lower_with_placements(&design, &mut b).expect("lowers");
+    assert!(origins(&design, &mut b, root, h).iter().all(|o| o.exact));
+    for o in origins(&other, &mut b, root, h) {
+        assert_eq!(show(&other, &o), "~cut");
+    }
+    // Also after its own lowering, whose nodes have the numbers of the first one's.
+    let (mine, _) = lower_with_placements(&other, &mut b).expect("lowers");
+    assert!(origins(&other, &mut b, root, mine).iter().all(|o| o.exact));
+    assert!(origins(&other, &mut b, root, h).iter().all(|o| !o.exact));
+
+    for again in [source(plate), design.clone()] {
+        let (served, _) = lower_with_placements(&again, &mut b).expect("lowers");
+        assert_eq!(served, h, "the lowering memo serves an equal design");
+        assert!(origins(&again, &mut b, root, h).iter().all(|o| o.exact));
+        assert!(origins(&again, &mut b, root, mine).iter().all(|o| !o.exact));
+    }
 }
 
 /// What the faces of `root` are made by, as in the census table.
@@ -1156,7 +1351,8 @@ fn parts_that_share_shapes_have_true_origins_on_every_path() {
         let expected = origins(&design, &mut b, root, h);
         assert!(expected.iter().all(|o| o.exact), "seed {seed}: {src}");
         exact += expected.len();
-        let (checked, wrong) = held_against_the_geometry(&design, &mut b, root, h);
+        let (checked, wrong) =
+            held_against_the_geometry(&design, &mut b, root, h, &Xform::identity());
         assert!(wrong.is_empty(), "seed {seed}: {wrong:?}\n{src}");
         held += checked;
         on_every_way(|how, b| {
@@ -1229,7 +1425,7 @@ fn a_design_of_your_own() {
             continue;
         }
         let h = lower(&design, &mut b, part);
-        let (n, w) = held_against_the_geometry(&design, &mut b, part, h);
+        let (n, w) = held_against_the_geometry(&design, &mut b, part, h, &Xform::identity());
         held += n;
         wrong.extend(w);
     }

@@ -37,6 +37,15 @@
 //! asked. The table travels with the shape: in the cache entry, the memo slot and the bundle a
 //! lowering worker hands over ([`OriginStore`]).
 //!
+//! ## Several designs on one backend
+//!
+//! The checks lower more than the design they are about: a spring at its working length, a seal,
+//! a copy of the design with one part changed. Those have nodes with the same numbers, and
+//! their shapes can end up inside a part of the real design. So a mark names its design too
+//! ([`ShapesId`]), and only the marks of the design that is asked about are read. A lowering that
+//! stands in for a node of the real design has to say so (`carry_over`, `reshaped`); left
+//! out, its faces end at the node that took them in, approximately.
+//!
 //! Whatever is not known ends the path at the node it is known for, with
 //! [`FaceOrigin::exact`] false.
 
@@ -45,7 +54,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{GeometryBackend, GeometryResult, Handle, MemoSlot};
-use crate::ir::{Design, ShapeId, ShapeKind};
+use crate::ir::{Design, ShapeId, ShapeKind, ShapesId};
 
 /// One node on the way from the lowered root to the node that made a face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -139,6 +148,14 @@ impl OriginTable {
     /// Whether the shape has no face.
     pub fn is_empty(&self) -> bool {
         self.faces.is_empty()
+    }
+
+    /// `faces` faces that are the node's as a whole, and nothing more is known.
+    fn vague(faces: usize) -> OriginTable {
+        OriginTable {
+            steps: vec![ROOT],
+            faces: vec![(0, false); faces],
+        }
     }
 
     /// The table as bytes, for a cache entry.
@@ -244,6 +261,8 @@ impl TableBuilder {
 /// One node a shape is the result of, with the node's table once it was asked for.
 #[derive(Clone, Debug)]
 struct Mark {
+    /// The design `node` is a node of.
+    design: ShapesId,
     node: ShapeId,
     table: Option<Arc<OriginTable>>,
 }
@@ -260,6 +279,9 @@ pub struct OriginStore {
     /// The table a copied or read-back shape came with, until the lowering marks it.
     given: BTreeMap<Handle, Arc<OriginTable>>,
     kept: BTreeMap<MemoSlot, Arc<OriginTable>>,
+    /// Designs that were found to be equal though they were made apart: each leads to one
+    /// made before it ([`same_shapes`]).
+    same: BTreeMap<ShapesId, ShapesId>,
 }
 
 /// What a bundle of moved shapes takes along, by position in the bundle.
@@ -270,21 +292,56 @@ pub struct MovedOrigins {
 }
 
 impl OriginStore {
-    fn mark(&mut self, node: ShapeId, h: Handle) {
+    fn mark(&mut self, design: &Design, node: ShapeId, h: Handle) {
         let table = self.given.remove(&h);
-        let marks = self.marks.entry(h).or_default();
-        if !marks.iter().any(|m| m.node == node) {
-            marks.push(Mark { node, table });
+        self.add(design, node, h, table);
+    }
+
+    fn add(&mut self, design: &Design, node: ShapeId, h: Handle, table: Option<Arc<OriginTable>>) {
+        if self.of(design, h).all(|m| m.node != node) {
+            let design = design.shapes.identity();
+            let mark = Mark {
+                design,
+                node,
+                table,
+            };
+            self.marks.entry(h).or_default().push(mark);
         }
     }
 
-    fn table(&self, node: ShapeId, h: Handle) -> Option<&Arc<OriginTable>> {
-        self.marks
-            .get(&h)?
+    /// The oldest design known to be equal to `design`.
+    fn first_of(&self, mut design: ShapesId) -> ShapesId {
+        while let Some(&older) = self.same.get(&design) {
+            design = older;
+        }
+        design
+    }
+
+    /// What `h` is the result of in `design`, innermost node first. The other designs lowered
+    /// on this backend have nodes with the same numbers; theirs are not told.
+    fn of(&self, design: &Design, h: Handle) -> impl Iterator<Item = &Mark> {
+        let design = self.first_of(design.shapes.identity());
+        let marks = self.marks.get(&h).into_iter().flatten();
+        marks.filter(move |m| self.first_of(m.design) == design)
+    }
+
+    fn table(&self, design: &Design, node: ShapeId, h: Handle) -> Option<&Arc<OriginTable>> {
+        let mut marks = self.of(design, h);
+        marks.find(|m| m.node == node)?.table.as_ref()
+    }
+
+    /// Keep `table` with the mark of `h` as the result of `node`, if it has one.
+    fn set_table(&mut self, design: &Design, node: ShapeId, h: Handle, table: Arc<OriginTable>) {
+        let design = self.first_of(design.shapes.identity());
+        let Some(marks) = self.marks.get(&h) else {
+            return;
+        };
+        let at = marks
             .iter()
-            .find(|m| m.node == node)?
-            .table
-            .as_ref()
+            .position(|m| m.node == node && self.first_of(m.design) == design);
+        if let Some(mark) = at.and_then(|i| self.marks.get_mut(&h)?.get_mut(i)) {
+            mark.table = Some(table);
+        }
     }
 
     /// The table of the node that finished last with shape `h`: what the backend stores with a
@@ -350,10 +407,87 @@ impl OriginStore {
     }
 }
 
-/// `h` is the result of construction node `node`.
-pub(super) fn mark<B: GeometryBackend + ?Sized>(backend: &mut B, node: ShapeId, h: Handle) {
+/// `h` is the result of construction node `node` of `design`.
+pub(super) fn mark<B: GeometryBackend + ?Sized>(
+    design: &Design,
+    backend: &mut B,
+    node: ShapeId,
+    h: Handle,
+) {
     if let Some(store) = backend.origin_store() {
-        store.mark(node, h);
+        store.mark(design, node, h);
+    }
+}
+
+/// `design` equals the design whose shapes are `other`, so the shapes made for one are the
+/// other's too.
+pub(super) fn same_shapes<B: GeometryBackend + ?Sized>(
+    design: &Design,
+    backend: &mut B,
+    other: ShapesId,
+) {
+    if let Some(store) = backend.origin_store() {
+        let a = store.first_of(design.shapes.identity());
+        let b = store.first_of(other);
+        if a != b {
+            store.same.insert(a.max(b), a.min(b));
+        }
+    }
+}
+
+/// `copy` is `design` with some nodes changed and some added, and `backend` just lowered it to
+/// build a node of `design` in another way. Its shapes become results in `design` as well: of
+/// the node with the same number and, for each `(a, b)` of `stands_for`, what the copy's `a`
+/// gave is the result of `b`.
+///
+/// The caller answers for the paths: a step from a node to an input in `copy` has to be one to
+/// the same input in `design`, down to every node that makes a face.
+pub(crate) fn carry_over<B: GeometryBackend + ?Sized>(
+    copy: &Design,
+    design: &Design,
+    backend: &mut B,
+    stands_for: &[(ShapeId, ShapeId)],
+) {
+    let Some(store) = backend.origin_store() else {
+        return;
+    };
+    let from = copy.shapes.identity();
+    // Nothing was built since, so the copy's shapes are the newest ones.
+    let made: Vec<(Handle, Vec<Mark>)> = (store.marks.iter().rev())
+        .map(|(&h, marks)| (h, marks.iter().filter(|m| m.design == from)))
+        .map(|(h, marks)| (h, marks.cloned().collect::<Vec<_>>()))
+        .take_while(|(_, marks)| !marks.is_empty())
+        .collect();
+    for (h, marks) in made {
+        for m in marks {
+            if m.node.0 < design.shapes.len() {
+                store.add(design, m.node, h, m.table);
+            }
+            for &(_, b) in stands_for.iter().filter(|(a, _)| *a == m.node) {
+                store.add(design, b, h, None);
+            }
+        }
+    }
+}
+
+/// `h` is what became of the result of `path[0]`, a node of `design`, when it was bent or
+/// squeezed into another shape; every later node of `path` has the one before it as an input.
+/// Each of them then has the faces of `h` in its result. They are known to be `path[0]`'s and
+/// no more than that: as built, that node has other surfaces.
+pub(crate) fn reshaped<B: GeometryBackend + ?Sized>(
+    design: &Design,
+    backend: &mut B,
+    path: &[ShapeId],
+    h: Handle,
+) {
+    let Ok(faces) = backend.face_count(h) else {
+        return;
+    };
+    if let Some(store) = backend.origin_store() {
+        for (i, &node) in path.iter().enumerate() {
+            let table = (i == 0).then(|| Arc::new(OriginTable::vague(faces)));
+            store.add(design, node, h, table);
+        }
     }
 }
 
@@ -365,7 +499,7 @@ pub(super) fn settle<B: GeometryBackend + ?Sized>(
     node: ShapeId,
     h: Handle,
 ) {
-    mark(backend, node, h);
+    mark(design, backend, node, h);
     // Best effort, like the stores it serves: without a table the origins are approximate.
     let _ = table_of(design, backend, node, h);
 }
@@ -420,8 +554,8 @@ fn trace<B: GeometryBackend + ?Sized>(
         )
     });
     let nodes = |backend: &mut B, at: Handle| -> Vec<ShapeId> {
-        let marks = backend.origin_store().and_then(|s| s.marks.get(&at));
-        marks.map_or_else(Vec::new, |m| m.iter().map(|m| m.node).collect())
+        let store = backend.origin_store();
+        store.map_or_else(Vec::new, |s| s.of(design, at).map(|m| m.node).collect())
     };
     // Whether `h` is known to be the node's result (not a move of it, nor some other shape):
     // only then is a face without a source one the node made.
@@ -497,14 +631,9 @@ pub(super) fn table_of<B: GeometryBackend + ?Sized>(
     node: ShapeId,
     h: Handle,
 ) -> GeometryResult<Option<Arc<OriginTable>>> {
-    fn known<B: GeometryBackend + ?Sized>(
-        backend: &mut B,
-        (node, h): (ShapeId, Handle),
-    ) -> Option<Arc<OriginTable>> {
-        let mark = |m: &&Mark| m.node == node;
-        let marks = backend.origin_store()?.marks.get(&h)?;
-        marks.iter().find(mark)?.table.clone()
-    }
+    let known = |backend: &mut B, (node, h): (ShapeId, Handle)| {
+        backend.origin_store()?.table(design, node, h).cloned()
+    };
     if backend.origin_store().is_none() {
         return Ok(None);
     }
@@ -553,11 +682,8 @@ pub(super) fn table_of<B: GeometryBackend + ?Sized>(
             }
         };
         let table = Arc::new(compose(design, backend, at.0, &found));
-        let marks = backend
-            .origin_store()
-            .and_then(|store| store.marks.get_mut(&at.1));
-        if let Some(m) = marks.and_then(|m| m.iter_mut().find(|m| m.node == at.0)) {
-            m.table = Some(Arc::clone(&table));
+        if let Some(store) = backend.origin_store() {
+            store.set_table(design, at.0, at.1, Arc::clone(&table));
         }
         if open.is_empty() {
             return Ok(Some(table));
@@ -607,7 +733,7 @@ fn compose<B: GeometryBackend + ?Sized>(
         };
         let entries = entered.entry((h, other, link)).or_insert_with(|| {
             let store = backend.origin_store()?;
-            let table = store.table(other, h)?.clone();
+            let table = store.table(design, other, h)?.clone();
             let mut placed = vec![None; table.steps.len()];
             placed[0] = Some(match link {
                 Link::Own => Entered::At(0),

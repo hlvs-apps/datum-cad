@@ -14,6 +14,7 @@
 //! These types are FROZEN; the evaluator constructs them, the checker reads
 //! them.
 
+pub use crate::shapes::{Shapes, ShapesId};
 use crate::span::Span;
 use crate::units::Dimension;
 // Re-export Quantity through the IR so downstream modules (e.g. geom_stub) can
@@ -2592,7 +2593,7 @@ pub struct DimProvenance {
 #[derive(Clone, Default, PartialEq)]
 pub struct Design {
     /// All symbolic shapes, indexed by `ShapeId.0`.
-    pub shapes: Vec<Shape>,
+    pub shapes: Shapes,
     /// All 2D profiles produced by profile-builder builtins (Pillar 2), indexed by
     /// `ProfileId.0`. Insertion-ordered, deterministic (`Vec`, never a `HashMap`),
     /// mirroring `shapes` / `connectors` / `standard_parts`. An `extrude`/`sweep`/

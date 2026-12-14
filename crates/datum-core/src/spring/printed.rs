@@ -564,21 +564,36 @@ pub(crate) fn trace(design: &Design, placed: ShapeId) -> Option<(ShapeId, Leaf, 
 }
 
 pub(crate) fn has_material(design: &Design, host: ShapeId, placed: ShapeId) -> bool {
+    !material_path(design, host, placed).is_empty()
+}
+
+/// How the material of `placed` gets into `host`: the nodes from `placed` up to `host`, each an
+/// input of the next. Empty when it does not.
+pub(crate) fn material_path(design: &Design, host: ShapeId, placed: ShapeId) -> Vec<ShapeId> {
     use ShapeKind as K;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut todo = vec![host];
-    while let Some(id) = todo.pop() {
-        if id == placed {
-            return true;
-        }
-        if !seen.insert(id) {
+    // Every node met, with the one it is an input of (the host itself with itself).
+    let mut above = std::collections::BTreeMap::new();
+    let mut todo = vec![(host, host)];
+    while let Some((id, from)) = todo.pop() {
+        if above.contains_key(&id) {
             continue;
+        }
+        above.insert(id, from);
+        if id == placed {
+            let mut path = vec![placed];
+            let mut at = placed;
+            while at != host {
+                at = above[&at];
+                path.push(at);
+            }
+            return path;
         }
         let Some(node) = design.shapes.get(id.0) else {
             continue;
         };
+        let mut todo = |inputs: &[ShapeId]| todo.extend(inputs.iter().map(|&i| (i, id)));
         match node.kind {
-            K::Fuse | K::Union | K::Intersect => todo.extend(node.inputs.iter().copied()),
+            K::Fuse | K::Union | K::Intersect => todo(&node.inputs),
             K::Cut
             | K::CutOpt
             | K::Translate { .. }
@@ -589,11 +604,11 @@ pub(crate) fn has_material(design: &Design, host: ShapeId, placed: ShapeId) -> b
             | K::ChamferIn { .. }
             | K::FilletEdges { .. }
             | K::ChamferEdges { .. }
-            | K::Shell { .. } => todo.extend(node.inputs.first().copied()),
+            | K::Shell { .. } => todo(&node.inputs[..node.inputs.len().min(1)]),
             _ => {}
         }
     }
-    false
+    Vec::new()
 }
 
 fn dimensions<const N: usize>(values: [f64; N]) -> bool {

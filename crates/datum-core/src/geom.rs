@@ -5713,14 +5713,19 @@ impl LoweringMemo {
         self.entries.is_empty()
     }
 
-    fn find(&self, design: &Design, root: Option<ShapeId>) -> Option<(ArenaMark, Lowered)> {
+    /// The lowering kept for `design` (or one equal to it) and the shapes it was made from.
+    fn find(
+        &self,
+        design: &Design,
+        root: Option<ShapeId>,
+    ) -> Option<(ArenaMark, Lowered, crate::ir::ShapesId)> {
         if !self.enabled {
             return None;
         }
         self.entries
             .iter()
             .find(|(d, r, _, _)| *r == root && d == design)
-            .map(|(_, _, m, l)| (*m, l.clone()))
+            .map(|(d, _, m, l)| (*m, l.clone(), d.shapes.identity()))
     }
 
     fn store(
@@ -6049,8 +6054,12 @@ fn lowered_from_memo(
 ) -> Option<Lowered> {
     // The same design lowered on this backend before, its shapes all still there: the
     // same lowering (deterministic), not built again.
-    let (mark, lowered) = backend.lowering_memo()?.find(design, root)?;
-    backend.arena_mark_live(mark).then_some(lowered)
+    let (mark, lowered, by) = backend.lowering_memo()?.find(design, root)?;
+    if !backend.arena_mark_live(mark) {
+        return None;
+    }
+    origin::same_shapes(design, backend, by);
+    Some(lowered)
 }
 
 fn lower_with_memo<B: GeometryBackend>(
@@ -6693,7 +6702,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
         let lowered = self.lower_shape_anew(id)?;
         if let Some(h) = lowered {
-            origin::mark(self.backend, id, h);
+            origin::mark(self.design, self.backend, id, h);
         }
         Ok(lowered)
     }
@@ -6840,11 +6849,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             return false;
         }
         // The union's table explains its members' faces, so it is marked before they are.
-        origin::mark(self.backend, id, h);
+        origin::mark(self.design, self.backend, id, h);
         for &(member, child) in &recorded {
             if let Some(slot @ None) = self.cache.get_mut(member.0) {
                 *slot = Some(child);
-                origin::mark(self.backend, member, child);
+                origin::mark(self.design, self.backend, member, child);
             }
         }
         self.placements.extend(recorded);

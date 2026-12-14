@@ -328,6 +328,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     dfm.rs                   design-for-manufacture checks (min wall) — buildability pillar
     pipeline.rs process.rs   end-to-end driver + process annotations
     step_names.rs            the named product tree of a union deliverable (its STEP, `interference(x)` reports)
+    shapes.rs                `Shapes`, a design's shape list with an identity: a kept `ShapeId` is read only against the list it was for
     build_chain.rs           `Design::build_chain`: the calls and loop passes each shape was built in
     inspect.rs               `datum inspect` analysis: body survey, section-curve fits, ray reports, thread fit (axis, pitch, ISO 68-1 match) + screw/hole pairs
     printed_thread.rs        `printed_thread` / `printed_thread_hole`: FDM thread clearances from tested sets
