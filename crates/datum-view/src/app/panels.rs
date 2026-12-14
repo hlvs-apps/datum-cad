@@ -24,7 +24,7 @@ pub struct Side {
     at: At,
     /// Beside the model.
     pub open: bool,
-    /// As the user pulled it.
+    /// As the user pulled it, maybe in a larger window. See [`Side::drawn`].
     width: f32,
     /// Over the model: it stays.
     pub pinned: bool,
@@ -77,10 +77,15 @@ impl Side {
         self.out || self.pinned
     }
 
+    /// How wide it is where it may have so much at `most`.
+    fn drawn(&self, most: f32) -> f32 {
+        self.width.clamp(Self::LEAST, most.max(Self::LEAST + 20.0))
+    }
+
     /// How much of the window it takes for good when it lies over the model.
     pub fn taken(&self, most: f32) -> f32 {
         if self.pinned {
-            self.width.min(most)
+            self.drawn(most)
         } else {
             0.0
         }
@@ -106,7 +111,7 @@ impl Side {
             At::Right => view.right() - at.x,
         };
         let reach = if self.is_out() {
-            self.width + 12.0
+            self.drawn(most(view.width())) + 12.0
         } else {
             EDGE
         };
@@ -146,12 +151,14 @@ impl Side {
             At::Left => (Panel::left("parts"), "parts"),
             At::Right => (Panel::right("details"), "details"),
         };
-        // egui has its own memory of it, which knows nothing of the last visit. While it is being
-        // pulled, egui is right.
-        let pulled = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        // egui has its own memory of it, which knows nothing of the last visit. While its edge is
+        // being pulled, egui is right.
+        let id = ui.scope_id().with_salt(IdSalt::new(name));
+        let edge = ui.read_response(id.with("__resize"));
+        let pulled = edge.is_some_and(|r| r.dragged() || r.drag_stopped());
         if !pulled {
-            let id = ui.scope_id().with_salt(IdSalt::new(name));
-            let outer_rect = Rect::from_min_size(ui.min_rect().min, [self.width, 100.0].into());
+            let size = [self.drawn(most), 100.0];
+            let outer_rect = Rect::from_min_size(ui.min_rect().min, size.into());
             ui.data_mut(|d| d.insert_persisted(id, PanelState { outer_rect }));
         }
         let mut open = if over { self.is_out() } else { self.open };
@@ -298,7 +305,6 @@ pub fn from_word([left, right]: [&mut Side; 2], word: &str) {
     };
     let pins = parts.next().unwrap_or_default();
     for (side, width, letter) in [(left, l, 'l'), (right, r, 'r')] {
-        // That screen may have been larger than this one: `show` sees to it.
         side.width = width.clamp(Side::LEAST, 2000.0);
         side.pinned = pins.contains(letter);
     }

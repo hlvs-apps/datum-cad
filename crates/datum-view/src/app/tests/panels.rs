@@ -73,3 +73,45 @@ fn a_click_leaves_the_3d_view_as_large_as_it_was() {
     assert!(chip(&rig).max.y < words(&rig).min.y);
     assert!(words(&rig).width() > 900.0);
 }
+
+/// The widths were pulled in a larger window. This one gives a panel less, and what counts for the
+/// pointer is what is drawn. The larger window is not forgotten.
+#[test]
+fn a_smaller_window_shows_a_panel_smaller_and_remembers_its_width() {
+    let smaller = || {
+        let server = FakeServer::with(demo::scene(12));
+        let mut rig = Rig::sized(server, [1264.0, 800.0], egui::Theme::Dark);
+        let app = rig.h.state_mut();
+        super::super::panels::from_word([&mut app.left, &mut app.right], "900-288-");
+        rig.settle();
+        rig
+    };
+    let word = |rig: &Rig| rig.app().habits()[1].clone();
+    let mut rig = smaller();
+    let view = rig.app().view_rect;
+    // 40 % of what there is.
+    assert!((view.min.x - 505.6).abs() < 4.0, "{view}");
+    rig.mouse_click(view.center());
+    rig.mouse_click(pos2(300.0, 600.0));
+    assert_eq!(word(&rig), "900-288-");
+    // Whoever pulls it means the new width.
+    rig.drag(pos2(view.min.x - 2.0, 300.0), pos2(400.0, 300.0));
+    // The test's window has a margin of 8.
+    assert_eq!(word(&rig), "392-288-");
+
+    // Over the model it goes when the pointer is beside it.
+    let mut rig = smaller();
+    rig.key(egui::Key::O);
+    rig.key(egui::Key::P);
+    let rest = |rig: &mut Rig, x: f32| {
+        rig.h.hover_at(pos2(x, 400.0));
+        for _ in 0..8 {
+            rig.settle();
+        }
+        rig.says("2101_kopf")
+    };
+    assert!(rest(&mut rig, 400.0));
+    assert!(!rest(&mut rig, 700.0), "it is still there");
+    rig.mouse_click(pos2(700.0, 400.0));
+    assert_eq!(word(&rig), "900-288-");
+}
