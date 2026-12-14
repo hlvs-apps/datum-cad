@@ -16,11 +16,15 @@
 //! |---|---|
 //! | left drag, one finger | turn around the point under the pointer |
 //! | middle drag, right drag, Shift + left drag | move |
-//! | wheel, two-finger scroll, pinch | zoom to the pointer |
-//! | Shift + wheel / two-finger scroll | move |
+//! | two fingers on a touchpad | move |
+//! | Shift + two fingers on a touchpad | turn around the point under the pointer |
+//! | wheel, pinch | zoom to the pointer |
+//! | Shift + wheel | move |
 //! | two fingers on a touch screen | move and zoom |
 //! | click on the view cube | look from that face, edge or corner |
 //! | drag on the view cube | turn around the middle of the picture |
+//!
+//! [`crate::scroll`] tells two fingers from a wheel.
 
 mod bvh;
 mod camera;
@@ -57,6 +61,8 @@ use model::{Model, Shown};
 use pick::Picker;
 use render::{Renderer, Shot, Theme};
 use section::Section;
+
+use crate::scroll::{self, Act, Gestures, Scrolling};
 
 /// Everything about HOW the scene is drawn that the app decides, given anew every frame.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -164,6 +170,11 @@ pub struct Viewport {
     /// Where the widget and the whole window were in the last frame.
     place: Option<(Rect, Rect)>,
     drag: Option<Drag>,
+    /// What the user says they scroll with.
+    scrolling: Scrolling,
+    gestures: Gestures,
+    /// What two fingers on a touchpad, or Shift and the wheel, have hold of.
+    held: Option<Drag>,
     seen: Option<Seen>,
     hover: Option<Hovered>,
     /// The last picture's inputs; the picture is still good while they stay the same.
@@ -232,10 +243,17 @@ impl Viewport {
             size: None,
             place: None,
             drag: None,
+            scrolling: Scrolling::Auto,
+            gestures: Gestures::default(),
+            held: None,
             seen: None,
             hover: None,
             drawn: None,
         }
+    }
+
+    pub fn set_scrolling(&mut self, scrolling: Scrolling) {
+        self.scrolling = scrolling;
     }
 
     /// Draw with this device from now on: `eframe::CreationContext::wgpu_render_state` or
@@ -346,9 +364,8 @@ impl Viewport {
             ui.ctx().request_repaint();
         }
 
-        let pointer = response
-            .hover_pos()
-            .filter(|_| zone.is_none() && self.drag.is_none() && self.motion.is_none());
+        let moving = self.drag.is_some() || self.motion.is_some() || self.gestures.touching();
+        let pointer = response.hover_pos().filter(|_| zone.is_none() && !moving);
         let before = self.hover.as_ref().and_then(|h| h.hit);
         match pointer {
             None => self.hover = None,
@@ -478,6 +495,7 @@ impl Viewport {
 
     fn travel(&mut self, to: View, by: By) {
         self.drag = None;
+        self.gestures.stop();
         self.motion = Some((Motion::new(self.camera, to), by));
     }
 
@@ -626,19 +644,7 @@ impl Viewport {
             let pos = origin.or(response.interact_pointer_pos()).map(at);
             self.stop();
             let turn = response.drag_started_by(PointerButton::Primary) && !shift;
-            self.drag = pos.map(|pos| {
-                if turn {
-                    Drag::Orbit {
-                        pivot: self
-                            .surface_point(pos, size)
-                            .unwrap_or_else(|| self.pivot_without_hit(size)),
-                    }
-                } else {
-                    Drag::Pan {
-                        grabbed: self.grab(pos, size),
-                    }
-                }
-            });
+            self.drag = pos.map(|pos| self.take_hold(turn, pos, size));
             // Egui waits a few points before it calls it a drag. Catch up, so what was
             // grabbed is under the pointer.
             if let (Some(drag), Some(d)) = (self.drag, response.total_drag_delta()) {
@@ -655,12 +661,24 @@ impl Viewport {
             ui.ctx().request_repaint();
         }
 
-        if response.contains_pointer() {
-            if let Some(pos) = response.hover_pos() {
-                self.wheel(ui, at(pos), size);
+        let over = response.hover_pos().filter(|_| response.contains_pointer());
+        self.scroll(ui, over.map(at), size);
+        self.camera != before
+    }
+
+    /// Begin to turn or to move the model at a position of the view.
+    fn take_hold(&self, turn: bool, pos: [f64; 2], size: [f64; 2]) -> Drag {
+        if turn {
+            Drag::Orbit {
+                pivot: self
+                    .surface_point(pos, size)
+                    .unwrap_or_else(|| self.pivot_without_hit(size)),
+            }
+        } else {
+            Drag::Pan {
+                grabbed: self.grab(pos, size),
             }
         }
-        self.camera != before
     }
 
     fn apply(&mut self, drag: Drag, d: Vec2, size: [f64; 2]) {
@@ -671,39 +689,47 @@ impl Viewport {
         }
     }
 
-    fn wheel(&mut self, ui: &egui::Ui, pos: [f64; 2], size: [f64; 2]) {
-        let (scroll, pinch, slide) = ui.input_mut(|i| {
-            // With Shift, egui turns the whole scroll sideways; to move the model both
-            // directions are needed as they came in.
-            let slide = i.raw.events.iter().fold(Vec2::ZERO, |sum, e| match e {
-                egui::Event::MouseWheel {
-                    unit,
-                    delta,
-                    modifiers,
-                    ..
-                } if modifiers.shift => {
-                    sum + match unit {
-                        egui::MouseWheelUnit::Point => *delta,
-                        egui::MouseWheelUnit::Line => *delta * 40.0,
-                        egui::MouseWheelUnit::Page => *delta * size[1] as f32,
-                    }
-                }
-                _ => sum,
-            });
-            let scroll = std::mem::take(&mut i.smooth_scroll_delta);
-            (
-                if i.modifiers.shift { 0.0 } else { scroll.y },
-                i.zoom_delta(),
-                slide,
-            )
+    /// The wheel and two fingers on a touchpad. `pos`: of the pointer, if it is over the view.
+    fn scroll(&mut self, ui: &egui::Ui, pos: Option<[f64; 2]>, size: [f64; 2]) {
+        let (step, scrolled, zoomed) = ui.input_mut(|i| {
+            let height = size[1] as f32;
+            let step =
+                self.gestures
+                    .step(&i.raw.events, i.time, self.scrolling, pos.is_some(), height);
+            let scrolled = match pos {
+                Some(_) => std::mem::take(&mut i.smooth_scroll_delta).y,
+                None => 0.0,
+            };
+            (step, scrolled, i.zoom_delta())
         });
-        if slide != Vec2::ZERO {
-            self.stop();
-            let grabbed = self.grab(pos, size);
-            self.camera
-                .pan([f64::from(slide.x), f64::from(slide.y)], grabbed, size);
+        if self.gestures.live() {
+            // The frame that ends it: then counts again what the pointer is over.
+            let end = std::time::Duration::from_secs_f64(scroll::PAUSE + 0.01);
+            ui.ctx().request_repaint_after(end);
         }
-        let factor = f64::from(pinch) * (f64::from(scroll) * ZOOM_PER_POINT).exp();
+        if step.fresh || !self.gestures.live() {
+            self.held = None;
+        }
+        match (step.act, pos) {
+            (Some(act @ (Act::Move | Act::Turn)), _) if step.by != Vec2::ZERO => {
+                self.stop();
+                self.held = self
+                    .held
+                    .or_else(|| Some(self.take_hold(act == Act::Turn, pos?, size)));
+                if let Some(held) = self.held {
+                    self.apply(held, step.by, size);
+                }
+            }
+            (Some(Act::Zoom), Some(pos)) => {
+                let factor = f64::from(zoomed) * (f64::from(scrolled) * ZOOM_PER_POINT).exp();
+                self.zoom(factor, pos, size);
+            }
+            (Some(Act::Pinch), Some(pos)) => self.zoom(step.pinch.into(), pos, size),
+            _ => {}
+        }
+    }
+
+    fn zoom(&mut self, factor: f64, pos: [f64; 2], size: [f64; 2]) {
         if factor != 1.0 {
             self.stop();
             let anchor = self.grab(pos, size);
@@ -799,7 +825,7 @@ impl Viewport {
                 }
             }
         }
-        if let Some(Drag::Orbit { pivot }) = self.drag {
+        if let Some(Drag::Orbit { pivot }) = self.drag.or(self.held) {
             if let Some(at) = on_screen(pivot) {
                 overlay::pivot(painter, at, dark);
             }

@@ -3,12 +3,20 @@
 //! Whatever goes wrong ends as text on the page, over the canvas, and in the console. A
 //! blank page would leave the user and the agent with nothing to report.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui::MouseWheelSource;
 use egui_wgpu::wgpu;
-use wasm_bindgen::prelude::{wasm_bindgen, Closure};
+use wasm_bindgen::prelude::{wasm_bindgen, Closure, JsValue};
 use wasm_bindgen::JsCast as _;
-use web_sys::{Document, HtmlCanvasElement, HtmlDocument, HtmlElement, HtmlTextAreaElement};
+use web_sys::{
+    AddEventListenerOptions, Document, Event, HtmlCanvasElement, HtmlDocument, HtmlElement,
+    HtmlTextAreaElement, WheelEvent,
+};
 
 use crate::app::ViewerApp;
+use crate::scroll::{Reader, Wheel};
 
 /// Runs when the page has loaded the module.
 #[wasm_bindgen(start)]
@@ -59,6 +67,9 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
     // It listens as long as the page lives.
     lost.forget();
 
+    let sources = Sources::default();
+    watch_scrolling(&canvas, sources.clone()).map_err(|e| format!("{e:?}"))?;
+
     runner
         .start(
             canvas,
@@ -74,6 +85,7 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
                 }
                 Ok(Box::new(Page {
                     app: ViewerApp::new(cc, server),
+                    sources,
                     frames: 0,
                 }))
             }),
@@ -82,10 +94,59 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
         .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
 }
 
+/// What sent the `wheel` events since the last frame, in their order.
+type Sources = Rc<RefCell<Vec<MouseWheelSource>>>;
+
+/// Notes what each `wheel` event comes from. eframe passes on only some of what they say and
+/// hears them after us.
+fn watch_scrolling(canvas: &HtmlCanvasElement, sources: Sources) -> Result<(), JsValue> {
+    let options = AddEventListenerOptions::new();
+    options.set_capture(true);
+    options.set_passive(false);
+
+    let mut reader = Reader::default();
+    let wheel = Closure::<dyn FnMut(WheelEvent)>::new(move |event: WheelEvent| {
+        // A pinch, or the key is held: either way a zoom, whatever it comes from.
+        if event.ctrl_key() {
+            return;
+        }
+        // Not in web-sys: no standard, or too new.
+        let read = |name: &str| js_sys::Reflect::get(&event, &name.into()).ok();
+        let number = |name| read(name).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        sources.borrow_mut().push(reader.source(&Wheel {
+            time: event.time_stamp() / 1000.0,
+            lines: event.delta_mode() != WheelEvent::DOM_DELTA_PIXEL,
+            delta: [event.delta_x(), event.delta_y()],
+            wheel_delta: [number("wheelDeltaX"), number("wheelDeltaY")],
+            momentum: read("momentum").and_then(|v| v.as_bool()),
+        }));
+    });
+    canvas.add_event_listener_with_callback_and_add_event_listener_options(
+        "wheel",
+        wheel.as_ref().unchecked_ref(),
+        &options,
+    )?;
+    wheel.forget();
+
+    // Safari zooms the page with a pinch unless every event of it is refused. eframe lets
+    // those through that change nothing, the first one above all.
+    let refuse = Closure::<dyn FnMut(Event)>::new(|event: Event| event.prevent_default());
+    for name in ["gesturestart", "gesturechange", "gestureend"] {
+        canvas.add_event_listener_with_callback_and_add_event_listener_options(
+            name,
+            refuse.as_ref().unchecked_ref(),
+            &options,
+        )?;
+    }
+    refuse.forget();
+    Ok(())
+}
+
 /// The app, and the notice over it until there is something to see. The first frame is slow:
 /// the browser compiles our shaders for it, and until then the canvas is an empty white page.
 struct Page {
     app: ViewerApp,
+    sources: Sources,
     /// Drawn so far, counted up to [`Page::SEEN`].
     frames: u8,
 }
@@ -97,6 +158,22 @@ impl Page {
 }
 
 impl eframe::App for Page {
+    /// On the web eframe leaves open what a scroll event comes from.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        let mut noted = self.sources.borrow_mut();
+        let mut noted = noted.drain(..);
+        for event in &mut input.events {
+            if let egui::Event::MouseWheel {
+                source, modifiers, ..
+            } = event
+            {
+                if !modifiers.ctrl {
+                    *source = noted.next().unwrap_or(*source);
+                }
+            }
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.app.logic(ctx, frame);
     }

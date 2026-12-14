@@ -103,6 +103,9 @@ fn style(s: &mut egui::Style, t: &Tokens) {
     s.spacing.window_margin = Margin::same(12);
     s.spacing.slider_width = 150.0;
     s.spacing.scroll = egui::style::ScrollStyle::thin();
+    // To bounce at the end of a list, fingers and momentum must be told apart for sure. On the
+    // web that is a guess.
+    s.spacing.scroll.kinetic.rubber_band = false;
 
     let v = &mut s.visuals;
     v.panel_fill = t.panel;

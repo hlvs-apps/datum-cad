@@ -8,7 +8,8 @@
 <!-- No icon: without this line every browser asks the server for /favicon.ico. -->
 <link rel="icon" href="data:,">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: Canvas; color: CanvasText; }
+  /* Two fingers scroll the viewer: they must not bounce the page or go back to the last one. */
+  html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: Canvas; color: CanvasText; }
   #viewer { display: block; width: 100%; height: 100%; touch-action: none; }
   /* Covers the page while it loads, and again if the viewer cannot run. */
   #notice {

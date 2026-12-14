@@ -5,6 +5,7 @@ mod demo;
 
 use std::sync::Arc;
 
+use datum_view::scroll::Scrolling;
 use datum_view::viewport::{Look, Marked, Snap, Viewport, ViewportOutput};
 use datum_view_proto::{Camera, NamedView, Scene};
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2};
@@ -124,6 +125,25 @@ fn wheel(delta: egui::Vec2, modifiers: Modifiers) -> Event {
         delta,
         phase: egui::TouchPhase::Move,
         source: egui::MouseWheelSource::Wheel,
+        modifiers,
+    }
+}
+
+/// Two fingers on a touchpad went so many points, or the momentum after them.
+fn fingers(delta: egui::Vec2, modifiers: Modifiers) -> Event {
+    scroll(delta, modifiers, egui::MouseWheelSource::Trackpad)
+}
+
+fn coasting(delta: egui::Vec2) -> Event {
+    scroll(delta, Modifiers::NONE, egui::MouseWheelSource::Momentum)
+}
+
+fn scroll(delta: egui::Vec2, modifiers: Modifiers, source: egui::MouseWheelSource) -> Event {
+    Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source,
         modifiers,
     }
 }
@@ -281,6 +301,142 @@ fn the_wheel_zooms_to_the_pointer_and_with_shift_moves() {
     let after = w.camera();
     assert_eq!(before.height, after.height);
     assert_ne!(before.target, after.target);
+}
+
+#[test]
+fn two_fingers_on_a_touchpad_move_the_model_with_them() {
+    let mut w = Window::with_cube();
+    let at = pos2(390.0, 280.0);
+    let grabbed = w.frame(vec![Event::PointerMoved(at)]).hover.unwrap().point;
+    let before = w.camera();
+    let mut sum = egui::Vec2::ZERO;
+    // Small steps and large ones, and two in one frame. The first are the fastest.
+    for d in [vec2(30.0, -17.0), vec2(12.0, 9.0), vec2(-1.0, -2.0)] {
+        let out = w.frame(vec![
+            fingers(d, Modifiers::NONE),
+            fingers(d, Modifiers::NONE),
+        ]);
+        assert!(out.camera_moved && out.click.is_none());
+        assert_eq!(
+            out.hover, None,
+            "what passes under the pointer is not meant"
+        );
+        sum += 2.0 * d;
+    }
+    let after = w.camera();
+    w.settle();
+    assert_eq!(w.camera(), after, "nothing is left to come");
+    assert_eq!((after.height, back(&after)), (before.height, back(&before)));
+    // Afterwards the pointer counts again. What it was on went along, point by point.
+    for _ in 0..10 {
+        w.frame(vec![]);
+    }
+    let now = w.frame(vec![Event::PointerMoved(at + sum)]).hover;
+    let now = now.unwrap().point;
+    for k in 0..3 {
+        assert!((grabbed[k] - now[k]).abs() < 1e-3, "{grabbed:?} {now:?}");
+    }
+}
+
+#[test]
+fn shift_and_two_fingers_turn_around_the_point_under_the_pointer() {
+    let mut w = Window::with_cube();
+    let at = pos2(330.0, 260.0);
+    let pivot = w.frame(vec![Event::PointerMoved(at)]).hover.unwrap().point;
+    let before = w.camera();
+    for _ in 0..4 {
+        w.frame(vec![fingers(vec2(15.0, 10.0), Modifiers::SHIFT)]);
+    }
+    let after = w.camera();
+    assert_eq!(before.height, after.height);
+    // As far as a drag with the button held.
+    let mut dragged = Window::with_cube();
+    dragged.drag(PointerButton::Primary, at, vec2(60.0, 40.0));
+    for k in 0..3 {
+        assert!((back(&after)[k] - back(&dragged.camera())[k]).abs() < 1e-6);
+    }
+    for _ in 0..10 {
+        w.frame(vec![]);
+    }
+    let now = w.frame(vec![Event::PointerMoved(at)]).hover.unwrap().point;
+    for k in 0..3 {
+        assert!((pivot[k] - now[k]).abs() < 1e-3, "{pivot:?} {now:?}");
+    }
+}
+
+#[test]
+fn momentum_stops_for_a_click_a_key_and_the_camera() {
+    let key = Event::Key {
+        key: egui::Key::F,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let push = vec2(0.0, 40.0);
+    for stop in [
+        Some(key),
+        Some(press(MIDDLE, PointerButton::Primary, true)),
+        None,
+    ] {
+        let mut w = Window::with_cube();
+        w.frame(vec![Event::PointerMoved(MIDDLE)]);
+        w.frame(vec![fingers(push, Modifiers::NONE)]);
+        let before = w.camera();
+        w.frame(vec![coasting(push)]);
+        let carried = w.camera();
+        assert!(carried.target[2] > before.target[2] + 1.0, "it coasts");
+
+        let goal = match &stop {
+            Some(event) => {
+                w.frame(vec![event.clone()]);
+                carried
+            }
+            None => {
+                w.view.look_from(NamedView::Top, &[], &Look::default());
+                let mut calm = Window::with_cube();
+                calm.view.look_from(NamedView::Top, &[], &Look::default());
+                calm.settle();
+                calm.camera()
+            }
+        };
+        for _ in 0..40 {
+            w.frame(vec![coasting(push)]);
+        }
+        assert_eq!(w.camera(), goal, "after {stop:?}");
+        w.frame(vec![fingers(push, Modifiers::NONE)]);
+        assert_ne!(w.camera(), goal, "new fingers count");
+    }
+}
+
+#[test]
+fn scrolling_that_began_beside_the_view_leaves_it_alone() {
+    let mut w = Window::with_cube();
+    w.below = 100.0;
+    w.frame(vec![Event::PointerMoved(pos2(400.0, 550.0))]);
+    w.settle();
+    let before = w.camera();
+    w.frame(vec![fingers(vec2(0.0, 20.0), Modifiers::NONE)]);
+    w.frame(vec![Event::PointerMoved(MIDDLE)]);
+    w.frame(vec![coasting(vec2(0.0, 20.0))]);
+    w.frame(vec![fingers(vec2(0.0, 20.0), Modifiers::NONE)]);
+    assert_eq!(w.camera(), before);
+}
+
+#[test]
+fn the_user_can_say_what_they_scroll_with() {
+    let mut w = Window::with_cube();
+    w.frame(vec![Event::PointerMoved(MIDDLE)]);
+    let before = w.camera();
+    w.view.set_scrolling(Scrolling::Touchpad);
+    w.frame(vec![wheel(vec2(0.0, 1.0), Modifiers::NONE)]);
+    let moved = w.camera();
+    assert_eq!(moved.height, before.height);
+    assert_ne!(moved.target, before.target);
+    w.view.set_scrolling(Scrolling::Mouse);
+    w.frame(vec![fingers(vec2(0.0, 30.0), Modifiers::NONE)]);
+    w.settle();
+    assert!(w.camera().height < moved.height);
 }
 
 #[test]
