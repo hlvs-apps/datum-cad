@@ -248,6 +248,36 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     assert!(!bench.show().await.status.stale());
 }
 
+/// What a build child starts must not outlive it: not when the build is replaced, and not when
+/// the child itself ends first.
+#[tokio::test]
+async fn a_process_the_build_child_started_dies_with_it() {
+    let bench = Bench::new().await;
+    let gate = bench.pause_point("gate");
+    let start = "sleep 600 & echo \"$!\" > \"$here/grandchild\"; ";
+    let gone = || async {
+        let pid: i32 = bench.read("grandchild").trim().parse().unwrap();
+        soon(async {
+            while alive(pid) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    };
+    // Asked to end; and one that ignores that, so it must be killed.
+    for first in ["", "trap '' TERM; "] {
+        bench.build(&format!("{first}{start}good"));
+        bench.show().await;
+        gone().await;
+    }
+
+    bench.build(&format!("{start}meet gate"));
+    bench.session.reload().await.unwrap();
+    let _held = gate.reached().await;
+    soon(bench.session.shutdown()).await;
+    gone().await;
+}
+
 #[tokio::test]
 async fn a_missing_binary_is_a_failed_build() {
     let bench = Bench::with(|cfg| cfg.datum_exe = "/nowhere/datum".into()).await;

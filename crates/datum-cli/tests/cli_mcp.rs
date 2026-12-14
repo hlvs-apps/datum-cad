@@ -107,6 +107,8 @@ fn folder() -> tempfile::TempDir {
 }
 
 fn spawn(dir: &Path, fake: bool) -> Child {
+    // Where the server keeps its files, to see that it leaves none.
+    std::fs::create_dir_all(dir.join("tmp")).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_datum"));
     command.arg("mcp");
     if fake {
@@ -116,12 +118,18 @@ fn spawn(dir: &Path, fake: bool) -> Child {
     command
         .current_dir(dir)
         .env("XDG_STATE_HOME", dir.join("state"))
+        .env("TMPDIR", dir.join("tmp"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .unwrap()
+}
+
+/// What the server has in its temporary folder.
+fn files_left(dir: &Path) -> usize {
+    std::fs::read_dir(dir.join("tmp")).unwrap().count()
 }
 
 impl Agent {
@@ -229,11 +237,16 @@ impl Agent {
         (data["stale"] == true, first)
     }
 
+    fn files_left(&self) -> usize {
+        files_left(self.dir.path())
+    }
+
     /// End the connection as a client does and check what went over it.
     async fn close(mut self) {
         self.service.cancel().await.unwrap();
         let ended = soon(self.server.wait()).await.unwrap();
         assert!(ended.success(), "{ended}");
+        assert_eq!(files_left(self.dir.path()), 0);
         let tape = self.tape.0.lock().unwrap().clone();
         for line in String::from_utf8(tape).unwrap().lines() {
             let frame: Value = serde_json::from_str(line)
@@ -1106,6 +1119,55 @@ async fn a_client_that_leaves_during_a_call_ends_the_server_at_once() {
     let address = data["url"].as_str().unwrap().replace("http://", "");
     let address = address.trim_end_matches('/');
     assert!(tokio::net::TcpStream::connect(address).await.is_err());
+}
+
+/// The terminal window is closed in the middle of a build.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hangup_ends_the_server_with_everything_it_started() {
+    let mut agent = Agent::new().await;
+    agent.build("sleep 1000 & echo \"$!\" > \"$here/started\"; wait");
+    let peer = agent.service.peer().clone();
+    let design = agent.design();
+    let opening = tokio::spawn(async move {
+        peer.call_tool(params("open", json!({"design": design})))
+            .await
+    });
+    let started = agent.dir.path().join("started");
+    let grandchild = soon(async {
+        loop {
+            let text = std::fs::read_to_string(&started).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse::<i32>() {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert_eq!(agent.files_left(), 1);
+    let server = i32::try_from(agent.server.id().unwrap()).unwrap();
+    // SAFETY: plain system calls on processes of this test; signal 0 only asks.
+    unsafe { libc::kill(server, libc::SIGHUP) };
+    assert!(soon(agent.server.wait()).await.unwrap().success());
+    assert_eq!(agent.files_left(), 0);
+    soon(async {
+        while unsafe { libc::kill(grandchild, 0) } == 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    let _ = soon(opening).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_that_cannot_start_says_what_is_missing() {
+    let agent = Agent::new().await;
+    std::fs::remove_dir(agent.dir.path().join("tmp")).unwrap();
+    let open = json!({"design": agent.design()});
+    let why = agent.refused("open", open.clone()).await;
+    assert!(why.contains("TMPDIR") && !why.contains("port"), "{why}");
+    std::fs::create_dir(agent.dir.path().join("tmp")).unwrap();
+    agent.ok("open", open).await;
+    agent.close().await;
 }
 
 /// A build that prints, and a print in this process, must not reach the protocol.

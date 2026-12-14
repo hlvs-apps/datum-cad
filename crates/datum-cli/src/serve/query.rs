@@ -79,23 +79,40 @@ async fn serve(
             why = &mut retired => break why,
             question = queue.recv() => question,
         };
-        let Some(question) = question else {
+        let Some(Question { query, mut reply }) = question else {
             // The session is gone without retiring this: nobody is left to answer.
             return;
         };
+        // Whoever asked has given up while it waited (a cancelled call).
+        if reply.is_closed() {
+            continue;
+        }
         let result = tokio::select! {
             biased;
             why = &mut retired => {
                 if let Ok(why) = &why {
-                    let _ = question.reply.send(Err(why.clone()));
+                    let _ = reply.send(Err(why.clone()));
                 }
                 break why;
             }
-            result = answer(&spawner, &setup, &mut line, question.query) => result,
+            () = reply.closed() => None,
+            result = answer(&spawner, &setup, &mut line, query) => Some(result),
+        };
+        let Some(result) = result else {
+            tracing::info!(
+                generation = setup.generation,
+                "query given up by whoever asked"
+            );
+            // Nothing interrupts the kernel, and the next question must not wait for this one:
+            // it gets a new child.
+            if let Some(mut line) = line.take() {
+                let _ = line.child.kill().await;
+            }
+            continue;
         };
         tracing::info!(generation = setup.generation, ok = result.is_ok(),
             error = ?result.as_ref().err(), "query");
-        let _ = question.reply.send(result.map(|mut answer| {
+        let _ = reply.send(result.map(|mut answer| {
             // The child does not know which build it answers for.
             if let Answer::Lookup(found) = &mut answer {
                 found.pick.generation = setup.generation;

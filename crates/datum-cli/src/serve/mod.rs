@@ -45,6 +45,7 @@ pub use handle::{
 };
 pub use session::Claim;
 
+pub use host::asked_to_end;
 #[cfg_attr(not(feature = "occt"), allow(unused_imports))]
 pub use host::host_configure;
 /// What a name in a layout means, for every other place that takes such names.

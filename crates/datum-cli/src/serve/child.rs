@@ -72,7 +72,10 @@ impl Child {
 
     /// The status when it has ended already.
     pub fn ended(&mut self) -> Option<ExitStatus> {
-        self.0.try_wait().ok().flatten()
+        let group = self.0.id();
+        let status = self.0.try_wait().ok().flatten()?;
+        kill_group(group);
+        Some(status)
     }
 
     pub async fn kill(&mut self) -> io::Result<ExitStatus> {
@@ -81,15 +84,45 @@ impl Child {
     }
 
     fn signal_group(&mut self) {
-        // Without an id it is reaped already, and the number may belong to someone else.
-        #[cfg(unix)]
-        if let Some(pid) = self.0.id().and_then(|id| i32::try_from(id).ok()) {
-            // SAFETY: a plain system call; the child leads the group with its own number.
-            unsafe { libc::killpg(pid, libc::SIGKILL) };
-        }
+        // Without an id it is reaped already, and its group was killed then.
+        kill_group(self.0.id());
         #[cfg(not(unix))]
         let _ = self.0.start_kill();
     }
+}
+
+/// Kill the group a child leads or has led until this moment. The number of a group stays
+/// taken as long as it has a member, and an empty one is not given to anybody else so soon: the
+/// system hands the numbers out in a circle.
+fn kill_group(leader: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pid) = leader.and_then(|id| i32::try_from(id).ok()) {
+        // SAFETY: a plain system call; the child leads the group with its own number.
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+    }
+    #[cfg(not(unix))]
+    let _ = leader;
+}
+
+/// End what a child started and left behind when it ended by itself. Asked first and killed
+/// only after a second: the X server a picture was drawn with ends in this moment anyway, and
+/// removes its files.
+async fn end_leftovers(leader: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pid) = leader.and_then(|id| i32::try_from(id).ok()) {
+        // SAFETY: as above; signal 0 only asks whether anybody is there.
+        let reached = |signal| unsafe { libc::killpg(pid, signal) } == 0;
+        if !reached(libc::SIGTERM) {
+            return;
+        }
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if !reached(0) {
+                return;
+            }
+        }
+    }
+    kill_group(leader);
 }
 
 pub(super) enum End {
@@ -99,17 +132,22 @@ pub(super) enum End {
     Cancelled,
 }
 
-/// Wait for a child that should end by itself. Whatever is returned, it is dead and reaped.
+/// Wait for a child that should end by itself. Whatever is returned, it is dead and reaped, and
+/// so is what it started.
 pub(super) async fn watch(
     mut child: Child,
     limit: Duration,
     cancelled: impl Future<Output = ()>,
 ) -> End {
+    let group = child.0.id();
     let end = tokio::select! {
         biased;
         () = cancelled => End::Cancelled,
         ended = tokio::time::timeout(limit, child.wait()) => match ended {
-            Ok(status) => return End::Ended(status),
+            Ok(status) => {
+                end_leftovers(group).await;
+                return End::Ended(status);
+            }
             Err(_) => End::TimedOut,
         },
     };
