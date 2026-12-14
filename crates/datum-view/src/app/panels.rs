@@ -1,0 +1,323 @@
+//! The panels at the sides of the window: open or not, how wide, and how they come and go when
+//! they lie over the model.
+//!
+//! Beside the model a panel is open or closed. Over the model ("model only") it is away, and
+//! slides in when the pointer rests at its edge of the window, by its key, or by the handle at the
+//! edge. It slides out when the pointer has been on it and goes, unless it is pinned.
+
+use egui::containers::panel::PanelState;
+use egui::{Align, IdSalt, InnerResponse, Layout, Panel, Pos2, Rect, RichText, Ui};
+
+use super::icons::{self, Icon};
+use super::overlay;
+use super::theme::tokens;
+
+/// Which side of the window a panel is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    Left,
+    Right,
+}
+
+/// One of them.
+pub struct Side {
+    at: At,
+    /// Beside the model.
+    pub open: bool,
+    /// As the user pulled it.
+    width: f32,
+    /// Over the model: it stays.
+    pub pinned: bool,
+    /// Over the model: it is there for now.
+    out: bool,
+    /// The pointer was on it since it came.
+    visited: bool,
+    /// Since when the pointer rests at the edge, or is gone from the panel.
+    since: Option<f64>,
+}
+
+/// This near to an edge of the window the pointer means the panel there. Wide enough to be met
+/// before the very edge, where a Mac may show its Dock.
+const EDGE: f32 = 14.0;
+/// And not in the corners: the menu bar and the Dock come from above and below, and a Mac's
+/// corners can have a meaning of their own.
+const CORNER: f32 = 90.0;
+/// How long it has to rest there. Who passes by on the way to another window is faster.
+const REST: f64 = 0.28;
+/// How long a panel waits for a pointer that has left it.
+const PATIENCE: f64 = 0.4;
+
+/// How wide a panel may get at most in a window as wide as that.
+pub fn most(window: f32) -> f32 {
+    window * if window < super::NARROW { 0.6 } else { 0.4 }
+}
+
+impl Side {
+    const LEAST: f32 = 200.0;
+
+    pub fn new(at: At) -> Self {
+        // Room for a name three levels deep, and for the list of keys.
+        let width = match at {
+            At::Left => 248.0,
+            At::Right => 288.0,
+        };
+        Side {
+            at,
+            open: false,
+            width,
+            pinned: false,
+            out: false,
+            visited: false,
+            since: None,
+        }
+    }
+
+    /// It is there, over the model.
+    pub fn is_out(&self) -> bool {
+        self.out || self.pinned
+    }
+
+    /// How much of the window it takes for good when it lies over the model.
+    pub fn taken(&self, most: f32) -> f32 {
+        if self.pinned {
+            self.width.min(most)
+        } else {
+            0.0
+        }
+    }
+
+    /// Show it over the model, or take it away.
+    pub fn slide(&mut self, out: bool) {
+        self.out = out;
+        self.pinned &= out;
+        self.visited = false;
+        self.since = None;
+    }
+
+    /// Let it come and go with the pointer. `at` is `None` while that means nothing: something is
+    /// dragged, a gesture runs, or the pointer is not over the window.
+    pub fn follow(&mut self, ctx: &egui::Context, view: Rect, at: Option<Pos2>, now: f64) {
+        let Some(at) = at else {
+            self.since = None;
+            return;
+        };
+        let from_edge = match self.at {
+            At::Left => at.x - view.left(),
+            At::Right => view.right() - at.x,
+        };
+        let reach = if self.is_out() {
+            self.width + 12.0
+        } else {
+            EDGE
+        };
+        let aside = self.is_out() || view.shrink2([0.0, CORNER].into()).y_range().contains(at.y);
+        let here = from_edge <= reach && aside;
+        self.visited |= here && self.is_out();
+        // What it waits for before it changes.
+        let wait = match (self.is_out(), here) {
+            (false, true) => REST,
+            (true, false) if self.visited && !self.pinned => PATIENCE,
+            _ => {
+                self.since = None;
+                return;
+            }
+        };
+        let left = wait - (now - *self.since.get_or_insert(now));
+        if left > 0.0 {
+            ctx.request_repaint_after_secs(left as f32);
+            return;
+        }
+        let came = !self.is_out();
+        self.slide(came);
+        self.visited = came;
+        ctx.request_repaint();
+    }
+
+    /// Draw `add` in a panel at this side of `ui`, not wider than `most`. `over`: the model lies
+    /// under `ui`, which is that of [`over`].
+    pub fn show<R>(
+        &mut self,
+        ui: &mut Ui,
+        most: f32,
+        over: bool,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> Option<R> {
+        let (panel, name) = match self.at {
+            At::Left => (Panel::left("parts"), "parts"),
+            At::Right => (Panel::right("details"), "details"),
+        };
+        // egui has its own memory of it, which knows nothing of the last visit. While it is being
+        // pulled, egui is right.
+        let pulled = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        if !pulled {
+            let id = ui.scope_id().with_salt(IdSalt::new(name));
+            let outer_rect = Rect::from_min_size(ui.min_rect().min, [self.width, 100.0].into());
+            ui.data_mut(|d| d.insert_persisted(id, PanelState { outer_rect }));
+        }
+        let mut open = if over { self.is_out() } else { self.open };
+        let mut pinned = self.pinned;
+        let shown = panel
+            .frame(
+                egui::Frame::new()
+                    .fill(tokens(ui).panel)
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
+            )
+            .drag_to_open(!over)
+            .size_range(Self::LEAST..=most.max(Self::LEAST + 20.0))
+            .show_collapsible(ui, &mut open, |ui| {
+                if over {
+                    head(ui, self.at, &mut pinned);
+                }
+                add(ui)
+            });
+        if !over {
+            self.open = open;
+        } else if !open && self.is_out() {
+            // Pulled shut.
+            self.slide(false);
+        } else if pinned != self.pinned {
+            // No longer pinned it stays until the pointer goes.
+            (self.out, self.visited, self.pinned) = (true, true, pinned);
+        }
+        let InnerResponse { inner, response } = shown?;
+        if pulled && open {
+            self.width = response.rect.width();
+        }
+        Some(inner)
+    }
+}
+
+/// The line over a panel that lies over the model.
+fn head(ui: &mut Ui, at: At, pinned: &mut bool) {
+    let (name, label) = match at {
+        At::Left => ("Parts", "Keep the parts here"),
+        At::Right => ("Details", "Keep the details here"),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(name).small().color(tokens(ui).weak));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icons::button(ui, Icon::Pin, label, "", *pinned).clicked() {
+                *pinned = !*pinned;
+            }
+        });
+    });
+}
+
+/// Room over the model, of which `add` uses the part at one side. Only what it uses keeps the
+/// pointer from the model.
+pub fn over<R>(ui: &Ui, view: Rect, at: At, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (id, pivot, corner, layout) = match at {
+        At::Left => (
+            "parts over the model",
+            egui::Align2::LEFT_TOP,
+            view.left_top(),
+            Layout::left_to_right(Align::Min),
+        ),
+        At::Right => (
+            "details over the model",
+            egui::Align2::RIGHT_TOP,
+            view.right_top(),
+            Layout::right_to_left(Align::Min),
+        ),
+    };
+    let area = egui::Area::new(egui::Id::unique(id))
+        .order(egui::Order::Middle)
+        .pivot(pivot)
+        .fixed_pos(corner)
+        .layout(layout)
+        .fade_in(false)
+        .constrain_to(view)
+        .default_size(view.size());
+    // Nothing lies over a panel.
+    ui.ctx().move_to_top(area.layer());
+    let shown = area.show(ui.ctx(), |ui| {
+        let room = egui::UiBuilder::new().max_rect(view).layout(layout);
+        ui.scope_builder(room, add).inner
+    });
+    shown.inner
+}
+
+/// The grip at an edge of the window that says: there is something. Whether it was clicked.
+pub fn handle(ui: &Ui, view: Rect, at: At, quiet: bool) -> bool {
+    let (id, label, tip, pivot, place) = match at {
+        At::Left => (
+            "parts handle",
+            "Show the parts",
+            "Parts (P). Or rest the pointer at this edge",
+            egui::Align2::LEFT_CENTER,
+            view.left_center(),
+        ),
+        At::Right => (
+            "details handle",
+            "Show the details",
+            "Details (D). Or rest the pointer at this edge",
+            egui::Align2::RIGHT_CENTER,
+            view.right_center(),
+        ),
+    };
+    let opacity = overlay::presence(ui, id, overlay::place(ui, id), !quiet);
+    let area = egui::Area::new(egui::Id::unique(id))
+        .order(egui::Order::Middle)
+        .pivot(pivot)
+        .fixed_pos(place)
+        .constrain_to(view);
+    let shown = area.show(ui.ctx(), |ui| {
+        ui.multiply_opacity(opacity);
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(EDGE, 72.0), egui::Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let bar = Rect::from_center_size(rect.center(), egui::vec2(4.0, 48.0));
+        let color = if r.hovered() || r.has_focus() {
+            tokens(ui).accent
+        } else {
+            tokens(ui).weak
+        };
+        ui.painter().rect_filled(bar, 2.0, color);
+        r.on_hover_text(tip).clicked()
+    });
+    shown.inner
+}
+
+/// Both as one plain word, to be remembered for the next visit: the widths, and which are pinned.
+pub fn as_word([left, right]: [&Side; 2]) -> String {
+    let pin = |side: &Side, letter| if side.pinned { letter } else { "" };
+    format!(
+        "{:.0}-{:.0}-{}{}",
+        left.width,
+        right.width,
+        pin(left, "l"),
+        pin(right, "r")
+    )
+}
+
+/// The other way. Nonsense changes nothing.
+pub fn from_word([left, right]: [&mut Side; 2], word: &str) {
+    let mut parts = word.split('-');
+    let mut width = || parts.next()?.parse().ok().filter(|w: &f32| w.is_finite());
+    let (Some(l), Some(r)) = (width(), width()) else {
+        return;
+    };
+    let pins = parts.next().unwrap_or_default();
+    for (side, width, letter) in [(left, l, 'l'), (right, r, 'r')] {
+        // That screen may have been larger than this one: `show` sees to it.
+        side.width = width.clamp(Side::LEAST, 2000.0);
+        side.pinned = pins.contains(letter);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widths_are_remembered_and_nonsense_is_not() {
+        let mut a = [Side::new(At::Left), Side::new(At::Right)];
+        let [l, r] = &mut a;
+        for nonsense in ["", "300", "a-b", "NaN-300", "-"] {
+            from_word([&mut *l, &mut *r], nonsense);
+            assert_eq!((l.width, r.width), (248.0, 288.0), "{nonsense:?}");
+        }
+        from_word([&mut *l, &mut *r], "312-5-r");
+        assert!(r.pinned && !l.pinned);
+        assert_eq!(as_word([&*l, &*r]), "312-200-r");
+    }
+}

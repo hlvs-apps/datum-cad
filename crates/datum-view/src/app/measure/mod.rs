@@ -91,6 +91,8 @@ pub enum Act {
     AskPlane(Ask),
     PlaneHome,
     KeepGrid(bool),
+    /// Over the model: show the snaps and the grid, or put them away.
+    Settings(bool),
 }
 
 #[derive(Debug)]
@@ -113,6 +115,8 @@ pub struct Measure {
     pub lift: Option<V>,
     /// Where a click would go right now.
     live: Option<Spot>,
+    /// The snaps and the grid are in the card over the model, too.
+    pub settings: bool,
     pub selected: Option<usize>,
     /// The result the pointer is on, in the list or in the view.
     pub hovered: Option<usize>,
@@ -135,6 +139,7 @@ impl Default for Measure {
             keep: None,
             lift: None,
             live: None,
+            settings: false,
             selected: None,
             hovered: None,
             requests: 0,
@@ -193,8 +198,8 @@ impl Measure {
 
     // ---- points --------------------------------------------------------------------------
 
-    /// Something is begun and not finished.
-    fn busy(&self) -> bool {
+    /// Something is begun and not finished: the pointer is on its way to the next point.
+    pub fn busy(&self) -> bool {
         self.open.is_some() || self.lift.is_some()
     }
 
@@ -362,7 +367,11 @@ impl Measure {
             return true;
         }
         if self.things {
-            return std::mem::take(&mut self.half);
+            if self.half {
+                self.remove(self.entries.len().saturating_sub(1));
+                return true;
+            }
+            return false;
         }
         if let Some(run) = &mut self.open {
             if run.shape == Shape::Angle && run.points.len() > 1 {
@@ -416,6 +425,7 @@ impl Measure {
             }
             Act::PlaneHome => self.board.home(),
             Act::KeepGrid(on) => self.board.always = *on,
+            Act::Settings(on) => self.settings = *on,
             Act::Attach(_) => {}
         }
     }

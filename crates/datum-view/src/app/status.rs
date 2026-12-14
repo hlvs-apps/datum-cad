@@ -1,13 +1,13 @@
 //! The bar on top, the strip under it when something about the connection matters, and the
 //! middle of the window while there is no model to show.
 
-use datum_view_proto::{AgentLink, BuildState, Trigger};
+use datum_view_proto::{AgentLink, BuildState, BuildStatus, Trigger};
 use egui::{Color32, RichText, Ui};
 
 use super::icons::{self, Icon};
 use super::link::LinkState;
 use super::theme::tokens;
-use super::{overlay, words, Action, ViewerApp};
+use super::{overlay, screen, words, Action, ViewerApp};
 
 /// More than this and turning the model may stutter.
 const MANY_TRIANGLES: u64 = 5_000_000;
@@ -42,19 +42,9 @@ impl ViewerApp {
                 if icons::button(ui, Icon::PanelRight, label, "", self.right.open).clicked() {
                     self.toggle_right();
                 }
-                let dark = ui.visuals().dark_mode;
-                let (icon, label) = if dark {
-                    (Icon::Sun, "Light colours")
-                } else {
-                    (Icon::Moon, "Dark colours")
-                };
-                if icons::button(ui, icon, label, "", false).clicked() {
-                    ui.ctx().set_theme(if dark {
-                        egui::Theme::Light
-                    } else {
-                        egui::Theme::Dark
-                    });
-                }
+                overlay::model_only_button(ui, false, out);
+                screen::button(ui);
+                theme_button(ui);
                 self.reload_button(ui, out);
                 ui.separator();
                 self.agent_chip(ui, width > 760.0);
@@ -64,6 +54,123 @@ impl ViewerApp {
                 self.override_badge(ui);
             });
         });
+    }
+
+    /// The build and the agent as one dot, for over the model. Only what is wrong says so in
+    /// words; the rest is in the menu the dot opens, and so is what the bar has besides.
+    pub(super) fn dot(&mut self, ui: &Ui, view: egui::Rect, out: &mut Vec<Action>) {
+        const ID: &str = "state";
+        let t = tokens(ui);
+        let lost = self.banner_text().filter(|(lost, _)| *lost);
+        let bad = self.trouble().is_some_and(|p| !p.mild);
+        let running = matches!(
+            self.build.as_ref().map(|b| &b.state),
+            Some(BuildState::Running { .. })
+        );
+        let ended = self.agent == Some(AgentLink::Ended);
+        let warns = self.trouble().is_some() || self.agent == Some(AgentLink::NotListening);
+        let color = if bad || ended || !self.toasts.missed.is_empty() {
+            t.error
+        } else if warns || !self.link.online() {
+            t.warn
+        } else {
+            t.ok
+        };
+        let loud = lost.is_some() || bad || ended;
+        let menu = egui::Popup::is_id_open(ui.ctx(), egui::Id::unique("state menu"));
+        // Beside the tools while there is room.
+        let room = view.width() > 1000.0 || !(loud || running);
+        let down = if room {
+            8.0
+        } else {
+            8.0 + overlay::covered(&self.section)
+        };
+        let at = view.left_top() + egui::vec2(8.0, down);
+        let wanted = !self.only.quiet || loud || running || menu || !self.toasts.missed.is_empty();
+        let opacity = overlay::presence(ui, ID, overlay::place(ui, ID), wanted);
+        let (pivot, name) = (egui::Align2::LEFT_TOP, (ID, "State"));
+        overlay::faint_card(ui, view, opacity, name, pivot, at, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, r) =
+                    ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+                let label = "The build and the agent";
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                ui.painter().circle_filled(rect.center(), 5.0, color);
+                if menu || r.hovered() {
+                    ui.painter()
+                        .circle_stroke(rect.center(), 9.0, egui::Stroke::new(1.5, t.weak));
+                }
+                egui::Popup::menu(&r)
+                    .id(egui::Id::unique("state menu"))
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.state_menu(ui, out));
+                r.on_hover_text(self.in_words());
+                if let Some((_, text)) = lost {
+                    ui.label(RichText::new(text).color(t.strong));
+                    if ui.small_button("Try now").clicked() {
+                        self.link.retry_now();
+                    }
+                } else if ended {
+                    ui.label(RichText::new(self.ended()).color(t.strong));
+                }
+                if bad || running {
+                    self.build_chip(ui, out);
+                }
+            });
+        });
+    }
+
+    fn ended(&self) -> &'static str {
+        if self.alone {
+            "datum configure has ended"
+        } else {
+            "The agent session has ended"
+        }
+    }
+
+    /// What the dot stands for.
+    fn in_words(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some(BuildStatus {
+            generation,
+            state: BuildState::Done { seconds, .. },
+            ..
+        }) = &self.build
+        {
+            lines.push(format!("Build {generation}, {}", words::seconds(*seconds)));
+        }
+        if let Some(p) = self.trouble() {
+            lines.push(p.title);
+        }
+        let agent = self.agent.filter(|_| self.link.online() && !self.alone);
+        lines.extend(
+            agent
+                .and_then(words::agent_link)
+                .map(|(text, _)| text.to_owned()),
+        );
+        lines.join("\n")
+    }
+
+    /// All that the bar says and does.
+    fn state_menu(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+        ui.set_width(300.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&self.title).color(tokens(ui).strong));
+            self.build_chip(ui, out);
+        });
+        self.agent_chip(ui, true);
+        self.coverage(ui);
+        self.override_badge(ui);
+        ui.horizontal(|ui| {
+            self.reload_button(ui, out);
+            theme_button(ui);
+        });
+        if !self.toasts.is_empty() {
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| self.toasts.earlier(ui, self.now));
+        }
     }
 
     fn reload_button(&self, ui: &mut Ui, out: &mut Vec<Action>) {
@@ -199,12 +306,22 @@ impl ViewerApp {
             AgentLink::NotListening | AgentLink::Absent => t.warn,
             AgentLink::Ended => t.error,
         };
-        // Right to left: the words first, then the dot before them.
+        let dot = |ui: &mut Ui| {
+            ui.colored_label(color, "●")
+                .on_hover_text(format!("{text}. {tip}"));
+        };
+        // In the bar it is right to left: the words first, then the dot before them.
+        if !ui.layout().prefer_right_to_left() {
+            ui.horizontal(|ui| {
+                dot(ui);
+                ui.label(text).on_hover_text(tip);
+            });
+            return;
+        }
         if words_fit {
             ui.label(text).on_hover_text(tip);
         }
-        ui.colored_label(color, "●")
-            .on_hover_text(format!("{text}. {tip}"));
+        dot(ui);
         ui.add_space(6.0);
     }
 
@@ -277,14 +394,12 @@ impl ViewerApp {
     /// The strip under the bar; `None` when all is well.
     pub(super) fn banner_text(&self) -> Option<(bool, String)> {
         if self.agent == Some(AgentLink::Ended) {
-            let text = if self.alone {
-                "datum configure has ended. You can still look at the model; to change and save \
-                 parameters, start it again."
+            let rest = if self.alone {
+                "You can still look at the model; to change and save parameters, start it again."
             } else {
-                "The agent session has ended. You can still look at the model, but messages \
-                 reach nobody."
+                "You can still look at the model, but messages reach nobody."
             };
-            return Some((false, text.into()));
+            return Some((false, format!("{}. {rest}", self.ended())));
         }
         if !self.link.ever_online || self.link.online() {
             return None;
@@ -449,6 +564,22 @@ impl ViewerApp {
                 }
             },
         );
+    }
+}
+
+fn theme_button(ui: &mut Ui) {
+    let dark = ui.visuals().dark_mode;
+    let (icon, label) = if dark {
+        (Icon::Sun, "Light colours")
+    } else {
+        (Icon::Moon, "Dark colours")
+    };
+    if icons::button(ui, icon, label, "", false).clicked() {
+        ui.ctx().set_theme(if dark {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        });
     }
 }
 

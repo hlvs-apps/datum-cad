@@ -19,7 +19,10 @@ fn shoot(rig: &mut Rig, name: &str) {
 #[test]
 #[ignore = "draws pictures for people"]
 fn shots() {
-    let mut rig = Rig::ready();
+    let mut server = FakeServer::with(demo::scene(12));
+    server.messages = messaging::conversation();
+    let mut rig = Rig::sized(server, [1440.0, 900.0], egui::Theme::Light);
+    rig.hit("bore_hole", 2, "");
     shoot(&mut rig, "ready");
 
     let mut server = FakeServer::with(demo::scene(12));

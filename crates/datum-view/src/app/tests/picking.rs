@@ -121,7 +121,7 @@ fn a_rebuild_clears_the_selection_and_says_so() {
     rig.settle();
     assert!(rig.selected().is_empty());
     rig.must_say("Build 13 is here. The selection was cleared.");
-    rig.must_say("the design as a whole");
+    assert!(!rig.says("About"));
 }
 
 #[test]

@@ -60,6 +60,7 @@ mod snap_tests;
 mod tests;
 
 pub use arrow::{CutArrow, Pull, PullStep, Reading};
+pub use camera::Covered;
 pub use palette::{node_colors, palette_color};
 
 use std::collections::BTreeSet;
@@ -105,12 +106,20 @@ pub struct Look {
     pub grid: Option<Grid>,
     /// Points are being measured.
     pub pointing: Option<Pointing>,
-    /// So many points along the upper edge are under the app's tools. Whatever is framed
-    /// stays clear of them.
-    pub covered: f32,
+    /// So many points along the edges are under the app's tools and panels. Whatever is framed
+    /// stays clear of them, and so does the view cube of the panels.
+    pub covered: Covered,
+    /// The view cube fades while nobody needs it.
+    pub quiet: bool,
 }
 
 impl Look {
+    /// What of the view is between the panels that lie over it.
+    fn open(&self, view: Rect) -> Rect {
+        let Covered { left, right, .. } = self.covered;
+        Rect::from_x_y_ranges(view.left() + left..=view.right() - right, view.y_range())
+    }
+
     /// Whether the faces, edges and caps get the same colours and marks.
     fn colors_like(&self, other: &Look) -> bool {
         self.cuts_like(other)
@@ -257,6 +266,8 @@ pub struct Viewport {
     camera: View,
     motion: Option<(Motion, By)>,
     framing: Framing,
+    /// Everything was framed, and nobody has moved the camera since.
+    fitted: bool,
     /// Of the widget in points, once it was shown.
     size: Option<[f64; 2]>,
     /// Where the widget and the whole window were in the last frame.
@@ -348,6 +359,7 @@ impl Viewport {
             camera: View::default(),
             motion: None,
             framing: Framing::Never,
+            fitted: false,
             size: None,
             place: None,
             drag: None,
@@ -415,10 +427,11 @@ impl Viewport {
         self.size = Some(size);
         if let Framing::Wanted(view, points) = &self.framing {
             let mut view = *view;
-            view.frame(points, size, look.covered.into());
+            view.frame(points, size, look.covered);
             self.camera = view;
             self.motion = None;
             self.framing = Framing::Done;
+            self.fitted = true;
         }
         self.follow(rect, ui.ctx().content_rect(), look);
         // The arrow comes before all else: this very picture shows the plane where it puts it.
@@ -447,7 +460,7 @@ impl Viewport {
         }
 
         // The cube lies over the picture, so it is asked first.
-        let cube = gizmo::area(rect);
+        let cube = gizmo::area(look.open(rect));
         let mut zone = None;
         if let Some(area) = cube {
             let r = ui.interact(area, response.id.with("view cube"), Sense::click_and_drag());
@@ -463,8 +476,9 @@ impl Viewport {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         let mut to = self.goal().looking_from(gizmo::direction(z));
-                        to.frame(&self.corners_shown(&[], look), size, look.covered.into());
+                        to.frame(&self.corners_shown(&[], look), size, look.covered);
                         self.travel(to, By::User);
+                        self.fitted = true;
                         out.camera_moved = true;
                         out.side = camera::side(gizmo::direction(z));
                         ui.ctx().request_repaint();
@@ -566,11 +580,26 @@ impl Viewport {
         self.paint_overlay(&painter, rect, size, dark, look);
         self.paint_aim(&painter, rect, size, dark, look, pointer_at);
         self.paint_arrow(&painter, rect, look, over_arrow, dark);
-        if let Some(area) = cube {
-            gizmo::paint(&painter, &self.camera, area, dark, zone);
-        }
         if let Some(grid) = &look.grid {
-            live::grid_name(&painter, rect, cube, grid, &self.camera, size, dark);
+            live::grid_name(
+                &painter,
+                look.open(rect),
+                cube,
+                grid,
+                &self.camera,
+                size,
+                dark,
+            );
+        }
+        if let Some(area) = cube {
+            let near = response
+                .hover_pos()
+                .is_some_and(|p| area.expand(60.0).contains(p));
+            let clear = !look.quiet || near || moving;
+            let t = (ui.ctx()).animate_bool(response.id.with("view cube is clear"), clear);
+            let mut painter = painter;
+            painter.multiply_opacity(egui::lerp(0.5..=1.0, t));
+            gizmo::paint(&painter, &self.camera, area, dark, zone);
         }
         out
     }
@@ -640,6 +669,7 @@ impl Viewport {
         let Some(view) = View::from_camera(&camera) else {
             return;
         };
+        self.fitted = false;
         if self.size.is_some() && matches!(self.framing, Framing::Done) {
             self.travel(view, By::App);
         } else {
@@ -655,8 +685,9 @@ impl Viewport {
         let points = self.corners_shown(nodes, look);
         match self.size {
             Some(size) if matches!(self.framing, Framing::Done) => {
-                to.frame(&points, size, look.covered.into());
+                to.frame(&points, size, look.covered);
                 self.travel(to, By::App);
+                self.fitted = nodes.is_empty();
             }
             _ if points.is_empty() => self.camera = to,
             _ => self.framing = Framing::Wanted(to, points),
@@ -669,8 +700,9 @@ impl Viewport {
         if let (Some(size), Framing::Done) = (self.size, &self.framing) {
             let points = self.corners_shown(nodes, look);
             let mut to = self.goal();
-            to.frame(&points, size, look.covered.into());
+            to.frame(&points, size, look.covered);
             self.travel(to, By::App);
+            self.fitted = nodes.is_empty();
         }
     }
 
@@ -680,10 +712,16 @@ impl Viewport {
             .is_some_and(|size| self.goal().holds(&self.corners_shown(&[], look), size))
     }
 
-    /// The widget got another size or place in the window. The height often changes a little
-    /// without anybody asking for it, when the message grows by a line or a notice appears:
-    /// then the model stays where it is, above all under the pointer. But what was all in
-    /// the picture stays all in the picture.
+    /// The widget got another size or place in the window.
+    ///
+    /// The height often changes a little without anybody asking for it, when the message grows by
+    /// a line or a notice appears: then the model stays where it is, above all under the pointer.
+    /// Otherwise what is in the middle stays there and the model grows with the height. Either
+    /// way what was all in the picture stays all in the picture, and where it was fitted to the
+    /// widget it is again.
+    ///
+    /// When all panels go at once or come back, the model is first drawn where it was, and from
+    /// there it glides.
     fn follow(&mut self, rect: Rect, window: Rect, look: &Look) {
         let Some((old, old_window)) = self.place.replace((rect, window)) else {
             return;
@@ -696,7 +734,8 @@ impl Viewport {
         let points = self.corners_shown(&[], look);
         let held = self.goal().holds(&points, from);
         let little = (to[1] - from[1]).abs() < 0.25 * to[1].max(from[1]);
-        if window == old_window && old.x_range() == rect.x_range() && little {
+        let a_line = window == old_window && old.x_range() == rect.x_range() && little;
+        if a_line {
             let d = rect.center() - old.center();
             let stay = |view: &mut View| {
                 view.stay_put(from, to, [f64::from(d.x), f64::from(d.y)]);
@@ -709,8 +748,22 @@ impl Viewport {
             }
         }
         let mut goal = self.goal();
-        if held && !goal.holds(&points, to) {
-            goal.frame(&points, to, look.covered.into());
+        let mut fitted = goal;
+        fitted.frame(&points, from, look.covered);
+        // Parts may have been hidden meanwhile: then it is not what one sees.
+        let fitted = self.fitted && !a_line && held && goal.is_about(&fitted);
+        if fitted || held && !goal.holds(&points, to) {
+            goal.frame(&points, to, look.covered);
+        }
+        let all_panels = window == old_window && !a_line && (0..2).all(|k| from[k] != to[k]);
+        if all_panels {
+            let d = rect.center() - old.center();
+            (self.camera).stay_put(from, to, [f64::from(d.x), f64::from(d.y)]);
+        } else if fitted && self.motion.is_none() {
+            // At once: it goes along with the edges of the window.
+            self.camera = goal;
+        }
+        if goal != self.goal() || all_panels {
             self.motion = Some((Motion::new(self.camera, goal), By::App));
         }
     }
@@ -729,6 +782,7 @@ impl Viewport {
     /// The user takes over: an animated move ends where it is.
     fn stop(&mut self) {
         self.motion = None;
+        self.fitted = false;
     }
 
     /// Corners of the boxes of what is to be framed: `nodes`, or everything visible when

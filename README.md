@@ -91,6 +91,10 @@ measure exactly, from any point to any other. The viewer never changes source it
 | move it | drag with the middle button, or Shift and drag | two fingers |
 | zoom to the pointer | wheel | pinch |
 | move the cut (S opens one) | drag its arrow, with Shift finely | the same |
+| go one step back (deselect, stop measuring, put a dragged cut back) | Esc or Backspace | the same |
+| fill the screen | the button with the two arrows, or Shift + F | the same |
+| see the model only, without panels and bars | the button beside it, or O | the same |
+| show or hide the parts, the details | P, D | the same |
 
 Otherwise dragging with the left button alone does nothing. One finger on a touch screen turns the model.
 
@@ -115,6 +119,29 @@ smallest distance, the distance of two axes, the angle of two faces.
 
 The page finds out by itself whether you scroll with a wheel or with two fingers. Where it is wrong
 (a Magic Mouse is a touchpad to macOS), say so under **View → Scrolling**.
+
+**Model only** gives the whole window to the model. The tools are small and faint until the pointer
+comes near; the parts and the details slide in over the model when the pointer rests at the left or
+right edge, and can be pinned; what you select is said on a small card; `/` opens a line to write to
+the agent, and its answers come as cards. An answer you did not read stays marked at the message
+button, and what else was said is behind the dot in the corner. It can be combined with full screen,
+in any order.
+
+**Full screen** takes away the bars of the browser and of the system, nothing else. Browsers end it
+on Esc. Where they let the page have the key, a short Esc goes one step back and holding it leaves
+full screen: Firefox from 151, Safari from 26.4, and Chrome or Edge for pages over https or from the
+same computer. In Chrome over plain http, Esc only ends full screen, and the key for a step back is
+Backspace. The list of keys in the viewer names the one that works.
+
+Chrome and a page from another machine over plain http (`--bind 0.0.0.0:8123`, see AGENTS.md):
+
+| To | Do this once | Checked |
+| --- | --- | --- |
+| have Esc work in full screen | enter the page's address (`http://10.0.0.5:8123`) at `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and enable it; Chrome then trusts this one address | Chrome 159 on Linux |
+| have a window without any browser bars | start it with `--app=http://10.0.0.5:8123/`, on a Mac `open -na "Google Chrome" --args --app=http://10.0.0.5:8123/`. The system's own full screen (F11, Ctrl + Cmd + F) then shows the viewer alone, and Esc does not end it | Chrome 159 on Linux, not on a Mac |
+| have it as an app | ⋮ → Cast, save and share → Install page as app. Over http the window keeps a bar that says "Not secure", unless the address is trusted as above | Chrome 159 on Linux |
+
+In Safari from macOS 14, File → Add to Dock makes such an app (not checked).
 
 The agent starts it. Register it once, then ask the agent to show you a design:
 

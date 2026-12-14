@@ -24,8 +24,10 @@ struct Window {
     repaint: bool,
     /// The last one that was not the usual arrow.
     cursor: egui::CursorIcon,
-    /// So much of the window's lower end is taken by something else.
+    size: [f32; 2],
+    /// So much of the window's lower end is taken by something else, and of its left side.
     below: f32,
+    beside: f32,
     /// Pixels per point.
     ratio: f32,
 }
@@ -39,7 +41,9 @@ impl Window {
             time: 0.0,
             repaint: false,
             cursor: egui::CursorIcon::Default,
+            size: SIZE,
             below: 0.0,
+            beside: 0.0,
             ratio: 1.0,
         }
     }
@@ -56,7 +60,7 @@ impl Window {
     fn frame(&mut self, events: Vec<Event>) -> ViewportOutput {
         self.time += 0.02;
         let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, SIZE.into())),
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size.into())),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -67,6 +71,7 @@ impl Window {
         let mut full = self.ctx.run_ui(input, |ui| {
             let mut rect = ui.max_rect();
             rect.max.y -= self.below;
+            rect.min.x += self.beside;
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 out = self.view.ui(ui, &self.look);
             });
@@ -879,7 +884,7 @@ fn a_camera_set_by_the_app_arrives_and_a_drag_takes_over() {
 #[test]
 fn fitting_does_not_turn_and_keeps_clear_of_the_tools() {
     let mut w = Window::with_cube();
-    w.look.covered = 200.0;
+    w.look.covered.top = 200.0;
     w.view.set_camera(Camera {
         eye: [300.0, -300.0, 0.0],
         target: [200.0, -200.0, 0.0],
@@ -937,6 +942,94 @@ fn the_model_stays_put_when_the_view_gets_a_little_lower() {
     w.settle();
     let now = seen(&w);
     assert!((now.0 - before.0).abs() < 1e-9 && (now.1 - before.1).abs() < 1e-9);
+}
+
+/// Full screen, and back.
+#[test]
+fn a_larger_window_shows_the_same_larger_and_fits_again_what_was_fitted() {
+    let mut w = Window::with_cube();
+    let sizes = [[1728.0, 1117.0], [1024.0, 700.0], [700.0, 900.0], SIZE];
+    for size in sizes {
+        w.size = size;
+        w.frame(vec![]);
+        // With the edges of the window, not after them.
+        let now = w.camera();
+        assert!(!w.repaint, "it moves on at {size:?}");
+        w.view.fit(&[], &Look::default());
+        w.settle();
+        assert_eq!(now, w.camera(), "{size:?}");
+    }
+    // A line more under it in between does not count as a move.
+    w.below = 40.0;
+    w.settle();
+    (w.size, w.below) = (sizes[0], 0.0);
+    w.settle();
+    let now = w.camera();
+    w.view.fit(&[], &Look::default());
+    w.settle();
+    assert_eq!(now, w.camera());
+    // But whoever moved the model has chosen how to look at it.
+    w.drag(PointerButton::Middle, MIDDLE, vec2(30.0, 0.0));
+    let moved = w.camera();
+    w.size = SIZE;
+    w.settle();
+    assert_eq!(w.camera(), moved);
+
+    let looking = Camera {
+        target: [5.0, 0.0, 8.0],
+        height: 12.0,
+        ..w.camera()
+    };
+    w.view.set_camera(looking);
+    w.settle();
+    let before = w.camera();
+    for size in sizes {
+        w.size = size;
+        w.settle();
+        assert_eq!(w.camera(), before, "{size:?}");
+    }
+}
+
+/// All panels go, and the 3D view has the whole window: the model grows from where it was.
+#[test]
+fn without_panels_the_model_glides_from_where_it_was() {
+    let mut w = Window::with_cube();
+    (w.below, w.beside) = (80.0, 250.0);
+    w.settle();
+    // A corner of the cube, in points of the window.
+    let seen = |w: &Window| {
+        let (c, height) = (w.camera(), f64::from(SIZE[1] - w.below));
+        let scale = height / c.height;
+        let middle = f64::from(SIZE[0] + w.beside) / 2.0;
+        let x = middle + (20.0 - c.target[0]) * scale;
+        (x, height / 2.0 - (20.0 - c.target[2]) * scale)
+    };
+    for (below, beside) in [(0.0, 0.0), (80.0, 250.0)] {
+        let before = seen(&w);
+        (w.below, w.beside) = (below, beside);
+        w.frame(vec![]);
+        let first = seen(&w);
+        let jump = (first.0 - before.0).hypot(first.1 - before.1);
+        assert!(jump < 12.0, "{before:?} {first:?}");
+        w.settle();
+        // It was fitted, so it is again.
+        let there = w.camera();
+        w.view.fit(&[], &Look::default());
+        w.settle();
+        assert_eq!(there, w.camera());
+    }
+    let detail = Camera {
+        height: 12.0,
+        ..w.camera()
+    };
+    w.view.set_camera(detail);
+    w.settle();
+    let before = w.camera();
+    (w.below, w.beside) = (0.0, 0.0);
+    w.settle();
+    let now = w.camera();
+    let off = (0..3).map(|k| (now.target[k] - before.target[k]).abs());
+    assert!(off.sum::<f64>() < 1e-9 && (now.height - before.height).abs() < 1e-9);
 }
 
 #[test]

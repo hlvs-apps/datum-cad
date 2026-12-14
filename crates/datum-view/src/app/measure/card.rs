@@ -20,10 +20,13 @@ pub struct Around {
     pub cut: bool,
 }
 
-/// Over the view, for when the panel on the right is closed. The result the pointer is on.
+/// Over the view, for when the panel on the right is not there. It hides some of the model, so the
+/// settings are put away until somebody wants them. `top`: so much of `view` has the tools. The
+/// result the pointer is on.
 pub fn floating(
     ui: &Ui,
     view: Rect,
+    top: f32,
     m: &Measure,
     around: &Around,
     out: &mut Vec<Action>,
@@ -32,14 +35,31 @@ pub fn floating(
     let pivot = Align2::LEFT_BOTTOM;
     card(ui, view, "measure", "Measure", pivot, at, |ui| {
         ui.set_width(278.0);
-        title(ui, m, around, out);
-        if m.entries.is_empty() && m.open.is_none() {
-            return None;
-        }
+        // Below the tools, with what is around the card itself.
+        let room = (view.height() - top - 36.0).max(80.0);
         egui::ScrollArea::vertical()
-            .max_height((view.height() - 330.0).max(80.0))
+            .max_height(room)
+            // The card is as high as what was in it. Left to itself the list takes what it finds,
+            // and so never grows.
+            .min_scrolled_height(room)
             .auto_shrink([false, true])
-            .show(ui, |ui| results(ui, m, around, out))
+            .show(ui, |ui| {
+                head(ui, m, out);
+                if !m.things {
+                    ui.horizontal(|ui| {
+                        ways(ui, m, out);
+                        let r = ui.selectable_label(m.settings, "Snaps and grid");
+                        if r.clicked() {
+                            out.push(Action::Measuring(Act::Settings(!m.settings)));
+                        }
+                    });
+                    if m.settings {
+                        snaps(ui, m, out);
+                        grid(ui, m, around, out);
+                    }
+                }
+                results(ui, m, around, out)
+            })
             .inner
     })
     .inner
@@ -66,6 +86,15 @@ pub fn kept(ui: &Ui, view: Rect, m: &Measure, out: &mut Vec<Action>) {
 
 /// How to go on, how to stop, and the settings.
 pub fn title(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>) {
+    head(ui, m, out);
+    if !m.things {
+        ui.horizontal(|ui| ways(ui, m, out));
+        snaps(ui, m, out);
+        grid(ui, m, around, out);
+    }
+}
+
+fn head(ui: &mut Ui, m: &Measure, out: &mut Vec<Action>) {
     let t = tokens(ui);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Measure").heading().color(t.strong));
@@ -85,8 +114,8 @@ pub fn title(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>) {
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let tip = "Stop measuring (Esc). The results stay in the view";
-            if icons::button(ui, Icon::Close, "Stop measuring", tip, false).clicked() {
+            let tip = words::keys(ui, "Stop measuring (Esc). The results stay in the view");
+            if icons::button(ui, Icon::Close, "Stop measuring", &tip, false).clicked() {
                 out.push(Action::Measure(false));
             }
             if m.entries.len() > 1 && ui.small_button("Clear").clicked() {
@@ -95,11 +124,6 @@ pub fn title(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>) {
         });
     });
     ui.add(egui::Label::new(RichText::new(hint(m)).color(t.strong)).wrap());
-    if !m.things {
-        ways(ui, m, out);
-        snaps(ui, m, out);
-        grid(ui, m, around, out);
-    }
 }
 
 fn hint(m: &Measure) -> &'static str {
@@ -135,27 +159,19 @@ fn hint(m: &Measure) -> &'static str {
 
 /// The two other things points can be put together to.
 fn ways(ui: &mut Ui, m: &Measure, out: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let goes_on = m.open.is_some() || matches!(m.entries.last(), Some(Entry::Points(_)));
-        let name = if goes_on && m.shape != Shape::Path {
-            "Go on from the last point"
-        } else {
-            "Path"
-        };
-        let r = ui.selectable_label(m.shape == Shape::Path, name);
-        if r.on_hover_text("Measure along several points, the lengths added up (C)")
-            .clicked()
-        {
-            out.push(Action::Measuring(Act::Path));
-        }
-        let r = ui.selectable_label(m.shape == Shape::Angle, "Angle");
-        if r.on_hover_text("Between two directions from a corner: three clicks (A)")
-            .clicked()
-        {
-            out.push(Action::Measuring(Act::Angle));
-        }
-    });
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let on = m.shape == Shape::Path;
+    let goes_on = m.open.is_some() || matches!(m.entries.last(), Some(Entry::Points(_)));
+    let name = if goes_on && !on { "Go on" } else { "Path" };
+    let tip = "From the last point to the next, the lengths added up (C)";
+    if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
+        out.push(Action::Measuring(Act::Path));
+    }
+    let tip = "Between two directions from a corner: three clicks (A)";
+    let r = ui.selectable_label(m.shape == Shape::Angle, "Angle");
+    if r.on_hover_text(tip).clicked() {
+        out.push(Action::Measuring(Act::Angle));
+    }
 }
 
 /// Short for the row of switches, in full for whoever cannot see it, and what it means.
@@ -217,14 +233,15 @@ fn snaps(ui: &mut Ui, m: &Measure, out: &mut Vec<Action>) {
             }
         }
     });
-    let (free, up) = match ui.ctx().os().is_mac() {
-        true => ("⌥", "⌘"),
-        false => ("Alt", "Ctrl"),
+    let up = match ui.ctx().os().is_mac() {
+        true => "⌘",
+        false => "Ctrl",
     };
-    let keys = format!(
-        "Hold {free}: no snapping. Shift: along an axis. Tab: keep the direction. \
-         {up} + click: up from the grid."
+    let keys = words::keys(
+        ui,
+        "Hold Alt: no snapping. Shift: along an axis. Tab: keep the direction. ",
     );
+    let keys = format!("{keys}{up} + click: up from the grid.");
     ui.add(egui::Label::new(RichText::new(keys).small().color(t.weak)).wrap());
 }
 

@@ -14,6 +14,11 @@ use super::{words, Action};
 /// The height of a pick's chip.
 const CHIP: f32 = 28.0;
 
+/// The button, with the gap before it.
+const SEND: f32 = 80.0;
+/// So much of the line is for the words, or the chips get a line of their own.
+const WORDS: f32 = 320.0;
+
 /// What the user is writing.
 #[derive(Default)]
 pub struct Draft {
@@ -26,6 +31,8 @@ pub struct Draft {
     tall: bool,
     /// Put the cursor into the box.
     pub focus: bool,
+    /// So many chips did not fit beside the words, in a line as long as this.
+    crowded: Option<(usize, f32)>,
 }
 
 impl Draft {
@@ -83,54 +90,36 @@ fn blocked(draft: &Draft, around: &Around) -> Option<String> {
 
 pub fn show(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
     conversation(ui, draft, around);
-    // Always there, and as high as a chip: if this row came and went, the 3D view would
-    // change its size at every click and the model would jump under the pointer.
-    let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, CHIP);
-    ui.horizontal_wrapped(|ui| {
-        ui.weak("About");
-        let picks = draft.kept.len() + around.selection.picks.len();
-        if picks + draft.measured.len() == 0 {
-            ui.weak("the design as a whole. Click something, and the message is about that.");
-        } else {
-            attached(ui, draft, around, out);
-        }
-    });
-    ui.spacing_mut().interact_size.y = normal;
-    write(ui, draft, around, out);
+    write(ui, draft, around, None, out);
+}
+
+/// For over the model: the line to write in, and the conversation only when it is asked for.
+pub fn line(
+    ui: &mut Ui,
+    draft: &mut Draft,
+    around: &Around,
+    talk: &mut bool,
+    out: &mut Vec<Action>,
+) {
+    let some = !around.messages.is_empty() || !around.outbox.is_empty();
+    if *talk && some {
+        list(ui, around, ui.ctx().content_rect().height() * 0.4);
+        ui.separator();
+    }
+    write(ui, draft, around, Some(talk), out);
 }
 
 fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
-    let count = around.messages.len() + around.outbox.len();
-    if count == 0 {
+    if around.messages.is_empty() && around.outbox.is_empty() {
         return;
     }
-    let share = if draft.tall { 0.5 } else { 0.18 };
+    let share = if draft.tall { 0.5 } else { 0.14 };
     let most = (ui.ctx().content_rect().height() * share).max(72.0);
     ui.horizontal_top(|ui| {
         let size = egui::vec2(ui.available_width() - 34.0, 0.0);
         let down = egui::Layout::top_down(egui::Align::Min);
         ui.allocate_ui_with_layout(size, down, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("conversation")
-                .max_height(most)
-                // The panel around this is as high as its content was. Left to itself the list
-                // takes what it finds, and so never grows.
-                .min_scrolled_height(most)
-                .auto_shrink([false, true])
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for m in around.messages {
-                        record(ui, m, around.link);
-                    }
-                    for m in around.outbox {
-                        let state = if around.online {
-                            "sending"
-                        } else {
-                            "waiting for the connection"
-                        };
-                        message(ui, m, state, false);
-                    }
-                });
+            list(ui, around, most);
         });
         let (icon, label) = if draft.tall {
             (Icon::Down, "Show less of the conversation")
@@ -142,6 +131,31 @@ fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
         }
     });
     ui.separator();
+}
+
+/// What was said, not higher than `most`, with the end of it in sight.
+fn list(ui: &mut Ui, around: &Around, most: f32) {
+    egui::ScrollArea::vertical()
+        .id_salt("conversation")
+        .max_height(most)
+        // The panel around this is as high as its content was. Left to itself the list
+        // takes what it finds, and so never grows.
+        .min_scrolled_height(most)
+        .auto_shrink([false, true])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for m in around.messages {
+                record(ui, m, around.link);
+            }
+            for m in around.outbox {
+                let state = if around.online {
+                    "sending"
+                } else {
+                    "waiting for the connection"
+                };
+                message(ui, m, state, false);
+            }
+        });
 }
 
 fn record(ui: &mut Ui, m: &MessageRecord, link: Option<AgentLink>) {
@@ -265,6 +279,7 @@ fn path_words(p: &PickContext) -> String {
 }
 
 fn attached(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
+    ui.weak("About");
     let mut gone = None;
     for (i, p) in draft.kept.iter().enumerate() {
         let stale = Some(p.generation) != around.generation;
@@ -324,7 +339,15 @@ fn measured(ui: &mut Ui, m: &MeasureContext, removable: bool, stale: bool) -> bo
     gone
 }
 
-fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
+/// The line itself. With `talk` it lies over the model: it can be closed, and the conversation
+/// shown.
+fn write(
+    ui: &mut Ui,
+    draft: &mut Draft,
+    around: &Around,
+    talk: Option<&mut bool>,
+    out: &mut Vec<Action>,
+) {
     let t = tokens(ui);
     let id = box_id();
     let ended = around.link == Some(AgentLink::Ended);
@@ -337,12 +360,48 @@ fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>)
                     || i.consume_key(egui::Modifiers::COMMAND, Key::Enter))
         });
     let stop = blocked(draft, around);
+    // What the message is about stands beside its words while there is room: then the 3D view
+    // keeps its size at a click, and the model its place under the pointer.
+    let chips = draft.kept.len() + around.selection.picks.len() + draft.measured.len();
+    let line = ui.available_width();
+    let crowded = |(n, w): (usize, f32)| chips >= n && line <= w;
+    let beside = !draft.crowded.is_some_and(crowded);
+    if chips > 0 && !beside {
+        let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, CHIP);
+        ui.horizontal_wrapped(|ui| attached(ui, draft, around, out));
+        ui.spacing_mut().interact_size.y = normal;
+    }
+    // All in this line are as high as the button, so that they stand level.
+    ui.spacing_mut().interact_size.y = 30.0;
     ui.horizontal(|ui| {
-        let width = (ui.available_width() - 84.0).max(80.0);
+        if let Some(talk) = talk {
+            if icons::button(ui, Icon::Close, "Close this line", "", false).clicked() {
+                out.push(Action::Write(false));
+            }
+            let (icon, label) = if *talk {
+                (Icon::Down, "Hide the conversation")
+            } else {
+                (Icon::Up, "Show the conversation")
+            };
+            let some = !around.messages.is_empty() || !around.outbox.is_empty();
+            if some && icons::button(ui, icon, label, "", false).clicked() {
+                *talk = !*talk;
+            }
+        }
+        if chips > 0 && beside {
+            attached(ui, draft, around, out);
+            draft.crowded = (ui.available_width() < WORDS + SEND).then_some((chips, line));
+            if draft.crowded.is_some() {
+                ui.ctx().request_repaint();
+            }
+        }
+        let width = (ui.available_width() - SEND).max(80.0);
         let hint = if ended {
             "The agent session has ended"
-        } else {
+        } else if chips > 0 || width < 2.0 * WORDS {
             "Tell the agent what to change"
+        } else {
+            "Tell the agent what to change. Click something first, and the message is about that."
         };
         let rows = draft.text.lines().count().clamp(1, 6);
         let edit = egui::TextEdit::multiline(&mut draft.text)
@@ -350,7 +409,7 @@ fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>)
             .hint_text(hint)
             .desired_rows(rows)
             .desired_width(width)
-            .margin(egui::Margin::symmetric(8, 5))
+            .margin(egui::Margin::symmetric(8, 6))
             .return_key(egui::KeyboardShortcut::new(
                 egui::Modifiers::SHIFT,
                 Key::Enter,

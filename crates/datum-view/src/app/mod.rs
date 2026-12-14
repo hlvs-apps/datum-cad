@@ -16,14 +16,18 @@ mod inspector;
 mod link;
 mod measure;
 mod messages;
+mod model_only;
 mod overlay;
+mod panels;
 mod params;
 mod problems;
 mod remember;
+mod screen;
 mod section;
 mod selection;
 mod status;
 mod theme;
+mod toasts;
 mod tree;
 mod view;
 pub(crate) mod words;
@@ -39,16 +43,19 @@ use datum_view_proto::{
     MessageRecord, NamedView, Params, PickContext, Scene, SectionPlane, ServerMsg, Target, Trigger,
     ViewState, ViewerMessage,
 };
-use egui::{Key, Panel, Rect, Ui};
+use egui::{Key, Modifiers, Panel, Rect, Ui};
 
 use self::link::{Link, LinkEvent, LinkState};
 use self::measure::card;
 use self::measure::{Act, Measure};
 use self::messages::Draft;
-use self::overlay::{Toasts, Tone};
+use self::model_only::ModelOnly;
+use self::panels::{At, Side};
 use self::params::ParamsPanel;
+pub use self::screen::{Esc, ScreenNews};
 use self::section::{Along, Section};
 use self::selection::{Pick, Selection};
+use self::toasts::{Toasts, Tone};
 use self::tree::Tree;
 use self::view::View3d;
 use crate::scroll::Scrolling;
@@ -62,12 +69,17 @@ const NARROW: f32 = 900.0;
 /// A press and release longer than this, in seconds, is not a click any more.
 const CLICK: f64 = 0.8;
 
-/// Under this name it is remembered what the user scrolls with.
-const SCROLLING: &str = "datum-scrolling";
+/// What is remembered from one visit to the next, by name: what the user scrolls with, how wide
+/// the panels are, which snaps are on, and whether the grid stays.
+const HABITS: [&str; 4] = [
+    "datum-scrolling",
+    "datum-panels",
+    "datum-snaps",
+    "datum-grid",
+];
 
-/// Likewise the snaps that are on, and whether the grid stays.
-const SNAPS: &str = "datum-snaps";
-const GRID: &str = "datum-grid";
+/// The grid stays also while nothing is measured.
+const KEPT: &str = "kept";
 
 /// The app, the same in the browser and natively.
 pub struct ViewerApp {
@@ -129,6 +141,11 @@ pub struct ViewerApp {
     toasts: Toasts,
     left: Side,
     right: Side,
+    only: ModelOnly,
+    /// Where cards may lie over the 3D view: all of it, or what is between the panels over it.
+    room: Rect,
+    /// Of every message, how many replies were in sight.
+    read: BTreeMap<u64, usize>,
     narrow: Option<bool>,
     tab: Tab,
     /// Show the parameters as soon as there are any.
@@ -142,11 +159,10 @@ pub struct ViewerApp {
     keys_taken: bool,
     /// When the message box last had the cursor.
     wrote: f64,
-}
-
-#[derive(Default)]
-struct Side {
-    open: bool,
+    /// The [`Self::habits`] that were last put away.
+    remembered: [String; 4],
+    /// They know which key goes one step back while the browser keeps Esc.
+    told_back: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -205,6 +221,10 @@ enum Action {
     ResetParams,
     SaveParams,
     ShowProblems(bool),
+    ModelOnly(bool),
+    /// Open or close the line to write in, over the model.
+    Write(bool),
+    Show(At),
 }
 
 impl ViewerApp {
@@ -216,17 +236,34 @@ impl ViewerApp {
             view.attach_gpu(gpu.clone());
         }
         let mut app = Self::with(Link::new(server, link::dial()), Box::new(view), instance());
-        let chosen = remember::get(cc, SCROLLING);
+        let [scrolling, panels, snaps, grid] = HABITS.map(|name| remember::get(cc, name));
         for (how, name, _) in overlay::SCROLLING {
-            if chosen.as_deref() == Some(name) {
+            if scrolling.as_deref() == Some(name) {
                 app.scroll_with(how);
             }
         }
-        if let Some(snaps) = remember::get(cc, SNAPS).and_then(|s| Snaps::from_word(&s)) {
+        if let Some(word) = panels {
+            panels::from_word([&mut app.left, &mut app.right], &word);
+        }
+        if let Some(snaps) = snaps.and_then(|word| Snaps::from_word(&word)) {
             app.measure.snaps = snaps;
         }
-        app.measure.board.always = remember::get(cc, GRID).as_deref() == Some("on");
+        app.measure.board.always = grid.as_deref() == Some(KEPT);
+        app.remembered = app.habits();
         app
+    }
+
+    /// The values that belong to [`HABITS`].
+    fn habits(&self) -> [String; 4] {
+        let chosen = overlay::SCROLLING
+            .iter()
+            .find(|(how, ..)| *how == self.scrolling);
+        [
+            chosen.map_or("", |(_, name, _)| name).to_owned(),
+            panels::as_word([&self.left, &self.right]),
+            self.measure.snaps.word(),
+            if self.measure.board.always { KEPT } else { "" }.to_owned(),
+        ]
     }
 
     fn scroll_with(&mut self, how: Scrolling) {
@@ -270,8 +307,11 @@ impl ViewerApp {
             params_panel: ParamsPanel::default(),
             tree: Tree::default(),
             toasts: Toasts::default(),
-            left: Side::default(),
-            right: Side::default(),
+            left: Side::new(At::Left),
+            right: Side::new(At::Right),
+            only: ModelOnly::default(),
+            room: Rect::NOTHING,
+            read: BTreeMap::new(),
             narrow: None,
             tab: Tab::Parts,
             open_params: false,
@@ -281,6 +321,8 @@ impl ViewerApp {
             readout: String::new(),
             keys_taken: false,
             wrote: f64::NEG_INFINITY,
+            remembered: Default::default(),
+            told_back: false,
         }
     }
 
@@ -327,6 +369,7 @@ impl ViewerApp {
         self.title = title;
         let before = self.session.replace(session);
         if before.is_some_and(|old| old != session) {
+            self.read.clear();
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             self.draft.kept.iter_mut().for_each(of_earlier_session);
@@ -352,12 +395,17 @@ impl ViewerApp {
             ServerMsg::Messages { all } => {
                 // These come after the layout, so there was none to recognise.
                 self.reconnected = false;
+                for m in &all {
+                    self.replied(m, 0);
+                }
                 self.messages = all;
                 self.confirm();
             }
             ServerMsg::Message(m) => {
-                match self.messages.iter_mut().find(|old| old.id == m.id) {
-                    Some(old) => *old = m,
+                let old = self.messages.iter().position(|old| old.id == m.id);
+                self.replied(&m, old.map_or(0, |i| self.messages[i].replies.len()));
+                match old {
+                    Some(i) => self.messages[i] = m,
                     None => self.messages.push(m),
                 }
                 self.confirm();
@@ -404,6 +452,7 @@ impl ViewerApp {
                         self.draft.kept = back.picks;
                         self.draft.measured = back.measurements;
                         self.selection.picks.clear();
+                        self.only.line = self.only.on;
                     }
                 }
                 "The message was not taken"
@@ -446,8 +495,9 @@ impl ViewerApp {
         }
         // Errors come forward by themselves; warnings wait to be looked at.
         let bad = problems::trouble(&b, self.alone).is_some_and(|t| !t.mild);
+        // Over the model they wait too, unless one is looking at them.
         if !running {
-            self.problems = bad;
+            self.problems = bad && (self.problems || !self.only.on);
         }
         self.build = Some(b);
     }
@@ -618,76 +668,19 @@ impl ViewerApp {
             return;
         }
         let mut out = Vec::new();
+        screen::backspace_is_esc(ui.ctx());
         self.keyboard(ui, &mut out);
         self.sides(ui);
         if self.open_params && self.params.is_some() {
             self.open_params = false;
             self.show_params();
         }
-        let t = theme::tokens(ui);
-
-        Panel::top("status")
-            .frame(
-                egui::Frame::new()
-                    .fill(t.panel)
-                    .inner_margin(egui::Margin::symmetric(8, 5)),
-            )
-            .show(ui, |ui| self.status_bar(ui, &mut out));
-        self.banner(ui);
-        if !self.alone {
-            Panel::bottom("messages")
-                .frame(
-                    egui::Frame::new()
-                        .fill(t.panel)
-                        .inner_margin(egui::Margin::symmetric(12, 8)),
-                )
-                .show(ui, |ui| self.message_bar(ui, &mut out));
-        }
-
-        let most = ui.available_width() * if self.narrow == Some(true) { 0.6 } else { 0.4 };
-        let side = egui::Frame::new()
-            .fill(t.panel)
-            .inner_margin(egui::Margin::symmetric(10, 8));
-        let mut hovered = None;
-        let mut in_list = None;
-        let around = self.around_measuring();
-        let (mut left, mut right) = (self.left.open, self.right.open);
-        Panel::left("parts")
-            .frame(side)
-            .default_size(272.0)
-            .size_range(200.0..=most.max(220.0))
-            .show_collapsible(ui, &mut left, |ui| {
-                ui.take_available_space();
-                hovered = self.left_panel(ui, &mut out);
-            });
-        Panel::right("details")
-            .frame(side)
-            .default_size(308.0)
-            .size_range(220.0..=most.max(240.0))
-            .show_collapsible(ui, &mut right, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        match self.scene.as_ref().filter(|s| !s.faces.is_empty()) {
-                            Some(_) if self.measure.on => {
-                                card::title(ui, &self.measure, &around, &mut out);
-                                in_list = card::results(ui, &self.measure, &around, &mut out);
-                            }
-                            Some(s) => {
-                                let hints = inspector::Hints {
-                                    alone: self.alone,
-                                    scrolling: self.scrolling,
-                                };
-                                inspector::show(ui, s, &self.selection, &hints, &mut out);
-                            }
-                            None => {
-                                ui.weak("Details of what you click appear here.");
-                            }
-                        }
-                    });
-            });
-        (self.left.open, self.right.open) = (left, right);
-        self.measure.hovered = in_list.or(self.on_label);
+        self.measure.hovered = self.on_label;
+        let hovered = if self.only.on {
+            self.over_the_model(ui, &mut out)
+        } else {
+            self.beside_the_model(ui, &mut out)
+        };
 
         let trouble = self
             .build
@@ -695,10 +688,15 @@ impl ViewerApp {
             .filter(|_| self.problems)
             .and_then(|b| problems::trouble(b, self.alone));
         let middle = ui.available_rect_before_wrap();
+        let t = theme::tokens(ui);
         let list = egui::Frame::new()
             .fill(t.panel)
             .inner_margin(egui::Margin::symmetric(12, 8));
-        if let (Some(p), None) = (&trouble, &self.scene) {
+        if self.only.on {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.well))
+                .show(ui, |ui| self.center(ui, hovered, &mut out));
+        } else if let (Some(p), None) = (&trouble, &self.scene) {
             // Without a model the list is all there is.
             egui::CentralPanel::default()
                 .frame(list)
@@ -720,7 +718,11 @@ impl ViewerApp {
                 .frame(egui::Frame::new().fill(t.well))
                 .show(ui, |ui| self.center(ui, hovered, &mut out));
         }
-        self.toasts.show(ui, middle, self.now);
+        let (only, room) = (self.only.on, self.room);
+        let room = if only { room } else { middle };
+        if let Some(done) = self.toasts.show(ui, room, self.now, only) {
+            self.note_done(done);
+        }
 
         for a in out {
             self.act(ui.ctx(), a);
@@ -738,6 +740,36 @@ impl ViewerApp {
             self.wrote = self.now;
         }
         self.keys_taken = ui.ctx().text_edit_focused() || ui.ctx().any_popup_open();
+    }
+
+    /// The bars and panels around the 3D view; returns the node the pointer is on in the tree.
+    fn beside_the_model(&mut self, ui: &mut Ui, out: &mut Vec<Action>) -> Option<u32> {
+        let t = theme::tokens(ui);
+        Panel::top("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(t.panel)
+                    .inner_margin(egui::Margin::symmetric(8, 3)),
+            )
+            .show(ui, |ui| self.status_bar(ui, out));
+        self.banner(ui);
+        if !self.alone {
+            Panel::bottom("messages")
+                .frame(
+                    egui::Frame::new()
+                        .fill(t.panel)
+                        .inner_margin(egui::Margin::symmetric(8, 6)),
+                )
+                .show(ui, |ui| {
+                    self.with_messages(|draft, around, _| messages::show(ui, draft, around, out));
+                });
+            self.read_all();
+        }
+        let most = panels::most(ui.available_width());
+        let hovered = self.side(At::Left, ui, most, out);
+        self.side(At::Right, ui, most, out);
+        self.look.covered = Default::default();
+        hovered
     }
 
     /// Say which builds the server must keep, when they are others than before.
@@ -769,6 +801,9 @@ impl ViewerApp {
 
     /// Close the side panels when the window gets narrow, open them when it gets wide.
     fn sides(&mut self, ui: &Ui) {
+        if self.only.on {
+            return;
+        }
         let narrow = ui.available_width() < NARROW;
         if self.narrow != Some(narrow) {
             self.narrow = Some(narrow);
@@ -791,10 +826,83 @@ impl ViewerApp {
         }
     }
 
+    /// By its key: there if it is not, away if it is.
+    fn toggle(&mut self, at: At) {
+        match at {
+            _ if self.only.on => {
+                let side = self.at(at);
+                side.slide(!side.is_out());
+            }
+            At::Left => self.toggle_left(),
+            At::Right => self.toggle_right(),
+        }
+    }
+
+    /// Whether the panel can be seen, beside the model or over it.
+    fn in_sight(&self, at: At) -> bool {
+        let side = match at {
+            At::Left => &self.left,
+            At::Right => &self.right,
+        };
+        if self.only.on {
+            side.is_out()
+        } else {
+            side.open
+        }
+    }
+
     fn show_params(&mut self) {
         self.tab = Tab::Params;
-        if !self.left.open {
-            self.toggle_left();
+        if !self.in_sight(At::Left) {
+            self.toggle(At::Left);
+        }
+    }
+
+    /// The panel at one side; returns the node the pointer is on in the tree.
+    fn side(&mut self, at: At, ui: &mut Ui, most: f32, out: &mut Vec<Action>) -> Option<u32> {
+        // Out of `self` while what is in it is drawn.
+        let mut side = std::mem::replace(self.at(at), Side::new(at));
+        let hovered = side.show(ui, most, self.only.on, |ui| match at {
+            At::Left => {
+                ui.take_available_space();
+                self.left_panel(ui, out)
+            }
+            At::Right => {
+                let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                area.show(ui, |ui| self.right_panel(ui, out));
+                None
+            }
+        });
+        *self.at(at) = side;
+        hovered.flatten()
+    }
+
+    fn at(&mut self, at: At) -> &mut Side {
+        match at {
+            At::Left => &mut self.left,
+            At::Right => &mut self.right,
+        }
+    }
+
+    /// What is measured, or everything about what is selected.
+    fn right_panel(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+        match self.scene.as_ref().filter(|s| !s.faces.is_empty()) {
+            Some(_) if self.measure.on => {
+                let around = self.around_measuring();
+                card::title(ui, &self.measure, &around, out);
+                let hovered = card::results(ui, &self.measure, &around, out);
+                self.measure.hovered = hovered.or(self.measure.hovered);
+            }
+            Some(s) => {
+                let hints = inspector::Hints {
+                    alone: self.alone,
+                    scrolling: self.scrolling,
+                };
+                inspector::show(ui, s, &self.selection, &hints, out);
+            }
+            None => {
+                ui.weak("Details of what you click appear here.");
+            }
         }
     }
 
@@ -844,7 +952,8 @@ impl ViewerApp {
         tree::show(ui, &mut self.tree, &seen, out)
     }
 
-    fn message_bar(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+    /// Draw what the user writes and what was said.
+    fn with_messages(&mut self, show: impl FnOnce(&mut Draft, &messages::Around, &mut ModelOnly)) {
         let around = messages::Around {
             messages: &self.messages,
             outbox: &self.outbox,
@@ -853,19 +962,23 @@ impl ViewerApp {
             online: self.link.online(),
             generation: self.scene.as_ref().map(|s| s.generation),
         };
-        messages::show(ui, &mut self.draft, &around, out);
+        show(&mut self.draft, &around, &mut self.only);
     }
 
     fn center(&mut self, ui: &mut Ui, in_tree: Option<u32>, out: &mut Vec<Action>) {
         let rect = ui.max_rect();
         self.view_rect = rect;
+        if !self.only.on {
+            self.room = rect;
+        }
         let before = self.look.hovered;
         if let Some(n) = in_tree {
             self.look.hovered = Some(Marked::Node(n));
         }
         self.look.section = self.section.plane();
         self.look.arrow = self.section.arrow();
-        self.look.covered = overlay::covered(&self.section);
+        self.look.covered.top = overlay::covered(&self.section);
+        self.look.quiet = self.only.on && self.only.quiet;
         self.look_measured();
         if self.scene.as_ref().is_some_and(|s| !s.faces.is_empty()) {
             // Under the view, so that the pointer is the view's alone.
@@ -885,7 +998,10 @@ impl ViewerApp {
             if self.look.hovered != before {
                 ui.ctx().request_repaint();
             }
-            self.floating(ui, rect, out);
+            self.floating(ui, self.room, out);
+            if self.only.on {
+                self.floating_alone(ui, out);
+            }
         } else {
             self.section.pull(None);
         }
@@ -1064,6 +1180,7 @@ impl ViewerApp {
         let Some(scene) = self.scene.clone() else {
             return;
         };
+        let alone = self.on_model();
         let mut tools = overlay::Tools {
             measuring: self.measure.on,
             grid: self.measure.board.always,
@@ -1071,13 +1188,15 @@ impl ViewerApp {
             color_by: self.look.color_by,
             camera: self.view.camera(),
             scrolling: self.scrolling,
+            alone,
         };
         overlay::toolbar(ui, rect, &mut tools, out);
         // The numbers are in the panel on the right; over the model they would hide it.
-        if self.measure.on && !self.right.open {
+        if self.measure.on && !self.in_sight(At::Right) {
             let around = self.around_measuring();
-            let hovered = card::floating(ui, rect, &self.measure, &around, out);
-            self.measure.hovered = hovered.or(self.on_label);
+            let top = overlay::covered(&self.section);
+            let hovered = card::floating(ui, rect, top, &self.measure, &around, out);
+            self.measure.hovered = hovered.or(self.measure.hovered);
         }
         if !self.measure.on && !self.measure.entries.is_empty() {
             card::kept(ui, rect, &self.measure, out);
@@ -1090,12 +1209,16 @@ impl ViewerApp {
             .map(|n| n.name.as_str())
             .collect();
         overlay::marks(ui, rect, &names, out);
-        if !self.readout.is_empty() && (!self.measure.on || self.right.open) {
+        if !self.readout.is_empty() && (!self.measure.on || self.in_sight(At::Right)) {
             overlay::readout(ui, rect, &self.readout);
         }
     }
 
     fn keyboard(&mut self, ui: &Ui, out: &mut Vec<Action>) {
+        // egui has taken the cursor out of the line. Over the model the line goes with it.
+        if self.only.typing && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.write_to_agent(false);
+        }
         // While the arrow of the cut is held, Esc is the arrow's and no key may move the view.
         if self.keys_taken || ui.ctx().text_edit_focused() || self.section.held() {
             return;
@@ -1108,15 +1231,23 @@ impl ViewerApp {
             i.events.len() != n
         });
         if slash && !self.alone {
-            self.draft.focus = true;
+            self.write_to_agent(true);
             return;
         }
-        let pressed = |k| ui.input(|i| i.modifiers.is_none() && i.key_pressed(k));
+        let pressed_with = |keys, k| ui.input(|i| i.modifiers == keys && i.key_pressed(k));
+        let pressed = |k| pressed_with(Modifiers::NONE, k);
         if pressed(Key::Escape) {
-            if self.measure.on {
-                out.push(Action::Measuring(Act::Back));
-            } else if let Some(s) = &self.scene {
-                self.selection.up(s);
+            self.step_back();
+        }
+        if pressed_with(Modifiers::SHIFT, Key::F) {
+            screen::toggle(ui.ctx());
+        }
+        if pressed(Key::O) {
+            out.push(Action::ModelOnly(!self.only.on));
+        }
+        for (key, at) in [(Key::P, At::Left), (Key::D, At::Right)] {
+            if pressed(key) {
+                self.toggle(at);
             }
         }
         if self.scene.is_none() {
@@ -1156,6 +1287,24 @@ impl ViewerApp {
             if pressed(key) {
                 out.push(Action::Look(view));
             }
+        }
+    }
+
+    /// Undo the latest small thing: what Esc and Backspace do.
+    fn step_back(&mut self) {
+        if self.measure.on {
+            self.measure.act(&Act::Back);
+        } else if let Some(s) = self
+            .scene
+            .as_ref()
+            .filter(|_| !self.selection.picks.is_empty())
+        {
+            self.selection.up(s);
+        } else if self.only.on {
+            // What lies over the model, but for what is pinned there.
+            self.write_to_agent(false);
+            self.left.slide(self.left.pinned);
+            self.right.slide(self.right.pinned);
         }
     }
 
@@ -1275,6 +1424,13 @@ impl ViewerApp {
                 self.link.send(&ClientMsg::SaveParams);
             }
             Action::ShowProblems(on) => self.problems = on,
+            Action::ModelOnly(on) => self.model_only(on),
+            Action::Write(on) => self.write_to_agent(on),
+            Action::Show(at) => {
+                if !self.in_sight(at) {
+                    self.toggle(at);
+                }
+            }
             Action::Scrolling(how) => self.scroll_with(how),
             _ => {}
         }
@@ -1365,7 +1521,11 @@ impl ViewerApp {
             self.draft.text.clear();
             self.draft.kept.clear();
             self.draft.measured.clear();
-            self.draft.focus = true;
+            self.draft.focus = !self.only.on;
+            if self.only.on {
+                self.only.line = false;
+                self.toasts.add(self.now, Tone::Good, self.sent_note());
+            }
         }
     }
 }
@@ -1416,29 +1576,17 @@ impl eframe::App for ViewerApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        let before = self.scrolling;
-        let (snaps, grid) = (self.measure.snaps, self.measure.board.always);
         self.window(ui);
-        if self.measure.snaps != snaps {
-            remember::set(frame, SNAPS, &self.measure.snaps.word());
-        }
-        if self.measure.board.always != grid {
-            let word = if self.measure.board.always {
-                "on"
-            } else {
-                "off"
-            };
-            remember::set(frame, GRID, word);
-        }
-        if self.scrolling == before {
+        // At once: a tab can be closed at any time. But a panel is pulled through many widths.
+        let now = self.habits();
+        if now == self.remembered || ui.input(|i| i.pointer.any_down()) {
             return;
         }
-        // At once: a tab can be closed at any time.
-        let chosen = overlay::SCROLLING
-            .iter()
-            .find(|(how, ..)| *how == self.scrolling);
-        if let Some((_, name, _)) = chosen {
-            remember::set(frame, SCROLLING, name);
+        for ((name, new), old) in HABITS.iter().zip(&now).zip(&self.remembered) {
+            if new != old {
+                remember::set(frame, name, new);
+            }
         }
+        self.remembered = now;
     }
 }

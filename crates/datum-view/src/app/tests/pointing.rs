@@ -330,7 +330,7 @@ fn a_path_goes_on_from_the_last_point_and_adds_up() {
     let mut rig = Rig::measuring();
     rig.click(FRONT);
     rig.click(RIGHT);
-    rig.press("Go on from the last point");
+    rig.press("Go on");
     assert_eq!((rig.open(), rig.runs().len()), (2, 0));
     rig.click(BACK);
     rig.must_say("200.00 mm");
@@ -738,4 +738,94 @@ fn the_number_in_the_view_marks_its_result() {
     rig.click([60.0, 70.0, 72.0]);
     rig.click([60.0, 0.0, 72.0]);
     assert_eq!(rig.runs().len(), 2);
+}
+
+// ---- over the model ------------------------------------------------------------------------
+
+impl Rig {
+    fn sized(size: [f32; 2], only: bool) -> Rig {
+        let mut rig = Rig::new(demo::scene(12));
+        rig.h.set_size(size.into());
+        rig.settle();
+        if only {
+            rig.key(Key::O);
+        }
+        rig.wait(1.0);
+        rig.key(Key::M);
+        rig
+    }
+
+    fn wait(&mut self, seconds: f64) {
+        let until = self.app().now + seconds;
+        while self.app().now < until {
+            self.h.step();
+        }
+    }
+}
+
+/// All of the card is in the window with every setting open and more results than it has room
+/// for, and the last line can be reached.
+#[test]
+fn the_card_over_the_model_is_never_cut_off() {
+    for (size, only) in [
+        ([1024.0, 700.0], true),
+        ([1024.0, 700.0], false),
+        ([700.0, 560.0], false),
+        ([1280.0, 800.0], true),
+    ] {
+        let mut rig = Rig::sized(size, only);
+        if !only && size[0] > 900.0 {
+            rig.key(Key::D);
+        }
+        rig.press("Snaps and grid");
+        rig.wait(0.5);
+        let view = rig.app().view_rect;
+        for label in ["Stop measuring", "Snap to the grid", "Place ▾"] {
+            let at = rig.h.get_by_label(label).rect();
+            assert!(view.contains_rect(at), "{size:?} {only}: {label} {at}");
+        }
+        rig.press("Snaps and grid");
+        // Where the card is not.
+        for _ in 0..6 {
+            rig.click(BACK);
+            rig.click(RIGHT);
+        }
+        rig.wait(0.5);
+        // The newest is on top; below it there is more to scroll to.
+        let newest = rig.h.get_by_label("Measurement 6").rect();
+        let copy = rig.h.get_by_label("Copy all").rect();
+        assert!(view.contains_rect(copy), "{size:?} {only}: {copy}");
+        assert!(
+            newest.top() > view.top() + 48.0,
+            "{size:?} {only}: {newest}"
+        );
+    }
+}
+
+/// Over the model the panels slide in when the pointer rests at an edge. Not while it is on its
+/// way to the second point: there may be something to measure there.
+#[test]
+fn the_edges_stay_quiet_while_a_point_is_placed() {
+    let mut rig = Rig::sized([1280.0, 800.0], true);
+    rig.click(FRONT);
+    let edge = rig.app().view_rect.right_center() + egui::vec2(-5.0, 80.0);
+    rig.h.hover_at(edge);
+    rig.wait(1.5);
+    assert!(!rig.app().right.is_out());
+    rig.click(RIGHT);
+    same(&rig.last(), &[FRONT, RIGHT]);
+    rig.h.hover_at(edge);
+    rig.wait(1.5);
+    assert!(rig.app().right.is_out());
+}
+
+#[test]
+fn backspace_goes_back_as_escape_does() {
+    let mut rig = Rig::measuring();
+    rig.click(FRONT);
+    rig.key(Key::Backspace);
+    assert_eq!(rig.open(), 0);
+    assert!(rig.app().measure.on);
+    rig.key(Key::Backspace);
+    assert!(!rig.app().measure.on);
 }

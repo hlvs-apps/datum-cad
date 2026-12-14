@@ -31,19 +31,25 @@ const PROFILE: [&str; 4] = [
 
 /// Everything that decides what the viewer is, so the script runs again when it changes.
 /// The lock file and the root manifest are watched by `build.rs`.
-const WATCHED: [&str; 5] = [
+const WATCHED: [&str; 4] = [
     "datum-view/src",
     "datum-view/Cargo.toml",
-    "datum-view/index.html",
     "datum-view-proto/src",
     "datum-view-proto/Cargo.toml",
 ];
+
+/// Served as they are. These decide it too.
+const PAGES: [&str; 3] = ["index.html", "manifest.webmanifest", "icon.png"];
 
 /// Builds the viewer into `OUT_DIR`. The error is one line for the user.
 pub fn build(crates: &Path) -> Result<(), String> {
     let workspace = crates.parent().ok_or("crates/ lives in the workspace")?;
     for path in WATCHED {
         println!("cargo:rerun-if-changed={}", crates.join(path).display());
+    }
+    let page = |name| crates.join("datum-view").join(name);
+    for name in PAGES {
+        println!("cargo:rerun-if-changed={}", page(name).display());
     }
     let out_dir = PathBuf::from(variable("OUT_DIR")?);
 
@@ -53,8 +59,9 @@ pub fn build(crates: &Path) -> Result<(), String> {
 
     let pages = out_dir.join("viewer");
     bindgen(&wasm, &bindgen_version, &pages)?;
-    let page = crates.join("datum-view/index.html");
-    std::fs::copy(&page, pages.join("index.html")).map_err(|e| failed("copy", &page, &e))?;
+    for name in PAGES {
+        std::fs::copy(page(name), pages.join(name)).map_err(|e| failed("copy", &page(name), &e))?;
+    }
 
     let table = out_dir.join("viewer_assets.rs");
     std::fs::write(&table, asset_table(&pages)?).map_err(|e| failed("write", &table, &e))
@@ -223,6 +230,8 @@ fn asset_table(pages: &Path) -> Result<String, String> {
             Some("js") => "text/javascript; charset=utf-8",
             // The browser compiles the module while it downloads only under this type.
             Some("wasm") => "application/wasm",
+            Some("webmanifest") => "application/manifest+json",
+            Some("png") => "image/png",
             _ => return Err(format!("viewer: no MIME type known for {name}")),
         };
         let bytes = std::fs::read(file).map_err(|e| failed("read", file, &e))?;

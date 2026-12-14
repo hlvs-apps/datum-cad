@@ -33,5 +33,8 @@ mod tests {
         let (mime, bytes) = asset("datum_view_bg.wasm").expect("the module");
         assert_eq!(mime, "application/wasm");
         assert!(bytes.starts_with(b"\0asm"));
+        assert!(text("").contains("\"manifest.webmanifest\""));
+        assert!(text("manifest.webmanifest").contains("\"icon.png\""));
+        assert!(asset("icon.png").is_some());
     }
 }

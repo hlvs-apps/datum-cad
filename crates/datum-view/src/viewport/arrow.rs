@@ -497,7 +497,10 @@ impl Viewport {
                 .filter(|_| self.drag.is_none())?;
             let press = origin.filter(|p| arrow.grabs(at(*p)))?;
             let plane = section?;
+            let fitted = self.fitted && self.motion.is_none();
             self.stop();
+            // It is the cut that is moved, not the camera.
+            self.fitted = fitted;
             self.stand.held = Some(Held {
                 base: arrow.base,
                 from: plane.offset,
@@ -587,8 +590,8 @@ impl Viewport {
             (None, None) => {
                 // Where it will be seen once the camera has arrived.
                 let goal = self.goal();
-                let mut room = local;
-                room.min.y += look.covered.min(0.5 * room.height());
+                let mut room = look.open(local);
+                room.min.y += look.covered.top.min(0.5 * room.height());
                 let found = self.picker(size).and_then(|p| {
                     let body = wanted.node.and_then(|n| p.model.node_body.get(n as usize));
                     let seen = Picker { view: &goal, ..p };
@@ -610,7 +613,7 @@ impl Viewport {
             let cards = m.layer_ids().filter(card);
             cards.filter_map(|l| m.area_rect(l.id)).collect::<Vec<_>>()
         });
-        let over = cards.into_iter().chain(gizmo::area(rect));
+        let over = cards.into_iter().chain(gizmo::area(look.open(rect)));
         let room = Room {
             view: local,
             covered: over.map(|r| r.translate(-rect.min.to_vec2())).collect(),
