@@ -1,11 +1,16 @@
 // `closest_points`: the exact distance between two sub-shapes, and where it is taken.
 //
-// The closest places of the two MESHES are looked up and each is polished on the exact
-// surfaces. BRepExtrema alone is not enough: between two curved walls its solver starts from
-// a coarse grid and can settle beside the closest place (two spheres 0.02 mm apart read 0.07),
-// and between two threads it takes many seconds. It is asked only when the polished places
-// are farther apart than the meshes allow. Every candidate is a pair of points on the two
-// shapes, so looking further can only correct the distance downwards.
+// Both sides are meshed coarsely. The closest place of the two meshes is polished on the exact
+// surfaces, which gives a first distance. Every pair of triangles that may hide a shorter one is
+// then followed up: "may" is a bound, because a piece of a surface lies no farther from its
+// triangle than its second derivatives allow. Such a pair is divided on the exact surfaces until
+// the pieces are near enough to parabolas for one walk to find their closest place, and that
+// walk is made. Nothing is passed over for lying beside a place already tried (a wavy surface
+// has many closest places side by side), and a search that does not come to an end is an error.
+//
+// BRepExtrema is not asked. Between two curved walls its solver starts from a coarse grid and
+// can settle beside the closest place (two spheres 0.02 mm apart read 0.07), and between two
+// threads it takes many seconds.
 
 #include "src/viewer.h"
 
@@ -20,17 +25,19 @@
 #include <tuple>
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
-#include <BRepClass_FaceClassifier.hxx>
-#include <BRepExtrema_DistanceSS.hxx>
 #include <BRepTools.hxx>
+#include <BRepTopAdaptor_FClass2d.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
+#include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
+#include <TColStd_Array1OfReal.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -108,7 +115,282 @@ TopoDS_Shape resolve(const OcctCtx& ctx, const SubShapeRaw& s) {
   return map(static_cast<int>(s.ordinal) + 1);
 }
 
+// ---- what a piece of exact geometry can do between its corners -------------------------
+
+// Bounds on the second and third derivatives over a box of parameters.
+struct Bend {
+  std::array<double, 3> second{0.0, 0.0, 0.0};      // uu, uv, vv
+  std::array<double, 4> third{0.0, 0.0, 0.0, 0.0};  // uuu, uuv, uvv, vvv
+
+  void widen(const Bend& o) {
+    for (std::size_t i = 0; i < second.size(); ++i) {
+      second[i] = std::max(second[i], o.second[i]);
+    }
+    for (std::size_t i = 0; i < third.size(); ++i) {
+      third[i] = std::max(third[i], o.third[i]);
+    }
+  }
+
+  // The most a piece `a` by `b` in the parameters can lie from the segment or triangle through
+  // corners of it: linear interpolation over a range `a` is off by at most a^2/8 times the
+  // second derivative.
+  double off(double a, double b) const {
+    return (second[0] * a * a + 2.0 * second[1] * a * b + second[2] * b * b) / 8.0;
+  }
+
+  // The most it can lie from its best parabola: what is left of Taylor's series after the
+  // second derivative, from the middle of the piece.
+  double rest(double a, double b) const {
+    return (third[0] * a * a * a + 3.0 * third[1] * a * a * b + 3.0 * third[2] * a * b * b +
+            third[3] * b * b * b) /
+           48.0;
+  }
+};
+
+// The exact geometry of an atom: a point, a curve or a surface.
+struct Form {
+  int dim = 0;
+  gp_Pnt point;
+  BRepAdaptor_Curve curve;
+  BRepAdaptor_Surface surface;
+
+  explicit Form(const TopoDS_Shape& s) {
+    if (s.ShapeType() == TopAbs_VERTEX) {
+      point = BRep_Tool::Pnt(TopoDS::Vertex(s));
+    } else if (s.ShapeType() == TopAbs_EDGE) {
+      dim = 1;
+      curve.Initialize(TopoDS::Edge(s));
+    } else {
+      dim = 2;
+      surface.Initialize(TopoDS::Face(s), Standard_False);
+    }
+  }
+
+  gp_XYZ value(const gp_XY& x) const {
+    return (dim == 0 ? point : dim == 1 ? curve.Value(x.X()) : surface.Value(x.X(), x.Y())).XYZ();
+  }
+
+  // How much it bends inside the box [lo, hi].
+  Bend bend(const gp_XY& lo, const gp_XY& hi) const {
+    if (dim == 0) {
+      return {};
+    }
+    if (dim == 1) {
+      switch (curve.GetType()) {
+        case GeomAbs_Line:
+          return {};
+        case GeomAbs_Circle: {
+          const double r = curve.Circle().Radius();
+          return {{r, 0.0, 0.0}, {r, 0.0, 0.0, 0.0}};
+        }
+        default:
+          return sampled(lo, hi);
+      }
+    }
+    switch (surface.GetType()) {
+      case GeomAbs_Plane:
+        return {};
+      case GeomAbs_Cylinder: {
+        const double r = surface.Cylinder().Radius();
+        return {{r, 0.0, 0.0}, {r, 0.0, 0.0, 0.0}};
+      }
+      case GeomAbs_Cone: {
+        const gp_Cone c = surface.Cone();
+        const double slope = std::fabs(std::sin(c.SemiAngle()));
+        const double r = std::max(std::fabs(c.RefRadius() + lo.Y() * std::sin(c.SemiAngle())),
+                                  std::fabs(c.RefRadius() + hi.Y() * std::sin(c.SemiAngle())));
+        return {{r, slope, 0.0}, {r, slope, 0.0, 0.0}};
+      }
+      case GeomAbs_Sphere: {
+        // Going round a ball is short near its poles.
+        const double r = surface.Sphere().Radius();
+        const double from = std::min(std::fabs(lo.Y()), std::fabs(hi.Y()));
+        const double round = lo.Y() * hi.Y() <= 0.0 ? r : r * std::cos(from);
+        const double twist = r * std::sin(std::max(std::fabs(lo.Y()), std::fabs(hi.Y())));
+        return {{round, twist, r}, {round, twist, round, r}};
+      }
+      case GeomAbs_Torus: {
+        const double r = surface.Torus().MinorRadius(), all = surface.Torus().MajorRadius() + r;
+        return {{all, r, r}, {all, r, r, r}};
+      }
+      default:
+        return sampled(lo, hi);
+    }
+  }
+
+ private:
+  // The derivatives of a free form, looked up once per span: between two knots it is one
+  // polynomial (or a quotient of two), which a few samples and a margin bound.
+  struct Spans {
+    std::array<std::vector<double>, 2> ends;
+    std::vector<std::unique_ptr<Bend>> most;  // of each span; null: not looked at yet
+    // Where a derivative jumps, and how far at most: the first one, the second one.
+    struct Jump {
+      double at, first, second;
+    };
+    std::array<std::vector<Jump>, 2> jumps;
+  };
+  mutable std::unique_ptr<Spans> spans_;
+
+  static constexpr double kMargin = 1.5;
+
+  // The ends of the pieces along parameter `k` that are smooth to `kind`, within the atom only:
+  // the surface below a face may be much longer.
+  std::vector<double> pieces(int k, GeomAbs_Shape kind) const {
+    if (dim == 1) {
+      TColStd_Array1OfReal t(1, curve.NbIntervals(kind) + 1);
+      curve.Intervals(t, kind);
+      return {t.begin(), t.end()};
+    }
+    const BRepAdaptor_Surface s(surface.Face(), Standard_True);
+    TColStd_Array1OfReal t(1, (k == 0 ? s.NbUIntervals(kind) : s.NbVIntervals(kind)) + 1);
+    k == 0 ? s.UIntervals(t, kind) : s.VIntervals(t, kind);
+    return {t.begin(), t.end()};
+  }
+
+  // Few knots say little about a curve that is no spline: at least eight spans.
+  static std::vector<double> divided(const std::vector<double>& ends) {
+    const int parts = static_cast<int>(8 / std::max<std::size_t>(1, ends.size() - 1)) + 1;
+    std::vector<double> out{ends.front()};
+    for (std::size_t i = 0; i + 1 < ends.size(); ++i) {
+      for (int k = 1; k <= parts; ++k) {
+        out.push_back(ends[i] + (ends[i + 1] - ends[i]) * k / parts);
+      }
+    }
+    return out;
+  }
+
+  // Three places inside [lo, hi], the outer ones a hair from its ends: at a knot the
+  // derivatives of the next span would be read.
+  static std::array<double, 3> places(double lo, double hi) {
+    const double hair = 1e-6 * (hi - lo);
+    return {lo + hair, 0.5 * (lo + hi), hi - hair};
+  }
+
+  Spans& spans() const {
+    if (spans_) {
+      return *spans_;
+    }
+    auto out = std::make_unique<Spans>();
+    out->ends = {std::vector<double>{0.0, 0.0}, std::vector<double>{0.0, 0.0}};
+    for (int k = 0; k < dim; ++k) {
+      out->ends[k] = divided(pieces(k, GeomAbs_CN));
+    }
+    for (int k = 0; k < dim; ++k) {
+      const std::vector<double> smooth = pieces(k, GeomAbs_C2);
+      for (std::size_t i = 1; i + 1 < smooth.size(); ++i) {
+        const double at = smooth[i];
+        const double hair = 1e-6 * std::min(at - smooth[i - 1], smooth[i + 1] - at);
+        typename Spans::Jump jump{at, 0.0, 0.0};
+        for (std::size_t j = 0; j + 1 < out->ends[1 - k].size(); ++j) {
+          for (const double across : places(out->ends[1 - k][j], out->ends[1 - k][j + 1])) {
+            const auto [d1, dd1] = along(k, at - hair, across);
+            const auto [d2, dd2] = along(k, at + hair, across);
+            jump.first = std::max(jump.first, kMargin * (d2 - d1).Magnitude());
+            jump.second = std::max(jump.second, kMargin * (dd2 - dd1).Magnitude());
+          }
+        }
+        out->jumps[k].push_back(jump);
+      }
+    }
+    out->most.resize((out->ends[0].size() - 1) * (out->ends[1].size() - 1));
+    spans_ = std::move(out);
+    return *spans_;
+  }
+
+  // The first two derivatives along parameter `k` at `x`, the other one being `y`.
+  std::pair<gp_Vec, gp_Vec> along(int k, double x, double y) const {
+    gp_Pnt p;
+    gp_Vec du, dv, duu, dvv, duv;
+    if (dim == 1) {
+      curve.D2(x, p, du, duu);
+      return {du, duu};
+    }
+    k == 0 ? surface.D2(x, y, p, du, dv, duu, dvv, duv)
+           : surface.D2(y, x, p, du, dv, duu, dvv, duv);
+    return k == 0 ? std::make_pair(du, duu) : std::make_pair(dv, dvv);
+  }
+
+  Bend sampled(const gp_XY& lo, const gp_XY& hi) const {
+    Spans& s = spans();
+    std::array<std::size_t, 2> first{0, 0}, last{0, 0};
+    for (int k = 0; k < dim; ++k) {
+      const std::vector<double>& e = s.ends[k];
+      const auto span = [&](double x) {
+        const auto after = std::upper_bound(e.begin() + 1, e.end() - 1, x);
+        return static_cast<std::size_t>(after - e.begin()) - 1;
+      };
+      first[k] = span(lo.Coord(k + 1));
+      last[k] = span(hi.Coord(k + 1));
+    }
+    Bend most;
+    const std::size_t row = s.ends[1].size() - 1;
+    for (std::size_t i = first[0]; i <= last[0]; ++i) {
+      for (std::size_t j = first[1]; j <= last[1]; ++j) {
+        std::unique_ptr<Bend>& m = s.most[i * row + j];
+        if (!m) {
+          m = std::make_unique<Bend>(look(s, i, j));
+        }
+        most.widen(*m);
+      }
+    }
+    // A jump of the first derivative inside a range `a` puts a chord off by a/4 times the jump,
+    // and one of the second derivative a parabola by a^2/8 times it: as much as these
+    // derivatives would.
+    for (int k = 0; k < dim; ++k) {
+      const double a = hi.Coord(k + 1) - lo.Coord(k + 1);
+      for (const typename Spans::Jump& j : s.jumps[k]) {
+        if (j.at > lo.Coord(k + 1) && j.at < hi.Coord(k + 1)) {
+          most.second[2 * k] += 2.0 * j.first / a;
+          most.third[3 * k] += 12.0 * j.first / (a * a) + 6.0 * j.second / a;
+        }
+      }
+    }
+    return most;
+  }
+
+  Bend look(const Spans& s, std::size_t i, std::size_t j) const {
+    Bend most;
+    gp_Pnt p;
+    gp_Vec du, dv, duu, dvv, duv, duuu, dvvv, duuv, duvv;
+    const auto size = [](const gp_Vec& v) { return kMargin * v.Magnitude(); };
+    for (const double u : places(s.ends[0][i], s.ends[0][i + 1])) {
+      if (dim == 1) {
+        curve.D3(u, p, du, duu, duuu);
+        most.widen({{size(duu), 0.0, 0.0}, {size(duuu), 0.0, 0.0, 0.0}});
+        continue;
+      }
+      for (const double v : places(s.ends[1][j], s.ends[1][j + 1])) {
+        surface.D3(u, v, p, du, dv, duu, dvv, duv, duuu, dvvv, duuv, duvv);
+        most.widen({{size(duu), size(duv), size(dvv)},
+                    {size(duuu), size(duuv), size(duvv), size(dvvv)}});
+      }
+    }
+    return most;
+  }
+};
+
+// A distance two spherical faces keep from each other: a ball and its socket run side by side
+// over an area, and following up all of it takes a second. 0 for anything else.
+double between_balls(const Form& a, const Form& b) {
+  if (a.dim < 2 || b.dim < 2 || a.surface.GetType() != GeomAbs_Sphere ||
+      b.surface.GetType() != GeomAbs_Sphere) {
+    return 0.0;
+  }
+  const gp_Sphere s = a.surface.Sphere(), t = b.surface.Sphere();
+  const double d = s.Location().Distance(t.Location());
+  return std::max(
+      {0.0, d - s.Radius() - t.Radius(), std::fabs(s.Radius() - t.Radius()) - d});
+}
+
 // ---- the closest places of two meshes --------------------------------------------------
+
+// A piece of the border of a face between two corners of a cell. Where a border is curved the
+// face reaches past the cell's side, or not as far.
+struct Rim {
+  int border = -1;  // of the atom, in the order its edges are explored
+  double from = 0.0, to = 0.0;
+};
 
 // A mesh triangle, or a segment or point (corners repeated), of one atom of a side, with the
 // atom's parameters at its corners.
@@ -116,7 +398,21 @@ struct Cell {
   std::array<gp_XYZ, 3> p;
   std::array<gp_XY, 3> uv;
   int atom;
+  std::array<Rim, 3> rims{};  // from corner k to corner k + 1
+  // How much the exact piece it stands for bends, the most it can lie from the cell, and the
+  // most from its best parabola.
+  Bend bend{};
+  double off = 0.0, rest = 0.0;
+  // A ball around the exact piece.
+  gp_XYZ middle;
+  double reach = 0.0;
+  std::array<int, 2> halves{-1, -1};  // once it was divided
 };
+
+// A distance the exact pieces of two cells keep, found at a glance.
+double at_least(const Cell& a, const Cell& b) {
+  return (a.middle - b.middle).Modulus() - a.reach - b.reach;
+}
 
 // A pair of cells and their closest points, as weights of the corners.
 struct Near {
@@ -158,7 +454,7 @@ Near cell_distance(const std::vector<Cell>& as, int i, const std::vector<Cell>& 
   const std::array<gp_XYZ, 3>&a = as[i].p, &b = bs[j].p;
   Near out{std::numeric_limits<double>::infinity(), i, j, {1.0, 0.0, 0.0}, {1.0, 0.0, 0.0}};
   auto offer = [&](const std::array<double, 3>& wa, const std::array<double, 3>& wb) {
-    const double d = (weighted(a, wa) - weighted(b, wb)).Modulus();
+    const double d = (weighted(a, wa) - weighted(b, wb)).SquareModulus();
     if (d < out.dist) {
       out.dist = d;
       out.wa = wa;
@@ -202,6 +498,7 @@ Near cell_distance(const std::vector<Cell>& as, int i, const std::vector<Cell>& 
       }
     }
   }
+  out.dist = std::sqrt(out.dist);
   return out;
 }
 
@@ -209,6 +506,7 @@ Near cell_distance(const std::vector<Cell>& as, int i, const std::vector<Cell>& 
 struct CellTree {
   struct Node {
     std::array<double, 6> box;
+    double off;  // the most of its cells
     int first, count;  // of `order`, for a leaf
     int left, right;   // -1 for a leaf
   };
@@ -225,8 +523,9 @@ struct CellTree {
 
   int build(int first, int count) {
     const double inf = std::numeric_limits<double>::infinity();
-    Node n{{inf, inf, inf, -inf, -inf, -inf}, first, count, -1, -1};
+    Node n{{inf, inf, inf, -inf, -inf, -inf}, 0.0, first, count, -1, -1};
     for (int i = first; i < first + count; ++i) {
+      n.off = std::max(n.off, cells[order[i]].off);
       for (const gp_XYZ& p : cells[order[i]].p) {
         for (int k = 0; k < 3; ++k) {
           n.box[k] = std::min(n.box[k], p.Coord(k + 1));
@@ -260,19 +559,27 @@ struct CellTree {
   }
 };
 
-// Hand every pair of cells closer than `limit()` to `take`, near boxes first.
+// Hand every pair of cells closer than `limit()` to `take`, near boxes first. `exact`: the
+// pairs whose exact pieces may be closer than that.
 template <typename Limit, typename Take>
-void near_cells(const CellTree& a, int i, const CellTree& b, int j, const Limit& limit,
-                const Take& take) {
+void near_cells(const CellTree& a, int i, const CellTree& b, int j, bool exact,
+                const Limit& limit, const Take& take) {
   const CellTree::Node &na = a.nodes[i], &nb = b.nodes[j];
-  if (box_distance(na.box, nb.box) >= limit()) {
+  const auto gap = [&](int k, int l) {
+    const CellTree::Node &x = a.nodes[k], &y = b.nodes[l];
+    return box_distance(x.box, y.box) - (exact ? x.off + y.off : 0.0);
+  };
+  if (gap(i, j) >= limit()) {
     return;
   }
   if (na.left < 0 && nb.left < 0) {
     for (int k = na.first; k < na.first + na.count; ++k) {
       for (int l = nb.first; l < nb.first + nb.count; ++l) {
+        if (exact && at_least(a.cells[a.order[k]], b.cells[b.order[l]]) >= limit()) {
+          continue;
+        }
         const Near n = cell_distance(a.cells, a.order[k], b.cells, b.order[l]);
-        if (n.dist < limit()) {
+        if (n.dist - (exact ? a.cells[n.a].off + b.cells[n.b].off : 0.0) < limit()) {
           take(n);
         }
       }
@@ -284,46 +591,41 @@ void near_cells(const CellTree& a, int i, const CellTree& b, int j, const Limit&
   std::array<std::pair<int, int>, 2> kids =
       split_a ? std::array<std::pair<int, int>, 2>{{{na.left, j}, {na.right, j}}}
               : std::array<std::pair<int, int>, 2>{{{i, nb.left}, {i, nb.right}}};
-  const auto gap = [&](const std::pair<int, int>& k) {
-    return box_distance(a.nodes[k.first].box, b.nodes[k.second].box);
-  };
-  if (gap(kids[1]) < gap(kids[0])) {
+  if (gap(kids[1].first, kids[1].second) < gap(kids[0].first, kids[0].second)) {
     std::swap(kids[0], kids[1]);
   }
   for (const auto& k : kids) {
-    near_cells(a, k.first, b, k.second, limit, take);
+    near_cells(a, k.first, b, k.second, exact, limit, take);
   }
 }
 
 // ---- polishing a place on the exact geometry -------------------------------------------
 
 // A point, curve or surface with its parameters' range.
-struct Carrier {
-  int dim = 0;
-  gp_Pnt point;
-  BRepAdaptor_Curve curve;
-  BRepAdaptor_Surface surface;
-  TopoDS_Face face;
-  std::array<double, 2> lo{0.0, 0.0}, hi{0.0, 0.0};
-  // A closed parameter runs on past its range.
-  std::array<double, 2> period{0.0, 0.0};
+struct Carrier : Form {
+  struct Range {
+    std::array<double, 2> lo{0.0, 0.0}, hi{0.0, 0.0};
+    // A closed parameter runs on past its range.
+    std::array<double, 2> period{0.0, 0.0};
+  };
 
-  explicit Carrier(const TopoDS_Shape& s) {
-    if (s.ShapeType() == TopAbs_VERTEX) {
-      point = BRep_Tool::Pnt(TopoDS::Vertex(s));
-    } else if (s.ShapeType() == TopAbs_EDGE) {
-      dim = 1;
-      curve.Initialize(TopoDS::Edge(s));
-      lo[0] = curve.FirstParameter();
-      hi[0] = curve.LastParameter();
-    } else {
-      dim = 2;
-      face = TopoDS::Face(s);
-      surface.Initialize(face, Standard_False);
-      BRepTools::UVBounds(face, lo[0], hi[0], lo[1], hi[1]);
-      period[0] = surface.IsUPeriodic() ? surface.UPeriod() : 0.0;
-      period[1] = surface.IsVPeriodic() ? surface.VPeriod() : 0.0;
+  explicit Carrier(const TopoDS_Shape& s) : Form(s) {}
+
+  // Made when a place on it is polished: a face has to ask all of its borders.
+  const Range& range() const {
+    if (!range_) {
+      range_ = std::make_unique<Range>();
+      Range& r = *range_;
+      if (dim == 1) {
+        r.lo[0] = curve.FirstParameter();
+        r.hi[0] = curve.LastParameter();
+      } else if (dim == 2) {
+        BRepTools::UVBounds(surface.Face(), r.lo[0], r.hi[0], r.lo[1], r.hi[1]);
+        r.period[0] = surface.IsUPeriodic() ? surface.UPeriod() : 0.0;
+        r.period[1] = surface.IsVPeriodic() ? surface.VPeriod() : 0.0;
+      }
     }
+    return *range_;
   }
 
   // The point, its first derivatives and its second ones (uu, vv, uv).
@@ -341,16 +643,19 @@ struct Carrier {
   }
 
   void keep_in_range(double* x) const {
+    const Range& r = range();
     for (int k = 0; k < dim; ++k) {
-      if (!(period[k] > 0.0)) {
-        x[k] = std::clamp(x[k], lo[k], hi[k]);
+      if (!(r.period[k] > 0.0)) {
+        x[k] = std::clamp(x[k], r.lo[k], r.hi[k]);
       }
     }
   }
 
   // Whether parameter `k` sits at an end of its range and downhill leads out of it.
   bool pushed_out(const double* x, int k, double slope) const {
-    return !(period[k] > 0.0) && ((x[k] <= lo[k] && slope > 0.0) || (x[k] >= hi[k] && slope < 0.0));
+    const Range& r = range();
+    return !(r.period[k] > 0.0) &&
+           ((x[k] <= r.lo[k] && slope > 0.0) || (x[k] >= r.hi[k] && slope < 0.0));
   }
 
   // Whether the point at `x` belongs to the sub-shape (a face is only part of its surface).
@@ -358,21 +663,64 @@ struct Carrier {
     if (dim < 2) {
       return true;
     }
+    const Range& r = range();
     gp_Pnt2d uv(x[0], x[1]);
     for (int k = 0; k < 2; ++k) {
-      if (period[k] > 0.0) {
-        const double turns = std::floor((uv.Coord(k + 1) - lo[k]) / period[k] + 1e-9);
-        uv.SetCoord(k + 1, uv.Coord(k + 1) - turns * period[k]);
+      if (r.period[k] > 0.0) {
+        const double turns = std::floor((uv.Coord(k + 1) - r.lo[k]) / r.period[k] + 1e-9);
+        uv.SetCoord(k + 1, uv.Coord(k + 1) - turns * r.period[k]);
       }
     }
-    const BRepClass_FaceClassifier in(face, uv, Precision::Confusion());
-    return in.State() == TopAbs_IN || in.State() == TopAbs_ON;
+    if (!inside_) {
+      inside_ = std::make_unique<BRepTopAdaptor_FClass2d>(surface.Face(), Precision::Confusion());
+    }
+    return inside_->Perform(uv) != TopAbs_OUT;
+  }
+
+ private:
+  mutable std::unique_ptr<Range> range_;
+  mutable std::unique_ptr<BRepTopAdaptor_FClass2d> inside_;
+};
+
+// The parabola that stands for a small piece of a carrier, inside the piece's box of
+// parameters: walking on it costs nothing next to the kernel's evaluations.
+struct Parabola {
+  int dim;
+  std::array<double, 2> lo, hi, middle;
+  gp_XYZ p;
+  std::array<gp_XYZ, 2> d;
+  std::array<gp_XYZ, 3> dd;
+
+  Parabola(const Carrier& of, const std::array<double, 2>& low, const std::array<double, 2>& high)
+      : dim(of.dim), lo(low), hi(high) {
+    middle = {0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])};
+    of.at(middle.data(), p, d, dd);
+  }
+
+  void at(const double* x, gp_XYZ& q, std::array<gp_XYZ, 2>& e, std::array<gp_XYZ, 3>& ee) const {
+    const double u = x[0] - middle[0], v = x[1] - middle[1];
+    q = p + d[0] * u + d[1] * v + dd[0] * (0.5 * u * u) + dd[1] * (0.5 * v * v) + dd[2] * (u * v);
+    e = {d[0] + dd[0] * u + dd[2] * v, d[1] + dd[1] * v + dd[2] * u};
+    ee = dd;
+  }
+
+  void keep_in_range(double* x) const {
+    for (int k = 0; k < dim; ++k) {
+      x[k] = std::clamp(x[k], lo[k], hi[k]);
+    }
+  }
+
+  bool pushed_out(const double* x, int k, double slope) const {
+    return (x[k] <= lo[k] && slope > 0.0) || (x[k] >= hi[k] && slope < 0.0);
   }
 };
 
 // Walk from the parameters `x` of `a` and `y` of `b` to the nearest place where their distance
-// is smallest (Newton, damped until a step helps). The points there.
-std::pair<gp_XYZ, gp_XYZ> polish(const Carrier& a, double* x, const Carrier& b, double* y) {
+// is smallest (Newton, damped until a step helps). The points there. `enough(distance, gain)`
+// is asked before every step, with what the step should gain, and ends the walk.
+template <typename A, typename B, typename Enough>
+std::pair<gp_XYZ, gp_XYZ> polish(const A& a, double* x, const B& b, double* y,
+                                 const Enough& enough) {
   const int n = a.dim + b.dim;
   a.keep_in_range(x);
   b.keep_in_range(y);
@@ -425,7 +773,7 @@ std::pair<gp_XYZ, gp_XYZ> polish(const Carrier& a, double* x, const Carrier& b, 
         }
       }
     }
-    bool moved = false;
+    bool moved = false, asked = false;
     for (; damp < 1e12 && !moved; damp *= 8.0) {
       // Cholesky of the damped matrix: it exists only where the step goes downhill.
       double l[4][4] = {}, step[4];
@@ -460,6 +808,17 @@ std::pair<gp_XYZ, gp_XYZ> polish(const Carrier& a, double* x, const Carrier& b, 
         }
         step[i] /= l[i][i];
       }
+      if (!asked) {
+        asked = true;
+        double less = 0.0;  // half the square of the distance, by the model
+        for (int i = 0; i < n; ++i) {
+          less -= 0.5 * grad[i] * step[i];
+        }
+        const double now = r.Modulus();
+        if (enough(now, now > 0.0 ? less / now : 0.0)) {
+          return {p, q};
+        }
+      }
       double x2[2] = {x[0], x[1]}, y2[2] = {y[0], y[1]};
       for (int k = 0; k < a.dim; ++k) {
         x2[k] += step[k];
@@ -489,98 +848,172 @@ std::pair<gp_XYZ, gp_XYZ> polish(const Carrier& a, double* x, const Carrier& b, 
   return {p, q};
 }
 
-// Whether a mesh of the face or edge `s` only comes near it.
-bool is_round(const TopoDS_Shape& s) {
-  if (s.ShapeType() == TopAbs_FACE &&
-      BRepAdaptor_Surface(TopoDS::Face(s), Standard_False).GetType() != GeomAbs_Plane) {
-    return true;
-  }
-  TopTools_IndexedMapOfShape edges;
-  TopExp::MapShapes(s, TopAbs_EDGE, edges);
-  for (int i = 1; i <= edges.Extent(); ++i) {
-    const TopoDS_Edge& e = TopoDS::Edge(edges(i));
-    if (!BRep_Tool::Degenerated(e) && BRepAdaptor_Curve(e).GetType() != GeomAbs_Line) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // One side of the search by mesh: the cells of the atoms in reach, and their borders.
 struct Side {
-  std::vector<TopoDS_Shape> atoms;
   std::vector<Cell> cells;
-  // How far the mesh may lie from the exact shape. Twice what it was asked for, because the
-  // mesher checks its chords at samples only. A flat face counts too: its round borders are
-  // chords. 0 where every cell is exact.
-  double deviation = 0.0;
-  // Per atom, made when a place on it is polished: the atom itself, then its borders.
-  struct Parts {
-    Carrier self;
-    std::vector<std::unique_ptr<Carrier>> borders;
-    std::vector<std::vector<std::pair<double, gp_XYZ>>> samples;  // along each border
+  // Per atom: its exact geometry and, for a face, its borders in space and in its parameters.
+  struct Border {
+    std::unique_ptr<Carrier> curve;
+    std::unique_ptr<BRepAdaptor_Curve2d> in_face;
   };
-  std::map<int, std::unique_ptr<Parts>> parts;
+  struct Exact {
+    std::unique_ptr<Carrier> form;
+    std::vector<Border> borders;
+  };
+  std::vector<Exact> exact;
 
   Side(const Atoms& all, const std::vector<bool>& in_reach, double deflection) {
     BRep_Builder builder;
     TopoDS_Compound faces;
     builder.MakeCompound(faces);
     TopTools_IndexedMapOfShape borders;
-    bool round = false;
+    bool any = false;
     for (std::size_t i = 0; i < all.shapes.size(); ++i) {
       if (in_reach[i] && all.kinds[i] == 2) {
         builder.Add(faces, all.shapes[i]);
-        round = round || is_round(all.shapes[i]);
-        atoms.push_back(all.shapes[i]);
+        any = true;
         TopExp::MapShapes(all.shapes[i], borders);
       }
     }
-    if (!atoms.empty()) {
+    if (any) {
       const TopoDS_Shape copy = private_operand(faces, "the mesh to measure on");
       mesh_for_export(copy, deflection);
-      int k = 0;
-      for (TopExp_Explorer ex(copy, TopAbs_FACE); ex.More(); ex.Next(), ++k) {
-        add_face(TopoDS::Face(ex.Current()), k);
+      for (TopExp_Explorer ex(copy, TopAbs_FACE); ex.More(); ex.Next()) {
+        add_face(TopoDS::Face(ex.Current()));
       }
     }
     // Edges and vertices that bound no face in reach stand for themselves.
     for (std::size_t i = 0; i < all.shapes.size(); ++i) {
       if (in_reach[i] && all.kinds[i] < 2 && !borders.Contains(all.shapes[i])) {
-        atoms.push_back(all.shapes[i]);
-        const int k = static_cast<int>(atoms.size()) - 1;
+        exact.push_back({std::make_unique<Carrier>(all.shapes[i]), {}});
+        const int k = static_cast<int>(exact.size()) - 1;
         if (all.kinds[i] == 0) {
-          const gp_XYZ p = BRep_Tool::Pnt(TopoDS::Vertex(all.shapes[i])).XYZ();
-          cells.push_back({{p, p, p}, {}, k});
+          const gp_XYZ p = exact[k].form->point.XYZ();
+          Cell c{{p, p, p}, {}, k};
+          add(c);
         } else {
-          add_edge(TopoDS::Edge(all.shapes[i]), k, deflection);
-          round = round || is_round(all.shapes[i]);
+          add_edge(k, deflection);
         }
       }
     }
-    deviation = round ? 2.0 * deflection : 0.0;
   }
 
-  void add_face(const TopoDS_Face& face, int atom) {
+  // The cells of the next atom, a face whose meshed copy is `face`.
+  void add_face(const TopoDS_Face& face) {
+    const int atom = static_cast<int>(exact.size());
+    exact.push_back({std::make_unique<Carrier>(face), {}});
+    const Form& form = *exact.back().form;
     TopLoc_Location loc;
     const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
     if (tri.IsNull() || tri->NbTriangles() == 0 || !tri->HasUVNodes()) {
       throw std::runtime_error("a face could not be meshed");
     }
+    // The sides of triangles that follow a border, by their nodes.
+    std::map<std::pair<int, int>, Rim> rims;
+    bool poles = false;
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+      if (BRep_Tool::Degenerated(edge)) {
+        poles = true;
+        continue;
+      }
+      const Handle(Poly_PolygonOnTriangulation) line =
+          BRep_Tool::PolygonOnTriangulation(edge, tri, loc);
+      if (line.IsNull() || !line->HasParameters()) {
+        throw std::runtime_error("a border of a face was not meshed");
+      }
+      std::vector<Border>& borders = exact.back().borders;
+      // A seam has two lines in the parameters. The kernel tells them apart by the direction of
+      // the edge, for the mesh and for the curve in different ways: the nodes decide.
+      auto in_face = std::make_unique<BRepAdaptor_Curve2d>(edge, face);
+      if (BRep_Tool::IsClosed(edge, face)) {
+        auto other = std::make_unique<BRepAdaptor_Curve2d>(TopoDS::Edge(edge.Reversed()), face);
+        const auto beside = [&](const BRepAdaptor_Curve2d& c) {
+          double sum = 0.0;
+          for (int i = 1; i <= line->NbNodes(); ++i) {
+            sum += (c.Value(line->Parameter(i)).XY() - tri->UVNode(line->Node(i)).XY()).Modulus();
+          }
+          return sum;
+        };
+        if (beside(*other) < beside(*in_face)) {
+          in_face = std::move(other);
+        }
+      }
+      borders.push_back({std::make_unique<Carrier>(edge), std::move(in_face)});
+      const int border = static_cast<int>(borders.size()) - 1;
+      for (int i = 1; i < line->NbNodes(); ++i) {
+        const int m = line->Node(i), n = line->Node(i + 1);
+        const double s = line->Parameter(i), t = line->Parameter(i + 1);
+        rims[{m, n}] = {border, s, t};
+        rims[{n, m}] = {border, t, s};
+      }
+    }
+    const auto corner = [&](Cell& c, int k, const gp_XY& uv) {
+      c.uv[k] = uv;
+      c.p[k] = form.value(uv);
+    };
     for (int i = 1; i <= tri->NbTriangles(); ++i) {
       Cell c;
       c.atom = atom;
+      std::array<int, 3> nodes;
+      tri->Triangle(i).Get(nodes[0], nodes[1], nodes[2]);
       for (int k = 0; k < 3; ++k) {
-        const int n = tri->Triangle(i).Value(k + 1);
-        c.p[k] = tri->Node(n).Transformed(loc.Transformation()).XYZ();
-        c.uv[k] = tri->UVNode(n).XY();
+        corner(c, k, tri->UVNode(nodes[k]).XY());
+        const auto rim = rims.find({nodes[k], nodes[(k + 1) % 3]});
+        c.rims[k] = rim == rims.end() ? Rim{} : rim->second;
       }
-      cells.push_back(c);
+      if (!poles) {
+        add(c);
+        continue;
+      }
+      // At a pole one parameter means nothing, and the mesh has any value there. The triangle
+      // stands for the sector between its other two corners: two cells, both up to the pole.
+      int at = -1, free = 0;
+      for (int k = 0; k < 3; ++k) {
+        const int along = pole(form, c.uv[k]);
+        if (along != 0) {
+          if (at >= 0 && (c.p[k] - c.p[at]).Modulus() > Precision::Confusion()) {
+            throw std::runtime_error("a face was meshed from pole to pole");
+          }
+          free = at < 0 ? along : 0;
+          at = k;
+        }
+      }
+      if (at < 0) {
+        add(c);
+      } else if (free != 0) {  // with two corners at the pole it has no area
+        const int x = (at + 1) % 3, y = (at + 2) % 3;
+        const auto top = [&](int side) {
+          gp_XY uv = c.uv[at];
+          uv.SetCoord(free, c.uv[side].Coord(free));
+          return uv;
+        };
+        Cell one, two;
+        one.atom = two.atom = atom;
+        one.rims[0] = c.rims[x];
+        corner(one, 0, c.uv[x]);
+        corner(one, 1, c.uv[y]);
+        corner(one, 2, top(y));
+        corner(two, 0, c.uv[x]);
+        corner(two, 1, top(y));
+        corner(two, 2, top(x));
+        add(one);
+        add(two);
+      }
     }
   }
 
-  void add_edge(const TopoDS_Edge& edge, int atom, double deflection) {
-    const BRepAdaptor_Curve curve(edge);
+  // The parameter (1 or 2) that moves nothing at `uv`, or 0.
+  static int pole(const Form& form, const gp_XY& uv) {
+    gp_Pnt p;
+    gp_Vec du, dv;
+    form.surface.D1(uv.X(), uv.Y(), p, du, dv);
+    const double u = du.Magnitude(), v = dv.Magnitude();
+    return u < 1e-9 * v ? 1 : v < 1e-9 * u ? 2 : 0;
+  }
+
+  void add_edge(int atom, double deflection) {
+    const BRepAdaptor_Curve& curve = exact[atom].form->curve;
     const GCPnts_QuasiUniformDeflection samples(curve, deflection);
     if (!samples.IsDone() || samples.NbPoints() < 2) {
       throw std::runtime_error("an edge could not be sampled");
@@ -588,122 +1021,259 @@ struct Side {
     for (int i = 1; i < samples.NbPoints(); ++i) {
       const gp_XYZ p = samples.Value(i).XYZ(), q = samples.Value(i + 1).XYZ();
       const gp_XY s(samples.Parameter(i), 0.0), t(samples.Parameter(i + 1), 0.0);
-      cells.push_back({{p, q, q}, {s, t, t}, atom});
+      Cell c{{p, q, q}, {s, t, t}, atom};
+      add(c);
     }
   }
 
-  const Parts& parts_of(int atom) {
-    std::unique_ptr<Parts>& slot = parts[atom];
-    if (!slot) {
-      slot.reset(new Parts{Carrier(atoms[atom]), {}, {}});
-      if (atoms[atom].ShapeType() == TopAbs_FACE) {
-        TopTools_IndexedMapOfShape edges;
-        TopExp::MapShapes(atoms[atom], TopAbs_EDGE, edges);
-        for (int i = 1; i <= edges.Extent(); ++i) {
-          if (BRep_Tool::Degenerated(TopoDS::Edge(edges(i)))) {
-            continue;
-          }
-          slot->borders.push_back(std::make_unique<Carrier>(edges(i)));
-          const Carrier& c = *slot->borders.back();
-          std::vector<std::pair<double, gp_XYZ>> along;
-          for (int k = 0; k <= 32; ++k) {
-            const double t = c.lo[0] + (c.hi[0] - c.lo[0]) * k / 32.0;
-            along.emplace_back(t, c.curve.Value(t).XYZ());
-          }
-          slot->samples.push_back(std::move(along));
+  // How much the border on side `k` of `c` bends in space, for a piece `length` long: nothing
+  // where it is straight in the parameters, because the side lies on it then.
+  Bend along(const Cell& c, int k, double& length) const {
+    const Rim& r = c.rims[k];
+    length = std::fabs(r.to - r.from);
+    if (r.border < 0 ||
+        exact[c.atom].borders[r.border].in_face->GetType() == GeomAbs_Line) {
+      return {};
+    }
+    const auto [lo, hi] = std::minmax(r.from, r.to);
+    return exact[c.atom].borders[r.border].curve->bend(gp_XY(lo, 0.0), gp_XY(hi, 0.0));
+  }
+
+  // How unlike a parabola the exact piece is along side `k` of `c`.
+  double rest_along(const Cell& c, int k) const {
+    const gp_XY way = c.uv[(k + 1) % 3] - c.uv[k];
+    double length = 0.0;
+    const Bend rim = along(c, k, length);
+    return std::max(c.bend.rest(std::fabs(way.X()), std::fabs(way.Y())), rim.rest(length, 0.0));
+  }
+
+  int add(Cell& c) {
+    gp_XY lo = c.uv[0], hi = c.uv[0];
+    for (int k = 1; k < 3; ++k) {
+      for (int x = 1; x <= 2; ++x) {
+        lo.SetCoord(x, std::min(lo.Coord(x), c.uv[k].Coord(x)));
+        hi.SetCoord(x, std::max(hi.Coord(x), c.uv[k].Coord(x)));
+      }
+    }
+    const gp_XY size = hi - lo;
+    c.bend = exact[c.atom].form->bend(lo, hi);
+    c.off = c.bend.off(size.X(), size.Y());
+    c.rest = c.bend.rest(size.X(), size.Y());
+    double past = 0.0;
+    for (int k = 0; k < 3; ++k) {
+      double length = 0.0;
+      const Bend rim = along(c, k, length);
+      past = std::max(past, rim.off(length, 0.0));
+      c.rest = std::max(c.rest, rim.rest(length, 0.0));
+    }
+    if (past > 0.0) {
+      // Between the border and the side the surface runs on.
+      c.off = 2.0 * c.off + past;
+    }
+    c.middle = (c.p[0] + c.p[1] + c.p[2]) / 3.0;
+    c.reach = c.off + std::sqrt(std::max({(c.p[0] - c.middle).SquareModulus(),
+                                          (c.p[1] - c.middle).SquareModulus(),
+                                          (c.p[2] - c.middle).SquareModulus()}));
+    cells.push_back(c);
+    return static_cast<int>(cells.size()) - 1;
+  }
+
+  // The two halves of cell `i`, divided where it is least like a parabola.
+  std::array<int, 2> halves(int i) {
+    if (cells[i].halves[0] >= 0) {
+      return cells[i].halves;
+    }
+    const Cell c = cells[i];
+    const Exact& e = exact[c.atom];
+    int x = 0;
+    if (e.form->dim == 2) {
+      std::array<std::pair<double, double>, 3> sides;
+      for (int k = 0; k < 3; ++k) {
+        sides[k] = {rest_along(c, k), (c.p[(k + 1) % 3] - c.p[k]).Modulus()};
+      }
+      x = static_cast<int>(std::max_element(sides.begin(), sides.end()) - sides.begin());
+    }
+    const int y = (x + 1) % 3, z = (x + 2) % 3;
+    gp_XY uv = (c.uv[x] + c.uv[y]) * 0.5;
+    const Rim rim = c.rims[x];
+    const double middle = 0.5 * (rim.from + rim.to);
+    if (rim.border >= 0) {
+      uv = e.borders[rim.border].in_face->Value(middle).XY();
+    }
+    const gp_XYZ p = e.form->value(uv);
+    const Rim first{rim.border, rim.from, middle}, last{rim.border, middle, rim.to};
+    Cell one, two;
+    if (e.form->dim == 2) {
+      one = {{c.p[x], p, c.p[z]}, {c.uv[x], uv, c.uv[z]}, c.atom, {first, {}, c.rims[z]}};
+      two = {{p, c.p[y], c.p[z]}, {uv, c.uv[y], c.uv[z]}, c.atom, {last, c.rims[y], {}}};
+    } else {
+      one = {{c.p[0], p, p}, {c.uv[0], uv, uv}, c.atom};
+      two = {{p, c.p[1], c.p[1]}, {uv, c.uv[1], c.uv[1]}, c.atom};
+    }
+    const std::array<int, 2> out{add(one), add(two)};
+    cells[i].halves = out;
+    return out;
+  }
+
+  // What a place on a cell may lie on: its atom, or a border along the cell.
+  struct Piece {
+    const Carrier* on;
+    int side;  // of the cell, for a border; -1 for the atom
+    Parabola like;
+
+    // Where the place `w` of cell `c` is on it.
+    std::array<double, 2> at(const Cell& c, const std::array<double, 3>& w) const {
+      if (side < 0) {
+        const gp_XY uv = c.uv[0] * w[0] + c.uv[1] * w[1] + c.uv[2] * w[2];
+        return {uv.X(), uv.Y()};
+      }
+      const Rim& r = c.rims[side];
+      const double both = w[side] + w[(side + 1) % 3];
+      const double part = both > 0.0 ? w[(side + 1) % 3] / both : 0.5;
+      return {r.from + (r.to - r.from) * part, 0.0};
+    }
+
+    // Whether a walk left it and the pieces beside it.
+    bool left(const double* x) const {
+      bool out = false;
+      for (int k = 0; k < on->dim; ++k) {
+        const double beside = like.hi[k] - like.lo[k];
+        out = out || x[k] < like.lo[k] - beside || x[k] > like.hi[k] + beside;
+      }
+      return out;
+    }
+  };
+  std::map<int, std::vector<Piece>> pieces;  // of the cells that were tried
+
+  const std::vector<Piece>& pieces_of(int cell) {
+    std::vector<Piece>& out = pieces[cell];
+    if (out.empty()) {
+      const Cell& c = cells[cell];
+      const Exact& e = exact[c.atom];
+      std::array<double, 2> lo, hi;
+      for (int k = 0; k < 2; ++k) {
+        std::tie(lo[k], hi[k]) = std::minmax(
+            {c.uv[0].Coord(k + 1), c.uv[1].Coord(k + 1), c.uv[2].Coord(k + 1)});
+      }
+      out.push_back({e.form.get(), -1, Parabola(*e.form, lo, hi)});
+      for (int k = 0; k < 3; ++k) {
+        const Rim& r = c.rims[k];
+        if (r.border >= 0) {
+          const Carrier& border = *e.borders[r.border].curve;
+          const auto [from, to] = std::minmax(r.from, r.to);
+          out.push_back({&border, k, Parabola(border, {from, 0.0}, {to, 0.0})});
         }
       }
-    }
-    return *slot;
-  }
-
-  // Where to start from for a place `w` on `cell`: on its atom, and on the borders of the atom
-  // closest to it, where the closest point lies when it is not inside the face.
-  std::vector<std::pair<const Carrier*, gp_XY>> starts(int cell, const std::array<double, 3>& w) {
-    const Cell& c = cells[cell];
-    const Parts& p = parts_of(c.atom);
-    std::vector<std::pair<const Carrier*, gp_XY>> out;
-    out.emplace_back(&p.self, c.uv[0] * w[0] + c.uv[1] * w[1] + c.uv[2] * w[2]);
-    const gp_XYZ here = weighted(c.p, w);
-    std::vector<std::tuple<double, std::size_t, double>> near;
-    for (std::size_t i = 0; i < p.borders.size(); ++i) {
-      std::pair<double, double> best{std::numeric_limits<double>::infinity(), 0.0};
-      for (std::size_t k = 0; k + 1 < p.samples[i].size(); ++k) {
-        const auto& [t0, q0] = p.samples[i][k];
-        const auto& [t1, q1] = p.samples[i][k + 1];
-        const gp_XYZ along = q1 - q0;
-        const double l2 = along.SquareModulus();
-        const double s = l2 > 0.0 ? std::clamp((here - q0).Dot(along) / l2, 0.0, 1.0) : 0.0;
-        best = std::min(best, {(q0 + along * s - here).SquareModulus(), t0 + (t1 - t0) * s});
-      }
-      near.emplace_back(best.first, i, best.second);
-    }
-    std::sort(near.begin(), near.end());
-    for (std::size_t i = 0; i < std::min<std::size_t>(near.size(), 4); ++i) {
-      out.emplace_back(p.borders[std::get<1>(near[i])].get(), gp_XY(std::get<2>(near[i]), 0.0));
     }
     return out;
   }
 };
 
-// Offer every closest place of the two sides that their meshes show and that could beat
-// `best()`. Returns a distance the true one does not exceed, by the meshes.
+// How unlike a parabola a piece may be, mm, for one walk to tell its closest place: two pieces
+// this close to parabolas that turn little have one place where they are closest, or their
+// neighbours have it. Twice this is the most the distance can be too long.
+constexpr double kPlain = 5e-5;
+// A gain too small to look for, mm.
+constexpr double kExact = 1e-7;
+
+// Find the smallest distance of the two sides by way of their meshes (see the top of the file).
 template <typename Best, typename Offer>
-double search_by_mesh(Side& a, Side& b, const Best& best, const Offer& offer) {
+void search_by_mesh(Side& a, Side& b, const Best& best, const Offer& offer) {
   if (a.cells.empty() || b.cells.empty()) {
-    return best();
+    return;
   }
-  const double slack = a.deviation + b.deviation;
-  const CellTree ta(a.cells), tb(b.cells);
-  const auto try_at = [&](const Near& n) {
-    for (const auto& [ca, ua] : a.starts(n.a, n.wa)) {
-      for (const auto& [cb, ub] : b.starts(n.b, n.wb)) {
-        double x[2] = {ua.X(), ua.Y()}, y[2] = {ub.X(), ub.Y()};
-        const auto [p, q] = polish(*ca, x, *cb, y);
-        if ((p - q).Modulus() < best() && ca->holds(x) && cb->holds(y)) {
+  // `far`: walk to the end wherever it leads, not only within the two pieces.
+  const auto try_at = [&](const Near& n, bool far) {
+    const Cell &ca = a.cells[n.a], &cb = b.cells[n.b];
+    const double like = ca.rest + cb.rest;
+    const auto whole = [](double, double) { return false; };
+    for (const Side::Piece& s : a.pieces_of(n.a)) {
+      for (const Side::Piece& t : b.pieces_of(n.b)) {
+        const auto from_a = s.at(ca, n.wa), from_b = t.at(cb, n.wb);
+        auto x = from_a, y = from_b;
+        // A walk ends when ten times what its next step should gain would not do: near its end
+        // each step gains far less than the one before.
+        const double enough = best() - kExact;
+        if (!far) {
+          bool ruled_out = false;
+          polish(s.like, x.data(), t.like, y.data(), [&](double now, double gain) {
+            ruled_out = now - 10.0 * gain - like >= enough;
+            return ruled_out || now - like < enough;
+          });
+          if (ruled_out) {
+            continue;
+          }
+          x = from_a, y = from_b;
+        }
+        auto [p, q] = polish(*s.on, x.data(), *t.on, y.data(), [&](double now, double gain) {
+          return !far && (now - 10.0 * gain > enough || s.left(x.data()) || t.left(y.data()));
+        });
+        const auto better = [&] {
+          return (p - q).Modulus() < best() && s.on->holds(x.data()) && t.on->holds(y.data());
+        };
+        if (!far) {
+          if ((p - q).Modulus() >= enough || !better()) {
+            continue;
+          }
+          std::tie(p, q) = polish(*s.on, x.data(), *t.on, y.data(), whole);
+        }
+        if (better()) {
           offer(gp_Pnt(p), gp_Pnt(q));
         }
       }
     }
   };
-  Near closest{best() + slack, -1, -1, {}, {}};
-  near_cells(ta, 0, tb, 0, [&] { return closest.dist; }, [&](const Near& n) { closest = n; });
-  if (closest.a < 0) {
-    return best();
-  }
-  try_at(closest);
-  // Other places the meshes cannot tell from the closest one: the nearest of each
-  // neighbourhood.
-  std::vector<Near> rest;
-  const double limit = best() + slack;
-  const std::size_t enough = 200000;
-  near_cells(
-      ta, 0, tb, 0, [&] { return rest.size() < enough ? limit : 0.0; },
-      [&](const Near& n) { rest.push_back(n); });
-  std::stable_sort(rest.begin(), rest.end(),
-                   [](const Near& x, const Near& y) { return x.dist < y.dist; });
-  const auto diagonal = [](const CellTree& t) {
-    const std::array<double, 6>& r = t.nodes[0].box;
-    return gp_XYZ(r[3] - r[0], r[4] - r[1], r[5] - r[2]).Modulus();
+  // The pairs of cells whose exact pieces may be closer than the best place so far, and how
+  // close they may be.
+  struct Open {
+    double least;
+    int a, b;
   };
-  const double apart = 0.05 * std::min(diagonal(ta), diagonal(tb));
-  std::vector<std::tuple<int, int, gp_XYZ, gp_XYZ>> tried;
-  for (const Near& n : rest) {
-    if (tried.size() >= 64 || best() <= Precision::Confusion()) {
-      break;
-    }
+  std::vector<Open> open;
+  const auto keep = [&](const Near& n, double least) {
     const Cell &ca = a.cells[n.a], &cb = b.cells[n.b];
-    const gp_XYZ p = weighted(ca.p, n.wa), q = weighted(cb.p, n.wb);
-    const bool known = std::any_of(tried.begin(), tried.end(), [&](const auto& t) {
-      return std::get<0>(t) == ca.atom && std::get<1>(t) == cb.atom &&
-             (std::get<2>(t) - p).Modulus() <= apart && (std::get<3>(t) - q).Modulus() <= apart;
-    });
-    if (!known) {
-      tried.emplace_back(ca.atom, cb.atom, p, q);
-      try_at(n);
+    least = std::max({least, n.dist - ca.off - cb.off,
+                      between_balls(*a.exact[ca.atom].form, *b.exact[cb.atom].form)});
+    if (least < best() - kExact) {
+      open.push_back({least, n.a, n.b});
+    }
+  };
+  {
+    const CellTree ta(a.cells), tb(b.cells);
+    Near closest{std::numeric_limits<double>::infinity(), -1, -1, {}, {}};
+    near_cells(ta, 0, tb, 0, false, [&] { return closest.dist; },
+               [&](const Near& n) { closest = n; });
+    try_at(closest, true);
+    near_cells(ta, 0, tb, 0, true, [&] { return best() - kExact; },
+               [&](const Near& n) { keep(n, 0.0); });
+  }
+  // The most promising pair first, for a short distance early on. Then each one to its end
+  // before the next: neighbours are evaluated from the same polynomials.
+  std::stable_sort(open.begin(), open.end(),
+                   [](const Open& x, const Open& y) { return x.least > y.least; });
+  const std::size_t most = 3000000 + 100 * open.size();
+  for (std::size_t looked = 0; !open.empty(); ++looked) {
+    const Open top = open.back();
+    open.pop_back();
+    if (top.least >= best() - kExact) {
+      continue;
+    }
+    if (looked >= most) {
+      throw std::runtime_error("the closest place could not be found to 0.001 mm");
+    }
+    const double rest_a = a.cells[top.a].rest, rest_b = b.cells[top.b].rest;
+    if (std::max(rest_a, rest_b) <= kPlain) {
+      try_at(cell_distance(a.cells, top.a, b.cells, top.b), false);
+      continue;
+    }
+    const bool first = rest_a >= rest_b;
+    for (const int half : first ? a.halves(top.a) : b.halves(top.b)) {
+      const int i = first ? half : top.a, j = first ? top.b : half;
+      if (at_least(a.cells[i], b.cells[j]) < best() - kExact) {
+        keep(cell_distance(a.cells, i, b.cells, j), top.least);
+      }
     }
   }
-  return closest.dist + slack;
 }
 
 // A point of `inner` inside a solid of `outer`, once their boundaries are known to be apart.
@@ -720,43 +1290,6 @@ bool point_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner, gp_Pnt& 
     }
   }
   return false;
-}
-
-// Offer the closest points of every pair of atoms nearer than `best()` as BRepExtrema finds
-// them, nearest boxes first. It is handed no boxes of its own: BRepBndLib's are samples that
-// can fall short of a curved wall, and then it drops the pair that is closest.
-template <typename Best, typename Offer>
-void search_by_kernel(const Atoms& as, const Atoms& bs, const Best& best, const Offer& offer) {
-  struct Pair {
-    double apart;
-    int kinds;
-    std::size_t i, j;
-  };
-  std::vector<Pair> pairs;
-  for (std::size_t i = 0; i < as.shapes.size(); ++i) {
-    for (std::size_t j = 0; j < bs.shapes.size(); ++j) {
-      const double apart = box_distance(as.boxes[i], bs.boxes[j]);
-      if (apart < best()) {
-        pairs.push_back({apart, as.kinds[i] + bs.kinds[j], i, j});
-      }
-    }
-  }
-  std::sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) {
-    return std::tie(x.apart, x.kinds, x.i, x.j) < std::tie(y.apart, y.kinds, y.i, y.j);
-  });
-  const Bnd_Box same(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(1.0, 1.0, 1.0));
-  for (const Pair& p : pairs) {
-    if (p.apart >= best()) {
-      break;
-    }
-    const BRepExtrema_DistanceSS tool(as.shapes[p.i], bs.shapes[p.j], same, same, best(),
-                                      Precision::Confusion());
-    const BRepExtrema_SeqOfSolution &on_a = tool.Seq1Value(), &on_b = tool.Seq2Value();
-    for (int k = 1; k <= std::min(on_a.Length(), on_b.Length()); ++k) {
-      // On long spline walls its distance may not be that of its points: theirs counts.
-      offer(on_a.Value(k).Point(), on_b.Value(k).Point());
-    }
-  }
 }
 
 }  // namespace
@@ -803,14 +1336,7 @@ ClosestRaw closest_points(const OcctCtx& ctx, const SubShapeRaw& a, const SubSha
     const auto deflection = [](double size) { return std::clamp(5e-3 * size, 0.005, 0.5); };
     Side side_a(as, near_a, deflection(size_of(as, near_a)));
     Side side_b(bs, near_b, deflection(size_of(bs, near_b)));
-    const double at_most =
-        search_by_mesh(side_a, side_b, best, offer) + Precision::Confusion();
-    if (distance > at_most) {
-      search_by_kernel(as, bs, best, offer);
-      if (distance > at_most) {
-        throw std::runtime_error("the closest place could not be found exactly");
-      }
-    }
+    search_by_mesh(side_a, side_b, best, offer);
     if (distance > Precision::Confusion()) {
       gp_Pnt inside;
       if ((a.kind == SubKindRaw::Whole && point_inside(sa, sb, inside)) ||

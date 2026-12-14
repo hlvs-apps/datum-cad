@@ -875,7 +875,7 @@ pub struct Skeleton {
 pub fn skeleton(design: &Design) -> Skeleton {
     let zero = |q: &mut Quantity| *q = Quantity::new(0.0, q.dim);
     let mut s = Skeleton {
-        shapes: design.shapes.clone(),
+        shapes: design.shapes.to_vec(),
         profiles: design.profiles.clone(),
         paths: design.paths.clone(),
         interfaces: design.interfaces.clone(),

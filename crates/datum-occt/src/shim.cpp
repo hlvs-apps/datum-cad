@@ -575,7 +575,8 @@ std::unique_ptr<ShapeBundle> OcctCtx::arena_export(std::size_t len, std::uint64_
       handles.push_back((static_cast<std::size_t>(gens[slot]) << HANDLE_SLOT_BITS) | slot);
       bundle->shapes.push_back(shapes[slot]);
       FaceHist hist = std::move(hists[slot]);
-      bool whole = hist.kind != FaceHist::Same || in_bundle(hist.of);
+      const bool has_of = hist.kind == FaceHist::Same || hist.kind == FaceHist::Piece;
+      bool whole = !has_of || in_bundle(hist.of);
       if (hist.sources) {
         for (std::size_t& operand : hist.sources->operands) {
           whole = in_bundle(operand) && whole;
@@ -609,7 +610,7 @@ rust::Vec<std::size_t> OcctCtx::arena_import(std::unique_ptr<ShapeBundle> bundle
     for (std::size_t i = 0; i < bundle->shapes.size(); ++i) {
       FaceHist hist = i < bundle->hists.size() ? std::move(bundle->hists[i]) : FaceHist();
       // The operands precede their result, so they are in this arena already.
-      if (hist.kind == FaceHist::Same) {
+      if (hist.kind == FaceHist::Same || hist.kind == FaceHist::Piece) {
         hist.of = out[hist.of];
       }
       if (hist.sources) {
@@ -631,6 +632,11 @@ rust::Vec<std::size_t> OcctCtx::arena_import(std::unique_ptr<ShapeBundle> bundle
 
 // ---- face HISTORY -----------------------------------------------------------------
 // Which operand face each face of an operation's result was taken over from (`FaceHist`).
+
+struct FaceIndex {
+  TopTools_IndexedMapOfShape faces;
+  explicit FaceIndex(const TopoDS_Shape& s) { TopExp::MapShapes(s, TopAbs_FACE, faces); }
+};
 
 // One operand of a recorded operation: its arena handle and the shape the operation was
 // GIVEN (the arena shape, or a private copy of it, which has the same face order).
@@ -703,8 +709,25 @@ std::uint8_t OcctCtx::face_history(std::size_t h, rust::Vec<std::size_t>& operan
   try {
     const TopoDS_Shape& shape = at(h);
     const FaceHist& hist = hists[h & HANDLE_SLOT_MASK];
+    const std::uint32_t none = 0xFFFFFFFFu;
     if (hist.kind == FaceHist::Same) {
       operands.push_back(hist.of);
+    }
+    if (hist.kind == FaceHist::Piece) {
+      const TopoDS_Shape& whole = at(hist.of);
+      std::shared_ptr<const FaceIndex>& index = hists[hist.of & HANDLE_SLOT_MASK].index;
+      if (!index) {
+        index = std::make_shared<const FaceIndex>(whole);
+      }
+      operands.push_back(hist.of);
+      const FaceIndex own(shape);
+      faces.reserve(2 * static_cast<std::size_t>(own.faces.Extent()));
+      for (Standard_Integer i = 1; i <= own.faces.Extent(); ++i) {
+        const Standard_Integer k = index->faces.FindIndex(own.faces(i));
+        faces.push_back(k > 0 ? 0 : none);
+        faces.push_back(k > 0 ? static_cast<std::uint32_t>(k - 1) : none);
+      }
+      return FaceHist::Table;
     }
     if (!hist.sources) {
       return hist.kind;
@@ -729,8 +752,8 @@ std::uint8_t OcctCtx::face_history(std::size_t h, rust::Vec<std::size_t>& operan
     faces.reserve(2 * src->faces.size());
     for (const std::uint32_t code : src->faces) {
       if (code == 0) {
-        faces.push_back(0xFFFFFFFFu);
-        faces.push_back(0xFFFFFFFFu);
+        faces.push_back(none);
+        faces.push_back(none);
         continue;
       }
       const auto next = std::upper_bound(src->starts.begin(), src->starts.end(), code - 1);
@@ -9840,7 +9863,7 @@ rust::Vec<std::size_t> OcctCtx::compound_children(std::size_t h) {
     }
     rust::Vec<std::size_t> out;
     for (const TopoDS_Shape& c : children) {
-      out.push_back(push(c, FaceHist::shared({h})));
+      out.push_back(push(c, FaceHist::piece(h)));
     }
     return out;
   } catch (const Standard_Failure& e) {
@@ -10491,7 +10514,7 @@ rust::Vec<std::size_t> OcctCtx::solids_of(std::size_t h) {
     }
     rust::Vec<std::size_t> out;
     for (const TopoDS_Shape& x : solids) {
-      out.push_back(push(x, FaceHist::shared({h})));
+      out.push_back(push(x, FaceHist::piece(h)));
     }
     return out;
   } catch (const Standard_Failure& e) {

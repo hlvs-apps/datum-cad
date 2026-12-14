@@ -51,6 +51,7 @@ pub mod units;
 // IR.
 pub mod build_chain;
 pub mod ir;
+pub mod shapes;
 
 // Construction-history READERS: pure, backend-independent functions over a
 // `Design` that descend a shape's `inputs[0]` history to read a fact about the

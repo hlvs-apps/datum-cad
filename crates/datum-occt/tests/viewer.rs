@@ -456,6 +456,166 @@ fn the_closest_points_of_curved_walls_are_exact() {
     }
 }
 
+/// The Bernstein-like weights of a clamped uniform cubic spline of `n` control points at `t`
+/// (0..1), and the first control point they are for: how `surface_patch` reads its net.
+fn cubic_weights(n: usize, t: f64) -> (usize, [f64; 4]) {
+    let spans = n - 3;
+    let knot = |i: usize| i.saturating_sub(3).min(spans) as f64 / spans as f64;
+    let k = ((t * spans as f64) as usize).min(spans - 1) + 3;
+    let mut w = [1.0, 0.0, 0.0, 0.0];
+    for degree in 1..=3 {
+        let mut next = [0.0; 4];
+        for (j, v) in next.iter_mut().enumerate().take(degree + 1) {
+            let i = k - degree + j;
+            if j > 0 {
+                *v += (t - knot(i)) / (knot(i + degree) - knot(i)) * w[j - 1];
+            }
+            if j < degree {
+                *v += (knot(i + degree + 1) - t) / (knot(i + degree + 1) - knot(i + 1)) * w[j];
+            }
+        }
+        w = next;
+    }
+    (k - 3, w)
+}
+
+/// Many waves are nearly as close to a plate as the closest one. These four patches were up to
+/// 0.02 mm too long as long as the search passed over waves beside one it had tried, and tried
+/// no more than 64.
+#[test]
+fn the_closest_of_many_waves_is_found() {
+    let mut b = OcctBackend::new();
+    for (size, n, height, seed) in [
+        (100.0, 40, 0.2, 2),
+        (200.0, 60, 0.3, 8),
+        (200.0, 60, 0.3, 17),
+        (60.0, 60, 0.1, 39),
+    ] {
+        // A net of control points at random heights of up to `height`.
+        let mut state: u64 = seed * 7919;
+        let mut roll = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let step = size / (n - 1) as f64;
+        let net: Vec<V3> = (0..n * n)
+            .map(|i| {
+                let (x, y) = ((i % n) as f64 * step, (i / n) as f64 * step);
+                [x, y, height * (2.0 * roll() - 1.0)]
+            })
+            .collect();
+        let face = b.surface_patch(n, &net).expect("patch");
+        let plate = b.box3(size + 20.0, size + 20.0, 5.0).expect("plate");
+        let plate = b.translate(plate, -10.0, -10.0, 1.0).expect("placed");
+
+        // The highest point of a fine grid on the patch: the true distance is no longer.
+        let grid: Vec<_> = (0..=1500)
+            .map(|i| cubic_weights(n, f64::from(i) / 1500.0))
+            .collect();
+        let mut top = f64::MIN;
+        for (row, wv) in &grid {
+            let across: Vec<f64> = (0..n)
+                .map(|x| (0..4).map(|q| wv[q] * net[(row + q) * n + x][2]).sum())
+                .collect();
+            for (x, wu) in &grid {
+                top = top.max((0..4).map(|p| wu[p] * across[x + p]).sum());
+            }
+        }
+        let c = b
+            .closest_points(SubShape::Whole(face), SubShape::Whole(plate))
+            .expect("measured");
+        let long = c.distance - (1.0 - top);
+        assert!(long < 1e-6, "{size} mm, {n} points, seed {seed}: {long}");
+        assert!(long > -5e-4, "{size} mm, {n} points, seed {seed}: {long}");
+        assert!((len(sub(c.a, c.b)) - c.distance).abs() < 1e-12);
+    }
+}
+
+fn built(b: &mut OcctBackend, solid: &str) -> Handle {
+    let src = format!("fn main() {{ process fdm; emit {solid}; }}");
+    let design = datum_core::pipeline::compile(&src);
+    assert!(design.accepted(), "{solid}: {:?}", design.diagnostics);
+    datum_core::geom::lower(design.design.as_ref().expect("a design"), b).expect("lowers")
+}
+
+/// Two coils come close in many places at once, and the closest one is not where their meshes
+/// are: this pair read 0.0002 mm too long.
+#[test]
+fn the_closest_place_of_two_coils_is_found() {
+    let mut b = OcctBackend::new();
+    let wide = built(
+        &mut b,
+        "sweep(circle_profile(3mm), helix_path(30mm, 4mm, 6))",
+    );
+    let narrow = built(
+        &mut b,
+        "sweep(circle_profile(2mm), helix_path(10mm, 3mm, 8))",
+    );
+    let axis = [-0.1392116923816502, 0.218044004868716, -0.4907827526330948];
+    let at = [-23.26328158378601, -1.034943163394928, 7.910339962691069];
+    let narrow = b
+        .locate(narrow, axis, 0.111596743343398, at)
+        .expect("placed");
+    let c = b
+        .closest_points(SubShape::Whole(wide), SubShape::Whole(narrow))
+        .expect("measured");
+    let apart = b.separation(wide, narrow).expect("separation");
+    assert!(
+        (c.distance - apart).abs() < 1e-6,
+        "{} and {apart}",
+        c.distance
+    );
+}
+
+/// Walls that keep one distance over a whole area have no closest place to find, only one to
+/// prove: that has to come to an end, for a shaft in its bore, a ball in its socket, a cone in
+/// its seat and a rounded rim in its groove.
+#[test]
+fn walls_that_run_side_by_side_are_measured() {
+    let mut b = OcctBackend::new();
+    // The gap of the cones is 0.2 mm level, across walls that lean 10 mm over 20 mm.
+    let cones = 0.2 * 20.0 / 10f64.hypot(20.0);
+    for (what, hole, body, at, gap) in [
+        (
+            "bore",
+            "cut(box(40mm, 40mm, 60mm), move(cylinder(20.4mm, 80mm, datum_z()), 20mm, 20mm, -10mm))",
+            "cylinder(20mm, 60mm, datum_z())",
+            [20.0, 20.0, 0.0],
+            0.2,
+        ),
+        (
+            "socket",
+            "cut(box(30mm, 30mm, 15mm), move(sphere(20.4mm), 15mm, 15mm, 15mm))",
+            "sphere(20mm)",
+            [15.0, 15.0, 15.0],
+            0.2,
+        ),
+        (
+            "seat",
+            "cut(box(60mm, 60mm, 20mm), move(cone(50.4mm, 30.4mm, 20mm, datum_z()), 30mm, 30mm, 0mm))",
+            "cone(50mm, 30mm, 20mm, datum_z())",
+            [30.0, 30.0, 0.0],
+            cones,
+        ),
+        (
+            "groove",
+            "cut(box(30mm, 30mm, 8mm), move(revolve(circle_profile(4.4mm), 360deg, 10mm), 15mm, 15mm, 8mm))",
+            "revolve(circle_profile(4mm), 360deg, 10mm)",
+            [15.0, 15.0, 8.0],
+            0.2,
+        ),
+    ] {
+        let (hole, body) = (built(&mut b, hole), built(&mut b, body));
+        let body = b.translate(body, at[0], at[1], at[2]).expect("placed");
+        let c = b
+            .closest_points(SubShape::Whole(hole), SubShape::Whole(body))
+            .unwrap_or_else(|e| panic!("{what}: {}", e.message));
+        assert!((c.distance - gap).abs() < 1e-6, "{what}: {}", c.distance);
+    }
+}
+
 /// Looking along +Y with Z up.
 const FRONT: RenderView = RenderView {
     direction: [0.0, 1.0, 0.0],
