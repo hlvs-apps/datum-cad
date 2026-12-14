@@ -1717,7 +1717,8 @@ pub trait GeometryBackend {
     }
 
     /// The smallest exact distance between two sub-shapes (faces and edges by the ordinals
-    /// of [`display_mesh`](Self::display_mesh)). The default errors.
+    /// of [`display_mesh`](Self::display_mesh)). A distance that cannot be told to within
+    /// 0.001 mm is an error, never a longer one. The default errors.
     fn closest_points(
         &mut self,
         _a: display::SubShape,
