@@ -115,9 +115,9 @@ fn an_attached_measurement_takes_the_exact_answer() {
     rig.click("Add to message");
     answer(&mut rig);
     let exact = ("54.00 mm".to_owned(), true);
-    assert_eq!(attached(&rig), [exact.clone()]);
+    assert_eq!(attached(&rig), std::slice::from_ref(&exact));
     rig.click("Add to message");
-    assert_eq!(attached(&rig), [exact.clone()]);
+    assert_eq!(attached(&rig), std::slice::from_ref(&exact));
     assert_eq!(rig.app().draft.measured[0].context.view, view);
 
     // Another one is another one, also when it begins with the same thing.

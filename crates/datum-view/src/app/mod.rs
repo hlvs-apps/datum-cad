@@ -29,6 +29,7 @@ mod status;
 mod theme;
 mod toasts;
 mod tree;
+mod unsent;
 mod view;
 pub(crate) mod words;
 
@@ -516,12 +517,7 @@ impl ViewerApp {
         self.draft.text = message.text;
         self.draft.kept = message.picks;
         let measured = message.measurements.into_iter();
-        self.draft.measured = measured
-            .map(|context| Attached {
-                context,
-                entry: None,
-            })
-            .collect();
+        self.draft.measured = measured.map(Attached::alone).collect();
         self.selection.picks.clear();
         self.only.line = self.only.on;
     }

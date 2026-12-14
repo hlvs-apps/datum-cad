@@ -22,6 +22,15 @@ use crate::buttons::Buttons;
 use crate::scroll::{Reader, Wheel};
 use fullscreen::FullScreen;
 
+/// Where the browser keeps, for this tab alone, what a page that has to start anew leaves to the
+/// next one.
+const UNSENT: &str = "datum-unsent";
+
+thread_local! {
+    /// For [`device_lost`], which is called from anywhere.
+    static RUNNER: RefCell<Option<eframe::WebRunner>> = const { RefCell::new(None) };
+}
+
 /// Runs when the page has loaded the module.
 #[wasm_bindgen(start)]
 fn start() {
@@ -36,6 +45,7 @@ fn start() {
         ));
     }));
     let runner = eframe::WebRunner::new();
+    RUNNER.set(Some(runner.clone()));
 
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(reason) = run(&runner).await {
@@ -90,8 +100,15 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
                 let buttons = Rc::default();
                 watch_buttons(&window, &buttons, &cc.egui_ctx).map_err(|e| format!("{e:?}"))?;
                 let screen = FullScreen::watch(&window, &cc.egui_ctx);
+                let mut app = ViewerApp::new(cc, server);
+                if let Some(memory) = memory() {
+                    if let Ok(Some(unsent)) = memory.get_item(UNSENT) {
+                        app.take_up(&unsent);
+                        let _ = memory.remove_item(UNSENT);
+                    }
+                }
                 Ok(Box::new(Page {
-                    app: ViewerApp::new(cc, server),
+                    app,
                     sources,
                     buttons,
                     screen: screen.map_err(|e| format!("{e:?}"))?,
@@ -268,6 +285,10 @@ impl eframe::App for Page {
         }
     }
 
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     /// eframe does not do full screen for a page.
     ///
     /// Browsers offer the clipboard only to pages from this computer or over https. Opened
@@ -312,29 +333,58 @@ fn copy_by_selecting(text: &str) -> Option<()> {
 }
 
 /// The graphics device is gone: the driver was reset, or the computer woke up. Nothing would
-/// ever be drawn again, so the page starts anew; the server still has the model and the
-/// conversation. Not twice in a row, or a broken driver would keep it starting forever.
+/// ever be drawn again, so the page starts anew.
 fn device_lost() {
+    // Not now: it may be the app itself that is running and just heard of it.
+    wasm_bindgen_futures::spawn_local(async { start_anew() });
+}
+
+/// The server still has the model and the conversation, and the browser keeps what was not sent.
+/// Not twice in a row, or a broken driver would keep it starting forever.
+fn start_anew() {
     const KEY: &str = "datum-restarted";
     const APART_MS: f64 = 30_000.0;
     let now = js_sys::Date::now();
-    let memory = web_sys::window().and_then(|w| w.session_storage().ok().flatten());
+    let memory = memory();
+    let (unsent, written) = RUNNER.with_borrow(|runner| {
+        let page = runner.as_ref().and_then(|r| r.app_mut::<Page>());
+        page.map_or_else(Default::default, |mut page| {
+            (page.app.unsent(), page.app.written().to_owned())
+        })
+    });
+    let kept = match (&memory, unsent) {
+        (_, None) => true,
+        (Some(memory), Some(unsent)) => memory.set_item(UNSENT, &unsent).is_ok(),
+        (None, Some(_)) => false,
+    };
     let before = memory.as_ref().and_then(|m| m.get_item(KEY).ok().flatten());
     let just_did = before
         .and_then(|t| t.parse::<f64>().ok())
         .is_some_and(|t| now - t < APART_MS);
     let noted = memory.is_some_and(|m| m.set_item(KEY, &now.to_string()).is_ok());
-    if noted && !just_did {
+    if noted && kept && !just_did {
         show_notice("The graphics device was reset. Starting the viewer again…");
         if let Some(window) = web_sys::window() {
             let _ = window.location().reload();
         }
         return;
     }
-    show_notice(
-        "The browser lost the graphics device, so nothing can be drawn.\n\nReload the page to \
-         try again. If that does not help, restart the browser.",
-    );
+    let mut notice =
+        "The browser lost the graphics device, so nothing can be drawn.\n\nReload the \
+                      page to try again. If that does not help, restart the browser."
+            .to_owned();
+    if !kept {
+        notice += "\n\nWhat was not sent yet will be gone then.";
+        if !written.is_empty() {
+            notice += &format!(" You were writing:\n\n{written}");
+        }
+    }
+    show_notice(&notice);
+}
+
+/// What the browser keeps for this tab, also when the page is loaded again.
+fn memory() -> Option<web_sys::Storage> {
+    web_sys::window()?.session_storage().ok().flatten()
 }
 
 /// What the page says when the app did not start.

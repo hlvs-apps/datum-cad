@@ -150,10 +150,8 @@ fn what_is_done_before_the_model_of_another_server_arrives_names_none_of_its_bui
     rig.hit("bore_hole", 2, "");
     let measured = {
         let app = rig.app();
-        vec![Attached {
-            context: app.measure.context(&rig.scene(), 0).unwrap(),
-            entry: None,
-        }]
+        let context = app.measure.context(&rig.scene(), 0).unwrap();
+        vec![Attached::alone(context)]
     };
     rig.app_mut().draft.measured = measured;
     rig.type_message("wider");

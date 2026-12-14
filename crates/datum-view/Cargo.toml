@@ -17,6 +17,7 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 egui-wgpu = "0.38"
 bytemuck = { version = "1.25", features = ["derive"] }
 ewebsock = "0.8"
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

@@ -44,10 +44,20 @@ impl Rig {
     }
 
     fn sized(server: FakeServer, size: [f32; 2], theme: egui::Theme) -> Rig {
+        Self::started(server, size, theme, None)
+    }
+
+    /// `unsent`: what the page before this one left.
+    fn started(
+        server: FakeServer,
+        size: [f32; 2],
+        theme: egui::Theme,
+        unsent: Option<&str>,
+    ) -> Rig {
         let server = Server::new(server);
         let view = View::default();
         let hidden = Rc::new(Cell::new(0.0));
-        let app = ViewerApp::with(
+        let mut app = ViewerApp::with(
             Link::new("ws://test/ws".into(), server.dial()),
             Box::new(FakeView(view.clone())),
             {
@@ -56,6 +66,9 @@ impl Rig {
             },
             "tab".into(),
         );
+        if let Some(unsent) = unsent {
+            app.take_up(unsent);
+        }
         let h = Harness::builder()
             .with_size(size)
             .with_theme(theme)

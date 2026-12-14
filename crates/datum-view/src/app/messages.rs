@@ -26,6 +26,16 @@ pub struct Attached {
     pub entry: Option<u64>,
 }
 
+impl Attached {
+    /// One whose result is not on this page.
+    pub fn alone(context: MeasureContext) -> Self {
+        Attached {
+            context,
+            entry: None,
+        }
+    }
+}
+
 /// What the user is writing.
 #[derive(Default)]
 pub struct Draft {
