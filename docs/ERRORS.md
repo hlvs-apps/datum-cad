@@ -3782,7 +3782,8 @@ disambiguation.
   (each is outside the part, also on a face, or cuts nothing) is it `E0484`, listing every plane tried and
   why. More than 8 sections on one sheet is also `E0484` from the API (the CLI rejects it earlier as a usage
   error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an offset strictly
-  inside the extent and clearly inside the material, or move it onto a body.
+  inside the extent and clearly inside the material, or move it onto a body. `datum draw --color-by` gives
+  `E0484` too, exit `1` and without a source line, when its one `--section` plane misses the whole design.
 - **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
@@ -3790,7 +3791,7 @@ disambiguation.
   never a plan built on an impossible pose (distinct from the unmeasurable `E0481` Indeterminate). **Fix:** the
   imported bodies are modeled overlapping — separate them into their true mounted (touching, not overlapping)
   poses before inferring, or fix the source geometry so the assembled state has only surface contact.
-- **`E0473`/`E0474`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479`/`E0491` (configure): usage errors of `datum configure` (exit `2`).** These
+- **`E0473`/`E0474`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479`/`E0491` (configure): usage errors of `datum configure` (exit `2`, only `E0476` exit `1`).** These
   are CLI-side invocation errors (like the `draw` extension guard), reported before the viewer starts — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
   determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` names a user function (local or `alias::name`). **`E0475`**:
@@ -4272,11 +4273,10 @@ measured failure — not a false alarm.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
   part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
   then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).
-  **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0476` the wrapper does not
-  compile against the original, `E0477` a bad `--set`, `E0478` a **required** param with no value,
+  **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0477` a bad `--set`, `E0478` a **required** param with no value,
   `E0479` a file at `-o` that is no generated wrapper, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
-  **1** if the source is rejected, a parameter **default fails to evaluate** (its real spanned E-code)
-  or, with `--render`, the part cannot be built; **0** on a written wrapper. In the viewer a build that
+  **1** if the source is rejected, a parameter **default fails to evaluate** (its real spanned E-code),
+  the wrapper does not compile against the original (`E0476`) or, with `--render`, the part cannot be built; **0** on a written wrapper. In the viewer a build that
   fails never ends the command: the page shows the errors and keeps the last good build. A **derived** default (one that references an earlier param) is left
   live/unpinned in the wrapper unless the user pins it via `--set`, so editing a driver keeps its
   dependents following.
