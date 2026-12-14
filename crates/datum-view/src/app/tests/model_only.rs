@@ -416,6 +416,44 @@ fn a_failure_goes_by_itself_but_is_not_forgotten() {
     rig.must_say("could not read");
 }
 
+/// Every pin of an argument that has another name now is a failure of its own.
+#[test]
+fn many_failures_leave_the_model_in_sight_and_none_is_lost() {
+    for only in [false, true] {
+        let mut rig = if only { Rig::model() } else { Rig::ready() };
+        let fail = |rig: &mut Rig, n: u32| {
+            rig.server.get().say(ServerMsg::Failed {
+                what: "parameter".into(),
+                why: format!("no argument a{n}."),
+            });
+        };
+        (0..60).for_each(|n| fail(&mut rig, n));
+        rig.settle();
+        let all = |rig: &Rig| -> Vec<egui::Rect> {
+            let notes = rig.h.query_all_by_label_contains("A value was dropped");
+            notes.map(|n| n.rect()).collect()
+        };
+        assert_eq!(all(&rig).len(), 3, "{only}");
+        assert!(all(&rig).iter().all(|r| r.top() > 400.0), "{only}");
+        rig.must_say("no argument a59.");
+        rig.must_say("57 more failures");
+        // The next one comes forward when one is closed, where they wait to be closed.
+        rig.h
+            .get_all_by_label("Close this note")
+            .next()
+            .unwrap()
+            .click();
+        rig.settle();
+        assert_eq!(all(&rig).len(), if only { 2 } else { 3 });
+        rig.click("Show them");
+        assert_eq!(all(&rig).len(), 60, "{only}");
+        rig.must_say("no argument a0.");
+        rig.key(Key::Escape);
+        assert!(!rig.says("more failure"), "{only}");
+        assert!(rig.app().toasts.missed.is_empty());
+    }
+}
+
 #[test]
 fn only_what_is_wrong_is_said_in_words() {
     let mut rig = Rig::model();
