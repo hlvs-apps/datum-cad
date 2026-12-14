@@ -1,6 +1,12 @@
-//! Measuring: two picks, the estimate at once, the exact number when it comes.
+//! Measuring whole things: two picks, the estimate at once, the exact number when it comes.
 
 use super::*;
+
+/// The measuring tool, for whole things.
+pub fn things(rig: &mut Rig) {
+    rig.key(egui::Key::M);
+    rig.click("Things");
+}
 
 /// The server answers the last query with something exact.
 pub fn answer(rig: &mut Rig) {
@@ -26,7 +32,7 @@ fn query(rig: &Rig) -> (u64, u64, Query) {
 #[test]
 fn two_bores_give_their_axis_distance_first_as_an_estimate_then_exactly() {
     let mut rig = Rig::ready();
-    rig.key(egui::Key::M);
+    things(&mut rig);
     rig.must_say("Click a corner, an edge, a face, or a name in the tree.");
     rig.hit("bore_hole", 0, "");
     rig.must_say("Click a second thing for the distance to it.");
@@ -55,8 +61,12 @@ fn two_bores_give_their_axis_distance_first_as_an_estimate_then_exactly() {
     rig.must_say("54.00 mm");
     rig.must_say("Δx");
 
+    // The result stays, with or without the tool, until it is taken away.
     rig.key(egui::Key::Escape);
     assert!(!rig.app().measure.on);
+    assert_eq!(rig.view.get().look.dimensions.len(), 1);
+    rig.must_say("1 measurement");
+    rig.click("Remove all measurements");
     assert!(rig.view.get().look.dimensions.is_empty());
 }
 
@@ -67,7 +77,7 @@ fn the_numbers_are_seen_with_and_without_the_side_panel() {
     for width in [1280.0, 800.0] {
         let server = FakeServer::with(demo::scene(12));
         let mut rig = Rig::sized(server, [width, 700.0], egui::Theme::Light);
-        rig.key(egui::Key::M);
+        things(&mut rig);
         rig.hit("bore_hole", 0, "");
         rig.hit("bore_hole", 2, "");
         let number = rig.h.get_by_label("60.00 mm").rect();
@@ -80,7 +90,7 @@ fn the_numbers_are_seen_with_and_without_the_side_panel() {
 #[test]
 fn a_late_answer_to_the_first_pick_does_not_pass_for_the_pair() {
     let mut rig = Rig::ready();
-    rig.key(egui::Key::M);
+    things(&mut rig);
     rig.hit("bore_hole", 0, "");
     let (first, _, _) = query(&rig);
     rig.hit("bore_hole", 2, "");
@@ -99,7 +109,7 @@ fn a_late_answer_to_the_first_pick_does_not_pass_for_the_pair() {
 #[test]
 fn a_name_in_the_tree_is_a_target_too() {
     let mut rig = Rig::ready();
-    rig.key(egui::Key::M);
+    things(&mut rig);
     rig.click("M6x20_ISO4762, part");
     rig.must_say("10.00 × 10.00 × 6.00 mm");
     let leg = rig.node("2102_leg", 0);
@@ -117,7 +127,7 @@ fn a_name_in_the_tree_is_a_target_too() {
 #[test]
 fn a_failed_exact_measurement_keeps_the_estimate_and_says_why() {
     let mut rig = Rig::ready();
-    rig.key(egui::Key::M);
+    things(&mut rig);
     rig.hit("bore_hole", 0, "");
     rig.hit("plate", 0, "");
     let (request, _, _) = query(&rig);
@@ -135,7 +145,7 @@ fn a_failed_exact_measurement_keeps_the_estimate_and_says_why() {
 #[test]
 fn a_rebuild_clears_measurements_and_a_new_connection_asks_again() {
     let mut rig = Rig::ready();
-    rig.key(egui::Key::M);
+    things(&mut rig);
     rig.hit("bore_hole", 0, "");
     let asked = |rig: &Rig| {
         let s = rig.server.get();

@@ -83,7 +83,7 @@ cargo test
 AI agent. You click a part, a bore or a single face, write "make this 2 mm bigger", and the agent
 gets your words together with the source line that made what you clicked. It edits the source,
 builds again, and the page shows the result. You can also hide parts, cut the model open and
-measure exactly. The viewer never changes source itself.
+measure exactly, from any point to any other. The viewer never changes source itself.
 
 | To | Mouse | Touchpad |
 | --- | --- | --- |
@@ -93,6 +93,25 @@ measure exactly. The viewer never changes source itself.
 | move the cut (S opens one) | drag its arrow, with Shift finely | the same |
 
 Otherwise dragging with the left button alone does nothing. One finger on a touch screen turns the model.
+
+**Measuring** (M) works as `Distance` does in Rhino: click a point, then another one. The line and
+its length follow the pointer, and between the two clicks you can turn, move and zoom.
+
+| While measuring | |
+| --- | --- |
+| the pointer near a corner, an edge, a circle | snaps to it: End, Mid, Center, Quad, Int, Perp, Tan, Edge, each with a switch. Center also from the rim and from the wall of a bore |
+| on a face or a cut surface | the point right under the pointer |
+| beside the model | the point on the grid. The grid takes the plane that faces you best (or Top, Front, Right, …), and can be put through a point or on a face |
+| hold Alt (⌥) | no snapping |
+| hold Shift | along X, Y or Z from the last point |
+| Tab | keep the direction; a corner far away then gives only the length |
+| Ctrl + click (⌘ + click) | start on the grid and go straight up from it; the next click is the height |
+| C, A | go on from the last point and add up the lengths; an angle between three points |
+| Esc | one step back, then out. The results stay until you remove them |
+
+Every result says whether it is exact, can be copied, and can be added to your message ("make this
+10 mm"). **Things** next to **Points** measures between whole faces, edges and parts instead: the
+smallest distance, the distance of two axes, the angle of two faces.
 
 The page finds out by itself whether you scroll with a wheel or with two fingers. Where it is wrong
 (a Magic Mouse is a touchpad to macOS), say so under **View → Scrolling**.

@@ -242,6 +242,7 @@ impl eframe::App for Page {
                 }
             }
         }
+        self.app.raw_input_hook(ctx, input);
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {

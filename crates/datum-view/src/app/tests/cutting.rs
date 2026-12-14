@@ -470,7 +470,7 @@ fn plane_after(rig: &mut Rig) -> SectionPlane {
 fn measuring_leaves_the_cut_alone() {
     let mut rig = Rig::ready();
     rig.key(egui::Key::S);
-    rig.key(egui::Key::M);
+    super::measuring::things(&mut rig);
     rig.click("Cut along a face");
     let (top, front) = (side(&rig, [0.0, 0.0, 1.0]), side(&rig, [0.0, -1.0, 0.0]));
     click(&mut rig, top, "");

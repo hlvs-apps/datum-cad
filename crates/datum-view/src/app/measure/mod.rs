@@ -1,0 +1,646 @@
+//! The measuring tool. It has two ways to work: from POINT to point, freely, with snaps and a
+//! construction plane as in Rhino ([`points`], [`board`]), and between whole THINGS
+//! ([`things`]). Both put their results into one list, where they stay until they are removed.
+//!
+//! ```text
+//! viewport ── Spot ──► Measure::point ─► Run ─► Entry ─► Dimension ──► viewport
+//!    ▲                      │              ▲
+//!    └── Pointing ◄─────────┘              └── the kernel's exact answer
+//! ```
+
+pub mod board;
+pub mod card;
+mod points;
+mod things;
+
+use datum_view_proto::{
+    Answer, FreePlane, MeasureContext, MeasureKind, MeasuredEnd, Measurement, Query, QueryError,
+    Scene, SnapKind, Surface, Target,
+};
+
+use self::board::{Ask, Board};
+use self::points::{Known, Point};
+pub use self::points::{Run, Trust};
+pub use self::things::{target_of, Things};
+use super::geo::*;
+use super::selection::Pick;
+use super::words;
+use crate::viewport::snap::{Aim, Line, Snaps, Spot};
+use crate::viewport::{Dimension, Marked, Pointing, Shape};
+
+#[cfg(test)]
+pub use self::things::estimate;
+
+/// The snaps that can be switched, in the order of their rank.
+pub const SNAPS: [SnapKind; 9] = [
+    SnapKind::End,
+    SnapKind::Mid,
+    SnapKind::Center,
+    SnapKind::Quad,
+    SnapKind::Intersection,
+    SnapKind::Perpendicular,
+    SnapKind::Tangent,
+    SnapKind::Edge,
+    SnapKind::Grid,
+];
+
+/// A result.
+#[derive(Debug)]
+pub enum Entry {
+    Things(Things),
+    Points(Run),
+}
+
+impl Entry {
+    /// The number alone, as it is copied: with every digit that counts.
+    pub fn number(&self) -> Option<String> {
+        let v = match self {
+            Entry::Things(t) => t.value()?.1,
+            Entry::Points(r) => r.value()?,
+        };
+        let text = format!("{v:.4}");
+        Some(text.trim_end_matches('0').trim_end_matches('.').to_owned())
+    }
+
+    /// All of it in one line.
+    pub fn line(&self) -> String {
+        match self {
+            Entry::Things(t) => t.line(),
+            Entry::Points(r) => r.line(),
+        }
+    }
+}
+
+/// Something the user asked the tool for.
+#[derive(Debug)]
+pub enum Act {
+    /// Measure whole things, or points.
+    Things(bool),
+    /// Go on from the last point, the lengths added up; again: that was all.
+    Path,
+    /// Three points; again: back to distances.
+    Angle,
+    Snap(SnapKind, bool),
+    /// One step back, and out of the tool when there is none left.
+    Back,
+    /// Keep one result drawn strongly, or not any more.
+    Select(usize),
+    /// Put a result into the message.
+    Attach(usize),
+    Plane(board::Choice),
+    AskPlane(Ask),
+    PlaneHome,
+    KeepGrid(bool),
+}
+
+#[derive(Debug)]
+pub struct Measure {
+    pub on: bool,
+    /// Between whole things, not points.
+    pub things: bool,
+    pub entries: Vec<Entry>,
+    /// The last of them is of one thing and still takes a second.
+    pub half: bool,
+    /// The points clicked so far.
+    pub open: Option<Run>,
+    /// What the next points make.
+    pub shape: Shape,
+    pub snaps: Snaps,
+    pub board: Board,
+    /// The direction the user keeps (Tab).
+    pub keep: Option<V>,
+    /// Where on the construction plane the point goes up from.
+    pub lift: Option<V>,
+    /// Where a click would go right now.
+    live: Option<Spot>,
+    pub selected: Option<usize>,
+    /// The result the pointer is on, in the list or in the view.
+    pub hovered: Option<usize>,
+    requests: u64,
+}
+
+impl Default for Measure {
+    fn default() -> Self {
+        let off = [SnapKind::Grid];
+        let on: Vec<SnapKind> = SNAPS.into_iter().filter(|k| !off.contains(k)).collect();
+        Measure {
+            on: false,
+            things: false,
+            entries: Vec::new(),
+            half: false,
+            open: None,
+            shape: Shape::Line,
+            snaps: Snaps::of(&on),
+            board: Board::default(),
+            keep: None,
+            lift: None,
+            live: None,
+            selected: None,
+            hovered: None,
+            requests: 0,
+        }
+    }
+}
+
+impl Measure {
+    pub fn enter(&mut self) {
+        self.on = true;
+        self.things = false;
+    }
+
+    /// Out of the tool. The results stay.
+    pub fn leave(&mut self) {
+        self.finish();
+        self.on = false;
+        self.half = false;
+        self.shape = Shape::Line;
+        self.board.ask = None;
+        self.live = None;
+        self.hovered = None;
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.half = false;
+        self.open = None;
+        self.keep = None;
+        self.lift = None;
+        self.live = None;
+        self.selected = None;
+        self.hovered = None;
+    }
+
+    /// Whether there is anything a new build would make wrong.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.open.is_none()
+    }
+
+    pub fn remove(&mut self, i: usize) {
+        if i >= self.entries.len() {
+            return;
+        }
+        if i + 1 == self.entries.len() {
+            self.half = false;
+        }
+        self.entries.remove(i);
+        self.hovered = None;
+        self.selected = match self.selected {
+            Some(s) if s == i => None,
+            Some(s) if s > i => Some(s - 1),
+            other => other,
+        };
+    }
+
+    // ---- points --------------------------------------------------------------------------
+
+    /// Something is begun and not finished.
+    fn busy(&self) -> bool {
+        self.open.is_some() || self.lift.is_some()
+    }
+
+    /// Once per frame, before the view is drawn.
+    pub fn follow(&mut self, back: Option<V>, cut: Option<datum_view_proto::SectionPlane>) {
+        let held = self.busy();
+        self.board.follow(back, cut, held);
+    }
+
+    /// The point before the next one.
+    fn from(&self) -> Option<V> {
+        Some(self.open.as_ref()?.points.last()?.at)
+    }
+
+    /// What the view has to look for.
+    pub fn pointing(&self) -> Option<Pointing> {
+        if !self.on || self.things {
+            return None;
+        }
+        let plane = self.board.plane();
+        let asked = self.board.ask.is_some();
+        let from = self.from().filter(|_| !asked);
+        let up = self.lift.map(|through| Line {
+            through,
+            dir: plane.normal(),
+        });
+        let kept = from
+            .zip(self.keep)
+            .map(|(through, dir)| Line { through, dir });
+        let open = self.open.as_ref().filter(|_| !asked);
+        Some(Pointing {
+            aim: Aim {
+                snaps: self.snaps,
+                from,
+                line: up.or(kept).filter(|_| !asked),
+                plane,
+            },
+            shape: self.shape,
+            points: open.map_or(vec![], Run::places),
+            sure: open.is_none_or(|r| !matches!(r.trust(), Trust::Estimate)),
+            lifting: self.lift.is_some() && !asked,
+        })
+    }
+
+    pub fn sees(&mut self, spot: Option<Spot>) {
+        self.live = spot;
+    }
+
+    /// A click at `spot`. `lift`: it only says from where on the plane to go up.
+    pub fn point(&mut self, scene: &Scene, spot: &Spot, lift: bool) {
+        let plane = self.board.plane();
+        match self.board.ask {
+            Some(Ask::Point) => {
+                self.board.through(spot.at);
+                return;
+            }
+            Some(_) => {
+                let face = spot.caught.face.and_then(|f| scene.faces.get(f as usize));
+                match face.map(|f| &f.surface) {
+                    Some(Surface::Plane { normal, .. }) => self.board.on_face(*normal, spot.at),
+                    _ => self.board.ask = Some(Ask::FlatFace),
+                }
+                return;
+            }
+            None => {}
+        }
+        if lift && self.lift.is_none() {
+            let [x, y, _] = plane.local(spot.at);
+            self.lift = Some(plane.point([x, y, 0.0]));
+            return;
+        }
+        // The same place twice measures nothing: a double click, most likely.
+        if self.from().is_some_and(|p| len(sub(p, spot.at)) < 1e-9) {
+            return;
+        }
+        let height = plane.local(spot.at)[2];
+        let free = FreePlane {
+            name: self.board.name(),
+            origin: plane.origin,
+            normal: plane.normal(),
+            height,
+        };
+        let tied = self.lift.is_none();
+        let point = Point::new(scene, spot, tied, free);
+        self.lift = None;
+        self.keep = None;
+        self.selected = None;
+        let shape = self.shape;
+        let run = self.open.get_or_insert_with(|| Run {
+            shape,
+            points: Vec::new(),
+            plane: (!plane.is_level()).then_some(plane),
+        });
+        run.shape = shape;
+        run.points.push(point);
+        let full = match shape {
+            Shape::Line => run.points.len() == 2,
+            Shape::Angle => run.points.len() == 3,
+            Shape::Path => false,
+        };
+        if full {
+            self.finish();
+        }
+    }
+
+    /// What is open is done: kept when it is enough for a number, else dropped.
+    fn finish(&mut self) {
+        self.keep = None;
+        self.lift = None;
+        if let Some(run) = self.open.take().filter(|r| r.value().is_some()) {
+            self.entries.push(Entry::Points(run));
+            self.shape = Shape::Line;
+        }
+    }
+
+    fn path(&mut self) {
+        if self.shape == Shape::Path {
+            self.finish();
+            self.shape = Shape::Line;
+            return;
+        }
+        // Two points of an angle are no path yet, but they are its first step.
+        if self.open.is_none() {
+            let goes_on = matches!(
+                self.entries.last(),
+                Some(Entry::Points(r)) if r.shape != Shape::Angle
+            );
+            if let Some(Entry::Points(run)) = goes_on.then(|| self.entries.pop()).flatten() {
+                self.open = Some(run);
+            }
+            self.selected = None;
+            self.hovered = None;
+        }
+        self.become_shape(Shape::Path);
+    }
+
+    fn angle(&mut self) {
+        if self.shape == Shape::Angle {
+            self.become_shape(Shape::Line);
+            return;
+        }
+        if self.shape == Shape::Path {
+            self.finish();
+        }
+        self.become_shape(Shape::Angle);
+    }
+
+    fn become_shape(&mut self, shape: Shape) {
+        self.shape = shape;
+        if let Some(run) = &mut self.open {
+            // A distance has one open point at most.
+            if shape == Shape::Line {
+                run.points.truncate(1);
+            }
+            run.shape = shape;
+        }
+    }
+
+    /// One step back. Whether there was one.
+    fn back(&mut self) -> bool {
+        if self.board.ask.take().is_some() || self.lift.take().is_some() {
+            return true;
+        }
+        if self.keep.take().is_some() {
+            return true;
+        }
+        if self.things {
+            return std::mem::take(&mut self.half);
+        }
+        if let Some(run) = &mut self.open {
+            if run.shape == Shape::Angle && run.points.len() > 1 {
+                run.points.pop();
+            } else {
+                self.finish();
+            }
+            return true;
+        }
+        std::mem::take(&mut self.shape) != Shape::Line
+    }
+
+    /// Tab: keep the direction the line has now, or let it go again. Whether it was of use.
+    pub fn keep_direction(&mut self) -> bool {
+        if !self.on || self.things || self.lift.is_some() {
+            return false;
+        }
+        let Some(from) = self.from() else {
+            return false;
+        };
+        self.keep = match self.keep {
+            Some(_) => None,
+            None => self.live.and_then(|s| unit(sub(s.at, from))),
+        };
+        true
+    }
+
+    /// Carry out what is about the tool alone.
+    pub fn act(&mut self, act: &Act) {
+        match act {
+            Act::Things(things) => {
+                self.finish();
+                self.half = false;
+                self.board.ask = None;
+                self.things = *things;
+            }
+            Act::Path => self.path(),
+            Act::Angle => self.angle(),
+            Act::Snap(kind, on) => self.snaps = self.snaps.with(*kind, *on),
+            Act::Back => {
+                if !self.back() {
+                    self.leave();
+                }
+            }
+            Act::Select(i) => {
+                self.selected = (self.selected != Some(*i)).then_some(*i);
+            }
+            Act::Plane(choice) => self.board.choose(*choice),
+            Act::AskPlane(ask) => {
+                self.board.ask = (self.board.ask != Some(*ask)).then_some(*ask);
+            }
+            Act::PlaneHome => self.board.home(),
+            Act::KeepGrid(on) => self.board.always = *on,
+            Act::Attach(_) => {}
+        }
+    }
+
+    // ---- things --------------------------------------------------------------------------
+
+    /// The next thing picked: the second end of the open measurement, or a new one.
+    pub fn pick(&mut self, scene: &Scene, target: Target) {
+        match self.entries.last_mut() {
+            Some(Entry::Things(e)) if self.half => {
+                // The same thing twice is still one thing.
+                if e.a != target {
+                    e.to(scene, target);
+                    self.half = false;
+                }
+            }
+            _ => {
+                self.entries.push(Entry::Things(Things::new(scene, target)));
+                self.half = true;
+            }
+        }
+        self.selected = None;
+    }
+
+    // ---- the exact answers -----------------------------------------------------------------
+
+    fn runs(&mut self) -> impl Iterator<Item = &mut Run> {
+        let kept = self.entries.iter_mut().filter_map(|e| match e {
+            Entry::Points(r) => Some(r),
+            Entry::Things(_) => None,
+        });
+        kept.chain(&mut self.open)
+    }
+
+    /// The exact queries still to be asked, marked as asked.
+    pub fn queries(&mut self) -> Vec<(u64, Query)> {
+        let mut out = Vec::new();
+        let mut number = self.requests;
+        for e in &mut self.entries {
+            if let Entry::Things(e) = e {
+                if e.request.is_none() && e.exact.is_none() {
+                    number += 1;
+                    e.request = Some(number);
+                    out.push((number, e.query()));
+                }
+            }
+        }
+        for run in self.runs() {
+            let questions = run.questions(&mut number);
+            out.extend(questions.into_iter().map(|(n, q)| (n, Query::Point(q))));
+        }
+        self.requests = number;
+        out
+    }
+
+    /// The connection was lost: what was not answered is asked again.
+    pub fn forget_asked(&mut self) {
+        for e in &mut self.entries {
+            if let Entry::Things(e) = e {
+                if e.exact.is_none() {
+                    e.request = None;
+                }
+            }
+        }
+        self.runs().for_each(Run::forget_asked);
+    }
+
+    pub fn answer(&mut self, scene: &Scene, request: u64, result: Result<Answer, QueryError>) {
+        let result = result.map_err(|e| match e {
+            QueryError::NoScene => "there is no finished build to measure".into(),
+            QueryError::StaleRef { built, current } => format!(
+                "this was picked in build {built}, the model is now build {current}; pick again"
+            ),
+            QueryError::Kernel { why } => why,
+        });
+        const OTHER: &str = "the server answered something else";
+        // An answer to something removed or replaced meanwhile has no taker.
+        let thing = self.entries.iter_mut().find_map(|e| match e {
+            Entry::Things(e) if e.request == Some(request) => Some(e),
+            _ => None,
+        });
+        if let Some(e) = thing {
+            e.exact = Some(result.and_then(|a| match a {
+                Answer::Measure(m) => Ok(m),
+                _ => Err(OTHER.into()),
+            }));
+            return;
+        }
+        let at = result.and_then(|a| match a {
+            Answer::Point { at } => Ok(at),
+            _ => Err(OTHER.into()),
+        });
+        let mut runs = self.runs();
+        let _ = runs.any(|r| r.answer(scene, request, &at));
+    }
+
+    // ---- what is drawn ---------------------------------------------------------------------
+
+    /// The things the measurement at hand is about.
+    pub fn marked(&self) -> Vec<Marked> {
+        let at_hand = self
+            .hovered
+            .or(self.selected)
+            .and_then(|i| self.entries.get(i));
+        let last = self.entries.last().filter(|_| self.things);
+        match at_hand.or(last) {
+            Some(Entry::Things(e)) => e.marked(),
+            _ => vec![],
+        }
+    }
+
+    /// The results as they are drawn, each with its place in the list.
+    pub fn dimensions(&self, scene: &Scene) -> Vec<(usize, Dimension)> {
+        let strong = self.hovered.or(self.selected);
+        let drawn = |(i, e): (usize, &Entry)| {
+            let d = match e {
+                Entry::Things(t) => things::dimension(scene, t),
+                Entry::Points(r) => r.dimension(),
+            }?;
+            let marked = strong == Some(i);
+            Some((i, Dimension { marked, ..d }))
+        };
+        self.entries.iter().enumerate().filter_map(drawn).collect()
+    }
+
+    // ---- for the agent ---------------------------------------------------------------------
+
+    /// A result with everything there is to say about it.
+    pub fn context(&self, scene: &Scene, i: usize) -> Option<MeasureContext> {
+        let generation = scene.generation;
+        Some(match self.entries.get(i)? {
+            Entry::Points(r) => MeasureContext {
+                generation,
+                kind: match r.shape {
+                    Shape::Line => MeasureKind::Distance,
+                    Shape::Path => MeasureKind::Path,
+                    Shape::Angle => MeasureKind::Angle,
+                },
+                shown: r.shown()?,
+                value: r.value()?,
+                exact: r.trust() == Trust::Exact,
+                ends: r.points.iter().map(|p| end_of_point(scene, p)).collect(),
+                numbers: r.numbers(),
+            },
+            Entry::Things(t) => {
+                let (shown, value) = t.value()?;
+                let names = std::iter::once(&t.names.0).chain(&t.names.1);
+                let targets = std::iter::once(t.a).chain(t.b);
+                MeasureContext {
+                    generation,
+                    kind: MeasureKind::Things,
+                    shown,
+                    value,
+                    exact: matches!(t.exact, Some(Ok(_))),
+                    ends: names
+                        .zip(targets)
+                        .map(|(name, target)| MeasuredEnd {
+                            name: name.clone(),
+                            snap: None,
+                            at: None,
+                            on: Pick::target(scene, target).map(|p| p.context),
+                            plane: None,
+                        })
+                        .collect(),
+                    numbers: t.best().cloned().unwrap_or_default(),
+                }
+            }
+        })
+    }
+}
+
+fn end_of_point(scene: &Scene, p: &Point) -> MeasuredEnd {
+    let face = p.caught.face;
+    let node = face.and_then(|f| Some(scene.faces.get(f as usize)?.node));
+    let on = node.and_then(|n| Pick::node(scene, n, Some((face?, p.at)), None));
+    MeasuredEnd {
+        name: p.name.clone(),
+        snap: Some(p.caught.snap),
+        at: Some(p.at),
+        on: on.map(|p| p.context),
+        plane: p.plane.clone(),
+    }
+}
+
+impl Things {
+    /// The headline as shown, and its number.
+    fn value(&self) -> Option<(String, f64)> {
+        let (label, shown) = self.headline()?;
+        let m: &Measurement = self.best()?;
+        let v = match label {
+            "Distance" => m.distance,
+            "Axis distance" => m.axis_distance,
+            "Between planes" => m.plane_distance,
+            "Angle" => m.angle_deg,
+            "Diameter" => m.diameter,
+            "Length" => m.length,
+            "Area" => m.area,
+            _ => None,
+        }?;
+        Some((shown, v))
+    }
+
+    fn line(&self) -> String {
+        let Some((label, shown)) = self.headline() else {
+            return String::new();
+        };
+        let mut out = format!("{label} {shown}");
+        if let Some(d) = self.best().and_then(|m| m.delta) {
+            let [x, y, z] = d.map(words::num);
+            out = format!("{out}, dx {x}, dy {y}, dz {z}");
+        }
+        out = match &self.names.1 {
+            Some(to) => format!("{out}, {} to {to}", self.names.0),
+            None => format!("{out}, {}", self.names.0),
+        };
+        match &self.exact {
+            Some(Ok(_)) => out,
+            _ => format!("{out} (estimate)"),
+        }
+    }
+}
+
+/// Whether a point still waits for its exact place.
+pub fn waits(run: &Run) -> bool {
+    run.points
+        .iter()
+        .any(|p| matches!(p.known, Known::Asked(_)))
+}

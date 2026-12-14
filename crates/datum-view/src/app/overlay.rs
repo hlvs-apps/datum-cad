@@ -1,10 +1,10 @@
-//! What floats over the 3D view: the tools, the section and measuring cards, notes.
+//! What floats over the 3D view: the tools, the section card, notes.
 
 use datum_view_proto::{Camera, ColorBy, NamedView};
 use egui::{Align2, Rect, RichText, Ui};
 
 use super::icons::{self, Icon};
-use super::measure::Measure;
+use super::measure::Act;
 use super::section::{Along, Ask, Section};
 use super::theme::{tokens, tokens_of};
 use super::{words, Action};
@@ -36,7 +36,7 @@ pub const SCROLLING: [(Scrolling, &str, &str); 3] = [
 ];
 
 /// A card over the view, hanging at `at` by its `pivot`.
-fn card<R>(
+pub fn card<R>(
     ui: &Ui,
     view: Rect,
     id: &str,
@@ -79,7 +79,9 @@ pub fn covered(section: &Section) -> f32 {
 }
 
 pub struct Tools<'a> {
-    pub measure: &'a Measure,
+    pub measuring: bool,
+    /// The grid stays while nothing is measured.
+    pub grid: bool,
     pub section: &'a mut Section,
     pub color_by: ColorBy,
     pub camera: Option<Camera>,
@@ -104,9 +106,9 @@ pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
                     icons::button(ui, icon, label, tip, on)
                 }
             };
-            let tip = "Measure between two things (M)";
-            if tool(ui, Icon::Ruler, "Measure", tip, tools.measure.on).clicked() {
-                out.push(Action::Measure(!tools.measure.on));
+            let tip = "Measure from point to point, or between two things (M)";
+            if tool(ui, Icon::Ruler, "Measure", tip, tools.measuring).clicked() {
+                out.push(Action::Measure(!tools.measuring));
             }
             let tip = "Cut the model open (S)";
             if tool(ui, Icon::Cut, "Section", tip, tools.section.on).clicked() {
@@ -134,6 +136,12 @@ pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
                 );
                 if r.changed() {
                     out.push(Action::Perspective(on));
+                }
+                let mut grid = tools.grid;
+                let r = ui.checkbox(&mut grid, "Grid");
+                let tip = "Shown while you measure points. Tick this to keep it on";
+                if r.on_hover_text(tip).changed() {
+                    out.push(Action::Measuring(Act::KeepGrid(grid)));
                 }
                 ui.separator();
                 ui.weak("Scrolling");
@@ -241,112 +249,6 @@ fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
             "The plane misses the model, so nothing is cut. Move the slider.",
         );
     }
-}
-
-/// The measurements over the view, for when the panel on the right is closed.
-pub fn measuring(ui: &Ui, view: Rect, m: &Measure, online: bool, out: &mut Vec<Action>) {
-    let at = view.left_bottom() + egui::vec2(8.0, -8.0);
-    let pivot = Align2::LEFT_BOTTOM;
-    card(ui, view, "measure", "Measure", pivot, at, |ui| {
-        ui.set_width(264.0);
-        measure_title(ui, m, out);
-        if !m.entries.is_empty() {
-            egui::ScrollArea::vertical()
-                .max_height((view.height() - 160.0).max(80.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| measurements(ui, m, online, out));
-        }
-    });
-}
-
-/// What is being measured, how to go on and how to stop.
-pub fn measure_title(ui: &mut Ui, m: &Measure, out: &mut Vec<Action>) {
-    let t = tokens(ui);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Measure").heading().color(t.strong));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let tip = "Stop measuring (Esc)";
-            if icons::button(ui, Icon::Close, "Stop measuring", tip, false).clicked() {
-                out.push(Action::Measure(false));
-            }
-            if m.entries.len() > 1 && ui.small_button("Clear").clicked() {
-                out.push(Action::ClearMeasures);
-            }
-        });
-    });
-    let hint = if m.open {
-        "Click a second thing for the distance to it."
-    } else if m.entries.is_empty() {
-        "Click a corner, an edge, a face, or a name in the tree."
-    } else {
-        "Click again to measure something else."
-    };
-    ui.add(egui::Label::new(RichText::new(hint).color(t.weak)).wrap());
-}
-
-/// All of them, the newest on top, where one looks for it.
-pub fn measurements(ui: &mut Ui, m: &Measure, online: bool, out: &mut Vec<Action>) {
-    for (i, e) in m.entries.iter().enumerate().rev() {
-        ui.separator();
-        ui.push_id(i, |ui| entry(ui, e, i, online, out));
-    }
-}
-
-fn entry(ui: &mut Ui, e: &super::measure::Entry, i: usize, online: bool, out: &mut Vec<Action>) {
-    let t = tokens(ui);
-    let from = match &e.names.1 {
-        Some(to) => format!("{} → {to}", e.names.0),
-        None => e.names.0.clone(),
-    };
-    ui.horizontal_top(|ui| {
-        let size = egui::vec2(ui.available_width() - 32.0, 0.0);
-        let down = egui::Layout::top_down(egui::Align::Min);
-        ui.allocate_ui_with_layout(size, down, |ui| {
-            ui.set_min_width(size.x);
-            ui.add(egui::Label::new(RichText::new(from).small().color(t.weak)).wrap());
-        });
-        if icons::button(ui, Icon::Close, "Remove this measurement", "", false).clicked() {
-            out.push(Action::Unmeasure(i));
-        }
-    });
-    ui.horizontal(|ui| {
-        if let Some((label, value)) = e.headline() {
-            ui.label(RichText::new(value).heading().color(t.strong));
-            ui.label(RichText::new(label.to_lowercase()).color(t.weak));
-        }
-        match &e.exact {
-            Some(Ok(_)) => {
-                ui.colored_label(t.ok, "exact")
-                    .on_hover_text("Measured by the geometry kernel on the real surfaces");
-            }
-            Some(Err(_)) => {
-                ui.colored_label(t.warn, "estimate");
-            }
-            None => {
-                ui.colored_label(t.warn, "estimate")
-                    .on_hover_text("From the triangles on screen; the exact number follows");
-                if e.waiting() {
-                    ui.add(egui::Spinner::new().size(12.0));
-                }
-            }
-        }
-    });
-    if let Some(Err(why)) = &e.exact {
-        ui.colored_label(t.error, format!("No exact value: {why}."));
-    } else if e.exact.is_none() && !online {
-        ui.weak("The exact value follows when the connection is back.");
-    }
-    ui.spacing_mut().interact_size.y = 0.0;
-    egui::Grid::new("details")
-        .num_columns(2)
-        .spacing([12.0, 2.0])
-        .show(ui, |ui| {
-            for (label, value) in e.details() {
-                ui.label(RichText::new(label).color(t.weak));
-                ui.label(value);
-                ui.end_row();
-            }
-        });
 }
 
 /// The agent's marks, and how to get rid of them.

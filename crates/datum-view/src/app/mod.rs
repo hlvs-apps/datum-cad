@@ -35,14 +35,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MessageRecord,
-    NamedView, Params, PickContext, Scene, SectionPlane, ServerMsg, Target, Trigger, ViewState,
-    ViewerMessage,
+    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MeasureContext,
+    MessageRecord, NamedView, Params, PickContext, Scene, SectionPlane, ServerMsg, Target, Trigger,
+    ViewState, ViewerMessage,
 };
 use egui::{Key, Panel, Rect, Ui};
 
 use self::link::{Link, LinkEvent, LinkState};
-use self::measure::Measure;
+use self::measure::card;
+use self::measure::{Act, Measure};
 use self::messages::Draft;
 use self::overlay::{Toasts, Tone};
 use self::params::ParamsPanel;
@@ -52,6 +53,7 @@ use self::tree::Tree;
 use self::view::View3d;
 use crate::scroll::Scrolling;
 use crate::viewport::palette;
+use crate::viewport::snap::Snaps;
 use crate::viewport::{Hit, Look, Marked, Snap, Viewport, ViewportOutput};
 
 /// Narrower than this, the side panels start closed.
@@ -62,6 +64,10 @@ const CLICK: f64 = 0.8;
 
 /// Under this name it is remembered what the user scrolls with.
 const SCROLLING: &str = "datum-scrolling";
+
+/// Likewise the snaps that are on, and whether the grid stays.
+const SNAPS: &str = "datum-snaps";
+const GRID: &str = "datum-grid";
 
 /// The app, the same in the browser and natively.
 pub struct ViewerApp {
@@ -99,6 +105,10 @@ pub struct ViewerApp {
     colors: Vec<[u8; 3]>,
     selection: Selection,
     measure: Measure,
+    /// Which result each of the dimensions in the view is.
+    drawn: Vec<usize>,
+    /// The result whose number in the view the pointer is on.
+    on_label: Option<usize>,
     section: Section,
     /// When a click in the view last moved the cut.
     recut: f64,
@@ -182,6 +192,8 @@ enum Action {
     Measure(bool),
     ClearMeasures,
     Unmeasure(usize),
+    /// Something about the measuring tool alone.
+    Measuring(Act),
     Section(bool),
     CutAcross(Along),
     CutFace,
@@ -210,6 +222,10 @@ impl ViewerApp {
                 app.scroll_with(how);
             }
         }
+        if let Some(snaps) = remember::get(cc, SNAPS).and_then(|s| Snaps::from_word(&s)) {
+            app.measure.snaps = snaps;
+        }
+        app.measure.board.always = remember::get(cc, GRID).as_deref() == Some("on");
         app
     }
 
@@ -241,6 +257,8 @@ impl ViewerApp {
             colors: Vec::new(),
             selection: Selection::default(),
             measure: Measure::default(),
+            drawn: Vec::new(),
+            on_label: None,
             section: Section::default(),
             recut: f64::NEG_INFINITY,
             scrolling: Scrolling::Auto,
@@ -312,8 +330,10 @@ impl ViewerApp {
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             self.draft.kept.iter_mut().for_each(of_earlier_session);
+            self.draft.measured.iter_mut().for_each(measured_earlier);
             for m in &mut self.outbox {
                 m.picks.iter_mut().for_each(of_earlier_session);
+                m.measurements.iter_mut().for_each(measured_earlier);
                 m.view = ViewState::default();
             }
         }
@@ -352,7 +372,11 @@ impl ViewerApp {
                 self.open_params |= self.alone && !before;
                 self.agent = Some(link);
             }
-            ServerMsg::Answer { request, result } => self.measure.answer(request, result),
+            ServerMsg::Answer { request, result } => {
+                if let Some(scene) = &self.scene {
+                    self.measure.answer(scene, request, result);
+                }
+            }
             ServerMsg::Params { params } => {
                 self.params_panel.received(params.as_ref());
                 if params.is_none() {
@@ -378,6 +402,7 @@ impl ViewerApp {
                     if self.draft.text.is_empty() {
                         self.draft.text = back.text;
                         self.draft.kept = back.picks;
+                        self.draft.measured = back.measurements;
                         self.selection.picks.clear();
                     }
                 }
@@ -433,6 +458,8 @@ impl ViewerApp {
             self.selection.picks.clear();
             // A cut or a measurement of the old design says nothing about the next one.
             self.measure.leave();
+            self.measure.clear();
+            self.measure.board.home();
             self.section.forget();
             self.scene = None;
             self.look.hidden.clear();
@@ -454,7 +481,7 @@ impl ViewerApp {
         let old = self.scene.take();
         self.draft.keep(&self.selection);
         let cleared = !self.selection.picks.is_empty();
-        let measured = !self.measure.entries.is_empty();
+        let measured = !self.measure.is_empty();
         self.selection.picks.clear();
         self.measure.clear();
         self.look.hovered = None;
@@ -622,6 +649,8 @@ impl ViewerApp {
             .fill(t.panel)
             .inner_margin(egui::Margin::symmetric(10, 8));
         let mut hovered = None;
+        let mut in_list = None;
+        let around = self.around_measuring();
         let (mut left, mut right) = (self.left.open, self.right.open);
         Panel::left("parts")
             .frame(side)
@@ -641,9 +670,8 @@ impl ViewerApp {
                     .show(ui, |ui| {
                         match self.scene.as_ref().filter(|s| !s.faces.is_empty()) {
                             Some(_) if self.measure.on => {
-                                let online = self.link.online();
-                                overlay::measure_title(ui, &self.measure, &mut out);
-                                overlay::measurements(ui, &self.measure, online, &mut out);
+                                card::title(ui, &self.measure, &around, &mut out);
+                                in_list = card::results(ui, &self.measure, &around, &mut out);
                             }
                             Some(s) => {
                                 let hints = inspector::Hints {
@@ -659,6 +687,7 @@ impl ViewerApp {
                     });
             });
         (self.left.open, self.right.open) = (left, right);
+        self.measure.hovered = in_list.or(self.on_label);
 
         let trouble = self
             .build
@@ -837,16 +866,7 @@ impl ViewerApp {
         self.look.section = self.section.plane();
         self.look.arrow = self.section.arrow();
         self.look.covered = overlay::covered(&self.section);
-        if self.measure.on {
-            self.look.selected = self.measure.marked();
-            self.look.dimensions = match &self.scene {
-                Some(s) => self.measure.dimensions(s),
-                None => vec![],
-            };
-        } else {
-            self.look.selected = self.selection.picks.iter().map(|p| p.marked()).collect();
-            self.look.dimensions.clear();
-        }
+        self.look_measured();
         if self.scene.as_ref().is_some_and(|s| !s.faces.is_empty()) {
             // Under the view, so that the pointer is the view's alone.
             self.name_view(ui, rect);
@@ -856,6 +876,11 @@ impl ViewerApp {
                 })
                 .inner;
             self.section.pull(output.pull);
+            if let Some(side) = output.side {
+                self.measure.board.look_from(side);
+            }
+            self.on_label = output.label.and_then(|i| self.drawn.get(i).copied());
+            self.measure.sees(output.spot);
             self.pointer(ui, in_tree, &output, out);
             if self.look.hovered != before {
                 ui.ctx().request_repaint();
@@ -865,6 +890,51 @@ impl ViewerApp {
             self.section.pull(None);
         }
         self.notice(ui, rect);
+    }
+
+    /// What of measuring is in the view: the results, also when the tool is closed, the grid, and
+    /// what the pointer looks for.
+    fn look_measured(&mut self) {
+        let towards = self.view.camera().map(|c| geo::sub(c.eye, c.target));
+        self.measure.follow(towards, self.look.section);
+        let (drawn, dimensions) = match &self.scene {
+            Some(s) => self.measure.dimensions(s).into_iter().unzip(),
+            None => Default::default(),
+        };
+        self.drawn = drawn;
+        self.look.dimensions = dimensions;
+        self.look.pointing = self.measure.pointing();
+        let grid = self.look.pointing.is_some() || self.measure.board.always;
+        self.look.grid = grid.then(|| self.measure.board.grid());
+        self.look.selected = match self.measure.on {
+            true => self.measure.marked(),
+            false => self.selection.picks.iter().map(|p| p.marked()).collect(),
+        };
+    }
+
+    fn around_measuring(&self) -> card::Around {
+        card::Around {
+            online: self.link.online(),
+            alone: self.alone,
+            cut: self.look.section.is_some(),
+        }
+    }
+
+    /// Tab is the browser's and egui's key for the next control. While a direction can be kept it
+    /// is the measuring tool's; called before egui sees it.
+    fn take_tab(&mut self, raw: &mut egui::RawInput, writing: bool) {
+        let tab = |e: &egui::Event| {
+            let plain = |m: &egui::Modifiers| !m.ctrl && !m.command && !m.alt;
+            matches!(e, egui::Event::Key { key: Key::Tab, pressed: true, repeat: false, modifiers, .. }
+                if plain(modifiers))
+        };
+        if writing || !raw.events.iter().any(tab) {
+            return;
+        }
+        if self.measure.keep_direction() {
+            raw.events
+                .retain(|e| !matches!(e, egui::Event::Key { key: Key::Tab, .. }));
+        }
     }
 
     /// The view is a picture; say at least what it shows.
@@ -913,17 +983,34 @@ impl ViewerApp {
                 (false, _) => Marked::Node(h.node),
             });
         }
+        let spot = output.spot.filter(|_| in_tree.is_none());
         self.readout = match output.hover {
             Some(h) => overlay::hover_text(
                 name(h.node).unwrap_or("?"),
                 scene.part_of(h.node).and_then(name),
                 h.point,
             ),
-            None => String::new(),
+            None => spot.map_or(String::new(), |s| words::point(s.at)),
         };
         let Some(click) = output.click else {
             return;
         };
+        if self.measure.on && !self.measure.things {
+            let label = click.label.and_then(|i| self.drawn.get(i).copied());
+            if let Some(i) = label {
+                out.push(Action::Measuring(Act::Select(i)));
+                return;
+            }
+            // "Click a flat face or a bore", says the section: then that is what it is for.
+            let cuts = self.section.ask.is_some() && self.measure.board.ask.is_none();
+            if cuts && click.hit.is_some_and(|h| self.recut(&scene, &h)) {
+                return;
+            }
+            if let Some(spot) = &click.spot {
+                self.measure.point(&scene, spot, click.command);
+            }
+            return;
+        }
         if self.measure.on {
             if let Some(h) = &click.hit {
                 // "Click a flat face or a bore", it says: then that is what the click is for.
@@ -978,7 +1065,8 @@ impl ViewerApp {
             return;
         };
         let mut tools = overlay::Tools {
-            measure: &self.measure,
+            measuring: self.measure.on,
+            grid: self.measure.board.always,
             section: &mut self.section,
             color_by: self.look.color_by,
             camera: self.view.camera(),
@@ -987,7 +1075,12 @@ impl ViewerApp {
         overlay::toolbar(ui, rect, &mut tools, out);
         // The numbers are in the panel on the right; over the model they would hide it.
         if self.measure.on && !self.right.open {
-            overlay::measuring(ui, rect, &self.measure, self.link.online(), out);
+            let around = self.around_measuring();
+            let hovered = card::floating(ui, rect, &self.measure, &around, out);
+            self.measure.hovered = hovered.or(self.on_label);
+        }
+        if !self.measure.on && !self.measure.entries.is_empty() {
+            card::kept(ui, rect, &self.measure, out);
         }
         let names: Vec<&str> = self
             .look
@@ -997,7 +1090,7 @@ impl ViewerApp {
             .map(|n| n.name.as_str())
             .collect();
         overlay::marks(ui, rect, &names, out);
-        if !self.readout.is_empty() && !self.measure.on {
+        if !self.readout.is_empty() && (!self.measure.on || self.right.open) {
             overlay::readout(ui, rect, &self.readout);
         }
     }
@@ -1021,7 +1114,7 @@ impl ViewerApp {
         let pressed = |k| ui.input(|i| i.modifiers.is_none() && i.key_pressed(k));
         if pressed(Key::Escape) {
             if self.measure.on {
-                out.push(Action::Measure(false));
+                out.push(Action::Measuring(Act::Back));
             } else if let Some(s) = &self.scene {
                 self.selection.up(s);
             }
@@ -1031,6 +1124,18 @@ impl ViewerApp {
         }
         if pressed(Key::M) {
             out.push(Action::Measure(!self.measure.on));
+        }
+        if self.measure.on && !self.measure.things {
+            if pressed(Key::C) {
+                out.push(Action::Measuring(Act::Path));
+            }
+            if pressed(Key::A) {
+                out.push(Action::Measuring(Act::Angle));
+            }
+            let path = self.measure.shape == crate::viewport::Shape::Path;
+            if path && pressed(Key::Enter) && ui.memory(|m| m.focused().is_none()) {
+                out.push(Action::Measuring(Act::Path));
+            }
         }
         if pressed(Key::S) {
             out.push(Action::Section(!self.section.on));
@@ -1092,7 +1197,10 @@ impl ViewerApp {
             }
             Action::Zoom(node) => self.view.fit(&[node], &self.look),
             Action::Fit => self.view.fit(&[], &self.look),
-            Action::Look(view) => self.view.look_from(view, &[], &self.look),
+            Action::Look(view) => {
+                self.measure.board.look_from(view);
+                self.view.look_from(view, &[], &self.look);
+            }
             Action::Perspective(on) => {
                 if let Some(c) = self.view.camera() {
                     let whole = self.view.shows_all(&self.look);
@@ -1111,12 +1219,21 @@ impl ViewerApp {
                 self.colors = palette::node_colors(&scene, by);
             }
             Action::Measure(true) => {
-                self.measure.on = true;
+                self.measure.enter();
                 self.look.hovered = None;
             }
             Action::Measure(false) => self.measure.leave(),
             Action::ClearMeasures => self.measure.clear(),
             Action::Unmeasure(i) => self.measure.remove(i),
+            Action::Measuring(Act::Attach(i)) => {
+                if let Some(m) = self.measure.context(&scene, i) {
+                    if !self.draft.measured.contains(&m) {
+                        self.draft.measured.push(m);
+                    }
+                    self.draft.focus = true;
+                }
+            }
+            Action::Measuring(act) => self.measure.act(&act),
             Action::Section(true) => {
                 self.section.open();
                 if self.section.plane().is_none() {
@@ -1240,13 +1357,14 @@ impl ViewerApp {
             client_id: format!("{}-{}", self.instance, self.sent),
             text,
             picks: self.draft.picks(&self.selection),
-            measurements: vec![],
+            measurements: self.draft.measured.clone(),
             view: self.view_state(),
         };
         if self.link.send(&ClientMsg::Send(msg.clone())) {
             self.outbox.push(msg);
             self.draft.text.clear();
             self.draft.kept.clear();
+            self.draft.measured.clear();
             self.draft.focus = true;
         }
     }
@@ -1259,6 +1377,12 @@ fn of_earlier_session(p: &mut PickContext) {
     p.node = 0;
     p.face_index = None;
     p.view = None;
+}
+
+fn measured_earlier(m: &mut MeasureContext) {
+    m.generation = 0;
+    let on = m.ends.iter_mut().filter_map(|e| e.on.as_mut());
+    on.for_each(of_earlier_session);
 }
 
 /// Different for every page load, or the server would take a new message for a repeat.
@@ -1285,9 +1409,27 @@ impl eframe::App for ViewerApp {
         self.listen(ctx);
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Whoever walks through the controls with the keyboard goes on doing so.
+        let writing = ctx.memory(|m| m.focused().is_some());
+        self.take_tab(raw, writing);
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let before = self.scrolling;
+        let (snaps, grid) = (self.measure.snaps, self.measure.board.always);
         self.window(ui);
+        if self.measure.snaps != snaps {
+            remember::set(frame, SNAPS, &self.measure.snaps.word());
+        }
+        if self.measure.board.always != grid {
+            let word = if self.measure.board.always {
+                "on"
+            } else {
+                "off"
+            };
+            remember::set(frame, GRID, word);
+        }
         if self.scrolling == before {
             return;
         }

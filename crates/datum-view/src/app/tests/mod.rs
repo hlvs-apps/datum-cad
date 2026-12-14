@@ -9,6 +9,7 @@ mod measuring;
 mod messaging;
 mod parameters;
 mod picking;
+mod pointing;
 mod shots;
 mod states;
 mod tree_panel;

@@ -5,7 +5,9 @@
 //! about a pick is copied out of the scene at the click, so a rebuild cannot change what
 //! "this" means. What the 3D view showed then goes along, and stays when the pick goes up.
 
-use datum_view_proto::{Node, NodeRole, PickContext, PickScope, PickedNode, Scene, ViewState};
+use datum_view_proto::{
+    Node, NodeRole, PickContext, PickScope, PickedNode, Scene, Target, ViewState,
+};
 
 use crate::viewport::{Click, Hit, Marked};
 
@@ -32,6 +34,27 @@ impl Pick {
             NodeRole::Group | NodeRole::Part => PickScope::Part,
         };
         Some(Self::new(scene, node, met, scope, view))
+    }
+
+    /// What a measurement was taken from; the face of an edge stands for it.
+    pub fn target(scene: &Scene, target: Target) -> Option<Pick> {
+        let face = |face: u32, scope| {
+            let f = scene.faces.get(face as usize)?;
+            let met = Some((face, f.centroid));
+            let mut pick = Self::new(scene, f.node, met, scope, None);
+            // Nobody clicked there.
+            (pick.point, pick.context.point) = (None, None);
+            Some(pick)
+        };
+        match target {
+            Target::Node { node } => Pick::node(scene, node, None, None),
+            Target::Face { face: f } => face(f, PickScope::Face),
+            Target::Edge { edge } => {
+                let edge = scene.edges.get(edge as usize)?;
+                face(*edge.faces.first()?, PickScope::Feature)
+            }
+            Target::Point { .. } => None,
+        }
     }
 
     /// The single face that was hit.

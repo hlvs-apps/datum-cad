@@ -1,11 +1,11 @@
-//! Measuring: what was picked, the estimate from the mesh at once, the exact answer later.
+//! Measuring whole things: the smallest distance between two faces, edges or parts, how far
+//! their axes are apart, the size of one. The estimate from the mesh comes at once, the exact
+//! answer later.
 
-use datum_view_proto::{
-    Answer, Curve, Measurement, NodeRole, Query, QueryError, Scene, Surface, Target,
-};
+use datum_view_proto::{Curve, Measurement, NodeRole, Query, Scene, Surface, Target};
 
-use super::geo::*;
-use super::words;
+use super::super::geo::*;
+use super::super::words;
 use crate::viewport::{Dimension, Hit, Marked, Snap};
 
 /// More point-against-triangle tests than this would be felt; the exact answer comes anyway.
@@ -13,7 +13,7 @@ const MAX_TESTS: usize = 4_000_000;
 
 /// One measurement: `a` alone (its own size) or from `a` to `b`.
 #[derive(Debug)]
-pub struct Entry {
+pub struct Things {
     pub a: Target,
     pub b: Option<Target>,
     pub names: (String, Option<String>),
@@ -22,7 +22,7 @@ pub struct Entry {
     /// From the kernel.
     pub exact: Option<Result<Measurement, String>>,
     /// The query on its way.
-    request: Option<u64>,
+    pub request: Option<u64>,
     /// Both ends are bores or planes and at least one a bore: what counts is where the axes
     /// are, not where the walls are.
     by_axis: bool,
@@ -30,12 +30,62 @@ pub struct Entry {
     lines: &'static str,
 }
 
-impl Entry {
+impl Things {
     pub fn best(&self) -> Option<&Measurement> {
         match &self.exact {
             Some(Ok(m)) => Some(m),
             _ => self.estimate.as_ref(),
         }
+    }
+
+    pub fn new(scene: &Scene, a: Target) -> Things {
+        Things {
+            a,
+            b: None,
+            names: (target_name(scene, a), None),
+            estimate: estimate(scene, a, None),
+            exact: None,
+            request: None,
+            by_axis: false,
+            lines: "Axis distance",
+        }
+    }
+
+    /// The second thing.
+    pub fn to(&mut self, scene: &Scene, target: Target) {
+        self.b = Some(target);
+        self.names.1 = Some(target_name(scene, target));
+        self.by_axis = by_axis(scene, self.a, target);
+        let round = |t| axis_of(scene, t).is_some();
+        let flat = |t| plane_of(scene, t).is_some();
+        let (a, b) = (self.a, target);
+        self.lines = match (round(a) || round(b), flat(a) || flat(b)) {
+            (true, _) => "Axis distance",
+            (false, true) => "Line to plane",
+            (false, false) => "Between lines",
+        };
+        self.estimate = estimate(scene, a, self.b);
+        self.exact = None;
+        self.request = None;
+    }
+
+    pub fn query(&self) -> Query {
+        Query::Measure {
+            a: self.a,
+            b: self.b,
+        }
+    }
+
+    pub fn marked(&self) -> Vec<Marked> {
+        std::iter::once(self.a)
+            .chain(self.b)
+            .map(|t| match t {
+                Target::Face { face } => Marked::Face(face),
+                Target::Edge { edge } => Marked::Edge(edge),
+                Target::Node { node } => Marked::Node(node),
+                Target::Point { at } => Marked::Point(at),
+            })
+            .collect()
     }
 
     /// The number that matters most.
@@ -61,134 +111,6 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct Measure {
-    pub on: bool,
-    pub entries: Vec<Entry>,
-    /// The last entry still takes a second pick.
-    pub open: bool,
-    requests: u64,
-}
-
-impl Measure {
-    pub fn leave(&mut self) {
-        self.on = false;
-        self.clear();
-    }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.open = false;
-    }
-
-    pub fn remove(&mut self, i: usize) {
-        if i + 1 == self.entries.len() {
-            self.open = false;
-        }
-        if i < self.entries.len() {
-            self.entries.remove(i);
-        }
-    }
-
-    /// The next thing picked: the second end of the open measurement, or a new one.
-    pub fn pick(&mut self, scene: &Scene, target: Target) {
-        let name = target_name(scene, target);
-        match self.entries.last_mut() {
-            Some(e) if self.open && e.a != target => {
-                e.b = Some(target);
-                e.names.1 = Some(name);
-                e.by_axis = by_axis(scene, e.a, target);
-                let round = |t| axis_of(scene, t).is_some();
-                let flat = |t| plane_of(scene, t).is_some();
-                e.lines = match (round(e.a) || round(target), flat(e.a) || flat(target)) {
-                    (true, _) => "Axis distance",
-                    (false, true) => "Line to plane",
-                    (false, false) => "Between lines",
-                };
-                e.estimate = estimate(scene, e.a, e.b);
-                e.exact = None;
-                e.request = None;
-                self.open = false;
-            }
-            // The same thing twice is still one thing.
-            Some(_) if self.open => {}
-            _ => {
-                self.entries.push(Entry {
-                    a: target,
-                    b: None,
-                    names: (name, None),
-                    estimate: estimate(scene, target, None),
-                    exact: None,
-                    request: None,
-                    by_axis: false,
-                    lines: "Axis distance",
-                });
-                self.open = true;
-            }
-        }
-    }
-
-    /// The exact queries still to be asked, marked as asked.
-    pub fn queries(&mut self) -> Vec<(u64, Query)> {
-        let mut out = Vec::new();
-        for e in &mut self.entries {
-            if e.request.is_none() && e.exact.is_none() {
-                self.requests += 1;
-                e.request = Some(self.requests);
-                out.push((self.requests, Query::Measure { a: e.a, b: e.b }));
-            }
-        }
-        out
-    }
-
-    /// The connection was lost: what was not answered is asked again.
-    pub fn forget_asked(&mut self) {
-        for e in &mut self.entries {
-            if e.exact.is_none() {
-                e.request = None;
-            }
-        }
-    }
-
-    pub fn answer(&mut self, request: u64, result: Result<Answer, QueryError>) {
-        // An answer to something removed or replaced meanwhile has no taker.
-        let Some(e) = self.entries.iter_mut().find(|e| e.request == Some(request)) else {
-            return;
-        };
-        e.exact = Some(match result {
-            Ok(Answer::Measure(m)) => Ok(m),
-            Ok(_) => Err("the server answered something else".into()),
-            Err(QueryError::NoScene) => Err("there is no finished build to measure".into()),
-            Err(QueryError::StaleRef { built, current }) => Err(format!(
-                "this was picked in build {built}, the model is now build {current}; pick again"
-            )),
-            Err(QueryError::Kernel { why }) => Err(why),
-        });
-    }
-
-    pub fn marked(&self) -> Vec<Marked> {
-        let Some(e) = self.entries.last() else {
-            return vec![];
-        };
-        std::iter::once(e.a)
-            .chain(e.b)
-            .map(|t| match t {
-                Target::Face { face } => Marked::Face(face),
-                Target::Edge { edge } => Marked::Edge(edge),
-                Target::Node { node } => Marked::Node(node),
-                Target::Point { at } => Marked::Point(at),
-            })
-            .collect()
-    }
-
-    pub fn dimensions(&self, scene: &Scene) -> Vec<Dimension> {
-        self.entries
-            .iter()
-            .filter_map(|e| dimension(scene, e))
-            .collect()
-    }
-}
-
 pub fn target_of(hit: &Hit) -> Target {
     match hit.snap {
         Snap::Corner(at) => Target::Point { at },
@@ -197,16 +119,20 @@ pub fn target_of(hit: &Hit) -> Target {
     }
 }
 
-/// `bore wall of bore_hole`.
-pub fn target_name(scene: &Scene, t: Target) -> String {
-    // With the pass, or two bores of one row would have the same name.
-    let name = |n: u32| match scene.nodes.get(n as usize) {
+/// With the pass, or two bores of one row would have the same name.
+pub fn node_name(scene: &Scene, node: u32) -> String {
+    match scene.nodes.get(node as usize) {
         Some(n) => match words::pass(&n.chain) {
             Some(pass) => format!("{} ({pass})", n.name),
             None => n.name.clone(),
         },
         None => "?".into(),
-    };
+    }
+}
+
+/// `bore wall of bore_hole`.
+pub fn target_name(scene: &Scene, t: Target) -> String {
+    let name = |n: u32| node_name(scene, n);
     let of_face = |f: &u32| scene.faces.get(*f as usize);
     match t {
         Target::Point { at } => format!("corner at {}", words::point(at)),
@@ -290,7 +216,7 @@ fn rows(m: &Measurement) -> Vec<(&'static str, String)> {
 }
 
 /// The line drawn for an entry, with the headline on it.
-fn dimension(scene: &Scene, e: &Entry) -> Option<Dimension> {
+pub fn dimension(scene: &Scene, e: &Things) -> Option<Dimension> {
     let m = e.best()?;
     let (_, text) = e.headline()?;
     let Some(b) = e.b else {
@@ -391,8 +317,8 @@ fn line_of(scene: &Scene, t: Target) -> Option<(V, V)> {
     if let Target::Edge { edge } = t {
         let e = scene.edges.get(edge as usize)?;
         if let Curve::Line { direction } = &e.curve {
-            let p = scene.mesh.edge_points.get(e.points as usize)?;
-            return Some((wide(*p), *direction));
+            let ends = scene.mesh.edge_ends.get(edge as usize)?;
+            return Some((ends[0], *direction));
         }
     }
     axis_of(scene, t)
@@ -518,7 +444,7 @@ fn pieces(scene: &Scene, t: Target) -> Pieces {
 }
 
 /// For every node whether it is `top` or lies below it.
-pub fn below(scene: &Scene, top: u32) -> Vec<bool> {
+fn below(scene: &Scene, top: u32) -> Vec<bool> {
     let mut out = vec![false; scene.nodes.len()];
     for (i, n) in scene.nodes.iter().enumerate() {
         out[i] = i == top as usize || n.parent.is_some_and(|p| out[p as usize]);

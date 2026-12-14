@@ -237,6 +237,11 @@ An id carries its build: `face:7@1` is face 7 of build 1. Ids change with every 
 one is refused, so get a new one with `lookup`. In a `layout` a face stands for the whole step that
 made it, and what an id named stays hidden or marked over rebuilds.
 
+A message can carry measurements the user attached ("make this 10 mm"): `Measured:` with the
+number, dx dy dz, whether it is exact, and for both ends the coordinates and what they lie on (part,
+step, source line) like a pick. A point "in free space" lies on nothing: its plane and its height
+above that are said instead. `user_view` draws the line black with a white rim.
+
 An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
 file and `datum.toml` count too) was changed after the last build, or the last build failed. Call
 `show` first if that matters.
@@ -316,7 +321,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
-    geom/display.rs          what a backend gives the viewer: DisplayMesh (triangles by face, exact face / edge facts), closest points, pictures by colour (GeometryBackend::display_mesh, closest_points, render_ids, …)
+    geom/display.rs          what a backend gives the viewer: DisplayMesh (triangles by face, exact face / edge facts), closest points, single exact points, pictures by colour (GeometryBackend::display_mesh, closest_points, point_on, render_ids, …)
     geom/origin.rs           face origins: which construction node made each face of a lowered shape (GeometryBackend::face_history per kernel operation → OriginTable, relative, kept with memo slots / cache entries / worker bundles → face_origins)
     geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
@@ -367,10 +372,10 @@ crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; s
   tests/cli_mcp.rs           `datum mcp` over stdio as a client sees it; tests/cli_viewer.rs: `datum configure` over the socket; tests/cli_configure_render.rs: `--render`
   tests/cli_export_bytes_golden.rs  the bytes of every file `datum export` writes for every example
 crates/datum-view/    the viewer itself, an egui + wgpu app (wasm in the browser, native in its tests)
-  src/viewport/              the 3D view: camera, picking (BVH), section caps and the arrow that moves the cut, dimensions, shaders
+  src/viewport/              the 3D view: camera, picking (BVH), section caps and the arrow that moves the cut, dimensions, shaders; snap.rs: the point one measures from (what is near the pointer, what is in sight, which goes first), exact.rs: that point in closed form from the exact curves and surfaces of the scene (`Solved::Ask`: the kernel has to, `Query::Point`; tests/cli_display.rs holds the two against each other), plane.rs: the construction plane, live.rs: measurements as they are drawn
   src/scroll.rs              what scrolling does: tells two fingers on a touchpad from a mouse wheel, per gesture, and what browsers send for each
   src/buttons.rs             the releases of buttons that a browser does not report
-  src/app/                   everything around it: tree, inspector, messages, measuring, parameter panel, connection
+  src/app/                   everything around it: tree, inspector, messages, parameter panel, connection; measure/: the measuring tool (points.rs from point to point, things.rs between whole faces and parts, board.rs which construction plane, card.rs its panel)
   src/web.rs                 the browser's entry, compiled only for wasm32
   tests/, examples/viewport/ the view drawn without a window; `cargo run -p datum-view --example viewport` opens one with a made-up scene
 crates/datum-view-proto/  what the server and the page say to each other: scene, picks, messages, queries (src/codec.rs: the binary scene frame)
@@ -379,7 +384,7 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
-  src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_mesh.cpp `display_mesh` (triangles by face ordinal + exact face / edge facts, meshed on a private copy so an export's bytes never change), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
+  src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_mesh.cpp `display_mesh` (triangles by face ordinal + exact face / edge facts, meshed on a private copy so an export's bytes never change), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
   src/shared_meshes.rs       the process-wide collision-mesh share: each meshing built once per process, keyed by every input (exact shape bytes, deflection, acceptance bound); measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
   tests/                     discharge, export, optimize, assembly, structural (FEM), viewer (viewer.rs) and face origin (face_origins.rs) tests
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)

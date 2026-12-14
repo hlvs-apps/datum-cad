@@ -1,8 +1,8 @@
 //! The message bar: what is said to the agent and what comes back.
 
 use datum_view_proto::{
-    AgentLink, MessageRecord, MessageState, PickContext, PickScope, PickedNode, ViewerMessage,
-    MAX_MESSAGE_TEXT, MAX_PICKS,
+    AgentLink, MeasureContext, MessageRecord, MessageState, PickContext, PickScope, PickedNode,
+    ViewerMessage, MAX_MEASUREMENTS, MAX_MESSAGE_TEXT, MAX_PICKS,
 };
 use egui::{Key, RichText, Ui};
 
@@ -20,6 +20,8 @@ pub struct Draft {
     pub text: String,
     /// Picks from earlier builds that were attached while this was being written.
     pub kept: Vec<PickContext>,
+    /// Measurements the user attached.
+    pub measured: Vec<MeasureContext>,
     /// Room for more of the conversation.
     tall: bool,
     /// Put the cursor into the box.
@@ -70,6 +72,10 @@ fn blocked(draft: &Draft, around: &Around) -> Option<String> {
         Some(format!("{over} characters too long"))
     } else if draft.kept.len() + around.selection.picks.len() > MAX_PICKS {
         Some(format!("At most {MAX_PICKS} things can be selected"))
+    } else if draft.measured.len() > MAX_MEASUREMENTS {
+        Some(format!(
+            "At most {MAX_MEASUREMENTS} measurements can be attached"
+        ))
     } else {
         None
     }
@@ -82,7 +88,8 @@ pub fn show(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Actio
     let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, CHIP);
     ui.horizontal_wrapped(|ui| {
         ui.weak("About");
-        if draft.kept.is_empty() && around.selection.picks.is_empty() {
+        let picks = draft.kept.len() + around.selection.picks.len();
+        if picks + draft.measured.len() == 0 {
             ui.weak("the design as a whole. Click something, and the message is about that.");
         } else {
             attached(ui, draft, around, out);
@@ -166,12 +173,16 @@ fn record(ui: &mut Ui, m: &MessageRecord, link: Option<AgentLink>) {
 fn message(ui: &mut Ui, m: &ViewerMessage, state: &str, answered: bool) {
     let t = tokens(ui);
     // As high as a chip, so that text and chips stand level.
-    let high = if m.picks.is_empty() { 20.0 } else { CHIP };
+    let chips = m.picks.len() + m.measurements.len();
+    let high = if chips == 0 { 20.0 } else { CHIP };
     let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, high);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("You").small().color(t.weak));
         for p in &m.picks {
             chip(ui, p, None, false);
+        }
+        for d in &m.measurements {
+            measured(ui, d, false, false);
         }
         ui.label(&m.text);
         let color = if answered { t.ok } else { t.weak };
@@ -269,6 +280,48 @@ fn attached(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Actio
     if let Some(i) = gone {
         draft.kept.remove(i);
     }
+    let stale = |m: &MeasureContext| Some(m.generation) != around.generation;
+    let mut gone = None;
+    for (i, m) in draft.measured.iter().enumerate() {
+        if measured(ui, m, true, stale(m)) {
+            gone = Some(i);
+        }
+    }
+    if let Some(i) = gone {
+        draft.measured.remove(i);
+    }
+}
+
+/// A measurement as a small label; whether its cross was clicked.
+fn measured(ui: &mut Ui, m: &MeasureContext, removable: bool, stale: bool) -> bool {
+    let t = tokens(ui);
+    let mut gone = false;
+    let frame = egui::Frame::new()
+        .fill(t.card)
+        .stroke(egui::Stroke::new(1.0, if stale { t.warn } else { t.line }))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(6, 1));
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+            icons::paint(ui.painter(), rect, Icon::Ruler, t.accent);
+            let ends: Vec<&str> = m.ends.iter().map(|e| e.name.as_str()).collect();
+            ui.label(RichText::new(&m.shown).color(t.strong))
+                .on_hover_text(ends.join(" to "));
+            if stale {
+                let build = words::build(m.generation);
+                ui.label(RichText::new(build).small().color(t.warn))
+                    .on_hover_text("The model was rebuilt since you measured this.");
+            }
+            if removable {
+                let label = format!("Remove {} from the message", m.shown);
+                gone = icons::button(ui, Icon::Close, &label, "", false).clicked();
+            }
+        });
+    });
+    gone
 }
 
 fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
