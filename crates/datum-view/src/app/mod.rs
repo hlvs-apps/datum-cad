@@ -17,6 +17,7 @@ mod link;
 mod measure;
 mod messages;
 mod overlay;
+mod panels;
 mod params;
 mod problems;
 mod remember;
@@ -46,6 +47,7 @@ use self::link::{Link, LinkEvent, LinkState};
 use self::measure::Measure;
 use self::messages::Draft;
 use self::overlay::{Toasts, Tone};
+use self::panels::{At, Side};
 use self::params::ParamsPanel;
 pub use self::screen::{Esc, ScreenNews};
 use self::section::{Along, Section};
@@ -62,8 +64,9 @@ const NARROW: f32 = 900.0;
 /// A press and release longer than this, in seconds, is not a click any more.
 const CLICK: f64 = 0.8;
 
-/// Under this name it is remembered what the user scrolls with.
-const SCROLLING: &str = "datum-scrolling";
+/// What is remembered from one visit to the next, by name: what the user scrolls with, and how
+/// wide the panels are.
+const HABITS: [&str; 2] = ["datum-scrolling", "datum-panels"];
 
 /// The app, the same in the browser and natively.
 pub struct ViewerApp {
@@ -134,13 +137,10 @@ pub struct ViewerApp {
     keys_taken: bool,
     /// When the message box last had the cursor.
     wrote: f64,
+    /// The [`Self::habits`] that were last put away.
+    remembered: [String; 2],
     /// They know which key goes one step back while the browser keeps Esc.
     told_back: bool,
-}
-
-#[derive(Default)]
-struct Side {
-    open: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,13 +208,28 @@ impl ViewerApp {
             view.attach_gpu(gpu.clone());
         }
         let mut app = Self::with(Link::new(server, link::dial()), Box::new(view), instance());
-        let chosen = remember::get(cc, SCROLLING);
+        let [scrolling, panels] = HABITS.map(|name| remember::get(cc, name));
         for (how, name, _) in overlay::SCROLLING {
-            if chosen.as_deref() == Some(name) {
+            if scrolling.as_deref() == Some(name) {
                 app.scroll_with(how);
             }
         }
+        if let Some(word) = panels {
+            panels::from_word([&mut app.left, &mut app.right], &word);
+        }
+        app.remembered = app.habits();
         app
+    }
+
+    /// The values that belong to [`HABITS`].
+    fn habits(&self) -> [String; 2] {
+        let chosen = overlay::SCROLLING
+            .iter()
+            .find(|(how, ..)| *how == self.scrolling);
+        [
+            chosen.map_or("", |(_, name, _)| name).to_owned(),
+            panels::as_word([&self.left, &self.right]),
+        ]
     }
 
     fn scroll_with(&mut self, how: Scrolling) {
@@ -256,8 +271,8 @@ impl ViewerApp {
             params_panel: ParamsPanel::default(),
             tree: Tree::default(),
             toasts: Toasts::default(),
-            left: Side::default(),
-            right: Side::default(),
+            left: Side::new(At::Left),
+            right: Side::new(At::Right),
             narrow: None,
             tab: Tab::Parts,
             open_params: false,
@@ -267,6 +282,7 @@ impl ViewerApp {
             readout: String::new(),
             keys_taken: false,
             wrote: f64::NEG_INFINITY,
+            remembered: Default::default(),
             told_back: false,
         }
     }
@@ -609,7 +625,7 @@ impl ViewerApp {
             .frame(
                 egui::Frame::new()
                     .fill(t.panel)
-                    .inner_margin(egui::Margin::symmetric(8, 5)),
+                    .inner_margin(egui::Margin::symmetric(8, 3)),
             )
             .show(ui, |ui| self.status_bar(ui, &mut out));
         self.banner(ui);
@@ -618,53 +634,14 @@ impl ViewerApp {
                 .frame(
                     egui::Frame::new()
                         .fill(t.panel)
-                        .inner_margin(egui::Margin::symmetric(12, 8)),
+                        .inner_margin(egui::Margin::symmetric(8, 6)),
                 )
                 .show(ui, |ui| self.message_bar(ui, &mut out));
         }
 
         let most = ui.available_width() * if self.narrow == Some(true) { 0.6 } else { 0.4 };
-        let side = egui::Frame::new()
-            .fill(t.panel)
-            .inner_margin(egui::Margin::symmetric(10, 8));
-        let mut hovered = None;
-        let (mut left, mut right) = (self.left.open, self.right.open);
-        Panel::left("parts")
-            .frame(side)
-            .default_size(272.0)
-            .size_range(200.0..=most.max(220.0))
-            .show_collapsible(ui, &mut left, |ui| {
-                ui.take_available_space();
-                hovered = self.left_panel(ui, &mut out);
-            });
-        Panel::right("details")
-            .frame(side)
-            .default_size(308.0)
-            .size_range(220.0..=most.max(240.0))
-            .show_collapsible(ui, &mut right, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        match self.scene.as_ref().filter(|s| !s.faces.is_empty()) {
-                            Some(_) if self.measure.on => {
-                                let online = self.link.online();
-                                overlay::measure_title(ui, &self.measure, &mut out);
-                                overlay::measurements(ui, &self.measure, online, &mut out);
-                            }
-                            Some(s) => {
-                                let hints = inspector::Hints {
-                                    alone: self.alone,
-                                    scrolling: self.scrolling,
-                                };
-                                inspector::show(ui, s, &self.selection, &hints, &mut out);
-                            }
-                            None => {
-                                ui.weak("Details of what you click appear here.");
-                            }
-                        }
-                    });
-            });
-        (self.left.open, self.right.open) = (left, right);
+        let hovered = self.side(At::Left, ui, most, &mut out);
+        self.side(At::Right, ui, most, &mut out);
 
         let trouble = self
             .build
@@ -772,6 +749,53 @@ impl ViewerApp {
         self.tab = Tab::Params;
         if !self.left.open {
             self.toggle_left();
+        }
+    }
+
+    /// The panel at one side; returns the node the pointer is on in the tree.
+    fn side(&mut self, at: At, ui: &mut Ui, most: f32, out: &mut Vec<Action>) -> Option<u32> {
+        // Out of `self` while what is in it is drawn.
+        let mut side = std::mem::replace(self.at(at), Side::new(at));
+        let hovered = side.show(ui, most, |ui| match at {
+            At::Left => {
+                ui.take_available_space();
+                self.left_panel(ui, out)
+            }
+            At::Right => {
+                let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                area.show(ui, |ui| self.right_panel(ui, out));
+                None
+            }
+        });
+        *self.at(at) = side;
+        hovered.flatten()
+    }
+
+    fn at(&mut self, at: At) -> &mut Side {
+        match at {
+            At::Left => &mut self.left,
+            At::Right => &mut self.right,
+        }
+    }
+
+    /// What is measured, or everything about what is selected.
+    fn right_panel(&self, ui: &mut Ui, out: &mut Vec<Action>) {
+        match self.scene.as_ref().filter(|s| !s.faces.is_empty()) {
+            Some(_) if self.measure.on => {
+                let online = self.link.online();
+                overlay::measure_title(ui, &self.measure, out);
+                overlay::measurements(ui, &self.measure, online, out);
+            }
+            Some(s) => {
+                let hints = inspector::Hints {
+                    alone: self.alone,
+                    scrolling: self.scrolling,
+                };
+                inspector::show(ui, s, &self.selection, &hints, out);
+            }
+            None => {
+                ui.weak("Details of what you click appear here.");
+            }
         }
     }
 
@@ -1304,17 +1328,17 @@ impl eframe::App for ViewerApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        let before = self.scrolling;
         self.window(ui);
-        if self.scrolling == before {
+        // At once: a tab can be closed at any time. But a panel is pulled through many widths.
+        let now = self.habits();
+        if now == self.remembered || ui.input(|i| i.pointer.any_down()) {
             return;
         }
-        // At once: a tab can be closed at any time.
-        let chosen = overlay::SCROLLING
-            .iter()
-            .find(|(how, ..)| *how == self.scrolling);
-        if let Some((_, name, _)) = chosen {
-            remember::set(frame, SCROLLING, name);
+        for ((name, new), old) in HABITS.iter().zip(&now).zip(&self.remembered) {
+            if new != old {
+                remember::set(frame, name, new);
+            }
         }
+        self.remembered = now;
     }
 }

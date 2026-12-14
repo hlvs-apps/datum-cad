@@ -8,6 +8,7 @@ mod fakes;
 mod full_screen;
 mod measuring;
 mod messaging;
+mod panels;
 mod parameters;
 mod picking;
 mod shots;
