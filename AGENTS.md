@@ -289,7 +289,9 @@ arrive, and from then on every message comes in full by itself.
 | You built datum again | A running server stays the old version. Start a new session. |
 
 The log is `~/.local/state/datum/mcp-<pid>.log` (`$XDG_STATE_HOME/datum/` when that is set);
-`datum configure` writes `configure-<pid>.log` there.
+`datum configure` writes `configure-<pid>.log` there. It holds the conversation, so only you can read
+it. Every start deletes the logs there that nobody has written to for 7 days and whose server has
+ended.
 
 **From another machine:** register the server with an address others can reach, and open
 `http://<this machine>:8123/` there. There is no password, whoever reaches the port can use it.

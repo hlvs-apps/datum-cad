@@ -429,9 +429,78 @@ fn the_files_of_a_killed_session_are_swept() {
     let stranger = parent.path().join("datum-viewer-without-lock");
     std::fs::create_dir(&stranger).unwrap();
 
-    let _next = Workdir::create_in(parent.path()).unwrap();
+    // Anybody can make such names in the temporary folder. A pipe would be waited for without
+    // end, and what a link leads to is not ours to delete.
+    let odd = |name: &str| parent.path().join(format!("datum-viewer-{name}"));
+    let elsewhere = parent.path().join("elsewhere");
+    for folder in [&odd("pipe"), &odd("link"), &elsewhere] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(elsewhere.join("lock"), "").unwrap();
+    let pipe = std::process::Command::new("mkfifo")
+        .arg(odd("pipe").join("lock"))
+        .status();
+    assert!(pipe.unwrap().success());
+    let link = |to: &Path, from: PathBuf| std::os::unix::fs::symlink(to, from).unwrap();
+    link(&elsewhere.join("lock"), odd("link").join("lock"));
+    link(&elsewhere, odd("folder"));
+
+    let (done, swept) = std::sync::mpsc::channel();
+    let folder = parent.path().to_path_buf();
+    std::thread::spawn(move || done.send(Workdir::create_in(&folder).unwrap()));
+    let _next = swept
+        .recv_timeout(Duration::from_secs(60))
+        .expect("it hangs at the pipe");
     assert!(!dead.exists());
     assert!(living.path().exists() && stranger.exists());
+    assert!(odd("pipe").exists() && odd("link").exists() && elsewhere.join("lock").exists());
+}
+
+/// Only what is certainly an old log of ours goes.
+#[test]
+fn old_logs_are_removed_and_a_new_one_is_private() {
+    use crate::serve::log::{create, remove_old};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    // A process with the same number left one that everybody can read.
+    std::fs::write(file("mcp-3.log"), "old").unwrap();
+    std::fs::set_permissions(file("mcp-3.log"), PermissionsExt::from_mode(0o644)).unwrap();
+    let _runs = create(&file("mcp-3.log")).unwrap();
+    assert_eq!(std::fs::read(file("mcp-3.log")).unwrap(), b"");
+    let mode = std::fs::metadata(file("mcp-3.log"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let others = [
+        "mcp-1.log.bak",
+        "mcp-.log",
+        "mcp-a1.log",
+        "notes-1.log",
+        "mcp.log",
+    ];
+    for name in ["mcp-1.log", "configure-2.log"].iter().chain(&others) {
+        std::fs::write(file(name), "").unwrap();
+    }
+    std::fs::create_dir(file("mcp-4.log")).unwrap();
+    let there = || {
+        let names = std::fs::read_dir(dir.path()).unwrap().flatten();
+        let mut names: Vec<_> = names
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let all = there();
+    let days = |n: u64| std::time::SystemTime::now() + Duration::from_secs(n * 24 * 60 * 60);
+    remove_old(dir.path(), days(6));
+    assert_eq!(there(), all);
+    remove_old(dir.path(), days(8));
+    let mut left = [&["mcp-3.log", "mcp-4.log"][..], &others].concat();
+    left.sort();
+    assert_eq!(there(), left);
 }
 
 /// What a SIGKILL of the server does to its children: the thread that started them ends.
