@@ -38,7 +38,7 @@ async fn host(design: &Path, panel: Panel, bind: SocketAddr) -> Result<(), Strin
     };
     let session = start(cfg)
         .await
-        .map_err(|e| format!("cannot serve the viewer at {bind}: {e}"))?;
+        .map_err(|e| format!("the viewer cannot start: {e}"))?;
     let open = Open {
         design: design.to_path_buf(),
         panel: Some(panel),

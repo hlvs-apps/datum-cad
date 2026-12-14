@@ -3,6 +3,8 @@
 //! Faces, edges and nodes are referred to by INDEX into their list, valid for one
 //! generation only: ids shift when the source changes, so nothing keeps one across builds.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// One successful display build.
@@ -202,6 +204,24 @@ pub struct Mesh {
 }
 
 impl Scene {
+    /// A name for every node that means the same thing in the next build, where its index may
+    /// be another: the names down to it, counting equal ones.
+    pub fn keys(&self) -> Vec<String> {
+        let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+        let mut out: Vec<String> = Vec::with_capacity(self.nodes.len());
+        for n in &self.nodes {
+            let above = n
+                .parent
+                .and_then(|p| out.get(p as usize))
+                .map_or("", |s| s.as_str());
+            let name = format!("{above}/{}", n.name);
+            let nth = seen.entry(name.clone()).or_default();
+            out.push(format!("{name}#{nth}"));
+            *nth += 1;
+        }
+        out
+    }
+
     /// The chain of nodes from the root down to `node`, itself included; what a breadcrumb
     /// shows. Empty for an index out of range.
     pub fn path(&self, node: u32) -> Vec<u32> {

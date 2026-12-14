@@ -102,8 +102,9 @@ fn tool_list() -> Vec<Tool> {
              the user about a place, or to show what you changed. Each call replaces the whole \
              earlier layout: what you leave out goes back to normal, except the camera, which then \
              stays where the user has it. Kept over rebuilds. The user can change everything \
-             afterwards. Things are named by part, construction step or source line \
-             (plate.datum:42). Returns what was applied; a name that does not exist comes back \
+             afterwards. Things are named by part, construction step, source line \
+             (plate.datum:42) or current id (node:4@3; face:12@3 stands for the whole step that \
+             made the face). Returns what was applied; a name that does not exist comes back \
              with the closest ones.",
             false,
         ),

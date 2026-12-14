@@ -517,6 +517,121 @@ async fn a_layout_reaches_the_tab() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_layout_takes_the_ids_the_answers_give() {
+    let agent = Agent::new().await;
+    let (mut tab, _) = agent.open().await;
+    let layout = json!({"hide": ["node:5@1"], "highlight": ["face:1@1"]});
+    let (said, _) = agent.ok("layout", layout.clone()).await;
+    assert!(said.contains("hidden: node:5@1 (lid)"), "{said}");
+    assert!(said.contains("face:1@1 (the whole of bore_hole)"), "{said}");
+    let sent = |m| match m {
+        ServerMsg::Layout(l) => Some((l.hidden, l.highlight)),
+        _ => None,
+    };
+    assert_eq!(tab.until(sent).await, (vec![5], vec![4]));
+
+    agent.ok("show", json!({})).await;
+    assert_eq!(tab.until(sent).await, (vec![5], vec![4]));
+    let why = agent.refused("layout", layout).await;
+    assert!(
+        why.contains("from build 1, the scene is now build 2"),
+        "{why}"
+    );
+    agent.close().await;
+}
+
+/// The design is open either way, and then the agent needs the errors and the link more than
+/// the complaint about its layout.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_layout_that_fits_nothing_costs_open_only_a_note() {
+    let agent = Agent::new().await;
+    agent.build(
+        r#"echo '[{"code":"E0100","error":true,"message":"bad","source":null,
+            "rendered":"[E0100] bad"}]' > "$out/diagnostics.json"; exit 1"#,
+    );
+    let open = |layout: Value| json!({"design": agent.design(), "layout": layout});
+    let said = agent
+        .refused("open", open(json!({"only": ["plate"]})))
+        .await;
+    for needed in [
+        "REJECTED",
+        "[E0100] bad",
+        "`only` needs a scene",
+        "link: http://",
+    ] {
+        assert!(said.contains(needed), "`{needed}` is missing in:\n{said}");
+    }
+    agent.build("good");
+    for layout in [json!({"only": ["plte"]}), json!({"hide": ["plte"]})] {
+        let (said, data) = agent.ok("open", open(layout)).await;
+        for needed in ["OK: build", "`plte`: Closest: plate", "link: http://"] {
+            assert!(said.contains(needed), "`{needed}` is missing in:\n{said}");
+        }
+        assert!(data["parts"].is_array() && data["url"].is_string());
+    }
+    agent.close().await;
+}
+
+/// The viewer wrote the file itself, so it must never be what keeps the agent out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_wrapper_does_not_lock_the_part_function() {
+    let agent = Agent::new().await;
+    let source = "fn main() { process fdm; emit plate(); }\n\
+                  fn plate(w: Length = 20mm) -> Solid { return box(w, w, w); }\n";
+    agent.put("plate.datum", source);
+    let open = json!({"design": agent.design(), "function": "plate"});
+    let (_, data) = agent.ok("open", open.clone()).await;
+    let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+    let pins = [("w".to_string(), "30mm".to_string())].into();
+    tab.say(&ClientMsg::SetParams { pins }).await;
+    tab.built(2).await;
+    tab.say(&ClientMsg::SaveParams).await;
+    let saved = |m| match m {
+        ServerMsg::ParamsSaved { path } => Some(path),
+        ServerMsg::Failed { why, .. } => panic!("{why}"),
+        _ => None,
+    };
+    let path = tab.until(saved).await;
+    assert!(path.ends_with("/plate.gen.datum"), "{path}");
+
+    agent.put("plate.datum", source.replace("w: L", "width: L"));
+    let (said, _) = agent.ok("open", open.clone()).await;
+    assert!(said.contains("dropped: w = 30mm"), "{said}");
+    let told = tab
+        .until(|m| match m {
+            ServerMsg::Failed { why, .. } => Some(why),
+            _ => None,
+        })
+        .await;
+    assert!(told.contains("w = 30mm"), "{told}");
+
+    // Two parts of one name are two files.
+    std::fs::create_dir(agent.dir.path().join("lib")).unwrap();
+    agent.put(
+        "lib/lib.datum",
+        "pub fn plate(h: Length = 5mm) -> Solid { return box(h, h, h); }\n",
+    );
+    agent.put("plate.datum", format!("import \"lib\";\n{source}"));
+    let (_, data) = agent
+        .ok(
+            "open",
+            json!({"design": agent.design(), "function": "lib::plate"}),
+        )
+        .await;
+    let path = data["wrapper"].as_str().unwrap();
+    assert!(path.ends_with("/lib-plate.gen.datum"), "{path}");
+
+    // One the user wrote is still theirs, and `open` has no `-o` to send the agent to.
+    agent.put("plate.gen.datum", "fn mine() {}\n");
+    let why = agent.refused("open", open).await;
+    assert!(
+        why.contains("E0479") && why.contains("Rename or move it") && !why.contains("-o"),
+        "{why}"
+    );
+    agent.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_picture_comes_with_what_its_colours_mean() {
     let agent = Agent::new().await;
     agent.open().await;

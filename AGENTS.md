@@ -223,7 +223,8 @@ names and source lines; sizes and gaps are not to be read off it.
 
 Name things by part (`cover`), construction step (`blank`), source line (`plates.datum:16`) or id.
 An id carries its build: `face:7@1` is face 7 of build 1. Ids change with every build and an old
-one is refused, so get a new one with `lookup`.
+one is refused, so get a new one with `lookup`. In a `layout` a face stands for the whole step that
+made it, and what an id named stays hidden or marked over rebuilds.
 
 An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
 file and `datum.toml` count too) was changed after the last build, or the last build failed. Call
@@ -263,6 +264,7 @@ arrive, and from then on every message comes in full by itself.
 | "This page is out of date" | The page is from another version of datum than the server. Reload it. |
 | "Connection lost", "datum does not answer" | The agent's session has ended and the server with it. `open` in a new session gives a new link. |
 | "cannot listen on …" | Another viewer has that `--bind` port. Take another one, or leave `--bind` out: it then takes a free port. |
+| "cannot make a folder for the builds' files" | `$TMPDIR` (or `/tmp`) is missing, full or not writable. |
 | You built datum again | A running server stays the old version. Start a new session. |
 
 The log is `~/.local/state/datum/mcp-<pid>.log` (`$XDG_STATE_HOME/datum/` when that is set);

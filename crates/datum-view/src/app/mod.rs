@@ -503,7 +503,7 @@ impl ViewerApp {
     /// The server sends the agent's layout again with every build and every connection. What
     /// the user changed since then must survive that, so only a new one counts.
     fn known_layout(&mut self, scene: &Scene, l: &Layout) -> bool {
-        let keys = tree::keys(scene);
+        let keys = scene.keys();
         let named = |v: &[u32]| {
             v.iter()
                 .filter_map(|n| keys.get(*n as usize).cloned())

@@ -16,13 +16,13 @@ use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex};
 
 use super::args::*;
-use super::names::{self, face_id, node_id, Resolved};
+use super::names::{self, face_id, node_id, stale_id, Resolved};
 use super::push::{self, Push};
 use super::text::{self, indented, num, vec3};
 use crate::display::protocol::{Legend, RenderSpec};
 use crate::serve::{
-    self, Answered, CameraRequest, Claim, LayoutRequest, Open, Panel, SessionConfig, SessionError,
-    SessionHandle, Sources,
+    self, Answered, CameraRequest, Claim, Id, IdKind, LayoutRequest, Open, Panel, SessionConfig,
+    SessionError, SessionHandle, Sources, StartError,
 };
 
 /// `inbox` without `wait_seconds`. Below the 60 s after which some clients give up on a call.
@@ -268,12 +268,27 @@ impl Tools {
             cfg.datum_exe = exe.clone();
         }
         let handle = serve::start(cfg).await.map_err(|e| {
-            format!(
-                "the viewer cannot listen on {}: {e}. Probably another datum viewer uses that \
-                 port. Ask the user to start this server with another --bind address, or without \
-                 --bind, which takes a free port",
-                self.setup.bind
-            )
+            let what_to_do = match &e {
+                StartError::Listen { why, .. } => {
+                    let taken = why.kind() == std::io::ErrorKind::AddrInUse;
+                    let probably = if taken {
+                        "Probably another datum viewer uses that port. "
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{probably}Ask the user to start this server with another --bind address, \
+                         or without --bind, which takes a free port"
+                    )
+                }
+                StartError::Files(_) => "Make room there, or ask the user to start this server \
+                                         with TMPDIR set to a folder it can write to"
+                    .to_string(),
+                StartError::Other(_) => "Call open again; if that fails too, tell the user to \
+                                         restart this server"
+                    .to_string(),
+            };
+            format!("the viewer did not start: {e}. {what_to_do}")
         })?;
         tokio::spawn(push::run(handle.clone(), peer.clone(), self.push.clone()));
         *slot = Some(Session {
@@ -761,13 +776,6 @@ async fn unanswered(session: &Session, e: QueryError) -> Refused {
     }
 }
 
-fn stale_id(built: u64, current: u64) -> Refused {
-    format!(
-        "that id is from build {built}, the scene is now build {current}, and ids change with \
-         every build. Get a new one with lookup, or use a name or a source line"
-    )
-}
-
 async fn no_scene(session: &Session) -> Refused {
     let Ok(status) = session.handle.status().await else {
         return "the viewer session has ended. Call open again".to_string();
@@ -789,19 +797,21 @@ fn resolve_in(scene: &Scene, arg: &TargetArg) -> Result<Resolved, Refused> {
     if let Some(built) = found.generation.filter(|g| *g != scene.generation) {
         return Err(stale_id(built, scene.generation));
     }
-    let (what, index, count) = match found.target {
-        Target::Face { face } => ("face", face, scene.faces.len()),
-        Target::Edge { edge } => ("edge", edge, scene.edges.len()),
-        Target::Node { node } => ("node", node, scene.nodes.len()),
+    let (kind, number) = match found.target {
+        Target::Face { face } => (IdKind::Face, face),
+        Target::Edge { edge } => (IdKind::Edge, edge),
+        Target::Node { node } => (IdKind::Node, node),
         Target::Point { .. } => return Ok(found),
     };
-    if index as usize >= count {
-        return Err(format!(
-            "there is no {what} {index} in build {}, which has {count}. Take ids from an answer",
-            scene.generation
-        ));
+    let id = Id {
+        kind,
+        number,
+        generation: found.generation,
+    };
+    match names::no_such_id(scene, id) {
+        Some(why) => Err(why),
+        None => Ok(found),
     }
-    Ok(found)
 }
 
 fn target_text(scene: &Scene, target: &Target) -> String {
@@ -1180,10 +1190,10 @@ async fn apply_layout(
 
     // Only what had an effect: an agent believes "marked: …" more than the line above it.
     let done = |names: &[String]| -> Option<String> {
-        let found: Vec<&str> = names
+        let found: Vec<String> = names
             .iter()
             .filter(|n| !unknown.contains(n))
-            .map(String::as_str)
+            .map(|n| scene.as_ref().map_or(n.clone(), |s| names::shown(s, n)))
             .collect();
         (!found.is_empty()).then(|| found.join(", "))
     };

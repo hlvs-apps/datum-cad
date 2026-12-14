@@ -48,7 +48,7 @@ pub use session::Claim;
 #[cfg_attr(not(feature = "occt"), allow(unused_imports))]
 pub use host::host_configure;
 /// What a name in a layout means, for every other place that takes such names.
-pub(crate) use layout::select;
+pub(crate) use layout::{select, Id, IdKind};
 pub use log::log_to_file;
 pub use sources::Sources;
 
@@ -83,11 +83,40 @@ impl SessionConfig {
     }
 }
 
+/// Why a session did not start. `Display` says what went wrong, not what to do about it.
+#[derive(Debug)]
+pub enum StartError {
+    Listen {
+        at: SocketAddr,
+        why: std::io::Error,
+    },
+    /// No temporary folder for what the builds write.
+    Files(std::io::Error),
+    Other(std::io::Error),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartError::Listen { at, why } => write!(f, "cannot listen on {at}: {why}"),
+            StartError::Files(why) => write!(
+                f,
+                "cannot make a folder for the builds' files in {}: {why}",
+                std::env::temp_dir().display()
+            ),
+            StartError::Other(why) => write!(f, "{why}"),
+        }
+    }
+}
+
 /// Start a session: bind the address, serve the page. No design is open yet. Needs a tokio
 /// runtime, which must outlive the session; end it with [`SessionHandle::shutdown`].
-pub async fn start(cfg: SessionConfig) -> std::io::Result<SessionHandle> {
-    let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
-    let address = listener.local_addr()?;
+pub async fn start(cfg: SessionConfig) -> Result<SessionHandle, StartError> {
+    let listen = |why| StartError::Listen { at: cfg.bind, why };
+    let listener = tokio::net::TcpListener::bind(cfg.bind)
+        .await
+        .map_err(listen)?;
+    let address = listener.local_addr().map_err(listen)?;
     let (cmds, queue) = tokio::sync::mpsc::unbounded_channel();
     let session = session::Session::new(cfg, cmds.clone())?;
     let handle = SessionHandle::new(address, cmds, session.unread());

@@ -1,16 +1,106 @@
-//! The agent's layout: names and source lines, resolved to the nodes of one scene.
+//! The agent's layout: names, source lines and ids, resolved to the nodes of one scene.
+
+use std::collections::BTreeMap;
 
 use datum_view_proto::{CameraSpec, ChainStep, Layout, Node, NodeRole, Scene, SourceRef};
 
 use super::handle::{CameraRequest, LayoutRequest};
 
+/// An id from an earlier answer, `node:7@3`: node 7 of build 3.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Id {
+    pub kind: IdKind,
+    pub number: u32,
+    /// Left out by whoever wrote it, when `None`.
+    pub generation: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IdKind {
+    Face,
+    Edge,
+    Node,
+}
+
+impl Id {
+    /// `None` when `word` does not look like an id at all.
+    pub fn parse(word: &str) -> Option<Id> {
+        let (kind, rest) = word.split_once(':')?;
+        let kind = match kind {
+            "face" => IdKind::Face,
+            "edge" => IdKind::Edge,
+            "node" => IdKind::Node,
+            _ => return None,
+        };
+        let (number, build) = match rest.split_once('@') {
+            Some((number, build)) => (number, Some(build)),
+            None => (rest, None),
+        };
+        Some(Id {
+            kind,
+            number: number.parse().ok()?,
+            generation: build.and_then(|b| b.parse().ok()),
+        })
+    }
+
+    /// The node a layout acts on: a face stands for the step that made it. `None` for an id of
+    /// another build, and for an edge, which no step has to itself.
+    fn node(self, scene: &Scene) -> Option<u32> {
+        if self.generation != Some(scene.generation) {
+            return None;
+        }
+        match self.kind {
+            IdKind::Node => ((self.number as usize) < scene.nodes.len()).then_some(self.number),
+            IdKind::Face => scene.faces.get(self.number as usize).map(|f| f.node),
+            IdKind::Edge => None,
+        }
+    }
+}
+
+/// What the ids of a layout stand for, by [`Scene::keys`]: the numbers are good for one build
+/// and the layout stays for all that follow.
+pub(super) type Ids = BTreeMap<String, String>;
+
+/// The ids in `request` that are `scene`'s.
+pub(super) fn ids(request: &LayoutRequest, scene: &Scene) -> Ids {
+    let fit: &[String] = match &request.camera {
+        Some(CameraRequest::Named { fit, .. }) => fit,
+        _ => &[],
+    };
+    let names = [&request.hide[..], &request.highlight[..], fit].concat();
+    let mut found = names
+        .into_iter()
+        .filter_map(|name| Some((Id::parse(&name)?.node(scene)?, name)))
+        .peekable();
+    if found.peek().is_none() {
+        return Ids::new();
+    }
+    let keys = scene.keys();
+    found
+        .filter_map(|(node, name)| Some((name, keys.get(node as usize)?.clone())))
+        .collect()
+}
+
 /// The layout for this scene and the names that match nothing in it, each once.
-pub(super) fn resolve(request: &LayoutRequest, scene: &Scene) -> (Layout, Vec<String>) {
+pub(super) fn resolve(request: &LayoutRequest, ids: &Ids, scene: &Scene) -> (Layout, Vec<String>) {
+    let keys = if ids.is_empty() {
+        Vec::new()
+    } else {
+        scene.keys()
+    };
+    let find = |name: &String| match ids.get(name) {
+        Some(key) => (0u32..)
+            .zip(&keys)
+            .filter(|(_, k)| *k == key)
+            .map(|(node, _)| node)
+            .collect(),
+        None => select(name, scene),
+    };
     let mut unknown: Vec<String> = Vec::new();
     let mut nodes = |names: &[String]| {
         let mut found: Vec<u32> = Vec::new();
         for name in names {
-            let hits = select(name, scene);
+            let hits = find(name);
             if hits.is_empty() && !unknown.contains(name) {
                 unknown.push(name.clone());
             }
@@ -40,9 +130,13 @@ pub(super) fn resolve(request: &LayoutRequest, scene: &Scene) -> (Layout, Vec<St
 /// The nodes a name means, without those below another hit (a layout acts on whole trees).
 ///
 /// `file.datum:42`: what the builder calls starting on that line make, through helper
-/// functions too; without one there, the innermost call that spans the line. Anything else is
-/// a name: of parts and groups first, of construction steps only when no part has it.
+/// functions too; without one there, the innermost call that spans the line. `node:7@3`,
+/// `face:2@3`: that step, as long as build 3 is the scene. Anything else is a name: of parts
+/// and groups first, of construction steps only when no part has it.
 pub(crate) fn select(name: &str, scene: &Scene) -> Vec<u32> {
+    if let Some(id) = Id::parse(name) {
+        return id.node(scene).into_iter().collect();
+    }
     let pick = |wanted: &dyn Fn(&Node) -> bool| topmost(scene, wanted);
     let first_found = |found: Vec<u32>, otherwise: &dyn Fn() -> Vec<u32>| {
         if found.is_empty() {

@@ -1,6 +1,6 @@
 //! The construction tree: parts, and inside them the steps that made them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use datum_view_proto::{ColorBy, NodeRole, Scene};
 use egui::{vec2, Align2, Key, Rect, Sense, Ui};
@@ -40,36 +40,18 @@ struct Row {
     passing: bool,
 }
 
-/// A name for every node that means the same thing in the next build: the names down to it,
-/// counting equal ones. For keeping what is hidden and what is open.
-pub fn keys(scene: &Scene) -> Vec<String> {
-    let mut seen: BTreeMap<String, u32> = BTreeMap::new();
-    let mut out: Vec<String> = Vec::with_capacity(scene.nodes.len());
-    for n in &scene.nodes {
-        let above = n
-            .parent
-            .and_then(|p| out.get(p as usize))
-            .map_or("", |s| s.as_str());
-        let name = format!("{above}/{}", n.name);
-        let nth = seen.entry(name.clone()).or_default();
-        out.push(format!("{name}#{nth}"));
-        *nth += 1;
-    }
-    out
-}
-
 /// The nodes of `new` that stand where `set` stood in `old`.
 pub fn carried(set: &BTreeSet<u32>, old: &Scene, new: &Scene) -> BTreeSet<u32> {
     if set.is_empty() {
         return BTreeSet::new();
     }
-    let old = keys(old);
+    let old = old.keys();
     let wanted: BTreeSet<&str> = set
         .iter()
         .filter_map(|i| old.get(*i as usize))
         .map(|s| s.as_str())
         .collect();
-    keys(new)
+    new.keys()
         .iter()
         .enumerate()
         .filter(|(_, k)| wanted.contains(k.as_str()))

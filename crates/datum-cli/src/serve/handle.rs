@@ -53,9 +53,10 @@ pub struct Shown {
     pub unknown: Vec<String>,
 }
 
-/// The view the agent wants. Things are named, not numbered: `2101_kopf` (a part or a group),
-/// `bore_hole` (a construction step) or `kopf.datum:42` (what that line makes). The session
-/// remembers the request and resolves it again for every new scene.
+/// The view the agent wants. Things are named `2101_kopf` (a part or a group), `bore_hole` (a
+/// construction step), `kopf.datum:42` (what that line makes) or by an id of the scene on
+/// screen (`node:7@3`). The session remembers the request and resolves it again for every new
+/// scene; an id then means what stands in the same place of the tree.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutRequest {
     /// `None` leaves the user's camera alone. Applied once, not again after every build.

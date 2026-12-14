@@ -11,7 +11,6 @@
 //! dropped.
 
 use std::collections::BTreeMap;
-use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -38,7 +37,7 @@ use super::query::{Desk, Question, Setup};
 use super::render;
 use super::sources::Sources;
 use super::workdir::{GenDir, Workdir};
-use super::SessionConfig;
+use super::{SessionConfig, StartError};
 use crate::display::protocol::RenderSpec;
 
 type Reply<T> = oneshot::Sender<T>;
@@ -219,6 +218,8 @@ struct Running {
 
 struct Wanted {
     request: LayoutRequest,
+    /// What the ids in it stand for in later builds.
+    ids: layout::Ids,
     /// The tabs did not get its camera yet.
     camera_due: bool,
 }
@@ -258,7 +259,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub fn new(cfg: SessionConfig, cmds: mpsc::UnboundedSender<Cmd>) -> io::Result<Self> {
+    pub fn new(cfg: SessionConfig, cmds: mpsc::UnboundedSender<Cmd>) -> Result<Self, StartError> {
         Ok(Session {
             link: if cfg.agent {
                 AgentLink::NotListening
@@ -268,8 +269,8 @@ impl Session {
             unread: watch::Sender::default(),
             cfg,
             cmds,
-            spawner: Spawner::start()?,
-            workdir: Workdir::create()?,
+            spawner: Spawner::start().map_err(StartError::Other)?,
+            workdir: Workdir::create().map_err(StartError::Files)?,
             design: None,
             panel: None,
             status: BuildStatus {
@@ -338,7 +339,9 @@ impl Session {
                 let _ = reply.send(self.build(Trigger::Reload));
             }
             Cmd::SetLayout { request, reply } => {
+                let shown = self.shows.as_ref().map(|s| &*s.scene);
                 self.layout = Some(Wanted {
+                    ids: shown.map_or_else(Default::default, |s| layout::ids(&request, s)),
                     request,
                     camera_due: true,
                 });
@@ -778,7 +781,7 @@ impl Session {
         let (Some(wanted), Some(shows)) = (&mut self.layout, &self.shows) else {
             return (None, Vec::new());
         };
-        let (layout, unknown) = layout::resolve(&wanted.request, &shows.scene);
+        let (layout, unknown) = layout::resolve(&wanted.request, &wanted.ids, &shows.scene);
         tracing::info!(generation = layout.generation, ?unknown, "layout");
         let mut sent = layout.clone();
         if !std::mem::take(&mut wanted.camera_due) {
@@ -918,7 +921,9 @@ impl Session {
         let id = self.next_tab;
         let outbox = Arc::new(Outbox::default());
         let layout = match (&self.layout, &self.shows) {
-            (Some(wanted), Some(shows)) => Some(layout::resolve(&wanted.request, &shows.scene).0),
+            (Some(wanted), Some(shows)) => {
+                Some(layout::resolve(&wanted.request, &wanted.ids, &shows.scene).0)
+            }
             _ => None,
         };
         outbox.put(|w| {

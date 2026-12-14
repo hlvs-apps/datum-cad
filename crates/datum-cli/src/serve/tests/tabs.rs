@@ -359,6 +359,46 @@ async fn the_end_of_the_session_is_the_last_thing_a_tab_hears() {
     assert!(tab.next().await.is_none());
 }
 
+/// An id is good for one build, the layout for all that follow: the thing stays hidden when its
+/// number has changed, and another thing does not take its place.
+#[tokio::test]
+async fn what_an_id_named_stays_hidden_in_later_builds() {
+    let bench = Bench::new().await;
+    let parts = |names: &[&str]| {
+        let mut scene = scene("parts");
+        for name in names {
+            scene.nodes.push(node(None, NodeRole::Part, name, 5));
+        }
+        encode_scene(&scene).unwrap()
+    };
+    let hide = |id: &str| LayoutRequest {
+        hide: vec![id.into()],
+        ..LayoutRequest::default()
+    };
+    bench.put("scene.bin", &parts(&["lid", "box"]));
+    bench.show().await;
+    let result = bench.session.set_layout(hide("node:1@1")).await.unwrap();
+    assert_eq!(result.layout.unwrap().hidden, [1]);
+    assert!(result.unknown.is_empty());
+
+    bench.put("scene.bin", &parts(&["box", "foot", "lid"]));
+    assert!(bench.show().await.unknown.is_empty());
+    let mut tab = Browser::connect(&bench).await;
+    let layout = tab.until(|msg| match msg {
+        ServerMsg::Layout(layout) => Some(layout),
+        _ => None,
+    });
+    assert_eq!(layout.await.hidden, [3]);
+
+    // The thing is gone, so its id stands for nothing; and an old id never did.
+    bench.put("scene.bin", &parts(&["box"]));
+    assert_eq!(bench.show().await.unknown, ["node:1@1"]);
+    for old in ["node:1@1", "node:1@7", "node:9@3", "edge:0@3"] {
+        let result = bench.session.set_layout(hide(old)).await.unwrap();
+        assert_eq!(result.unknown, [old]);
+    }
+}
+
 #[tokio::test]
 async fn a_layout_is_resolved_again_for_every_scene() {
     let bench = Bench::new().await;
