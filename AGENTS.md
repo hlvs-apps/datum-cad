@@ -229,7 +229,8 @@ mean. The first pick is red, the second blue, in every picture; the other steps 
 light, cut material is dark gray, a ring with a cross marks the click, and the text before each
 picture says what every colour is. Only the parts something was selected in are drawn;
 `others = true` draws everything the user saw. The pictures are of the build the user clicked on,
-also after `show`, and can be had until you `reply`.
+also after `show`, and can be had until you `reply`. One answer has at most 8 of them; it says
+what is left out, and `first = 9` gets the next.
 
 Name things by part (`cover`), construction step (`blank`), source line (`plates.datum:16`) or id.
 An id carries its build: `face:7@1` is face 7 of build 1. Ids change with every build and an old

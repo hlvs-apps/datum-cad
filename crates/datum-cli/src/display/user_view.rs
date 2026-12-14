@@ -5,6 +5,7 @@
 //! all of them, also when a rebuild lies between two clicks and it is found again ([`same`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use datum_view_proto::{
@@ -162,20 +163,27 @@ struct Place {
     face: Option<u32>,
 }
 
-/// The pictures of `message`, one per pick in their order, or the one of its view when nothing
-/// was picked. `scenes` has the builds it speaks of, as far as there are any left. `others`:
-/// draw everything the user saw, not only the parts that were picked.
+/// How many pictures there are of a message: one per pick, or the one of its view when nothing
+/// was picked.
+pub(crate) fn count(message: &ViewerMessage) -> usize {
+    message.picks.len().max(1)
+}
+
+/// Those pictures of `message` that are in `which`, counted from 0. `scenes` has the builds it
+/// speaks of, as far as there are any left. `others`: draw everything the user saw, not only the
+/// parts that were picked.
 pub(crate) fn draw(
     message: &ViewerMessage,
     scenes: &BTreeMap<u64, Arc<Scene>>,
     others: bool,
+    which: Range<usize>,
 ) -> Drawn {
     let things = same::things(scenes);
     let picks = &message.picks;
     let views: Vec<(u64, Option<&ViewState>)> = if picks.is_empty() {
         vec![(message.view.generation, Some(&message.view))]
     } else {
-        (picks.iter())
+        (picks.iter().skip(which.start).take(which.len()))
             .map(|p| (p.generation, p.view.as_ref()))
             .collect()
     };
@@ -214,7 +222,7 @@ pub(crate) fn draw(
     }
 
     let colors = Colors::new(shots.iter().flatten(), picks.is_empty());
-    let pictures = (shots.into_iter().zip(0usize..))
+    let pictures = (shots.into_iter().zip(which))
         .map(|(shot, i)| shot.map(|s| s.paint(&colors, picks.get(i))))
         .collect();
     Drawn {
@@ -259,7 +267,7 @@ impl<'a> Shot<'a> {
         picks: Vec<Result<Place, Why>>,
         others: bool,
     ) -> Option<Self> {
-        let view = View::new(state.camera.as_ref()?, size(state.size)?)?;
+        let view = View::new(state.camera.as_ref()?, size(state.size)?);
         let model = Model::new(scene);
         let cut = state.section.as_ref();
         let nodes = scene.nodes.len();
@@ -271,7 +279,8 @@ impl<'a> Shot<'a> {
             }
             out
         };
-        let hidden = below(&|n| state.hidden_nodes.contains(&n));
+        let hidden: BTreeSet<u32> = state.hidden_nodes.iter().copied().collect();
+        let hidden = below(&|n| hidden.contains(&n));
 
         // The pick a node belongs to: of one in the other the inner one, of equal ones the first.
         let mut picked: Vec<Option<usize>> = Vec::with_capacity(nodes);
@@ -661,11 +670,11 @@ pub(crate) fn pick_color(i: usize) -> &'static str {
     PICKS[i % PICKS.len()].0
 }
 
-/// As wide and high in proportion as the user's 3D view.
+/// As wide and high in proportion as the user's 3D view. `None` when that had no room.
 fn size([width, height]: [f64; 2]) -> Option<[usize; 2]> {
     let long = width.max(height);
-    let sane = width >= 1.0 && height >= 1.0 && long.is_finite();
-    sane.then(|| [width, height].map(|s| ((s * LONG / long).round() as usize).max(1)))
+    (width >= 1.0 && height >= 1.0)
+        .then(|| [width, height].map(|s| ((s * LONG / long).round() as usize).max(1)))
 }
 
 /// A ring with a cross, black with a white rim so it shows on every colour. Its middle stays

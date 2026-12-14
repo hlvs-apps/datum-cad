@@ -2,7 +2,7 @@
 
 use datum_view_proto::{
     AgentLink, MessageRecord, MessageState, PickContext, PickScope, PickedNode, ViewerMessage,
-    MAX_MESSAGE_TEXT,
+    MAX_MESSAGE_TEXT, MAX_PICKS,
 };
 use egui::{Key, RichText, Ui};
 
@@ -68,6 +68,8 @@ fn blocked(draft: &Draft, around: &Around) -> Option<String> {
         Some("Write something first".into())
     } else if over > 0 {
         Some(format!("{over} characters too long"))
+    } else if draft.kept.len() + around.selection.picks.len() > MAX_PICKS {
+        Some(format!("At most {MAX_PICKS} things can be selected"))
     } else {
         None
     }

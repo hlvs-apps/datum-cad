@@ -30,16 +30,12 @@ pub(super) struct View {
 }
 
 impl View {
-    /// `None` for a camera that looks nowhere.
-    pub fn new(c: &Camera, size: [usize; 2]) -> Option<View> {
-        let unit = |v: [f64; 3]| {
-            let n = norm(v);
-            (n.is_finite() && n > 1e-12).then(|| v.map(|x| x / n))
-        };
-        let back = unit(sub(c.eye, c.target))?;
-        let right = unit(cross(c.up, back))?;
-        let sane = c.height.is_finite() && c.height > 0.0 && size[0] > 0 && size[1] > 0;
-        sane.then(|| View {
+    /// The camera is one that looks somewhere: `serve::numbers` takes no other.
+    pub fn new(c: &Camera, size: [usize; 2]) -> View {
+        let unit = |v: [f64; 3]| v.map(|x| x / norm(v));
+        let back = unit(sub(c.eye, c.target));
+        let right = unit(cross(c.up, back));
+        View {
             right,
             up: cross(back, right),
             back,
@@ -48,7 +44,7 @@ impl View {
             scale: size[1] as f64 / c.height,
             size,
             shift: [0.0; 2],
-        })
+        }
     }
 
     /// Four more places in every pixel to look at, all in another quarter of its width and of

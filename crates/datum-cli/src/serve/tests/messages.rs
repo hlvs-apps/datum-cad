@@ -2,7 +2,9 @@
 //! the agent at most once and is never lost (I2).
 
 use super::*;
-use datum_view_proto::{AgentLink, MessageState, MAX_MESSAGE_TEXT};
+use datum_view_proto::{
+    AgentLink, Camera, MessageState, SectionPlane, MAX_MESSAGE_TEXT, MAX_PICKS,
+};
 use std::task::Poll;
 
 const NOW: Duration = Duration::ZERO;
@@ -273,6 +275,105 @@ async fn a_repeat_is_ignored_and_a_bad_message_refused() {
         ..message("b", 0)
     };
     assert_eq!(bench.session.send_message(longest).await.unwrap().id, 2);
+}
+
+/// A picture of a view 1e308 points wide would take all memory there is. No number of a page
+/// gets further than the door, and the user is told what is wrong.
+#[tokio::test]
+async fn a_message_with_impossible_numbers_is_refused() {
+    let bench = Bench::new().await;
+    bench.show().await;
+    let view = ViewState {
+        generation: 1,
+        camera: Some(Camera {
+            eye: [0.0, -1e5, 0.0],
+            target: [0.0; 3],
+            up: [0.0, 0.0, 1.0],
+            height: 60.0,
+            perspective: true,
+        }),
+        size: [1200.0, 700.0],
+        section: Some(SectionPlane {
+            normal: [0.0, 1.0, 0.0],
+            offset: 2.0,
+        }),
+        hidden_nodes: vec![0],
+        ..ViewState::default()
+    };
+    let good = || {
+        let mut m = message("good", 1);
+        m.picks[0].view = Some(view.clone());
+        m
+    };
+    type Spoil = fn(&mut ViewerMessage);
+    let spoilt: [(&str, Spoil); 15] = [
+        ("size", |m| m.view.size = [1e308, 1e308]),
+        ("size", |m| {
+            m.picks[0].view.as_mut().unwrap().size = [1e6, 700.0]
+        }),
+        ("size", |m| m.view.size = [-1.0, 700.0]),
+        ("camera", |m| camera(m).height = 0.0),
+        ("camera", |m| camera(m).height = 1e300),
+        ("camera", |m| camera(m).eye = camera(m).target),
+        ("camera", |m| camera(m).up = [0.0, -2.0, 0.0]),
+        ("camera", |m| camera(m).target = [1e200, 0.0, 0.0]),
+        ("cut", |m| {
+            m.picks[0]
+                .view
+                .as_mut()
+                .unwrap()
+                .section
+                .as_mut()
+                .unwrap()
+                .offset = 1e99
+        }),
+        ("cut", |m| {
+            m.picks[0]
+                .view
+                .as_mut()
+                .unwrap()
+                .section
+                .as_mut()
+                .unwrap()
+                .normal = [0.0; 3]
+        }),
+        ("hides", |m| {
+            m.picks[0].view.as_mut().unwrap().hidden_nodes = vec![4_000_000_000]
+        }),
+        ("hides", |m| {
+            m.picks[0].view.as_mut().unwrap().hidden_nodes = vec![0; 1_000_000]
+        }),
+        ("not in build 1", |m| m.picks[0].node = 1),
+        ("not in build 1", |m| m.picks[0].face_index = Some(0)),
+        ("no build 7", |m| m.picks[0].generation = 7),
+    ];
+    fn camera(m: &mut ViewerMessage) -> &mut Camera {
+        m.picks[0].view.as_mut().unwrap().camera.as_mut().unwrap()
+    }
+    for (what, spoil) in spoilt {
+        let mut m = good();
+        spoil(&mut m);
+        match bench.session.send_message(m).await {
+            Err(SessionError::Refused(why)) => assert!(why.contains(what), "{what}: {why}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+    let mut many = good();
+    many.picks = vec![many.picks[0].clone(); MAX_PICKS + 1];
+    let refused = bench.session.send_message(many.clone()).await;
+    assert!(matches!(refused, Err(SessionError::Refused(why)) if why.contains("at most 100")));
+    many.picks.pop();
+    bench.session.send_message(many).await.unwrap();
+
+    // A build that is gone cannot be asked, and nothing is looked up in it either.
+    bench.session.inbox(NOW).await.unwrap().confirm();
+    bench.session.reply(1, "done".into()).await.unwrap();
+    for _ in 2..=3 {
+        bench.show().await;
+    }
+    let mut old = message("old", 1);
+    old.picks[0].node = 1;
+    bench.session.send_message(old).await.unwrap();
 }
 
 /// The agent may ask for what the user saw as long as it has not answered, however often it

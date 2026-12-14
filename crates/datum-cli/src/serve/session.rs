@@ -31,6 +31,7 @@ use super::handle::{
 use super::http::HttpServer;
 use super::layout;
 use super::messages::{Accepted, Messages};
+use super::numbers::{self, Counts};
 use super::outbox::Outbox;
 use super::panel::{PanelState, Reading};
 use super::query::{Desk, Question, Setup};
@@ -228,6 +229,15 @@ struct Shows {
     desk: Option<Desk>,
 }
 
+impl Shows {
+    fn counts(&self) -> Counts {
+        Counts {
+            nodes: self.scene.nodes.len(),
+            faces: self.scene.faces.len(),
+        }
+    }
+}
+
 /// The geometry of a build.
 pub(super) enum Kept {
     /// It is on screen.
@@ -263,7 +273,7 @@ pub(super) struct Session {
     shows: Option<Shows>,
     /// The files of builds that are not on screen any more, but what the user saw of them may
     /// still be asked for ([`Session::forget`]).
-    kept: BTreeMap<u64, Arc<GenDir>>,
+    kept: BTreeMap<u64, (Arc<GenDir>, Counts)>,
     running: Option<Running>,
     /// `show` calls waiting for the running build, with the generation each asked for.
     waiting: Vec<(u64, Reply<Result<Shown, SessionError>>)>,
@@ -446,7 +456,7 @@ impl Session {
                 let shown = self.shows.as_ref().filter(|s| s.generation == generation);
                 let kept = match shown {
                     Some(shows) => Some(Kept::Scene(shows.scene.clone())),
-                    None => self.kept.get(&generation).cloned().map(Kept::Files),
+                    None => (self.kept.get(&generation)).map(|(dir, _)| Kept::Files(dir.clone())),
                 };
                 let _ = reply.send(kept);
             }
@@ -768,7 +778,8 @@ impl Session {
         let Some(shows) = self.shows.take() else {
             return;
         };
-        self.kept.insert(shows.generation, shows.dir);
+        let counts = shows.counts();
+        self.kept.insert(shows.generation, (shows.dir, counts));
         self.forget();
         if let Some(desk) = shows.desk {
             self.reaping.push(desk.retire(why));
@@ -881,6 +892,14 @@ impl Session {
         if !self.cfg.agent {
             let why = "no agent belongs to this viewer, so nobody would read it";
             let _ = reply.send(Err(SessionError::Refused(why.into())));
+            return;
+        }
+        let counts = |generation| match &self.shows {
+            Some(shows) if shows.generation == generation => Some(shows.counts()),
+            _ => self.kept.get(&generation).map(|(_, counts)| *counts),
+        };
+        if let Err(why) = numbers::check(&message, self.status.generation, counts) {
+            let _ = reply.send(Err(SessionError::Refused(why)));
             return;
         }
         let record = match self.messages.accept(message, self.status.shown) {

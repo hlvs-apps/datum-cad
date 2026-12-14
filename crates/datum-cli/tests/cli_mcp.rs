@@ -1158,6 +1158,51 @@ async fn a_build_that_is_being_written_about_has_its_picture() {
     agent.close().await;
 }
 
+/// Thirty pictures would take gigabytes to draw and fill the agent's memory. It gets some, and
+/// hears how to get the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_about_many_things_comes_in_several_answers() {
+    let agent = Agent::new().await;
+    let (mut tab, _) = agent.open().await;
+    // Low, so that they are quick to draw.
+    let view = ViewState {
+        generation: 1,
+        ..seen_from(&sample::scene(), [0.0, 0.0, 1.0], [1000.0, 10.0], false)
+    };
+    let one = PickContext {
+        view: Some(view.clone()),
+        ..pick(1)
+    };
+    tab.send_from("a", "these", vec![one; 10], view).await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let result = agent.call("user_view", json!({"message_id": 1})).await;
+    let said = text(&result);
+    assert!(
+        said.contains("There are 10 pictures; these are 1 to 8. LEFT OUT: the rest, from user_view(message_id = 1, first = 9) on."),
+        "{said}"
+    );
+    let seen = pictures(&result);
+    assert_eq!(seen.len(), 8);
+    assert!(seen[7].said.starts_with("Picture 8 of 10:"));
+    let rest = json!({"message_id": 1, "first": 9});
+    let result = agent.call("user_view", rest).await;
+    assert!(!text(&result).contains("LEFT OUT"), "{}", text(&result));
+    let seen = pictures(&result);
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1]
+        .said
+        .starts_with("Picture 10 of 10: what the user saw when they clicked bore_hole"));
+    for first in [0, 11] {
+        let none = json!({"message_id": 1, "first": first});
+        let why = agent.refused("user_view", none).await;
+        assert!(
+            why.contains("message 1 has 10 pictures, counted from 1"),
+            "{why}"
+        );
+    }
+    agent.close().await;
+}
+
 /// Another design is open and its source has errors: what the user clicked before is not on
 /// screen, and neither is anything else.
 #[tokio::test(flavor = "multi_thread")]

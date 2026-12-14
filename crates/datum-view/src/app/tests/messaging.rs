@@ -304,6 +304,21 @@ fn empty_and_oversized_messages_stay_here() {
 }
 
 #[test]
+fn a_message_about_too_many_things_stays_here() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    rig.type_message("all of these");
+    let pick = rig.app().selection.picks[0].context.clone();
+    rig.h.state_mut().draft.kept = vec![pick; MAX_PICKS];
+    rig.settle();
+    rig.key(egui::Key::Enter);
+    assert!(rig.server.get().sent().is_empty());
+    rig.h.state_mut().draft.kept.pop();
+    rig.key(egui::Key::Enter);
+    assert_eq!(rig.server.get().sent()[0].picks.len(), MAX_PICKS);
+}
+
+#[test]
 fn the_conversation_takes_the_room_it_needs_and_more_on_demand() {
     let mut rig = Rig::ready();
     // Where the 3D view ends, the conversation begins.

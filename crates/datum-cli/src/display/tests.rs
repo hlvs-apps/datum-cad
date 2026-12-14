@@ -33,7 +33,7 @@ use datum_view_proto::{
 use self::demo::{Builder, Outline, Place};
 use super::paint::NOTHING;
 use super::raster::{self, Draw};
-use super::user_view::{draw, Entry, NoPicture, Owner, Seen, Why};
+use super::user_view::{count, draw, Entry, NoPicture, Owner, Seen, Why};
 
 /// As in `viewport/mod.rs`, for `pick.rs`.
 #[derive(Clone, Copy, Debug)]
@@ -161,7 +161,7 @@ fn pictures(m: &ViewerMessage, scenes: &[&Arc<Scene>], others: bool) -> Vec<Seen
     let scenes: BTreeMap<u64, Arc<Scene>> = (scenes.iter())
         .map(|s| (s.generation, (*s).clone()))
         .collect();
-    (draw(m, &scenes, others).pictures.into_iter())
+    (draw(m, &scenes, others, 0..count(m)).pictures.into_iter())
         .map(|p| p.expect("a picture"))
         .collect()
 }
@@ -243,7 +243,7 @@ fn every_pixel_shows_what_a_click_there_would_hit() {
                 let viewer = Viewer::new(&scene, &state);
                 let model = raster::Model::new(&scene);
                 let pixels = size.map(|s| s as usize);
-                let eye = raster::View::new(&state.camera.unwrap(), pixels).unwrap();
+                let eye = raster::View::new(&state.camera.unwrap(), pixels);
                 let is_hidden = |n: u32| hidden.iter().any(|h| scene.is_below(n, *h));
                 let drawn: Vec<Draw> = (scene.faces.iter())
                     .map(|f| {
@@ -597,7 +597,7 @@ fn picks_of_two_builds_are_found_in_each_other() {
         };
         let m = message(vec![bore, lid], after);
         let scenes = BTreeMap::from([(1, old.clone()), (build, new.clone())]);
-        let all = draw(&m, &scenes, false);
+        let all = draw(&m, &scenes, false, 0..2);
         assert_eq!((all.builds, all.not_in_all.len()), (vec![1, build], 0));
         let seen: Vec<Seen> = all.pictures.into_iter().flatten().collect();
         for (picture, build) in seen.iter().zip([1, build]) {
@@ -610,7 +610,7 @@ fn picks_of_two_builds_are_found_in_each_other() {
 
         // The older build is gone: its picture too, and nobody can say where its pick is now.
         let left = BTreeMap::from([(build, new.clone())]);
-        let mut drawn = draw(&m, &left, false).pictures;
+        let mut drawn = draw(&m, &left, false, 0..2).pictures;
         assert_eq!(drawn[0].as_ref().err(), Some(&NoPicture::Gone(1)));
         let second = drawn.remove(1).ok().unwrap();
         assert_eq!(second.missing, [(0, Why::Gone(1))]);
@@ -632,22 +632,18 @@ fn a_message_about_nothing_shows_the_view_at_send() {
     );
 
     let nothing = message(vec![], ViewState::default());
-    let drawn = draw(&nothing, &BTreeMap::new(), false).pictures;
+    let drawn = draw(&nothing, &BTreeMap::new(), false, 0..1).pictures;
     assert_eq!(drawn[0].as_ref().err(), Some(&NoPicture::Empty));
 }
 
-/// Numbers that came over the wire and mean nothing are no reason to fall over.
+/// The 3D view may have had no room in the window, and a number that is not there finds nothing.
 #[test]
-fn nonsense_from_the_page_is_survived() {
+fn a_view_of_nothing_and_a_pick_of_nothing_are_survived() {
     let scene = covered_plate(1);
     let good = view(&scene, [1.0, -1.0, 1.0], [800.0, 600.0], true);
     let broken = [
         ViewState {
             size: [0.0, 5.0],
-            ..good.clone()
-        },
-        ViewState {
-            size: [f64::NAN, 5.0],
             ..good.clone()
         },
         ViewState {
@@ -657,7 +653,7 @@ fn nonsense_from_the_page_is_survived() {
     ];
     for state in broken {
         let m = message(vec![], state);
-        let drawn = draw(&m, &BTreeMap::from([(1, scene.clone())]), false).pictures;
+        let drawn = draw(&m, &BTreeMap::from([(1, scene.clone())]), false, 0..1).pictures;
         assert_eq!(drawn[0].as_ref().err(), Some(&NoPicture::Empty));
     }
     let mut pick = chosen(&scene, 9999, PickScope::Face, &good);

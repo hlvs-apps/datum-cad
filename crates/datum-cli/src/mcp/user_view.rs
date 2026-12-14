@@ -1,6 +1,7 @@
 //! `user_view`: the pictures of what the user saw, each with a text that says all of it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use datum_view_proto::{MessageRecord, NodeRole, PickContext, PickScope, Scene};
@@ -9,25 +10,44 @@ use serde_json::{json, Value};
 use super::names::{face_id, node_id};
 use super::text;
 use super::tools::{share, Picture, Reply};
-use crate::display::user_view::{draw, pick_color, Drawn, Entry, NoPicture, Owner, Seen, Why};
+use crate::display::user_view::{
+    count, draw, pick_color, Drawn, Entry, NoPicture, Owner, Seen, Why,
+};
 
 /// So many colours are explained, as for `render`.
 const LISTED: usize = 40;
 
-/// The answer about message `record`. `scenes`: the builds it is about, as far as they are
-/// still there. `now`: the build on screen.
+/// So many pictures are in one answer.
+const MOST: usize = 8;
+
+/// The pictures one answer has, counted from 0, when the agent asks for them from `first` on.
+pub fn which(record: &MessageRecord, first: Option<usize>) -> Result<Range<usize>, String> {
+    let count = count(&record.message);
+    let first = first.unwrap_or(1);
+    if !(1..=count).contains(&first) {
+        return Err(format!(
+            "message {} has {count} pictures, counted from 1: there is no picture {first}",
+            record.id
+        ));
+    }
+    Ok(first - 1..count.min(first - 1 + MOST))
+}
+
+/// The answer about message `record`, with the pictures `which`. `scenes`: the builds it is
+/// about, as far as they are still there. `now`: the build on screen.
 pub fn reply(
     record: &MessageRecord,
     scenes: &BTreeMap<u64, Arc<Scene>>,
     others: bool,
+    which: Range<usize>,
     now: Option<u64>,
 ) -> Result<Reply, String> {
     let m = &record.message;
-    let all = draw(m, scenes, others);
+    let count = count(m);
+    let all = draw(m, scenes, others, which.clone());
     let alike = same_colours(&all, scenes);
     let drawn = all.pictures;
-    let count = drawn.len();
-    if drawn.iter().all(Result::is_err) {
+    if drawn.iter().all(Result::is_err) && drawn.len() == count {
         let why: Vec<NoPicture> = drawn.into_iter().filter_map(Result::err).collect();
         return Err(none_at_all(record, &why));
     }
@@ -42,6 +62,20 @@ pub fn reply(
              it is said at the first one that shows it."
         ),
     });
+    if which.len() < count {
+        head.push_str(&format!(
+            " There are {count} pictures; these are {} to {}.",
+            which.start + 1,
+            which.end
+        ));
+        if which.end < count {
+            head.push_str(&format!(
+                " LEFT OUT: the rest, from user_view(message_id = {}, first = {}) on.",
+                record.id,
+                which.end + 1
+            ));
+        }
+    }
     if !m.picks.is_empty() {
         head.push_str(&if others {
             " Everything they saw is drawn.".to_string()
@@ -56,7 +90,7 @@ pub fn reply(
     let mut data = Vec::new();
     let mut pictures = Vec::new();
     let mut told = BTreeSet::new();
-    for (i, drawn) in drawn.into_iter().enumerate() {
+    for (i, drawn) in which.zip(drawn) {
         let (said, facts) = match &drawn {
             Ok(seen) => (
                 picture_text(&m.picks, i, count, seen, now, &mut told),
@@ -76,7 +110,12 @@ pub fn reply(
         };
         pictures.push(Picture { text: said, png });
     }
-    let data = json!({"message_id": record.id, "others": others, "pictures": data});
+    let data = json!({
+        "message_id": record.id,
+        "others": others,
+        "pictures_in_all": count,
+        "pictures": data,
+    });
     let mut reply = Reply::ok(head, data);
     reply.pictures = pictures;
     Ok(reply)

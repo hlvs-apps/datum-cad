@@ -148,8 +148,9 @@ fn tool_list() -> Vec<Tool> {
              click. The text before each picture says what every colour is, with its source line. \
              By default only the parts something was selected in are drawn; with others = true \
              also everything around them. The pictures are of the build the user clicked on, also \
-             after you have called show; they are kept until you reply. Sizes are not to be read \
-             off them: use measure.",
+             after you have called show; they are kept until you reply. One answer has at most 8; \
+             it says what is left out and how to get it. Sizes are not to be read off them: use \
+             measure.",
             true,
         ),
         tool::<LookupArgs>(

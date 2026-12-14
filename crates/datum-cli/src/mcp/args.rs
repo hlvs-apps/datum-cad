@@ -284,6 +284,10 @@ pub struct UserViewArgs {
     /// hidden stays hidden.
     #[serde(default)]
     pub others: bool,
+    /// The first picture you want, counted from 1. Only for a message about more things than
+    /// one answer has pictures: the answer says which are left.
+    #[serde(default)]
+    pub first: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
