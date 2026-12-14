@@ -390,28 +390,34 @@ fn the_position_is_moved_by_typing_not_by_a_visit() {
     let mut rig = Rig::ready();
     rig.key(egui::Key::S);
     pull(&mut rig, 50.12345, PullStep::LetGo);
-    let enter = |rig: &mut Rig, text: Option<&str>| {
+    let enter = |rig: &mut Rig, text: Option<&str>, key| {
         let at = rig.h.get_by_label("Section position").rect().center();
         rig.point_at(at);
         rig.mouse_click(at);
         if let Some(text) = text {
-            rig.h
-                .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-            rig.settle();
-            rig.h.event(egui::Event::Text(text.into()));
+            rig.type_over(text);
         }
-        rig.key(egui::Key::Enter);
+        rig.key(key);
         (plane(rig).offset.abs(), rig.app().section.by_hand)
     };
-    assert_eq!(enter(&mut rig, None), (50.12345, true));
-    assert_eq!(enter(&mut rig, Some("30,125 mm")), (30.125, false));
-    assert_eq!(enter(&mut rig, None), (30.125, false));
+    use egui::Key::{Enter, Escape, Tab};
+    for key in [Enter, Tab, Escape] {
+        assert_eq!(enter(&mut rig, None, key), (50.12345, true), "{key:?}");
+    }
+    assert_eq!(enter(&mut rig, Some("30"), Escape), (50.12345, true));
+    // That the user took something back says nothing about the next visit.
+    assert_eq!(enter(&mut rig, None, Enter), (50.12345, true));
+    // The number it seemed to have already is a number all the same.
+    assert_eq!(enter(&mut rig, Some("50.12"), Enter), (50.12, false));
+    assert_eq!(enter(&mut rig, Some("30,125 mm"), Enter), (30.125, false));
+    assert_eq!(enter(&mut rig, None, Enter), (30.125, false));
     let rail = rig.h.get_by_label("Where the section is").rect();
     rig.mouse_click(rail.center());
     assert!(rig.app().section.by_hand);
-    // The number it has already is a number all the same.
-    pull(&mut rig, 50.0, PullStep::LetGo);
-    assert_eq!(enter(&mut rig, Some("50")), (50.0, false));
+    for (text, key) in [("50", Enter), ("50.00", Tab)] {
+        pull(&mut rig, 50.0, PullStep::LetGo);
+        assert_eq!(enter(&mut rig, Some(text), key), (50.0, false), "{text}");
+    }
     // Another cut is another place.
     rig.click("Cut across Y");
     assert!(!rig.app().section.by_hand);

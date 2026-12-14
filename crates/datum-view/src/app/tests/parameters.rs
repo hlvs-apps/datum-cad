@@ -242,10 +242,7 @@ fn type_into(rig: &mut Rig, name: &str, text: Option<&str>, key: egui::Key) {
     rig.point_at(at);
     rig.mouse_click(at);
     if let Some(text) = text {
-        rig.h
-            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        rig.settle();
-        rig.h.event(egui::Event::Text(text.into()));
+        rig.type_over(text);
     }
     rig.key(key);
 }
@@ -271,6 +268,8 @@ fn a_field_that_is_only_visited_changes_nothing() {
                 formula: value.map(|_| "width / 3".into()),
                 ..params().rows[1].clone()
             });
+            // Nor does what was typed and taken back, for this visit and the next.
+            type_into(&mut rig, "bore_d", Some("7"), egui::Key::Escape);
             type_into(&mut rig, "bore_d", None, key);
             let sent = rig.server.get().pins();
             assert!(sent.is_empty(), "{value:?} {key:?}: {sent:?}");
@@ -289,8 +288,12 @@ fn a_typed_number_is_sent_as_it_was_typed() {
         // What is wrong with these the server says.
         ("Count", "", Some(4.0), "2.5", "2.5"),
         ("Length", "mm", Some(6.0), "nan", "nan"),
-        // The number it has now, but from now on held.
+        // The number the field shows, but from now on held, and only with the digits one sees.
         ("Length", "mm", Some(6.0), "6", "6mm"),
+        ("Length", "mm", Some(6.0), "6.0", "6mm"),
+        ("Length", "mm", Some(33.4), "33.4", "33.4mm"),
+        ("Length", "mm", Some(33333.3333), "33333.3", "33333.3mm"),
+        ("Count", "", Some(4.0), "4", "4"),
         // Needed and without a value, so there is nothing to see in the field.
         ("Length", "mm", None, "0", "0mm"),
         ("Count", "", None, "0", "0"),
@@ -299,8 +302,13 @@ fn a_typed_number_is_sent_as_it_was_typed() {
             dimension: dimension.into(),
             unit: unit.into(),
             value,
+            formula: value.map(|_| "width / 3".into()),
             ..params().rows[1].clone()
         });
+        let before = rig
+            .h
+            .get_by_role_and_label(egui::accesskit::Role::SpinButton, "bore_d");
+        eprintln!("{:?}", before.value());
         type_into(&mut rig, "bore_d", Some(text), egui::Key::Enter);
         let sent = rig.server.get().pins();
         let wanted = pins(&[("bore_d", pin), ("width", "120mm")]);

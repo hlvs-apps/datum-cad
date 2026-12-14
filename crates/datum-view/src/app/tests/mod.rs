@@ -145,6 +145,17 @@ impl Rig {
         self.settle();
     }
 
+    /// Type over what stands in the field one is in, a key at a time.
+    fn type_over(&mut self, text: &str) {
+        self.h
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.settle();
+        for c in text.chars() {
+            self.h.event(egui::Event::Text(c.into()));
+            self.settle();
+        }
+    }
+
     fn type_message(&mut self, text: &str) {
         self.h.get_by_label("Message to the agent").focus();
         self.h.step();
