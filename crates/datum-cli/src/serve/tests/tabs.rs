@@ -2,8 +2,8 @@
 
 use super::*;
 use datum_view_proto::{
-    decode_scene, AgentLink, CameraSpec, ClientMsg, ColorBy, MessageState, NamedView, ServerMsg,
-    MAX_CLIENT_FRAME, PROTO_VERSION,
+    decode_scene, AgentLink, Answer, CameraSpec, ClientMsg, ColorBy, MessageState, NamedView,
+    QueryError, ServerMsg, MAX_CLIENT_FRAME, PROTO_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -392,6 +392,56 @@ async fn a_tab_is_told_about_frames_that_cannot_be_taken() {
         _ => None,
     })
     .await;
+}
+
+/// What a closed tab had asked must not stand before the questions of the others, and one tab
+/// cannot fill the queue without end.
+#[tokio::test]
+async fn the_questions_of_a_tab_have_a_limit_and_go_with_it() {
+    use crate::serve::http::MOST_QUESTIONS;
+    let bench = Bench::new().await;
+    bench.show().await;
+    let gate = bench.pause_point("gate");
+    bench.query("answer meet gate");
+    let mut greedy = Browser::connect(&bench).await;
+    let most = MOST_QUESTIONS as u64;
+    let ask = |request| ClientMsg::Query {
+        request,
+        generation: 1,
+        query: measure(),
+    };
+    let answer = |msg| match msg {
+        ServerMsg::Answer { request, result } => Some((request, result)),
+        _ => None,
+    };
+    for request in 0..=most {
+        greedy.say(&ask(request)).await;
+    }
+    // Only the one too many is answered, at once: the child is still at the first.
+    let held = gate.reached().await;
+    match greedy.until(answer).await {
+        (request, Err(QueryError::Kernel { why })) => {
+            assert!(request == most && why.contains("1000 questions"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    held.release();
+    assert!(matches!(greedy.until(answer).await, (0, Ok(_))));
+    greedy.say(&ask(most + 1)).await;
+    let held = gate.reached().await;
+
+    bench.query("read -r line; echo \"$line\" >> \"$here/heard\"; \
+                 echo '{\"request\":1,\"result\":{\"Ok\":{\"answer\":\"measure\",\"distance\":7}}}'; \
+                 cat > /dev/null");
+    drop(greedy);
+    let mut other = Browser::connect(&bench).await;
+    other.say(&ask(1)).await;
+    match other.until(answer).await {
+        (1, Ok(Answer::Measure(m))) => assert_eq!(m.distance, Some(7.0)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(bench.read("heard").lines().count(), 1);
+    drop(held);
 }
 
 #[tokio::test]
