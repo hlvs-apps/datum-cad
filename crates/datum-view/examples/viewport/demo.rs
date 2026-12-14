@@ -1,6 +1,7 @@
 //! A made-up scene: a shaft with a wheel in two bearing blocks on a base plate. Also the
 //! builder for small scenes in the tests, so it is honest geometry: closed solids, outward
-//! normals, one face per surface, smooth edges where surfaces run into each other.
+//! normals, one face per surface with its exact curves, smooth edges where surfaces run into each
+//! other.
 
 #![allow(dead_code)]
 
@@ -229,20 +230,39 @@ impl Builder {
                     .sqrt()
             })
             .sum();
+        let curve = if points.len() == 2 {
+            Curve::Line {
+                direction: std::array::from_fn(|k| (points[1][k] - points[0][k]) / length),
+            }
+        } else {
+            Curve::Other { name: "arc".into() }
+        };
+        let ends = [points[0], points[points.len() - 1]];
+        self.scene.mesh.edge_ends.push(ends);
         self.scene.edges.push(Edge {
-            curve: if points.len() == 2 {
-                Curve::Line {
-                    direction: std::array::from_fn(|k| (points[1][k] - points[0][k]) / length),
-                }
-            } else {
-                Curve::Other { name: "arc".into() }
-            },
+            curve,
             length,
             points: first,
             count: points.len() as u32,
             faces: faces.to_vec(),
             smooth,
         });
+    }
+
+    /// The last edge is an arc by `deg` about this axis through `center`.
+    fn round_edge(&mut self, center: V3, axis: V3, deg: f64) {
+        let Some(e) = self.scene.edges.last_mut() else {
+            return;
+        };
+        let from = self.scene.mesh.edge_ends.last().map_or(center, |e| e[0]);
+        let radius = norm(sub(from, center));
+        e.length = radius * deg.abs().to_radians();
+        e.curve = Curve::Circle {
+            center,
+            axis: axis.map(|x| x * deg.signum()),
+            radius,
+            full: deg.abs() >= 360.0,
+        };
     }
 
     /// A prism over `outer` from z0 to z1 with holes, each with the node that made it. The
@@ -258,14 +278,14 @@ impl Builder {
         let up = |p: V2, z: f64| place.point([p[0], p[1], z]);
         let mut rings: Vec<Vec<V2>> = Vec::new();
         // (edge points at the bottom, at the top, side face) per piece.
-        let mut rims: Vec<(Vec<V3>, Vec<V3>, u32)> = Vec::new();
+        let mut rims: Vec<(Vec<V3>, Vec<V3>, u32, Seg)> = Vec::new();
         let all =
             std::iter::once((node, outer, 1.0)).chain(holes.iter().map(|(n, o)| (*n, o, -1.0)));
         for (n, outline, out) in all {
             let pieces = outline.pieces();
             let mut ring = Vec::new();
             let first = self.scene.faces.len() as u32;
-            for piece in &pieces {
+            for (piece, seg) in pieces.iter().zip(&outline.segs) {
                 ring.extend(piece[..piece.len() - 1].iter().map(|p| p.0));
                 let mut v = Vec::new();
                 for (p, nn) in piece {
@@ -281,24 +301,24 @@ impl Builder {
                         ]
                     })
                     .collect();
-                let surface = if piece.len() == 2 {
-                    Surface::Plane {
+                let surface = match *seg {
+                    Seg::Line(_) => Surface::Plane {
                         origin: v[0].0,
                         normal: v[0].1,
-                    }
-                } else {
-                    Surface::Cylinder {
-                        origin: place.at,
+                    },
+                    Seg::Arc(c, deg) => Surface::Cylinder {
+                        origin: up(c, 0.0),
                         axis: place.z,
-                        radius: 0.0,
-                        internal: out < 0.0,
-                    }
+                        radius: (piece[0].0[0] - c[0]).hypot(piece[0].0[1] - c[1]),
+                        internal: out * deg < 0.0,
+                    },
                 };
                 let f = self.face(n, surface, &v, &tris);
                 rims.push((
                     piece.iter().map(|p| up(p.0, z[0])).collect(),
                     piece.iter().map(|p| up(p.0, z[1])).collect(),
                     f,
+                    *seg,
                 ));
             }
             // Upright edges between the pieces.
@@ -328,8 +348,11 @@ impl Builder {
                 normal,
             };
             let f = self.face(node, surface, &v, &tris);
-            for (bottom, top, side) in &rims {
+            for (bottom, top, side, seg) in &rims {
                 self.edge(if k == 0 { bottom } else { top }, &[*side, f], false);
+                if let Seg::Arc(c, deg) = *seg {
+                    self.round_edge(up(c, level), place.z, deg);
+                }
             }
         }
     }
@@ -345,7 +368,7 @@ impl Builder {
             [r * a.cos(), r * a.sin(), z]
         };
         let mut made: Vec<Option<u32>> = Vec::new();
-        for piece in &pieces {
+        for (piece, seg) in pieces.iter().zip(&profile.segs) {
             if piece.iter().all(|p| p.0[0] < 1e-9) {
                 made.push(None);
                 continue;
@@ -376,9 +399,7 @@ impl Builder {
                     normal: v[0].1,
                 }
             } else {
-                Surface::Other {
-                    name: "revolved".into(),
-                }
+                swept(&place, piece, *seg)
             };
             made.push(Some(self.face(node, surface, &v, &tris)));
         }
@@ -395,6 +416,7 @@ impl Builder {
                 .collect();
             let smooth = n0[0] * n1[0] + n0[1] * n1[1] > 0.999;
             self.edge(&ring, &faces, smooth);
+            self.round_edge(place.point([0.0, 0.0, p[1]]), place.z, 360.0);
         }
     }
 
@@ -453,6 +475,49 @@ fn cross(a: V3, b: V3) -> V3 {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
+}
+
+fn norm(a: V3) -> f64 {
+    a.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+/// What a piece of a profile in (radius, z) sweeps around the body's z.
+fn swept(place: &Place, piece: &[(V2, V2)], seg: Seg) -> Surface {
+    let ([r0, z0], [r1, z1]) = (piece[0].0, piece[piece.len() - 1].0);
+    let internal = piece[0].1[0] < 0.0;
+    match seg {
+        Seg::Line(_) if (r1 - r0).abs() < 1e-12 => Surface::Cylinder {
+            origin: place.at,
+            axis: place.z,
+            radius: r0,
+            internal,
+        },
+        Seg::Line(_) => Surface::Cone {
+            origin: place.point([0.0, 0.0, z0]),
+            axis: place.z,
+            radius: r0,
+            half_angle_deg: ((r1 - r0) / (z1 - z0)).atan().to_degrees(),
+            internal,
+        },
+        Seg::Arc([r, z], _) => {
+            let minor_radius = (r0 - r).hypot(z0 - z);
+            let center = place.point([0.0, 0.0, z]);
+            if r.abs() < 1e-12 {
+                Surface::Sphere {
+                    center,
+                    radius: minor_radius,
+                    internal,
+                }
+            } else {
+                Surface::Torus {
+                    center,
+                    axis: place.z,
+                    major_radius: r,
+                    minor_radius,
+                }
+            }
+        }
+    }
 }
 
 /// Ear clipping; the rings after the first are holes, all counter-clockwise.
@@ -676,6 +741,7 @@ pub fn field(triangles: usize) -> Scene {
     for i in 0..copies {
         let shift = [(i % side) as f64 * 170.0, (i / side) as f64 * 120.0, 0.0];
         let moved = |p: &[f32; 3]| std::array::from_fn(|k| p[k] + shift[k] as f32);
+        let exact = |p: &V3| -> V3 { std::array::from_fn(|k| p[k] + shift[k]) };
         let nodes = out.nodes.len() as u32;
         let faces = out.faces.len() as u32;
         let points = out.mesh.edge_points.len() as u32;
@@ -691,12 +757,17 @@ pub fn field(triangles: usize) -> Scene {
         out.edges.extend(one.edges.iter().cloned().map(|mut e| {
             e.points += points;
             e.faces.iter_mut().for_each(|f| *f += faces);
+            if let Curve::Circle { center, .. } = &mut e.curve {
+                *center = exact(center);
+            }
             e
         }));
         let m = &mut out.mesh;
         m.positions.extend(one.mesh.positions.iter().map(moved));
         m.normals.extend(&one.mesh.normals);
         m.edge_points.extend(one.mesh.edge_points.iter().map(moved));
+        let ends = one.mesh.edge_ends.iter();
+        m.edge_ends.extend(ends.map(|e| e.map(|p| exact(&p))));
         m.triangles
             .extend(one.mesh.triangles.iter().map(|t| t.map(|v| v + vertices)));
         m.triangle_face

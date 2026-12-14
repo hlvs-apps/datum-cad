@@ -2,8 +2,9 @@
 //!
 //! ```text
 //! u8   PROTO_VERSION
-//! u32  header length, then the header: JSON { "scene": Scene, "counts": [..5] }
+//! u32  header length, then the header: JSON { "scene": Scene, "counts": [..6] }
 //! f32x3 positions · f32x3 normals · u32x3 triangles · u32 triangle_face · f32x3 edge_points
+//! · f64x6 edge_ends
 //! ```
 //!
 //! Little-endian throughout. The same bytes are the display build's output file.
@@ -37,13 +38,13 @@ impl std::error::Error for ProtoError {}
 #[derive(Serialize)]
 struct HeaderOut<'a> {
     scene: &'a Scene,
-    counts: [u32; 5],
+    counts: [u32; 6],
 }
 
 #[derive(Deserialize)]
 struct HeaderIn {
     scene: Scene,
-    counts: [u32; 5],
+    counts: [u32; 6],
 }
 
 /// Encode a scene. Deterministic: equal scenes give equal bytes.
@@ -58,13 +59,15 @@ pub fn encode_scene(scene: &Scene) -> Result<Vec<u8>, ProtoError> {
         count(m.triangles.len())?,
         count(m.triangle_face.len())?,
         count(m.edge_points.len())?,
+        count(m.edge_ends.len())?,
     ];
     let header = serde_json::to_vec(&HeaderOut { scene, counts })
         .map_err(|e| ProtoError::Decode(e.to_string()))?;
     let mut out = Vec::with_capacity(
         5 + header.len()
             + 12 * (m.positions.len() + m.normals.len() + m.triangles.len() + m.edge_points.len())
-            + 4 * m.triangle_face.len(),
+            + 4 * m.triangle_face.len()
+            + 48 * m.edge_ends.len(),
     );
     out.push(PROTO_VERSION);
     out.extend_from_slice(&count(header.len())?.to_le_bytes());
@@ -83,6 +86,9 @@ pub fn encode_scene(scene: &Scene) -> Result<Vec<u8>, ProtoError> {
         out.extend_from_slice(&x.to_le_bytes());
     }
     floats(&mut out, &m.edge_points);
+    for x in m.edge_ends.iter().flatten().flatten() {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
     Ok(out)
 }
 
@@ -101,7 +107,7 @@ pub fn decode_scene(bytes: &[u8]) -> Result<Scene, ProtoError> {
     let header_len = u32::from_le_bytes(r.array()?) as usize;
     let header: HeaderIn = serde_json::from_slice(r.take(header_len)?)
         .map_err(|e| ProtoError::Decode(e.to_string()))?;
-    let [np, nn, nt, nf, ne] = header.counts.map(|c| c as usize);
+    let [np, nn, nt, nf, ne, nx] = header.counts.map(|c| c as usize);
     let mut scene = header.scene;
     scene.mesh = Mesh {
         positions: r.triples(np, f32::from_le_bytes)?,
@@ -109,6 +115,7 @@ pub fn decode_scene(bytes: &[u8]) -> Result<Scene, ProtoError> {
         triangles: r.triples(nt, u32::from_le_bytes)?,
         triangle_face: r.words(nf, u32::from_le_bytes)?,
         edge_points: r.triples(ne, f32::from_le_bytes)?,
+        edge_ends: r.ends(nx)?,
     };
     if !r.0.is_empty() {
         return Err(ProtoError::Decode(format!("{} bytes too many", r.0.len())));
@@ -152,6 +159,9 @@ fn check(s: &Scene) -> Result<(), ProtoError> {
     }) {
         return bad("an edge's points or faces");
     }
+    if m.edge_ends.len() != s.edges.len() {
+        return bad("the number of edge ends");
+    }
     Ok(())
 }
 
@@ -183,6 +193,17 @@ impl<'a> Reader<'a> {
             .iter()
             .map(|b| f(*b))
             .collect())
+    }
+
+    fn ends(&mut self, n: usize) -> Result<Vec<[[f64; 3]; 2]>, ProtoError> {
+        let len = n
+            .checked_mul(48)
+            .ok_or_else(|| ProtoError::Decode("truncated".into()))?;
+        let numbers: Vec<f64> = (self.take(len)?.as_chunks::<8>().0.iter())
+            .map(|b| f64::from_le_bytes(*b))
+            .collect();
+        let points = numbers.as_chunks::<3>().0;
+        Ok(points.as_chunks::<2>().0.to_vec())
     }
 
     fn triples<T: Copy>(

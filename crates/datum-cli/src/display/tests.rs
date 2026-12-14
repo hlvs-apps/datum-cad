@@ -151,6 +151,7 @@ fn message(picks: Vec<PickContext>, view: ViewState) -> ViewerMessage {
         client_id: "a".into(),
         text: "this".into(),
         picks,
+        measurements: vec![],
         view,
     }
 }

@@ -694,6 +694,7 @@ impl Assembling {
         for e in &mesh.edges {
             let points = out.edge_points.len() as u32;
             out.edge_points.extend(e.points.iter().map(single));
+            out.edge_ends.push(e.ends);
             self.scene.edges.push(edge(e, points, first_face));
         }
         Ok(())

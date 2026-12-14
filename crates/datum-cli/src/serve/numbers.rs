@@ -3,7 +3,9 @@
 //! whoever reaches the port can send anything. (Those of an exact query are checked by the
 //! process that answers it, which gets them from the agent too.)
 
-use datum_view_proto::{Camera, SectionPlane, ViewState, ViewerMessage, MAX_PICKS};
+use datum_view_proto::{
+    Camera, SectionPlane, ViewState, ViewerMessage, MAX_MEASUREMENTS, MAX_PICKS,
+};
 
 /// How wide or high a 3D view can be, points.
 const WIDEST: f64 = 100_000.0;
@@ -11,6 +13,9 @@ const WIDEST: f64 = 100_000.0;
 /// Nothing is farther from anything than this, mm. A design is at most 10 km from the origin,
 /// and the camera goes 50 times its size away.
 const FARTHEST: f64 = 1e12;
+
+/// The longest path anybody clicks together.
+const MOST_ENDS: usize = 1000;
 
 /// How many nodes and faces a build has.
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +35,12 @@ pub(super) fn check(
         let many = m.picks.len();
         return Err(format!(
             "{many} things are selected, at most {MAX_PICKS} are allowed"
+        ));
+    }
+    if m.measurements.len() > MAX_MEASUREMENTS {
+        let many = m.measurements.len();
+        return Err(format!(
+            "{many} measurements are attached, at most {MAX_MEASUREMENTS} are allowed"
         ));
     }
     let build = |generation: u64| match generation > newest {
@@ -58,6 +69,15 @@ pub(super) fn check(
                 return Err(format!("a click on build {of} in a view of build {seen}"));
             }
             view(v)?;
+        }
+    }
+    for d in &m.measurements {
+        build(d.generation)?;
+        if d.ends.len() > MOST_ENDS {
+            return Err(format!("a measurement has more than {MOST_ENDS} points"));
+        }
+        if !d.ends.iter().all(|e| e.at.iter().all(near)) {
+            return Err("a point of a measurement is too far away".to_string());
         }
     }
     Ok(())

@@ -237,7 +237,7 @@ fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
     for generation in [1, 2] {
         until(
             &mut link,
-            &|e| matches!(e, LinkEvent::Scene(s) if *s == demo::scene(generation)),
+            &|e| matches!(e, LinkEvent::Scene(s) if **s == demo::scene(generation)),
         );
         assert_eq!(link.state, LinkState::Online);
         assert!(link.send(&ClientMsg::Reload));

@@ -282,7 +282,7 @@ impl ViewerApp {
             match event {
                 LinkEvent::Online => self.resync(),
                 LinkEvent::Msg(m) => self.heard(*m),
-                LinkEvent::Scene(s) => self.new_scene(s),
+                LinkEvent::Scene(s) => self.new_scene(*s),
                 LinkEvent::Lost => self.measure.forget_asked(),
                 LinkEvent::Garbage(why) => self.toasts.add(
                     self.now,
@@ -1240,6 +1240,7 @@ impl ViewerApp {
             client_id: format!("{}-{}", self.instance, self.sent),
             text,
             picks: self.draft.picks(&self.selection),
+            measurements: vec![],
             view: self.view_state(),
         };
         if self.link.send(&ClientMsg::Send(msg.clone())) {

@@ -201,6 +201,9 @@ pub struct Mesh {
     pub triangle_face: Vec<u32>,
     /// All edge polylines, one after another ([`Edge::points`]).
     pub edge_points: Vec<[f32; 3]>,
+    /// Where the curve of each [`Edge`] begins and ends, exactly: what one measures from. An
+    /// arc runs counter-clockwise about its axis from the first to the second.
+    pub edge_ends: Vec<[[f64; 3]; 2]>,
 }
 
 impl Scene {

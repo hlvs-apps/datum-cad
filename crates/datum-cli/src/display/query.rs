@@ -4,12 +4,13 @@
 
 use std::path::Path;
 
-use datum_core::geom::display::{ClosestPoints, SubShape};
+use datum_core::geom::display::{self, ClosestPoints, SubShape};
 use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, PointClass};
 use datum_core::inspect::CurveKind;
 use datum_view_proto::{
     Answer, BBox, Curve, Face, Found, Measurement, NodeRole, PickContext, PickScope, PickedNode,
-    Query, QueryError, Scene, SectionCurve, SectionOutline, SectionPlane, Surface, Target,
+    PointOn, PointRule, Query, QueryError, Scene, SectionCurve, SectionOutline, SectionPlane,
+    Surface, Target,
 };
 
 use super::build::{Body, Built};
@@ -114,6 +115,7 @@ impl Exact {
                 Answer::Lookup(found.swap_remove(0))
             }),
             Query::Section { plane } => self.section(*plane).map(Answer::Section),
+            Query::Point(p) => self.point(p).map(|at| Answer::Point { at }),
         }
         .map_err(|e| QueryError::Kernel { why: e.message })
     }
@@ -191,6 +193,46 @@ impl Exact {
             face_index: Some(face),
             view: None,
         }
+    }
+
+    // -- one exact point -----------------------------------------------------
+
+    /// The point of an edge or a face that one of the mesh stands for.
+    fn point(&mut self, p: &PointOn) -> GeometryResult<[f64; 3]> {
+        near_enough(&p.near)?;
+        let on = match p.on {
+            Target::Face { face } => self.face(face)?,
+            Target::Edge { edge } => self.edge(edge)?,
+            Target::Node { .. } | Target::Point { .. } => {
+                return Err(GeometryError::new("a point lies on an edge or a face"))
+            }
+        };
+        let rule = match p.rule {
+            PointRule::Nearest => {
+                let near = SubShape::Point(p.near);
+                return self.backend.closest_points(on, near).map(|c| c.a);
+            }
+            PointRule::Middle => display::PointRule::Middle,
+            PointRule::OnPlane { plane } => {
+                let (normal, offset) = unit_plane(plane)?;
+                display::PointRule::OnPlane { normal, offset }
+            }
+            PointRule::Foot { from } => {
+                near_enough(&from)?;
+                display::PointRule::Foot { from }
+            }
+            PointRule::FootOnPlane { from, plane } => {
+                near_enough(&from)?;
+                let (normal, offset) = unit_plane(plane)?;
+                display::PointRule::FootOnPlane {
+                    from,
+                    normal,
+                    offset,
+                }
+            }
+            PointRule::Crossing { edge } => display::PointRule::Crossing(self.edge(edge)?),
+        };
+        self.backend.point_on(on, rule, p.near)
     }
 
     // -- measuring -----------------------------------------------------------
@@ -489,12 +531,7 @@ impl Exact {
     }
 
     pub(crate) fn section(&mut self, plane: SectionPlane) -> GeometryResult<SectionOutline> {
-        let length = norm(plane.normal);
-        if !length.is_finite() || length < 1e-12 || !plane.offset.is_finite() {
-            return Err(GeometryError::new("the section plane has no direction"));
-        }
-        let normal = plane.normal.map(|v| v / length);
-        let offset = plane.offset / length;
+        let (normal, offset) = unit_plane(plane)?;
         // The kernel cuts along an axis; any other plane is turned to face +Z first.
         let axis = (0..3).find(|&i| (0..3).all(|k| k == i || normal[k].abs() < PARALLEL));
         let turn = match axis {
@@ -728,6 +765,15 @@ fn near_enough(p: &[f64; 3]) -> GeometryResult<()> {
             "the point is more than {MAX_COORDINATE_MM:e} mm (10 km) from the origin"
         )))
     }
+}
+
+/// The plane with a normal of length 1.
+fn unit_plane(plane: SectionPlane) -> GeometryResult<([f64; 3], f64)> {
+    let length = norm(plane.normal);
+    if !length.is_finite() || length < 1e-12 || !plane.offset.is_finite() {
+        return Err(GeometryError::new("the section plane has no direction"));
+    }
+    Ok((plane.normal.map(|v| v / length), plane.offset / length))
 }
 
 fn at(p: [f64; 3]) -> BBox {

@@ -329,6 +329,7 @@ impl Tab {
             client_id: client_id.into(),
             text: text.into(),
             picks,
+            measurements: vec![],
             view,
         }))
         .await;

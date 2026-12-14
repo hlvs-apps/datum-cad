@@ -98,7 +98,7 @@ pub enum LinkEvent {
     /// The server said hello; its whole state follows.
     Online,
     Msg(Box<ServerMsg>),
-    Scene(Scene),
+    Scene(Box<Scene>),
     Lost,
     /// A frame that makes no sense although the versions agree.
     Garbage(String),
@@ -189,7 +189,7 @@ impl Link {
                 }
                 WireEvent::Text(text) => self.text(&text, &mut out),
                 WireEvent::Binary(bytes) => match decode_scene(&bytes) {
-                    Ok(scene) => out.push(LinkEvent::Scene(scene)),
+                    Ok(scene) => out.push(LinkEvent::Scene(Box::new(scene))),
                     Err(ProtoError::Version { .. }) => self.outdated(),
                     Err(e) => out.push(LinkEvent::Garbage(e.to_string())),
                 },

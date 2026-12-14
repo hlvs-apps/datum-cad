@@ -48,6 +48,7 @@ impl Build {
             faces: vec![face],
             smooth: false,
         });
+        m.edge_ends.push([pts[0], pts[pts.len() - 1]]);
         m.edge_points
             .extend(pts.iter().map(|p| p.map(|x| x as f32)));
     }

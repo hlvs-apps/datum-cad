@@ -55,6 +55,8 @@ fn scene() -> Scene {
             triangles: vec![[0, 1, 2]],
             triangle_face: vec![0],
             edge_points: vec![[0.0; 3], [1.0, 0.0, 0.0]],
+            // More digits than the mesh has.
+            edge_ends: vec![[[0.0, 1.0 / 3.0, -0.1], [1.0, 1.0 / 3.0, 1e4 + 1e-9]]],
         },
     }
 }
@@ -91,6 +93,9 @@ fn a_cut_off_or_inconsistent_frame_is_an_error() {
     assert!(decode_scene(&encode_scene(&s).unwrap()).is_err());
     let mut s = scene();
     s.nodes[1].parent = Some(1);
+    assert!(decode_scene(&encode_scene(&s).unwrap()).is_err());
+    let mut s = scene();
+    s.mesh.edge_ends.clear();
     assert!(decode_scene(&encode_scene(&s).unwrap()).is_err());
 }
 
@@ -139,23 +144,45 @@ fn session_messages_are_json_both_ways() {
             "{text}"
         );
     }
-    let c = ClientMsg::Query {
-        request: 1,
-        generation: 2,
-        query: Query::Measure {
+    let plane = SectionPlane {
+        normal: [0.0, 0.6, 0.8],
+        offset: 1.0 / 3.0,
+    };
+    let point = |rule| {
+        Query::Point(PointOn {
+            on: Target::Edge { edge: 3 },
+            rule,
+            near: [0.1, 1.0 / 7.0, 1e4],
+        })
+    };
+    let from = [1.0 / 3.0; 3];
+    for query in [
+        Query::Measure {
             a: Target::Face { face: 1 },
             b: Some(Target::Point {
                 at: [1.0, 2.0, 3.0],
             }),
         },
-    };
-    let text = serde_json::to_string(&c).unwrap();
-    assert_eq!(serde_json::from_str::<ClientMsg>(&text).unwrap(), c);
+        point(PointRule::Nearest),
+        point(PointRule::Middle),
+        point(PointRule::OnPlane { plane }),
+        point(PointRule::Foot { from }),
+        point(PointRule::FootOnPlane { from, plane }),
+        point(PointRule::Crossing { edge: 9 }),
+    ] {
+        let c = ClientMsg::Query {
+            request: 1,
+            generation: 2,
+            query,
+        };
+        let text = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<ClientMsg>(&text).unwrap(), c);
+    }
 }
 
 /// The views of the clicks are drawn again on the other side, so no digit may be lost.
 #[test]
-fn a_message_arrives_with_the_view_of_every_click() {
+fn a_message_arrives_with_every_view_and_measurement() {
     let view = |x: f64| ViewState {
         generation: 7,
         camera: Some(Camera {
@@ -188,6 +215,38 @@ fn a_message_arrives_with_the_view_of_every_click() {
         client_id: "a".into(),
         text: "align this with that".into(),
         picks: vec![pick(0.1, Some(0)), pick(0.7, None)],
+        measurements: vec![MeasureContext {
+            generation: 6,
+            kind: MeasureKind::Distance,
+            shown: "12.346 mm".into(),
+            value: 12.345_678_9,
+            exact: true,
+            ends: vec![
+                MeasuredEnd {
+                    name: "corner of plate".into(),
+                    snap: Some(SnapKind::End),
+                    at: Some([1.0 / 3.0, 0.0, 0.0]),
+                    on: Some(pick(0.2, Some(3))),
+                    plane: None,
+                },
+                MeasuredEnd {
+                    name: "in free space".into(),
+                    snap: Some(SnapKind::Grid),
+                    at: Some([0.0, 10.0, 4.0]),
+                    on: None,
+                    plane: Some(FreePlane {
+                        name: "Top".into(),
+                        origin: [0.0; 3],
+                        normal: [0.0, 0.0, 1.0],
+                        height: 4.0,
+                    }),
+                },
+            ],
+            numbers: Measurement {
+                delta: Some([0.1, 0.2, 0.3]),
+                ..Default::default()
+            },
+        }],
         view: view(1e9),
     };
     assert_eq!(sent.builds().collect::<Vec<_>>(), [7, 7]);

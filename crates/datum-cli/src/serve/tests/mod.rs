@@ -212,6 +212,7 @@ fn message(id: &str, generation: u64) -> ViewerMessage {
             face_index: None,
             view: None,
         }],
+        measurements: vec![],
         view: ViewState::default(),
     }
 }

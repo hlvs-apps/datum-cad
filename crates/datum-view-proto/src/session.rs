@@ -49,6 +49,8 @@ pub struct ViewerMessage {
     pub text: String,
     /// What was selected, first pick first. "Move this so it aligns with that" has two.
     pub picks: Vec<PickContext>,
+    /// What the user measured and attached: "make this 10 mm".
+    pub measurements: Vec<MeasureContext>,
     /// What the 3D view showed when they pressed Send. What it showed at each click is in the
     /// picks: between two clicks the user turns the model.
     pub view: ViewState,
@@ -82,6 +84,91 @@ pub struct PickContext {
     /// What the 3D view showed at the click, or when the thing was chosen in the tree. `None`
     /// when nobody looked: the kernel found it at a point.
     pub view: Option<ViewState>,
+}
+
+/// A measurement as the user saw it. Like a pick it holds everything there is to say, so a
+/// rebuild cannot change what it was about.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MeasureContext {
+    /// The build it was taken on; 0 for one of an earlier server.
+    pub generation: u64,
+    pub kind: MeasureKind,
+    /// The number the user saw, with its unit (`12.50 mm`).
+    pub shown: String,
+    /// The same number in full, mm or degrees.
+    pub value: f64,
+    /// It comes from the exact geometry. Else from the mesh, or a place was chosen by eye.
+    pub exact: bool,
+    /// What it was taken from, in the order of the clicks.
+    pub ends: Vec<MeasuredEnd>,
+    /// The other numbers.
+    pub numbers: Measurement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasureKind {
+    /// From one point to another.
+    Distance,
+    /// Along several points, one after another.
+    Path,
+    /// Between the lines from the second point to the first and the third.
+    Angle,
+    /// Of whole faces, edges or parts: the smallest distance, or the size of one.
+    Things,
+}
+
+/// One point, or one thing, a measurement was taken from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MeasuredEnd {
+    /// `corner of plate`, `bore wall of bore_hole`, `in free space`.
+    pub name: String,
+    /// What the point was caught by; `None` for a whole thing.
+    pub snap: Option<SnapKind>,
+    pub at: Option<[f64; 3]>,
+    /// What it lies on.
+    pub on: Option<PickContext>,
+    /// For a point in free space: the plane it was chosen on.
+    pub plane: Option<FreePlane>,
+}
+
+/// Where a measured point was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapKind {
+    /// Where an edge begins or ends: a corner.
+    End,
+    /// Where two edges meet, or an edge goes through the cut plane.
+    Intersection,
+    Mid,
+    /// The outermost points of a circle along an axis.
+    Quad,
+    Center,
+    /// The foot of a perpendicular from the point before.
+    Perpendicular,
+    /// Where a line from the point before touches a circle.
+    Tangent,
+    /// Anywhere on an edge.
+    Edge,
+    /// Anywhere on a face.
+    Face,
+    /// Anywhere on a cut surface.
+    Cut,
+    /// A crossing of the grid on the construction plane.
+    Grid,
+    /// In free space, where the user pointed.
+    Free,
+}
+
+/// The construction plane a point in free space was chosen on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FreePlane {
+    /// `Top`, `Front`, …, or `a face`.
+    pub name: String,
+    pub origin: [f64; 3],
+    pub normal: [f64; 3],
+    /// How far the point is above it along the normal, mm.
+    pub height: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +457,35 @@ pub enum Query {
     Lookup { point: [f64; 3] },
     /// The outline a plane cuts.
     Section { plane: SectionPlane },
+    /// The exact point that one found on the mesh stands for.
+    Point(PointOn),
+}
+
+/// Which point of an edge or a face is meant.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PointOn {
+    /// A face or an edge.
+    pub on: Target,
+    pub rule: PointRule,
+    /// About where, from the mesh: of several such points the nearest one is meant.
+    pub near: [f64; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "snake_case")]
+pub enum PointRule {
+    /// Just the nearest.
+    Nearest,
+    /// Half way along an edge.
+    Middle,
+    /// Where an edge goes through the plane, or on the line along which it cuts a face.
+    OnPlane { plane: SectionPlane },
+    /// The foot of a perpendicular from `from`.
+    Foot { from: [f64; 3] },
+    /// The foot of one on the line along which the plane cuts a face.
+    FootOnPlane { from: [f64; 3], plane: SectionPlane },
+    /// Where an edge meets this one.
+    Crossing { edge: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -396,6 +512,7 @@ pub enum Answer {
     Measure(Measurement),
     Lookup(Found),
     Section(SectionOutline),
+    Point { at: [f64; 3] },
 }
 
 /// What is known exactly about a measurement; a field is absent where it has no meaning.
