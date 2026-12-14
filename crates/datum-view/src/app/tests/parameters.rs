@@ -235,22 +235,86 @@ fn a_typed_value_may_lie_beyond_the_slider() {
     assert_eq!(rig.server.get().pins().len(), 1);
 }
 
+/// Click into the field of `name`, type `text` over what is there (or nothing), and leave by `key`.
+fn type_into(rig: &mut Rig, name: &str, text: Option<&str>, key: egui::Key) {
+    let role = egui::accesskit::Role::SpinButton;
+    let at = rig.h.get_by_role_and_label(role, name).rect().center();
+    rig.point_at(at);
+    rig.mouse_click(at);
+    if let Some(text) = text {
+        rig.h
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        rig.settle();
+        rig.h.event(egui::Event::Text(text.into()));
+    }
+    rig.key(key);
+}
+
+/// The panel with another row in the place of `bore_d`.
+fn rig_with(row: ParamRow) -> Rig {
+    let mut rig = rig();
+    let mut p = params();
+    p.rows[1] = row;
+    rig.server.get().set_params(p);
+    rig.settle();
+    rig
+}
+
+/// The field shows fewer digits than the value has. That is no edit, and must not take the place
+/// of a formula.
+#[test]
+fn a_field_that_is_only_visited_changes_nothing() {
+    for value in [Some(100.0 / 3.0), Some(0.1 + 0.2), Some(12.3456789), None] {
+        for key in [egui::Key::Tab, egui::Key::Enter, egui::Key::Escape] {
+            let mut rig = rig_with(ParamRow {
+                value,
+                formula: value.map(|_| "width / 3".into()),
+                ..params().rows[1].clone()
+            });
+            type_into(&mut rig, "bore_d", None, key);
+            let sent = rig.server.get().pins();
+            assert!(sent.is_empty(), "{value:?} {key:?}: {sent:?}");
+            rig.must_say("Parameters (1 set)");
+        }
+    }
+}
+
+#[test]
+fn a_typed_number_is_sent_as_it_was_typed() {
+    for (dimension, unit, value, text, pin) in [
+        ("Length", "mm", Some(6.0), "1.5875", "1.5875mm"),
+        ("Length", "mm", Some(6.0), "0,0004 mm", "0.0004mm"),
+        ("Angle", "deg", Some(2.0), "7.125°", "7.125deg"),
+        ("Force", "N", Some(2.0), "1234.5678", "1234.5678N"),
+        // What is wrong with these the server says.
+        ("Count", "", Some(4.0), "2.5", "2.5"),
+        ("Length", "mm", Some(6.0), "nan", "nan"),
+        // The number it has now, but from now on held.
+        ("Length", "mm", Some(6.0), "6", "6mm"),
+        // Needed and without a value, so there is nothing to see in the field.
+        ("Length", "mm", None, "0", "0mm"),
+        ("Count", "", None, "0", "0"),
+    ] {
+        let mut rig = rig_with(ParamRow {
+            dimension: dimension.into(),
+            unit: unit.into(),
+            value,
+            ..params().rows[1].clone()
+        });
+        type_into(&mut rig, "bore_d", Some(text), egui::Key::Enter);
+        let sent = rig.server.get().pins();
+        let wanted = pins(&[("bore_d", pin), ("width", "120mm")]);
+        assert_eq!(sent, [wanted], "{text}");
+        assert!(!rig.says("needs a value"), "{text}");
+    }
+}
+
 /// What is no number goes to the server, which says in the row what is wrong with it.
 #[test]
 fn a_typed_text_that_is_no_number_is_not_dropped_silently() {
     let mut rig = rig();
-    let role = egui::accesskit::Role::SpinButton;
-    let field = rig.h.get_by_role_and_label(role, "width");
-    let at = field.rect().center();
-    rig.point_at(at);
-    rig.mouse_click(at);
-    rig.h
-        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    rig.settle();
-    rig.h.event(egui::Event::Text("12 bananas".into()));
-    rig.key(egui::Key::Enter);
-    let sent = rig.server.get().pins().pop().unwrap();
-    assert_eq!(sent.get("width").map(|s| s.as_str()), Some("12 bananas"));
+    type_into(&mut rig, "width", Some("12 bananas"), egui::Key::Enter);
+    assert_eq!(rig.server.get().pins(), [pins(&[("width", "12 bananas")])]);
 }
 
 /// Only for parameters: after an edit of the agent the camera stays where the user put it.

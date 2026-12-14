@@ -3,6 +3,7 @@
 //! The server owns the pins. What the user changes is kept here as `wanted` until the server
 //! sends the same pins back, so an answer to an earlier change never undoes a newer one.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use datum_view_proto::{ParamRow, Params};
@@ -75,6 +76,7 @@ impl ParamsPanel {
                     .parse()
                     .ok()
             })
+            .filter(|v: &f64| v.is_finite())
             .or(row.value)
     }
 
@@ -125,7 +127,9 @@ fn typed(text: &str, unit: &str) -> Option<f64> {
     let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     let number = text.strip_suffix(unit).unwrap_or(&text);
     let number = number.strip_suffix('°').unwrap_or(number);
-    number.replace('−', "-").replace(',', ".").parse().ok()
+    let number = number.replace('−', "-").replace(',', ".").parse().ok();
+    // Rust reads `nan` and `inf` as numbers.
+    number.filter(|v: &f64| v.is_finite())
 }
 
 /// The change per pixel of dragging.
@@ -213,9 +217,11 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
     let mut v = panel.value(r).unwrap_or(0.0);
     let before = v;
     let mut done = false;
-    // Typed, but not a number in this unit. The server says what is wrong with it; dropped
-    // silently it would look as if the field were broken.
-    let other = std::cell::RefCell::new(None);
+    // What stands in the field while nobody types, with fewer digits than the value has.
+    let shown = RefCell::new(String::new());
+    // What was typed, as a pin.
+    let entered = RefCell::new(None);
+    let mut dragged = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new(&r.name).color(t.strong));
         if needs {
@@ -237,17 +243,36 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
                 "deg" => "°".into(),
                 u => format!(" {u}"),
             };
+            let format = ui.style().number_formatter.clone();
+            // Half a piece was typed and refused: show that.
+            let whole = r.dimension == "Count" && v.fract() == 0.0;
             let field = egui::DragValue::new(&mut v)
                 .speed(speed(&r.dimension))
                 .suffix(suffix)
+                .custom_formatter(|v, decimals| {
+                    let text = match needs {
+                        // A 0 would look like a value.
+                        true => String::new(),
+                        false => format.format(v, decimals),
+                    };
+                    shown.replace(text.clone());
+                    text
+                })
+                // Also asked when the field was only visited.
                 .custom_parser(|text| {
-                    let number = typed(text, &r.unit);
-                    if number.is_none() && !text.trim().is_empty() {
-                        other.replace(Some(text.trim().to_owned()));
+                    if text == *shown.borrow() || text.trim().is_empty() {
+                        return None;
                     }
+                    let number = typed(text, &r.unit);
+                    entered.replace(Some(match number {
+                        Some(v) => format!("{v}{}", r.unit),
+                        // Not a number in this unit. The server says what is wrong with it;
+                        // dropped silently it would look as if the field were broken.
+                        None => text.trim().to_owned(),
+                    }));
                     number
                 })
-                .max_decimals(if r.dimension == "Count" { 0 } else { 6 })
+                .max_decimals(if whole { 0 } else { 6 })
                 .update_while_editing(false);
             let resp = ui
                 .scope(|ui| {
@@ -259,6 +284,7 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
                 .inner
                 .accessible_name(&r.name)
                 .on_hover_text("Drag to change, click to type");
+            dragged = resp.dragged();
             done |= resp.drag_stopped() || resp.lost_focus();
             if reset.clicked() {
                 panel.edit(p, &r.name, None, now);
@@ -276,15 +302,18 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
         }
         ui.spacing_mut().slider_width = ui.available_width() - 8.0;
         let s = ui.add(slider).accessible_name(format!("{} slider", r.name));
+        dragged |= s.changed();
         done |= s.drag_stopped();
     }
-    if v != before {
-        let text = format!("{}{}", snapped(v, &r.dimension), r.unit);
-        panel.edit(p, &r.name, Some(text), now);
-    }
-    if let Some(text) = other.into_inner() {
-        panel.edit(p, &r.name, Some(text), now);
-        done = true;
+    if let Some(text) = entered.into_inner() {
+        // The field hands over the same text twice, in the frame it is left and in the next.
+        if pin.as_ref() != Some(&text) {
+            panel.edit(p, &r.name, Some(text), now);
+            done = true;
+        }
+    } else if v != before {
+        let v = if dragged { snapped(v, &r.dimension) } else { v };
+        panel.edit(p, &r.name, Some(format!("{v}{}", r.unit)), now);
     }
     if let Some(doc) = &r.doc {
         ui.label(RichText::new(doc.trim()).small().color(t.weak));
@@ -366,6 +395,8 @@ mod tests {
             // What to say about these the server knows.
             ("1cm", "mm", None),
             ("five", "mm", None),
+            ("nan", "mm", None),
+            ("-inf", "", None),
         ] {
             assert_eq!(typed(text, unit), v, "{text}");
         }
