@@ -1090,27 +1090,29 @@ fn the_examples_have_exact_origins_on_every_path() {
     assert!(all.held * 10 > all.exact * 9, "{all:?}");
 }
 
-/// A printed leaf on a base whose other pieces are called like the pieces of a spring: the
-/// node numbers of the designs the leaf is built in fall on them.
-const LEAF: &str = "
+/// Two leaves of one build on a base with a hole. The numbers of the other pieces are those the
+/// pieces of a spring have in the small design it is built in.
+const LEAVES: &str = "
     struct Seat { d: Length }
     fn main() {
         process fdm;
-        let foot = box(8mm, 24mm, 6mm);
-        let floor = move(box(40mm, 24mm, 2mm), 0mm, 0mm, -2mm);
-        let pad_foot = box(10mm, 10mm, 1mm);
+        let foot = box(8mm, 40mm, 6mm);
+        let floor = move(box(40mm, 40mm, 2mm), 0mm, 0mm, -2mm);
         let deck = move(rotate(box(8mm, 8mm, 2mm), 0, 0, 1, 90deg), 48mm, 0mm, -1mm);
         let key = move(box(4mm, 4mm, 15mm), 42mm, 2mm, 0mm);
         let pin = move(cylinder(5mm, 15mm, datum_z()), 35mm, 4mm, 0mm);
         let shoulder = move(cylinder(9mm, 4mm, datum_z()), 35mm, 4mm, 0mm);
-        let leaf = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), 8mm, 16mm, 4mm);
-        let base = fuse(foot, floor, pad_foot, pin, shoulder, deck, key, leaf);
+        let build = printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm);
+        let one = move(build, 8mm, 16mm, 4mm);
+        let two = move(rotate(build, 0, 0, 1, 0deg), 8mm, 32mm, 4mm);
+        let whole = fuse(foot, floor, pin, shoulder, deck, key, one, two);
+        let base = cut(whole, move(cylinder(3mm, 30mm, datum_z()), 4mm, 5mm, -5mm));
         base.material = petg;
         base.print_up = (0, 0, 1);
 
         let bore = move(cylinder(5.5mm, 5mm, datum_z()), 35mm, 4mm, 0mm);
         let slot = move(box(4.5mm, 4.5mm, 5mm), 41.75mm, 1.75mm, 0mm);
-        let pad = cut(cut(move(box(21mm, 20mm, 3mm), 28mm, 0mm, 0mm), bore), slot);
+        let pad = cut(cut(move(box(21mm, 36mm, 3mm), 28mm, 0mm, 0mm), bore), slot);
         let slide_a = provide(base.slide, Seat { d: 5mm }, pin);
         let slide_b = provide(pad.slide, Seat { d: 5.5mm }, bore);
         rail(slide_a, slide_b, 4mm, 4.5mm, 4.5mm);
@@ -1121,9 +1123,10 @@ const LEAF: &str = "
         glue(provide(base.keeper_seat, Seat { d: 5mm }, keeper_seat),
              provide(keeper.mount, Seat { d: 5mm }, keeper_bore));
 
-        let tip = move(cylinder(1mm, 1mm, datum_z()), 38mm, 16mm, 0mm);
-        let bias = leaf_between(leaf, provide(pad.tip, Seat { d: 3mm }, tip));
-        obligation(spring_force(bias) >= 0.15N, fdm);
+        let tip_one = move(cylinder(1mm, 1mm, datum_z()), 38mm, 16mm, 0mm);
+        let tip_two = move(cylinder(1mm, 1mm, datum_z()), 38mm, 32mm, 0mm);
+        leaf_between(one, provide(pad.tip_one, Seat { d: 3mm }, tip_one));
+        leaf_between(two, provide(pad.tip_two, Seat { d: 3mm }, tip_two));
         emit assembly(base, pad, keeper);
     }";
 
@@ -1138,18 +1141,35 @@ fn the_faces_of_a_bent_leaf_name_the_leaf() {
         compile_path(&dir.join(name)).design.expect("compiles")
     };
     for (what, design, bent) in [
-        ("without a stem", example("printed_leaf_spring.datum"), 7),
-        ("with a stem", example("printed_leaf_stem.datum"), 8),
-        ("beside its likes", source(LEAF), 7),
+        (
+            "without a stem",
+            example("printed_leaf_spring.datum"),
+            vec![("~fuse > move_ > fuse > fuse", 7)],
+        ),
+        (
+            "with a stem",
+            example("printed_leaf_stem.datum"),
+            vec![("~fuse > move_ > fuse > fuse", 8)],
+        ),
+        (
+            "two of a kind",
+            source(LEAVES),
+            vec![
+                ("~cut > fuse > move_ > fuse > fuse", 7),
+                ("~cut > fuse > move_ > rotate > fuse > fuse", 7),
+            ],
+        ),
     ] {
         let root = emitted(&design);
         let mut b = plain();
         let parts = shown(&design, &mut b, root).expect("lowers");
-        let vague: Vec<String> = (parts.iter().flat_map(|p| &p.origins))
-            .filter(|o| !o.exact)
-            .map(|o| show(&design, o))
-            .collect();
-        assert_eq!(vague, vec!["~fuse > move_ > fuse > fuse"; bent], "{what}");
+        let mut vague: BTreeMap<String, usize> = BTreeMap::new();
+        for o in parts.iter().flat_map(|p| &p.origins).filter(|o| !o.exact) {
+            *vague.entry(show(&design, o)).or_default() += 1;
+        }
+        let bent: BTreeMap<String, usize> =
+            bent.into_iter().map(|(path, n)| (path.into(), n)).collect();
+        assert_eq!(vague, bent, "{what}");
         for part in &parts {
             let (held, wrong) =
                 held_against_the_geometry(&design, &mut b, part.part, part.handle, &part.placed);
