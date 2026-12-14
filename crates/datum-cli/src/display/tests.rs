@@ -619,6 +619,16 @@ fn picks_of_two_builds_are_found_in_each_other() {
         assert_eq!(drawn[0].as_ref().err(), Some(&NoPicture::Gone(1)));
         let second = drawn.remove(1).ok().unwrap();
         assert_eq!(second.missing, [(0, Why::Gone(1))]);
+
+        // What is there keeps its own colour, and nothing has that of the other.
+        let mut m = m.clone();
+        m.picks[1].scope = PickScope::Part;
+        let second = draw(&m, &left, false, 0..2).pictures.remove(1);
+        let second = second.ok().unwrap();
+        assert_eq!(second.missing, [(0, Why::Gone(1))]);
+        let lid = entry(&second, "lid");
+        assert_eq!((lid.owner, lid.color), (Owner::Pick(1), "blue"));
+        assert!(second.legend.iter().all(|e| e.color != "red"));
     }
 }
 
