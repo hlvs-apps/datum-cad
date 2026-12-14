@@ -95,6 +95,60 @@ fn the_numbers_are_seen_with_and_without_the_side_panel() {
     }
 }
 
+/// Put into the message as an estimate, it gets the exact number when that comes.
+#[test]
+fn an_attached_measurement_takes_the_exact_answer() {
+    let attached = |rig: &Rig| -> Vec<(String, bool)> {
+        let all = rig.app().draft.measured.iter().map(|a| &a.context);
+        all.map(|d| (d.shown.clone(), d.exact)).collect()
+    };
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.hit("plate", 0, "");
+    rig.hit("2102_leg", 0, "");
+    rig.click("Add to message");
+    let estimate = attached(&rig)[0].clone();
+    assert!(!estimate.1 && estimate.0 != "54.00 mm", "{estimate:?}");
+    let view = rig.app().draft.measured[0].context.view.clone();
+    assert!(view.is_some());
+    // Pressed again before and after the answer it is still one.
+    rig.click("Add to message");
+    answer(&mut rig);
+    let exact = ("54.00 mm".to_owned(), true);
+    assert_eq!(attached(&rig), std::slice::from_ref(&exact));
+    rig.click("Add to message");
+    assert_eq!(attached(&rig), std::slice::from_ref(&exact));
+    assert_eq!(rig.app().draft.measured[0].context.view, view);
+
+    // Another one is another one, also when it begins with the same thing.
+    rig.hit("plate", 0, "");
+    rig.h
+        .get_all_by_label("Add to message")
+        .last()
+        .unwrap()
+        .click();
+    rig.settle();
+    rig.hit("2102_leg", 1, "");
+    answer(&mut rig);
+    let both = attached(&rig);
+    assert_eq!((both.len(), &both[0]), (2, &exact));
+    assert!(both[1].0.ends_with("mm²"), "{both:?}");
+
+    // What was taken from a build that is gone stays as it was.
+    rig.type_message("wider");
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.settle();
+    assert_eq!(attached(&rig), both);
+    rig.click("Send");
+    let server = rig.server.get();
+    let sent: Vec<_> = server.sent()[0]
+        .measurements
+        .iter()
+        .map(|d| d.generation)
+        .collect();
+    assert_eq!(sent, [12, 12]);
+}
+
 #[test]
 fn a_late_answer_to_the_first_pick_does_not_pass_for_the_pair() {
     let mut rig = Rig::ready();

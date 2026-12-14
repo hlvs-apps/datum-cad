@@ -66,12 +66,21 @@ impl Picker<'_> {
             node: self.model.scene.faces.get(face as usize)?.node,
             point,
             snap: match snapped {
-                Some(s) if s.corner => Snap::Corner(s.point),
+                Some(s) if s.corner => Snap::Corner(self.true_end(&s)),
                 Some(s) => Snap::Edge(s.edge),
                 None => Snap::Face(face),
             },
             cut,
         })
+    }
+
+    /// Where the curve of the edge ends: the line drawn for it has fewer digits.
+    fn true_end(&self, s: &Snapped) -> Vec3 {
+        let ends = self.model.scene.mesh.edge_ends.get(s.edge as usize);
+        let far = |p: &Vec3| length(sub(*p, s.point));
+        let ends = ends.into_iter().flatten().copied();
+        ends.min_by(|a, b| far(a).total_cmp(&far(b)))
+            .unwrap_or(s.point)
     }
 
     /// The first visible surface, caps included.

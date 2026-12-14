@@ -226,7 +226,7 @@ fn a_section_starts_in_the_middle_of_what_is_selected_and_owns_up_to_missing() {
     let p = plane(&rig).unwrap();
     assert_eq!((p.normal, p.offset), ([0.0, -1.0, 0.0], -40.0));
 
-    rig.h.state_mut().section.move_to(1e4);
+    rig.h.state_mut().section.move_to(1e4, true);
     rig.settle();
     rig.must_say("The plane misses the model");
     rig.key(egui::Key::S);
@@ -280,6 +280,62 @@ fn a_slash_goes_to_the_message_box_on_every_keyboard() {
     assert!(text.is_focused());
     assert_eq!(text.value().as_deref(), Some(""));
     assert!(rig.view.get().views.is_empty());
+}
+
+/// What the agent's camera is framed on has another number in the next build, and is the same.
+#[test]
+fn a_view_framed_on_a_part_is_known_again_in_the_next_build() {
+    let layout = |scene: &Scene, camera: bool| {
+        let leg = demo::node(scene, "2102_leg", 1);
+        Layout {
+            generation: scene.generation,
+            hidden: vec![leg],
+            camera: camera.then(|| CameraSpec::Named {
+                name: NamedView::Top,
+                fit: vec![demo::node(scene, "plate", 0)],
+            }),
+            ..Default::default()
+        }
+    };
+    let mut server = FakeServer::with(demo::scene(12));
+    server.layout = Some(layout(&demo::scene(12), true));
+    let mut rig = Rig::new(server);
+    rig.click("Show all");
+
+    let mut next = demo::scene(13);
+    for node in &mut next.nodes {
+        node.parent = node.parent.map(|p| p + u32::from(p > 0));
+    }
+    next.faces.iter_mut().for_each(|f| f.node += 1);
+    let washer = Node {
+        name: "washer".into(),
+        ..next.nodes[1].clone()
+    };
+    next.nodes.insert(1, washer);
+    rig.server.get().rebuilt(next.clone());
+    rig.server
+        .get()
+        .say(ServerMsg::Layout(layout(&next, false)));
+    rig.settle();
+    rig.server.get().layout = Some(layout(&next, true));
+    rig.server.get().hang_up();
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(rig.server.get().dials, 2);
+    assert!(rig.view.get().look.hidden.is_empty());
+    assert_eq!(rig.view.get().views.len(), 1);
+
+    // Framed on something else it is another view.
+    let mut other = layout(&next, true);
+    let fit = vec![demo::node(&next, "2102_leg", 0)];
+    other.camera = Some(CameraSpec::Named {
+        name: NamedView::Top,
+        fit: fit.clone(),
+    });
+    rig.server.get().say(ServerMsg::Layout(other));
+    rig.settle();
+    assert_eq!(rig.view.get().views.last(), Some(&(NamedView::Top, fit)));
 }
 
 #[test]

@@ -434,7 +434,8 @@ fn trust(ui: &mut Ui, trust: &Trust, waiting: bool) {
         }
         Trust::ByEye => {
             ui.colored_label(t.weak, "by eye").on_hover_text(
-                "You chose a place yourself, on a face, an edge, a cut or in empty space. \
+                "You chose a place yourself, on a face, an edge, a cut or in empty space, or put \
+                     the cut there by hand. \
                      Between the two places the number is exact",
             );
         }

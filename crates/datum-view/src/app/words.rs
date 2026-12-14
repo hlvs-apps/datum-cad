@@ -77,12 +77,14 @@ pub fn replies(n: usize) -> String {
 }
 
 pub fn seconds(s: f64) -> String {
+    // Rounded before it is split, or there are 60 s beside the minutes.
+    let whole = s.round();
     if s < 10.0 {
         format!("{s:.1} s")
-    } else if s < 120.0 {
-        format!("{s:.0} s")
+    } else if whole < 120.0 {
+        format!("{whole} s")
     } else {
-        format!("{:.0} min {:02.0} s", (s / 60.0).floor(), s % 60.0)
+        format!("{} min {:02} s", (whole / 60.0).floor(), whole % 60.0)
     }
 }
 
@@ -168,7 +170,7 @@ pub fn surface_facts(s: &Surface) -> Vec<(&'static str, String)> {
             half_angle_deg,
             ..
         } => vec![
-            ("Opening angle", deg(2.0 * half_angle_deg)),
+            ("Opening angle", deg(2.0 * half_angle_deg.abs())),
             ("Axis along", axis(*a)),
         ],
         Surface::Sphere { radius, .. } => vec![("Diameter", mm(2.0 * radius))],
@@ -299,6 +301,24 @@ mod tests {
         assert_eq!(count(1204553), "1 204 553");
         assert_eq!(seconds(75.4), "75 s");
         assert_eq!(seconds(125.0), "2 min 05 s");
+        assert_eq!(seconds(119.6), "2 min 00 s");
+        assert_eq!(seconds(179.7), "3 min 00 s");
+    }
+
+    /// The sign says which way along its axis a cone narrows, and the axis is shown without one.
+    #[test]
+    fn a_cone_that_narrows_along_its_axis_has_no_negative_angle() {
+        for half_angle_deg in [-22.5, 22.5] {
+            let cone = Surface::Cone {
+                origin: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                radius: 8.0,
+                half_angle_deg,
+                internal: false,
+            };
+            assert_eq!(surface_facts(&cone)[0].1, "45.00°");
+            assert_eq!(cone.short(), "cone 22.5°");
+        }
     }
 
     #[test]

@@ -367,7 +367,15 @@ async fn a_tab_is_told_about_frames_that_cannot_be_taken() {
         ..message("a", 0)
     };
     tab.say(&ClientMsg::Send(empty)).await;
-    assert_eq!(tab.until(failed).await.0, "message");
+    let refused = |msg| match msg {
+        ServerMsg::Refused { client_id, why } => Some((client_id, why)),
+        _ => None,
+    };
+    let (client_id, why) = tab.until(refused).await;
+    assert_eq!(
+        (client_id.as_str(), why.as_str()),
+        ("a", "the text is empty")
+    );
     tab.say(&ClientMsg::SaveParams).await;
     assert_eq!(tab.until(failed).await.0, "save");
 

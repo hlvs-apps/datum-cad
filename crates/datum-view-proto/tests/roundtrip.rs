@@ -88,15 +88,33 @@ fn a_cut_off_or_inconsistent_frame_is_an_error() {
     for n in 0..bytes.len() {
         assert!(decode_scene(&bytes[..n]).is_err(), "{n} bytes");
     }
-    let mut s = scene();
-    s.mesh.triangle_face = vec![9];
-    assert!(decode_scene(&encode_scene(&s).unwrap()).is_err());
-    let mut s = scene();
-    s.nodes[1].parent = Some(1);
-    assert!(decode_scene(&encode_scene(&s).unwrap()).is_err());
-    let mut s = scene();
-    s.mesh.edge_ends.clear();
-    assert!(decode_scene(&encode_scene(&s).unwrap()).is_err());
+    type Break = fn(&mut Scene);
+    let broken: [(&str, Break); 13] = [
+        ("number of normals", |s| s.mesh.normals.truncate(2)),
+        ("number of normals", |s| s.mesh.normals.push([0.0; 3])),
+        ("number of triangle faces", |s| s.mesh.triangle_face.clear()),
+        ("number of triangle faces", |s| {
+            s.mesh.triangle_face.push(0);
+        }),
+        ("triangle's vertex", |s| s.mesh.triangles[0][2] = 3),
+        ("triangle's face", |s| s.mesh.triangle_face[0] = 1),
+        ("face's node", |s| s.faces[0].node = 2),
+        ("node's parent", |s| s.nodes[1].parent = Some(1)),
+        ("node's parent", |s| s.nodes[0].parent = Some(1)),
+        ("edge's points or faces", |s| s.edges[0].count = 3),
+        // Added up in 32 bits, as the browser counts, this is 1.
+        ("edge's points or faces", |s| s.edges[0].points = u32::MAX),
+        ("edge's points or faces", |s| s.edges[0].faces.push(1)),
+        ("number of edge ends", |s| s.mesh.edge_ends.clear()),
+    ];
+    for (what, break_it) in broken {
+        let mut s = scene();
+        break_it(&mut s);
+        match decode_scene(&encode_scene(&s).unwrap()) {
+            Err(ProtoError::Decode(why)) => assert!(why.contains(what), "{what}: {why}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    }
 }
 
 #[test]

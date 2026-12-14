@@ -29,6 +29,7 @@ mod status;
 mod theme;
 mod toasts;
 mod tree;
+mod unsent;
 mod view;
 pub(crate) mod words;
 
@@ -41,14 +42,14 @@ use std::sync::Arc;
 use datum_view_proto::{
     AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MeasureContext,
     MessageRecord, NamedView, Params, PickContext, Scene, SectionPlane, ServerMsg, Target, Trigger,
-    ViewState, ViewerMessage,
+    ViewState, ViewerMessage, MAX_CLIENT_FRAME,
 };
 use egui::{Key, Modifiers, Panel, Rect, Ui};
 
 use self::link::{Link, LinkEvent, LinkState};
 use self::measure::card;
-use self::measure::{Act, Measure};
-use self::messages::Draft;
+use self::measure::{Act, Entry, Measure};
+use self::messages::{Attached, Draft, Refused};
 use self::model_only::ModelOnly;
 use self::panels::{At, Side};
 use self::params::ParamsPanel;
@@ -69,6 +70,9 @@ const NARROW: f32 = 900.0;
 /// A press and release longer than this, in seconds, is not a click any more.
 const CLICK: f64 = 0.8;
 
+/// How the note begins that says why a message stays here.
+const TOO_LARGE: &str = "The message is too large";
+
 /// What is remembered from one visit to the next, by name: what the user scrolls with, how wide
 /// the panels are, which snaps are on, and whether the grid stays.
 const HABITS: [&str; 4] = [
@@ -81,15 +85,22 @@ const HABITS: [&str; 4] = [
 /// The grid stays also while nothing is measured.
 const KEPT: &str = "kept";
 
+/// Seconds since some moment. Not egui's time: that stands still while the tab is hidden.
+type Clock = Box<dyn Fn(&egui::Context) -> f64>;
+
 /// The app, the same in the browser and natively.
 pub struct ViewerApp {
     link: Link,
     view: Box<dyn View3d>,
+    clock: Clock,
 
     // What the server says.
     session: Option<u64>,
     title: String,
     scene: Option<Arc<Scene>>,
+    /// The scene is still the one of an earlier server, until this one has sent its own. This one
+    /// may have a build of that number too.
+    outlived: bool,
     build: Option<BuildStatus>,
     /// When the running build was first heard of.
     build_since: f64,
@@ -129,6 +140,8 @@ pub struct ViewerApp {
     /// Sent and not yet seen in the server's list; sent again after a reconnect, which the
     /// `client_id` makes harmless.
     outbox: Vec<ViewerMessage>,
+    /// What the server did not take and the user has not taken back yet.
+    refused: Vec<Refused>,
     /// What this connection was told by [`ClientMsg::RefersTo`].
     referred: BTreeSet<u64>,
     /// Makes `client_id`s unique among all tabs and page loads.
@@ -178,7 +191,8 @@ struct Arranged {
     highlight: BTreeSet<String>,
     color_by: ColorBy,
     section: Option<SectionPlane>,
-    camera: Option<CameraSpec>,
+    /// And what it is framed on, which the camera itself then does not say.
+    camera: Option<(CameraSpec, BTreeSet<String>)>,
     generation: u64,
 }
 
@@ -216,6 +230,8 @@ enum Action {
     Unmark,
     Copy(String),
     Send,
+    /// Write this refused message again.
+    Correct(usize),
     Reload,
     SetParams(BTreeMap<String, String>),
     ResetParams,
@@ -235,7 +251,8 @@ impl ViewerApp {
         if let Some(gpu) = &cc.wgpu_render_state {
             view.attach_gpu(gpu.clone());
         }
-        let mut app = Self::with(Link::new(server, link::dial()), Box::new(view), instance());
+        let link = Link::new(server, link::dial());
+        let mut app = Self::with(link, Box::new(view), clock(), instance());
         let [scrolling, panels, snaps, grid] = HABITS.map(|name| remember::get(cc, name));
         for (how, name, _) in overlay::SCROLLING {
             if scrolling.as_deref() == Some(name) {
@@ -271,13 +288,15 @@ impl ViewerApp {
         self.view.set_scrolling(how);
     }
 
-    fn with(link: Link, view: Box<dyn View3d>, instance: String) -> Self {
+    fn with(link: Link, view: Box<dyn View3d>, clock: Clock, instance: String) -> Self {
         ViewerApp {
             link,
             view,
+            clock,
             session: None,
             title: String::new(),
             scene: None,
+            outlived: false,
             build: None,
             build_since: 0.0,
             tuned: false,
@@ -301,6 +320,7 @@ impl ViewerApp {
             scrolling: Scrolling::Auto,
             draft: Draft::default(),
             outbox: Vec::new(),
+            refused: Vec::new(),
             referred: BTreeSet::new(),
             instance,
             sent: 0,
@@ -337,7 +357,7 @@ impl ViewerApp {
     // ---- what the server says ------------------------------------------------------------
 
     fn listen(&mut self, ctx: &egui::Context) {
-        self.now = ctx.input(|i| i.time);
+        self.now = (self.clock)(ctx);
         for event in self.link.poll(ctx, self.now) {
             match event {
                 LinkEvent::Online => self.resync(),
@@ -370,11 +390,14 @@ impl ViewerApp {
         let before = self.session.replace(session);
         if before.is_some_and(|old| old != session) {
             self.read.clear();
+            self.outlived = self.scene.is_some();
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             self.draft.kept.iter_mut().for_each(of_earlier_session);
-            self.draft.measured.iter_mut().for_each(measured_earlier);
-            for m in &mut self.outbox {
+            let measured = self.draft.measured.iter_mut().map(|a| &mut a.context);
+            measured.for_each(measured_earlier);
+            let refused = self.refused.iter_mut().map(|r| &mut r.message);
+            for m in self.outbox.iter_mut().chain(refused) {
                 m.picks.iter_mut().for_each(of_earlier_session);
                 m.measurements.iter_mut().for_each(measured_earlier);
                 m.view = ViewState::default();
@@ -384,6 +407,32 @@ impl ViewerApp {
             for m in &self.outbox {
                 self.link.send(&ClientMsg::Send(m.clone()));
             }
+        }
+    }
+
+    /// What is in the message says what its result says now.
+    fn measured_better(&mut self) {
+        let Some(scene) = self.scene.as_ref().filter(|_| !self.outlived) else {
+            return;
+        };
+        for a in &mut self.draft.measured {
+            let is_it = |e: &Entry| a.entry == Some(e.id());
+            let i = self.measure.entries.iter().position(is_it);
+            if let Some(m) = i.and_then(|i| self.measure.context(scene, i)) {
+                let view = a.context.view.take();
+                a.context = MeasureContext { view, ..m };
+            }
+        }
+    }
+
+    /// Say of what was picked and measured on a scene of an earlier server that it is of one.
+    fn date_back(&mut self) {
+        if self.outlived {
+            let picked = self.selection.picks.iter_mut().map(|p| &mut p.context);
+            let kept = self.draft.kept.iter_mut();
+            picked.chain(kept).for_each(of_earlier_session);
+            let measured = self.draft.measured.iter_mut().map(|a| &mut a.context);
+            measured.for_each(measured_earlier);
         }
     }
 
@@ -423,6 +472,7 @@ impl ViewerApp {
             ServerMsg::Answer { request, result } => {
                 if let Some(scene) = &self.scene {
                     self.measure.answer(scene, request, result);
+                    self.measured_better();
                 }
             }
             ServerMsg::Params { params } => {
@@ -437,26 +487,43 @@ impl ViewerApp {
                     .add(self.now, Tone::Good, format!("Saved to {path}"));
             }
             ServerMsg::Failed { what, why } => self.failed(&what, &why),
+            ServerMsg::Refused { client_id, why } => self.refused(&client_id, why),
         }
+    }
+
+    /// A message was not taken. Its words go back where they can be corrected, or, when the next
+    /// ones are there already, into the conversation.
+    fn refused(&mut self, client_id: &str, why: String) {
+        self.toasts.add(
+            self.now,
+            Tone::Bad,
+            format!("The message was not taken: {why}"),
+        );
+        let Some(i) = self.outbox.iter().position(|m| m.client_id == client_id) else {
+            return;
+        };
+        let message = self.outbox.remove(i);
+        if self.draft.is_free() {
+            self.take_back(message);
+        } else {
+            self.refused.push(Refused { message, why });
+            self.only.line = self.only.on;
+            self.only.talk = self.only.on;
+        }
+    }
+
+    /// What was sent is the draft again.
+    fn take_back(&mut self, message: ViewerMessage) {
+        self.draft.text = message.text;
+        self.draft.kept = message.picks;
+        let measured = message.measurements.into_iter();
+        self.draft.measured = measured.map(Attached::alone).collect();
+        self.selection.picks.clear();
+        self.only.line = self.only.on;
     }
 
     fn failed(&mut self, what: &str, why: &str) {
         let what = match what {
-            "message" => {
-                // Frames are handled in order, so it is the oldest unconfirmed one. Its words
-                // go back where they can be corrected.
-                if !self.outbox.is_empty() {
-                    let back = self.outbox.remove(0);
-                    if self.draft.text.is_empty() {
-                        self.draft.text = back.text;
-                        self.draft.kept = back.picks;
-                        self.draft.measured = back.measurements;
-                        self.selection.picks.clear();
-                        self.only.line = self.only.on;
-                    }
-                }
-                "The message was not taken"
-            }
             "save" => "The parameters were not saved",
             "parameters" => "The parameters were not changed",
             "parameter" => "A value was dropped",
@@ -505,6 +572,8 @@ impl ViewerApp {
 
     fn drop_scene(&mut self) {
         if self.scene.is_some() {
+            self.date_back();
+            self.outlived = false;
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             // A cut or a measurement of the old design says nothing about the next one.
@@ -524,11 +593,15 @@ impl ViewerApp {
     fn new_scene(&mut self, scene: Scene) {
         // The same build again, after the connection came back: nothing changed.
         if self.scene.as_deref() == Some(&scene) {
+            self.outlived = false;
+            self.measured_better();
             return;
         }
         if self.scene.as_ref().is_some_and(|s| s.title != scene.title) {
             self.drop_scene();
         }
+        self.date_back();
+        self.outlived = false;
         let old = self.scene.take();
         self.draft.keep(&self.selection);
         let cleared = !self.selection.picks.is_empty();
@@ -590,7 +663,8 @@ impl ViewerApp {
 
     /// The agent arranged the view.
     fn new_layout(&mut self, l: Layout) {
-        let Some(scene) = self.scene.clone().filter(|s| s.generation >= l.generation) else {
+        let arrived = |s: &Arc<Scene>| s.generation >= l.generation && !self.outlived;
+        let Some(scene) = self.scene.clone().filter(arrived) else {
             self.layout = Some(l);
             return;
         };
@@ -630,7 +704,7 @@ impl ViewerApp {
     /// the user changed since then must survive that, so only a new one counts.
     fn known_layout(&mut self, scene: &Scene, l: &Layout) -> bool {
         let keys = scene.keys();
-        let named = |v: &[u32]| {
+        let named = |v: &[u32]| -> BTreeSet<String> {
             v.iter()
                 .filter_map(|n| keys.get(*n as usize).cloned())
                 .collect()
@@ -640,7 +714,12 @@ impl ViewerApp {
             highlight: named(&l.highlight),
             color_by: l.color_by,
             section: l.section,
-            camera: l.camera.clone(),
+            camera: l.camera.clone().map(|camera| match camera {
+                CameraSpec::Named { name, fit } => {
+                    (CameraSpec::Named { name, fit: vec![] }, named(&fit))
+                }
+                exact => (exact, BTreeSet::new()),
+            }),
             generation: l.generation,
         };
         let reconnected = std::mem::take(&mut self.reconnected);
@@ -776,10 +855,15 @@ impl ViewerApp {
 
     /// Say which builds the server must keep, when they are others than before.
     fn refer(&mut self) {
+        if self.outlived {
+            return;
+        }
         let shown = self.scene.iter().map(|s| s.generation);
         let kept = self.draft.kept.iter().map(|p| p.generation);
-        let measured = self.draft.measured.iter().map(|m| m.generation);
-        let sent = self.outbox.iter().flat_map(ViewerMessage::builds);
+        let measured = self.draft.measured.iter().map(|a| a.context.generation);
+        let refused = self.refused.iter().map(|r| &r.message);
+        let sent = self.outbox.iter().chain(refused);
+        let sent = sent.flat_map(ViewerMessage::builds);
         // What is selected is of the build on screen.
         let all = shown.chain(kept).chain(measured).chain(sent);
         let builds: BTreeSet<u64> = all.filter(|b| *b > 0).collect();
@@ -796,7 +880,7 @@ impl ViewerApp {
     }
 
     fn measure_queries(&mut self) -> Vec<(u64, datum_view_proto::Query)> {
-        if self.link.online() {
+        if self.link.online() && !self.outlived {
             self.measure.queries()
         } else {
             vec![]
@@ -961,6 +1045,7 @@ impl ViewerApp {
         let around = messages::Around {
             messages: &self.messages,
             outbox: &self.outbox,
+            refused: &self.refused,
             selection: &self.selection,
             link: self.agent,
             online: self.link.online(),
@@ -1019,7 +1104,8 @@ impl ViewerApp {
     /// what the pointer looks for.
     fn look_measured(&mut self) {
         let towards = self.view.camera().map(|c| geo::sub(c.eye, c.target));
-        self.measure.follow(towards, self.look.section);
+        let by_hand = self.section.by_hand;
+        self.measure.follow(towards, self.look.section, by_hand);
         let (drawn, dimensions) = match &self.scene {
             Some(s) => self.measure.dimensions(s).into_iter().unzip(),
             None => Default::default(),
@@ -1386,15 +1472,20 @@ impl ViewerApp {
             Action::ClearMeasures => self.measure.clear(),
             Action::Unmeasure(i) => self.measure.remove(i),
             Action::Measuring(Act::Attach(i)) => {
+                let entry = self.measure.entries.get(i).map(Entry::id);
                 if let Some(m) = self.measure.context(&scene, i) {
                     // Seen from somewhere else it is still the same.
-                    let is_it = |old: &MeasureContext| {
-                        let old = old.clone();
-                        MeasureContext { view: None, ..old } == m
+                    let is_it = |old: &Attached| {
+                        let same = MeasureContext {
+                            view: None,
+                            ..old.context.clone()
+                        };
+                        old.entry == entry || same == m
                     };
                     if !self.draft.measured.iter().any(is_it) {
                         let view = Some(self.view_state());
-                        self.draft.measured.push(MeasureContext { view, ..m });
+                        let context = MeasureContext { view, ..m };
+                        self.draft.measured.push(Attached { context, entry });
                     }
                     // The words that belong to it come next.
                     match self.only.on {
@@ -1432,6 +1523,13 @@ impl ViewerApp {
                 self.toasts.add(self.now, Tone::Good, "Copied.");
             }
             Action::Send => self.send_message(),
+            Action::Correct(i) => {
+                if i < self.refused.len() && self.draft.is_free() {
+                    let refused = self.refused.remove(i);
+                    self.take_back(refused.message);
+                    self.draft.focus = true;
+                }
+            }
             Action::Reload => {
                 self.link.send(&ClientMsg::Reload);
             }
@@ -1529,15 +1627,34 @@ impl ViewerApp {
         if text.is_empty() {
             return;
         }
+        self.date_back();
         self.sent += 1;
         let msg = ViewerMessage {
             client_id: format!("{}-{}", self.instance, self.sent),
             text,
             picks: self.draft.picks(&self.selection),
-            measurements: self.draft.measured.clone(),
-            view: self.view_state(),
+            measurements: (self.draft.measured.iter())
+                .map(|a| a.context.clone())
+                .collect(),
+            view: match self.outlived {
+                true => ViewState::default(),
+                false => self.view_state(),
+            },
         };
-        if self.link.send(&ClientMsg::Send(msg.clone())) {
+        // The server would not say which message it was that it could not read.
+        self.toasts.forget(TOO_LARGE);
+        let frame = ClientMsg::Send(msg.clone());
+        let size = serde_json::to_string(&frame).map_or(0, |text| text.len());
+        if size > MAX_CLIENT_FRAME {
+            let [size, most] = [size, MAX_CLIENT_FRAME].map(|n| words::count(n as u64));
+            let text = format!(
+                "{TOO_LARGE}: with all it is about it has {size} bytes, at most {most} can be \
+                 sent. Take some of the selected things or measurements out of it."
+            );
+            self.toasts.add(self.now, Tone::Bad, text);
+            return;
+        }
+        if self.link.send(&frame) {
             self.outbox.push(msg);
             self.draft.text.clear();
             self.draft.kept.clear();
@@ -1565,6 +1682,17 @@ fn measured_earlier(m: &mut MeasureContext) {
     m.view = None;
     let on = m.ends.iter_mut().filter_map(|e| e.on.as_mut());
     on.for_each(of_earlier_session);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn clock() -> Clock {
+    Box::new(|_| eframe::web::now_sec())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clock() -> Clock {
+    let start = std::time::Instant::now();
+    Box::new(move |_| start.elapsed().as_secs_f64())
 }
 
 /// Different for every page load, or the server would take a new message for a repeat.

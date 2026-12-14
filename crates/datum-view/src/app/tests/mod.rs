@@ -17,6 +17,8 @@ mod shots;
 mod states;
 mod tree_panel;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use datum_view_proto::*;
@@ -32,6 +34,8 @@ struct Rig {
     h: Harness<'static, ViewerApp>,
     server: Server,
     view: View,
+    /// How long the tab was hidden, seconds. egui does not count that.
+    hidden: Rc<Cell<f64>>,
 }
 
 impl Rig {
@@ -40,13 +44,31 @@ impl Rig {
     }
 
     fn sized(server: FakeServer, size: [f32; 2], theme: egui::Theme) -> Rig {
+        Self::started(server, size, theme, None)
+    }
+
+    /// `unsent`: what the page before this one left.
+    fn started(
+        server: FakeServer,
+        size: [f32; 2],
+        theme: egui::Theme,
+        unsent: Option<&str>,
+    ) -> Rig {
         let server = Server::new(server);
         let view = View::default();
-        let app = ViewerApp::with(
+        let hidden = Rc::new(Cell::new(0.0));
+        let mut app = ViewerApp::with(
             Link::new("ws://test/ws".into(), server.dial()),
             Box::new(FakeView(view.clone())),
+            {
+                let hidden = hidden.clone();
+                Box::new(move |ctx| ctx.input(|i| i.time) + hidden.get())
+            },
             "tab".into(),
         );
+        if let Some(unsent) = unsent {
+            app.take_up(unsent);
+        }
         let h = Harness::builder()
             .with_size(size)
             .with_theme(theme)
@@ -58,7 +80,12 @@ impl Rig {
                 },
                 app,
             );
-        let mut rig = Rig { h, server, view };
+        let mut rig = Rig {
+            h,
+            server,
+            view,
+            hidden,
+        };
         rig.settle();
         rig
     }
@@ -77,8 +104,21 @@ impl Rig {
         self.h.check_accessibility();
     }
 
+    /// The tab is in the background: nothing is drawn, and a timer runs the rest once a second.
+    fn hide(&mut self, seconds: u32) {
+        for _ in 0..seconds {
+            self.hidden.set(self.hidden.get() + 1.0);
+            let (ctx, app) = (self.h.ctx.clone(), self.h.state_mut());
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.listen(ctx));
+        }
+    }
+
     fn app(&self) -> &ViewerApp {
         self.h.state()
+    }
+
+    fn app_mut(&mut self) -> &mut ViewerApp {
+        self.h.state_mut()
     }
 
     fn click(&mut self, label: &str) {

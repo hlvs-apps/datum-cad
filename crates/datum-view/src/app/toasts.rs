@@ -23,7 +23,9 @@ pub struct Toast {
     pub text: String,
     pub tone: Tone,
     came: f64,
-    /// How long it stays after it came. The pointer on it holds it.
+    /// When it was drawn first: it may have come while the tab was hidden.
+    drawn: Option<f64>,
+    /// How long it stays after that. The pointer on it holds it.
     stays: f64,
 }
 
@@ -69,6 +71,7 @@ impl Toasts {
             text,
             tone,
             came: now,
+            drawn: None,
         };
         self.shown.retain(|t| t.text != note.text);
         // What the agent said is in the conversation.
@@ -76,8 +79,11 @@ impl Toasts {
             self.log.push(note.clone());
         }
         self.shown.push(note);
-        if self.shown.len() > 4 {
-            self.shown.remove(0);
+        // Four at a time, but for the failures: those stay until they are closed.
+        let mut going = (0..self.shown.len()).filter(|i| self.shown[*i].tone != Tone::Bad);
+        let (oldest, others) = (going.next(), going.count());
+        if let Some(i) = oldest.filter(|_| others >= 4) {
+            self.shown.remove(i);
         }
         if self.log.len() > 20 {
             self.log.remove(0);
@@ -100,9 +106,12 @@ impl Toasts {
         if !all_go {
             self.shown.splice(0..0, self.missed.drain(..));
         }
+        for note in &mut self.shown {
+            note.drawn.get_or_insert(now);
+        }
         let left = |n: &Toast| match n.tone {
             Tone::Bad if !all_go => f64::INFINITY,
-            _ => n.came + n.stays - now,
+            _ => n.drawn.unwrap_or(now) + n.stays - now,
         };
         let before = self.shown.len();
         let gone = self.shown.extract_if(.., |n| left(n) <= 0.0);
@@ -146,7 +155,7 @@ impl Toasts {
         if area.response.contains_pointer() {
             // Who reads it must not have it taken away.
             for n in &mut self.shown {
-                n.stays = n.stays.max(now - n.came + 2.0);
+                n.stays = n.stays.max(now - n.drawn.unwrap_or(now) + 2.0);
             }
         }
         let (i, what) = done?;
@@ -216,4 +225,21 @@ fn one(ui: &mut Ui, note: &Toast) -> Option<Done> {
         }
     });
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newer_notes_push_out_the_oldest_but_never_a_failure() {
+        let mut t = Toasts::default();
+        t.add(0.0, Tone::Info, "0");
+        t.add(0.0, Tone::Bad, "bad");
+        for n in 1..=5 {
+            t.add(0.0, Tone::Info, n.to_string());
+        }
+        let texts: Vec<&str> = t.shown.iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(texts, ["bad", "2", "3", "4", "5"]);
+    }
 }

@@ -19,6 +19,23 @@ const SEND: f32 = 80.0;
 /// So much of the line is for the words, or the chips get a line of their own.
 const WORDS: f32 = 320.0;
 
+/// A measurement in the message.
+pub struct Attached {
+    pub context: MeasureContext,
+    /// The result it is, while that is there: its exact number may still be on the way.
+    pub entry: Option<u64>,
+}
+
+impl Attached {
+    /// One whose result is not on this page.
+    pub fn alone(context: MeasureContext) -> Self {
+        Attached {
+            context,
+            entry: None,
+        }
+    }
+}
+
 /// What the user is writing.
 #[derive(Default)]
 pub struct Draft {
@@ -26,7 +43,7 @@ pub struct Draft {
     /// Picks from earlier builds that were attached while this was being written.
     pub kept: Vec<PickContext>,
     /// Measurements the user attached.
-    pub measured: Vec<MeasureContext>,
+    pub measured: Vec<Attached>,
     /// Room for more of the conversation.
     tall: bool,
     /// Put the cursor into the box.
@@ -46,20 +63,39 @@ impl Draft {
         }
     }
 
+    /// There is nothing in it that another message would push out.
+    pub fn is_free(&self) -> bool {
+        self.text.trim().is_empty() && self.measured.is_empty()
+    }
+
     pub fn picks(&self, selection: &Selection) -> Vec<PickContext> {
         let live = selection.picks.iter().map(|p| p.context.clone());
         self.kept.iter().cloned().chain(live).collect()
     }
 }
 
+/// A message the server did not take.
+pub struct Refused {
+    pub message: ViewerMessage,
+    pub why: String,
+}
+
 pub struct Around<'a> {
     pub messages: &'a [MessageRecord],
     /// Sent, but not yet confirmed by the server.
     pub outbox: &'a [ViewerMessage],
+    pub refused: &'a [Refused],
     pub selection: &'a Selection,
     pub link: Option<AgentLink>,
     pub online: bool,
     pub generation: Option<u64>,
+}
+
+impl Around<'_> {
+    /// Nothing was said yet.
+    fn silent(&self) -> bool {
+        self.messages.is_empty() && self.outbox.is_empty() && self.refused.is_empty()
+    }
 }
 
 pub fn box_id() -> egui::Id {
@@ -89,7 +125,7 @@ fn blocked(draft: &Draft, around: &Around) -> Option<String> {
 }
 
 pub fn show(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
-    conversation(ui, draft, around);
+    conversation(ui, draft, around, out);
     write(ui, draft, around, None, out);
 }
 
@@ -101,16 +137,16 @@ pub fn line(
     talk: &mut bool,
     out: &mut Vec<Action>,
 ) {
-    let some = !around.messages.is_empty() || !around.outbox.is_empty();
-    if *talk && some {
-        list(ui, around, ui.ctx().content_rect().height() * 0.4);
+    if *talk && !around.silent() {
+        let most = ui.ctx().content_rect().height() * 0.4;
+        list(ui, draft, around, most, out);
         ui.separator();
     }
     write(ui, draft, around, Some(talk), out);
 }
 
-fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
-    if around.messages.is_empty() && around.outbox.is_empty() {
+fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
+    if around.silent() {
         return;
     }
     let share = if draft.tall { 0.5 } else { 0.14 };
@@ -119,7 +155,7 @@ fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
         let size = egui::vec2(ui.available_width() - 34.0, 0.0);
         let down = egui::Layout::top_down(egui::Align::Min);
         ui.allocate_ui_with_layout(size, down, |ui| {
-            list(ui, around, most);
+            list(ui, draft, around, most, out);
         });
         let (icon, label) = if draft.tall {
             (Icon::Down, "Show less of the conversation")
@@ -134,7 +170,7 @@ fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around) {
 }
 
 /// What was said, not higher than `most`, with the end of it in sight.
-fn list(ui: &mut Ui, around: &Around, most: f32) {
+fn list(ui: &mut Ui, draft: &Draft, around: &Around, most: f32, out: &mut Vec<Action>) {
     egui::ScrollArea::vertical()
         .id_salt("conversation")
         .max_height(most)
@@ -154,6 +190,16 @@ fn list(ui: &mut Ui, around: &Around, most: f32) {
                     "waiting for the connection"
                 };
                 message(ui, m, state, false);
+            }
+            for (i, r) in around.refused.iter().enumerate() {
+                message(ui, &r.message, &format!("not taken: {}", r.why), false);
+                let button = egui::Button::new("Write it again").small();
+                let back = ui
+                    .add_enabled(draft.is_free(), button)
+                    .on_disabled_hover_text("First send or clear what you are writing now");
+                if back.clicked() {
+                    out.push(Action::Correct(i));
+                }
             }
         });
 }
@@ -297,7 +343,7 @@ fn attached(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Actio
     }
     let stale = |m: &MeasureContext| Some(m.generation) != around.generation;
     let mut gone = None;
-    for (i, m) in draft.measured.iter().enumerate() {
+    for (i, m) in draft.measured.iter().map(|a| &a.context).enumerate() {
         if measured(ui, m, true, stale(m)) {
             gone = Some(i);
         }
@@ -383,8 +429,7 @@ fn write(
             } else {
                 (Icon::Up, "Show the conversation")
             };
-            let some = !around.messages.is_empty() || !around.outbox.is_empty();
-            if some && icons::button(ui, icon, label, "", false).clicked() {
+            if !around.silent() && icons::button(ui, icon, label, "", false).clicked() {
                 *talk = !*talk;
             }
         }

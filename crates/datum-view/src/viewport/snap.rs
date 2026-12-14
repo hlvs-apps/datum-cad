@@ -520,6 +520,19 @@ impl Picker<'_> {
 }
 
 impl Caught {
+    /// Whether it is where it is because the model is cut there.
+    pub fn is_on_cut(&self) -> bool {
+        let Some(Find::On(on)) = &self.find else {
+            // An outline belongs to no edge, and only edges and outlines have these.
+            let round = [SnapKind::Center, SnapKind::Quad, SnapKind::Tangent];
+            return self.snap == SnapKind::Cut || self.edge.is_none() && round.contains(&self.snap);
+        };
+        matches!(
+            on.rule,
+            PointRule::OnPlane { .. } | PointRule::FootOnPlane { .. }
+        )
+    }
+
     fn free(at: Vec3, snap: SnapKind) -> Caught {
         Caught {
             at,

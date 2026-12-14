@@ -9,11 +9,13 @@ use super::super::words;
 use crate::viewport::{Dimension, Hit, Marked, Snap};
 
 /// More point-against-triangle tests than this would be felt; the exact answer comes anyway.
-const MAX_TESTS: usize = 4_000_000;
+const MAX_TESTS: u64 = 4_000_000;
 
 /// One measurement: `a` alone (its own size) or from `a` to `b`.
 #[derive(Debug)]
 pub struct Things {
+    /// Another one for every result.
+    pub id: u64,
     pub a: Target,
     pub b: Option<Target>,
     pub names: (String, Option<String>),
@@ -38,8 +40,9 @@ impl Things {
         }
     }
 
-    pub fn new(scene: &Scene, a: Target) -> Things {
+    pub fn new(scene: &Scene, id: u64, a: Target) -> Things {
         Things {
+            id,
             a,
             b: None,
             names: (target_name(scene, a), None),
@@ -51,8 +54,9 @@ impl Things {
         }
     }
 
-    /// The second thing.
-    pub fn to(&mut self, scene: &Scene, target: Target) {
+    /// The second thing, which makes another result of it.
+    pub fn to(&mut self, scene: &Scene, id: u64, target: Target) {
+        self.id = id;
         self.b = Some(target);
         self.names.1 = Some(target_name(scene, target));
         self.axes = between_axes(scene, self.a, target);
@@ -451,11 +455,17 @@ fn below(scene: &Scene, top: u32) -> Vec<bool> {
     out
 }
 
+/// How many tests it takes to compare two things with so many points, segments and triangles.
+/// Not in usize, which has 32 bits in the browser: two parts of 26,755 triangles wrap there.
+fn tests_needed(a: [u64; 3], b: [u64; 3]) -> u64 {
+    let [[p, s, t], [q, r, u]] = [a, b];
+    p * (u + r + 1) + q * (t + s + 1) + s * r
+}
+
 fn closest(a: &Pieces, b: &Pieces) -> Option<[V; 2]> {
-    let things = |p: &Pieces| p.triangles.len() + p.segments.len() + 1;
-    let tests = a.points.len() * things(b)
-        + b.points.len() * things(a)
-        + a.segments.len() * b.segments.len();
+    let counts =
+        |p: &Pieces| [p.points.len(), p.segments.len(), p.triangles.len()].map(|n| n as u64);
+    let tests = tests_needed(counts(a), counts(b));
     if a.points.is_empty() || b.points.is_empty() || tests > MAX_TESTS {
         return None;
     }
@@ -489,4 +499,24 @@ fn closest(a: &Pieces, b: &Pieces) -> Option<[V; 2]> {
         }
     }
     best.map(|b| b.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The browser counts in 32 bits unless told otherwise; 6 · 26,755 · 26,756 is over that.
+    #[test]
+    fn two_big_parts_are_not_compared_triangle_by_triangle() {
+        let part = |t: u64| [3 * t, 0, t];
+        assert_eq!(tests_needed(part(26_755), part(26_755)), 4_295_140_680);
+        assert!(tests_needed(part(815), part(815)) < MAX_TESTS);
+        let pieces = |t: usize| Pieces {
+            points: vec![[0.0; 3]; 3 * t],
+            segments: vec![],
+            triangles: vec![[[0.0; 3]; 3]; t],
+        };
+        assert!(closest(&pieces(26_755), &pieces(26_755)).is_none());
+        assert!(closest(&pieces(2), &pieces(2)).is_some());
+    }
 }

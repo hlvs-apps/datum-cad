@@ -47,6 +47,8 @@ pub struct Board {
     given: bool,
     on: Option<On>,
     cut: Option<SectionPlane>,
+    /// The user put the cut there by eye.
+    pub cut_by_hand: bool,
     /// Shown also while nothing is measured.
     pub always: bool,
     pub ask: Option<Ask>,
@@ -61,6 +63,7 @@ impl Default for Board {
             given: true,
             on: None,
             cut: None,
+            cut_by_hand: false,
             always: false,
             ask: None,
         }
@@ -82,8 +85,15 @@ pub fn view_name(view: NamedView) -> &'static str {
 impl Board {
     /// Once per frame. `back`: towards the viewer. `held`: something is being measured, so the
     /// plane stays what it is.
-    pub fn follow(&mut self, back: Option<V>, cut: Option<SectionPlane>, held: bool) {
+    pub fn follow(
+        &mut self,
+        back: Option<V>,
+        cut: Option<SectionPlane>,
+        by_hand: bool,
+        held: bool,
+    ) {
         self.cut = cut;
+        self.cut_by_hand = by_hand;
         if self.choice == Choice::Cut && cut.is_none() {
             self.choice = Choice::Auto;
         }
@@ -208,7 +218,11 @@ impl Board {
             normal: plane.normal(),
             height: 0.0,
         };
-        (free, self.given || self.choice == Choice::Cut)
+        let given = match self.choice {
+            Choice::Cut => !self.cut_by_hand,
+            _ => self.given,
+        };
+        (free, given)
     }
 
     pub fn grid(&self) -> Grid {

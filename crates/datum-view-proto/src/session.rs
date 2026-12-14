@@ -99,7 +99,7 @@ pub struct MeasureContext {
     /// The same number in full, mm or degrees.
     pub value: f64,
     /// The geometry gave both places, exactly. Else one is from the mesh, or the user chose it, or
-    /// the direction or the grid it was found with, by eye.
+    /// the direction, the grid or the cut it was found with, by eye.
     pub exact: bool,
     /// What it was taken from, in the order of the clicks.
     pub ends: Vec<MeasuredEnd>,
@@ -344,9 +344,14 @@ pub enum ServerMsg {
     ParamsSaved {
         path: String,
     },
-    /// Something the user asked for failed (a message refused, a wrapper not written).
+    /// Something the user asked for failed (a wrapper not written, a frame not understood).
     Failed {
         what: String,
+        why: String,
+    },
+    /// The [`ViewerMessage`] with this `client_id` was not taken.
+    Refused {
+        client_id: String,
         why: String,
     },
 }
@@ -632,7 +637,7 @@ impl Surface {
         match self {
             Surface::Plane { .. } => "plane".into(),
             Surface::Cylinder { radius, .. } => format!("cylinder Ø{:.2}", 2.0 * radius),
-            Surface::Cone { half_angle_deg, .. } => format!("cone {half_angle_deg:.1}°"),
+            Surface::Cone { half_angle_deg, .. } => format!("cone {:.1}°", half_angle_deg.abs()),
             Surface::Sphere { radius, .. } => format!("sphere Ø{:.2}", 2.0 * radius),
             Surface::Torus { minor_radius, .. } => format!("torus r{minor_radius:.2}"),
             Surface::Other { name } => name.clone(),

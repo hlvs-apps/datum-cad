@@ -5,6 +5,7 @@ use egui::{Align2, Rect, RichText, Ui};
 
 use super::icons::{self, Icon};
 use super::measure::Act;
+use super::params::typed;
 use super::section::{Along, Ask, Section};
 use super::theme::tokens;
 use super::{screen, words, Action};
@@ -324,14 +325,23 @@ fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
         // As wide for `0.00` as for `-173.72`: the card is centred and would dance while one
         // drags the slider.
         let size = egui::vec2(84.0, ui.spacing().interact_size.y);
+        let shown = |v: f64| format!("{v:.2}");
+        let entered = std::cell::Cell::new(false);
         let number = egui::DragValue::new(&mut value)
             .speed(((hi - lo) / 400.0).max(0.001))
             .fixed_decimals(2)
+            .custom_formatter(|v, _| shown(v))
+            // Also asked when the field was only visited, and then it has fewer digits.
+            .custom_parser(|text| {
+                let number = typed(text, "mm").filter(|_| text != shown(before));
+                entered.set(entered.get() || number.is_some());
+                number
+            })
             .suffix(" mm");
         ui.add_sized(size, number)
             .accessible_name("Section position");
-        if value != before {
-            s.move_to(value);
+        if value != before || entered.get() {
+            s.move_to(value, !entered.get());
         }
         if icons::button(ui, Icon::Flip, "Keep the other side", "", false).clicked() {
             s.flipped = !s.flipped;

@@ -182,7 +182,7 @@ fn surface(s: &Surface) -> String {
             ..
         } => format!(
             "cone, half angle {}° ({}), axis {} through {}",
-            f4(*half_angle_deg),
+            f4(half_angle_deg.abs()),
             side(internal),
             p3(*axis),
             p3(*origin)

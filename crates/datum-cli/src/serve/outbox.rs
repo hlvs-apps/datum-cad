@@ -30,7 +30,7 @@ pub(super) struct Waiting {
     pub build: Option<BuildStatus>,
     pub scene: Option<Bytes>,
     pub layout: Option<Layout>,
-    /// `Messages`, `Message`, `Answer`, `ParamsSaved`, `Failed`.
+    /// `Messages`, `Message`, `Answer`, `ParamsSaved`, `Failed`, `Refused`.
     pub events: VecDeque<ServerMsg>,
     pub params: Option<Option<Params>>,
     pub link: Option<AgentLink>,

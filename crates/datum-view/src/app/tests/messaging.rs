@@ -319,6 +319,114 @@ fn a_message_about_too_many_things_stays_here() {
     assert_eq!(rig.server.get().sent()[0].picks.len(), MAX_PICKS);
 }
 
+/// The server reads no frame above its limit, and could not say which message that was.
+#[test]
+fn a_message_too_large_to_be_sent_stays_here_and_says_why() {
+    let mut rig = Rig::ready();
+    rig.hit("bore_hole", 2, "");
+    rig.type_message("all of these");
+    let mut pick = rig.app().selection.picks[0].context.clone();
+    pick.view.as_mut().unwrap().hidden = vec!["a part that is hidden".into(); 2000];
+    rig.h.state_mut().draft.kept = vec![pick; MAX_PICKS - 1];
+    rig.settle();
+    rig.key(egui::Key::Enter);
+    assert!(rig.server.get().sent().is_empty());
+    rig.must_say("The message is too large");
+    rig.must_say("at most 4 194 304 can be sent");
+    let text = rig.h.get_by_label("Message to the agent");
+    assert_eq!(text.value().as_deref(), Some("all of these"));
+
+    rig.h.state_mut().draft.kept.truncate(50);
+    rig.key(egui::Key::Enter);
+    assert_eq!(rig.server.get().sent()[0].picks.len(), 51);
+    assert!(!rig.says("The message is too large"));
+}
+
+/// The graphics device is lost, and the page has to start anew.
+#[test]
+fn what_was_not_sent_outlives_the_page() {
+    let mut rig = Rig::ready();
+    assert_eq!(rig.app_mut().unsent(), None);
+    // Selected, but for no message.
+    rig.hit("plate", 0, "");
+    assert_eq!(rig.app_mut().unsent(), None);
+
+    rig.server.get().mute = true;
+    for text in ["arrived", "on its way", "refused"] {
+        rig.type_message(text);
+        rig.click("Send");
+    }
+    let on_the_way = rig.server.get().sent()[..2]
+        .iter()
+        .map(|m| (*m).clone())
+        .collect::<Vec<_>>();
+    rig.app_mut().measure.enter();
+    rig.app_mut().measure.things = true;
+    rig.hit("2102_leg", 0, "");
+    rig.click("Add to message");
+    let client_id = rig.server.get().sent()[2].client_id.clone();
+    rig.server.get().say(ServerMsg::Refused {
+        client_id,
+        why: "no reason".into(),
+    });
+    rig.app_mut().measure.leave();
+    rig.hit("bore_hole", 2, "");
+    rig.type_message("wider");
+    let draft = |rig: &Rig| {
+        let app = rig.app();
+        let measured = app.draft.measured.iter().map(|a| a.context.clone());
+        let picks = app.draft.picks(&app.selection);
+        (app.draft.text.clone(), picks, measured.collect::<Vec<_>>())
+    };
+    let before = draft(&rig);
+    assert_eq!((before.1.len(), before.2.len()), (1, 1));
+    let unsent = rig.app_mut().unsent().unwrap();
+
+    for session in [1, 2] {
+        let mut server = FakeServer::with(demo::scene(12));
+        server.session = session;
+        server.mute = true;
+        if session == 1 {
+            server.messages = vec![MessageRecord {
+                id: 1,
+                message: on_the_way[0].clone(),
+                state: MessageState::Queued,
+                replies: vec![],
+                sent_at_generation: None,
+            }];
+        }
+        let mut rig = Rig::started(server, [1280.0, 800.0], egui::Theme::Dark, Some(&unsent));
+        rig.must_say("What you were writing is still here");
+        rig.must_say("not taken: no reason");
+        // Sent again under the same ids, and the one that is there is not "sending".
+        let again: Vec<_> = {
+            let server = rig.server.get();
+            server.sent().iter().map(|m| m.client_id.clone()).collect()
+        };
+        assert_eq!(again, [0, 1].map(|i| on_the_way[i].client_id.clone()));
+        let waiting: Vec<_> = rig.app().outbox.iter().map(|m| m.text.clone()).collect();
+        let after = draft(&rig);
+        assert_eq!(after.0, "wider");
+        if session == 1 {
+            assert_eq!(waiting, ["on its way"]);
+            assert_eq!(after, before);
+        } else {
+            // Another server: of what was clicked there only what the user saw is true.
+            assert_eq!(waiting, ["arrived", "on its way"]);
+            assert_eq!((after.1[0].generation, after.2[0].generation), (0, 0));
+            assert_eq!(after.1[0].path, before.1[0].path);
+        }
+        rig.click("Send");
+        let server = rig.server.get();
+        assert_eq!(server.sent().last().unwrap().text, "wider");
+    }
+    // From another version of datum.
+    let mut server = FakeServer::with(demo::scene(12));
+    server.mute = true;
+    let rig = Rig::started(server, [1280.0, 800.0], egui::Theme::Dark, Some("{}"));
+    assert!(!rig.says("still here"));
+}
+
 #[test]
 fn the_conversation_takes_the_room_it_needs_and_more_on_demand() {
     let mut rig = Rig::ready();

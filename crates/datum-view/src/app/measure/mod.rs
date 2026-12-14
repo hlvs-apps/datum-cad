@@ -52,6 +52,14 @@ pub enum Entry {
 }
 
 impl Entry {
+    /// Good for as long as the result is what it is, whatever the kernel still says about it.
+    pub fn id(&self) -> u64 {
+        match self {
+            Entry::Things(t) => t.id,
+            Entry::Points(r) => r.id,
+        }
+    }
+
     /// The number alone, as it is copied: with every digit that counts.
     pub fn number(&self) -> Option<String> {
         let v = match self {
@@ -121,6 +129,8 @@ pub struct Measure {
     /// The result the pointer is on, in the list or in the view.
     pub hovered: Option<usize>,
     requests: u64,
+    /// Counts the results.
+    made: u64,
 }
 
 impl Default for Measure {
@@ -143,6 +153,7 @@ impl Default for Measure {
             selected: None,
             hovered: None,
             requests: 0,
+            made: 0,
         }
     }
 }
@@ -203,10 +214,15 @@ impl Measure {
         self.open.is_some() || self.lift.is_some()
     }
 
-    /// Once per frame, before the view is drawn.
-    pub fn follow(&mut self, back: Option<V>, cut: Option<datum_view_proto::SectionPlane>) {
+    /// Once per frame, before the view is drawn. `by_hand`: the user put the cut there by eye.
+    pub fn follow(
+        &mut self,
+        back: Option<V>,
+        cut: Option<datum_view_proto::SectionPlane>,
+        by_hand: bool,
+    ) {
         let held = self.busy();
-        self.board.follow(back, cut, held);
+        self.board.follow(back, cut, by_hand, held);
     }
 
     /// The point before the next one.
@@ -288,7 +304,9 @@ impl Measure {
         let point = self.place(scene, spot, rail);
         self.selected = None;
         let shape = self.shape;
+        self.made += 1;
         let run = self.open.get_or_insert_with(|| Run {
+            id: self.made,
             shape,
             points: Vec::new(),
             plane: (!plane.is_level()).then_some(plane),
@@ -308,7 +326,8 @@ impl Measure {
     /// The place that was pointed at. `rail`: the line it was kept on, unless that is an axis.
     fn place(&self, scene: &Scene, spot: &Spot, rail: Option<Rail>) -> Point {
         let rail = spot.line.map(|l| rail.unwrap_or(Rail::Axis(l.dir)));
-        Point::new(scene, spot, rail, self.from(), self.board.free())
+        let (grid, by_hand) = (self.board.free(), self.board.cut_by_hand);
+        Point::new(scene, spot, rail, self.from(), grid, by_hand)
     }
 
     /// What is open is done: kept when it is enough for a number, else dropped.
@@ -334,7 +353,9 @@ impl Measure {
                 Some(Entry::Points(r)) if r.shape != Shape::Angle
             );
             if let Some(Entry::Points(run)) = goes_on.then(|| self.entries.pop()).flatten() {
-                self.open = Some(run);
+                self.made += 1;
+                let id = self.made;
+                self.open = Some(Run { id, ..run });
             }
             self.selected = None;
             self.hovered = None;
@@ -444,16 +465,18 @@ impl Measure {
 
     /// The next thing picked: the second end of the open measurement, or a new one.
     pub fn pick(&mut self, scene: &Scene, target: Target) {
+        self.made += 1;
+        let id = self.made;
         match self.entries.last_mut() {
             Some(Entry::Things(e)) if self.half => {
                 // The same thing twice is still one thing.
                 if e.a != target {
-                    e.to(scene, target);
+                    e.to(scene, id, target);
                     self.half = false;
                 }
             }
             _ => {
-                let things = Things::new(scene, target);
+                let things = Things::new(scene, id, target);
                 self.entries.push(Entry::Things(Box::new(things)));
                 self.half = true;
             }
@@ -529,8 +552,14 @@ impl Measure {
             Answer::Point { at } => Ok(at),
             _ => Err(OTHER.into()),
         });
-        let mut runs = self.runs();
-        let _ = runs.any(|r| r.answer(scene, request, &at));
+        if !self.runs().any(|r| r.answer(scene, request, &at)) {
+            return;
+        }
+        // What the next point is kept to may have been found from the one that moved now.
+        let from = self.from();
+        for rail in [&mut self.keep, &mut self.lift].into_iter().flatten() {
+            rail.follow(scene, from);
+        }
     }
 
     // ---- what is drawn ---------------------------------------------------------------------

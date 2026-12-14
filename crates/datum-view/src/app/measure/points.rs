@@ -65,6 +65,13 @@ impl Rail {
             Rail::Towards(p) | Rail::Up(p, _) => Some(p),
         }
     }
+
+    /// The point before is now known better.
+    pub fn follow(&mut self, scene: &Scene, before: Option<V>) {
+        if let Rail::Towards(p) | Rail::Up(p, _) = self {
+            p.follow(scene, before);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -86,13 +93,14 @@ pub struct Point {
 
 impl Point {
     /// `before`: the point before. `grid`: where points in free space lie, and whether the geometry
-    /// gave that.
+    /// gave that. `cut_by_hand`: what lies on the cut is no better than where the user put it.
     pub fn new(
         scene: &Scene,
         spot: &Spot,
         rail: Option<Rail>,
         before: Option<V>,
         grid: (FreePlane, bool),
+        cut_by_hand: bool,
     ) -> Point {
         let caught = spot.caught;
         let by_eye = match caught.snap {
@@ -102,7 +110,7 @@ impl Point {
                 !spot.line.is_some_and(|l| is_level(scene, &caught, &l))
             }
             _ => false,
-        };
+        } || cut_by_hand && caught.is_on_cut();
         let free = matches!(caught.snap, SnapKind::Free | SnapKind::Grid);
         let mut p = Point {
             at: spot.at,
@@ -340,6 +348,8 @@ pub enum Trust {
 /// The points of one measurement.
 #[derive(Clone, Debug)]
 pub struct Run {
+    /// Another one for every result.
+    pub id: u64,
     pub shape: Shape,
     pub points: Vec<Point>,
     /// The construction plane, when its axes are not X, Y and Z.

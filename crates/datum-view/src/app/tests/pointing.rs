@@ -25,6 +25,7 @@ impl Rig {
         let app = ViewerApp::with(
             Link::new("ws://test/ws".into(), server.dial()),
             Box::new(Viewport::new()),
+            Box::new(|ctx| ctx.input(|i| i.time)),
             "tab".into(),
         );
         let h = Harness::builder()
@@ -818,6 +819,73 @@ fn a_place_chosen_by_eye_is_never_called_exact() {
     }
 }
 
+/// So is one on a cut that was put there by hand: its grid, and where it goes through an edge.
+#[test]
+fn a_place_on_a_cut_is_as_good_as_the_cut() {
+    use crate::app::measure::board::Choice;
+    use crate::app::section::Section;
+    use crate::viewport::{Pull, PullStep};
+    type Put = fn(&mut Section);
+    let put: [(&str, Put, Trust); 4] = [
+        (
+            "arrow",
+            |s| {
+                s.pull(Some(Pull {
+                    offset: 50.3,
+                    step: PullStep::LetGo,
+                }));
+            },
+            Trust::ByEye,
+        ),
+        ("slider", |s| s.move_to(50.3, true), Trust::ByEye),
+        ("typed", |s| s.move_to(50.3, false), Trust::Exact),
+        (
+            "typed after the slider",
+            |s| {
+                s.move_to(40.0, true);
+                s.move_to(50.3, false);
+            },
+            Trust::Exact,
+        ),
+    ];
+    for (how, put, wanted) in put {
+        let mut rig = Rig::new(demo::scene(12));
+        rig.key(Key::S);
+        // Of which half is taken away nothing depends here.
+        put(&mut rig.h.state_mut().section);
+        rig.settle();
+        assert_eq!(
+            rig.app().section.plane().map(|p| p.offset.abs()),
+            Some(50.3)
+        );
+        rig.key(Key::M);
+        let trust = |rig: &Rig| rig.runs().last().unwrap().trust();
+        // Through the upper front edge of the plate.
+        let corner = match rig.app().section.flipped {
+            true => RIGHT,
+            false => FRONT,
+        };
+        rig.click(corner);
+        rig.click([50.3, 0.0, 72.0]);
+        same(&rig.last(), &[corner, [50.3, 0.0, 72.0]]);
+        assert_eq!(trust(&rig), wanted, "edge, {how}");
+
+        rig.press("Snap to the grid");
+        rig.h.state_mut().measure.board.choose(Choice::Cut);
+        rig.settle();
+        rig.click(corner);
+        rig.click([50.3, -30.0, 0.0]);
+        same(&rig.last(), &[corner, [50.3, -30.0, 0.0]]);
+        assert_eq!(trust(&rig), wanted, "grid, {how}");
+        // Where nothing comes from the cut it does not matter.
+        rig.h.state_mut().measure.board.home();
+        rig.settle();
+        rig.click(corner);
+        rig.click([corner[0], 0.0, 60.0]);
+        assert_eq!(trust(&rig), Trust::Exact, "corner, {how}");
+    }
+}
+
 /// Where a line comes from a place that only the kernel knows, it has to be asked for that too.
 #[test]
 fn a_line_from_a_spline_waits_for_the_kernel() {
@@ -849,6 +917,39 @@ fn a_line_from_a_spline_waits_for_the_kernel() {
         &[start, std::array::from_fn(|k| start[k] + far * dir[k])],
     );
     assert_eq!(rig.runs()[1].trust(), Trust::Exact);
+}
+
+/// The answer about the first point comes while the direction to a foot of a perpendicular from it
+/// is kept already, or a height is being set over one: the foot moves with it.
+#[test]
+fn a_kept_direction_follows_the_point_it_comes_from() {
+    let (middle, true_middle) = ([30.0, 0.0, 10.0], [30.1, 0.0, 10.04]);
+    for lifted in [false, true] {
+        let mut rig = Rig::new(with_spline());
+        rig.key(Key::M);
+        rig.click(middle);
+        // The middle of the far edge is in the same place, and stays there.
+        let snaps = &mut rig.h.state_mut().measure.snaps;
+        *snaps = snaps.with(SnapKind::Mid, false);
+        let foot = [30.0, 40.0, 10.0];
+        if lifted {
+            rig.click_with(foot, Modifiers::COMMAND);
+        } else {
+            rig.point_at(foot);
+            rig.tab();
+        }
+        rig.answer_point(true_middle);
+        rig.click([60.0, 0.0, 0.0]);
+        let wanted = if lifted {
+            [30.1, 40.0, 0.0]
+        } else {
+            let dir = unit(sub([30.1, 40.0, 10.0], true_middle)).unwrap();
+            let far = dot(sub([60.0, 0.0, 0.0], true_middle), dir);
+            std::array::from_fn(|k| true_middle[k] + far * dir[k])
+        };
+        same(&rig.last(), &[true_middle, wanted]);
+        assert_eq!(rig.runs()[0].trust(), Trust::Exact);
+    }
 }
 
 // ---- for the agent -------------------------------------------------------------------------

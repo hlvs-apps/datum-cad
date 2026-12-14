@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::app::link::{dial, LinkEvent, LinkState};
+use crate::app::messages::Attached;
 
 fn wait(rig: &mut Rig, seconds: f64) {
     // One step is a quarter of a second.
@@ -29,6 +30,26 @@ fn a_server_that_is_not_there_is_tried_again_ever_more_slowly() {
     rig.click("Try now");
     rig.must_say("Build 12");
     assert!(!rig.says("datum does not answer"));
+}
+
+#[test]
+fn a_hidden_tab_connects_again_and_counts_the_seconds() {
+    let mut rig = Rig::ready();
+    rig.server.get().hang_up();
+    rig.hide(3);
+    assert_eq!(rig.server.get().dials, 2);
+
+    rig.server.get().status(BuildStatus {
+        generation: 13,
+        state: BuildState::Running {
+            trigger: Trigger::Agent,
+        },
+        shown: Some(12),
+        finished: Some(12),
+    });
+    rig.hide(30);
+    rig.settle();
+    rig.must_say("Building… 30 s");
 }
 
 #[test]
@@ -105,6 +126,81 @@ fn the_builds_of_another_server_are_not_mixed_up_with_those_before() {
     assert_eq!(sent[1].picks[1].generation, 12);
 }
 
+/// The new server has built too, but its model is still on the way: what is on screen is of no
+/// build it knows, though it may have one of that number.
+#[test]
+fn what_is_done_before_the_model_of_another_server_arrives_names_none_of_its_builds() {
+    let mut rig = Rig::ready();
+    rig.server.get().mute = true;
+    let restart = |rig: &mut Rig| {
+        let mut other = FakeServer::state(BuildState::Idle, None);
+        other.build = fakes::done(12);
+        other.session = rig.server.get().session + 1;
+        rig.server.get().restart(other);
+        wait(rig, 3.0);
+    };
+    // A measurement the kernel was asked for and did not answer.
+    rig.key(egui::Key::M);
+    rig.app_mut().measure.things = true;
+    rig.hit("plate", 0, "");
+    rig.key(egui::Key::M);
+    assert_eq!(rig.server.get().last_query().unwrap().1, 12);
+    restart(&mut rig);
+    rig.must_say("receiving the model");
+    rig.hit("bore_hole", 2, "");
+    let measured = {
+        let app = rig.app();
+        let context = app.measure.context(&rig.scene(), 0).unwrap();
+        vec![Attached::alone(context)]
+    };
+    rig.app_mut().draft.measured = measured;
+    rig.type_message("wider");
+    rig.click("Send");
+    rig.type_message("thinner");
+    let of_none = |m: &ViewerMessage| {
+        let picks = m
+            .picks
+            .iter()
+            .all(|p| p.generation == 0 && p.view.is_none());
+        picks && m.measurements.iter().all(|d| d.generation == 0) && !m.picks.is_empty()
+    };
+    {
+        let server = rig.server.get();
+        assert_eq!(server.last_query(), None);
+        let told = |m: &ClientMsg| matches!(m, ClientMsg::RefersTo { .. });
+        assert!(!server.heard.iter().any(told), "{:?}", server.heard);
+        let sent = server.sent()[0];
+        assert!(of_none(sent), "{sent:?}");
+        assert_eq!((sent.measurements.len(), sent.view.generation), (1, 0));
+    }
+
+    // Its model is another one: the draft goes on about what was seen.
+    let mut scene = demo::scene(12);
+    scene.nodes[0].name = "other".into();
+    rig.server.get().rebuilt(scene);
+    rig.settle();
+    rig.click("Send");
+    assert!(of_none(rig.server.get().sent()[1]));
+
+    // The same one: then the numbers are right, and what was asked of the last server is asked
+    // again.
+    rig.app_mut().measure.on = true;
+    rig.hit("plate", 0, "");
+    rig.app_mut().measure.leave();
+    let same = (*rig.scene()).clone();
+    restart(&mut rig);
+    assert_eq!(rig.server.get().last_query(), None);
+    rig.server.get().rebuilt(same);
+    rig.settle();
+    assert_eq!(rig.server.get().last_query().unwrap().1, 12);
+    rig.hit("bore_hole", 2, "");
+    rig.type_message("wider");
+    rig.click("Send");
+    let server = rig.server.get();
+    assert_eq!(server.sent()[0].picks[0].generation, 12);
+    assert_eq!(server.sent()[0].view.generation, 12);
+}
+
 #[test]
 fn a_message_lost_on_the_way_is_sent_again_under_the_same_id() {
     let mut rig = Rig::ready();
@@ -174,6 +270,86 @@ fn another_design_in_the_same_session_keeps_the_conversation() {
     assert_eq!(views, [(NamedView::Iso, vec![])]);
 }
 
+/// The server does not take the message with this text.
+fn refuse(rig: &mut Rig, text: &str) {
+    let mut server = rig.server.get();
+    let sent = server.sent();
+    let client_id = sent.iter().find(|m| m.text == text).unwrap();
+    let client_id = client_id.client_id.clone();
+    server.say(ServerMsg::Refused {
+        client_id,
+        why: "the text is too long".into(),
+    });
+    drop(server);
+    rig.settle();
+}
+
+fn written(rig: &Rig) -> Option<String> {
+    rig.h.get_by_label("Message to the agent").value()
+}
+
+#[test]
+fn the_message_that_was_refused_comes_back_and_no_other() {
+    let mut rig = Rig::ready();
+    rig.server.get().mute = true;
+    for text in ["first", "second"] {
+        rig.type_message(text);
+        rig.click("Send");
+    }
+    refuse(&mut rig, "second");
+    assert_eq!(written(&rig).as_deref(), Some("second"));
+    let waiting: Vec<_> = rig.app().outbox.iter().map(|m| &m.text).collect();
+    assert_eq!(waiting, ["first"]);
+}
+
+#[test]
+fn a_refused_message_waits_while_the_next_one_is_written() {
+    for over_the_model in [false, true] {
+        let mut rig = Rig::ready();
+        if over_the_model {
+            rig.key(egui::Key::O);
+            rig.h.event(egui::Event::Text("/".into()));
+            rig.settle();
+        }
+        rig.server.get().mute = true;
+        rig.hit("bore_hole", 2, "");
+        rig.type_message("wider");
+        rig.key(egui::Key::Enter);
+        if over_the_model {
+            rig.h.event(egui::Event::Text("/".into()));
+            rig.settle();
+        }
+        rig.type_message("next");
+        refuse(&mut rig, "wider");
+        assert_eq!(written(&rig).as_deref(), Some("next"));
+        rig.must_say("not taken: the text is too long");
+        let off = rig.h.get_by_label("Write it again");
+        assert!(off.accesskit_node().is_disabled());
+
+        // Its builds are still needed.
+        rig.server.get().rebuilt(demo::scene(13));
+        rig.settle();
+        assert!(rig.app().referred.contains(&12));
+
+        rig.key(egui::Key::Enter);
+        if over_the_model {
+            rig.h.event(egui::Event::Text("/".into()));
+            rig.settle();
+            if !rig.says("Write it again") {
+                rig.click("Show the conversation");
+            }
+        }
+        rig.click("Write it again");
+        assert_eq!(written(&rig).as_deref(), Some("wider"));
+        assert!(rig.h.query_by_label("Write it again").is_none());
+        rig.click("Send");
+        let server = rig.server.get();
+        let texts: Vec<_> = server.sent().iter().map(|m| m.text.clone()).collect();
+        assert_eq!(texts, ["wider", "next", "wider"]);
+        assert_eq!(server.sent()[2].picks, server.sent()[0].picks);
+    }
+}
+
 #[test]
 fn a_refused_message_comes_back_to_be_corrected() {
     let mut rig = Rig::ready();
@@ -181,11 +357,7 @@ fn a_refused_message_comes_back_to_be_corrected() {
     rig.hit("bore_hole", 2, "");
     rig.type_message("wider");
     rig.click("Send");
-    rig.server.get().say(ServerMsg::Failed {
-        what: "message".into(),
-        why: "the text is too long".into(),
-    });
-    rig.settle();
+    refuse(&mut rig, "wider");
     rig.must_say("The message was not taken: the text is too long");
     let text = rig.h.get_by_label("Message to the agent");
     assert_eq!(text.value().as_deref(), Some("wider"));

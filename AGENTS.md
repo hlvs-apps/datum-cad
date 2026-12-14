@@ -245,10 +245,10 @@ made it, and what an id named stays hidden or marked over rebuilds.
 A message can carry measurements the user attached ("make this 10 mm"): `Measured:` with the
 number, dx dy dz, whether it is exact, and for both ends the coordinates and what they lie on (part,
 step, source line) like a pick. It is called exact only when the geometry gave both places. When the
-user chose one by eye, also on a face or an edge, it says "not exact": the number is right for the
-two places, but nobody meant them to 0.01 mm. A point "in free space" lies on nothing: its plane and
-its height above that are said instead, or what it is level with. `user_view` draws the line black
-with a white rim.
+user chose one by eye, also on a face or an edge, or on a cut they moved with the mouse, it says
+"not exact": the number is right for the two places, but nobody meant them to 0.01 mm. A point "in
+free space" lies on nothing: its plane and its height above that are said instead, or what it is
+level with. `user_view` draws the line black with a white rim.
 
 An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
 file and `datum.toml` count too) was changed after the last build, or the last build failed. Call
@@ -387,7 +387,7 @@ crates/datum-view/    the viewer itself, an egui + wgpu app (wasm in the browser
   src/viewport/              the 3D view: camera, picking (BVH), section caps and the arrow that moves the cut, dimensions, shaders; snap.rs: the point one measures from (what is near the pointer, what is in sight, which goes first), exact.rs: that point in closed form from the exact curves and surfaces of the scene (`Solved::Ask`: the kernel has to, `Query::Point`; tests/cli_display.rs holds the two against each other, also in random views), border.rs: where a face ends and only its surface goes on, plane.rs: the construction plane, live.rs: measurements as they are drawn
   src/scroll.rs              what scrolling does: tells two fingers on a touchpad from a mouse wheel, per gesture, and what browsers send for each
   src/buttons.rs             the releases of buttons that a browser does not report
-  src/app/                   everything around it: tree, inspector, messages, parameter panel, connection; measure/: the measuring tool (points.rs from point to point, things.rs between whole faces and parts, board.rs which construction plane, card.rs its panel); model_only.rs + panels.rs: the same things over the model instead of beside it; screen.rs: full screen and the keys that go one step back
+  src/app/                   everything around it: tree, inspector, messages, parameter panel, connection; measure/: the measuring tool (points.rs from point to point, things.rs between whole faces and parts, board.rs which construction plane, card.rs its panel); model_only.rs + panels.rs: the same things over the model instead of beside it; screen.rs: full screen and the keys that go one step back; unsent.rs: what the page keeps of a message when it has to start anew
   src/web.rs                 the browser's entry, compiled only for wasm32
   tests/, examples/viewport/ the view drawn without a window; `cargo run -p datum-view --example viewport` opens one with a made-up scene
 crates/datum-view-proto/  what the server and the page say to each other: scene, picks, messages, queries (src/codec.rs: the binary scene frame)

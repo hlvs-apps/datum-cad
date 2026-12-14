@@ -37,6 +37,8 @@ pub struct Section {
     /// The plane without the flip, so that flipping leaves the number alone.
     normal: V,
     offset: f64,
+    /// The user put it there with the arrow or the slider: a place, but no number anybody gave.
+    pub by_hand: bool,
     pub flipped: bool,
     /// How far the visible model reaches along the normal.
     reach: Option<(f64, f64)>,
@@ -51,7 +53,7 @@ pub struct Section {
     /// Counts the cuts, so the arrow knows when to look for another place.
     cut: u64,
     /// As it was when the user took hold of the arrow.
-    before: Option<(f64, bool, Option<Ask>)>,
+    before: Option<(f64, bool, bool, Option<Ask>)>,
 }
 
 /// The face the cut goes along.
@@ -72,6 +74,7 @@ impl Default for Section {
             along: Along::X,
             normal: [1.0, 0.0, 0.0],
             offset: f64::NAN,
+            by_hand: false,
             flipped: false,
             reach: None,
             face: None,
@@ -127,8 +130,9 @@ impl Section {
         self.reading().value(self.side() * self.offset)
     }
 
-    /// The user puts the cut there by hand.
-    pub fn move_to(&mut self, value: f64) {
+    /// The user puts the cut there: `by_hand`, or with a number they typed.
+    pub fn move_to(&mut self, value: f64, by_hand: bool) {
+        self.by_hand = by_hand;
         self.offset = match &self.face {
             Some(f) => f.zero - value,
             None => value,
@@ -166,13 +170,14 @@ impl Section {
             self.before = None;
             return;
         };
-        let before = (self.offset, self.follows, self.ask);
+        let before = (self.offset, self.by_hand, self.follows, self.ask);
         let before = *self.before.get_or_insert(before);
         let offset = self.side() * pull.offset;
         match pull.step {
-            PullStep::Back => (self.offset, self.follows, self.ask) = before,
+            PullStep::Back => (self.offset, self.by_hand, self.follows, self.ask) = before,
             _ if offset != self.offset => {
                 self.offset = offset;
+                self.by_hand = true;
                 self.moved();
             }
             _ => {}
