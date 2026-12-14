@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,10 +14,11 @@ use datum_view_proto::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::configure;
 use crate::display::protocol::{Legend, RenderSpec};
 
 use super::build;
-use super::panel::PanelState;
+use super::panel::{Compiler, PanelState};
 use super::session::{Claim, Cmd, Kept, Tab};
 use super::sources::Sources;
 
@@ -203,6 +204,7 @@ pub struct SessionHandle {
     address: SocketAddr,
     cmds: mpsc::UnboundedSender<Cmd>,
     unread: watch::Receiver<Unread>,
+    compiler: Compiler,
 }
 
 impl SessionHandle {
@@ -210,11 +212,13 @@ impl SessionHandle {
         address: SocketAddr,
         cmds: mpsc::UnboundedSender<Cmd>,
         unread: watch::Receiver<Unread>,
+        compiler: Compiler,
     ) -> Self {
         SessionHandle {
             address,
             cmds,
             unread,
+            compiler,
         }
     }
 
@@ -249,7 +253,7 @@ impl SessionHandle {
         let panel = match open.panel {
             None => None,
             Some(panel) => Some(Box::new(
-                PanelState::open(&design, panel)
+                PanelState::open(&self.compiler, &design, panel)
                     .await
                     .map_err(SessionError::Refused)?,
             )),
@@ -262,6 +266,19 @@ impl SessionHandle {
         })
         .await??;
         Ok(lost)
+    }
+
+    /// The wrapper file for a panel of `function` when nobody names one: an earlier one of this
+    /// part of this design, else a new one next to it.
+    pub async fn wrapper_path(
+        &self,
+        design: &Path,
+        function: &str,
+    ) -> Result<PathBuf, SessionError> {
+        let (design, function) = (design.to_path_buf(), function.to_string());
+        let find = move || configure::default_output(&design, &function);
+        let found = self.compiler.run(find).await;
+        found.map_err(SessionError::Refused)
     }
 
     /// Build the design as it is on disk now and wait for the end. Whatever was building is

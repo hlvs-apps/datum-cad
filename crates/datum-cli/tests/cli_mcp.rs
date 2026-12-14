@@ -118,11 +118,11 @@ fn folder() -> tempfile::TempDir {
     dir
 }
 
-fn spawn(dir: &Path, fake: bool) -> Child {
+fn spawn(dir: &Path, fake: bool, options: &[&str]) -> Child {
     // Where the server keeps its files, to see that it leaves none.
     std::fs::create_dir_all(dir.join("tmp")).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_datum"));
-    command.arg("mcp");
+    command.arg("mcp").args(options);
     if fake {
         let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_datum.sh");
         command.arg("--datum-exe").arg(exe);
@@ -139,6 +139,12 @@ fn spawn(dir: &Path, fake: bool) -> Child {
         .unwrap()
 }
 
+/// What the server wrote into its log.
+fn log(dir: &Path) -> String {
+    let mut logs = std::fs::read_dir(dir.join("state/datum")).unwrap();
+    std::fs::read_to_string(logs.next().unwrap().unwrap().path()).unwrap()
+}
+
 /// What the server has in its temporary folder.
 fn files_left(dir: &Path) -> usize {
     std::fs::read_dir(dir.join("tmp")).unwrap().count()
@@ -152,8 +158,13 @@ impl Agent {
     /// `fake`: build with the stand-in child. `channels`: the client says it takes channel
     /// events.
     async fn with(fake: bool, channels: bool) -> Self {
+        Self::started(fake, channels, &[]).await
+    }
+
+    /// `options`: more arguments of `datum mcp`.
+    async fn started(fake: bool, channels: bool, options: &[&str]) -> Self {
         let dir = folder();
-        let mut server = spawn(dir.path(), fake);
+        let mut server = spawn(dir.path(), fake, options);
         let tape = Tape::default();
         let input = Taped(server.stdout.take().unwrap(), tape.clone());
         let (events, received) = mpsc::unbounded_channel();
@@ -625,6 +636,33 @@ async fn without_a_design_every_tool_says_to_open_one() {
     assert!(why.contains("desing") && why.contains("design"), "{why}");
     let why = agent.refused("rotate", json!({})).await;
     assert!(why.contains("open, show, layout"), "{why}");
+    // Arguments that contradict each other are refused before anything else, by `open` too.
+    let camera = json!({"eye": [9, 9, 9], "target": [0, 0, 0], "up": [0, 0, 1], "height": 20});
+    for (layout, said) in [
+        (
+            json!({"hide": ["lid"], "only": ["plate"]}),
+            "`hide` or `only`",
+        ),
+        (
+            json!({"camera": camera, "view": "top"}),
+            "`camera`, or `view`",
+        ),
+        (
+            json!({"camera": camera, "frame": ["lid"]}),
+            "`camera`, or `view`",
+        ),
+    ] {
+        let open = json!({"design": agent.design(), "layout": layout});
+        for (tool, args) in [("layout", layout), ("open", open)] {
+            let why = agent.refused(tool, args).await;
+            assert!(
+                why.contains(said) && !why.contains("Call open("),
+                "{tool}: {why}"
+            );
+        }
+    }
+    let why = agent.refused("inbox", json!({"wait_seconds": -1})).await;
+    assert!(why.contains("wait_seconds must be 0 or more"), "{why}");
     // The connection has survived all of it.
     agent.open().await;
     agent.close().await;
@@ -794,6 +832,90 @@ async fn a_saved_wrapper_does_not_lock_the_part_function() {
     assert!(
         why.contains("E0479") && why.contains("Rename or move it") && !why.contains("-o"),
         "{why}"
+    );
+    agent.close().await;
+}
+
+/// A folder of designs that have nothing to do with each other: a part of the same name in two of
+/// them is two parts, each with a file of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
+    let agent = Agent::new().await;
+    let source = "fn main() { process fdm; emit plate(); }\n\
+                  fn plate(w: Length = 20mm) -> Solid { return box(w, w, w); }\n";
+    let there = |name: &str| agent.dir.path().join(name);
+    // Opens `plate` of a design, saves it with this width, and says where that went.
+    let save = async |design: &str, w: Option<&str>| {
+        let open = json!({"design": there(design), "function": "plate"});
+        let (_, data) = agent.ok("open", open).await;
+        let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+        if let Some(w) = w {
+            let pins = [("w".to_string(), w.to_string())].into();
+            tab.say(&ClientMsg::SetParams { pins }).await;
+        }
+        tab.say(&ClientMsg::SaveParams).await;
+        let path = tab
+            .until(|m| match m {
+                ServerMsg::ParamsSaved { path } => Some(path),
+                ServerMsg::Failed { why, .. } => panic!("{why}"),
+                _ => None,
+            })
+            .await;
+        assert_eq!(data["wrapper"], path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let width = text.split_once("w: ").unwrap().1.split_once(',').unwrap().0;
+        (
+            there("")
+                .join(path)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string(),
+            width.to_string(),
+        )
+    };
+    let is = |name: &str, w: &str| (name.to_string(), w.to_string());
+
+    // One design: the name says only the part.
+    agent.put("plate.datum", source);
+    assert_eq!(
+        save("plate.datum", Some("30mm")).await,
+        is("plate.gen.datum", "30mm")
+    );
+    // A second design without such a part: the file still is of the first, with its values.
+    agent.put("other.datum", source.replace("plate", "lid"));
+    assert_eq!(
+        save("plate.datum", None).await,
+        is("plate.gen.datum", "30mm")
+    );
+    // Now it could be of either.
+    agent.put("other.datum", source);
+    assert_eq!(
+        save("other.datum", None).await,
+        is("other.plate.gen.datum", "20mm")
+    );
+    assert_eq!(
+        save("plate.datum", Some("31mm")).await,
+        is("plate.plate.gen.datum", "31mm")
+    );
+    assert_eq!(
+        save("other.datum", None).await,
+        is("other.plate.gen.datum", "20mm")
+    );
+    assert_eq!(
+        save("plate.datum", None).await,
+        is("plate.plate.gen.datum", "31mm")
+    );
+
+    // One module again. Two wrappers of one part would be an error there (E0383), so the one that
+    // is there is used, under its name.
+    for gone in ["other.datum", "other.plate.gen.datum", "plate.gen.datum"] {
+        std::fs::remove_file(there(gone)).unwrap();
+    }
+    assert_eq!(
+        save("plate.datum", None).await,
+        is("plate.plate.gen.datum", "31mm")
     );
     agent.close().await;
 }
@@ -1373,6 +1495,45 @@ exit 1"#,
     agent.close().await;
 }
 
+/// The other ways a build can end without a scene to ask about: each says what to do.
+#[tokio::test(flavor = "multi_thread")]
+async fn show_says_how_a_build_ended() {
+    let agent = Agent::started(true, false, &["--build-timeout", "1"]).await;
+    agent.build("sleep 1000");
+    let why = agent
+        .refused("open", json!({"design": agent.design()}))
+        .await;
+    for needed in ["TIMED OUT: build 1 took longer than 1 s", "--build-timeout"] {
+        assert!(why.contains(needed), "`{needed}` is missing in:\n{why}");
+    }
+    agent.close().await;
+
+    let agent = Agent::new().await;
+    agent.open().await;
+    let gone = agent.dir.path().join("plate.bak");
+    std::fs::rename(agent.design(), &gone).unwrap();
+    let why = agent.refused("show", json!({})).await;
+    let path = agent.design().display().to_string();
+    assert!(
+        why.starts_with(&format!("SOURCE MISSING: {path} is gone")),
+        "{why}"
+    );
+    assert!(why.contains("still shows build 1"), "{why}");
+
+    std::fs::rename(&gone, agent.design()).unwrap();
+    agent.build("good");
+    agent.put(
+        "summary.json",
+        json!({"triangles": 0, "faces": 0, "faces_exact": 0, "empty": true, "warnings": []})
+            .to_string(),
+    );
+    let (said, data) = agent.ok("show", json!({})).await;
+    assert!(said.starts_with("OK, but EMPTY: build 3"), "{said}");
+    assert!(said.contains("Add `emit your_part();`"), "{said}");
+    assert_eq!(data["empty"], true);
+    agent.close().await;
+}
+
 /// What a point belongs to, and the ids `measure` takes next.
 #[tokio::test(flavor = "multi_thread")]
 async fn lookup_and_section_answer_in_words_with_ids() {
@@ -1454,9 +1615,22 @@ async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
     let agent = Agent::new().await;
     agent.put("query.sh", "answer");
     agent.put("numbers.datum", "pub fn t() -> Length { return 5mm; }\n");
-    let files = json!([agent.design(), agent.dir.path().join("numbers.datum")]);
-    let read = format!("echo '{files}' > \"$out/sources.json\"");
-    agent.build(&format!("{read}; good"));
+    // What the real child says it has read.
+    let reads = || {
+        let file = |path: PathBuf| {
+            let on_disk = std::fs::metadata(&path).unwrap();
+            let modified = on_disk.modified().unwrap();
+            let modified = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
+            let number = std::os::unix::fs::MetadataExt::ino(&on_disk);
+            let modified = modified.as_nanos() as u64;
+            let stamp = json!({"size": on_disk.len(), "modified": modified, "number": number});
+            json!({"path": path, "stamp": stamp})
+        };
+        let numbers = agent.dir.path().join("numbers.datum");
+        let sources = json!({"files": [file(agent.design()), file(numbers)], "folders": []});
+        format!("echo '{sources}' > \"$out/sources.json\"")
+    };
+    agent.build(&format!("{}; good", reads()));
     let (mut tab, _) = agent.open().await;
     assert!(!agent.stale().await.0);
 
@@ -1472,6 +1646,7 @@ async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
     );
 
     // An import that only holds numbers makes no shape, so no shape names it.
+    agent.build(&format!("{}; good", reads()));
     tab.say(&ClientMsg::Reload).await;
     tab.built(3).await;
     assert!(!agent.stale().await.0);
@@ -1485,7 +1660,8 @@ async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
     // A build fails, the source is repaired, and the next build runs: all that time the scene
     // is from before the mistake.
     agent.build(&format!(
-        "{read}; echo '[]' > \"$out/diagnostics.json\"; exit 1"
+        "{}; echo '[]' > \"$out/diagnostics.json\"; exit 1",
+        reads()
     ));
     agent.refused("show", json!({})).await;
     let (_, said) = agent.stale().await;
@@ -1505,6 +1681,56 @@ async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
         said.starts_with("STALE: the last build failed") && said.contains("build is running"),
         "{said}"
     );
+    agent.close().await;
+}
+
+/// A backup put back has an older time than the build, and a new file in the folder was never
+/// read: both make another design than the one on screen.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_old_after_a_backup_is_put_back_or_a_file_is_added() {
+    let agent = Agent::with(false, false).await;
+    let source = |width: &str| {
+        format!(
+            "fn main() {{ process fdm; emit plate(); }}\n\
+             fn plate(w: Length = {width}) -> Solid {{ return box(w, w, w); }}\n"
+        )
+    };
+    agent.put("plate.datum.bak", source("10mm"));
+    agent.put("plate.datum", source("77mm"));
+    let there = |name: &str| agent.dir.path().join(name);
+    agent.ok("open", json!({"design": agent.design()})).await;
+    assert!(!agent.stale().await.0);
+    std::fs::rename(there("plate.datum.bak"), agent.design()).unwrap();
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: plate.datum was changed"), "{said}");
+
+    agent.ok("show", json!({})).await;
+    assert!(!agent.stale().await.0);
+    agent.put("more.datum", "fn more() {}\n");
+    let (_, said) = agent.stale().await;
+    assert!(said.starts_with("STALE: more.datum was changed"), "{said}");
+    agent.ok("show", json!({})).await;
+    assert!(!agent.stale().await.0);
+
+    // The panel's own file is no part of the design.
+    let open = json!({"design": agent.design(), "function": "plate"});
+    let (_, data) = agent.ok("open", open).await;
+    let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+    tab.say(&ClientMsg::SaveParams).await;
+    tab.until(|m| match m {
+        ServerMsg::ParamsSaved { .. } => Some(()),
+        ServerMsg::Failed { why, .. } => panic!("{why}"),
+        _ => None,
+    })
+    .await;
+    assert!(!agent.stale().await.0);
+
+    // A folder of designs that have nothing to do with each other: one more changes none.
+    agent.put("other.datum", source("5mm"));
+    agent.ok("open", json!({"design": agent.design()})).await;
+    agent.put("third.datum", source("6mm"));
+    assert!(!agent.stale().await.0);
     agent.close().await;
 }
 
@@ -1740,15 +1966,13 @@ async fn a_client_that_leaves_during_a_call_ends_the_server_at_once() {
             .await
     });
     tab.link(AgentLink::Polling).await;
-    let left = std::time::Instant::now();
     agent.service.cancel().await.unwrap();
     assert!(soon(agent.server.wait()).await.unwrap().success());
-    // The protocol library alone waits 5 s for the call.
-    assert!(
-        left.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        left.elapsed()
-    );
+    // The protocol library alone waits 5 s for the call, and says so when they are over. Told by
+    // the order in the log and not by a clock: the end itself takes as long as the machine needs.
+    let log = log(agent.dir.path());
+    let (before, _) = log.split_once("session ends").expect("the end");
+    assert!(!before.contains("timed out draining"), "{log}");
     assert!(soon(waiting).await.unwrap().is_err());
     let address = data["url"].as_str().unwrap().replace("http://", "");
     let address = address.trim_end_matches('/');
@@ -1801,6 +2025,23 @@ async fn a_viewer_that_cannot_start_says_what_is_missing() {
     assert!(why.contains("TMPDIR") && !why.contains("port"), "{why}");
     std::fs::create_dir(agent.dir.path().join("tmp")).unwrap();
     agent.ok("open", open).await;
+    agent.close().await;
+
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+    let agent = Agent::started(true, false, &["--bind", &address]).await;
+    let open = json!({"design": agent.design()});
+    let why = agent.refused("open", open.clone()).await;
+    for needed in [
+        &format!("cannot listen on {address}"),
+        "another --bind address",
+    ] {
+        assert!(why.contains(needed), "`{needed}` is missing in:\n{why}");
+    }
+    // Free again, it is that address and no other.
+    drop(taken);
+    let (_, data) = agent.ok("open", open).await;
+    assert_eq!(data["url"], format!("http://{address}/"));
     agent.close().await;
 }
 
@@ -2206,7 +2447,7 @@ async fn an_imported_body_is_said_to_come_from_a_file() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_protocol_revision_without_channels_is_refused() {
     let dir = folder();
-    let mut server = spawn(dir.path(), true);
+    let mut server = spawn(dir.path(), true, &[]);
     let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
     let mut input = server.stdin.take().unwrap();
     async fn ask(input: &mut ChildStdin, frame: Value) {

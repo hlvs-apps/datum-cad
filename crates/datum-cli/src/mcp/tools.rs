@@ -189,20 +189,27 @@ impl Tools {
         if let Some(layout) = &args.layout {
             check_layout(layout)?;
         }
-        let panel = args.function.as_ref().map(|function| Panel {
-            function: Some(function.clone()),
-            output: wrapper_path(&design, function),
-            pins: Default::default(),
-        });
-        let wrapper = panel.as_ref().map(|p| p.output.clone());
         let handle = self.start(peer, &design).await?;
+        let not_opened = |e: SessionError| refused(&e, "The design was not opened");
+        let panel = match &args.function {
+            None => None,
+            Some(function) => Some(Panel {
+                output: handle
+                    .wrapper_path(&design, function)
+                    .await
+                    .map_err(not_opened)?,
+                function: Some(function.clone()),
+                pins: Default::default(),
+            }),
+        };
+        let wrapper = panel.as_ref().map(|p| p.output.clone());
         let lost = handle
             .open(Open {
                 design: design.clone(),
                 panel,
             })
             .await
-            .map_err(|e| refused(&e, "The design was not opened"))?;
+            .map_err(not_opened)?;
         if let Some(session) = self.session.lock().await.as_mut() {
             session.design = design.clone();
         }
@@ -901,14 +908,6 @@ fn find_design(given: &str) -> Result<PathBuf, Refused> {
     ))
 }
 
-/// Where the parameter panel saves: next to the design, named after the part. `a::bracket` and
-/// `b::bracket` are two parts, so the alias is in the name, joined by a sign that no function
-/// name has.
-fn wrapper_path(design: &Path, function: &str) -> PathBuf {
-    let part = function.trim().replace("::", "-");
-    folder(design).join(format!("{part}.gen.datum"))
-}
-
 fn folder(design: &Path) -> &Path {
     if design.is_dir() {
         design
@@ -922,7 +921,7 @@ async fn changed(sources: Option<Arc<Sources>>, design: &Path) -> Option<String>
     let (sources, design) = (sources?, design.to_path_buf());
     tokio::task::spawn_blocking(move || {
         let file = sources.changed()?;
-        let shown = file.strip_prefix(folder(&design)).unwrap_or(file);
+        let shown = file.strip_prefix(folder(&design)).unwrap_or(&file);
         Some(shown.display().to_string())
     })
     .await

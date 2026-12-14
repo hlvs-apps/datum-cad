@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use datum_core::configure::{display_unit, parse_value, render_value, ArgModel, ArgRow};
 use datum_core::units::Quantity;
 use datum_view_proto::{ParamRow, Params};
+use tokio::sync::{oneshot, Mutex};
 
 use super::handle::Panel;
 use crate::configure;
@@ -46,9 +48,9 @@ pub(super) struct PanelJob {
 
 impl PanelState {
     /// Find the function and check the pins. `Err`: the report `datum configure` prints.
-    pub async fn open(design: &Path, panel: Panel) -> Result<Self, String> {
+    pub async fn open(compiler: &Compiler, design: &Path, panel: Panel) -> Result<Self, String> {
         let design = design.to_path_buf();
-        on_compile_stack(move || {
+        let open = move || {
             let target = configure::load(&design, panel.function.as_deref(), &panel.output)
                 .map_err(|fail| plain(&fail))?;
             let earlier =
@@ -61,15 +63,15 @@ impl PanelState {
             })?;
             Ok(PanelState {
                 function: target.model.callee.clone(),
-                lost: earlier.lost(&panel.output),
+                lost: earlier.lost(&panel.output, &target),
                 output: panel.output,
                 values: evaluate(&target, &pins),
                 model: target.model,
                 pins,
                 refused: None,
             })
-        })
-        .await?
+        };
+        compiler.run(open).await?
     }
 
     /// Replace the pins. Refused as a whole when one is wrong: the old ones stay in force and
@@ -159,9 +161,9 @@ impl PanelState {
 impl PanelJob {
     /// The function as the source has it now. `None` when it cannot be read: then the build
     /// fails on the same source and says why.
-    pub async fn read(&self) -> Option<(Reading, Vec<(String, String)>)> {
+    pub async fn read(&self, compiler: &Compiler) -> Option<(Reading, Vec<(String, String)>)> {
         let job = self.clone();
-        on_compile_stack(move || {
+        let read = move || {
             let target = configure::load(&job.design, Some(&job.function), &job.output).ok()?;
             let usable: Pins = job
                 .pins
@@ -173,10 +175,8 @@ impl PanelJob {
                 model: target.model,
             };
             Some((reading, usable.into_iter().collect()))
-        })
-        .await
-        .ok()
-        .flatten()
+        };
+        compiler.run(read).await.ok().flatten()
     }
 
     /// The pins as they are, when the source could not be read.
@@ -185,18 +185,18 @@ impl PanelJob {
     }
 
     /// Write the wrapper as `datum configure --headless` does for these pins.
-    pub async fn save(self) -> Result<PathBuf, String> {
-        on_compile_stack(move || {
+    pub async fn save(self, compiler: &Compiler) -> Result<PathBuf, String> {
+        let save = move || {
             let target = configure::load(&self.design, Some(&self.function), &self.output)
                 .map_err(|fail| plain(&fail))?;
             let pins = quantities(&target.model, &self.pins)
                 .map_err(|errors| errors.into_values().collect::<Vec<_>>().join("; "))?;
-            configure::earlier(&self.output, &target.model).map_err(|e| e.to_string())?;
+            configure::replaceable(&self.output, &target).map_err(|e| e.to_string())?;
             configure::write_wrapper(&self.design, &self.output, &target, &pins)
                 .map_err(|fail| plain(&fail))?;
             Ok(self.output)
-        })
-        .await?
+        };
+        compiler.run(save).await?
     }
 }
 
@@ -286,20 +286,30 @@ fn plain(fail: &configure::Fail) -> String {
     out.trim().trim_start_matches("error: ").to_string()
 }
 
-/// Run compiler code off the async threads, on the stack the compiler needs. `Err` when it
-/// panicked.
-async fn on_compile_stack<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, String> {
-    let (done, result) = tokio::sync::oneshot::channel();
-    std::thread::Builder::new()
-        .name("datum-compile".into())
-        .stack_size(crate::COMPILE_STACK_BYTES)
-        .spawn(move || {
-            let _ = done.send(work());
-        })
-        .map_err(|e| format!("no thread for the compiler: {e}"))?;
-    result
-        .await
-        .map_err(|_| "the compiler panicked while reading the parameters".into())
+/// Runs a session's compiler code off the async threads, on the stack the compiler needs, and one
+/// piece at a time: nothing can stop it, so work that nobody waits for any more goes on to its
+/// end. What is given up before its turn never starts.
+#[derive(Clone, Default)]
+pub(super) struct Compiler(Arc<Mutex<()>>);
+
+impl Compiler {
+    /// `Err` when it panicked.
+    pub async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let turn = self.0.clone().lock_owned().await;
+        let (done, result) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("datum-compile".into())
+            .stack_size(crate::COMPILE_STACK_BYTES)
+            .spawn(move || {
+                let _until_done = turn;
+                let _ = done.send(work());
+            })
+            .map_err(|e| format!("no thread for the compiler: {e}"))?;
+        result
+            .await
+            .map_err(|_| "the compiler panicked while reading the parameters".into())
+    }
 }

@@ -4,7 +4,10 @@ use super::*;
 use datum_view_proto::{ParamRow, Params};
 
 impl Bench {
-    async fn open_panel(&self, pins: BTreeMap<String, String>) -> Result<(), SessionError> {
+    pub(super) async fn open_panel(
+        &self,
+        pins: BTreeMap<String, String>,
+    ) -> Result<(), SessionError> {
         let panel = Panel {
             function: None,
             output: self.path("tuned.gen.datum"),
@@ -26,7 +29,7 @@ impl Bench {
         params.rows.into_iter().find(|r| r.name == name).unwrap()
     }
 
-    fn last_call(&self) -> String {
+    pub(super) fn last_call(&self) -> String {
         self.read("calls").lines().last().unwrap().to_string()
     }
 }
@@ -198,6 +201,57 @@ async fn a_wrapper_from_before_an_edit_is_taken_over_as_far_as_it_fits() {
     assert_eq!(bench.read("tuned.gen.datum"), more);
 }
 
+/// The file holds the values of another part: the part can be shown and tuned, and only Save is
+/// refused, until that other part is gone.
+#[tokio::test]
+async fn the_wrapper_of_another_part_is_replaced_only_when_that_is_gone() {
+    let bench = Bench::new().await;
+    let two = |other: &str| {
+        let other = format!("fn {other}(w: Length = 20mm) -> Solid {{ return box(w, w, w); }}\n");
+        bench.put("design.datum", format!("{DESIGN}{other}").as_bytes());
+    };
+    two("bracket");
+    let panel = |function: &str, pins| Open {
+        panel: Some(Panel {
+            function: Some(function.into()),
+            output: bench.path("tuned.gen.datum"),
+            pins,
+        }),
+        ..bench.plain()
+    };
+    let session = &bench.session;
+    let bracket = panel("bracket", pins(&[("w", "42mm")]));
+    session.open(bracket).await.unwrap();
+    soon(session.save_params()).await.unwrap();
+    let tuned = bench.read("tuned.gen.datum");
+
+    let plate = || panel("plate", BTreeMap::new());
+    let lost = session.open(plate()).await.unwrap().unwrap();
+    assert!(
+        lost.contains("`bracket`") && lost.contains("refused"),
+        "{lost}"
+    );
+    // Its `w` is not this part's.
+    bench.show().await;
+    assert_eq!(bench.row("w").await.pin, None);
+    match soon(session.save_params()).await {
+        Err(SessionError::Refused(why)) => assert!(
+            why.starts_with("[E0479]") && why.contains("`bracket`") && !why.contains("-o"),
+            "{why}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(bench.read("tuned.gen.datum"), tuned);
+
+    two("angle");
+    let lost = session.open(plate()).await.unwrap().unwrap();
+    assert!(lost.contains("Save replaces them"), "{lost}");
+    soon(session.save_params()).await.unwrap();
+    assert!(bench
+        .read("tuned.gen.datum")
+        .contains("fn plate_configured"));
+}
+
 #[tokio::test]
 async fn a_file_of_the_user_is_never_overwritten() {
     let bench = Bench::new().await;
@@ -213,6 +267,59 @@ async fn a_file_of_the_user_is_never_overwritten() {
         other => panic!("{other:?}"),
     }
     assert_eq!(bench.read("tuned.gen.datum"), "fn mine() {}\n");
+}
+
+/// Nothing stops the compiler in the middle of a slow design, so a quick slider must not start it
+/// again and again beside itself: the values that were overtaken are never read, the last are.
+#[tokio::test]
+async fn while_the_compiler_reads_only_the_newest_values_wait() {
+    let bench = Bench::new().await;
+    bench.open_panel(BTreeMap::new()).await.unwrap();
+    // The compiler looks for an earlier wrapper before anything else, and is held there.
+    let reading = bench.pause_point("tuned.gen.datum");
+    let set = |w: &'static str| bench.session.set_params([("w".into(), w.into())].into());
+    set("30mm").await.unwrap();
+    let first = reading.reached().await;
+    for w in ["31mm", "32mm", "33mm"] {
+        set(w).await.unwrap();
+    }
+    // Time for a compiler that should not be there to get as far as the first one.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    #[cfg(target_os = "linux")]
+    {
+        let pipe = bench.path("tuned.gen.datum");
+        let open = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
+        let open = open.filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == pipe));
+        assert_eq!(open.count(), 2, "this test's end and that of one compiler");
+    }
+    // Another pipe for the next one: the first compiler may have its end open a little longer.
+    std::fs::remove_file(bench.path("tuned.gen.datum")).unwrap();
+    let reading = bench.pause_point("tuned.gen.datum");
+    first.release();
+    reading.reached().await.release();
+    soon(async {
+        while bench.session.scene().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    let calls = bench.read("calls");
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+    assert!(calls.trim_end().ends_with("--set w=33mm"), "{calls}");
+}
+
+/// The limit of a build is for all of it, the reading of its parameters too.
+#[tokio::test]
+async fn a_build_that_hangs_while_the_compiler_reads_is_given_up() {
+    let bench = Bench::with(|cfg| cfg.build_timeout = Duration::from_secs(2)).await;
+    bench.open_panel(BTreeMap::new()).await.unwrap();
+    let reading = bench.pause_point("tuned.gen.datum");
+    let state = bench.state();
+    let (state, held) = tokio::join!(state, reading.reached());
+    assert_eq!(state, BuildState::TimedOut { seconds: 2.0 });
+    held.release();
+    std::fs::remove_file(bench.path("tuned.gen.datum")).unwrap();
+    bench.show().await;
 }
 
 #[tokio::test]

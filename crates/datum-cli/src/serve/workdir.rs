@@ -51,10 +51,10 @@ fn sweep(parent: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(PREFIX) {
+        if !entry.file_name().to_string_lossy().starts_with(PREFIX) || !own_folder(&entry) {
             continue;
         }
-        let Ok(lock) = File::open(entry.path().join(LOCK)) else {
+        let Ok(lock) = open_file(&entry.path().join(LOCK)) else {
             continue;
         };
         match lock.try_lock() {
@@ -65,6 +65,34 @@ fn sweep(parent: &Path) {
             }
             Err(TryLockError::WouldBlock | TryLockError::Error(_)) => {}
         }
+    }
+}
+
+/// A folder of this user, and no link to one: everybody can put things into the temporary folder.
+fn own_folder(entry: &std::fs::DirEntry) -> bool {
+    // Of the entry itself, so a link is none.
+    let Ok(it) = entry.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    // SAFETY: a plain system call without arguments.
+    let ours = std::os::unix::fs::MetadataExt::uid(&it) == unsafe { libc::geteuid() };
+    #[cfg(not(unix))]
+    let ours = true;
+    it.is_dir() && ours
+}
+
+/// Open a regular file to read. Anything else in its place is an error at once: a pipe is not
+/// waited for and a link not followed.
+pub(super) fn open_file(path: &Path) -> io::Result<File> {
+    let mut how = File::options();
+    how.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut how, libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    let file = how.open(path)?;
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(io::ErrorKind::InvalidInput.into()),
     }
 }
 

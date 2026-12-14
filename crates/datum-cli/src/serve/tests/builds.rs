@@ -3,6 +3,7 @@
 use super::*;
 use crate::serve::build::{Built, Finished, Outcome};
 use crate::serve::session::{Cmd, Ended, Session};
+use crate::serve::sources::{Folder, Source};
 use crate::serve::workdir::Workdir;
 use datum_view_proto::{Diagnostic, Trigger};
 
@@ -107,10 +108,7 @@ async fn a_result_that_comes_after_a_newer_request_is_dropped() {
                     seconds: 0.0,
                     dir: std::sync::Arc::new(files.generation(generation).unwrap()),
                 })),
-                sources: Sources {
-                    started: std::time::SystemTime::now(),
-                    files: Vec::new(),
-                },
+                sources: Sources::default(),
             },
             reading: None,
         }))
@@ -207,8 +205,15 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     let import = bench.path("import.datum");
     std::fs::write(&import, "").unwrap();
     let list = |files: &[&Path]| {
-        let files = serde_json::to_string(files).unwrap();
-        format!("echo '{files}' > \"$out/sources.json\"; ")
+        let sources = Sources {
+            files: files.iter().map(|f| Source::now(f)).collect(),
+            folders: Vec::new(),
+        };
+        let sources = serde_json::to_string(&sources).unwrap();
+        format!("echo '{sources}' > \"$out/sources.json\"; ")
+    };
+    let paths = |sources: &Sources| -> Vec<PathBuf> {
+        sources.files.iter().map(|f| f.path.clone()).collect()
     };
     let fails = format!(
         "{}echo '[]' > \"$out/diagnostics.json\"; exit 1",
@@ -218,7 +223,7 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     bench.show().await;
     let status = || async { bench.session.status().await.unwrap() };
     let shown_from = status().await.shown_from.unwrap();
-    assert_eq!(shown_from.files, [design.clone(), import]);
+    assert_eq!(paths(&shown_from), [design.clone(), import]);
     assert_eq!(status().await.finished_from.unwrap(), shown_from);
 
     bench.build(&fails);
@@ -231,8 +236,7 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     let after = status().await;
     assert_eq!(after.shown_from.unwrap(), shown_from);
     let tried = after.finished_from.unwrap();
-    assert_eq!(tried.files, [design]);
-    assert!(tried.started > shown_from.started);
+    assert_eq!(paths(&tried), [design]);
 
     let gate = bench.pause_point("gate");
     bench.build("meet gate; kill -SEGV $$");
@@ -246,6 +250,45 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     // Replaces the crash or comes after it: either way this one is good.
     bench.build("good");
     assert!(!bench.show().await.status.stale());
+}
+
+/// Every way a file can become another one, the time going back included.
+#[test]
+fn a_change_of_a_source_is_seen_whatever_its_time_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let put = |name: &str, text: &str| std::fs::write(file(name), text).unwrap();
+    let aged = |name: &str| {
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let file = File::options().write(true).open(file(name)).unwrap();
+        file.set_modified(hour_ago).unwrap();
+    };
+    put("a.datum", "w = 77mm");
+    put("a.bak", "w = 10mm");
+    aged("a.bak");
+    let read = || Sources {
+        files: vec![Source::read_as(&file("a.datum"), "w = 77mm")],
+        folders: vec![Folder {
+            path: dir.path().to_path_buf(),
+            known: vec!["a.datum".into(), "tuned.gen.datum".into()],
+        }],
+    };
+    let built = read();
+    assert_eq!(built.changed(), None);
+    // Neither the panel's own file nor one the loader would not take is a source.
+    put("tuned.gen.datum", "");
+    put("notes.txt", "");
+    assert_eq!(built.changed(), None);
+    put("b.datum", "");
+    assert_eq!(built.changed(), Some(file("b.datum")));
+    std::fs::remove_file(file("b.datum")).unwrap();
+
+    std::fs::rename(file("a.bak"), file("a.datum")).unwrap();
+    assert_eq!(built.changed(), Some(file("a.datum")));
+    // Put back while the build was still reading: what it lists is not what it has read.
+    assert_eq!(read().changed(), Some(file("a.datum")));
+    std::fs::remove_file(file("a.datum")).unwrap();
+    assert_eq!(built.changed(), Some(file("a.datum")));
 }
 
 /// What a build child starts must not outlive it: not when the build is replaced, and not when
@@ -386,9 +429,78 @@ fn the_files_of_a_killed_session_are_swept() {
     let stranger = parent.path().join("datum-viewer-without-lock");
     std::fs::create_dir(&stranger).unwrap();
 
-    let _next = Workdir::create_in(parent.path()).unwrap();
+    // Anybody can make such names in the temporary folder. A pipe would be waited for without
+    // end, and what a link leads to is not ours to delete.
+    let odd = |name: &str| parent.path().join(format!("datum-viewer-{name}"));
+    let elsewhere = parent.path().join("elsewhere");
+    for folder in [&odd("pipe"), &odd("link"), &elsewhere] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(elsewhere.join("lock"), "").unwrap();
+    let pipe = std::process::Command::new("mkfifo")
+        .arg(odd("pipe").join("lock"))
+        .status();
+    assert!(pipe.unwrap().success());
+    let link = |to: &Path, from: PathBuf| std::os::unix::fs::symlink(to, from).unwrap();
+    link(&elsewhere.join("lock"), odd("link").join("lock"));
+    link(&elsewhere, odd("folder"));
+
+    let (done, swept) = std::sync::mpsc::channel();
+    let folder = parent.path().to_path_buf();
+    std::thread::spawn(move || done.send(Workdir::create_in(&folder).unwrap()));
+    let _next = swept
+        .recv_timeout(Duration::from_secs(60))
+        .expect("it hangs at the pipe");
     assert!(!dead.exists());
     assert!(living.path().exists() && stranger.exists());
+    assert!(odd("pipe").exists() && odd("link").exists() && elsewhere.join("lock").exists());
+}
+
+/// Only what is certainly an old log of ours goes.
+#[test]
+fn old_logs_are_removed_and_a_new_one_is_private() {
+    use crate::serve::log::{create, remove_old};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    // A process with the same number left one that everybody can read.
+    std::fs::write(file("mcp-3.log"), "old").unwrap();
+    std::fs::set_permissions(file("mcp-3.log"), PermissionsExt::from_mode(0o644)).unwrap();
+    let _runs = create(&file("mcp-3.log")).unwrap();
+    assert_eq!(std::fs::read(file("mcp-3.log")).unwrap(), b"");
+    let mode = std::fs::metadata(file("mcp-3.log"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let others = [
+        "mcp-1.log.bak",
+        "mcp-.log",
+        "mcp-a1.log",
+        "notes-1.log",
+        "mcp.log",
+    ];
+    for name in ["mcp-1.log", "configure-2.log"].iter().chain(&others) {
+        std::fs::write(file(name), "").unwrap();
+    }
+    std::fs::create_dir(file("mcp-4.log")).unwrap();
+    let there = || {
+        let names = std::fs::read_dir(dir.path()).unwrap().flatten();
+        let mut names: Vec<_> = names
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let all = there();
+    let days = |n: u64| std::time::SystemTime::now() + Duration::from_secs(n * 24 * 60 * 60);
+    remove_old(dir.path(), days(6));
+    assert_eq!(there(), all);
+    remove_old(dir.path(), days(8));
+    let mut left = [&["mcp-3.log", "mcp-4.log"][..], &others].concat();
+    left.sort();
+    assert_eq!(there(), left);
 }
 
 /// What a SIGKILL of the server does to its children: the thread that started them ends.

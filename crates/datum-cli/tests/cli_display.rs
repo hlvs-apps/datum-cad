@@ -740,16 +740,21 @@ fn a_build_lists_every_file_it_depends_on() {
         args.extend(more);
         let r = run(&args);
         assert_eq!(r.status.code(), Some(code), "{}", text(&r.stderr));
-        let files = std::fs::read(out.join("sources.json")).expect("sources.json");
-        let files: Vec<PathBuf> = serde_json::from_slice(&files).expect("paths");
+        let sources = std::fs::read(out.join("sources.json")).expect("sources.json");
+        let sources: serde_json::Value = serde_json::from_slice(&sources).expect("sources");
         let project = project.canonicalize().expect("the project");
-        let short = |f: &PathBuf| {
+        let short = |f: &serde_json::Value| {
+            let f = Path::new(f["path"].as_str().expect("a path"));
             assert!(f.is_absolute(), "{}", f.display());
             let f = f.canonicalize().expect("a file that is there");
             let f = f.strip_prefix(&project).expect("a file of the project");
             f.display().to_string()
         };
-        files.iter().map(short).collect()
+        let all = |key: &str| sources[key].as_array().expect("a list").clone();
+        assert!(all("files").iter().all(|f| f["stamp"].is_object()));
+        let folders: Vec<String> = all("folders").iter().map(short).collect();
+        assert_eq!(folders, ["lib", "main"]);
+        all("files").iter().map(short).collect()
     };
     let wrapper = project.join("main/plate.gen.datum");
     let panel = [

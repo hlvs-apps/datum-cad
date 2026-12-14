@@ -141,11 +141,21 @@ struct PausePoint(PathBuf);
 struct Held(File);
 
 impl PausePoint {
-    /// Wait until the child is there.
+    /// Wait until the child is there. Asked again and again: a plain open could not be given up.
     async fn reached(&self) -> Held {
-        let path = self.0.clone();
-        let open = tokio::task::spawn_blocking(move || File::options().write(true).open(path));
-        Held(soon(open).await.unwrap().unwrap())
+        let mut pipe = File::options();
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut pipe, libc::O_NONBLOCK);
+        pipe.write(true);
+        soon(async {
+            loop {
+                match pipe.open(&self.0) {
+                    Ok(there) => return Held(there),
+                    Err(e) => assert_eq!(e.raw_os_error(), Some(libc::ENXIO), "{e}"),
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
     }
 }
 

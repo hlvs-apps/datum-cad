@@ -30,8 +30,9 @@ use serde::{Deserialize, Serialize};
 
 /// The scene as [`datum_view_proto::encode_scene`] wrote it, with generation 0.
 pub const SCENE_FILE: &str = "scene.bin";
-/// The files the build depends on, as a list of absolute paths: the design with everything it
-/// imports, the project file and its name registry, STEP and STL files.
+/// The files the build depends on, as they were when it read them ([`crate::serve::Sources`]):
+/// the design with everything it imports, the project file and its name registry, STEP and STL
+/// files.
 pub const SOURCES_FILE: &str = "sources.json";
 /// A [`Summary`].
 pub const SUMMARY_FILE: &str = "summary.json";

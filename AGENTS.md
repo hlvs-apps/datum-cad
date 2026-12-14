@@ -251,13 +251,17 @@ free space" lies on nothing: its plane and its height above that are said instea
 level with. `user_view` draws the line black with a white rim.
 
 An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
-file and `datum.toml` count too) was changed after the last build, or the last build failed. Call
-`show` first if that matters.
+file and `datum.toml` count too) is not the one the last build read, also when an older version was
+put back, a `.datum` file was added to a module folder, or the last build failed. Call `show` first
+if that matters.
 
 `open(design, function)` shows one part function alone and gives the user a panel to try its
 parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for
-`alias::part`); take the values over into the source. An earlier file of that kind gives the panel
-its values back; those the part has no parameter for any more are dropped, and the answer says which.
+`alias::part`, and `<file>.<function>.gen.datum` in a folder of designs with a `fn main` each, where
+another one can have a part of that name); the answer says which file. Take the values over into the
+source. An earlier file of that kind gives the panel its values back; those the part has no parameter
+for any more are dropped, and the answer says which. Save never replaces a file that somebody has
+changed by hand, nor the values of another part that is still there.
 
 ### How messages reach you
 
@@ -292,7 +296,9 @@ arrive, and from then on every message comes in full by itself.
 | You built datum again | A running server stays the old version. Start a new session. |
 
 The log is `~/.local/state/datum/mcp-<pid>.log` (`$XDG_STATE_HOME/datum/` when that is set);
-`datum configure` writes `configure-<pid>.log` there.
+`datum configure` writes `configure-<pid>.log` there. It holds the conversation, so only you can read
+it. Every start deletes the logs there that nobody has written to for 7 days and whose server has
+ended.
 
 **From another machine:** register the server with an address others can reach, and open
 `http://<this machine>:8123/` there. There is no password, whoever reaches the port can use it.

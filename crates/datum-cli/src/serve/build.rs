@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use datum_view_proto::{decode_scene, encode_scene, Diagnostic, Scene};
@@ -22,11 +22,20 @@ pub(super) struct Job {
     pub deflection: Option<f64>,
     /// With a parameter panel: the part alone.
     pub part: Option<Part>,
+    /// When it was asked for, and how long it may take from then on.
+    pub begun: Instant,
     pub timeout: Duration,
     pub generation: u64,
-    /// Before anything of the design was read.
-    pub started: SystemTime,
+    /// The design before anything of it was read, until the child has said what it read.
+    pub sources: Sources,
     pub dir: GenDir,
+}
+
+impl Job {
+    /// The time it still has.
+    pub fn left(&self) -> Duration {
+        self.timeout.saturating_sub(self.begun.elapsed())
+    }
 }
 
 /// A part function with its pins.
@@ -68,12 +77,8 @@ pub(super) async fn run(
     job: Job,
     cancel: &mut oneshot::Receiver<()>,
 ) -> Option<Finished> {
-    let begun = Instant::now();
-    // Until the child has said what it read.
-    let of_design = Sources {
-        started: job.started,
-        files: vec![job.design.clone()],
-    };
+    let begun = job.begun;
+    let of_design = job.sources.clone();
     let failed = |outcome, sources| Some(Finished { outcome, sources });
     let command = match command(&job) {
         Ok(command) => command,
@@ -87,7 +92,7 @@ pub(super) async fn run(
     let cancelled = async {
         let _ = (&mut *cancel).await;
     };
-    let ended = match child::watch(child, job.timeout, cancelled).await {
+    let ended = match child::watch(child, job.left(), cancelled).await {
         End::Ended(status) => Some(status),
         End::TimedOut => None,
         End::Cancelled => return None,
@@ -95,8 +100,10 @@ pub(super) async fn run(
     let mut sources = of_design.clone();
     // The files are big: read them off the async threads.
     let read = tokio::task::spawn_blocking(move || {
-        match read_json(&job.dir.out().join(SOURCES_FILE)) {
-            Ok(files) => sources.files = files,
+        match read_json::<Sources>(&job.dir.out().join(SOURCES_FILE)) {
+            // Nothing could be read, the design itself included.
+            Ok(read) if read.files.is_empty() => {}
+            Ok(read) => sources = read,
             Err(why) => tracing::warn!(why, "the build did not say what it read"),
         }
         let outcome = match ended {

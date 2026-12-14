@@ -1,9 +1,8 @@
 //! The browser's side: the page at `/` and one WebSocket per tab at `/ws`.
 
 use std::convert::Infallible;
-use std::future::Future;
 use std::io::Write;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -13,12 +12,14 @@ use axum::http::{header, HeaderMap, HeaderName, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use datum_view_proto::{AgentLink, ClientMsg, ServerMsg, MAX_CLIENT_FRAME, PROTO_VERSION};
+use datum_view_proto::{
+    AgentLink, ClientMsg, Query, QueryError, ServerMsg, MAX_CLIENT_FRAME, PROTO_VERSION,
+};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::handle::{SessionError, SessionHandle};
 use super::outbox::{Frame, Outbox};
@@ -27,7 +28,11 @@ use crate::web_assets;
 
 /// Frames above this end the connection: they are not even read. Between
 /// [`MAX_CLIENT_FRAME`] and this one, the tab is told and stays connected.
-const HARD_LIMIT: usize = 4 * MAX_CLIENT_FRAME;
+pub(super) const HARD_LIMIT: usize = 4 * MAX_CLIENT_FRAME;
+
+/// How many exact questions of one tab may be open. Far more than a user measures, since the
+/// viewer asks for all of it at once when it connects again.
+pub(super) const MOST_QUESTIONS: usize = 1000;
 
 /// How long a tab that is being hung up on may take to read why.
 const LAST_WORDS: Duration = Duration::from_secs(2);
@@ -204,9 +209,53 @@ async fn greet(stream: &mut SplitStream<WebSocket>) -> Result<(), Vec<ServerMsg>
     }
 }
 
+/// The exact questions of one tab. They go with it: the worker skips what nobody waits for.
+struct Questions {
+    open: JoinSet<()>,
+    room: Arc<Semaphore>,
+}
+
+impl Questions {
+    fn new() -> Self {
+        Questions {
+            open: JoinSet::new(),
+            room: Arc::new(Semaphore::new(MOST_QUESTIONS)),
+        }
+    }
+
+    /// Takes as long as the kernel does, so the tab's next frames must not wait for it.
+    fn ask(
+        &mut self,
+        session: &SessionHandle,
+        outbox: &Arc<Outbox>,
+        request: u64,
+        generation: u64,
+        query: Query,
+    ) {
+        while self.open.try_join_next().is_some() {}
+        let Ok(place) = self.room.clone().try_acquire_owned() else {
+            let why = format!(
+                "{MOST_QUESTIONS} questions of this page are still open; ask again when some are \
+                 answered"
+            );
+            let result = Err(QueryError::Kernel { why });
+            return outbox.event(ServerMsg::Answer { request, result });
+        };
+        let answer = session.query(Some(generation), query);
+        let outbox = outbox.clone();
+        self.open.spawn(async move {
+            let result = answer.await.map(|a| a.answer);
+            // Whoever has the answer may ask the next one.
+            drop(place);
+            outbox.event(ServerMsg::Answer { request, result });
+        });
+    }
+}
+
 /// Take the tab's frames until it is gone (`false`) or must be hung up on (`true`).
 async fn read(session: &SessionHandle, tab: &Tab, stream: &mut SplitStream<WebSocket>) -> bool {
     let outbox = &tab.outbox;
+    let mut questions = Questions::new();
     loop {
         let text = match stream.next().await {
             None | Some(Ok(Message::Close(_))) => return false,
@@ -233,13 +282,13 @@ async fn read(session: &SessionHandle, tab: &Tab, stream: &mut SplitStream<WebSo
             continue;
         }
         match serde_json::from_str::<ClientMsg>(&text) {
-            Ok(msg) => react(session, tab, msg).await,
+            Ok(msg) => react(session, tab, &mut questions, msg).await,
             Err(e) => outbox.failed("frame", format!("it is not understood: {e}")),
         }
     }
 }
 
-async fn react(session: &SessionHandle, tab: &Tab, msg: ClientMsg) {
+async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, msg: ClientMsg) {
     let outbox = &tab.outbox;
     let failed = |what: &str, e: SessionError| outbox.failed(what, e.to_string());
     match msg {
@@ -261,20 +310,11 @@ async fn react(session: &SessionHandle, tab: &Tab, msg: ClientMsg) {
             }
         }
         ClientMsg::RefersTo { builds } => tab.refers_to(builds),
-        // Takes as long as the kernel does, so the tab's next frames must not wait for it.
         ClientMsg::Query {
             request,
             generation,
             query,
-        } => {
-            let answer = session.query(Some(generation), query);
-            later(outbox, answer, move |outbox, answered| {
-                outbox.event(ServerMsg::Answer {
-                    request,
-                    result: answered.map(|a| a.answer),
-                });
-            });
-        }
+        } => questions.ask(session, outbox, request, generation, query),
         // The refused rows carry their reasons; there is no need to say it twice.
         ClientMsg::SetParams { pins } => {
             if let Err(e) = session.set_params(pins).await {
@@ -286,23 +326,17 @@ async fn react(session: &SessionHandle, tab: &Tab, msg: ClientMsg) {
                 failed("parameters", e);
             }
         }
-        // All tabs hear of a saved wrapper, only this one of a failure.
-        ClientMsg::SaveParams => later(outbox, session.save_params(), |outbox, saved| {
-            if let Err(e) = saved {
-                outbox.failed("save", e.to_string());
-            }
-        }),
+        // All tabs hear of a saved wrapper, only this one of a failure. It takes as long as the
+        // compiler does, so it runs beside the connection, and to its end without the tab.
+        ClientMsg::SaveParams => {
+            let (saved, outbox) = (session.save_params(), outbox.clone());
+            tokio::spawn(async move {
+                if let Err(e) = saved.await {
+                    outbox.failed("save", e.to_string());
+                }
+            });
+        }
     }
-}
-
-/// Run `work` beside the connection and put what comes out into the tab's outbox.
-fn later<T: Send + 'static>(
-    outbox: &std::sync::Arc<Outbox>,
-    work: impl Future<Output = T> + Send + 'static,
-    then: impl FnOnce(&Outbox, T) + Send + 'static,
-) {
-    let outbox = outbox.clone();
-    tokio::spawn(async move { then(&outbox, work.await) });
 }
 
 async fn send(sink: &mut SplitSink<WebSocket, Message>, frame: Frame) -> Result<(), ()> {
