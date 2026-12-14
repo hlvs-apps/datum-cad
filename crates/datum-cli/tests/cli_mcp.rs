@@ -5,6 +5,15 @@
 
 #[path = "../src/mcp/sample.rs"]
 mod sample;
+// The viewer's own camera, to say where a point of the model is in the user's view.
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/camera.rs"]
+mod camera;
+#[path = "../../datum-view/examples/viewport/demo.rs"]
+mod demo;
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/math.rs"]
+mod math;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -18,8 +27,9 @@ use datum_view_proto::{
     encode_scene, AgentLink, BuildState, ClientMsg, MessageRecord, MessageState, PickContext,
     Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,
 };
+use datum_view_proto::{PickScope, PickedNode};
 #[cfg(feature = "occt")]
-use datum_view_proto::{PickScope, PickedNode, Surface};
+use datum_view_proto::{SectionPlane, Surface};
 use futures_util::{SinkExt, StreamExt};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig,
@@ -301,14 +311,25 @@ impl Tab {
     }
 
     async fn send(&mut self, client_id: &str, text: &str, picks: Vec<PickContext>) {
+        let view = ViewState {
+            hidden: vec!["lid".into()],
+            ..ViewState::default()
+        };
+        self.send_from(client_id, text, picks, view).await;
+    }
+
+    async fn send_from(
+        &mut self,
+        client_id: &str,
+        text: &str,
+        picks: Vec<PickContext>,
+        view: ViewState,
+    ) {
         self.say(&ClientMsg::Send(ViewerMessage {
             client_id: client_id.into(),
             text: text.into(),
             picks,
-            view: ViewState {
-                hidden: vec!["lid".into()],
-                ..ViewState::default()
-            },
+            view,
         }))
         .await;
     }
@@ -365,6 +386,135 @@ fn pick(generation: u64) -> PickContext {
         generation,
         ..sample::pick()
     }
+}
+
+/// The user's view, with everything of `scene` in it.
+fn seen_from(scene: &Scene, from: [f64; 3], size: [f64; 2], perspective: bool) -> ViewState {
+    let mut view = camera::View {
+        perspective,
+        ..camera::View::default()
+    }
+    .looking_from(from);
+    let corners: Vec<_> = (scene.mesh.positions.iter())
+        .map(|p| p.map(f64::from))
+        .collect();
+    view.frame(&corners, size, 0.0);
+    ViewState {
+        generation: scene.generation,
+        camera: Some(view.to_camera()),
+        size,
+        ..ViewState::default()
+    }
+}
+
+/// Where the user saw `p`, in points of their view.
+fn on_screen(view: &ViewState, p: [f64; 3]) -> [f64; 2] {
+    let camera = camera::View::from_camera(&view.camera.unwrap()).unwrap();
+    camera.project(p, view.size).unwrap()
+}
+
+/// A click on `face` of `scene` at `point`, in `view`.
+fn click_on(scene: &Scene, face: u32, point: [f64; 3], view: &ViewState) -> PickContext {
+    let f = &scene.faces[face as usize];
+    let path = scene.path(f.node).into_iter().map(|i| {
+        let n = scene.nodes[i as usize].clone();
+        PickedNode {
+            role: n.role,
+            name: n.name,
+            kind: n.kind,
+            source: n.source,
+            chain: n.chain,
+            copy: n.copy,
+            bbox: n.bbox,
+        }
+    });
+    PickContext {
+        generation: scene.generation,
+        scope: PickScope::Feature,
+        path: path.collect(),
+        face: Some(f.clone()),
+        point: Some(point),
+        node: f.node,
+        face_index: Some(face),
+        view: Some(view.clone()),
+    }
+}
+
+/// One picture of a `user_view` answer.
+struct Picture {
+    /// What stands before it.
+    said: String,
+    size: [usize; 2],
+    rgb: Vec<u8>,
+}
+
+impl Picture {
+    /// The colour at a pixel, by its name in the legend; `white`, `black` or `?` else.
+    fn at(&self, [x, y]: [usize; 2]) -> String {
+        let i = (y * self.size[0] + x) * 3;
+        let hex = match &self.rgb[i..i + 3] {
+            [r, g, b] => format!("#{r:02x}{g:02x}{b:02x}"),
+            _ => unreachable!(),
+        };
+        // `  light yellow (#fff470)  body in plate …`
+        let shown = format!(" ({hex})");
+        let known = self.said.lines().find_map(|l| l.split_once(&shown));
+        match (known, hex.as_str()) {
+            (Some((color, _)), _) => color.trim().to_string(),
+            (None, "#ffffff") => "white".to_string(),
+            (None, "#000000") => "black".to_string(),
+            _ => "?".to_string(),
+        }
+    }
+
+    /// The colour where the user saw `p`.
+    fn at_point(&self, view: &ViewState, p: [f64; 3]) -> String {
+        let scale = 1500.0 / view.size[0].max(view.size[1]);
+        self.at(on_screen(view, p).map(|x| (x * scale) as usize))
+    }
+}
+
+/// The pictures of an answer: text, image, text, image, …, data.
+fn pictures(result: &CallToolResult) -> Vec<Picture> {
+    use base64::Engine;
+    use std::io::Read;
+    let said = text(result);
+    assert_ne!(result.is_error, Some(true), "{said}");
+    assert!(
+        result.structured_content.is_none(),
+        "clients would drop the pictures"
+    );
+    let (data, content) = result.content[1..].split_last().unwrap();
+    let data: Value = serde_json::from_str(&data.as_text().unwrap().text).unwrap();
+    let described = data["pictures"].as_array().unwrap();
+    assert_eq!(content.len(), 2 * described.len());
+    (content.chunks(2).zip(described))
+        .map(|(pair, facts)| {
+            let image = pair[1].as_image().unwrap();
+            assert_eq!(image.mime_type, "image/png");
+            let png = base64::engine::general_purpose::STANDARD
+                .decode(&image.data)
+                .unwrap();
+            let word = |i: usize| u32::from_be_bytes(png[i..i + 4].try_into().unwrap()) as usize;
+            let (w, h) = (word(16), word(20));
+            // One data chunk, right after the header.
+            let packed = &png[41..41 + word(33)];
+            let mut raw = Vec::new();
+            flate2::read::ZlibDecoder::new(packed)
+                .read_to_end(&mut raw)
+                .unwrap();
+            assert_eq!(raw.len(), h * (1 + 3 * w));
+            assert_eq!(facts["size"], json!([w, h]));
+            Picture {
+                said: pair[0].as_text().unwrap().text.clone(),
+                size: [w, h],
+                rgb: raw
+                    .chunks(1 + 3 * w)
+                    .flat_map(|row| row[1..].to_vec())
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -455,6 +605,7 @@ async fn without_a_design_every_tool_says_to_open_one() {
         ("layout", json!({"hide": ["lid"]})),
         ("inbox", json!({})),
         ("reply", json!({"message_id": 1, "text": "done"})),
+        ("user_view", json!({"message_id": 1})),
         ("lookup", json!({"point": [0, 0, 0]})),
         ("measure", json!({"a": "plate"})),
         ("section", json!({"plane": "z=1"})),
@@ -695,6 +846,175 @@ async fn a_picture_comes_with_what_its_colours_mean() {
     assert_eq!(spec["section"]["offset"], 4.0);
     let why = agent.refused("render", json!({"parts": ["palte"]})).await;
     assert!(why.contains("Closest: plate"), "{why}");
+    agent.close().await;
+}
+
+/// The user clicks one thing, turns the model, clicks another and writes. The agent asks what
+/// they saw, also after it has built again, and until it has answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_gets_a_picture_of_every_click() {
+    let agent = Agent::new().await;
+    let mut machine = demo::machine();
+    let wheel = (0u32..)
+        .zip(&machine.nodes)
+        .find(|(_, n)| n.name == "disc")
+        .unwrap()
+        .0;
+    machine.nodes[wheel as usize].source = sample::pick().path[3].source.clone();
+    machine.nodes[wheel as usize].chain = sample::pick().path[3].chain.clone();
+    agent.scene(&machine);
+    let (mut tab, _) = agent.open().await;
+
+    let scene = Scene {
+        generation: 1,
+        ..machine
+    };
+    let top_of = |name: &str, p: [f64; 3]| {
+        let on = |f: &datum_view_proto::Face| {
+            scene.nodes[f.node as usize].name == name
+                && (0..3).all(|k| (f.bbox.min[k] - 0.01..=f.bbox.max[k] + 0.01).contains(&p[k]))
+        };
+        (0u32..).zip(&scene.faces).find(|(_, f)| on(f)).unwrap().0
+    };
+    let first = seen_from(&scene, [1.0, -1.0, 1.0], [1012.0, 655.0], false);
+    let second = ViewState {
+        // The rest of the user's view is told in the same text.
+        hidden: vec!["shaft".into()],
+        hidden_nodes: vec![
+            (0u32..)
+                .zip(&scene.nodes)
+                .find(|(_, n)| n.name == "shaft")
+                .unwrap()
+                .0,
+        ],
+        ..seen_from(&scene, [0.4, -1.0, 0.8], [1012.0, 590.0], true)
+    };
+    let (on_plate, on_wheel) = ([60.0, 0.0, 12.0], [8.0, 0.0, 85.0]);
+    let picks = vec![
+        click_on(&scene, top_of("plate", on_plate), on_plate, &first),
+        click_on(&scene, top_of("disc", on_wheel), on_wheel, &second),
+    ];
+    let turned_on = seen_from(&scene, [0.0, 0.0, 1.0], [1012.0, 590.0], false);
+    tab.send_from("a", "put this on that", picks, turned_on.clone())
+        .await;
+    let (said, data) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    assert!(
+        said.contains(
+            "To see what they saw at each click (2 pictures): user_view(message_id = 1)."
+        ),
+        "{said}"
+    );
+    let view = data["messages"][0]["view"].as_object().unwrap();
+    assert!(
+        view.keys().all(|k| k != "hidden_nodes" && k != "size"),
+        "{view:?}"
+    );
+
+    let result = agent.call("user_view", json!({"message_id": 1})).await;
+    let said = text(&result);
+    assert!(
+        said.starts_with("Message 1: \"put this on that\".") && said.contains("others = true"),
+        "{said}"
+    );
+    let seen = pictures(&result);
+    assert_eq!(
+        seen.iter().map(|p| p.size).collect::<Vec<_>>(),
+        [[1500, 971], [1500, 875]]
+    );
+    for (i, needed) in [
+        "Picture 1 of 2: what the user saw when they clicked plate in base_plate (red, first pick); \
+         clicked at pixel (",
+        "It shows build 1, the one on screen.",
+        "red (#e02020)  FIRST PICK: plate in base_plate  node:",
+        "blue (#1850f0)  SECOND PICK: disc in wheel  node:",
+        "plate.datum:42, made by bolt_hole, called from plate.datum:88, pass i = 1 of the loop",
+    ]
+    .into_iter()
+    .map(|needed| (0, needed))
+    .chain([
+        (1, "Picture 2 of 2: what the user saw when they clicked disc in wheel (blue, second pick)"),
+        (1, "hidden: shaft"),
+    ]) {
+        assert!(seen[i].said.contains(needed), "`{needed}` is missing in:\n{}", seen[i].said);
+    }
+    // The ring stands around the clicked pixel and leaves it free.
+    for (picture, view, at, color) in [
+        (&seen[0], &first, on_plate, "red"),
+        (&seen[1], &second, on_wheel, "blue"),
+    ] {
+        assert_eq!(picture.at_point(view, at), color, "{}", picture.said);
+        let at = on_screen(view, at).map(|x| (x * 1500.0 / 1012.0) as usize);
+        assert!(picture
+            .said
+            .contains(&format!("clicked at pixel ({}, {})", at[0], at[1])));
+        assert_eq!(picture.at([at[0] + 18, at[1]]), "black");
+    }
+    // What made the wheel is said once.
+    assert!(!seen[1].said.contains("made by") && seen[1].said.contains("plate.datum:42"));
+    // Only their parts are drawn: the near bearing block is not.
+    let block = [48.0, -33.0, 22.0];
+    assert!(!seen[0].said.contains("bearing_block"), "{}", seen[0].said);
+    let result = agent
+        .call("user_view", json!({"message_id": 1, "others": true}))
+        .await;
+    let all = pictures(&result);
+    assert!(all[0].said.contains("bearing_block"), "{}", all[0].said);
+    assert!(["gray", "tan", "blue gray"].contains(&all[0].at_point(&first, block).as_str()));
+    assert!(all[0].said.contains("  shaft") && !all[1].said.contains("  shaft  "));
+
+    // Two builds later the pictures are still those of the clicks, and say so.
+    for _ in 0..2 {
+        agent.ok("show", json!({})).await;
+    }
+    let result = agent.call("user_view", json!({"message_id": 1})).await;
+    let later = pictures(&result);
+    assert!(
+        later[0]
+            .said
+            .contains("It shows build 1, the one they clicked on; on screen is build 3 now.")
+            && !later[0].said.contains("node:"),
+        "{}",
+        later[0].said
+    );
+    assert!(later.iter().zip(&seen).all(|(a, b)| a.rgb == b.rgb));
+
+    // Without a selection it is the view at Send, of everything.
+    let about_all = ViewState {
+        generation: 3,
+        ..turned_on
+    };
+    tab.send_from("b", "nice", vec![], about_all).await;
+    let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    assert!(
+        said.contains("To see it: user_view(message_id = 2)."),
+        "{said}"
+    );
+    let one = pictures(&agent.call("user_view", json!({"message_id": 2})).await);
+    assert_eq!(one.len(), 1);
+    assert!(
+        one[0]
+            .said
+            .starts_with("Picture 1 of 1: what the user saw when they sent the message."),
+        "{}",
+        one[0].said
+    );
+    assert!(one[0].said.contains("base_plate") && one[0].said.contains("wheel"));
+
+    // Answered, and built twice since: gone, and said to be.
+    agent
+        .ok("reply", json!({"message_id": 1, "text": "Done."}))
+        .await;
+    let why = agent.refused("user_view", json!({"message_id": 1})).await;
+    assert!(
+        why.contains("The message is answered and the design was rebuilt since")
+            && why.contains("build 1, on which the user clicked, is not kept any more"),
+        "{why}"
+    );
+    let why = agent.refused("user_view", json!({"message_id": 7})).await;
+    assert!(
+        why.contains("there is no message 7. Still without an answer: 2"),
+        "{why}"
+    );
     agent.close().await;
 }
 
@@ -1212,34 +1532,17 @@ async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
     let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
     let scene = tab.scene().await;
     let on_bore = [4.0, 0.0, 3.0];
-    let (face, hit) = (0u32..)
+    let face = (0u32..)
         .zip(&scene.faces)
         .find(|(_, f)| {
             matches!(f.surface, Surface::Cylinder { internal: true, .. })
                 && (0..3).all(|i| (f.bbox.min[i]..=f.bbox.max[i]).contains(&on_bore[i]))
         })
-        .expect("the bore of the base plate");
-    let path = scene.path(hit.node).into_iter().map(|i| {
-        let n = scene.nodes[i as usize].clone();
-        PickedNode {
-            role: n.role,
-            name: n.name,
-            kind: n.kind,
-            source: n.source,
-            chain: n.chain,
-            copy: n.copy,
-            bbox: n.bbox,
-        }
-    });
+        .expect("the bore of the base plate")
+        .0;
     let click = PickContext {
-        generation: scene.generation,
         scope: PickScope::Face,
-        path: path.collect(),
-        face: Some(hit.clone()),
-        point: Some(on_bore),
-        node: hit.node,
-        face_index: Some(face),
-        view: None,
+        ..click_on(&scene, face, on_bore, &ViewState::default())
     };
     tab.send("a", "this hole must be 10 mm", vec![click]).await;
     let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
@@ -1299,6 +1602,114 @@ async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
     agent.close().await;
 }
 
+/// Known points of a real part are in the picture where the viewer's camera had them: the corners
+/// of the plate, the rim of its bore, the click. From the side, in perspective, wide, tall, cut.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_picture_has_everything_where_the_user_saw_it() {
+    let agent = Agent::with(false, false).await;
+    agent.put(
+        "plate.datum",
+        "fn main() { process fdm; emit plate(); }\n\
+         fn plate() -> Solid {\n\
+             let body = box(40mm, 30mm, 8mm);\n\
+             let bore = move(cylinder(12mm, 12mm, datum_z()), 25mm, 12mm, -2mm);\n\
+             return cut(body, bore);\n\
+         }\n",
+    );
+    let (mut tab, scene) = {
+        let (_, data) = agent.ok("open", json!({"design": agent.design()})).await;
+        let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+        let scene = tab.scene().await;
+        (tab, scene)
+    };
+    let bore = |f: &datum_view_proto::Face| matches!(f.surface, Surface::Cylinder { .. });
+    let wall = (0u32..).zip(&scene.faces).find(|(_, f)| bore(f)).unwrap().0;
+    // Through the middle of the bore, the front half gone.
+    let cut = SectionPlane {
+        normal: [0.0, -1.0, 0.0],
+        offset: -12.0,
+    };
+    let mut id = 0;
+    for perspective in [false, true] {
+        for size in [[1100.0, 620.0], [480.0, 830.0]] {
+            for section in [None, Some(cut)] {
+                let view = ViewState {
+                    section,
+                    ..seen_from(&scene, [0.5, -1.0, 1.1], size, perspective)
+                };
+                // On the far side of the wall, which is the one that can be seen.
+                let a: f64 = 100f64.to_radians();
+                let on_wall = [25.0 + 6.0 * a.cos(), 12.0 + 6.0 * a.sin(), 6.0];
+                let pick = click_on(&scene, wall, on_wall, &view);
+                tab.send_from(&format!("{id}"), "wider", vec![pick], view.clone())
+                    .await;
+                id += 1;
+                agent.ok("inbox", json!({"wait_seconds": 100})).await;
+                let result = agent.call("user_view", json!({"message_id": id})).await;
+                let seen = pictures(&result).remove(0);
+                let what = format!("perspective {perspective}, {size:?}, {section:?}");
+                let at = |p: [f64; 3]| seen.at_point(&view, p);
+                assert_eq!(at(on_wall), "red", "{what}:\n{}", seen.said);
+
+                // Three pixels to each side of a border, in mm.
+                let hair =
+                    3.0 / 1500.0 * view.camera.unwrap().height * (size[0] / size[1]).max(1.0);
+                // Corners on the outline, each with a point just inside and one just outside.
+                let front = if section.is_some() { 12.0 } else { 0.0 };
+                let (h, k) = (2.0 * hair, 4.0 * hair);
+                for (inside, outside) in [
+                    ([h, front + k, 8.0], [-h, front + k, 8.0]),
+                    ([h, 30.0 - k, 8.0], [-h, 30.0 - k, 8.0]),
+                    ([h, 30.0 - k, 8.0], [h, 30.0 + k, 8.0]),
+                    ([40.0 - h, 30.0 - k, 8.0], [40.0 - h, 30.0 + k, 8.0]),
+                    // The side is seen at a low angle.
+                    ([40.0, 30.0 - 2.0 * k, k], [40.0, 30.0 + k, k]),
+                    ([40.0, 30.0 - 2.0 * k, k], [40.0, 30.0 - 2.0 * k, -h]),
+                    ([h, front, h], [-h, front, h]),
+                    ([h, front, h], [h, front, -h]),
+                ] {
+                    let colors = [at(inside), at(outside)];
+                    let plate = colors[0].starts_with("light") || colors[0] == "dark gray";
+                    assert!(
+                        plate && colors[1] == "white",
+                        "{what}: {inside:?} {colors:?}"
+                    );
+                }
+                // The rim of the bore on the top face.
+                for k in 0..24 {
+                    let a = (f64::from(k) * 15.0 + 4.0).to_radians();
+                    let on = |r: f64| [25.0 + r * a.cos(), 12.0 + r * a.sin(), 8.0];
+                    let cut_away = section.is_some() && on(6.0)[1] < 12.0 + 4.0 * hair;
+                    if !cut_away {
+                        assert!(at(on(6.0 + 3.0 * hair)).starts_with("light"), "{what}: {k}");
+                        assert!(
+                            !at(on(6.0 - 3.0 * hair)).starts_with("light"),
+                            "{what}: {k}"
+                        );
+                    }
+                }
+                // The cut surface left and right of the bore, between top and bottom.
+                if section.is_some() {
+                    for (x, z) in [(1.0, 1.0), (18.5, 7.0), (31.5, 1.0), (39.0, 7.0)] {
+                        assert_eq!(at([x, 12.0, z]), "dark gray", "{what}: {x} {z}");
+                    }
+                    assert_eq!(at([25.0, 12.0, 8.5]), "red", "{what}");
+                    assert!(
+                        seen.said
+                            .contains("cut material, where the cut plane goes through: plate"),
+                        "{}",
+                        seen.said
+                    );
+                } else {
+                    assert!(!seen.said.contains("dark gray"), "{}", seen.said);
+                }
+            }
+        }
+    }
+    agent.close().await;
+}
+
 /// Ordinary edits of the source while one part is shown alone: errors of the source, with their
 /// place, and not a crash of datum.
 #[cfg(feature = "occt")]
@@ -1337,7 +1748,8 @@ async fn an_imported_body_is_said_to_come_from_a_file() {
         "plate.datum",
         "import_geometry cube \"cube.step\";\nfn main() { process fdm; emit cube; }\n",
     );
-    let (said, _) = agent.ok("open", json!({"design": agent.design()})).await;
+    let (said, data) = agent.ok("open", json!({"design": agent.design()})).await;
+    let url = data["url"].as_str().unwrap().to_string();
     assert!(said.contains("6 are of bodies read from a file"), "{said}");
     let (said, data) = agent.ok("lookup", json!({"point": [10, 10, 20]})).await;
     assert!(
@@ -1345,6 +1757,36 @@ async fn an_imported_body_is_said_to_come_from_a_file() {
         "{said}"
     );
     assert_eq!(data["stale"], false);
+
+    // The picture tells its faces apart all the same.
+    let mut tab = Tab::connect(&url).await;
+    let scene = tab.scene().await;
+    let view = seen_from(&scene, [1.0, -1.0, 1.0], [800.0, 600.0], false);
+    let on_top =
+        |f: &datum_view_proto::Face| f.centroid[2] > f.bbox.max[2] - 1e-6 && f.bbox.min[2] > 19.0;
+    let top = (0u32..)
+        .zip(&scene.faces)
+        .find(|(_, f)| on_top(f))
+        .unwrap()
+        .0;
+    let click = PickContext {
+        scope: PickScope::Face,
+        ..click_on(&scene, top, scene.faces[top as usize].centroid, &view)
+    };
+    tab.send_from("a", "a hole here", vec![click], view).await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let seen = pictures(&agent.call("user_view", json!({"message_id": 1})).await).remove(0);
+    assert!(
+        seen.said
+            .contains("when they clicked a face of cube (red, first pick)")
+            && seen.said.contains(&format!(
+                "FIRST PICK: the picked face of cube  face:{top}@1"
+            ))
+            && seen.said.contains("light yellow"),
+        "{}",
+        seen.said
+    );
+
     // The file is a source like any other.
     let step = agent.dir.path().join("cube.step");
     let text = std::fs::read(&step).unwrap();

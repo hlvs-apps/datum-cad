@@ -216,10 +216,20 @@ The client starts it and ends it with the session. One server shows one design a
 | a gap, diameter, angle, length | `measure` | `datum inspect <PATH> --ray …` |
 | wall thickness, depth, what is inside | `section` | `datum inspect <PATH> --section x=0` |
 | an overview of a design you do not know | `render` | `datum draw <PATH> -o x.png --color-by part` |
+| what the user saw when they clicked | `user_view` | |
 | the user to look at something | `layout` (hide, highlight, camera, cut) | |
 
 Measure instead of judging a picture. `render` gives every part one flat colour and a legend with
 names and source lines; sizes and gaps are not to be read off it.
+
+`user_view(message_id)` gives one picture per thing the user selected, in the order of the clicks,
+each from their camera at that click and with their cut; for a message without a selection one
+picture of their view. Use it when the words and the facts in the message do not settle what they
+mean. The first pick is red, the second blue, in every picture; the other steps of their parts are
+light, cut material is dark gray, a ring with a cross marks the click, and the text before each
+picture says what every colour is. Only the parts something was selected in are drawn;
+`others = true` draws everything the user saw. The pictures are of the build the user clicked on,
+also after `show`, and can be had until you `reply`.
 
 Name things by part (`cover`), construction step (`blank`), source line (`plates.datum:16`) or id.
 An id carries its build: `face:7@1` is face 7 of build 1. Ids change with every build and an old
@@ -350,7 +360,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests
   tests/build_chain.rs       the calls and loop passes of `Design::build_chain`
-crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/display/: the viewer's display build, exact queries and pictures (hidden `__display-*` children, `protocol.rs`), `datum lookup`, `draw --color-by`; src/serve/: the viewer's server: one session per design (builds in a child process, the last good scene, the message queue, the parameter panel), the page and its WebSocket; src/mcp/: `datum mcp`, the agent's tools on that session and the push of messages; src/configure.rs + src/serve/host.rs: `datum configure`; build_viewer.rs + src/web_assets.rs: the viewer compiled to wasm by the build script and embedded; src/plan_view.rs: the plans of `datum configure --render`, the tunable arguments on them as dimensions; src/part_export.rs: `datum export -o` (the per-part files, staged and committed at once); src/threemf.rs: its 3MF print file per deliverable (welded print meshes, copies as build items, a deterministic ZIP); src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`, as many lanes as the memory holds, `DATUM_ASSEMBLY_LANES`; src/verdict_cache.rs: the verdict cache of the assembly checks, their printed reports replayed on an unchanged design (`DATUM_GATE_CACHE`); src/memory.rs: the available memory (`MemAvailable`, cgroup limits) that bounds the lanes and the concurrent spring roots)
+crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/display/: the viewer's display build, exact queries and pictures (hidden `__display-*` children, `protocol.rs`), `datum lookup`, `draw --color-by`; src/display/user_view.rs + raster.rs: the pictures of what the user saw at a click, drawn from the scene's own triangles without the kernel (display/tests.rs holds them against the viewer's own picking, compiled in from datum-view); src/serve/: the viewer's server: one session per design (builds in a child process, the last good scene, the files of older builds a message without an answer is about, the message queue, the parameter panel), the page and its WebSocket; src/mcp/: `datum mcp`, the agent's tools on that session and the push of messages; src/configure.rs + src/serve/host.rs: `datum configure`; build_viewer.rs + src/web_assets.rs: the viewer compiled to wasm by the build script and embedded; src/plan_view.rs: the plans of `datum configure --render`, the tunable arguments on them as dimensions; src/part_export.rs: `datum export -o` (the per-part files, staged and committed at once); src/threemf.rs: its 3MF print file per deliverable (welded print meshes, copies as build items, a deterministic ZIP); src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`, as many lanes as the memory holds, `DATUM_ASSEMBLY_LANES`; src/verdict_cache.rs: the verdict cache of the assembly checks, their printed reports replayed on an unchanged design (`DATUM_GATE_CACHE`); src/memory.rs: the available memory (`MemAvailable`, cgroup limits) that bounds the lanes and the concurrent spring roots)
   tests/cli_build.rs         CLI pipeline tests
   tests/cli_display.rs       the viewer's builds, exact queries and pictures against the real kernel
   tests/cli_mcp.rs           `datum mcp` over stdio as a client sees it; tests/cli_viewer.rs: `datum configure` over the socket; tests/cli_configure_render.rs: `--render`
