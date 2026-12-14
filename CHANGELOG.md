@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - An operand that is a `union` whose parts overlap each other is now `E0417`, and the message
   names the operand to weld with `fuse` first. Before, `cut` reported it as `E0468`, `intersect`
   as `E0490`, and `fuse` returned a solid without that operand and no error.
+- The spring mounting search no longer trusts a swept body that lost walls. The kernel gets the
+  sweep of a curved body along a slanted direction wrong (a 10 x 10 mm cylinder measured 1267 mm³
+  for 1539), and clearances were measured on it. Such a move now counts as not proven.
 
 ### Fixed
 

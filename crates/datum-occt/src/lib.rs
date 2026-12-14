@@ -4605,10 +4605,14 @@ mod tests {
             .expect("common sphere / cylinder");
         b.common_volume(rod, tilted)
             .expect("common cylinder / cylinder");
+        b.prism_solid(post, 0.0, 0.0, 5.0)
+            .expect("sweep a cylinder along its axis");
+        // The kernel gets these two wrong, and they are refused (tests/boolean_operands.rs). Their
+        // unions run all the same, and have to leave the operands alone.
         b.prism_solid(post, 3.0, 2.0, 5.0)
-            .expect("sweep a cylinder");
+            .expect_err("sweep a cylinder");
         b.prism_solid(rounded, 3.0, 2.0, 5.0)
-            .expect("sweep a filleted box");
+            .expect_err("sweep a filleted box");
         b.connected_pieces(pair).expect("pieces sphere / cylinder");
         b.connected_pieces(crossed)
             .expect("pieces cylinder / cylinder");

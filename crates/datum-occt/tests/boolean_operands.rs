@@ -352,3 +352,32 @@ fn pin() -> Solid { return move(cylinder(6mm, 60mm, datum_z()), 14mm, 10mm, -10m
         close(b.volume(h).expect("volume"), want, 1e-9, expr);
     }
 }
+
+/// `prism_solid` sweeps a body by welding the prisms of its faces. The prism of a curved face
+/// along a slanted direction runs through itself, and the kernel then drops walls: the swept
+/// 10 x 10 cylinder measured 1267 mm^3 for 1539, the rounded box 50 for more than 1000. A
+/// clearance measured on such a sweep proves nothing, so it has to be an error.
+#[test]
+fn a_swept_body_that_lost_walls_is_an_error() {
+    let mut b = backend();
+    let post = b.cylinder(10.0, 10.0).unwrap();
+    let cube = b.box3(10.0, 10.0, 10.0).unwrap();
+    let rounded = b.fillet(cube, 2.0).unwrap();
+    // The volume grows by the body's shadow along the sweep times its length.
+    let base = 25.0 * std::f64::consts::PI;
+    for (body, along, want) in [
+        (post, [0.0, 0.0, 5.0], base * 15.0),
+        (cube, [3.0, 2.0, 5.0], 1000.0 + 100.0 * (3.0 + 2.0 + 5.0)),
+    ] {
+        let h = b
+            .prism_solid(body, along[0], along[1], along[2])
+            .expect("a right sweep");
+        close(b.volume(h).unwrap(), want, 1e-9, "the swept volume");
+    }
+    for body in [post, rounded] {
+        let e = b
+            .prism_solid(body, 3.0, 2.0, 5.0)
+            .expect_err("a sweep that lost walls");
+        assert_eq!(e.code.as_deref(), Some("E0417"), "{}", e.message);
+    }
+}
