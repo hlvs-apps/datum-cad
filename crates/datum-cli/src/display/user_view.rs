@@ -562,9 +562,8 @@ impl<'a> Shot<'a> {
         // A cut surface in a pick's colour is that pick's.
         let not_picked = |body: &&u32| self.owner[faces + **body as usize] == Owner::Cut;
         let first_cut = cut.iter().find(not_picked).copied();
-        let mut seen: Vec<(Owner, u64)> = (self.pixels.keys())
-            .map(|o| (*o, painted.get(o).copied().unwrap_or(0)))
-            .collect();
+        // What is all under the lines has no colour to explain.
+        let mut seen: Vec<(Owner, u64)> = painted.into_iter().collect();
         let rank = |o: Owner| match o {
             Owner::Pick(i) => i,
             _ => usize::MAX,
