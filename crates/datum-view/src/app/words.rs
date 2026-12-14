@@ -77,12 +77,14 @@ pub fn replies(n: usize) -> String {
 }
 
 pub fn seconds(s: f64) -> String {
+    // Rounded before it is split, or there are 60 s beside the minutes.
+    let whole = s.round();
     if s < 10.0 {
         format!("{s:.1} s")
-    } else if s < 120.0 {
-        format!("{s:.0} s")
+    } else if whole < 120.0 {
+        format!("{whole} s")
     } else {
-        format!("{:.0} min {:02.0} s", (s / 60.0).floor(), s % 60.0)
+        format!("{} min {:02} s", (whole / 60.0).floor(), whole % 60.0)
     }
 }
 
@@ -299,6 +301,8 @@ mod tests {
         assert_eq!(count(1204553), "1 204 553");
         assert_eq!(seconds(75.4), "75 s");
         assert_eq!(seconds(125.0), "2 min 05 s");
+        assert_eq!(seconds(119.6), "2 min 00 s");
+        assert_eq!(seconds(179.7), "3 min 00 s");
     }
 
     #[test]
