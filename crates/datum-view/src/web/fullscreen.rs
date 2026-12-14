@@ -76,6 +76,14 @@ impl FullScreen {
         let options = AddEventListenerOptions::new();
         options.set_capture(true);
         let held = Rc::new(RefCell::new(BTreeSet::new()));
+        // Whatever comes to the front instead of the page gets the release.
+        let keys = held.clone();
+        let gone = Closure::<dyn FnMut()>::new(move || keys.borrow_mut().clear());
+        let call = gone.as_ref().unchecked_ref();
+        self.window.add_event_listener_with_callback("blur", call)?;
+        self.document
+            .add_event_listener_with_callback("visibilitychange", call)?;
+        gone.forget();
         let here = self.clone();
         let key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
             let mut held = held.borrow_mut();
