@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use datum_view_proto::{BBox, Camera, NamedView, Scene};
 
+use crate::scroll::Scrolling;
 use crate::viewport::{Look, Viewport, ViewportOutput};
 
 /// What the app needs from the 3D view. Tests put one in that says what the pointer hit.
@@ -15,6 +16,7 @@ pub trait View3d {
     fn look_from(&mut self, view: NamedView, nodes: &[u32], look: &Look);
     fn fit(&mut self, nodes: &[u32], look: &Look);
     fn shows_all(&self, look: &Look) -> bool;
+    fn set_scrolling(&mut self, scrolling: Scrolling);
 }
 
 impl View3d for Viewport {
@@ -38,6 +40,9 @@ impl View3d for Viewport {
     }
     fn shows_all(&self, look: &Look) -> bool {
         Viewport::shows_all(self, look)
+    }
+    fn set_scrolling(&mut self, scrolling: Scrolling) {
+        Viewport::set_scrolling(self, scrolling);
     }
 }
 

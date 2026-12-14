@@ -8,6 +8,7 @@ use super::measure::Measure;
 use super::section::{Along, Section};
 use super::theme::{tokens, tokens_of};
 use super::{words, Action};
+use crate::scroll::Scrolling;
 
 pub const VIEWS: [(NamedView, &str); 7] = [
     (NamedView::Iso, "From the corner"),
@@ -17,6 +18,21 @@ pub const VIEWS: [(NamedView, &str); 7] = [
     (NamedView::Right, "Right"),
     (NamedView::Top, "Top"),
     (NamedView::Bottom, "Bottom"),
+];
+
+/// What to take scrolling for: the name it is also remembered by, and what it means.
+pub const SCROLLING: [(Scrolling, &str, &str); 3] = [
+    (
+        Scrolling::Auto,
+        "Automatic",
+        "Finds out by itself what you scroll with",
+    ),
+    (
+        Scrolling::Touchpad,
+        "Touchpad",
+        "Two fingers move the model, a pinch zooms",
+    ),
+    (Scrolling::Mouse, "Mouse", "The wheel zooms"),
 ];
 
 /// A card over the view, hanging at `at` by its `pivot`.
@@ -67,6 +83,7 @@ pub struct Tools<'a> {
     pub section: &'a mut Section,
     pub color_by: ColorBy,
     pub camera: Option<Camera>,
+    pub scrolling: Scrolling,
     /// The face a section can be aligned to.
     pub face: Option<&'a datum_view_proto::Face>,
 }
@@ -119,6 +136,15 @@ pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
                 );
                 if r.changed() {
                     out.push(Action::Perspective(on));
+                }
+                ui.separator();
+                ui.weak("Scrolling");
+                for (how, name, tip) in SCROLLING {
+                    let r = ui.radio(tools.scrolling == how, name);
+                    if r.on_hover_text(tip).clicked() {
+                        out.push(Action::Scrolling(how));
+                        ui.close();
+                    }
                 }
             });
             ui.menu_button("Colours ▾", |ui| {

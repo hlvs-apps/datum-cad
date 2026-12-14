@@ -7,11 +7,24 @@ use super::icons::{self, Icon};
 use super::selection::{Pick, Selection};
 use super::theme::tokens;
 use super::{words, Action};
+use crate::scroll::Scrolling;
 
-/// `alone`: there is no agent to write to.
-pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, alone: bool, out: &mut Vec<Action>) {
+/// What the list of keys and gestures depends on.
+pub struct Hints {
+    /// There is no agent to write to.
+    pub alone: bool,
+    pub scrolling: Scrolling,
+}
+
+pub fn show(
+    ui: &mut Ui,
+    scene: &Scene,
+    selection: &Selection,
+    hints: &Hints,
+    out: &mut Vec<Action>,
+) {
     let Some(pick) = selection.picks.last() else {
-        nothing(ui, alone);
+        nothing(ui, hints);
         return;
     };
     let Some(node) = scene.nodes.get(pick.node as usize) else {
@@ -124,32 +137,42 @@ pub fn show(ui: &mut Ui, scene: &Scene, selection: &Selection, alone: bool, out:
     }
 }
 
-fn nothing(ui: &mut Ui, alone: bool) {
+fn nothing(ui: &mut Ui, hints: &Hints) {
     let t = tokens(ui);
     ui.add_space(6.0);
     ui.label(RichText::new("Nothing selected").heading().color(t.strong));
     ui.add_space(2.0);
     ui.label("Click anything in the 3D view to see which line of the source made it.");
     ui.add_space(10.0);
+    let agent = !hints.alone;
+    let touchpad = hints.scrolling != Scrolling::Mouse;
     let keys = [
-        ("Click", "the step under the pointer"),
-        ("Alt + click", "just that face"),
-        ("Shift + click", "one more, for “align this with that”"),
-        ("Esc", "one level up, then nothing"),
-        ("Double-click", "zoom to it"),
-        ("M", "measure"),
-        ("S", "section"),
-        ("F", "fit everything"),
-        ("1 to 7", "standard views"),
-        ("/", "write to the agent"),
+        ("Click", true, "the step under the pointer"),
+        ("Alt + click", true, "just that face"),
+        (
+            "Shift + click",
+            agent,
+            "one more, for “align this with that”",
+        ),
+        ("Esc", true, "one level up, then nothing"),
+        ("Double-click", true, "zoom to it"),
+        ("Drag", true, "turn the model"),
+        ("Two fingers", touchpad, "move it, on a touchpad"),
+        ("Shift + two fingers", touchpad, "turn it"),
+        ("Pinch or wheel", true, "zoom to the pointer"),
+        ("Right drag", true, "move it"),
+        ("M", true, "measure"),
+        ("S", true, "section"),
+        ("F", true, "fit everything"),
+        ("1 to 7", true, "standard views"),
+        ("/", agent, "write to the agent"),
     ];
     ui.spacing_mut().interact_size.y = 0.0;
     egui::Grid::new("keys")
         .num_columns(2)
         .spacing([12.0, 5.0])
         .show(ui, |ui| {
-            let talk = |key: &str| key == "/" || key.starts_with("Shift");
-            for (key, what) in keys.into_iter().filter(|k| !(alone && talk(k.0))) {
+            for (key, _, what) in keys.into_iter().filter(|k| k.1) {
                 ui.label(RichText::new(key).color(t.strong));
                 ui.add(egui::Label::new(RichText::new(what).color(t.weak)).wrap());
                 ui.end_row();

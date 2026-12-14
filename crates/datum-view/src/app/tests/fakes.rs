@@ -7,6 +7,7 @@ use datum_view_proto::*;
 
 use crate::app::link::{Dial, Wire, WireEvent};
 use crate::app::view::View3d;
+use crate::scroll::Scrolling;
 use crate::viewport::palette;
 use crate::viewport::{Click, Hit, Look, Marked, Snap, ViewportOutput};
 
@@ -297,6 +298,7 @@ pub struct Seen {
     pub outgrown: Option<u64>,
     /// Real pointer clicks that reached the view.
     pub clicks: u32,
+    pub scrolling: Scrolling,
 }
 
 #[derive(Clone, Default)]
@@ -386,6 +388,10 @@ impl View3d for FakeView {
         let v = self.0.get();
         let now = v.scene.as_ref().map_or(0, |s| s.generation);
         v.outgrown.is_none_or(|from| now < from)
+    }
+
+    fn set_scrolling(&mut self, scrolling: Scrolling) {
+        self.0.get().scrolling = scrolling;
     }
 }
 

@@ -1,6 +1,7 @@
 //! Every state of the plan's table says what is going on and what one can do.
 
 use super::*;
+use crate::scroll::Scrolling;
 
 fn diagnostic(error: bool) -> Diagnostic {
     let source = demo::scene(1).nodes[2].source.clone().unwrap();
@@ -290,6 +291,20 @@ fn the_view_menus_turn_the_camera_and_the_colours() {
     assert_eq!(rig.view.get().look.color_by, ColorBy::Feature);
     // The swatches follow, or they would lie.
     assert_ne!(rig.app().colors, before);
+}
+
+#[test]
+fn the_user_can_say_what_they_scroll_with() {
+    let mut rig = Rig::ready();
+    rig.must_say("Shift + two fingers");
+    rig.click("View ▾");
+    rig.click("Mouse");
+    assert_eq!(rig.view.get().scrolling, Scrolling::Mouse);
+    // What two fingers do now, the wheel's line says.
+    assert!(!rig.says("two fingers"));
+    rig.click("View ▾");
+    rig.click("Touchpad");
+    assert_eq!(rig.view.get().scrolling, Scrolling::Touchpad);
 }
 
 #[test]
