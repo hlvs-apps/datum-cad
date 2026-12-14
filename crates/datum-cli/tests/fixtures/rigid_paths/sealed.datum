@@ -1,0 +1,16 @@
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let floor = move(box(12mm, 12mm, 1mm), -6mm, -6mm, 0mm);
+    let roof = move(box(12mm, 12mm, 1mm), -6mm, -6mm, 3.5mm);
+    let left = move(box(1mm, 12mm, 4mm), -6mm, -6mm, 0mm);
+    let right = move(box(1mm, 12mm, 4mm), 5mm, -6mm, 0mm);
+    let back = move(box(12mm, 1mm, 4mm), -6mm, -6mm, 0mm);
+    let face_a = move(box(5.2mm, 1mm, 4mm), -6mm, 5mm, 0mm);
+    let face_b = move(box(7mm, 1mm, 4mm), -1mm, 5mm, 0mm);
+    let frame = fuse(floor, roof, left, right, back, face_a, face_b);
+    let key = move(box(4mm, 1mm, 1mm), -2mm, -0.5mm, 1.6mm);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    glue(provide(frame.seat, Seat { d: 1mm }, marker), provide(key.seat, Seat { d: 1mm }, marker));
+    emit assembly(frame, key);
+}

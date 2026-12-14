@@ -598,23 +598,20 @@ fn main() {
 }
 "#;
 
-// Value: protects=a legacy design's insertion search takes no maneuver: its report has no
-// mounting instructions to name one, so a part trapped without a hand move stays trapped;
-// fails_when=the maneuver search runs for every design (the plate moved 16 mm toward +X by
-// hand, "ORDERED: … insert parts #1, #3, #2" with no word of the move); why_new=every
-// maneuver test was a mechanism design; seam=none; no_claim=the nest retention claims (the
-// design is loose either way)
+// A located assembly can also use a hand move. Rigid paths found by the solver
+// must appear in mounting instructions even for designs without mechanism joints.
 #[test]
-fn a_legacy_design_is_never_ordered_by_a_hand_move() {
+fn a_located_assembly_reports_the_hand_path_it_found() {
     let dir = scratch("legacy_move");
     let f = write(&dir, "legacy.datum", LEGACY_HAND_MOVE);
     let (code, out) = run(&["assembly", &f]);
+    // The independent nest-retention check still rejects the design.
     assert_eq!(code, Some(1), "{out}");
     assert!(
-        out.contains("NO-ORDER: no insertion order: parts #1, #3 are trapped"),
-        "the plate and the block are trapped:\n{out}"
+        out.contains("ORDERED: a collision-free insertion order"),
+        "{out}"
     );
-    assert!(!out.contains("ORDERED") && !out.contains("Move `"), "{out}");
+    assert!(out.contains("Guide `plate` through these poses"), "{out}");
 }
 
 const FOURBAR: &str = r#"

@@ -2989,8 +2989,12 @@ datum's moves, not a proof that no person could assemble the design.
 The CARRY is datum's move for such a closing member: it is held one stroke short of its
 place with its coils standing relaxed under it; each guide goes in through it and its coil
 until the guide's stop (a shoulder, a head) meets it; then all of them go home together
-through the closing stroke, the coils compressing on the guides. A closing member with parts
-fastened to it goes in as that pre-assembled group. The carry is refused, with a witness and
+through the closing stroke, the coils compressing on the guides. The closing member and
+each guide can bring their own pre-assembled group. The search verifies the bench assembly
+and sweeps the groups and their hardware. For a full coaxial lead-in up to 45° from the
+guide axis, datum can verify a centered carry. The instructions require keeping the coils
+within 0.1 mm radially of their axes and the sweep checks the widened coil envelopes.
+The carry is refused, with a witness and
 so NO-ORDER, only when a guide is too short to reach into the coil's turns at the start of the
 stroke ("… short of spring #N's active turns …: the loaded turns there would ride on no
 guide"). Everything else it cannot prove leaves it unproven (`W0832`, INDETERMINATE), with the
@@ -3009,8 +3013,8 @@ recess centring the coil's end); any other face of a guide toward the first seat
 loaded turns (a key, a flat, a polygon or cone section, an off-axis collar); a sweep of the
 carry not certified clear (including a guide threading past hardware the closing member's
 group carries in); and a carry open to the closing member but not tried in a state ("the carry
-of … is not tried here: …": guides fastened to each other, hardware on a guide or between the
-closing member's group and a part outside it, a relaxed leaf standing, no hold). Continuing the wider section past the loaded turns removes the
+of … is not tried here: …": hardware between units or between a unit and a stationary
+member, a relaxed leaf standing, no hold). Continuing the wider section past the loaded turns removes the
 shoulder reason. The finished-state guide
 rule (active turns within t/2 of radial play, E0837) is not asked of the stroke: what the
 carry needs there is CAPTIVITY, guide material inside the coil's bore over every wire
@@ -3190,10 +3194,18 @@ Other mounting orders can remain open for verification. Environment geometry
 as the rigid order search does — unless a moving part carries it (`attach`) or a spring
 bears on it.
 
-The search also withdraws a turning screw first only as far as its thread needs
-(plus 1 mm) and then sideways, takes a group of parts fastened only to each other
-out as one unit (put together on its own, then inserted whole, with the bolts and panel
-nuts fastening it swept along), and lets one closing
+For a turning screw, the search can back it out until its thread clears (plus 1 mm),
+then exit sideways. When translations fail, it also searches for a tilted exit and
+checks clearance continuously against the full solids after disengagement. The
+mounting instructions give the poses to follow in reverse. A part witnessed blocking
+a spring carry and the fasteners holding it are tried earlier in the backward search.
+When the cheaper candidates stall, a bounded search translates and rotates a single part or
+a pre-assembled group in three dimensions, and the mounting instructions list the verified
+poses. It only adds ways in: when it finds none, the stall it started from is reported
+unchanged.
+The search takes a group of parts fastened only to each other out as one unit (put together
+on its own, then inserted whole, with the bolts and panel nuts fastening it swept along), and
+lets one closing
 member of a printed coil or strip be HELD until the parts that take its push are in:
 every `slide` / `rail` of it runs along the push, sits at its end stop, is measured
 engaged on its finished guide, ends on a part fastened to the first seat, and together
@@ -3210,15 +3222,40 @@ place … Push `rod1` in … until its stop meets `lid`. Then push … together 
 W0832 names a carry that is not proven (the full list is under `E0840`): a guide that touches
 the closing member but is no measured end stop of it or that it is not measured bearing on, a
 bore guide, a guide section ending inside the loaded turns in a lead-in datum does
-not measure, a coil not kept captive, a carry not tried in a state (guides fastened to each
-other, hardware on a guide, a relaxed leaf standing), a carry stroke or approach that collides
+not measure, a coil not kept captive, a carrier group with an unverified bench assembly,
+a carry not tried in a state (hardware outside a unit, a relaxed leaf standing), a carry
+stroke or approach that collides
 ("the carry stroke of … collides with …"), or a coil envelope met while the parts move. W0832 also names a hold that
 breaks these rules ("more than 1 closing member would have to be held at once", "printed
 coil guide must be fixed to the first seat when the held closing member is released").
 
+A deliverable emitted OFF its end stops (a yoke lifted to check the clearances there) is not
+judged in that pose alone. When the search finds no order there, datum looks for the pose it is
+put together in, one `slide` / `rail` with an `at` away:
+
+- another `emit` of the same machine: the same parts made the same way, the same joints at the
+  same places and the same springs, whose slide or rail reaches this pose inside its range.
+  Parts marked `reference(…)` may look different, since they are drawn for one pose; imported
+  parts may not;
+- else this deliverable with its own slide or rail set back to the end its springs push it to,
+  inside its range (for a printed coil that another part guides).
+
+The order is verified in that pose and the report says so ("put together as emitted pose #1, the
+same machine, …; then #1 moves 1 mm down (−Z) along its guides into this pose"; poses are numbered
+like the report's `Springs in emitted pose #N` lines, in `emit` order without purchased parts).
+The motion check of that pose sweeps the move, so a collision there still fails the run. It meets
+the reference parts as that pose draws them. When this pose draws one differently and its own
+slide range does not cover the move, the report names it ("NOT checked on the way: the reference
+geometry #4, …"): look at that part yourself.
+
+A W0832 that says a guide "does not touch" the closing member of a pose off its stops means
+neither pose was found or proven: the slide's range may end before the stops, as it does in a
+pose whose reference geometry is drawn for one height.
+
 **Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
 and secure the closing member before releasing the preload hold — or, for a held
-closing member, give it end stops that bear on it in the finished pose. For a supported axial
+closing member, give it end stops that bear on it in the finished pose. For a pose off its stops,
+let the slide's range reach them, or `emit` the machine resting on them in the same program. For a supported axial
 carriage, provide a bonded stop with a finished contact face at the opening end of
 the rail and install it while holding preload. Hook-on requires a common removable keeper
 and an unobstructed slide. Strip and O-ring closure require a straight axial path. A

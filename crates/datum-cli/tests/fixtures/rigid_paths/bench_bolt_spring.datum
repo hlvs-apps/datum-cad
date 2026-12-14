@@ -1,0 +1,50 @@
+// bench_bolt.datum beside a spring: such a design takes the spring mounting search.
+struct Seat { d: Length }
+struct Hole { d: Length }
+fn main() {
+    process fdm;
+    let z: Axis = datum_z();
+    let a0 = fuse(
+        move(box(20mm, 20mm, 3mm), -10mm, -10mm, 0mm),
+        move(box(3mm, 20mm, 10mm), -10mm, -10mm, 2mm),
+        move(box(3mm, 20mm, 10mm), 7mm, -10mm, 2mm),
+        move(box(5mm, 20mm, 1.6mm), -10mm, -10mm, 10.4mm),
+        move(box(5mm, 20mm, 1.6mm), 5mm, -10mm, 10.4mm),
+        move(box(20mm, 2mm, 8.5mm), -10mm, 8mm, 2mm));
+    let c1 = move(cylinder(3.4mm, 20mm, z), 0mm, 0mm, -5mm);
+    let a = cut(a0, c1);
+    let b = cut(move(box(9.6mm, 12mm, 3mm), -4.8mm, -6mm, 3mm), c1);
+    let c = cut(move(box(13mm, 16.5mm, 4mm), -6.5mm, -9mm, 6.2mm), move(cylinder(9.4mm, 20mm, z), 0mm, 0mm, 0mm));
+    let marker = cylinder(1mm, 1mm, z);
+    provide(a.h1, Hole { d: 3.0mm }, move(cylinder(3.0mm, 1.0mm, z), 0mm, 0mm, 3mm));
+    provide(b.h1, Hole { d: 3.0mm }, move(cylinder(3.0mm, 1.0mm, z), 0mm, 0mm, 3mm));
+    bolt(a.h1, b.h1, cap_screw(M3, 6));
+    glue(provide(a.hold, Seat { d: 1mm }, move(marker, 3mm, 3mm, 3mm)), provide(b.hold, Seat { d: 1mm }, move(marker, 3mm, 3mm, 3mm)));
+    glue(provide(a.cov, Seat { d: 1mm }, rotate(marker, 1, 0, 0, 90deg)), provide(c.cov, Seat { d: 1mm }, rotate(marker, 1, 0, 0, 90deg)));
+    let frame0 = fuse(
+        move(box(25.2mm, 25.2mm, 2mm), -12.6mm, -12.6mm, -2.6mm),
+        move(box(25.2mm, 25.2mm, 2mm), -12.6mm, -12.6mm, 12.6mm),
+        move(box(2mm, 25.2mm, 17.2mm), -12.6mm, -12.6mm, -2.6mm),
+        move(box(25.2mm, 2mm, 17.2mm), -12.6mm, -12.6mm, -2.6mm),
+        move(box(25.2mm, 2mm, 17.2mm), -12.6mm, 10.6mm, -2.6mm));
+    let frame1 = cut(frame0, move(cylinder(9.6mm, 20mm, z), 0mm, 0mm, 5mm));
+    let base = move(box(48mm, 24mm, 4mm), 0mm, 0mm, 0mm);
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let link = move(box(6mm, 20mm, 2mm), 0mm, -15mm, 0mm);
+    let stand = move(fuse(base, post, pin, link), 0mm, 25.6mm, -2.6mm);
+    let frame = fuse(frame1, stand);
+    let bore = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), bore);
+    let deck = move(marker, 44mm, 37.6mm, 33.4mm);
+    let top = move(marker, 44mm, 12mm, 0mm);
+    glue(provide(frame.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let pinw = move(pin, 0mm, 25.6mm, -2.6mm);
+    let sa = provide(frame.spring_seat, Seat { d: 18mm }, pinw);
+    let sb = provide(cap.spring_seat, Seat { d: 18mm }, bore);
+    let rod = provide(frame.spring_guide, Seat { d: 13mm }, pinw);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(sa, sb, coil, spring_rod(rod, 0.7mm));
+    glue(provide(frame.seat, Seat { d: 1mm }, marker), provide(a.seat, Seat { d: 1mm }, marker));
+    emit assembly(frame, a, b, c, cap);
+}

@@ -1320,6 +1320,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     name: h.name.clone(),
                     span: h.span,
                     owner: h.owner,
+                    members: h.members,
                     handle: pose,
                 }
             })

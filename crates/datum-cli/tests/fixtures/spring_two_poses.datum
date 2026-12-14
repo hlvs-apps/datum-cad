@@ -1,0 +1,70 @@
+// One machine emitted at two poses: a lid on two printed coils, each guided by a headed rod
+// bonded into the base. At rest the coils press the lid onto the rods' heads, its end stops;
+// pressed down it stands off them. The lid can only go in carried home on the rods.
+struct Seat { d: Length }
+
+// `home` in the resting pose, `away` in the pressed one.
+fn pick(at: Length, home: Length, away: Length) -> Length {
+    if at == 0mm { return home; }
+    return away;
+}
+
+fn machine(at: Length) -> Part {
+    // the base: a socket for each rod's tip
+    let sock1 = move(cylinder(16.4mm, 4mm, datum_z()), 15mm, 15mm, -0.5mm);
+    let sock2 = move(cylinder(16.4mm, 4mm, datum_z()), 45mm, 15mm, -0.5mm);
+    let base = cut(cut(box(60mm, 30mm, 3mm), sock1), sock2);
+    // the lid over the two coils, a hole for each rod
+    let hole1 = move(cylinder(17mm, 5mm, datum_z()), 15mm, 15mm, 14mm);
+    let hole2 = move(cylinder(17mm, 5mm, datum_z()), 45mm, 15mm, 14mm);
+    let lid = cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2);
+    // each rod: its shank down through the lid and its coil into the base, its head on the lid
+    let shank1 = move(cylinder(16.3mm, 17.5mm, datum_z()), 15mm, 15mm, 0.5mm);
+    let shank2 = move(cylinder(16.3mm, 17.5mm, datum_z()), 45mm, 15mm, 0.5mm);
+    let rod1 = fuse(shank1, move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 18mm));
+    let rod2 = fuse(shank2, move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18mm));
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    let seat1 = move(cylinder(16.3mm, 1mm, datum_z()), 15mm, 15mm, 3mm);
+    let seat2 = move(cylinder(16.3mm, 1mm, datum_z()), 45mm, 15mm, 3mm);
+    let top1 = move(cylinder(17mm, 1mm, datum_z()), 15mm, 15mm, 15mm);
+    let top2 = move(cylinder(17mm, 1mm, datum_z()), 45mm, 15mm, 15mm);
+    spring(provide(base.seat1, Seat { d: 20mm }, seat1), provide(lid.seat1, Seat { d: 20mm }, top1), coil,
+           spring_rod(provide(rod1.guide, Seat { d: 16.3mm }, shank1), 0.6mm));
+    spring(provide(base.seat2, Seat { d: 20mm }, seat2), provide(lid.seat2, Seat { d: 20mm }, top2), coil,
+           spring_rod(provide(rod2.guide, Seat { d: 16.3mm }, shank2), 0.6mm));
+    // each rod bonded into the base
+    let foot1 = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 3mm);
+    let foot2 = move(cylinder(1mm, 1mm, datum_z()), 45mm, 15mm, 3mm);
+    glue(provide(base.rod1, Seat { d: 1mm }, foot1), provide(rod1.base, Seat { d: 1mm }, foot1));
+    glue(provide(base.rod2, Seat { d: 1mm }, foot2), provide(rod2.base, Seat { d: 1mm }, foot2));
+    // the lid slides on the rods, up to their heads
+    let s1 = move(cylinder(17mm, 18mm, datum_z()), 15mm, 15mm, 0.5mm);
+    let s2 = move(cylinder(17mm, 18mm, datum_z()), 45mm, 15mm, 0.5mm);
+    let guide = provide(rod1.slide, Seat { d: 16.3mm }, shank1);
+    let bush = provide(lid.bush1, Seat { d: 17mm }, s1);
+    if at == 0mm {
+        slide(guide, bush, -2mm, 0mm, at);
+    } else {
+        slide(guide, bush, -2mm, 0mm, at);
+    }
+    slide(provide(rod2.slide, Seat { d: 16.3mm }, shank2), provide(lid.bush2, Seat { d: 17mm }, s2), -2mm, 0mm);
+    // a gauge drawn beside the lid for one pose only, like a string at one height
+    let gauge = reference(move(box(4mm, 4mm, 2mm), 28mm, 2mm, 4mm + pick(at, 0mm, 2mm)));
+    let mark = move(cylinder(1mm, 1mm, datum_z()), 30mm, 4mm, 3mm);
+    attach(provide(base.gauge, Seat { d: 1mm }, mark), provide(gauge.base, Seat { d: 1mm }, mark));
+    // a tab bonded on the lid
+    let tab = move(box(4mm, 4mm, 2mm), 28mm, 24mm, 18mm);
+    let dab = move(cylinder(1mm, 1mm, datum_z()), 30mm, 26mm, 18mm);
+    let tab_on_lid = provide(lid.tab, Seat { d: 1mm }, dab);
+    let tab_foot = provide(tab.lid, Seat { d: 1mm }, dab);
+    glue(tab_on_lid, tab_foot);
+    return assembly(base, lid, rod1, rod2, gauge, tab);
+}
+
+fn main() {
+    process fdm;
+    let resting = machine(0mm);
+    let pressed = machine(-1mm);
+    emit resting;
+    emit pressed;
+}

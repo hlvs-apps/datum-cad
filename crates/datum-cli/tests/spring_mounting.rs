@@ -633,7 +633,8 @@ fn main() {{
     // Walls on the open sides box the plate in: it cannot go in at all, together or not.
     let boxed = shelf(
         ", move(box(88mm, 4mm, 22.5mm), -38mm, -138mm, -4mm), \
-         move(box(4mm, 72mm, 22.5mm), -38mm, -138mm, -4mm)",
+         move(box(4mm, 72mm, 22.5mm), -38mm, -138mm, -4mm), \
+         move(box(88mm, 4mm, 22.5mm), -38mm, -66mm, -4mm)",
     );
     let (out, err) = assemble(&boxed, 3);
     assert!(
@@ -846,8 +847,13 @@ fn a_pre_assembled_group_carries_its_hardware_through_the_sweep() {
             && out.contains("parts #3, #2 go in pre-assembled"),
         "{out}"
     );
-    // A rib beside the socket body, in the nut's way only.
-    let ribbed = NUT_SHELF.replace(" RIB", ", move(box(12mm, 4mm, 3mm), 115mm, -128mm, -4mm)");
+    // Opposed ribs leave the 27.5 mm socket clearance through a 27.6 mm gap.
+    // The hex nut is wider in every orientation, even if the group shifts sideways.
+    let ribbed = NUT_SHELF.replace(
+        " RIB",
+        ", move(box(20.2mm, 4mm, 5mm), 66mm, -128mm, -5mm), \
+         move(box(20.2mm, 4mm, 5mm), 113.8mm, -128mm, -5mm)",
+    );
     let (out, err) = assemble(&ribbed, 3);
     assert!(
         !out.contains("ORDERED: a collision-free insertion order exists")
@@ -1474,19 +1480,8 @@ fn a_collision_during_the_carry_stroke_refuses_it() {
     assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 }
 
-// Value: protects=the carry is never certified where a guide's section grows toward the
-// closer by a square shoulder that moves into the loaded active turns during the stroke (a turn
-// off-centre on the thinner part would catch on it) and nothing at the first seat centres the
-// coil that closely — the Hochhaus-Verschalung's Ø16 → Ø18 leg step, with the numbers — and it
-// is left UNPROVEN (INDETERMINATE, W0832), not refused: where the turns sit inside their play
-// is not measured, so no catch is witnessed; fails_when=the carry is certified on the nominal
-// sweep alone (ORDERED), the shoulder is reported without its clearance, or the possible catch
-// is reported as a determinate NO-ORDER (E0840); why_new=the carry is new, and the owner's legs
-// have this step; seam=`carry_coil_rule`'s shoulder probe; no_claim=a chamfered or filleted step
-// (a lead-in datum does not measure: unproven too).
-#[test]
-fn a_square_shoulder_moving_into_the_loaded_turns_leaves_the_carry_unproven() {
-    let step = CARRY
+fn stepped_carry() -> String {
+    CARRY
         .replace(
             "let shank1 = move(cylinder(16.3mm, 17.5mm, datum_z()), 15mm, 15mm, 0.5mm);",
             "let shank1 = move(cylinder(16.3mm, 14.5mm, datum_z()), 15mm, 15mm, 3.5mm);",
@@ -1510,7 +1505,52 @@ fn a_square_shoulder_moving_into_the_loaded_turns_leaves_the_carry_unproven() {
         .replace(
             "let s2 = move(cylinder(17mm, 18mm, datum_z()), 45mm, 15mm, 0.5mm);",
             "let s2 = move(cylinder(17mm, 15mm, datum_z()), 45mm, 15mm, 3.5mm);",
-        );
+        )
+}
+
+// Value: protects=the full stroke of a measured lead-in with the coils centered;
+// fails_when=a shallow taper is refused like a square shoulder or a steep one is accepted;
+// why_new=issue #28; seam=carry guide profile and swept envelope;
+// no_claim=automatic centering or friction under load.
+#[test]
+fn measured_coil_lead_in_uses_the_centered_path() {
+    let taper = |run: &str| {
+        let (start, stem) = if run == "1.15mm" {
+            ("2.35mm", "1.86mm")
+        } else {
+            ("3.25mm", "2.76mm")
+        };
+        stepped_carry()
+            .replace(
+                "3.01mm, datum_z()), 15mm, 15mm, 0.5mm),",
+                &format!("{stem}, datum_z()), 15mm, 15mm, 0.5mm), move(cone(14mm, 16.3mm, {run}, datum_z()), 15mm, 15mm, {start}),"),
+            )
+            .replace(
+                "3.01mm, datum_z()), 45mm, 15mm, 0.5mm),",
+                &format!("{stem}, datum_z()), 45mm, 15mm, 0.5mm), move(cone(14mm, 16.3mm, {run}, datum_z()), 45mm, 15mm, {start}),"),
+            )
+    };
+    let shallow = taper("1.15mm");
+    let (out, err) = assemble(&shallow, 0);
+    assert!(out.contains("Keep each coil centered"), "{out}");
+    assert!(!err.contains("W0832"), "{err}");
+    let (out, err) = assemble(&taper("0.25mm"), 3);
+    assert!(verdict(&out).contains("not proven"), "{out}");
+    assert!(err.contains("W0832"), "{err}");
+}
+
+// Value: protects=the carry is never certified where a guide's section grows toward the
+// closer by a square shoulder that moves into the loaded active turns during the stroke (a turn
+// off-centre on the thinner part would catch on it) and nothing at the first seat centres the
+// coil that closely — the Hochhaus-Verschalung's Ø16 → Ø18 leg step, with the numbers — and it
+// is left UNPROVEN (INDETERMINATE, W0832), not refused: where the turns sit inside their play
+// is not measured, so no catch is witnessed; fails_when=the carry is certified on the nominal
+// sweep alone (ORDERED), the shoulder is reported without its clearance, or the possible catch
+// is reported as a determinate NO-ORDER (E0840); why_new=the carry is new, and the owner's legs
+// have this step; seam=`carry_coil_rule`'s shoulder probe; no_claim=measured tapered guides.
+#[test]
+fn a_square_shoulder_moving_into_the_loaded_turns_leaves_the_carry_unproven() {
+    let step = stepped_carry();
     assert_eq!(step.matches("3.5mm);").count(), 4);
     let (out, err) = assemble(&step, 3);
     assert!(
@@ -1652,8 +1692,8 @@ fn a_guide_threading_through_the_carried_hardware_refuses_the_carry() {
     assert!(
         verdict(&out).starts_with("INDETERMINATE:")
             && verdict(&out).ends_with(
-                "the approach through the closing member of `rod1` (member #2) (55.5 mm down \
-                 (−Z)) is not certified clear of the hardware carried in with `lid` (member #1)"
+                "`rod1` (member #2) is not certified clear of the hardware carried in with `lid` \
+                 (member #1) during the carry"
             ),
         "{out}"
     );
@@ -1693,14 +1733,12 @@ fn a_guide_the_closer_does_not_bear_on_leaves_the_carry_unproven() {
     assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 }
 
-// Value: protects=the carry threads each guide in on its own, so guides fastened to each
-// other (here bonded head to head) are no carry: it is not tried, unproven (W0832), and the
-// stall says why; fails_when=the carry ignores the fastening between its carriers and
-// certifies the order (ORDERED); why_new=the Gemini review of the carry (hardware and bonds
-// between carriers were taken as put in with the group); seam=`withdraw_carry`'s
-// carrier-fastening check; no_claim=a carrier group pre-assembled on its own (TODOS P2).
+// Value: protects=guides fastened together are bench-assembled and threaded in as a unit;
+// fails_when=the graph of fastenings keeps the carry unproven or the instructions thread each
+// guide separately; why_new=issue #28; seam=carry search and mounting instructions;
+// no_claim=other threading directions.
 #[test]
-fn guides_fastened_to_each_other_are_not_carried_one_by_one() {
+fn fastened_guides_go_in_as_a_preassembled_carrier_group() {
     let src = CARRY
         .replace(
             "let rod2 = fuse(shank2, move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18mm));",
@@ -1715,16 +1753,212 @@ fn guides_fastened_to_each_other_are_not_carried_one_by_one() {
              emit assembly(base, lid, rod1, rod2);",
         );
     assert!(src.contains("rod1.rod2"));
-    let (out, err) = assemble(&src, 3);
+    let (out, err) = assemble(&src, 0);
+    assert!(verdict(&out).contains("pre-assembled"), "{out}");
     assert!(
-        verdict(&out).starts_with("INDETERMINATE:")
-            && verdict(&out).ends_with(
-                "the carry of `lid` (member #1) is not tried here: its guides `rod1` (member #2) \
-                 and `rod2` (member #3) are fastened to each other"
-            ),
+        out.contains("Pre-assemble `rod2`, `rod1` on their own"),
         "{out}"
     );
-    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
+    assert!(
+        out.contains("through `lid` and spring #0 and spring #1 until its stops meet `lid`")
+            || out.contains("through `lid` and spring #1 and spring #0 until its stops meet `lid`"),
+        "{out}"
+    );
+    assert!(!err.contains("W0832"), "{err}");
+
+    // This post and overhang leave the guides clear in their final pose. The bridge
+    // on rod2 nevertheless hits the fixed overhang as the pair threads in.
+    let blocked = src
+        .replace(
+            "let base = cut(cut(box(60mm, 30mm, 3mm), sock1), sock2);",
+            "let base = fuse(cut(cut(box(60mm, 30mm, 3mm), sock1), sock2), \
+             move(box(2mm, 2mm, 22mm), 29mm, 10mm, 2mm), \
+             move(box(2mm, 6mm, 2mm), 29mm, 10mm, 23mm));",
+        )
+        .replace(
+            "let lid = cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2);",
+            "let lid = cut(cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2), \
+             move(box(3mm, 7mm, 6mm), 28.5mm, 9.5mm, 14mm));",
+        );
+    let (out, err) = assemble(&blocked, 3);
+    assert!(verdict(&out).contains("pre-assembled with `rod1`"), "{out}");
+    assert!(err.contains("W0832"), "{err}");
+}
+
+const TWO_POSES: &str = include_str!("fixtures/spring_two_poses.datum");
+
+/// The pressed pose's slide held to a hair below its height, as a pose whose reference geometry
+/// is drawn for one height must be.
+fn pinned() -> String {
+    let src = TWO_POSES.replace(
+        "    } else {\n        slide(guide, bush, -2mm, 0mm, at);",
+        "    } else {\n        slide(guide, bush, at, at + 0.001mm, at);",
+    );
+    assert_ne!(src, TWO_POSES);
+    src
+}
+
+/// `src` without its resting pose.
+fn pressed_alone(src: &str) -> String {
+    let alone = src
+        .replace("    let resting = machine(0mm);\n", "")
+        .replace("    emit resting;\n", "");
+    assert!(alone != src && !alone.contains("resting;"));
+    alone
+}
+
+/// `datum <command>` on `src`: its exit code and output.
+fn datum(command: &str, src: &str) -> (Option<i32>, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("poses.datum");
+    std::fs::write(&path, src).unwrap();
+    let mut run = Command::new(env!("CARGO_BIN_EXE_datum"));
+    run.env("DATUM_GATE_CACHE", "off").arg(command).arg(&path);
+    if command == "export" {
+        run.arg("-o").arg(dir.path().join("out"));
+    }
+    let out = run.output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+// Value: protects=one spring machine emitted at two poses of its slide is proven at BOTH, in
+// every command and emit order: the pose off the stops is put together as the resting one and
+// moved; fails_when=the mounting search of the pressed pose stands alone, so `verify` exits 3
+// and `export` writes nothing (a single-pose test passes meanwhile); why_new=issue #28: the
+// Hochhaus-Verschalung's lifted pose, its slide pinned because the string is drawn for that
+// height; seam=`mounting_pose::settle` in `Orders` (assembly, verify, export); no_claim=poses
+// two slides apart.
+#[test]
+fn a_spring_machine_emitted_at_two_poses_of_its_slide_is_proven_at_both() {
+    let pinned = pinned();
+    let order = |resting: usize| {
+        format!(
+            "put together as emitted pose #{resting}, the same machine, whose insertion order is \
+             verified; then #1 moves 1 mm down (−Z) along its guides into this pose (swept by \
+             the motion check of emitted pose #{resting})"
+        )
+    };
+    // Pinned to its height, nothing sweeps the pressed pose past its own gauge: that is said.
+    let unchecked = "NOT checked on the way: the reference geometry #4, drawn differently for \
+                     this pose";
+    for (src, caveat) in [(TWO_POSES, false), (&*pinned, true)] {
+        let (code, out, err) = datum("verify", src);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        assert!(
+            out.contains(&format!("mounting order: {}", order(1))),
+            "{out}"
+        );
+        assert_eq!(out.contains(unchecked), caveat, "{out}");
+        assert!(!err.contains("W0832"), "{err}");
+    }
+    let (code, out, err) = datum("export", &pinned);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+
+    let (code, out, err) = datum("assembly", &pinned);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert_eq!(
+        out.matches("#1 is carried in on #2, #3").count(),
+        1,
+        "{out}"
+    );
+    assert!(out.contains(&format!("ORDERED: {}", order(1))), "{out}");
+    assert!(
+        out.contains(
+            "1. Put the parts together as emitted pose #1: it is the same machine, and its \
+             mounting instructions are the verified ones.\n\
+             2. Move `lid` 1 mm down (−Z) along its guides, into the emitted pose. NOT checked \
+             on the way: the reference geometry `gauge`, drawn differently for this pose.\n"
+        ),
+        "{out}"
+    );
+
+    let reversed = pinned.replace(
+        "    emit resting;\n    emit pressed;",
+        "    emit pressed;\n    emit resting;",
+    );
+    assert_ne!(reversed, pinned);
+    let (code, out, err) = datum("verify", &reversed);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(out.contains(&order(2)), "{out}");
+}
+
+// Value: protects=a machine emitted only OFF its stops is searched on its stops, and the
+// instructions end with the motion into the emitted pose; fails_when=the carry is judged at the
+// pressed pose (W0832), or the steps leave the lid on its stops; why_new=issue #28 asks for the
+// closing member's home pose; seam=`mounting_pose::home` and `mounting::in_mounting_pose`;
+// no_claim=stops out of the slide's declared range (the next test).
+#[test]
+fn a_machine_emitted_off_its_stops_is_put_together_on_them() {
+    let (out, err) = assemble(&pressed_alone(TWO_POSES), 0);
+    assert!(
+        verdict(&out).starts_with("ORDERED: put together with slide #")
+            && verdict(&out).contains(" set back to 0 mm, its end stop: ")
+            && verdict(&out).contains("#1 is carried in on #2, #3"),
+        "{out}"
+    );
+    let steps = out
+        .split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1;
+    let carried = steps.find("short of its place").unwrap();
+    let moved = steps
+        .find("Move `lid` 1 mm down (−Z) along its guides, into the emitted pose.")
+        .unwrap();
+    assert!(carried < moved, "{steps}");
+    assert!(!err.contains("W0832"), "{err}");
+}
+
+// Value: protects=a pose off its stops passes only on a PROVEN way there; fails_when=a pinned
+// pose passes with no resting pose beside it, takes the order of a resting pose that has none,
+// or the run passes although the travel between the two poses collides; why_new=issue #28;
+// seam=`mounting_pose::settle`, the resting pose's motion sweep; no_claim=which refusal of the
+// resting pose's own search is reported.
+#[test]
+fn a_pose_off_its_stops_needs_a_proven_way_there() {
+    let pinned = pinned();
+    let (code, out, err) = datum("verify", &pressed_alone(&pinned));
+    assert_eq!(code, Some(3), "{out}\n{err}");
+    assert!(
+        err.contains("W0832") && !out.contains("mounting order:"),
+        "{out}\n{err}"
+    );
+
+    // A square shoulder in the loaded turns: the resting pose itself has no proven order.
+    let shoulder = ["15mm", "45mm"].iter().enumerate().fold(pinned.clone(), |s, (i, x)| {
+        let r = i + 1;
+        let t = s
+            .replace(
+                &format!("let shank{r} = move(cylinder(16.3mm, 17.5mm, datum_z()), {x}, 15mm, 0.5mm);"),
+                &format!("let shank{r} = move(cylinder(16.3mm, 14.5mm, datum_z()), {x}, 15mm, 3.5mm);"),
+            )
+            .replace(
+                &format!("let rod{r} = fuse(shank{r}, "),
+                &format!("let rod{r} = fuse(shank{r}, move(cylinder(14mm, 3.01mm, datum_z()), {x}, 15mm, 0.5mm), "),
+            )
+            .replace(
+                &format!("let s{r} = move(cylinder(17mm, 18mm, datum_z()), {x}, 15mm, 0.5mm);"),
+                &format!("let s{r} = move(cylinder(17mm, 15mm, datum_z()), {x}, 15mm, 3.5mm);"),
+            );
+        assert_ne!(t, s);
+        t
+    });
+    let (code, out, err) = datum("verify", &shoulder);
+    assert_eq!(code, Some(3), "{out}\n{err}");
+    assert!(
+        err.contains("square shoulder") && !out.contains("mounting order:"),
+        "{out}\n{err}"
+    );
+
+    // The gauge drawn for the resting pose stands 0.4 mm under the lid, in its way down.
+    let blocked = pinned.replace("pick(at, 0mm, 2mm)", "pick(at, 8.6mm, 2mm)");
+    assert_ne!(blocked, pinned);
+    let (code, out, err) = datum("verify", &blocked);
+    assert_eq!(code, Some(1), "{out}\n{err}");
+    assert!(out.contains("`lid` and `gauge` collide"), "{out}");
 }
 
 #[test]

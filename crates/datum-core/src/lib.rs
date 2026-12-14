@@ -193,6 +193,8 @@ pub mod spring_pose;
 pub mod spring_statics;
 // Mounting instructions written from a VERIFIED insertion order.
 pub mod mounting;
+// The pose a spring machine is put together in when it is emitted at another one.
+pub mod mounting_pose;
 // The motion check: every declared range swept, no collision anywhere along it.
 pub mod motion_check;
 // RETAINED JOINTS (W5): `ball_joint` / `hinge_joint` builders with process-derived

@@ -669,30 +669,23 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the issue #28 verdicts ship review (2026-12-11)
 
-- **[P2] The carry's remaining gaps (guide groups, lead-ins, other springs)**  
-  **Priority:** P2  
-  The CARRY (`spring_mount/carry.rs`, `insertion.rs` `withdraw_carry`) mounts a closing member
-  (or its fastened group) held one stroke short, its guides pushed in through it until their
-  stops meet it, then all home together. What it does not do yet:
-  - a guide that is itself a pre-assembled group (a CARRIER group). On the
-    Hochhaus-Verschalung (msup bb0016e) the bottom plate rests on the legs' Ø24->Ø20 shoulders
-    (z 231) under the lower yoke: with the shoulder rule below switched off, the carry is
-    reached at depth 188 of 216 and refused there because the lower yoke's inserts (`einsatz`)
-    meet the bottom plate 5 mm down; the plate would have to ride on the legs, which needs
-    the legs + plate halves + their screws as one carrier group;
-  - a lead-in (chamfer, cone) at the end of a guide section inside the loaded turns is not
-    measured: such a section is W0832, never certified;
+- **[P2] The carry's remaining gaps**
+  **Priority:** P2
+  The carry mounts a closing member held one stroke short while its guides thread through
+  the relaxed coils, then moves them home together. The closing member and guides can each
+  bring a pre-assembled group. A full coaxial lead-in up to 45° can use a measured centered
+  path whose instructions specify the allowed radial offset. Remaining gaps:
   - a D-shaped, keyed, polygon or cone guide section, or an off-axis collar, with a face
-    toward the first seat inside the loaded turns is W0832 (only full coaxial cylinders are
-    measured);
+    toward the first seat inside the loaded turns is W0832 when the guide has no supported
+    lead-in opening a centered path;
   - a guide that stands off the closing member is no carrier, but it might still go in on its
     own through the held member before the others carry it home: that carry is not planned
     (W0832);
   - a carry with another spring installed or a relaxed leaf standing, with a guide that is no
     measured end stop of the closing member or that it does not measurably bear on, a stop
-    that guides no coil, guides fastened to each other, hardware on a guide, or a bore guide,
+    that guides no coil, hardware connecting separate units, or a bore guide,
     or not tried in a state for another reason, is W0832;
-  - the relaxed coils have no catch proof while the guides thread in;
+  - outside the centered path, the relaxed coils have no catch proof while guides thread in;
   - a closing member that is also a seat of another spring is never carried
     (`carry_rule`), even where that spring is installed later (completeness only);
   - CAPTIVITY probes at most 256 half-wire slabs; a longer stroke is W0832.  
@@ -701,11 +694,26 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   5.5 mm to 0.5 mm into turns that sat on the Ø16 spigot (1.7 mm play in the Ø19.4 bore); a
   turn more than 0.7 mm off-centre would catch on it, and the Ø29.1 recess lets the coil's end
   (Ø27.1) float 1 mm. Where the turns sit inside that play is not measured, so the carry is
-  unproven, not refused (it was E0840 until the issue #28 ship review). Continuing the Ø18
-  section into the recess removes that reason; a chamfer is not measured yet (above).  
-  _Fix: carrier groups in `withdraw_carry` (the carriers' fastened and resting riders swept
-  and pre-assembled like the closer's group); a measured lead-in; D-section spans._  
+  unproven. A guide whose chamfer supports the centered path can proceed to the sweeps.
+  On the chamfered design (msup df33998), the centered path reaches the carry search.
+  With the bottom plate and legs fastened together, the 5 mm closing stroke brings
+  `pfosten_mitte_1` into `hebel 5`. Bringing that lever in with the closer makes it
+  intersect the plate during the carrier's approach. Datum now finds a complete
+  order for that revision. It installs the two middle levers after the carry and
+  certifies tilted insertion paths for their pivot screws.
+  _Remaining work: support other guide profiles and groups that cannot be found by following
+  fastenings._
   _Source: issue #28, the carry (2026-12-11)._
+
+- **[P2] A straight withdrawal does not meet the bolts already in**  
+  **Priority:** P2  
+  The located insertion search sweeps a part against the other parts, not against bolts,
+  washers and panel nuts. A cover with a 9.4 mm hole is ORDERED sliding in over an M3 head
+  (5.5 mm) that stands in its way, also before the path search was added. The path search
+  itself and its bench steps do count them (`insertion/advanced.rs`, `bench_bolt.datum`), and
+  so do the spring search's groups.  
+  _Fix: sweep every straight candidate against the hardware whose two parts are in._  
+  _Source: path search /ship review, second pass (2026-12-14)._
 
 - **[P2] A rail stop is found on the centred axial path only**  
   **Priority:** P2  

@@ -613,6 +613,13 @@ mod ffi {
             bore: bool,
         ) -> Result<Vec<f64>>;
         /// READS the context only (measurement batches).
+        fn conical_spans(
+            self: &OcctCtx,
+            member: usize,
+            nominal_radius: f64,
+            bore: bool,
+        ) -> Result<Vec<f64>>;
+        /// READS the context only (measurement batches).
         fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
@@ -2375,6 +2382,22 @@ fn decode_spans(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::Cylindric
         .collect()
 }
 
+/// The shim's flat `conical_spans` rows (9 numbers each) as spans.
+fn decode_cones(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::ConicalSpan>> {
+    spans
+        .chunks(9)
+        .map(|row| match row {
+            [r_lo, r_hi, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::ConicalSpan {
+                axial: [*lo, *hi],
+                radius: [*r_lo, *r_hi],
+                origin: [*x, *y, 0.0],
+                axis: [*nx, *ny, *nz],
+            }),
+            _ => Err(GeometryError::new("could not read conical spring guide")),
+        })
+        .collect()
+}
+
 /// Map a `measure_mate` shim exception to a [`GeometryError`], extracting the E-code the
 /// shim encoded as a leading `E0450:` / `E0451:` / `E0448:` tag (zero-match / ambiguous /
 /// STL-no-analytic-feature). The lowerer surfaces the carried code as the localized
@@ -4030,6 +4053,19 @@ impl GeometryBackend for OcctBackend {
             .cylindrical_spans(member.0, nominal_radius, bore)
             .map_err(err)?;
         decode_spans(&spans)
+    }
+
+    fn conical_spans(
+        &mut self,
+        member: Handle,
+        nominal_radius: f64,
+        bore: bool,
+    ) -> GeometryResult<Vec<datum_core::geom::ConicalSpan>> {
+        let spans = self
+            .ctx
+            .conical_spans(member.0, nominal_radius, bore)
+            .map_err(err)?;
+        decode_cones(&spans)
     }
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {

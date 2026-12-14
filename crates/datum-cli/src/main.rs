@@ -61,6 +61,7 @@ mod laser;
 mod mcp;
 mod memory;
 mod motion;
+mod mounting_pose;
 mod names;
 mod param_export;
 mod part_export;
@@ -1617,7 +1618,7 @@ fn gate_verdict(
         }
     }
     let mut report = joint_report(design, roots);
-    let orders = joint_orders(design, &mut report, None);
+    let orders = joint_orders(design, roots, &mut report, None);
     if let (Some(c), Some(k)) = (&cache, &key) {
         let verdict = gate_cache::Verdict {
             kernel: report.kernel_proofs(),
@@ -1641,9 +1642,12 @@ fn emit_roots(result: &CompileResult) -> Vec<datum_core::ir::ShapeId> {
 /// joint's push through its certified interference), each solved over that
 /// deliverable's own graph ([`datum_core::joint::JointReport::scopes`]) and folded into
 /// its rows. `known` is an order already solved over a graph (`datum assembly`'s), reused
-/// for the deliverable with that graph. Empty when no joint joins two parts.
+/// for the deliverable with that graph. Empty when no joint joins two parts. A deliverable with
+/// springs and no order at its own pose among the emitted `roots` takes the order of the pose
+/// it is put together in ([`mounting_pose::settle`]).
 fn joint_orders(
     design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
     report: &mut datum_core::joint::JointReport,
     known: Option<(
         &datum_core::assembly::AssemblyGraph,
@@ -1690,6 +1694,22 @@ fn joint_orders(
             }
         };
         out.push((scope, order));
+    }
+    if !std::env::var("DATUM_JOINT_KERNEL").is_ok_and(|v| v == "off") {
+        let roots: Vec<_> = roots.iter().copied().map(Some).collect();
+        let own = out.clone();
+        let root_of = |scope: usize| report.scopes.get(scope).and_then(|s| s.root);
+        for (scope, order) in &mut out {
+            let root = root_of(*scope);
+            let Some(index) = roots.iter().position(|r| *r == root) else {
+                continue;
+            };
+            let this = std::mem::take(order);
+            *order = mounting_pose::settle(design, &roots, index, this, &uncertified, |k| {
+                let of = |(s, _): &&(usize, _)| root_of(*s) == roots[k];
+                own.iter().find(of).map(|(_, o)| o.clone())
+            });
+        }
     }
     for (scope, order) in &out {
         report.apply_insertion_in(order, *scope);
@@ -2757,6 +2777,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         })
         .unwrap_or_else(|| "assembly".to_string());
     let several = targets.len() > 1;
+    let orders = mounting_pose::Orders::new(design, &roots, &all_joints, &all_orders);
     let t_phase = datum_core::profile::Stamp::now();
     let force = spring_report::force_obligations(design, &roots, &source);
     let support = datum_core::joint::worst(
@@ -2818,7 +2839,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
                 output,
                 &top,
                 joints,
-                (&all_joints.scopes, &all_orders),
+                (&orders, orders.index(t.root).unwrap_or(usize::MAX)),
                 (i == 0, support),
             )
         });
@@ -2878,18 +2899,16 @@ fn assembly_targets(
 
 /// `datum assembly` for ONE deliverable: `design` is scoped to it (its root graph,
 /// lowering and insertion order are the deliverable's), `joints` its joint rows; `top`
-/// names the assembled STEP's top product. `first` runs the design-wide insertion-channel
-/// check (once per run).
+/// names the assembled STEP's top product. `orders` settles its insertion order, as the
+/// `index`-th emitted deliverable ([`mounting_pose`]). `first` runs the design-wide
+/// insertion-channel check (once per run).
 fn assemble_deliverable(
     design: &datum_core::ir::Design,
     source: &SourceMap,
     output: Option<&Path>,
     top: &str,
     joints: datum_core::joint::JointReport,
-    (scopes, gate_orders): (
-        &[datum_core::joint::JointScope],
-        &[(usize, datum_core::insertion::InsertionOrder)],
-    ),
+    (orders, index): (&mounting_pose::Orders<'_>, usize),
     (first, force): (bool, datum_core::discharge::Status),
 ) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, solve};
@@ -2962,6 +2981,7 @@ fn assemble_deliverable(
     // none) leave their checks at their place, on this thread.
     // The gate already solved (or the cache recalled) the order of every JOINTED
     // deliverable and folded it into the joint rows; this deliverable's is reused.
+    let (scopes, gate_orders) = orders.gate();
     let gate_order = deliverable_gate_order(scopes, gate_orders, &graph).cloned();
     let uncertified = uncertified_joints(&joints);
     let plan = phases::plan(graph.parts.len());
@@ -2995,7 +3015,9 @@ fn assemble_deliverable(
                 Some(o) => phases::Job::Ready(o),
                 None => insertion_lane.add(move || {
                     let t_phase = datum_core::profile::Stamp::now();
-                    let order = insertion_order_with(check, graph, solved, uncertified);
+                    let order = orders.order(index, || {
+                        insertion_order_with(check, graph, solved, uncertified)
+                    });
                     datum_core::ride_assembly::note("assembly: insertion order", t_phase);
                     order
                 }),
@@ -3292,6 +3314,7 @@ fn report_checks(
         // Printed screws / mechanism joints: the mounting instructions are written from
         // the VERIFIED order (each step was swept along its recorded direction).
         if datum_core::mounting::applies(design)
+            || !order.rigid_paths.is_empty()
             || !order.spring_steps.is_empty()
             || !design.dovetails.is_empty()
         {

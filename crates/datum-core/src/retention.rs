@@ -1037,8 +1037,24 @@ fn round4(v: f64) -> f64 {
 /// a bolt, a panel mount, a locked bayonet / peg / collar) as cluster ids (the smallest
 /// member of each cluster). Deterministic union-find in member order.
 pub fn rigid_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
+    rigid_clusters_where(design, graph, |_| true)
+}
+
+pub(crate) fn rigid_clusters_present(
+    design: &Design,
+    graph: &AssemblyGraph,
+    present: &[bool],
+) -> Vec<usize> {
+    rigid_clusters_where(design, graph, |e| present[e.a] && present[e.b])
+}
+
+fn rigid_clusters_where(
+    design: &Design,
+    graph: &AssemblyGraph,
+    edge_is_present: impl Fn(&crate::assembly::AssemblyEdge) -> bool,
+) -> Vec<usize> {
     use crate::ir::ConnectorKind as K;
-    connector_clusters(design, graph, |c| {
+    connector_clusters_where(design, graph, edge_is_present, |c| {
         matches!(
             c.kind,
             K::Screw { .. }
@@ -1069,6 +1085,15 @@ fn connector_clusters(
     graph: &AssemblyGraph,
     includes: impl Fn(&crate::ir::Connector) -> bool,
 ) -> Vec<usize> {
+    connector_clusters_where(design, graph, |_| true, includes)
+}
+
+fn connector_clusters_where(
+    design: &Design,
+    graph: &AssemblyGraph,
+    edge_is_present: impl Fn(&crate::assembly::AssemblyEdge) -> bool,
+    includes: impl Fn(&crate::ir::Connector) -> bool,
+) -> Vec<usize> {
     let n = graph.parts.len();
     let mut parent: Vec<usize> = (0..n).collect();
     fn find(p: &mut [usize], mut x: usize) -> usize {
@@ -1078,7 +1103,7 @@ fn connector_clusters(
         }
         x
     }
-    for e in &graph.edges {
+    for e in graph.edges.iter().filter(|e| edge_is_present(e)) {
         let rigid = design.connectors.get(e.connector).is_some_and(&includes);
         if rigid && e.a < n && e.b < n {
             let (ra, rb) = (find(&mut parent, e.a), find(&mut parent, e.b));
