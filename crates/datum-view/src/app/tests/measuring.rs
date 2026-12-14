@@ -46,7 +46,8 @@ fn two_bores_give_their_axis_distance_first_as_an_estimate_then_exactly() {
     let dims = rig.view.get().look.dimensions.clone();
     assert_eq!(dims.len(), 1);
     assert_eq!(dims[0].text, "60.00 mm");
-    assert_eq!((dims[0].a[0], dims[0].b[0]), (15.0, 75.0));
+    let x: Vec<f64> = dims[0].points.iter().map(|p| p[0]).collect();
+    assert_eq!(x, [15.0, 75.0]);
 
     answer(&mut rig);
     rig.must_say("exact");

@@ -26,7 +26,7 @@ mod status;
 mod theme;
 mod tree;
 mod view;
-mod words;
+pub(crate) mod words;
 
 #[cfg(test)]
 mod tests;

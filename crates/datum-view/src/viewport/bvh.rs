@@ -158,7 +158,8 @@ impl Bvh {
         }
     }
 
-    /// Visit the items that may come within `radius(box)` of the ray.
+    /// Visit the items that may come within `radius(box)` of the ray. A box with a negative radius
+    /// is passed over with everything in it.
     pub fn around(&self, ray: &Ray, radius: impl Fn(&Aabb) -> f64, mut visit: impl FnMut(u32)) {
         let mut todo = Vec::new();
         if !self.nodes.is_empty() {
@@ -167,7 +168,8 @@ impl Bvh {
         while let Some(at) = todo.pop() {
             let n = &self.nodes[at];
             let b = n.bounds();
-            if enter(&b, ray, radius(&b)).is_none() {
+            let pad = radius(&b);
+            if pad < 0.0 || enter(&b, ray, pad).is_none() {
                 continue;
             }
             if n.count > 0 {

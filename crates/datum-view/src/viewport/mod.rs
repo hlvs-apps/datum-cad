@@ -26,26 +26,36 @@
 //! | drag on the view cube | turn around the middle of the picture |
 //! | drag on the arrow of the cut | move the plane; with Shift finely, Esc puts it back |
 //!
+//! While points are measured ([`Look::pointing`]) a click means the point [`snap`] finds. There
+//! Shift keeps to an axis, Alt switches snapping off, and Cmd (elsewhere Ctrl) goes through the
+//! model onto the construction plane.
+//!
 //! Two fingers pressed on a touchpad are the right button, and so is Ctrl + the left one on a
 //! Mac. [`crate::scroll`] tells two fingers that are not pressed from a wheel.
 
 mod arrow;
 mod bvh;
 mod camera;
+pub mod exact;
 mod gizmo;
+pub mod live;
 mod marks;
-mod math;
+pub(crate) mod math;
 mod model;
 mod overlay;
 pub mod palette;
 mod pick;
+pub mod plane;
 mod render;
 mod section;
+pub mod snap;
 
 /// Small solids to test with, shared with the example.
 #[cfg(test)]
 #[path = "../../examples/viewport/demo.rs"]
 mod demo;
+#[cfg(test)]
+mod snap_tests;
 #[cfg(test)]
 mod tests;
 
@@ -56,7 +66,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use datum_view_proto::{Camera, ColorBy, NamedView, Scene, SectionPlane};
-use egui::{pos2, vec2, Color32, PointerButton, Pos2, Rect, Sense, TextureId, Vec2};
+use egui::{pos2, Color32, PointerButton, Pos2, Rect, Sense, TextureId, Vec2};
 use egui_wgpu::wgpu;
 
 use camera::{Motion, View};
@@ -64,8 +74,10 @@ use marks::{CapColor, Marks};
 use math::Vec3;
 use model::{Model, Shown};
 use pick::Picker;
+use plane::Plane;
 use render::{Renderer, Shot, Theme};
 use section::Section;
+use snap::{Aim, Aimed, Keys, Spot};
 
 use crate::scroll::{self, Act, Gestures, Scrolling};
 
@@ -89,6 +101,10 @@ pub struct Look {
     pub stale: bool,
     /// Measurement lines and labels, drawn over everything.
     pub dimensions: Vec<Dimension>,
+    /// The grid on the construction plane.
+    pub grid: Option<Grid>,
+    /// Points are being measured.
+    pub pointing: Option<Pointing>,
     /// So many points along the upper edge are under the app's tools. Whatever is framed
     /// stays clear of them.
     pub covered: f32,
@@ -119,12 +135,50 @@ pub enum Marked {
     Point([f64; 3]),
 }
 
-/// A measurement drawn in the view: a line from `a` to `b` with its text.
-#[derive(Clone, Debug, PartialEq)]
+/// A measurement drawn in the view.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dimension {
-    pub a: [f64; 3],
-    pub b: [f64; 3],
+    pub shape: Shape,
+    /// At least two.
+    pub points: Vec<[f64; 3]>,
     pub text: String,
+    /// Drawn strongly, a line also with the steps along X, Y and Z it is made of.
+    pub marked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    /// From the first point to the second.
+    #[default]
+    Line,
+    /// Along all of them.
+    Path,
+    /// At the second point, between the first and the third.
+    Angle,
+}
+
+/// The construction plane as it is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grid {
+    pub plane: Plane,
+    pub name: String,
+    /// The user put it on something: then it is seen on the face it lies on. Else what stands
+    /// on the plane covers it.
+    pub on_top: bool,
+}
+
+/// The measurement of points that is going on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pointing {
+    pub aim: Aim,
+    pub shape: Shape,
+    /// The points it has so far.
+    pub points: Vec<[f64; 3]>,
+    /// All of them are exact.
+    pub sure: bool,
+    /// The line of `aim` goes straight up from the construction plane: the next click sets the
+    /// height.
+    pub lifting: bool,
 }
 
 /// What the pointer met: always on the visible side of the cut plane and never on a hidden
@@ -156,18 +210,30 @@ pub enum Snap {
 pub struct Click {
     /// `None`: the background.
     pub hit: Option<Hit>,
+    /// The point to measure from, while that is what clicks are for.
+    pub spot: Option<Spot>,
+    /// It was on the text of this one of [`Look::dimensions`].
+    pub label: Option<usize>,
     pub alt: bool,
     pub shift: bool,
+    /// Cmd on a Mac, Ctrl elsewhere.
+    pub command: bool,
     pub double: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ViewportOutput {
-    /// `None` also while the camera moves.
+    /// `None` also while the camera moves, and while points are measured.
     pub hover: Option<Hit>,
+    /// The point a click would take, while points are measured.
+    pub spot: Option<Spot>,
+    /// The one of [`Look::dimensions`] whose text the pointer is on.
+    pub label: Option<usize>,
     pub click: Option<Click>,
     /// The user moved the camera this frame.
     pub camera_moved: bool,
+    /// They chose this side on the view cube.
+    pub side: Option<NamedView>,
     /// The user has hold of the arrow on the cut plane. Then there is no hover and no click.
     pub pull: Option<Pull>,
 }
@@ -205,6 +271,9 @@ pub struct Viewport {
     held: Option<Drag>,
     seen: Option<Seen>,
     hover: Option<Hovered>,
+    aimed: Option<Aiming>,
+    /// Where the texts of the dimensions were painted.
+    labels: Vec<Rect>,
     stand: arrow::Stand,
     /// The last picture's inputs; the picture is still good while they stay the same.
     drawn: Option<Shot>,
@@ -251,6 +320,16 @@ struct Hovered {
     hit: Option<Hit>,
 }
 
+/// The point under the pointer, and what it was found for.
+struct Aiming {
+    pos: Pos2,
+    size: [f64; 2],
+    camera: View,
+    aim: Aim,
+    keys: Keys,
+    found: Aimed,
+}
+
 impl Default for Viewport {
     fn default() -> Self {
         Self::new()
@@ -278,6 +357,8 @@ impl Viewport {
             held: None,
             seen: None,
             hover: None,
+            aimed: None,
+            labels: Vec::new(),
             stand: arrow::Stand::default(),
             drawn: None,
         }
@@ -313,6 +394,8 @@ impl Viewport {
         self.scene_count += 1;
         self.seen = None;
         self.hover = None;
+        self.aimed = None;
+        self.labels.clear();
         self.drag = None;
         self.drawn = None;
         if matches!(self.framing, Framing::Never) && !model.bounds.is_empty() {
@@ -383,6 +466,7 @@ impl Viewport {
                         to.frame(&self.corners_shown(&[], look), size, look.covered.into());
                         self.travel(to, By::User);
                         out.camera_moved = true;
+                        out.side = camera::side(gizmo::direction(z));
                         ui.ctx().request_repaint();
                     }
                 }
@@ -419,10 +503,19 @@ impl Viewport {
         if response.clicked_by(PointerButton::Primary) && !self.ctrl_press && !on_arrow {
             let modifiers = ui.input(|i| i.modifiers);
             let hit = clicked.and_then(|p| self.pick(p, size));
+            let label = (response.interact_pointer_pos()).and_then(|p| self.label_at(p, look));
+            let aim = look.pointing.as_ref().filter(|_| label.is_none());
+            let found = aim.zip(clicked).and_then(|(p, pos)| {
+                let found = self.picker(size)?.spot(pos, &p.aim, keys(ui));
+                found.spot
+            });
             out.click = Some(Click {
                 hit,
+                spot: found,
+                label,
                 alt: modifiers.alt,
                 shift: modifiers.shift,
+                command: modifiers.command,
                 double: response.double_clicked(),
             });
             // What the click changes is drawn in the next frame.
@@ -433,6 +526,16 @@ impl Viewport {
         let pointer = response.hover_pos().filter(|_| zone.is_none() && !moving);
         let over_arrow = pointer.is_some_and(|p| self.stand.grabs(at(p)));
         let pointer = pointer.filter(|_| !over_arrow && !pulling);
+        let pointer_at = pointer;
+        out.label = pointer.and_then(|p| self.label_at(p, look));
+        let free = pointer.filter(|_| out.label.is_none());
+        self.aim(free, moving, at, size, look, keys(ui));
+        out.spot = free.and_then(|_| self.aimed.as_ref()?.found.spot);
+        if look.pointing.is_some() && free.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        // Looking for a point finds all there is to find.
+        let pointer = pointer.filter(|_| look.pointing.is_none());
         let before = self.hover.as_ref().and_then(|h| h.hit);
         match pointer {
             None => self.hover = None,
@@ -459,13 +562,69 @@ impl Viewport {
 
         let dark = ui.visuals().dark_mode;
         let painter = ui.painter_at(rect);
-        self.paint_picture(&painter, rect, dark, look.stale);
+        self.paint_picture(&painter, rect, dark, look);
         self.paint_overlay(&painter, rect, size, dark, look);
+        self.paint_aim(&painter, rect, size, dark, look, pointer_at);
         self.paint_arrow(&painter, rect, look, over_arrow, dark);
         if let Some(area) = cube {
             gizmo::paint(&painter, &self.camera, area, dark, zone);
         }
+        if let Some(grid) = &look.grid {
+            live::grid_name(&painter, rect, cube, grid, &self.camera, size, dark);
+        }
         out
+    }
+
+    /// The text of a dimension at a place of the window. While a measurement is open a text is
+    /// in nobody's way.
+    fn label_at(&self, pos: Pos2, look: &Look) -> Option<usize> {
+        let open = |p: &Pointing| !p.points.is_empty() || p.lifting;
+        if look.pointing.as_ref().is_none_or(open) {
+            return None;
+        }
+        self.labels.iter().position(|r| r.contains(pos))
+    }
+
+    /// Find the point under the pointer. While the view moves the last one stays, so the line
+    /// to it does not flicker.
+    fn aim(
+        &mut self,
+        pointer: Option<Pos2>,
+        moving: bool,
+        at: impl Fn(Pos2) -> [f64; 2],
+        size: [f64; 2],
+        look: &Look,
+        keys: Keys,
+    ) {
+        let Some(p) = &look.pointing else {
+            self.aimed = None;
+            return;
+        };
+        let Some(pos) = pointer else {
+            if !moving {
+                self.aimed = None;
+            }
+            return;
+        };
+        let same = |a: &Aiming| {
+            a.pos == pos
+                && a.size == size
+                && a.camera == self.camera
+                && a.aim == p.aim
+                && a.keys == keys
+        };
+        if self.aimed.as_ref().is_some_and(same) {
+            return;
+        }
+        let found = self.picker(size).map(|k| k.spot(at(pos), &p.aim, keys));
+        self.aimed = found.map(|found| Aiming {
+            pos,
+            size,
+            camera: self.camera,
+            aim: p.aim,
+            keys,
+            found,
+        });
     }
 
     /// Where the camera stands; during an animated move, where it is right now. `None`
@@ -610,6 +769,7 @@ impl Viewport {
                 let shown = Shown::new(model, &look.hidden, look.section.as_ref());
                 let section = Section::new(model, &shown);
                 self.hover = None;
+                self.aimed = None;
                 (shown, section)
             }
         };
@@ -828,7 +988,7 @@ impl Viewport {
         }
     }
 
-    fn paint_picture(&mut self, painter: &egui::Painter, rect: Rect, dark: bool, stale: bool) {
+    fn paint_picture(&mut self, painter: &egui::Painter, rect: Rect, dark: bool, look: &Look) {
         let ppp = painter.ctx().pixels_per_point();
         // On whole pixels, so the picture is shown exactly as drawn.
         let min = [rect.min.x, rect.min.y].map(|x| (x * ppp).round());
@@ -848,8 +1008,9 @@ impl Viewport {
                     size,
                     pixels_per_point: ppp,
                     dark,
-                    stale,
+                    stale: look.stale,
                     cut: self.seen.as_ref().and_then(|s| s.shown.cut),
+                    grid: look.grid.as_ref().map(|g| (g.plane, g.on_top)),
                 };
                 if self.drawn != Some(shot) || gpu.picture.is_none() {
                     if gpu.draw(&shot) {
@@ -883,25 +1044,32 @@ impl Viewport {
     }
 
     fn paint_overlay(
-        &self,
+        &mut self,
         painter: &egui::Painter,
         rect: Rect,
         size: [f64; 2],
         dark: bool,
         look: &Look,
     ) {
-        let on_screen = |p: Vec3| {
-            self.camera
-                .project(p, size)
-                .filter(|p| p.iter().all(|x| x.abs() < 1e6))
-                .map(|p| rect.min + vec2(p[0] as f32, p[1] as f32))
+        let sheet = live::Sheet {
+            painter,
+            rect,
+            size,
+            view: self.camera,
+            dark,
         };
+        let on_screen = |p: Vec3| sheet.at(p);
         let theme = Theme::new(dark);
-        for d in &look.dimensions {
-            if let (Some(a), Some(b)) = (on_screen(d.a), on_screen(d.b)) {
-                overlay::dimension(painter, a, b, d, dark);
+        // The marked one last, over the others.
+        let mut labels = vec![Rect::NOTHING; look.dimensions.len()];
+        for marked in [false, true] {
+            for (d, label) in look.dimensions.iter().zip(&mut labels) {
+                if d.marked == marked {
+                    *label = sheet.dimension(d).unwrap_or(Rect::NOTHING);
+                }
             }
         }
+        self.labels = labels;
         let hovered = look.hovered.iter().map(|m| (m, false));
         for (m, strong) in hovered.chain(look.selected.iter().map(|m| (m, true))) {
             if let Marked::Point(p) = m {
@@ -921,6 +1089,40 @@ impl Viewport {
             }
         }
     }
+
+    /// The measurement that is going on.
+    fn paint_aim(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        size: [f64; 2],
+        dark: bool,
+        look: &Look,
+        pointer: Option<Pos2>,
+    ) {
+        let Some(p) = &look.pointing else {
+            return;
+        };
+        let sheet = live::Sheet {
+            painter,
+            rect,
+            size,
+            view: self.camera,
+            dark,
+        };
+        let found = self.aimed.as_ref().map_or(Aimed::default(), |a| a.found);
+        sheet.pointing(p, &found, pointer);
+    }
+}
+
+/// What the keys that are held mean while points are measured.
+fn keys(ui: &egui::Ui) -> Keys {
+    ui.input(|i| Keys {
+        axis: i.modifiers.shift,
+        free: i.modifiers.alt,
+        plane: i.modifiers.command,
+        touch: i.any_touches(),
+    })
 }
 
 impl Gpu {

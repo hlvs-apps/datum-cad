@@ -13,7 +13,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use datum_view::viewport::{Dimension, Look, Marked, Viewport};
+use datum_view::viewport::plane::Plane;
+use datum_view::viewport::{Dimension, Grid, Look, Marked, Viewport};
 use datum_view_proto::{ColorBy, NamedView, NodeRole, Scene, SectionPlane};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -80,14 +81,14 @@ fn looks(scene: &Scene) -> Vec<(&'static str, NamedView, Look)> {
                 color_by: ColorBy::Plain,
                 dimensions: vec![
                     Dimension {
-                        a: [-62.0, -38.0, 12.0],
-                        b: [62.0, -38.0, 12.0],
+                        points: vec![[-62.0, -38.0, 12.0], [62.0, -38.0, 12.0]],
                         text: "124.00 mm".into(),
+                        ..Dimension::default()
                     },
                     Dimension {
-                        a: [42.0, -29.5, 26.0],
-                        b: [42.0, -29.5, 12.0],
+                        points: vec![[42.0, -29.5, 26.0], [42.0, -29.5, 12.0]],
                         text: "14.00".into(),
+                        ..Dimension::default()
                     },
                 ],
                 selected: vec![
@@ -95,6 +96,18 @@ fn looks(scene: &Scene) -> Vec<(&'static str, NamedView, Look)> {
                     Marked::Point([62.0, -38.0, 12.0]),
                     Marked::Edge(scene.edges.iter().position(|e| e.count > 60).unwrap_or(0) as u32),
                 ],
+                ..base.clone()
+            },
+        ),
+        (
+            "grid",
+            NamedView::Iso,
+            Look {
+                grid: Plane::of_view(NamedView::Top, [0.0; 3]).map(|plane| Grid {
+                    plane,
+                    name: "Top".into(),
+                    on_top: false,
+                }),
                 ..base.clone()
             },
         ),

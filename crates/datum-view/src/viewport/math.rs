@@ -71,6 +71,77 @@ pub fn plane_axes(n: Vec3) -> (Vec3, Vec3) {
     (u, cross(n, u))
 }
 
+/// The point of triangle `t` nearest to `p` (Ericson, Real-Time Collision Detection, 5.1.5).
+pub fn on_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return add(a, scale(ab, d1 / (d1 - d3)));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return add(a, scale(ac, d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return add(b, scale(sub(c, b), w));
+    }
+    let sum = va + vb + vc;
+    if sum.abs() < 1e-300 {
+        return a;
+    }
+    add(a, add(scale(ab, vb / sum), scale(ac, vc / sum)))
+}
+
+/// The nearest points of two segments (Ericson, 5.1.9).
+pub fn between_segments([p1, q1]: [Vec3; 2], [p2, q2]: [Vec3; 2]) -> [Vec3; 2] {
+    let (d1, d2, r) = (sub(q1, p1), sub(q2, p2), sub(p1, p2));
+    let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let clamp = |x: f64| x.clamp(0.0, 1.0);
+    let (s, t) = if a <= 1e-18 && e <= 1e-18 {
+        (0.0, 0.0)
+    } else if a <= 1e-18 {
+        (0.0, clamp(f / e))
+    } else {
+        let c = dot(d1, r);
+        if e <= 1e-18 {
+            (clamp(-c / a), 0.0)
+        } else {
+            let b = dot(d1, d2);
+            let denom = a * e - b * b;
+            let s = if denom > 1e-12 * a * e {
+                clamp((b * f - c * e) / denom)
+            } else {
+                0.0
+            };
+            let t = (b * s + f) / e;
+            if t < 0.0 {
+                (clamp(-c / a), 0.0)
+            } else if t > 1.0 {
+                (clamp((b - c) / a), 1.0)
+            } else {
+                (s, t)
+            }
+        }
+    };
+    [add(p1, scale(d1, s)), add(p2, scale(d2, t))]
+}
+
 /// An axis-aligned box; [`Aabb::EMPTY`] contains nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aabb {

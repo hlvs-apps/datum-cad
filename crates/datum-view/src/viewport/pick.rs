@@ -34,6 +34,8 @@ pub struct Picker<'a> {
 pub struct Surface {
     pub t: f64,
     pub face: u32,
+    /// The triangle that was met; of a filled cap it says nothing.
+    pub triangle: u32,
     /// A filled cap, not the face itself.
     pub cut: bool,
 }
@@ -88,7 +90,12 @@ impl Picker<'_> {
                 return None;
             }
             let (_, face) = s.at(ray.at(t))?;
-            Some(Surface { t, face, cut: true })
+            Some(Surface {
+                t,
+                face,
+                triangle: 0,
+                cut: true,
+            })
         });
         cap.or(hit)
     }
@@ -98,7 +105,7 @@ impl Picker<'_> {
     fn first_face(&self, ray: &Ray, mut reach: f64) -> Option<Surface> {
         let same = self.model.size() * 1e-7;
         let shear = Shear::new(ray.dir);
-        let mut best: Option<(f64, bool, u32)> = None;
+        let mut best: Option<(f64, bool, u32, u32)> = None;
         self.model.triangle_bvh.cast(ray, &mut reach, |i, reach| {
             let face = self.model.triangle_face[i as usize];
             if !self.shown.faces[face as usize] {
@@ -118,7 +125,7 @@ impl Picker<'_> {
                 }
             }
             let away = dot(normal, ray.dir) > 0.0;
-            let better = best.is_none_or(|(bt, baway, bface)| {
+            let better = best.is_none_or(|(bt, baway, bface, _)| {
                 if (t - bt).abs() > same {
                     t < bt
                 } else {
@@ -126,13 +133,14 @@ impl Picker<'_> {
                 }
             });
             if better {
-                best = Some((t, away, face));
+                best = Some((t, away, face, i));
                 *reach = reach.min(t + same);
             }
         });
-        best.map(|(t, _, face)| Surface {
+        best.map(|(t, _, face, triangle)| Surface {
             t,
             face,
+            triangle,
             cut: false,
         })
     }
@@ -146,7 +154,7 @@ impl Picker<'_> {
             let far = along(b.center(), self.view.back, -length(b.half()));
             reach * per_point(far)
         };
-        self.model.piece_bvh.around(ray, radius, |i| {
+        let mut look = |i: u32| {
             let piece = &self.model.pieces[i as usize];
             if !self.shown.edges[piece.edge as usize] {
                 return;
@@ -195,7 +203,10 @@ impl Picker<'_> {
             let smooth = self.model.scene.edges[piece.edge as usize].smooth;
             let reach = if smooth { SMOOTH_REACH } else { EDGE_REACH };
             consider(nearest_on(a, b, ray), reach, false);
-        });
+        };
+        for bvh in &self.model.piece_bvhs {
+            bvh.around(ray, radius, &mut look);
+        }
         // Corners first, then what is nearest to the pointer, then to the viewer.
         found.sort_by(|x, y| {
             (y.snapped.corner)
@@ -206,19 +217,20 @@ impl Picker<'_> {
         });
         found
             .iter()
-            .find(|c| self.in_sight(c.snapped.point))
+            .find(|c| self.in_sight(c.snapped.point, 0.0))
             .map(|c| c.snapped)
     }
 
-    /// Whether nothing is drawn in front of a point of an edge.
-    fn in_sight(&self, p: Vec3) -> bool {
+    /// Whether nothing is drawn in front of a point of an edge. `slack` (mm): how far the point
+    /// may lie beside what is drawn.
+    pub fn in_sight(&self, p: Vec3, slack: f64) -> bool {
         let Some(at) = self.view.project(p, self.size) else {
             return false;
         };
         let ray = self.view.ray(at, self.size);
-        let lift = EDGE_LIFT * self.view.mm_per_point(p, self.size);
+        let lift = EDGE_LIFT * self.view.mm_per_point(p, self.size) + slack;
         let t = dot(sub(p, ray.origin), ray.dir) - lift;
-        if self.first_face(&ray, t).is_some() {
+        if self.is_blocked(&ray, t) {
             return false;
         }
         // A cap in front of it.
@@ -230,7 +242,46 @@ impl Picker<'_> {
             return true;
         }
         let plane = -s.cut.height(ray.origin) / down;
-        plane <= ray.t_min || plane >= t || s.at(ray.at(plane)).is_none()
+        plane <= ray.t_min || plane >= t || !s.covers(ray.at(plane))
+    }
+
+    /// How far away the first visible surface is, caps included; infinitely far without one.
+    pub fn depth(&self, ray: &Ray) -> f64 {
+        let hit = self.first_face(ray, f64::INFINITY).map(|s| s.t);
+        let cap = self.section.and_then(|s| {
+            let down = dot(ray.dir, s.cut.normal);
+            let t = -s.cut.height(ray.origin) / down;
+            let first = t > ray.t_min && hit.is_none_or(|h| t < h);
+            (down < -1e-9 && first && s.covers(ray.at(t))).then_some(t)
+        });
+        cap.or(hit).unwrap_or(f64::INFINITY)
+    }
+
+    /// Whether any visible triangle is hit before `reach`.
+    fn is_blocked(&self, ray: &Ray, mut reach: f64) -> bool {
+        let shear = Shear::new(ray.dir);
+        let mut blocked = false;
+        self.model.triangle_bvh.cast(ray, &mut reach, |i, reach| {
+            let face = self.model.triangle_face[i as usize];
+            if blocked || !self.shown.faces[face as usize] {
+                return;
+            }
+            let c = self.model.corners(i);
+            let hit = shear.hit(ray.origin, c);
+            let Some(t) = hit.filter(|t| *t >= ray.t_min && *t <= *reach) else {
+                return;
+            };
+            if let Some(cut) = &self.shown.cut {
+                let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+                if cut.removes(ray.at(t), unit(normal).unwrap_or([0.0; 3])) {
+                    return;
+                }
+            }
+            // One is enough: the search ends where nothing is near enough any more.
+            blocked = true;
+            *reach = f64::NEG_INFINITY;
+        });
+        blocked
     }
 }
 
@@ -249,7 +300,7 @@ struct Candidate {
 }
 
 /// The point of the segment `a b` that comes nearest to the ray's line.
-fn nearest_on(a: Vec3, b: Vec3, ray: &Ray) -> Vec3 {
+pub fn nearest_on(a: Vec3, b: Vec3, ray: &Ray) -> Vec3 {
     // Seen along the ray, where it is a point against a segment.
     let flat = |v: Vec3| along(v, ray.dir, -dot(v, ray.dir));
     let d = flat(sub(b, a));

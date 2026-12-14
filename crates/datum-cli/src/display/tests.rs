@@ -11,6 +11,9 @@ mod camera;
 #[path = "../../../datum-view/examples/viewport/demo.rs"]
 mod demo;
 #[allow(dead_code)]
+#[path = "../../../datum-view/src/viewport/exact.rs"]
+mod exact;
+#[allow(dead_code)]
 #[path = "../../../datum-view/src/viewport/math.rs"]
 mod math;
 #[allow(dead_code)]

@@ -195,14 +195,9 @@ pub fn paint(painter: &Painter, view: &View, area: Rect, dark: bool, hovered: Op
     }
 }
 
-fn paint_axes(
-    painter: &Painter,
-    view: &View,
-    dark: bool,
-    to_screen: &impl Fn(Vec3) -> Pos2,
-    origin: Vec3,
-) {
-    let colors = if dark {
+/// The colours of X, Y and Z.
+pub fn axis_colors(dark: bool) -> [Color32; 3] {
+    if dark {
         [
             Color32::from_rgb(255, 99, 99),
             Color32::from_rgb(116, 208, 98),
@@ -214,7 +209,17 @@ fn paint_axes(
             Color32::from_rgb(42, 148, 48),
             Color32::from_rgb(32, 98, 220),
         ]
-    };
+    }
+}
+
+fn paint_axes(
+    painter: &Painter,
+    view: &View,
+    dark: bool,
+    to_screen: &impl Fn(Vec3) -> Pos2,
+    origin: Vec3,
+) {
+    let colors = axis_colors(dark);
     // The one pointing away most is painted first.
     let mut order = [0usize, 1, 2];
     order.sort_by(|a, b| view.back[*a].total_cmp(&view.back[*b]));

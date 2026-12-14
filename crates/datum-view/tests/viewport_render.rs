@@ -9,7 +9,8 @@ mod headless;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use datum_view::viewport::{node_colors, Dimension, Look, Marked, Viewport};
+use datum_view::viewport::plane::Plane;
+use datum_view::viewport::{node_colors, Dimension, Grid, Look, Marked, Viewport};
 use datum_view_proto::{Camera, ColorBy, NamedView, NodeRole, Scene, SectionPlane};
 use headless::{Headless, Picture};
 
@@ -398,9 +399,9 @@ fn marked_edges_and_points_and_measurements_are_drawn_on_top() {
     let p = s.shoot(&Look {
         selected: vec![Marked::Edge(edge), Marked::Point([17.0, 10.0, 0.0])],
         dimensions: vec![Dimension {
-            a: [8.0, -8.0, 0.0],
-            b: [27.0, -8.0, 0.0],
+            points: vec![[8.0, -8.0, 0.0], [27.0, -8.0, 0.0]],
             text: "19.00".into(),
+            ..Dimension::default()
         }],
         ..Default::default()
     });
@@ -494,4 +495,102 @@ fn the_arrow_of_the_cut_is_seen_on_everything() {
             assert!(points > 700.0, "{dark} {ratio}: {points}");
         }
     }
+}
+
+/// The plane of a standard view, as the app sets it.
+fn grid(view: NamedView, origin: [f64; 3]) -> Look {
+    Look {
+        grid: Some(Grid {
+            plane: Plane::of_view(view, origin).unwrap(),
+            name: String::new(),
+            on_top: true,
+        }),
+        ..Default::default()
+    }
+}
+
+/// The strongest difference between two pictures in the few pixels around a scene point.
+fn drawn_at(s: &Stage, a: &Picture, b: &Picture, p: [f64; 3]) -> ([f64; 3], f64) {
+    let [x, y] = s.pixel(p);
+    let around = (0..25).map(|i| [x + i % 5 - 2, y + i / 5 - 2]);
+    around
+        .map(|[x, y]| {
+            let [c, d] = [a.at(x, y), b.at(x, y)].map(|c| [c[0], c[1], c[2]].map(f64::from));
+            (std::array::from_fn(|k| c[k] - d[k]), differ(c, d))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap()
+}
+
+#[test]
+fn the_grid_lies_in_the_space_of_the_model() {
+    for dark in [false, true] {
+        let mut s = Stage::new(parts(), NamedView::Top, dark);
+        // So far out that a line stands every 10 mm, 18 pixels apart.
+        s.view.set_camera(Camera {
+            eye: [0.0, 0.0, 400.0],
+            target: [0.0; 3],
+            up: [0.0, 1.0, 0.0],
+            height: 200.0,
+            perspective: false,
+        });
+        let plain = s.shoot(&Look::default());
+        let p = s.shoot(&grid(NamedView::Top, [0.0; 3]));
+        let seen = |at: [f64; 3]| drawn_at(&s, &p, &plain, at);
+        let (line, thick) = (seen([60.0, 45.0, 0.0]).1, seen([100.0, 45.0, 0.0]).1);
+        assert!(line > 5.0 && thick > 1.4 * line, "{line} {thick}");
+        assert!(seen([65.0, 45.0, 0.0]).1 < 3.0);
+        // The axes in their colours: X red, Y green.
+        let [r, g, b] = seen([65.0, 0.0, 0.0]).0;
+        assert!(r > g + 40.0 && r > b + 40.0, "{r} {g} {b}");
+        let [r, g, b] = seen([0.0, 45.0, 0.0]).0;
+        assert!(g > r + 20.0 && g > b + 20.0, "{r} {g} {b}");
+        // On the ground it lies on it is seen, below the block that stands there it is not.
+        assert!(seen([0.0, 25.0, 0.0]).1 > 5.0);
+        assert!(seen([20.0, 0.0, 20.0]).1 < 2.0);
+        // Unless it was put there: then what stands on the plane covers it.
+        let mut quiet = grid(NamedView::Top, [0.0; 3]);
+        if let Some(g) = &mut quiet.grid {
+            g.on_top = false;
+        }
+        let quiet = s.shoot(&quiet);
+        assert!(drawn_at(&s, &quiet, &plain, [0.0, 25.0, 0.0]).1 < 2.0);
+        assert!(drawn_at(&s, &quiet, &plain, [60.0, 45.0, 0.0]).1 > 5.0);
+        // Above everything it goes over everything.
+        let above = s.shoot(&grid(NamedView::Top, [0.0, 0.0, 300.0]));
+        assert!(drawn_at(&s, &above, &plain, [20.0, 5.0, 20.0]).1 > 5.0);
+        // Below it, behind everything.
+        let below = s.shoot(&grid(NamedView::Top, [0.0, 0.0, -300.0]));
+        assert!(drawn_at(&s, &below, &plain, [20.0, 25.0, 0.0]).1 < 2.0);
+        assert!(drawn_at(&s, &below, &plain, [60.0, 45.0, 0.0]).1 > 5.0);
+    }
+}
+
+/// Seen at a flat angle the lines would run together into a grey patch, and at the horizon into
+/// a flicker.
+#[test]
+fn the_grid_fades_towards_the_horizon_and_edge_on() {
+    let mut s = Stage::new(parts(), NamedView::Front, false);
+    let plain = s.shoot(&Look::default());
+    let p = s.shoot(&grid(NamedView::Top, [0.0, 0.0, -20.0]));
+    let off = |p: &Picture, plain: &Picture, x: u32, y: u32| {
+        let [a, b] = [p.at(x, y), plain.at(x, y)].map(|c| [c[0], c[1], c[2]].map(f64::from));
+        differ(a, b)
+    };
+    for y in 0..SIZE[1] {
+        assert!(off(&p, &plain, 5, y) < 2.0, "row {y}");
+    }
+    s.view.set_camera(Camera {
+        eye: [0.0, -300.0, 60.0],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+        height: 150.0,
+        perspective: true,
+    });
+    let plain = s.shoot(&Look::default());
+    let p = s.shoot(&grid(NamedView::Top, [0.0; 3]));
+    let row = |y: u32| (0..SIZE[0]).map(|x| off(&p, &plain, x, y)).sum::<f64>();
+    let (near, far) = (row(SIZE[1] - 20), row(20));
+    assert!(near > 500.0, "{near}");
+    assert!(far < 100.0, "{far}");
 }

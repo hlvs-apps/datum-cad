@@ -335,8 +335,11 @@ impl View {
             hover: hit,
             click: Some(Click {
                 hit,
+                spot: None,
+                label: None,
                 alt: how.contains("alt"),
                 shift: how.contains("shift"),
+                command: how.contains("command"),
                 double: how.contains("double"),
             }),
             ..Default::default()
@@ -472,7 +475,7 @@ fn picture(ui: &egui::Ui, rect: egui::Rect, s: &Scene, c: &Camera, look: &Look) 
         ));
     }
     for d in &look.dimensions {
-        let (a, b) = (project(d.a), project(d.b));
+        let (a, b) = (project(d.points[0]), project(d.points[d.points.len() - 1]));
         painter.line_segment([a, b], egui::Stroke::new(2.0, egui::Color32::YELLOW));
         let font = egui::FontId::proportional(14.0);
         let at = a.lerp(b, 0.5) - egui::vec2(0.0, 12.0);

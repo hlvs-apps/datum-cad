@@ -732,7 +732,7 @@ fn label(painter: &Painter, rect: Rect, arrow: &Arrow, text: String, dark: bool)
         .into_iter()
         .find(|b| free.contains_rect(*b))
         .unwrap_or(there(right));
-    text.paint(painter, overlay::within(beside, free));
+    text.paint(painter, overlay::within(beside, free), None);
 }
 
 #[cfg(test)]

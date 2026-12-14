@@ -147,14 +147,27 @@ impl Section {
         )
     }
 
-    /// The body whose material the plane cuts at `p` (the one drawn there), and the face
-    /// whose outline is nearest.
-    pub fn at(&self, p: Vec3) -> Option<(&CutBody, u32)> {
-        let q = [dot(p, self.u), dot(p, self.v)];
-        let body = self.bodies.iter().rev().find(|b| {
+    /// The body whose material the plane cuts at `q`, the one drawn there.
+    fn body_at(&self, q: [f64; 2]) -> Option<&CutBody> {
+        self.bodies.iter().rev().find(|b| {
             (0..2).all(|k| b.min[k] <= q[k] && q[k] <= b.max[k])
                 && winding(&self.lines[b.lines.clone()], q) != 0
-        })?;
+        })
+    }
+
+    fn flat(&self, p: Vec3) -> [f64; 2] {
+        [dot(p, self.u), dot(p, self.v)]
+    }
+
+    /// Whether there is a cut surface at `p`.
+    pub fn covers(&self, p: Vec3) -> bool {
+        self.body_at(self.flat(p)).is_some()
+    }
+
+    /// The body whose material the plane cuts at `p`, and the face whose outline is nearest.
+    pub fn at(&self, p: Vec3) -> Option<(&CutBody, u32)> {
+        let q = self.flat(p);
+        let body = self.body_at(q)?;
         let nearest = self.lines[body.lines.clone()]
             .iter()
             .min_by(|a, b| distance(a, q).total_cmp(&distance(b, q)))?;

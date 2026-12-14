@@ -303,9 +303,9 @@ fn dimension(scene: &Scene, e: &Entry) -> Option<Dimension> {
         let d = axis_of(scene, e.a).map_or([0.0, 0.0, 1.0], |a| a.1);
         let side = scale(across(d), r);
         return Some(Dimension {
-            a: sub(c, side),
-            b: add(c, side),
+            points: vec![sub(c, side), add(c, side)],
             text: format!("Ø {text}"),
+            ..Dimension::default()
         });
     };
     let ends = if e.by_axis && m.axis_distance.is_some() {
@@ -327,9 +327,9 @@ fn dimension(scene: &Scene, e: &Entry) -> Option<Dimension> {
         m.points?
     };
     Some(Dimension {
-        a: ends[0],
-        b: ends[1],
+        points: ends.into(),
         text,
+        ..Dimension::default()
     })
 }
 

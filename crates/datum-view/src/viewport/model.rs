@@ -8,6 +8,8 @@ use std::sync::Arc;
 use datum_view_proto::{NodeRole, Scene, SectionPlane};
 
 use super::bvh::Bvh;
+use super::camera::Ray;
+use super::exact;
 use super::math::*;
 
 /// One piece of an edge's polyline.
@@ -18,7 +20,30 @@ pub struct Piece {
     pub edge: u32,
     /// `a` / `b` is an end of the whole edge, so a corner of the part.
     pub corner: [bool; 2],
+    /// Of the whole edge, mm: thousands of pieces are looked at for one move of the pointer, and
+    /// the edges lie far apart in memory.
+    pub length: f32,
 }
+
+/// The pieces of the edges up to a length, so that from far away thousands of edges too small to
+/// be seen are passed over at once.
+pub struct PieceBvh {
+    /// Of the edges in it, mm.
+    pub longest: f64,
+    bvh: Bvh,
+    /// Into [`Model::pieces`].
+    pieces: Vec<u32>,
+}
+
+impl PieceBvh {
+    /// As [`Bvh::around`], with numbers of pieces.
+    pub fn around(&self, ray: &Ray, radius: impl Fn(&Aabb) -> f64, mut visit: impl FnMut(u32)) {
+        (self.bvh).around(ray, radius, |i| visit(self.pieces[i as usize]));
+    }
+}
+
+/// Where one [`PieceBvh`] ends and the next begins, mm.
+const LENGTHS: [f64; 4] = [1.0, 4.0, 16.0, f64::INFINITY];
 
 pub struct Model {
     pub scene: Arc<Scene>,
@@ -38,7 +63,13 @@ pub struct Model {
     pub pieces: Vec<Piece>,
     pub bounds: Aabb,
     pub triangle_bvh: Bvh,
-    pub piece_bvh: Bvh,
+    pub piece_bvhs: Vec<PieceBvh>,
+    /// The edges that are circles or arcs, and their middles.
+    pub centers: Vec<u32>,
+    pub center_bvh: Bvh,
+    /// The edges around face `f` are `face_edges[edge_start[f] .. edge_start[f + 1]]`.
+    edge_start: Vec<u32>,
+    face_edges: Vec<u32>,
 }
 
 impl Model {
@@ -111,6 +142,7 @@ impl Model {
                         b: w[1],
                         edge: e as u32,
                         corner: [!closed && i == 0, !closed && i == last],
+                        length: edge.length as f32,
                     });
                 }
             }
@@ -132,16 +164,42 @@ impl Model {
             })
             .collect();
         let triangle_bvh = Bvh::build(&boxes);
-        let boxes: Vec<Aabb> = pieces
-            .iter()
-            .map(|p| {
-                let mut b = Aabb::EMPTY;
-                b.grow(p.a);
-                b.grow(p.b);
-                b
+        let mut shorter = 0.0;
+        let piece_bvhs = LENGTHS
+            .map(|longest| {
+                let here = |p: &Piece| (shorter..longest).contains(&f64::from(p.length));
+                let mine: Vec<u32> = (0u32..)
+                    .zip(&pieces)
+                    .filter(|(_, p)| here(p))
+                    .map(|(i, _)| i)
+                    .collect();
+                shorter = longest;
+                let of = |i: &u32| {
+                    let mut b = Aabb::EMPTY;
+                    b.grow(pieces[*i as usize].a);
+                    b.grow(pieces[*i as usize].b);
+                    b
+                };
+                PieceBvh {
+                    longest,
+                    bvh: Bvh::build(&mine.iter().map(of).collect::<Vec<_>>()),
+                    pieces: mine,
+                }
             })
-            .collect();
-        let piece_bvh = Bvh::build(&boxes);
+            .into();
+
+        let mut centers = Vec::new();
+        let mut boxes = Vec::new();
+        for (e, edge) in (0u32..).zip(&scene.edges) {
+            if let Some(c) = exact::circle_of(&scene, e).filter(|_| edge.count > 0) {
+                let mut b = Aabb::EMPTY;
+                b.grow(narrow(c.center));
+                centers.push(e);
+                boxes.push(b);
+            }
+        }
+        let center_bvh = Bvh::build(&boxes);
+        let (edge_start, face_edges) = edges_by_face(&scene);
 
         Model {
             triangles,
@@ -154,7 +212,11 @@ impl Model {
             pieces,
             bounds,
             triangle_bvh,
-            piece_bvh,
+            piece_bvhs,
+            centers,
+            center_bvh,
+            edge_start,
+            face_edges,
             scene,
         }
     }
@@ -169,6 +231,34 @@ impl Model {
 
     pub fn corners(&self, triangle: u32) -> [Vec3; 3] {
         self.triangles[triangle as usize].map(|v| wide(self.scene.mesh.positions[v as usize]))
+    }
+
+    pub fn edges_of(&self, face: u32) -> &[u32] {
+        let f = face as usize;
+        match (self.edge_start.get(f), self.edge_start.get(f + 1)) {
+            (Some(a), Some(b)) => &self.face_edges[*a as usize..*b as usize],
+            _ => &[],
+        }
+    }
+
+    /// The normal of the surface at a point of a triangle: between those at its corners, which
+    /// are exact.
+    pub fn normal_at(&self, triangle: u32, p: Vec3) -> Vec3 {
+        let [a, b, c] = self.corners(triangle);
+        let normal = cross(sub(b, a), sub(c, a));
+        let all = dot(normal, normal);
+        let share = |x: Vec3, y: Vec3| dot(cross(sub(x, p), sub(y, p)), normal) / all;
+        let mut n = [0.0; 3];
+        for (v, w) in self.triangles[triangle as usize].into_iter().zip([
+            share(b, c),
+            share(c, a),
+            share(a, b),
+        ]) {
+            if let Some(at) = self.scene.mesh.normals.get(v as usize) {
+                n = along(n, wide(*at), w);
+            }
+        }
+        unit(n).or_else(|| unit(normal)).unwrap_or([0.0, 0.0, 1.0])
     }
 
     /// Scene size for tolerances and zoom limits; never 0.
@@ -192,6 +282,30 @@ impl Model {
         }
         out
     }
+}
+
+fn edges_by_face(scene: &Scene) -> (Vec<u32>, Vec<u32>) {
+    let nf = scene.faces.len();
+    let mut start = vec![0u32; nf + 1];
+    let around = || {
+        (0u32..).zip(&scene.edges).flat_map(|(e, edge)| {
+            let known = edge.faces.iter().filter(move |f| (**f as usize) < nf);
+            known.map(move |f| (*f as usize, e))
+        })
+    };
+    for (f, _) in around() {
+        start[f + 1] += 1;
+    }
+    for f in 0..nf {
+        start[f + 1] += start[f];
+    }
+    let mut next = start.clone();
+    let mut edges = vec![0u32; start[nf] as usize];
+    for (f, e) in around() {
+        edges[next[f] as usize] = e;
+        next[f] += 1;
+    }
+    (start, edges)
 }
 
 /// Per node the body it belongs to: the nearest part at or above it, else its root.

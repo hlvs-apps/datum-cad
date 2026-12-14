@@ -1,7 +1,7 @@
 //! Draws the scene with wgpu into a texture of its own, which the widget shows as an image.
 //!
 //! ```text
-//! pass 1 (4x MSAA)  faces · caps (stencil) · silhouettes · edges    -> colour with alpha
+//! pass 1 (4x MSAA)  faces · caps (stencil) · grid · silhouettes · edges  -> colour with alpha
 //! pass 2 (4x MSAA)  selected / marked / hovered faces, no depth     -> mask
 //! pass 3            background + colour + glow and outlines of the mask -> picture
 //! ```
@@ -16,10 +16,12 @@ use datum_view_proto::{Curve, Scene};
 use egui_wgpu::wgpu::{self, util::DeviceExt as _};
 
 use super::camera::View;
+use super::gizmo::axis_colors;
 use super::marks::{flag, CapColor, States};
 use super::math::*;
 use super::model::{Cut, Model};
 use super::pick::EDGE_LIFT;
+use super::plane::{spacing, Plane, FAR, FLAT};
 use super::section::Section;
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -58,6 +60,14 @@ struct Frame {
     hovered: [f32; 4],
     top: [f32; 4],
     bottom: [f32; 4],
+    grid_u: [f32; 4],
+    grid_v: [f32; 4],
+    grid_normal: [f32; 4],
+    grid_steps: [f32; 4],
+    grid_fade: [f32; 4],
+    grid_ink: [f32; 4],
+    grid_x: [f32; 4],
+    grid_y: [f32; 4],
 }
 
 #[repr(C)]
@@ -134,6 +144,8 @@ pub struct Shot {
     pub dark: bool,
     pub stale: bool,
     pub cut: Option<Cut>,
+    /// The plane the grid is drawn on, and whether it goes over a face in the same place.
+    pub grid: Option<(Plane, bool)>,
 }
 
 struct Pipelines {
@@ -142,6 +154,7 @@ struct Pipelines {
     cap_count: wgpu::RenderPipeline,
     cap_fill: wgpu::RenderPipeline,
     cap_depth: wgpu::RenderPipeline,
+    grid: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
     outline: wgpu::RenderPipeline,
     silhouettes: wgpu::RenderPipeline,
@@ -614,6 +627,10 @@ impl Renderer {
             pass.set_vertex_buffer(0, caps.outline.slice(..));
             pass.draw(0..4, 0..caps.outline_count);
         }
+        if shot.grid.is_some() {
+            pass.set_pipeline(&self.pipelines.grid);
+            pass.draw(0..3, 0..1);
+        }
         if let Some(curved) = &mesh.curved {
             pass.set_pipeline(&self.pipelines.silhouettes);
             pass.set_vertex_buffer(0, curved.slice(..));
@@ -724,6 +741,7 @@ fn frame(shot: &Shot, bounds: Option<Aabb>, any_marks: bool) -> Frame {
     // swim.
     let hatch = 2.0_f64.powf(0.5 * (2.0 * (mm_per_px * ppp * 10.0).max(1e-9).log2()).round());
     let cut = shot.cut;
+    let grid = grid(shot, origin);
     Frame {
         clip,
         right: with(v.right, near),
@@ -750,6 +768,53 @@ fn frame(shot: &Shot, bounds: Option<Aabb>, any_marks: bool) -> Frame {
         hovered: rgba(theme.hovered, 1.0),
         top: rgba(theme.top, 1.0),
         bottom: rgba(theme.bottom, 1.0),
+        ..grid
+    }
+}
+
+/// The part of the frame that is about the grid, nothing else set.
+fn grid(shot: &Shot, origin: Vec3) -> Frame {
+    let none = Frame::zeroed();
+    let Some((plane, on_top)) = shot.grid else {
+        return none;
+    };
+    let v = &shot.view;
+    let points = shot
+        .size
+        .map(|s| f64::from(s) / f64::from(shot.pixels_per_point));
+    let step = spacing(v, points);
+    let to = sub(plane.origin, origin);
+    let with = |a: Vec3, w: f64| [a[0] as f32, a[1] as f32, a[2] as f32, w as f32];
+    let (along_u, along_v) = (dot(to, plane.u), dot(to, plane.v));
+    let colors = axis_colors(shot.dark);
+    let axis = |dir: Vec3| {
+        let c = colors[plane.axis_of(dir).unwrap_or(0)];
+        [c.r(), c.g(), c.b()].map(|x| f32::from(x) / 255.0)
+    };
+    let ([ur, ug, ub], [vr, vg, vb]) = (axis(plane.u), axis(plane.v));
+    // Orthographic there is no horizon.
+    let far = match v.perspective {
+        true => FAR.map(|f| f * v.distance()),
+        false => [1e30, 2e30],
+    };
+    let ink = if shot.dark { 0.86 } else { 0.16 };
+    Frame {
+        grid_u: with(plane.u, along_u),
+        grid_v: with(plane.v, along_v),
+        grid_normal: with(plane.normal(), dot(to, plane.normal())),
+        // Where the lines begin, less whole tens of them: far from the origin f32 would not
+        // tell one line from the next.
+        grid_steps: [
+            along_u.rem_euclid(10.0 * step) as f32,
+            along_v.rem_euclid(10.0 * step) as f32,
+            step as f32,
+            if on_top { 1.0 } else { -1.0 },
+        ],
+        grid_fade: [FLAT[0], FLAT[1], far[0], far[1]].map(|x| x as f32),
+        grid_ink: [ink, ink, ink, if shot.dark { 0.14 } else { 0.11 }],
+        grid_x: [ur, ug, ub, 0.75],
+        grid_y: [vr, vg, vb, 0.75],
+        ..none
     }
 }
 
@@ -1123,6 +1188,17 @@ fn pipelines(
                 0,
             ),
         )),
+        grid: pipeline(Kind {
+            vertex: "vs_full",
+            fragment: "fs_grid",
+            buffers: &[],
+            strip: false,
+            blend: over,
+            writes: all,
+            depth: depth(false, Compare::LessEqual, keep()),
+            samples: SAMPLES,
+            layout: &scene_only,
+        }),
         edges: lines("vs_edge", "fs_line", &line, Compare::LessEqual),
         outline: lines("vs_outline", "fs_line", &line, Compare::LessEqual),
         silhouettes: lines("vs_silhouette", "fs_line", &curved, Compare::LessEqual),

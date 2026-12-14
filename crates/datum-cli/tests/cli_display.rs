@@ -17,6 +17,14 @@ use datum_view_proto::{
 mod protocol;
 use protocol::{Ask, Legend, RenderSpec, Reply, Summary};
 
+// The exact points the viewer works out in the browser, to hold against the kernel's.
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/exact.rs"]
+mod exact;
+#[allow(dead_code)]
+#[path = "../../datum-view/src/viewport/math.rs"]
+mod math;
+
 struct Dir(PathBuf);
 
 impl Dir {
@@ -1070,5 +1078,118 @@ fn main() {
         assert!(same
             .iter()
             .all(|n| e.same_color_as.iter().any(|p| p.ends_with(n))));
+    }
+}
+
+/// The viewer works out points of lines, circles and simple surfaces itself, so that they are
+/// exact while the pointer moves. The kernel must say the same of every edge and face, however
+/// the part stands, whoever made it.
+#[test]
+fn the_viewers_points_are_the_kernels() {
+    use datum_view_proto::{PointOn, PointRule};
+    use exact::{solve, Solved};
+    use math::{along, cross, dot, length, sub, unit, wide};
+
+    let turned = "fn main() {\n    process fdm;\n    \
+        let base = fillet(box(30.0mm, 20.0mm, 12.0mm), 2.0mm);\n    \
+        let hole = move(cone(8.0mm, 5.0mm, 30.0mm, datum_z()), 15.0mm, 10.0mm, -4.0mm);\n    \
+        let ball = move(sphere(9.0mm), 4.0mm, 10.0mm, 12.0mm);\n    \
+        let rod = rotate(cylinder(6.0mm, 40.0mm, datum_z()), 0, 1, 0, 90deg);\n    \
+        let part = cut(cut(cut(base, hole), ball), move(rod, -5.0mm, 6.0mm, 5.0mm));\n    \
+        emit move(rotate(part, 3, -5, 8, 25deg), 2000.0mm, -700.0mm, 350.0mm);\n}\n";
+    let dir = Dir::new("bought");
+    let cube = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/vendor/widget.step");
+    std::fs::copy(cube, dir.0.join("bought.step")).expect("the bought part");
+    let bought = dir.write(
+        "design.datum",
+        "import_geometry bought \"bought.step\";\nfn main() {\n    process fdm;\n    \
+         let bore = cylinder(5.0mm, 60.0mm, datum_z());\n    \
+         emit rotate(cut(bought, bore), 1, 2, 3, 40deg);\n}\n",
+    );
+    for shown in [show_source(turned), show(&bought.to_string_lossy(), &[])] {
+        let scene = &shown.scene;
+        let mut asked: Vec<PointOn> = Vec::new();
+        let normal = unit([0.35, -0.8, 0.48]).expect("a direction");
+        let mut about = |on: Target, near: [f64; 3], edge: Option<&Curve>| {
+            let plane = SectionPlane {
+                normal,
+                offset: dot(normal, near),
+            };
+            let from = along(near, [3.0, 4.0, -2.0], 1.0);
+            let mut rules = vec![
+                PointRule::Nearest,
+                PointRule::OnPlane { plane },
+                PointRule::Foot { from },
+            ];
+            match edge {
+                None => rules.push(PointRule::FootOnPlane { from, plane }),
+                // A whole circle has no middle.
+                Some(Curve::Circle { full: true, .. }) => {}
+                Some(_) => rules.push(PointRule::Middle),
+            }
+            asked.extend(rules.into_iter().map(|rule| PointOn { on, rule, near }));
+        };
+        for (e, i) in scene.edges.iter().zip(0..) {
+            for k in (0..e.count.saturating_sub(1)).step_by(7) {
+                let at = (e.points + k) as usize;
+                let [a, b] = [at, at + 1].map(|i| wide(scene.mesh.edge_points[i]));
+                let near = along(a, sub(b, a), 0.4);
+                about(Target::Edge { edge: i }, near, Some(&e.curve));
+            }
+        }
+        for (t, f) in (scene.mesh.triangles.iter().zip(&scene.mesh.triangle_face)).step_by(23) {
+            let [a, b, c] = t.map(|v| wide(scene.mesh.positions[v as usize]));
+            let near = along(along(a, sub(b, a), 0.3), sub(c, a), 0.3);
+            about(Target::Face { face: *f }, near, None);
+        }
+        // Of the feet of perpendiculars the one near the pointer is meant, so it is asked for near
+        // that, as far off as the mesh is.
+        for p in &mut asked {
+            let foot = matches!(
+                p.rule,
+                PointRule::Foot { .. } | PointRule::FootOnPlane { .. }
+            );
+            if let (true, Solved::At(at)) = (foot, solve(scene, p)) {
+                p.near = along(at, [0.02, -0.03, 0.01], 1.0);
+            }
+        }
+        let queries: Vec<Query> = asked.iter().map(|p| Query::Point(*p)).collect();
+        let (mut same, mut free, mut beside) = (0, 0, 0);
+        for (p, answer) in asked.iter().zip(shown.ask(&queries)) {
+            match (solve(scene, p), answer) {
+                (Solved::At(mine), Ok(Answer::Point { at })) => {
+                    let d = length(sub(mine, at));
+                    // The surface goes on beyond the face, and there the viewer's foot is. The
+                    // kernel stays on the face and finds another one, if there is any.
+                    if matches!(p.rule, PointRule::Foot { .. }) && length(sub(at, p.near)) > 0.1 {
+                        beside += 1;
+                        continue;
+                    }
+                    assert!(d < 1e-6, "{p:?}: {d:.2e} apart, {mine:?} and {at:?}");
+                    same += 1;
+                }
+                (Solved::Ask, _) => free += 1,
+                // The kernel also looks whether the foot is on the face; the viewer sees that.
+                (Solved::At(_), Err(_)) if matches!(p.on, Target::Face { .. }) => beside += 1,
+                (Solved::Nowhere, Err(_)) => {}
+                (mine, kernel) => panic!("{p:?}: {mine:?} but {kernel:?}"),
+            }
+        }
+        assert!(same > 40 && beside < same, "{same} {free} {beside}");
+        // An arc of a circle goes counter-clockwise about its axis, from its first end.
+        for (e, ends) in scene.edges.iter().zip(&scene.mesh.edge_ends) {
+            if let Curve::Circle {
+                center,
+                axis,
+                radius,
+                full: false,
+            } = &e.curve
+            {
+                let [a, b] = ends.map(|p| sub(p, *center));
+                let turn = dot(cross(a, b), *axis).atan2(dot(a, b));
+                let turn = turn.rem_euclid(std::f64::consts::TAU);
+                assert!((turn - e.length / radius).abs() < 1e-6);
+            }
+        }
     }
 }

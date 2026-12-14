@@ -28,6 +28,21 @@ struct Frame {
     hovered: vec4<f32>,
     top: vec4<f32>,
     bottom: vec4<f32>,
+    // The axes of the grid. w: where its origin is along them, relative to origin.
+    grid_u: vec4<f32>,
+    grid_v: vec4<f32>,
+    // w: its offset relative to origin.
+    grid_normal: vec4<f32>,
+    // Where some line across u and some line across v is, and the distance between two. w: 1
+    // when it goes over a face in the same place, -1 when the face goes over it.
+    grid_steps: vec4<f32>,
+    // The sines of the angles between which it fades at the edge, the depths between which it
+    // fades at the horizon.
+    grid_fade: vec4<f32>,
+    grid_ink: vec4<f32>,
+    // The lines along u and v through the origin.
+    grid_x: vec4<f32>,
+    grid_y: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -440,6 +455,79 @@ fn fs_cap(in: CapOut) -> @location(0) vec4<f32> {
     let strength = clamp((1.0 / per_px - 2.5) / 2.0, 0.0, 1.0);
     let hatch = strength * clamp(0.5 * frame.size.z + 0.5 - off, 0.0, 1.0);
     return vec4<f32>(in.color * mix(0.86, 0.56, hatch), 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// The grid: for every pixel where the line of sight meets the plane
+// ---------------------------------------------------------------------------
+
+// How much of a pixel the lines at the whole numbers cover, of a coordinate that grows by `per`
+// from one pixel to the next. Where they would run together they fade.
+fn ruled(at: vec2<f32>, per: vec2<f32>, width: f32) -> f32 {
+    let apart = 1.0 / max(per, vec2<f32>(1e-9));
+    let off = abs(fract(at - 0.5) - 0.5) * apart;
+    let cover = clamp(vec2<f32>(0.5 * width * frame.size.z + 0.5) - off, vec2<f32>(0.0), vec2<f32>(1.0));
+    let clear = smoothstep(vec2<f32>(2.5), vec2<f32>(8.0), apart / frame.size.z);
+    return max(cover.x * clear.x, cover.y * clear.y);
+}
+
+struct GridOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+@fragment
+fn fs_grid(@builtin(position) at: vec4<f32>) -> GridOut {
+    let x = at.x - 0.5 * frame.size.x;
+    let y = 0.5 * frame.size.y - at.y;
+    let perspective = frame.back.w > 0.0;
+    var start = frame.eye.xyz;
+    var dir = -frame.back.xyz;
+    let aside = frame.right.xyz * x + frame.up.xyz * y;
+    if perspective {
+        dir = normalize(dir + aside * frame.back.w);
+    } else {
+        start += aside * frame.origin.w;
+    }
+    let down = dot(dir, frame.grid_normal.xyz);
+    let t = (frame.grid_normal.w - dot(start, frame.grid_normal.xyz)) / down;
+    let p = start + dir * t;
+    let along = vec2<f32>(dot(p, frame.grid_u.xyz), dot(p, frame.grid_v.xyz));
+    let per = max(fwidth(along), vec2<f32>(1e-12));
+    let deep = depth_of(p);
+
+    let step = frame.grid_steps.z;
+    let lines = (along - frame.grid_steps.xy) / step;
+    let fine = ruled(lines, per / step, 1.0);
+    let thick = ruled(0.1 * lines, 0.1 * per / step, 1.25);
+    var alpha = max(fine, 2.1 * thick) * frame.grid_ink.a;
+    var color = frame.grid_ink.rgb;
+    // The line along u is where v is 0.
+    let off = abs(along - vec2<f32>(frame.grid_u.w, frame.grid_v.w)) / per;
+    let axes = clamp(vec2<f32>(0.75 * frame.size.z + 0.5) - off.yx, vec2<f32>(0.0), vec2<f32>(1.0));
+    color = mix(color, frame.grid_y.rgb, axes.y);
+    alpha = mix(alpha, frame.grid_y.a, axes.y);
+    color = mix(color, frame.grid_x.rgb, axes.x);
+    alpha = mix(alpha, frame.grid_x.a, axes.x);
+
+    alpha *= smoothstep(frame.grid_fade.x, frame.grid_fade.y, abs(down));
+    alpha *= 1.0 - smoothstep(frame.grid_fade.z, frame.grid_fade.w, deep);
+    if (perspective && t <= 0.0) || !(alpha > 0.002) {
+        discard;
+    }
+
+    // A hair towards the viewer, or away from them: which of the two a face in the same place
+    // and the grid are drawn must not be left to rounding.
+    var mm = frame.origin.w;
+    if perspective {
+        mm = frame.back.w * max(deep, 0.0);
+    }
+    let clip = frame.clip * vec4<f32>(p - dir * mm * frame.grid_steps.w, 1.0);
+    var out: GridOut;
+    out.color = vec4<f32>(color * alpha, alpha);
+    // What lies before or behind all of the model is there all the same.
+    out.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+    return out;
 }
 
 // ---------------------------------------------------------------------------

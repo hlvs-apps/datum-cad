@@ -83,6 +83,15 @@ pub fn direction(view: NamedView) -> Vec3 {
     }
 }
 
+/// The standard view that looks from `from`, if one does.
+pub fn side(from: Vec3) -> Option<NamedView> {
+    use NamedView::*;
+    let from = unit(from)?;
+    [Top, Front, Right, Bottom, Back, Left]
+        .into_iter()
+        .find(|v| dot(direction(*v), from) > 1.0 - 1e-9)
+}
+
 impl Default for View {
     fn default() -> Self {
         let (right, up, back) = {
