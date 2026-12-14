@@ -535,8 +535,14 @@ impl Measure {
             Answer::Point { at } => Ok(at),
             _ => Err(OTHER.into()),
         });
-        let mut runs = self.runs();
-        let _ = runs.any(|r| r.answer(scene, request, &at));
+        if !self.runs().any(|r| r.answer(scene, request, &at)) {
+            return;
+        }
+        // What the next point is kept to may have been found from the one that moved now.
+        let from = self.from();
+        for rail in [&mut self.keep, &mut self.lift].into_iter().flatten() {
+            rail.follow(scene, from);
+        }
     }
 
     // ---- what is drawn ---------------------------------------------------------------------

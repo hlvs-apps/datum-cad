@@ -65,6 +65,13 @@ impl Rail {
             Rail::Towards(p) | Rail::Up(p, _) => Some(p),
         }
     }
+
+    /// The point before is now known better.
+    pub fn follow(&mut self, scene: &Scene, before: Option<V>) {
+        if let Rail::Towards(p) | Rail::Up(p, _) = self {
+            p.follow(scene, before);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

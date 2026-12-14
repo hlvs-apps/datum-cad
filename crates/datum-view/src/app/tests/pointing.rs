@@ -919,6 +919,39 @@ fn a_line_from_a_spline_waits_for_the_kernel() {
     assert_eq!(rig.runs()[1].trust(), Trust::Exact);
 }
 
+/// The answer about the first point comes while the direction to a foot of a perpendicular from it
+/// is kept already, or a height is being set over one: the foot moves with it.
+#[test]
+fn a_kept_direction_follows_the_point_it_comes_from() {
+    let (middle, true_middle) = ([30.0, 0.0, 10.0], [30.1, 0.0, 10.04]);
+    for lifted in [false, true] {
+        let mut rig = Rig::new(with_spline());
+        rig.key(Key::M);
+        rig.click(middle);
+        // The middle of the far edge is in the same place, and stays there.
+        let snaps = &mut rig.h.state_mut().measure.snaps;
+        *snaps = snaps.with(SnapKind::Mid, false);
+        let foot = [30.0, 40.0, 10.0];
+        if lifted {
+            rig.click_with(foot, Modifiers::COMMAND);
+        } else {
+            rig.point_at(foot);
+            rig.tab();
+        }
+        rig.answer_point(true_middle);
+        rig.click([60.0, 0.0, 0.0]);
+        let wanted = if lifted {
+            [30.1, 40.0, 0.0]
+        } else {
+            let dir = unit(sub([30.1, 40.0, 10.0], true_middle)).unwrap();
+            let far = dot(sub([60.0, 0.0, 0.0], true_middle), dir);
+            std::array::from_fn(|k| true_middle[k] + far * dir[k])
+        };
+        same(&rig.last(), &[true_middle, wanted]);
+        assert_eq!(rig.runs()[0].trust(), Trust::Exact);
+    }
+}
+
 // ---- for the agent -------------------------------------------------------------------------
 
 /// A point kept on a line is not where the thing is that says how far along.
