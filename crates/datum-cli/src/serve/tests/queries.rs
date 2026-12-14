@@ -56,16 +56,6 @@ async fn a_looked_up_pick_names_the_build_on_screen() {
 }
 
 #[tokio::test]
-async fn an_answer_about_an_outdated_scene_says_so() {
-    let bench = Bench::new().await;
-    bench.show().await;
-    bench.build("exit 2");
-    soon(bench.session.show()).await.unwrap();
-    let answered = soon(bench.session.query(Some(1), measure())).await.unwrap();
-    assert_eq!((answered.generation, answered.stale), (1, true));
-}
-
-#[tokio::test]
 async fn a_child_that_dies_fails_one_question_and_is_replaced() {
     let bench = Bench::new().await;
     bench.show().await;

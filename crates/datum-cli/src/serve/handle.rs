@@ -18,6 +18,7 @@ use crate::display::protocol::{Legend, RenderSpec};
 
 use super::panel::PanelState;
 use super::session::{Claim, Cmd, Tab};
+use super::sources::Sources;
 
 /// What to show.
 #[derive(Clone, Debug)]
@@ -46,6 +47,7 @@ pub struct Shown {
     /// change or another `show` replaced the one asked for: the newer one has read the source
     /// later, so it answers the question too.
     pub status: BuildStatus,
+    #[cfg_attr(not(test), allow(dead_code))] // The status says it all; here only tests look.
     pub asked: u64,
     /// Names of the remembered layout that the new scene does not have.
     pub unknown: Vec<String>,
@@ -82,21 +84,19 @@ pub struct LayoutResult {
     pub unknown: Vec<String>,
 }
 
-/// An exact answer and which build it is about.
+/// An exact answer and which build it is about. Whether that is still the source's, only
+/// [`SessionHandle::status`] knows: it may change while the kernel works.
 #[derive(Clone, Debug)]
 pub struct Answered {
     pub generation: u64,
-    /// The last build failed, so the answer is about older source.
-    pub stale: bool,
     pub answer: Answer,
 }
 
 /// A picture of the scene on screen.
 #[derive(Clone, Debug)]
 pub struct Rendered {
-    pub generation: u64,
     /// As in [`Answered`].
-    pub stale: bool,
+    pub generation: u64,
     pub png: Vec<u8>,
     pub legend: Legend,
 }
@@ -104,6 +104,10 @@ pub struct Rendered {
 #[derive(Clone, Debug)]
 pub struct SessionStatus {
     pub build: BuildStatus,
+    /// What the scene on screen was made from.
+    pub shown_from: Option<Arc<Sources>>,
+    /// What the last finished build was made from; another one when that build failed.
+    pub finished_from: Option<Arc<Sources>>,
     #[cfg_attr(not(test), allow(dead_code))] // The tabs show it; here only the tests look.
     pub link: AgentLink,
     /// Open browser tabs.

@@ -225,8 +225,9 @@ Name things by part (`cover`), construction step (`blank`), source line (`plates
 An id carries its build: `face:7@1` is face 7 of build 1. Ids change with every build and an old
 one is refused, so get a new one with `lookup`.
 
-An answer that starts with `STALE` is about older source: you edited a file after the last build,
-or the last build failed. Call `show` first if that matters.
+An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
+file and `datum.toml` count too) was changed after the last build, or the last build failed. Call
+`show` first if that matters.
 
 `open(design, function)` shows one part function alone and gives the user a panel to try its
 parameters. Save there writes `<function>.gen.datum` next to the design; take the values over

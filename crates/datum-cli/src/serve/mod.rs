@@ -31,6 +31,7 @@ mod panel;
 mod query;
 mod render;
 mod session;
+mod sources;
 #[cfg(all(test, unix))]
 mod tests;
 mod workdir;
@@ -48,6 +49,7 @@ pub use host::host_configure;
 /// What a name in a layout means, for every other place that takes such names.
 pub(crate) use layout::select;
 pub use log::log_to_file;
+pub use sources::Sources;
 
 /// How long a display build (or one exact query) may take before it is killed.
 pub const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(300);

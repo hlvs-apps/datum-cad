@@ -3,8 +3,8 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use datum_view_proto::{
     Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, MessageRecord,
@@ -22,7 +22,7 @@ use super::text::{self, indented, num, vec3};
 use crate::display::protocol::{Legend, RenderSpec};
 use crate::serve::{
     self, Answered, CameraRequest, LayoutRequest, Open, Panel, SessionConfig, SessionError,
-    SessionHandle,
+    SessionHandle, Sources,
 };
 
 /// `inbox` without `wait_seconds`. Below the 60 s after which some clients give up on a call.
@@ -70,8 +70,6 @@ pub struct Tools {
     push: Arc<Push>,
     /// Counts the calls of `inbox`: a newer one ends an older one that still waits.
     inbox_calls: watch::Sender<u64>,
-    /// The build this side asked for last, and when its source was read.
-    read_at: StdMutex<Option<(u64, SystemTime)>>,
 }
 
 #[derive(Clone)]
@@ -88,7 +86,6 @@ impl Tools {
             session: Mutex::new(None),
             push: Arc::new(Push::new()),
             inbox_calls: watch::Sender::new(0),
-            read_at: StdMutex::new(None),
         }
     }
 
@@ -268,16 +265,10 @@ impl Tools {
 
     /// Build and wait, and say how it went.
     async fn build(&self, handle: &SessionHandle, design: &Path) -> Result<Reply, Refused> {
-        let started = SystemTime::now();
         let shown = handle
             .show()
             .await
             .map_err(|e| refused(&e, "Nothing was built"))?;
-        if shown.status.generation == shown.asked {
-            if let Ok(mut read_at) = self.read_at.lock() {
-                *read_at = Some((shown.asked, started));
-            }
-        }
         let scene = handle.scene().await;
         let mut reply = build_reply(&shown.status, scene.as_deref(), design);
         if !shown.unknown.is_empty() {
@@ -294,24 +285,32 @@ impl Tools {
         Ok(reply)
     }
 
-    /// The sentence for an answer that is older than the source; `None` when it is not.
-    async fn staleness(&self, session: &Session, generation: u64, failed: bool) -> Option<String> {
-        if failed {
+    /// The sentence for an answer about build `generation` when that is older than the source;
+    /// `None` when it is not. Asked after the answer, since all of this can change meanwhile.
+    async fn staleness(&self, session: &Session, generation: u64) -> Option<String> {
+        let status = session.handle.status().await.ok()?;
+        if status.build.shown != Some(generation) {
             return Some(format!(
-                "STALE: the last build failed, so this is about build {generation}, which is older \
-                 than the source. Fix the errors and call show."
+                "STALE: this is about build {generation}, which was replaced meanwhile. Ask again."
             ));
         }
-        let read = self.read_at.lock().ok().and_then(|r| *r);
-        let (built, at) = read.filter(|(g, _)| *g == generation)?;
-        let scene = session.handle.scene().await?;
-        let design = session.design.clone();
-        let edited = tokio::task::spawn_blocking(move || edited_since(&scene, &design, at))
-            .await
-            .ok()??;
+        if !status.build.stale() {
+            let edited = changed(status.shown_from, &session.design).await?;
+            return Some(format!(
+                "STALE: {edited} was changed after build {generation}, so this is about the older \
+                 source. Call show first if your change matters here."
+            ));
+        }
+        let next = if matches!(status.build.state, BuildState::Running { .. }) {
+            "Another build is running: call show to wait for the newest source.".to_string()
+        } else if let Some(edited) = changed(status.finished_from, &session.design).await {
+            format!("{edited} was changed since: call show.")
+        } else {
+            "Fix the errors and call show.".to_string()
+        };
         Some(format!(
-            "STALE: {edited} was changed after build {built}, so this is about the older source. \
-             Call show first if your change matters here."
+            "STALE: the last build failed, so this is about build {generation}, which is older \
+             than the source. {next}"
         ))
     }
 
@@ -421,9 +420,8 @@ impl Tools {
             for record in &records {
                 said.push(message_text(record, now));
             }
-            let built = now.unwrap_or(0);
-            if let Some(note) = self.staleness(&session, built, status.build.stale()).await {
-                said.push(note);
+            if let Some(built) = now {
+                said.extend(self.staleness(&session, built).await);
             }
         }
         if self.push.proven() {
@@ -486,7 +484,8 @@ impl Tools {
     pub async fn lookup(&self, args: LookupArgs) -> Result<Reply, Refused> {
         let point = args.point.point()?;
         let session = self.session().await?;
-        let answered = ask(&session, None, Query::Lookup { point }).await?;
+        let scene = current_scene(&session).await?;
+        let answered = ask(&session, "lookup", &scene, Query::Lookup { point }).await?;
         let Answer::Lookup(found) = &answered.answer else {
             return Err(wrong_answer());
         };
@@ -504,24 +503,17 @@ impl Tools {
         let mut data = text::pick_json(&found.pick, Some(generation));
         data["distance_mm"] = json!(found.distance);
         data["face_id"] = json!(face_id(found.face, generation));
-        if let Some(scene) = session
-            .handle
-            .scene()
-            .await
-            .filter(|s| s.generation == generation)
-        {
-            let (said, around) = text::face_and_edges(&scene, found.face);
-            lines.push(format!("For measure, {said}"));
-            data["edges"] = around["edges"].clone();
-            data["edge_count"] = around["edge_count"].clone();
-            if let Some(face) = scene.faces.get(found.face as usize) {
-                let id = node_id(face.node, generation);
-                lines.push(format!("the whole step: {id}"));
-                data["step_id"] = json!(id);
-            }
+        let (said, around) = text::face_and_edges(&scene, found.face);
+        lines.push(format!("For measure, {said}"));
+        data["edges"] = around["edges"].clone();
+        data["edge_count"] = around["edge_count"].clone();
+        if let Some(face) = scene.faces.get(found.face as usize) {
+            let id = node_id(face.node, generation);
+            lines.push(format!("the whole step: {id}"));
+            data["step_id"] = json!(id);
         }
         Ok(self
-            .answer(&session, generation, answered.stale, lines.join("\n"), data)
+            .answer(&session, generation, lines.join("\n"), data)
             .await)
     }
 
@@ -537,7 +529,7 @@ impl Tools {
             a: a.target,
             b: b.map(|b| b.target),
         };
-        let answered = ask(&session, Some(scene.generation), query).await?;
+        let answered = ask(&session, "measure", &scene, query).await?;
         let Answer::Measure(m) = &answered.answer else {
             return Err(wrong_answer());
         };
@@ -552,24 +544,20 @@ impl Tools {
             fields.retain(|_, v| !v.is_null());
         }
         let data = json!({"measured": data});
-        Ok(self
-            .answer(&session, answered.generation, answered.stale, text, data)
-            .await)
+        Ok(self.answer(&session, answered.generation, text, data).await)
     }
 
     pub async fn section(&self, args: SectionArgs) -> Result<Reply, Refused> {
         // The outline is the same from both sides.
         let plane = args.plane.plane([1.0; 3])?;
         let session = self.session().await?;
-        let answered = ask(&session, None, Query::Section { plane }).await?;
+        let scene = current_scene(&session).await?;
+        let answered = ask(&session, "section", &scene, Query::Section { plane }).await?;
         let Answer::Section(outline) = &answered.answer else {
             return Err(wrong_answer());
         };
-        let scene = current_scene(&session).await?;
         let (text, data) = section_text(&scene, &plane, &outline.curves);
-        Ok(self
-            .answer(&session, answered.generation, answered.stale, text, data)
-            .await)
+        Ok(self.answer(&session, answered.generation, text, data).await)
     }
 
     pub async fn render(&self, args: RenderArgs) -> Result<Reply, Refused> {
@@ -612,31 +600,26 @@ impl Tools {
             Err(e) => return Err(unanswered(&session, e).await),
         };
         if drawn.generation != scene.generation {
-            return Err(
-                "the scene was rebuilt while the picture was drawn. Call render again".to_string(),
-            );
+            return Err(rebuilt("render"));
         }
         let (mut text, data) = legend_text(&drawn.legend, drawn.generation);
         if let Some(p) = &section {
             text = format!("Cut open at {}. {text}", text::cut(p));
         }
-        let mut reply = self
-            .answer(&session, drawn.generation, drawn.stale, text, data)
-            .await;
+        let mut reply = self.answer(&session, drawn.generation, text, data).await;
         reply.picture = Some(drawn.png);
         Ok(reply)
     }
 
-    /// An exact answer with the build it is about. `failed`: a later build did not succeed.
+    /// An exact answer with the build it is about.
     async fn answer(
         &self,
         session: &Session,
         generation: u64,
-        failed: bool,
         mut text: String,
         mut data: Value,
     ) -> Reply {
-        let stale = self.staleness(session, generation, failed).await;
+        let stale = self.staleness(session, generation).await;
         data["build"] = json!(generation);
         data["stale"] = json!(stale.is_some());
         if let Some(note) = stale {
@@ -665,15 +648,26 @@ fn wrong_answer() -> Refused {
     "internal: the query process answered another question. Call show and try again".to_string()
 }
 
+/// Ask the kernel about `scene`, and only about that: the answer is full of its numbers.
 async fn ask(
     session: &Session,
-    generation: Option<u64>,
+    tool: &str,
+    scene: &Scene,
     query: Query,
 ) -> Result<Answered, Refused> {
-    match session.handle.query(generation, query).await {
+    match session.handle.query(Some(scene.generation), query).await {
         Ok(answered) => Ok(answered),
+        Err(QueryError::StaleRef { .. }) => Err(rebuilt(tool)),
         Err(e) => Err(unanswered(session, e).await),
     }
+}
+
+/// The scene changed under a call.
+fn rebuilt(tool: &str) -> Refused {
+    format!(
+        "the design was rebuilt while this was worked out, so nothing was answered. Call {tool} \
+         again, with new ids if you gave any"
+    )
 }
 
 async fn unanswered(session: &Session, e: QueryError) -> Refused {
@@ -766,41 +760,27 @@ fn find_design(given: &str) -> Result<PathBuf, Refused> {
 /// Where the parameter panel saves: next to the design, named after the part.
 fn wrapper_path(design: &Path, function: &str) -> PathBuf {
     let part = function.rsplit("::").next().unwrap_or(function);
-    let folder = if design.is_dir() {
+    folder(design).join(format!("{part}.gen.datum"))
+}
+
+fn folder(design: &Path) -> &Path {
+    if design.is_dir() {
         design
     } else {
         design.parent().unwrap_or(Path::new("."))
-    };
-    folder.join(format!("{part}.gen.datum"))
+    }
 }
 
-/// A source file of the scene that was written after `at`.
-fn edited_since(scene: &Scene, design: &Path, at: SystemTime) -> Option<String> {
-    let folder = if design.is_dir() {
-        design
-    } else {
-        design.parent()?
-    };
-    let mut files: Vec<PathBuf> = vec![design.to_path_buf()];
-    if design.is_dir() {
-        let inside = std::fs::read_dir(design).ok()?.flatten().map(|e| e.path());
-        files.extend(inside.filter(|f| f.extension().is_some_and(|x| x == "datum")));
-    }
-    for source in scene.nodes.iter().filter_map(|n| n.source.as_ref()) {
-        let file = folder.join(&source.file);
-        if !files.contains(&file) {
-            files.push(file);
-        }
-    }
-    files
-        .into_iter()
-        .filter(|f| f.is_file())
-        .find(|f| {
-            std::fs::metadata(f)
-                .and_then(|m| m.modified())
-                .is_ok_and(|changed| changed > at)
-        })
-        .map(|f| f.strip_prefix(folder).unwrap_or(&f).display().to_string())
+/// The first of a build's files that was changed since, as the agent would name it.
+async fn changed(sources: Option<Arc<Sources>>, design: &Path) -> Option<String> {
+    let (sources, design) = (sources?, design.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        let file = sources.changed()?;
+        let shown = file.strip_prefix(folder(&design)).unwrap_or(file);
+        Some(shown.display().to_string())
+    })
+    .await
+    .ok()?
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {

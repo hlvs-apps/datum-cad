@@ -356,17 +356,18 @@ impl ViewerApp {
 
     fn new_build(&mut self, b: BuildStatus) {
         let running = matches!(b.state, BuildState::Running { .. });
-        let was_running = |old: &BuildStatus| matches!(old.state, BuildState::Running { .. });
-        if running && !self.build.as_ref().is_some_and(was_running) {
+        // A build that replaces a running one starts from zero; the same one, told again after
+        // the connection came back, does not.
+        let known = |old: &BuildStatus| {
+            old.generation == b.generation && matches!(old.state, BuildState::Running { .. })
+        };
+        if running && !self.build.as_ref().is_some_and(known) {
             self.build_since = self.now;
         }
         if let BuildState::Running { trigger } = b.state {
             self.tuned = trigger == Trigger::Params;
         }
-        // While a build runs, the model is as old as it was before.
-        if !running {
-            self.look.stale = b.stale();
-        }
+        self.look.stale = b.stale();
         if b.shown.is_none() {
             self.drop_scene();
         }

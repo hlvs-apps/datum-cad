@@ -40,7 +40,7 @@ async fn a_picture_comes_with_its_legend() {
     assert_eq!(none, QueryError::NoScene);
     bench.show().await;
     let picture = soon(bench.session.render(spec())).await.unwrap();
-    assert_eq!((picture.generation, picture.stale), (1, false));
+    assert_eq!(picture.generation, 1);
     assert_eq!(picture.legend, legend);
     let asked: RenderSpec = serde_json::from_str(&bench.read("spec.json")).unwrap();
     assert_eq!(asked, spec());

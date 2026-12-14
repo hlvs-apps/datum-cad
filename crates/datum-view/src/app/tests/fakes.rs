@@ -42,6 +42,7 @@ pub fn done(generation: u64) -> BuildStatus {
             warnings: vec![],
         },
         shown: Some(generation),
+        finished: Some(generation),
     }
 }
 
@@ -53,6 +54,7 @@ impl FakeServer {
                 generation: 0,
                 state: BuildState::Idle,
                 shown: None,
+                finished: None,
             },
             scene: None,
             layout: None,
@@ -77,11 +79,17 @@ impl FakeServer {
 
     pub fn state(state: BuildState, scene: Option<Scene>) -> Self {
         let shown = scene.as_ref().map(|s| s.generation);
+        let generation = shown.unwrap_or(0) + 1;
+        let finished = match state {
+            BuildState::Running { .. } | BuildState::Idle => shown,
+            _ => Some(generation),
+        };
         FakeServer {
             build: BuildStatus {
-                generation: shown.unwrap_or(0) + 1,
+                generation,
                 state,
                 shown,
+                finished,
             },
             scene,
             ..Self::idle()

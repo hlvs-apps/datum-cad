@@ -1,10 +1,14 @@
 //! How the viewer server and its child processes talk.
 //!
 //! ```text
-//! datum __display-build <design> --out <dir> [--deflection <mm>] [--fn <part>] [--set <name>=<value>]…
+//! datum __display-build <design> --out <dir> [--deflection <mm>]
+//!                       [--wrapper <file>] [--fn <part>] [--set <name>=<value>]…
+//!   first    <dir>/sources.json, as soon as the source is read: it is there however the
+//!            build ends
 //!   exit 0   <dir>/scene.bin, <dir>/summary.json and the shapes the query child reads
-//!   exit 1   <dir>/diagnostics.json: the source was rejected
-//!   exit 2   the invocation is wrong or a file cannot be read / written (stderr says which)
+//!   exit 1   <dir>/diagnostics.json: the source was rejected. A part function that is gone or
+//!            cannot be tuned any more is the source's fault too
+//!   exit 2   a file cannot be read / written (stderr says which)
 //!   else     it crashed (so does exit 1 without diagnostics.json)
 //!
 //! datum __display-query <dir>
@@ -26,6 +30,9 @@ use serde::{Deserialize, Serialize};
 
 /// The scene as [`datum_view_proto::encode_scene`] wrote it, with generation 0.
 pub const SCENE_FILE: &str = "scene.bin";
+/// The files the build depends on, as a list of absolute paths: the design with everything it
+/// imports, the project file and its name registry, STEP and STL files.
+pub const SOURCES_FILE: &str = "sources.json";
 /// A [`Summary`].
 pub const SUMMARY_FILE: &str = "summary.json";
 /// A list of [`Diagnostic`]s.

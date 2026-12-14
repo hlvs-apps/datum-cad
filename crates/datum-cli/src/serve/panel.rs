@@ -38,7 +38,7 @@ pub(super) struct Reading {
 pub(super) struct PanelJob {
     pub design: PathBuf,
     pub function: String,
-    output: PathBuf,
+    pub output: PathBuf,
     pins: Pins,
 }
 

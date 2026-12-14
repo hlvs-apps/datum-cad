@@ -12,6 +12,7 @@ use datum_core::configure::{
     GENERATED_HEADER,
 };
 use datum_core::diag::{render_all_mapped, SourceMap};
+use datum_core::module::LoadedModule;
 use datum_core::units::Quantity;
 use datum_core::Diagnostic;
 
@@ -49,25 +50,25 @@ pub(crate) struct Target {
     pub model: ArgModel,
 }
 
+/// The module loader: every `import` resolved, imported names mangled, cross-module paths
+/// rewritten, so the flat program `build` would evaluate. A PREVIOUS generated `wrapper` (a
+/// sibling inside the entry module) is left out, so a stale one (its `import` no longer
+/// resolves, say) can always be regenerated and never stops a build of the part itself.
+pub(crate) fn load_without(file: &Path, wrapper: &Path) -> LoadedModule {
+    let generated = std::fs::read_to_string(wrapper).is_ok_and(|t| t.contains(GENERATED_HEADER));
+    if generated && !same_file(wrapper, file) {
+        datum_core::module::load_with_sibling(file, wrapper, "")
+    } else {
+        datum_core::module::load(file)
+    }
+}
+
 /// Load `file` the way `build` does and find the part function: `fn_name` (`part` or
 /// `alias::part`), else what `fn main` emits first.
 pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<Target, Fail> {
     let filename = file.display().to_string();
 
-    // The module loader: every `import` resolved, imported names mangled, cross-module
-    // paths rewritten — the flat program `build` would evaluate. A PREVIOUS generated
-    // wrapper at `-o` (a sibling inside the entry module) is left out of this load, so
-    // a stale one (e.g. its `import` no longer resolves) can always be regenerated.
-    let stale_wrapper = std::fs::read_to_string(output)
-        .ok()
-        .filter(|t| t.contains(GENERATED_HEADER))
-        .is_some()
-        && !same_file(output, file);
-    let loaded = if stale_wrapper {
-        datum_core::module::load_with_sibling(file, output, "")
-    } else {
-        datum_core::module::load(file)
-    };
+    let loaded = load_without(file, output);
     let sources = SourceMap::new(
         filename.clone(),
         loaded.source.clone(),

@@ -57,6 +57,9 @@ pub(crate) struct DisplayBuildArgs {
     /// One chord tolerance (mm) for every part, instead of one by the size of each.
     #[arg(long, value_parser = crate::parse_deflection)]
     deflection: Option<f64>,
+    /// The wrapper the panel saves to: an earlier one is no part of the design.
+    #[arg(long, requires = "function")]
+    wrapper: Option<PathBuf>,
     /// Build this part function alone, as the parameter panel does.
     #[arg(long = "fn")]
     function: Option<String>,

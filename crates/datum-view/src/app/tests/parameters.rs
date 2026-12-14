@@ -263,6 +263,7 @@ fn a_part_tuned_out_of_the_picture_is_fitted_again() {
             generation: 13,
             state: BuildState::Running { trigger },
             shown: Some(12),
+            finished: Some(12),
         });
         rig.server.get().rebuilt(demo::scene(13));
         rig.settle();

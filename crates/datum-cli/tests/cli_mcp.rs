@@ -15,8 +15,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use datum_view_proto::{
-    encode_scene, AgentLink, ClientMsg, MessageRecord, MessageState, PickContext, Scene, ServerMsg,
-    ViewState, ViewerMessage, PROTO_VERSION,
+    encode_scene, AgentLink, BuildState, ClientMsg, MessageRecord, MessageState, PickContext,
+    Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,
 };
 #[cfg(feature = "occt")]
 use datum_view_proto::{PickScope, PickedNode, Surface};
@@ -221,6 +221,14 @@ impl Agent {
         soon(self.events.recv()).await.unwrap()
     }
 
+    /// Whether an answer says it is about older source, and what it says first.
+    async fn stale(&self) -> (bool, String) {
+        let (said, data) = self.ok("measure", json!({"a": "plate"})).await;
+        let first = said.lines().next().unwrap().to_string();
+        assert_eq!(data["stale"], first.starts_with("STALE"), "{said}");
+        (data["stale"] == true, first)
+    }
+
     /// End the connection as a client does and check what went over it.
     async fn close(mut self) {
         self.service.cancel().await.unwrap();
@@ -314,6 +322,19 @@ impl Tab {
     async fn link(&mut self, wanted: AgentLink) {
         self.until(|m| matches!(m, ServerMsg::Agent { link } if link == wanted).then_some(()))
             .await;
+    }
+
+    /// Wait for the end of build `generation`.
+    async fn built(&mut self, generation: u64) -> BuildState {
+        self.until(|m| match m {
+            ServerMsg::Build(b)
+                if b.generation == generation && !matches!(b.state, BuildState::Running { .. }) =>
+            {
+                Some(b.state)
+            }
+            _ => None,
+        })
+        .await
     }
 
     async fn message(&mut self, state: MessageState) -> MessageRecord {
@@ -665,6 +686,135 @@ async fn an_answer_about_source_edited_since_says_so() {
     agent.close().await;
 }
 
+/// Not only builds the agent asked for, and not only files that a shape names.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
+    let agent = Agent::new().await;
+    agent.put("query.sh", "answer");
+    agent.put("numbers.datum", "pub fn t() -> Length { return 5mm; }\n");
+    let files = json!([agent.design(), agent.dir.path().join("numbers.datum")]);
+    let read = format!("echo '{files}' > \"$out/sources.json\"");
+    agent.build(&format!("{read}; good"));
+    let (mut tab, _) = agent.open().await;
+    assert!(!agent.stale().await.0);
+
+    // The user pressed Reload, then the agent edits.
+    tab.say(&ClientMsg::Reload).await;
+    tab.built(2).await;
+    assert!(!agent.stale().await.0);
+    agent.put("plate.datum", "fn main() { }\n");
+    let (_, said) = agent.stale().await;
+    assert!(
+        said.starts_with("STALE: plate.datum was changed after build 2"),
+        "{said}"
+    );
+
+    // An import that only holds numbers makes no shape, so no shape names it.
+    tab.say(&ClientMsg::Reload).await;
+    tab.built(3).await;
+    assert!(!agent.stale().await.0);
+    agent.put("numbers.datum", "pub fn t() -> Length { return 9mm; }\n");
+    let (_, said) = agent.stale().await;
+    assert!(
+        said.starts_with("STALE: numbers.datum was changed after build 3"),
+        "{said}"
+    );
+
+    // A build fails, the source is repaired, and the next build runs: all that time the scene
+    // is from before the mistake.
+    agent.build(&format!(
+        "{read}; echo '[]' > \"$out/diagnostics.json\"; exit 1"
+    ));
+    agent.refused("show", json!({})).await;
+    let (_, said) = agent.stale().await;
+    assert!(said.contains("Fix the errors and call show"), "{said}");
+    agent.put("plate.datum", "fn main() {}\n");
+    let (_, said) = agent.stale().await;
+    assert!(said.contains("plate.datum was changed since"), "{said}");
+    agent.build("sleep 1000");
+    tab.say(&ClientMsg::Reload).await;
+    tab.until(|m| match m {
+        ServerMsg::Build(b) => (b.generation == 5).then_some(()),
+        _ => None,
+    })
+    .await;
+    let (_, said) = agent.stale().await;
+    assert!(
+        said.starts_with("STALE: the last build failed") && said.contains("build is running"),
+        "{said}"
+    );
+    agent.close().await;
+}
+
+/// Ids are numbers of one build. Asked while the user keeps rebuilding, an answer is about one
+/// build from its first word to its last, or it is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_never_mixes_the_ids_of_two_builds() {
+    let agent = Agent::new().await;
+    let curve = json!({"kind": "line", "direction": [1, 0, 0]});
+    let cut = json!({"Ok": {"answer": "section", "curves":
+        [{"part": 1, "points": [[0, 0, 0], [1, 0, 0]], "curve": curve}]}});
+    agent.put("cut", format!("{cut}\n"));
+    agent.put(
+        "query.sh",
+        r#"result=$(cat "$here/cut"); n=0
+        while read -r line; do
+            n=$((n + 1)); echo "{\"request\":$n,\"result\":$result}"
+        done"#,
+    );
+    let (mut tab, _) = agent.open().await;
+    let cut = json!({"plane": "z=1"});
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let callers: Vec<_> = (0..8)
+        .map(|_| {
+            let (peer, cut, done) = (agent.service.peer().clone(), cut.clone(), done.clone());
+            tokio::spawn(async move {
+                let mut answered = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let result = call(peer.clone(), "section", cut.clone()).await;
+                    let Some(data) = result.structured_content else {
+                        let why = text(&result);
+                        assert!(why.contains("Call section again"), "{why}");
+                        continue;
+                    };
+                    let id = format!("node:1@{}", data["build"]);
+                    assert_eq!(data["parts"][0]["id"], id);
+                    answered += 1;
+                }
+                answered
+            })
+        })
+        .collect();
+    for _ in 0..150 {
+        tab.say(&ClientMsg::Reload).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    for caller in callers {
+        assert!(soon(caller).await.unwrap() > 0);
+    }
+
+    // The scene goes while the kernel works on the question, which had no id to blame.
+    tab.say(&ClientMsg::Reload).await;
+    tab.built(152).await;
+    agent.put("query.sh", "read -r line; : > \"$here/asked\"; sleep 1000");
+    agent.ok("show", json!({})).await;
+    let question = tokio::spawn(call(agent.service.peer().clone(), "section", cut));
+    soon(async {
+        while !agent.dir.path().join("asked").exists() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    agent.ok("show", json!({})).await;
+    let said = text(&soon(question).await.unwrap());
+    assert!(
+        said.contains("rebuilt") && !said.contains("that id"),
+        "{said}"
+    );
+    agent.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_with_channels_gets_every_message_pushed_and_nothing_twice() {
     let mut agent = Agent::with(true, true).await;
@@ -908,6 +1058,61 @@ async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
         .await;
     let answered = tab.message(MessageState::Answered).await;
     assert_eq!(answered.replies, ["Done: 10 mm."]);
+    agent.close().await;
+}
+
+/// Ordinary edits of the source while one part is shown alone: errors of the source, with their
+/// place, and not a crash of datum.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_function_that_changed_is_a_rejected_source() {
+    let agent = Agent::with(false, false).await;
+    let source = "fn main() { process fdm; emit plate(); }\n\
+                  fn plate(w: Length = 20mm) -> Solid { return box(w, w, w); }\n";
+    agent.put("plate.datum", source);
+    let open = json!({"design": agent.design(), "function": "plate"});
+    agent.ok("open", open).await;
+    for (from, to, code) in [
+        ("plate(", "base(", "E0473"),
+        ("= 20mm", "= 20mm, on: Solid", "E0475"),
+    ] {
+        agent.put("plate.datum", source.replace(from, to));
+        let why = agent.refused("show", json!({})).await;
+        assert!(
+            why.starts_with("REJECTED") && why.contains(code) && !why.contains("bug in datum"),
+            "{why}"
+        );
+    }
+    agent.put("plate.datum", source);
+    agent.ok("show", json!({})).await;
+    agent.close().await;
+}
+
+/// A bought part from a STEP file: no operation lost its history, there never was one.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_body_is_said_to_come_from_a_file() {
+    let agent = Agent::with(false, false).await;
+    let cube = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/vendor/cube.step");
+    std::fs::copy(cube, agent.dir.path().join("cube.step")).unwrap();
+    agent.put(
+        "plate.datum",
+        "import_geometry cube \"cube.step\";\nfn main() { process fdm; emit cube; }\n",
+    );
+    let (said, _) = agent.ok("open", json!({"design": agent.design()})).await;
+    assert!(said.contains("6 are of bodies read from a file"), "{said}");
+    let (said, data) = agent.ok("lookup", json!({"point": [10, 10, 20]})).await;
+    assert!(
+        said.contains("datum did not build this body") && !said.contains("approximate"),
+        "{said}"
+    );
+    assert_eq!(data["stale"], false);
+    // The file is a source like any other.
+    let step = agent.dir.path().join("cube.step");
+    let text = std::fs::read(&step).unwrap();
+    std::fs::write(&step, text).unwrap();
+    let (said, _) = agent.ok("lookup", json!({"point": [10, 10, 20]})).await;
+    assert!(said.starts_with("STALE: cube.step was changed"), "{said}");
     agent.close().await;
 }
 

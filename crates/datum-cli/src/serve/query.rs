@@ -20,8 +20,6 @@ use crate::display::protocol::{Ask, Reply};
 
 pub(super) struct Question {
     pub query: Query,
-    /// The scene is older than the last, failed build.
-    pub stale: bool,
     pub reply: oneshot::Sender<Result<Answered, QueryError>>,
 }
 
@@ -104,7 +102,6 @@ async fn serve(
             }
             Answered {
                 generation: setup.generation,
-                stale: question.stale,
                 answer,
             }
         }));

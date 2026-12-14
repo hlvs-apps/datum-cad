@@ -128,6 +128,7 @@ fn session_messages_are_json_both_ways() {
             generation: 5,
             state: BuildState::TimedOut { seconds: 300.0 },
             shown: Some(4),
+            finished: Some(5),
         }),
     ];
     for m in msgs {

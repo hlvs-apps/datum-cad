@@ -8,11 +8,12 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{layout_warnings, leaf_members, member_display_names};
 use datum_core::assembly_export::{hardware, plan_deliverable, DeliverablePlan};
-use datum_core::ast::Program;
+use datum_core::ast::{Item, Program};
+use datum_core::configure::ConfigureError;
 use datum_core::diag::SourceMap;
 use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface};
 use datum_core::geom::origin::FaceOrigin;
@@ -20,14 +21,16 @@ use datum_core::geom::{
     face_origins, lower_standard_part, GeometryBackend, GeometryResult, Handle,
 };
 use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
+use datum_core::module::LoadedModule;
 use datum_core::profile::Stamp;
 use datum_core::ride_assembly::note;
+use datum_core::units::Quantity;
 use datum_core::{Severity, Span};
 use datum_occt::OcctBackend;
 use datum_view_proto::{BBox, Curve, Diagnostic, Edge, Face, NodeRole, Scene, Surface};
 
 use super::protocol::Summary;
-use super::source::{Names, Places};
+use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, joined, Tree};
 
 /// What to build.
@@ -39,14 +42,14 @@ pub(crate) struct BuildArgs {
     pub function: Option<String>,
     /// `name=value` arguments for `function`.
     pub sets: Vec<String>,
+    /// The wrapper the panel saves to: an earlier one is left out.
+    pub wrapper: Option<PathBuf>,
 }
 
 pub(crate) enum Outcome {
     Built(Box<Built>),
     /// The source was rejected, by a check or by the kernel.
     Rejected(Vec<Diagnostic>),
-    /// The invocation is wrong.
-    Usage(String),
 }
 
 /// A good build: the scene, and the exact shapes it was meshed from.
@@ -79,6 +82,11 @@ fn deflection(diagonal: f64) -> f64 {
 
 /// Build `design` for display.
 pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
+    construct(design, args, compile(design, args))
+}
+
+/// The first half: read and check the source.
+pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
     let started = Stamp::now();
     let name = design.display().to_string();
     let compiled = match &args.function {
@@ -99,18 +107,20 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
                 design: r.design,
             }
         }
-        Some(function) => match compile_function(design, &name, function, &args.sets) {
-            Ok(c) => c,
-            Err(why) => return Outcome::Usage(why),
-        },
+        Some(function) => compile_function(design, &name, function, args),
     };
     note("display: compile", started);
+    compiled
+}
+
+/// The second half: the geometry and the scene.
+pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> Outcome {
     let mut places = Places::new(&compiled.source, design);
     let is_error = |d: &&datum_core::Diagnostic| d.severity == Severity::Error;
     let title = design
         .file_name()
         .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or(name);
+        .unwrap_or_else(|| design.display().to_string());
     if compiled.diagnostics.iter().any(|d| is_error(&d)) {
         // `fn main` without an `emit` is a design just begun, not a broken one.
         let only_empty = compiled
@@ -208,12 +218,35 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
     }))
 }
 
-struct Compiled {
+pub(crate) struct Compiled {
     source: SourceMap,
     program: Program,
     diagnostics: Vec<datum_core::Diagnostic>,
     design: Option<Design>,
     emits: Vec<Emit>,
+}
+
+impl Compiled {
+    /// Every file the build depends on, absolute: what the loader read, and the STEP and STL
+    /// files the kernel will.
+    pub(crate) fn files(&self) -> Vec<PathBuf> {
+        let read = self.source.files.iter().map(|f| &f.path);
+        let imported = self.program.iter().filter_map(|item| match item {
+            Item::ImportGeometry(d) => Some(&d.path.node),
+            Item::ImportAssembly(d) => Some(&d.path.node),
+            _ => None,
+        });
+        let mut files: Vec<PathBuf> = read
+            .chain(imported)
+            .filter_map(|path| std::path::absolute(path).ok())
+            .map(|path| clean(&path))
+            // A missing one is an error of this build, not a file that could change.
+            .filter(|path| path.is_file())
+            .collect();
+        files.sort();
+        files.dedup();
+        files
+    }
 }
 
 struct Emit {
@@ -223,14 +256,13 @@ struct Emit {
 }
 
 /// The parameter panel's build: one part function run with the pinned arguments, as `datum
-/// configure` runs it. `Err` is a usage error (no such function, a bad `--set`).
-fn compile_function(
-    design: &Path,
-    name: &str,
-    function: &str,
-    sets: &[String],
-) -> Result<Compiled, String> {
-    let loaded = datum_core::module::load(design);
+/// configure` runs it. The panel checked the function and the pins when the user opened it, so
+/// what does not fit any more is an edit of the source, and an error like any other there.
+fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs) -> Compiled {
+    let loaded = match &args.wrapper {
+        Some(wrapper) => crate::configure::load_without(design, wrapper),
+        None => datum_core::module::load(design),
+    };
     let source = SourceMap::new(name, loaded.source.clone(), loaded.files.clone());
     let mut out = Compiled {
         source,
@@ -240,24 +272,17 @@ fn compile_function(
         emits: Vec::new(),
     };
     if loaded.has_errors() {
-        return Ok(out);
+        return out;
     }
-    let target = datum_core::configure::resolve_target(
-        &loaded.program,
-        &loaded.entry_imports,
-        Some(function),
-    )
-    .map_err(|e| format!("[{}] {}", e.code(), e.message()))?;
-    let model = datum_core::configure::discover_args(&loaded.program, &target.symbol)
-        .map_err(|e| format!("[{}] {}", e.code(), e.message()))?;
-    let mut pinned = BTreeMap::new();
-    for set in sets {
-        let (name, value) =
-            crate::parse_set(set, &model).map_err(|why| format!("[E0477] {why}"))?;
-        pinned.insert(name, value);
-    }
+    let (symbol, pinned) = match find_part(&loaded, function, &args.sets) {
+        Ok(found) => found,
+        Err(misfit) => {
+            out.diagnostics.push(misfit);
+            return out;
+        }
+    };
     // The evaluator recurses over the source; see `compile_input` for the big stack.
-    let run = || datum_core::eval::evaluate_for_configure(&loaded.program, &target.symbol, &pinned);
+    let run = || datum_core::eval::evaluate_for_configure(&loaded.program, &symbol, &pinned);
     let eval = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("datum-evaluate".into())
@@ -302,7 +327,51 @@ fn compile_function(
         None => {}
     }
     out.design = Some(eval.design);
-    Ok(out)
+    out
+}
+
+/// The part function's name in the flat program and its pinned arguments.
+fn find_part(
+    loaded: &LoadedModule,
+    function: &str,
+    sets: &[String],
+) -> Result<(String, BTreeMap<String, Quantity>), datum_core::Diagnostic> {
+    use datum_core::configure::{discover_args, resolve_target};
+    let nowhere = Span::new(0, 0);
+    let error = |message: String, span: Span, code: &str| {
+        datum_core::Diagnostic::error(message, span).with_code(code)
+    };
+    let target = resolve_target(&loaded.program, &loaded.entry_imports, Some(function))
+        .map_err(|e| error(gone(function), nowhere, e.code()))?;
+    let part = loaded.program.iter().find_map(|item| match item {
+        Item::Fn(f) if f.name.node == target.symbol => Some(f),
+        _ => None,
+    });
+    let model = discover_args(&loaded.program, &target.symbol).map_err(|e| match &e {
+        ConfigureError::FnNotFound { .. } => error(gone(function), nowhere, e.code()),
+        ConfigureError::NonTunableParam { param, .. }
+        | ConfigureError::NoConstructor { param, .. }
+        | ConfigureError::NonTunableField { param, .. } => {
+            let written = part.and_then(|f| f.params.iter().find(|p| p.name.node == *param));
+            let span = written.map(|p| p.span).or(part.map(|f| f.name.span));
+            error(e.message(), span.unwrap_or(nowhere), e.code())
+        }
+    })?;
+    let mut pinned = BTreeMap::new();
+    for set in sets {
+        let span = part.map_or(nowhere, |f| f.name.span);
+        let (name, value) =
+            crate::parse_set(set, &model).map_err(|why| error(why, span, "E0477"))?;
+        pinned.insert(name, value);
+    }
+    Ok((target.symbol, pinned))
+}
+
+fn gone(function: &str) -> String {
+    format!(
+        "the design has no function `{function}` to show alone. If it was renamed, open the \
+         design again with its new name"
+    )
 }
 
 /// The scene being put together.
