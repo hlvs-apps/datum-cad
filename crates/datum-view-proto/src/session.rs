@@ -637,7 +637,7 @@ impl Surface {
         match self {
             Surface::Plane { .. } => "plane".into(),
             Surface::Cylinder { radius, .. } => format!("cylinder Ø{:.2}", 2.0 * radius),
-            Surface::Cone { half_angle_deg, .. } => format!("cone {half_angle_deg:.1}°"),
+            Surface::Cone { half_angle_deg, .. } => format!("cone {:.1}°", half_angle_deg.abs()),
             Surface::Sphere { radius, .. } => format!("sphere Ø{:.2}", 2.0 * radius),
             Surface::Torus { minor_radius, .. } => format!("torus r{minor_radius:.2}"),
             Surface::Other { name } => name.clone(),

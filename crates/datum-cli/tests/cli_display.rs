@@ -973,6 +973,12 @@ fn lookup_prints_the_part_the_step_and_the_line() {
         off.contains("distance 1.0000 mm, to (0.0000, 5.0000, 2.0000)"),
         "{off}"
     );
+    // It narrows along its axis, for which the kernel has a negative angle.
+    let taper = "fn main() { process fdm; emit cone(8mm, 3mm, 12mm, datum_z()); }\n";
+    let taper = dir.write("taper.datum", taper);
+    let said = ok(&["lookup", &taper.to_string_lossy(), "--at", "2.75,0,6"]);
+    assert!(said.contains("cone, half angle 11.7683°"), "{said}");
+
     let inside = ok(&["lookup", &path, "--at", "20,10,2"]);
     assert!(inside.contains("in the material of `plate`"), "{inside}");
 

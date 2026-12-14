@@ -105,7 +105,7 @@ pub fn surface(s: &Surface) -> String {
         } => format!(
             "{}, half angle {}°, Ø{} mm at {}, axis {}",
             side(*internal, "conical bore wall", "cone"),
-            num(*half_angle_deg),
+            num(half_angle_deg.abs()),
             num(2.0 * radius),
             vec3(*origin),
             axis_line(*axis)
@@ -690,6 +690,15 @@ mod tests {
         assert_eq!(num(0.000004), "4.0e-6");
         assert_eq!(vec3([1e-16, -2.5, 1000.0]), "(0, -2.5, 1000)");
         assert_eq!(vec3([-1.0000000000000001e-7, 14.0, 0.0]), "(0, 14, 0)");
+        // Negative where it narrows along its axis.
+        let cone = Surface::Cone {
+            origin: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            radius: 8.0,
+            half_angle_deg: -22.5,
+            internal: false,
+        };
+        assert!(surface(&cone).contains("half angle 22.5°"));
     }
 
     #[test]

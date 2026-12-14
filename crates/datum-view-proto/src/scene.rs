@@ -134,6 +134,7 @@ pub enum Surface {
         origin: [f64; 3],
         axis: [f64; 3],
         radius: f64,
+        /// Negative where the cone narrows along `axis`. People are told it without the sign.
         half_angle_deg: f64,
         internal: bool,
     },
