@@ -19,6 +19,7 @@ mod messages;
 mod overlay;
 mod params;
 mod problems;
+mod remember;
 mod section;
 mod selection;
 mod status;
@@ -59,7 +60,7 @@ const NARROW: f32 = 900.0;
 /// A press and release longer than this, in seconds, is not a click any more.
 const CLICK: f64 = 0.8;
 
-/// Under this name the browser remembers what the user scrolls with.
+/// Under this name it is remembered what the user scrolls with.
 const SCROLLING: &str = "datum-scrolling";
 
 /// The app, the same in the browser and natively.
@@ -200,7 +201,7 @@ impl ViewerApp {
             view.attach_gpu(gpu.clone());
         }
         let mut app = Self::with(Link::new(server, link::dial()), Box::new(view), instance());
-        let chosen = cc.storage.and_then(|s| s.get_string(SCROLLING));
+        let chosen = remember::get(cc, SCROLLING);
         for (how, name, _) in overlay::SCROLLING {
             if chosen.as_deref() == Some(name) {
                 app.scroll_with(how);
@@ -1238,8 +1239,8 @@ impl eframe::App for ViewerApp {
         let chosen = overlay::SCROLLING
             .iter()
             .find(|(how, ..)| *how == self.scrolling);
-        if let (Some(storage), Some((_, name, _))) = (frame.storage_mut(), chosen) {
-            storage.set_string(SCROLLING, (*name).to_owned());
+        if let Some((_, name, _)) = chosen {
+            remember::set(frame, SCROLLING, name);
         }
     }
 }
