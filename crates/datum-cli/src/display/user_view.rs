@@ -188,9 +188,9 @@ pub(crate) fn moments(message: &ViewerMessage) -> Vec<(Moment, u64, Option<&View
         out.push((Moment::Send, m.view.generation, Some(&m.view)));
     }
     for (i, d) in m.measurements.iter().enumerate() {
-        // One of an earlier session is of a build nobody has any more.
-        let shown = d.generation == 0 || out.iter().any(|(_, build, _)| *build == d.generation);
-        if !shown {
+        // One of an earlier session is of a build nobody has any more, and a size has no line.
+        let drawn = d.generation > 0 && !d.line.is_empty();
+        if drawn && out.iter().all(|(_, build, _)| *build != d.generation) {
             out.push((Moment::Measured(i), d.generation, d.view.as_ref()));
         }
     }
