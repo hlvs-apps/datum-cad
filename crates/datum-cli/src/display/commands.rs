@@ -9,8 +9,8 @@ use datum_view_proto::{ColorBy, Diagnostic, QueryError, SectionPlane};
 
 use super::build::{build, compile, construct, BuildArgs, Built, Outcome};
 use super::protocol::{
-    Ask, Legend, RenderSpec, Reply, SavedBody, BODIES_FILE, DIAGNOSTICS_FILE, SCENE_FILE,
-    SOURCES_FILE, SUMMARY_FILE,
+    Ask, Legend, RenderSpec, Reply, SavedBody, BODIES_FILE, DIAGNOSTICS_FILE, MISSING_FILE,
+    SCENE_FILE, SOURCES_FILE, SUMMARY_FILE,
 };
 use super::query::Exact;
 use super::{
@@ -140,6 +140,7 @@ fn save(mut built: Built, dir: &Path) -> Result<(), Failed> {
     let scene = datum_view_proto::encode_scene(&built.scene)
         .map_err(|e| usage(format!("internal: {e}")))?;
     write(&dir.join(BODIES_FILE), &json(&saved)?)?;
+    write(&dir.join(MISSING_FILE), &json(&built.missing)?)?;
     write(&dir.join(SCENE_FILE), &scene)?;
     write(&dir.join(SUMMARY_FILE), &json(&built.summary)?)?;
     datum_core::ride_assembly::note("display: write the shapes and the scene", started);

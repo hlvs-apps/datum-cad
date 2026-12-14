@@ -39,6 +39,8 @@ pub const SUMMARY_FILE: &str = "summary.json";
 pub const DIAGNOSTICS_FILE: &str = "diagnostics.json";
 /// A list of [`SavedBody`]s.
 pub const BODIES_FILE: &str = "bodies.json";
+/// A list of what is [`Missing`].
+pub const MISSING_FILE: &str = "missing.json";
 
 /// What a good build reports besides its scene.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -63,6 +65,17 @@ pub struct SavedBody {
     pub faces: [u32; 2],
     /// Likewise its edges.
     pub edges: [u32; 2],
+}
+
+/// Something the design has and the scene has not; the build's warnings say why. A group's
+/// faces are then not the whole group.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Missing {
+    /// The part at this node was built, but could not be meshed.
+    Part(u32),
+    /// The bolts, nuts and springs of the assembly at this node could not be placed.
+    Hardware(u32),
 }
 
 /// A question to the query child.
@@ -110,7 +123,7 @@ pub struct Legend {
     pub ambiguous: bool,
     /// Everything that can be seen, biggest first.
     pub entries: Vec<LegendEntry>,
-    /// Parts that are hidden, or behind others in every view.
+    /// Parts that are hidden, behind others in every view, or [`Missing`].
     pub not_visible: Vec<String>,
 }
 
