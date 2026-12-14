@@ -28,6 +28,7 @@ namespace datum_occt {
 // the complete definition is included where they are defined / called).
 struct ImportResult;
 struct MateResult;
+struct FaceIndex;  // a shape's face map, in shim.cpp
 
 // Where the faces of one arena shape come from, recorded by the operation that built it
 // while its OCCT builder is alive (the builder holds the history, and dies with the call).
@@ -40,9 +41,11 @@ struct FaceHist {
     Unknown = 0,  // no history (an import, a read-back shape, a failed recording)
     New = 1,      // every face was made by the operation
     Same = 2,     // the faces of `of`, in its order (a move, a mirror)
-    Shared = 3,   // every face IS a face of an operand (a compound, a piece of one); which
-                  // one is looked up when asked, so grouping shapes stays free
+    Shared = 3,   // every face IS a face of an operand (a compound); which one is looked up
+                  // when asked, so grouping shapes stays free
     Table = 4,    // per face, the operand face it was taken over from, or made here
+    Piece = 5,    // every face IS a face of `of`, a compound this was taken out of; looked up
+                  // when asked
   };
   struct Sources {
     std::vector<std::size_t> operands;
@@ -54,6 +57,9 @@ struct FaceHist {
   Kind kind = Unknown;
   std::size_t of = 0;
   std::unique_ptr<Sources> sources;
+  // This shape's own face map, kept once a piece of it was looked up: a compound may have
+  // thousands of pieces, and each has only a few of its faces.
+  mutable std::shared_ptr<const FaceIndex> index;
 
   static FaceHist made() {
     FaceHist h;
@@ -64,6 +70,12 @@ struct FaceHist {
     FaceHist h;
     h.kind = Same;
     h.of = operand;
+    return h;
+  }
+  static FaceHist piece(std::size_t whole) {
+    FaceHist h;
+    h.kind = Piece;
+    h.of = whole;
     return h;
   }
   static FaceHist shared(std::vector<std::size_t> operands) {
@@ -121,9 +133,10 @@ struct OcctCtx {
   // Append `s` to the arena and return its (generation-tagged) handle. Without `hist` the
   // shape's faces have no known history.
   std::size_t push(const TopoDS_Shape& s, FaceHist hist = FaceHist());
-  // The face history of `h`: the kind (`FaceHist::Kind`), its operands and, for a `Shared`
-  // (looked up here) or `Table` one, two numbers per face: the operand's position and the
-  // face's position in that operand, or 0xFFFFFFFF twice for a face made by the operation.
+  // The face history of `h`: the kind (`FaceHist::Kind`; a `Shared` or `Piece` one is looked
+  // up here and told as a `Table`), its operands and, for a `Table`, two numbers per face: the
+  // operand's position and the face's position in that operand, or 0xFFFFFFFF twice for a face
+  // made by the operation.
   std::uint8_t face_history(std::size_t h, rust::Vec<std::size_t>& operands,
                             rust::Vec<std::uint32_t>& faces) const;
   // The number of faces of `h` (the size of its face map).

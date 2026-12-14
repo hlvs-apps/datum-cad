@@ -714,8 +714,9 @@ fn compose<B: GeometryBackend + ?Sized>(
         steps: vec![ROOT],
         at: BTreeMap::new(),
     };
-    // The tables entered so far, each entry of them placed once.
-    type Entries = Option<(Arc<OriginTable>, Vec<Option<Entered>>)>;
+    // The tables entered so far, each entry of them placed once. Only those on the way to a
+    // face of this node: a union's table is entered for every one of its members.
+    type Entries = Option<(Arc<OriginTable>, BTreeMap<u32, Entered>)>;
     let mut entered: BTreeMap<(Handle, ShapeId, Link), Entries> = BTreeMap::new();
     let mut faces = Vec::with_capacity(found.len());
     for f in found {
@@ -734,8 +735,7 @@ fn compose<B: GeometryBackend + ?Sized>(
         let entries = entered.entry((h, other, link)).or_insert_with(|| {
             let store = backend.origin_store()?;
             let table = store.table(design, other, h)?.clone();
-            let mut placed = vec![None; table.steps.len()];
-            placed[0] = Some(match link {
+            let top = match link {
                 Link::Own => Entered::At(0),
                 Link::Part => Entered::Above(other),
                 Link::Input { input, copy } => Entered::At(out.child(RelStep {
@@ -743,21 +743,23 @@ fn compose<B: GeometryBackend + ?Sized>(
                     input,
                     copy,
                 })),
-            });
-            Some((table, placed))
+            };
+            Some((table, BTreeMap::from([(0, top)])))
         });
         let maker = entries.as_mut().and_then(|(table, placed)| {
             let &(step, exact) = table.faces.get(face as usize)?;
             // Up to an entry placed before (the first one always is), then down again.
             let mut way = Vec::new();
-            let mut at = step as usize;
-            while placed[at].is_none() {
+            let mut at = step;
+            let mut here = loop {
+                if let Some(&here) = placed.get(&at) {
+                    break here;
+                }
                 way.push(at);
-                at = table.steps[at].parent as usize;
-            }
-            let mut here = placed[at]?;
+                at = table.steps[at as usize].parent;
+            };
             for i in way.into_iter().rev() {
-                let s = table.steps[i];
+                let s = table.steps[i as usize];
                 here = match here {
                     Entered::At(parent) => Entered::At(out.child(RelStep { parent, ..s })),
                     Entered::Above(above) => {
@@ -770,7 +772,7 @@ fn compose<B: GeometryBackend + ?Sized>(
                     }
                     Entered::Lost => Entered::Lost,
                 };
-                placed[i] = Some(here);
+                placed.insert(i, here);
             }
             match here {
                 Entered::At(entry) => Some((entry, exact)),

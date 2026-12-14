@@ -1371,6 +1371,60 @@ fn parts_that_share_shapes_have_true_origins_on_every_path() {
     assert!(held * 10 > exact * 8, "{held} of {exact}");
 }
 
+/// What this thread spent so far: unlike the clock on the wall, no other test slows it.
+fn cpu_time() -> std::time::Duration {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `t` is a valid place for the one result the call writes.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    assert_eq!(status, 0);
+    std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+// Value: protects=opening a big machine the cache holds stays quick: asking every part costs
+// what its own faces cost, not what the whole machine has; fails_when=a part taken out of a
+// union that was read back walks all faces or the whole table of the union; why_new=2000 parts
+// took a minute; seam=none; no_claim=the time of anything else
+#[test]
+fn asking_every_part_of_a_union_read_back_walks_the_union_once() {
+    let design = source(
+        "fn main() { process fdm;
+         let xs = [move(box(8mm, 8mm, 8mm), i * 10mm, 0mm, 0mm) for i in 0..1500];
+         emit union(..xs); }",
+    );
+    let root = emitted(&design);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let on_the_cache = || {
+        let mut b = backend(false, false, Some(dir.path()));
+        // The union is worth keeping, its boxes are not.
+        b.set_geom_cache_min_build(std::time::Duration::from_millis(2));
+        b
+    };
+    lower(&design, &mut on_the_cache(), root);
+    let mut b = on_the_cache();
+    let (h, placed) = lower_shape_to(&design, &mut b, root).expect("lowers");
+    let stats = b.geom_cache_stats();
+    assert_eq!((stats.hits, stats.misses), (1, 0), "{stats:?}");
+
+    let started = cpu_time();
+    let walks = 5;
+    for _ in 0..walks {
+        assert_eq!(b.face_count(h).expect("faces"), 9000);
+    }
+    let one_walk = (cpu_time() - started) / walks;
+    let started = cpu_time();
+    for &(part, h) in placed.iter().filter(|(id, _)| *id != root) {
+        for o in origins(&design, &mut b, part, h) {
+            assert_eq!(show(&design, &o), "move_ > box_");
+        }
+    }
+    let asked = cpu_time() - started;
+    eprintln!("{asked:?} for all parts, {one_walk:?} for one walk");
+    assert!(asked < one_walk * 300, "{asked:?}, one walk {one_walk:?}");
+}
+
 // Value: protects=origins go with their shapes when the arena releases them, so a shape in a
 // reused slot never answers with the released one's; fails_when=the record outlives the shape;
 // why_new=new; seam=none; no_claim=none
