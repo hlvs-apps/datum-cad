@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.27.0.0] - 2026-12-14
+
+### Added
+
+- `datum assembly` now finds ways in that need a turn. When no part can leave
+  along a mate axis, it looks for a path with turns and bends for a single part
+  or for a group fastened together. A pivot, slide or rail in the way may be
+  opened meanwhile and closed again. Every stretch of the path is proven clear,
+  not only sampled, and the mounting instructions list the poses to follow.
+- A printed screw that cannot leave straight or sideways may lean over once its
+  thread is clear. The instructions give the poses.
+- The carry, which brings a closing member home on its guides, now accepts
+  guides that are fastened together or have parts resting on them, such as two
+  legs with a bottom plate. They go in as one pre-assembled unit.
+- A guide that narrows inside a loaded coil through a full lead-in of up to 45°
+  can now be proven, with the coils kept centered within 0.1 mm of their axes.
+  The instructions say so. The 228-part Hochhaus-Verschalung with chamfered
+  legs now gets a complete verified order (exit 0). With square steps it stays
+  INDETERMINATE.
+- A spring machine can be emitted off its end stops, such as a yoke lifted to
+  check the clearances there, and still be proven mountable. datum verifies the
+  order where the parts really go together: in another emitted pose of the same
+  machine, or with the slide set back to its stop. The report names that pose and
+  the instructions end with the move from it. A `reference(…)` part drawn
+  differently for the two poses is named when nothing checks the move past it.
+  Before, `datum verify` ended with exit 3 and `datum export` wrote nothing
+  without `--allow-indeterminate`.
+
+### Changed
+
+- A part that can slide or turn out is no longer reported as trapped. A part
+  with no way out still fails with NO-ORDER (exit 1), and the message says
+  whether the search for a path found nothing or reached its work limit. That
+  search adds a few seconds to a design with a trapped part, up to about half a
+  minute for parts with many curved faces.
+
 ## [0.26.0.0] - 2026-12-11
 
 ### Added

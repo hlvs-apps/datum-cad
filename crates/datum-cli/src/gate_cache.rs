@@ -65,7 +65,7 @@ use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 5;
+pub const CACHE_FORMAT_VERSION: u32 = 6;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -258,6 +258,10 @@ struct OrderRec {
     /// An L-shaped withdrawal's first leg per member (axis, length), `f64::to_bits`.
     withdrawal_pre: Vec<Option<([u64; 3], u64)>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fastener_paths: Vec<FastenerPathRec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rigid_paths: Vec<RigidPathRec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spring_steps: Vec<SpringStepRec>,
     /// The pre-assembled groups (members in pre-assembly order, axis `f64::to_bits`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -265,6 +269,46 @@ struct OrderRec {
     /// The carries ([`datum_core::insertion::Carry`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     carries: Vec<CarryRec>,
+    /// The pose the parts are put together in ([`datum_core::mounting_pose::MountingPose`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mounting_pose: Option<MountingPoseRec>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MountingPoseRec {
+    emitted: Option<usize>,
+    joint: usize,
+    at: u64,
+    to: u64,
+    member: usize,
+    direction: [u64; 3],
+    redrawn: Vec<usize>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FastenerPathRec {
+    member: usize,
+    pivot: [u64; 3],
+    axis: [u64; 3],
+    poses: Vec<([u64; 3], u64)>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RigidPathRec {
+    member: usize,
+    pivot: [u64; 3],
+    threaded_lead: bool,
+    joints: Vec<PathJointRec>,
+    poses: Vec<([u64; 3], [u64; 3], [u64; 2])>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PathJointRec {
+    members: Vec<usize>,
+    connector: usize,
+    angular: bool,
+    axis: [u64; 3],
+    origin: [u64; 3],
 }
 
 /// One carry; its stroke `f64::to_bits` like [`LineRec::margin`].
@@ -274,6 +318,11 @@ struct CarryRec {
     carriers: Vec<usize>,
     stroke: u64,
     threads: Vec<(usize, usize)>,
+    /// Carrier groups in pre-assembly order. Older records have one unit per guide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    carrier_groups: Vec<Vec<usize>>,
+    #[serde(default)]
+    center_coils: bool,
 }
 
 fn is_zero(x: &u8) -> bool {
@@ -518,6 +567,62 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         carriers: c.carriers.clone(),
                         stroke: c.stroke.to_bits(),
                         threads: c.threads.clone(),
+                        carrier_groups: c.carrier_groups.clone(),
+                        center_coils: c.center_coils,
+                    })
+                    .collect(),
+                mounting_pose: o.mounting_pose.as_ref().map(|p| MountingPoseRec {
+                    emitted: p.emitted,
+                    joint: p.joint,
+                    at: p.at.to_bits(),
+                    to: p.to.to_bits(),
+                    member: p.member,
+                    direction: vec_bits(p.direction),
+                    redrawn: p.redrawn.clone(),
+                }),
+                rigid_paths: o
+                    .rigid_paths
+                    .iter()
+                    .map(|(&member, path)| RigidPathRec {
+                        member,
+                        pivot: vec_bits(path.pivot),
+                        threaded_lead: path.threaded_lead,
+                        joints: path
+                            .joints
+                            .iter()
+                            .map(|j| PathJointRec {
+                                members: j.members.clone(),
+                                connector: j.connector,
+                                angular: j.angular,
+                                axis: vec_bits(j.axis),
+                                origin: vec_bits(j.origin),
+                            })
+                            .collect(),
+                        poses: path
+                            .poses
+                            .iter()
+                            .map(|p| {
+                                (
+                                    vec_bits(p.offset),
+                                    vec_bits(p.rotation),
+                                    p.joints.map(f64::to_bits),
+                                )
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                fastener_paths: o
+                    .fastener_paths
+                    .iter()
+                    .map(|(&member, path)| FastenerPathRec {
+                        member,
+                        pivot: vec_bits(path.pivot),
+                        axis: vec_bits(path.axis),
+                        poses: path
+                            .poses
+                            .iter()
+                            .map(|p| (vec_bits(p.offset), p.angle.to_bits()))
+                            .collect(),
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -574,6 +679,13 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
     }
     let mut orders = Vec::with_capacity(e.orders.len());
     for o in e.orders {
+        // A path's poses carry a coordinate for each of its joints.
+        if o.rigid_paths
+            .iter()
+            .any(|p| p.joints.len() > datum_core::insertion::MAX_PATH_JOINTS)
+        {
+            return None;
+        }
         let outcome = match o.outcome {
             0 => OrderOutcome::Ordered,
             1 => OrderOutcome::Blocked,
@@ -655,6 +767,75 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         carriers: c.carriers,
                         stroke: f64::from_bits(c.stroke),
                         threads: c.threads,
+                        carrier_groups: c.carrier_groups,
+                        center_coils: c.center_coils,
+                    })
+                    .collect(),
+                mounting_pose: o
+                    .mounting_pose
+                    .map(|p| datum_core::mounting_pose::MountingPose {
+                        emitted: p.emitted,
+                        joint: p.joint,
+                        at: f64::from_bits(p.at),
+                        to: f64::from_bits(p.to),
+                        member: p.member,
+                        direction: vec_of_bits(p.direction),
+                        redrawn: p.redrawn,
+                    }),
+                rigid_paths: o
+                    .rigid_paths
+                    .into_iter()
+                    .map(|path| {
+                        (
+                            path.member,
+                            datum_core::insertion::RigidPath {
+                                pivot: vec_of_bits(path.pivot),
+                                threaded_lead: path.threaded_lead,
+                                joints: path
+                                    .joints
+                                    .into_iter()
+                                    .map(|j| datum_core::insertion::PathJoint {
+                                        members: j.members,
+                                        connector: j.connector,
+                                        angular: j.angular,
+                                        axis: vec_of_bits(j.axis),
+                                        origin: vec_of_bits(j.origin),
+                                    })
+                                    .collect(),
+                                poses: path
+                                    .poses
+                                    .into_iter()
+                                    .map(|(offset, rotation, joint)| {
+                                        datum_core::insertion::RigidWaypoint {
+                                            offset: vec_of_bits(offset),
+                                            rotation: vec_of_bits(rotation),
+                                            joints: joint.map(f64::from_bits),
+                                        }
+                                    })
+                                    .collect(),
+                            },
+                        )
+                    })
+                    .collect(),
+                fastener_paths: o
+                    .fastener_paths
+                    .into_iter()
+                    .map(|path| {
+                        (
+                            path.member,
+                            datum_core::insertion::FastenerPath {
+                                pivot: vec_of_bits(path.pivot),
+                                axis: vec_of_bits(path.axis),
+                                poses: path
+                                    .poses
+                                    .into_iter()
+                                    .map(|(offset, angle)| datum_core::insertion::FastenerPose {
+                                        offset: vec_of_bits(offset),
+                                        angle: f64::from_bits(angle),
+                                    })
+                                    .collect(),
+                            },
+                        )
                     })
                     .collect(),
                 withdrawal_pre: o
@@ -1098,7 +1279,48 @@ mod tests {
                         carriers: vec![2, 3],
                         stroke: tight,
                         threads: vec![(2, 0), (3, 1)],
+                        carrier_groups: vec![vec![2, 4], vec![3]],
+                        center_coils: true,
                     }],
+                    mounting_pose: Some(datum_core::mounting_pose::MountingPose {
+                        emitted: Some(1),
+                        joint: 4,
+                        at: -0.0,
+                        to: tight,
+                        member: 2,
+                        direction: [0.0, tight, -1.0],
+                        redrawn: vec![5],
+                    }),
+                    rigid_paths: std::collections::BTreeMap::from([(
+                        1,
+                        datum_core::insertion::RigidPath {
+                            pivot: [0.0, tight, 3.0],
+                            threaded_lead: false,
+                            joints: vec![datum_core::insertion::PathJoint {
+                                members: vec![4],
+                                connector: 1,
+                                angular: true,
+                                axis: [0.0, 0.0, 1.0],
+                                origin: [2.0, 5.0, 0.0],
+                            }],
+                            poses: vec![datum_core::insertion::RigidWaypoint {
+                                offset: [1.0, 0.0, 0.0],
+                                rotation: [0.0, tight, 0.0],
+                                joints: [0.25, 0.0],
+                            }],
+                        },
+                    )]),
+                    fastener_paths: std::collections::BTreeMap::from([(
+                        2,
+                        datum_core::insertion::FastenerPath {
+                            pivot: [0.0, tight, 0.0],
+                            axis: [0.0, 0.0, 1.0],
+                            poses: vec![datum_core::insertion::FastenerPose {
+                                offset: [0.0, 10.0, 0.0],
+                                angle: 0.25,
+                            }],
+                        },
+                    )]),
                     withdrawal_pre: vec![
                         None,
                         Some(([0.0, 1.0, 0.0], 16.5)),
@@ -1113,6 +1335,25 @@ mod tests {
         let json = serde_json::to_vec(&entry_of(&key, &v)).unwrap();
         let back = verdict_of(serde_json::from_slice(&json).unwrap()).unwrap();
         assert_eq!(back.orders[0].1.spring_steps, v.orders[0].1.spring_steps);
+        assert_eq!(
+            back.orders[0].1.fastener_paths,
+            v.orders[0].1.fastener_paths
+        );
+        assert_eq!(back.orders[0].1.rigid_paths, v.orders[0].1.rigid_paths);
+        assert_eq!(back.orders[0].1.mounting_pose, v.orders[0].1.mounting_pose);
+        // A path with more joints than its poses have coordinates is no entry.
+        let mut damaged: Entry = serde_json::from_slice(&json).unwrap();
+        let joints = &mut damaged.orders[0].rigid_paths[0].joints;
+        while joints.len() <= datum_core::insertion::MAX_PATH_JOINTS {
+            joints.push(PathJointRec {
+                members: vec![1],
+                connector: 1,
+                angular: false,
+                axis: [0; 3],
+                origin: [0; 3],
+            });
+        }
+        assert!(verdict_of(damaged).is_none());
         // NaN != NaN, so compare every float bit for bit
         let bits = |o: &InsertionOrder| {
             let w: Vec<Option<[u64; 3]>> = o

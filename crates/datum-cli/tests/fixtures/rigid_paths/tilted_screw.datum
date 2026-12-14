@@ -1,0 +1,30 @@
+// Once its thread is clear the screw stands in a low collar under a roof. It leans over,
+// rises past the collar and leaves through the open side.
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let slab = move(box(40mm, 24mm, 12mm), -39mm, 0mm, 0mm);
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 6mm), 1, 0, 0, 180deg), -20mm, 12mm, 12mm);
+    let collar = move(box(20mm, 24mm, 3.1mm), -30mm, 0mm, 11.9mm);
+    let pocket = move(box(14mm, 12mm, 6mm), -27mm, 6mm, 12mm);
+    let wall = move(box(3mm, 24mm, 32mm), -33mm, 0mm, 11.9mm);
+    let roof = move(box(16mm, 24mm, 3mm), -33mm, 0mm, 33mm);
+    let base = cut(cut(fuse(box(48mm, 24mm, 4mm), post, pin, slab, collar, wall, roof), pocket), hole);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 9mm), 11mm, datum_z()), 0mm, 0mm, -11mm), thread);
+    screw(hole, thread);
+    let bore = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), bore);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let deck = move(marker, 44mm, 12mm, 36mm);
+    let top = move(marker, 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, bore);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(a, b, coil, spring_rod(rod, 0.7mm));
+    emit assembly(base, bolt, cap);
+}

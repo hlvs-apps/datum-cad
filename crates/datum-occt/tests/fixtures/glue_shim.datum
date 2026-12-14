@@ -1,7 +1,7 @@
 // glue_shim.datum — a withdrawal must never pass THROUGH material between two samples.
 //
-// A 0.5 mm shim glued on a 1 mm sheet, under a roof held by a post (all one ground). The
-// shim is trapped: up hits the roof, down passes through the sheet. Both are thin-body
+// A 0.5 mm shim glued on a 1 mm sheet, under a roof held by a post (all one ground). A
+// lateral path stays open. Up hits the roof and down passes through the sheet. Both are thin-body
 // cases a 2 mm sample step can miss: the sheet band (1.5 mm of travel) is caught by the
 // near-seat resampling of a both-ways withdrawal; a THICK roof (`roof_h: 10mm` at
 // `roof_z: 6mm`, the tests' text replacement) holds the shim wholly INSIDE it at every

@@ -289,8 +289,9 @@ fn glue_order_fixtures(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (frames, corners)
 }
 
-/// The glue shim under a thin and a thick roof (trapped either way — the thick one is
-/// where a nested pose must not be taken for a clear one).
+/// The glue shim under a thin and a thick roof. Neither way along its mate axis is open (the
+/// thick roof is where a nested pose must not be taken for a clear one): it slides in from
+/// the side.
 fn shim_fixtures(dir: &Path) -> Vec<PathBuf> {
     vec![
         fixture_variant(dir, "glue_shim.datum", "shim_thin_roof", &[]),
@@ -453,11 +454,13 @@ fn the_verdict_does_not_depend_on_glue_operand_or_declaration_order() {
         }
     }
     for path in shim_fixtures(&dir) {
-        let (code, lines) = verdict(&path);
-        assert_eq!(code, Some(1), "{}: {lines:?}", path.display());
+        // (Straight up or down it would pass through material: only the path from the side is
+        // an order.)
+        let (code, out, _, _) = assemble(&path, false);
+        assert_eq!(code, Some(0), "{}:\n{out}", path.display());
         assert!(
-            lines.iter().any(|l| l.starts_with("NO-ORDER: ")),
-            "{}: the trapped shim was ordered: {lines:?}",
+            out.contains("ORDERED: ") && out.contains("Guide `shim` through these poses"),
+            "{}: the shim's way in from the side was missed:\n{out}",
             path.display()
         );
     }

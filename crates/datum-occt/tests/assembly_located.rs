@@ -500,10 +500,10 @@ fn a_part_leaves_along_whichever_of_its_connectors_axes_is_clear() {
     }
 }
 
-/// Trying every direction never invents a path: with a second wall closing the corner the
-/// bracket collides along both directions of both of its mate axes — still trapped.
+/// A second wall closes both mate axes. The bracket can still slide sideways
+/// to the open end of the channel. The fallback must record that path.
 #[test]
-fn a_part_blocked_both_ways_along_every_mate_axis_is_still_trapped() {
+fn a_bracket_with_blocked_mate_axes_can_leave_through_an_open_end() {
     let src = swapped(
         &fixture("glue_corner.datum"),
         &[(
@@ -512,11 +512,12 @@ fn a_part_blocked_both_ways_along_every_mate_axis_is_still_trapped() {
         )],
     );
     let order = order_both_searches(&src);
-    assert_eq!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
-    assert_eq!(order.blocked, vec![1]);
+    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+    let path = &order.rigid_paths[&1];
+    assert!(path.poses.last().unwrap().offset[1].abs() > 20.0);
 }
 
-/// A 0.5 mm shim glued on a 1 mm sheet, under a roof: trapped. Down passes THROUGH the
+/// A 0.5 mm shim glued on a 1 mm sheet, under a roof, can only be placed sideways. Down passes through the
 /// sheet within 1.5 mm of travel — under the 2 mm sample step, caught by the near-seat
 /// resampling. Under a THICK roof every sample that reaches it holds the shim wholly
 /// INSIDE the roof — caught by the boolean because the kernel separation of a nested pair is
@@ -536,9 +537,14 @@ fn a_thin_part_never_passes_through_material_between_two_samples() {
         let order = order_both_searches(&src);
         assert_eq!(
             order.outcome,
-            OrderOutcome::Blocked,
+            OrderOutcome::Ordered,
             "{what}: {}",
             order.detail
+        );
+        let path = &order.rigid_paths[&1];
+        assert!(
+            path.poses.iter().all(|p| p.offset[2].abs() < 1e-8),
+            "{what}: {path:?}"
         );
     }
 }

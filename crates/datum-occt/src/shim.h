@@ -607,6 +607,11 @@ struct OcctCtx {
                               double tolerance, double& area, double& offset) const;
   // `const` (measurement batches): reads the arena and `member` only.
   rust::Vec<double> cylindrical_spans(std::size_t member, double nominal_radius, bool bore) const;
+  // The FULL-RING conical faces of `member` (a guide's lead-ins): 9 numbers each (the radius
+  // at the low and at the high axial limit, the axis' crossing of Z = 0 in x and y, the axis,
+  // the two axial limits). A trimmed cone face is not reported. `const` (measurement
+  // batches): reads the arena and `member` only.
+  rust::Vec<double> conical_spans(std::size_t member, double nominal_radius, bool bore) const;
   // Volume of a single solid (M5 mass objective). Finite and non-negative. `const`
   // (measurement batches): reads the arena and the shape only.
   double volume(std::size_t h) const;

@@ -1,0 +1,34 @@
+// `key` sits in an L-shaped channel of `case` (along +X, then out at +Y). On `base` a wall
+// stands before the channel's mouth and a peg of it reaches into the channel, so the key can
+// only go in on the bench.
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let wall = move(box(14mm, 2mm, 10mm), -14mm, 18.3mm, 0mm);
+    let peg = move(box(3.6mm, 2.8mm, 4.6mm), -7.1mm, 9.1mm, 2.9mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin, wall, peg, move(box(15mm, 24mm, 3mm), -14mm, 0mm, 0mm));
+    let block = move(box(12mm, 12mm, 6mm), -13mm, 6mm, 3mm);
+    let along = move(box(7.7mm, 3.4mm, 3.4mm), -11.2mm, 8.8mm, 4.3mm);
+    let mouth = move(box(3.7mm, 12mm, 3.4mm), -7.2mm, 8.8mm, 4.3mm);
+    let peg_hole = move(box(3.7mm, 3.4mm, 3mm), -7.2mm, 8.8mm, 2.5mm);
+    let case = cut(cut(cut(block, along), mouth), peg_hole);
+    let key = move(box(3mm, 3mm, 3mm), -11mm, 9mm, 4.5mm);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let deck = move(marker, 44mm, 12mm, 36mm);
+    let top = move(marker, 44mm, 12mm, 0mm);
+    let spot = move(marker, -9.5mm, 10.5mm, 4mm);
+    let foot = move(marker, -6.5mm, 12mm, 3mm);
+    glue(provide(base.case, Seat { d: 1mm }, foot), provide(case.foot, Seat { d: 1mm }, foot));
+    glue(provide(case.key, Seat { d: 1mm }, spot), provide(key.seat, Seat { d: 1mm }, spot));
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(a, b, coil, spring_rod(rod, 0.7mm));
+    emit assembly(base, case, key, cap);
+}

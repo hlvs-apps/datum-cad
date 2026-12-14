@@ -40,9 +40,12 @@ pub(crate) fn order(
             withdrawals,
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            fastener_paths: Default::default(),
+            rigid_paths: Default::default(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
+            mounting_pose: None,
         },
         Err(d) => InsertionOrder {
             outcome: if d.severity == Severity::Error {
@@ -57,9 +60,12 @@ pub(crate) fn order(
             withdrawals: Vec::new(),
             maneuvers: Vec::new(),
             withdrawal_pre: Vec::new(),
+            fastener_paths: Default::default(),
+            rigid_paths: Default::default(),
             spring_steps: Vec::new(),
             subassemblies: Vec::new(),
             carries: Vec::new(),
+            mounting_pose: None,
         },
     }
 }

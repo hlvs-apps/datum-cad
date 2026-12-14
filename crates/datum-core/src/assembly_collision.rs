@@ -612,6 +612,8 @@ pub(crate) struct SpringHardware {
     pub span: Span,
     /// Which member carries this geometry when its pose is a rigid invariant.
     pub owner: Option<usize>,
+    /// The two members it fastens: it is there only while both are.
+    pub members: [usize; 2],
     pub handle: Result<Handle, String>,
 }
 
@@ -649,6 +651,7 @@ pub(crate) fn spring_hardware(
             name: fastener.name,
             span: connector.span,
             owner: located.then_some(edge.a),
+            members: [edge.a, edge.b],
             handle,
         });
     }
@@ -662,6 +665,7 @@ pub(crate) fn spring_hardware(
             name: nut.name,
             span: connector.span,
             owner: Some(nut.site.panel),
+            members: [nut.site.panel, nut.site.part],
             handle,
         });
     }

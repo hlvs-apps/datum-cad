@@ -1070,6 +1070,25 @@ pub(super) struct Transition<'a> {
 }
 
 impl Scene<'_> {
+    /// Enclosures of the active springs along a withdrawal that changes orientation.
+    pub(crate) fn departure_spring_bounds(&self, present: &[bool]) -> Vec<BBox> {
+        let coils = self
+            .springs
+            .iter()
+            .filter(|s| Self::installed(s, present))
+            .map(|s| s.envelope.bounds(&s.pose.mount_frames[0]));
+        let others = self.general.iter().filter_map(|s| {
+            if s.installed(present) {
+                Some(s.body.bounds)
+            } else if let Mount::Leaf(_, leaf) = s.mount {
+                present[s.pose.members.a].then_some(leaf.bounds)
+            } else {
+                None
+            }
+        });
+        coils.chain(others).collect()
+    }
+
     /// The second leg of a non-closing withdrawal starts at its first
     /// bend. Every active spring stays in its seated pose during this leg.
     pub(crate) fn check_departure(
