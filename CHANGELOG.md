@@ -4,6 +4,43 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- A printer calibration can be measured against the plain ISO 68-1 thread:
+  `basis = "iso"` on a printer of `datum-printer.toml` (a missing key is
+  `pretuned`, so every existing calibration keeps its meaning and builds the
+  same geometry). On the ISO basis the screw is the basic external profile and
+  the hole is cut by the basic profile with its crest flat on D1, so a pair of
+  clearance 0 has no flank gap; a clearance moves the flanks as before.
+- `printed_thread_iso` / `printed_thread_hole_iso` build that thread with an
+  explicit clearance and are never calibrated. `datum calibrate coupon --basis
+  iso` writes a coupon of them (default: the basis of the project's default
+  printer; ISO center +0.05 mm), its ladder lines record `basis=…`, and `datum
+  calibrate record` refuses to record a coupon into a printer of the other
+  basis (exit 2).
+- `--printed-threads` on `build`, `export` (also `--target fusion`), `assembly`
+  and `fusion-push` writes the printed thread geometry into STEP and Fusion
+  files.
+
+### Changed
+
+- STEP files (`build -o`, every part's and assembled machine's STEP of
+  `export`, `assembly -o`) now carry every printed thread as the ISO 68-1 basic
+  thread of clearance 0, not datum's pretuned thread with the printer's
+  clearance: a STEP may be machined, and a printer's fit is not the part's.
+  STL and 3MF are unchanged byte for byte, and every check still runs on the
+  printed geometry. Each STEP's report line says which thread it carries. On
+  the Hochhaus-Verschalung all 42 STL and both 3MF stay byte-identical; 25
+  threaded parts and both machine STEPs change, an M8+ screw of clearance 0
+  already is the ISO thread.
+- The Fusion export turns a printed thread into Fusion's own thread: a plain
+  cylinder or a D1 bore with a modeled ISO Metric profile thread feature
+  (`M6x1`, class 6g / 6H; size and class editable in Fusion). The datum check
+  compares it by its parameters and the body with the thread not modeled.
+  Exports without printed threads are byte-identical to before.
+
 ## [0.27.0.0] - 2026-12-14
 
 ### Added

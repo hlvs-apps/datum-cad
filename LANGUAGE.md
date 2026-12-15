@@ -1419,6 +1419,8 @@ All take **positional arguments only**.
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
+| `printed_thread_iso(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
+| `printed_thread_hole_iso(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
@@ -1932,6 +1934,22 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   **Printer calibration.** A design built with a printer calibration ([§11.4](#114-printer-calibration-printed-threads))
   gives every call WITHOUT the 4th argument the clearance measured for its size, piece and print
   orientation; a written 4th argument (also `0mm`) always wins.
+  **ISO basis: `printed_thread_iso(d, pitch, length[, c])` / `printed_thread_hole_iso(d, pitch,
+  depth[, c])`.** The same builders on the ISO 68-1 BASIC thread instead of the tested one: the
+  screw the basic external profile at scale 1 (crest `d`, root rounded down to `d3`), the hole cut
+  by the basic profile at scale 1 (root `D = d`, its crest FLAT on the minor diameter `D1 = d −
+  1.0825 P`, where the flank meets the screw's root arc) — a screw and a hole of clearance 0 have
+  NO flank gap. `c` (default `0mm`) moves each piece's flanks `c` along their normal exactly as
+  above (`2c` radially). The size, pitch, `|c| ≤ P/4` and engagement rules are the same (`E0499`,
+  the engagement of an ISO pair of clearance 0 is `5/8 H`). These calls name their basis and are
+  never calibrated (a printer calibrated on the ISO basis builds the plain calls on it,
+  [§11.4](#114-printer-calibration-printed-threads)); a coupon of an ISO-basis printer uses them.
+  Example: `printed_thread_iso(6mm, 1mm, 10mm, 0.05mm)`.
+  **CAD exchange files.** Whatever the source says, a STEP (`build -o x.step`, every STEP of
+  `export`, `assembly -o`) and the Fusion export carry the ISO basic thread of clearance 0 by
+  default — the printer's fit is not the part's, and a STEP may be machined — STL and 3MF always
+  the printed geometry; `--printed-threads` writes the printed geometry into STEP / Fusion too
+  ([§11.4](#114-printer-calibration-printed-threads)). Every check runs on the printed geometry.
 - **`union` combines** solids into one anonymous `Solid` as a **compound** of separable members
   (they stay distinct — many bodies, many colors); **`fuse` welds** solids into ONE connected body
   (one solid, one color). **`assembly` composes** members into a hierarchical `Part` whose member
@@ -4034,6 +4052,30 @@ coupon measured, so every printed thread of a design uses it without a 4th argum
   with, and says so in its `E0499`.
 - **Without a calibration** (no `datum-printer.toml` above the design) every printed thread is
   datum's tested thread, exactly as before.
+- **The basis** of a printer: `basis = "pretuned"` (also when the key is missing — every
+  calibration written before it keeps its meaning, byte for byte) — its clearances change datum's
+  tested thread, the 4th argument of `printed_thread`; or `basis = "iso"` — they change the ISO
+  68-1 BASIC thread (`printed_thread_iso`, [§8.1](#81-geometry-builders): clearance 0 has no flank
+  gap), and a plain call it calibrates is built on the ISO basis. A size it never measured stays
+  datum's tested thread (`W0711`). Another word is `E0711`. One printer holds one basis: its values
+  are judged on it (`E0711` for a value its builders refuse), and a coupon is only recorded into a
+  printer of its own basis.
+- **CAD exchange files carry the ISO thread.** The calibration (and datum's pretuned scaling)
+  belongs to a printer, not to the part: a STEP — `datum build -o x.step`, every STEP of `datum
+  export` (each part's and each assembled machine's), `datum assembly -o` — carries every printed
+  thread as the ISO 68-1 basic thread of clearance 0, and the Fusion export (`datum export
+  --target fusion`) as Fusion's own ISO thread: the plain cylinder on `d` (a screw) or bore on `D1`
+  (a hole) with a modeled `ThreadFeature` (ISO Metric profile, `M<d>x<p>`, class 6g / 6H, the
+  face's full length; size and class editable in Fusion). The Fusion check measures each body with
+  its threads NOT modeled against datum's plain build and checks every thread's designation, class
+  and count (a modeled thread is compared by its parameters, never by its helix). A thread under a
+  `mirror` (left-hand) or whose place cannot be traced keeps its plain cylinder / bore (`W0914`).
+  STL and 3MF — what is printed — always carry the printed geometry, byte for byte as before, and
+  every check (obligations, assembly, mechanism) runs on it. `--printed-threads` (`build`,
+  `export`, `assembly`, `fusion-push`) writes the PRINTED geometry (pretuned + calibration) into
+  STEP and Fusion instead — Fusion then builds the printed helix solid, no thread feature, checked
+  by geometry; `datum fusion-push` refuses an export made the other way (exit `2`). Each STEP's
+  report line says which (`ISO 68-1 threads` / `printed threads`).
 - **The file** (TOML, every error `E0711` with a caret into it; written by datum, sorted by printer
   and size):
 
@@ -4073,7 +4115,11 @@ default = "neu"
   print orientation = the number of DOTS on one end face (1 standing, 2 lying). A step the builders
   refuse is left out with a `note:` (a printed M6 screw looser than +0.008 mm does not engage the
   tested hole). The legend is printed and heads the file, with one machine-readable line per size,
-  piece and orientation (`// datum-coupon M8x1.25 hole lying 1=-0.1mm 2=-0.05mm …`). Print it with
+  piece and orientation (`// datum-coupon M8x1.25 hole lying basis=pretuned 1=-0.1mm 2=-0.05mm …`;
+  a line without `basis=` is pretuned). `--basis iso|pretuned` chooses what the clearances change
+  (default: the basis of the default printer of the calibration above the coupon, else
+  `pretuned`); an ISO coupon calls `printed_thread_iso` / `printed_thread_hole_iso` and its
+  default center is `+0.05mm` (its clearance 0 has no flank gap). Print it with
   `datum build coupon.datum -o coupon.stl` (every piece in its print orientation; the coupon proves
   no two pieces touch) or `datum export coupon.datum -o dir` (each piece alone). `-o` must be a
   `.datum` file and is only overwritten when it is a coupon datum wrote (first line `// datum
@@ -4092,7 +4138,9 @@ default = "neu"
   today) and `note` (default the marks) are set. The file is `--file`, else the nearest
   `datum-printer.toml` walking up from the working directory, else a new one beside the project's
   `datum.toml` (else in the working directory). The printer is `--printer`, else `[printer] default`
-  of datum.toml, else the file's only printer; with several and none named it is refused. The file
+  of datum.toml, else the file's only printer; with several and none named it is refused. A coupon
+  is recorded only into a printer of its own basis (a new printer, or one without a measured
+  size, takes the coupon's); another basis is refused, exit `2`. The file
   is rewritten sorted (comments are not kept) and only when it reads back; marks the coupon does not
   have, a broken file or a bad id are refused, exit `2`, the file unchanged. A best piece at a
   ladder's end prints a `note:` (the right value may lie beyond it). One size per call:

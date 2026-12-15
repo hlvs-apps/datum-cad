@@ -1135,7 +1135,10 @@ printer) — every measured size belongs to a printer: `[[printer.<id>.thread]]`
 "0.05mm" cannot be built: `printed_thread`: a printed M6 x 1 screw (clearance 0.05 mm) in its
 printed hole does not engage … `` / `` … the size M6 x 1 is listed twice for printer `neu` `` /
 `` … the M6 x 1 entry measures nothing: give `screw` and / or `hole` `` / `` … `measured_on` must
-be a date `YYYY-MM-DD` … `` / `` cannot read the printer calibration `…` ``. A printer id is a datum
+be a date `YYYY-MM-DD` … `` / `` [printer.neu] basis must be "pretuned" (…) or "iso" (…), found
+"metric" `` / `` cannot read the printer calibration `…` ``. A printer's `basis` (missing:
+`pretuned`) says what its clearances change — datum's tested thread or the ISO 68-1 basic thread
+(LANGUAGE.md §11.4) — and its values are judged on that basis. A printer id is a datum
 identifier (`neu`, `prusa_mk4`); a clearance is a STRING with its unit (`"-0.1mm"`), and every
 value must be one the thread builders accept (at most a quarter pitch, a printed screw from M6, a
 hole from M5, and engaging the tested partner — the `E0499` rules), so a calibration never makes
@@ -2569,6 +2572,16 @@ export although it depends on parameter `off`: its tool misses the base at expor
 applied (a change that makes it reach the base needs a re-export)``. **Fix:** none needed to
 export; re-export after changing those parameters, or build the feature unconditionally (`cut`
 with a tool that reaches the base).
+
+#### W0914 — a printed thread is exported without Fusion's thread feature (warning)
+Without `--printed-threads` the Fusion export turns every printed thread into its plain cylinder
+(a screw, on `d`) or bore (a hole, on `D1`) with Fusion's own ISO thread feature on it (LANGUAGE.md
+§11.4). A thread the lowering cannot place in its part — under a `mirror` (a mirrored right-hand
+thread is left-hand, which an ISO metric thread feature is not), or past the placement walk's
+budget — keeps its plain cylinder / bore with no thread feature. Message: ``this printed M6 x 1
+thread is exported as its plain bore without a thread feature: it lies under a `mirror` …``.
+**Fix:** build the mirrored part's thread after the mirror (call the builder in the mirrored
+frame), or export with `--printed-threads` to get the printed thread solid.
 
 #### E0910 — internal error in the parametric lowering
 The lowering could not carry an expression or a binding over into the model, or produced a model
@@ -4144,6 +4157,7 @@ a partial directory.
 
 | code | meaning | exit |
 |---|---|---|
+| E0517 | a STEP should carry the ISO 68-1 basic thread (LANGUAGE.md §11.4) but a printed thread's recorded construction is not its builder's, so it cannot be rewritten in place (a compiler bug, never a source error) — nothing is written (`build -o`, `export`, `assembly -o`). **Fix:** write the printed geometry with `--printed-threads`, and report it | 1 |
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
@@ -4343,7 +4357,7 @@ measured failure — not a false alarm.
   datum's own geometry build failing at the exported values (its `E04xx`, e.g. `E0422`), an
   underivable pose (`E0921`), a target that cannot build the model (`E0922`), `--strict` refused
   (`E0920`) or a failed write (`E0510`) → **1**, nothing written; else **0**. Warnings (`W0901`,
-  `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
+  `W0910`–`W0914`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
   `--strict` each is an `E0920` refusal. `W0960`–`W0962` (parameter descriptions) are warnings only,
   `--strict` included.
 - **`datum fusion-push SCRIPT`** — runs an export's scripts in cloud Fusion: **0** every script ran
