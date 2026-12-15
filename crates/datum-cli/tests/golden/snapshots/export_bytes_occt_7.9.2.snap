@@ -1,5 +1,6 @@
 ---
 source: crates/datum-cli/tests/cli_export_bytes_golden.rs
+assertion_line: 187
 ---
 OCCT 7.9.2
 bad_dfm_min_wall.datum  writes nothing, exit 1
@@ -167,10 +168,10 @@ interference_demo.datum  g2.step  142ff481484121e90b0d3b2f9aa9d25ed6c692c595d5c6
 interference_demo.datum  g2.stl  bc4f89363fc73706efaed40f24a3235753258c954d8b33c18c9f34f94fc33e1e
 interference_demo.datum  interference_demo.3mf  15fdc93b45a032e69441e6b954578b8170fc79926ff2ea877abe2d99d2db2c34
 lap_dovetail_block.datum  assembly.3mf  7ba26142a6e57b811017db3b1aeb812ee6e0048eed66fb325a02a5dd13468a11
-lap_dovetail_block.datum  assembly.step  1b9c198c8a03d279d040fbb0986ee7ffceac2002133c36874ad136949e504f8a
-lap_dovetail_block.datum  lower_half.step  c8e18f960f7723118b3e9449f3fdb623ce14a91b270864e77be65f02f05d6137
+lap_dovetail_block.datum  assembly.step  4bad79401812b8ee67edfd52e732591e282759ba0660ba841d12a6f0dd91742d
+lap_dovetail_block.datum  lower_half.step  5f33d252f8c0389cc1c40744d6d62b4731dc55aba2b87d95cadaa71c85ed62f4
 lap_dovetail_block.datum  lower_half.stl  781ef4f3f2c99aa9b46bce08192d1e10abb6cf3cb0bc788954f16142596e334f
-lap_dovetail_block.datum  schraube_1.step  1998974edb3347cf54796b614acdbcf8626ef7bc61882103eb3204dbb4f77200
+lap_dovetail_block.datum  schraube_1.step  8d235e73e223032060c1cc243ab735c3837c7849df227f887674c350019b7b84
 lap_dovetail_block.datum  schraube_1.stl  9eccd969e10a563c308bfc196cb2097027f4b41bbafb990a950b3013183e2959
 lap_dovetail_block.datum  upper_half.step  7eeac4e808f01b7357c8512f5a26c14f14f13e1552a4b9741c6256719bef2dcf
 lap_dovetail_block.datum  upper_half.stl  ebcc118b932ba4c5813162ace7c0c7016aae5d642a649031a09581cabcb1c52e

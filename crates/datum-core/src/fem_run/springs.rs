@@ -338,6 +338,7 @@ fn run_case(
                     fdm: Some(leaf.fdm),
                     laser_kerf: None,
                     print_up: leaf.up,
+                    printer: None,
                 },
                 Some((gauge, leaf.leaf.strain(delta))),
             )
@@ -377,6 +378,7 @@ fn run_case(
                     fdm: Some(mount.fdm),
                     laser_kerf: None,
                     print_up: c.print_up,
+                    printer: None,
                 },
                 None,
             )

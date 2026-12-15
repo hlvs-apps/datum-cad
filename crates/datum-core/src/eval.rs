@@ -65,6 +65,11 @@ pub const MAX_CALL_DEPTH: usize = 256;
 /// The maximum *expression nesting* depth (the stack-overflow guard).
 pub const MAX_EXPR_DEPTH: usize = 256;
 
+/// The most steps the print-orientation walk of calibrated printed threads takes over all
+/// deliverable parts ([`Evaluator::settle_thread_orientations`]); a thread it has not reached
+/// by then counts as untraceable (`W0713` where that matters).
+pub const ORIENTATION_WALK_BUDGET: usize = 1_000_000;
+
 /// The outcome of evaluation.
 #[derive(Debug, Default)]
 pub struct EvalResult {
@@ -178,10 +183,28 @@ pub fn evaluate_entry_with_overrides(
     program: &Program,
     overrides: &BTreeMap<String, Quantity>,
 ) -> EvalResult {
-    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
-    ev.overrides = overrides.clone();
-    ev.require_entry_main = true;
-    ev.run();
+    evaluate_entry_calibrated(program, overrides, &None)
+}
+
+/// [`evaluate_entry_with_overrides`] with the printer calibration `calibration`
+/// (LANGUAGE.md §11.4): every printed thread call without a clearance argument takes its
+/// clearance from it, for the print orientation the thread ends up in (a second run when that
+/// is not the one it was first built for, [`settled`]). `None` is exactly
+/// [`evaluate_entry_with_overrides`].
+pub fn evaluate_entry_calibrated(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+) -> EvalResult {
+    let ev = settled(|hints| {
+        let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+        ev.overrides = overrides.clone();
+        ev.require_entry_main = true;
+        ev.calibration = calibration.clone();
+        ev.thread_hints = hints;
+        ev.run();
+        ev
+    });
     EvalResult {
         design: ev.design,
         diagnostics: ev.diagnostics,
@@ -198,12 +221,18 @@ pub(crate) fn evaluate_call_overrides(
     program: &Program,
     overrides: &BTreeMap<String, Quantity>,
     call: Span,
+    calibration: &crate::calibration::Calibration,
 ) -> EvalResult {
-    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
-    ev.overrides = overrides.clone();
-    ev.override_call = Some(call);
-    ev.require_entry_main = true;
-    ev.run();
+    let ev = settled(|hints| {
+        let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+        ev.overrides = overrides.clone();
+        ev.override_call = Some(call);
+        ev.require_entry_main = true;
+        ev.calibration = calibration.clone();
+        ev.thread_hints = hints;
+        ev.run();
+        ev
+    });
     EvalResult {
         design: ev.design,
         diagnostics: ev.diagnostics,
@@ -271,7 +300,7 @@ pub fn evaluate_for_configure(
     fn_name: &str,
     pinned: &BTreeMap<String, Quantity>,
 ) -> ConfigureEval {
-    configure_eval(program, fn_name, pinned, None)
+    configure_eval(program, fn_name, pinned, None, &None)
 }
 
 /// [`evaluate_for_configure`] in the build's context: the function first sees the process
@@ -283,44 +312,99 @@ pub fn evaluate_for_configure_in_build(
     fn_name: &str,
     pinned: &BTreeMap<String, Quantity>,
 ) -> ConfigureEval {
-    configure_eval(program, fn_name, pinned, main_build_process(program))
+    evaluate_for_configure_in_build_calibrated(program, fn_name, pinned, &None)
+}
+
+/// [`evaluate_for_configure`] with the printer calibration `calibration` (LANGUAGE.md §11.4):
+/// its printed threads are built as the calibrated compile builds them.
+pub fn evaluate_for_configure_calibrated(
+    program: &Program,
+    fn_name: &str,
+    pinned: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+) -> ConfigureEval {
+    configure_eval(program, fn_name, pinned, None, calibration)
+}
+
+/// [`evaluate_for_configure_in_build`] with the printer calibration `calibration`.
+pub fn evaluate_for_configure_in_build_calibrated(
+    program: &Program,
+    fn_name: &str,
+    pinned: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+) -> ConfigureEval {
+    configure_eval(
+        program,
+        fn_name,
+        pinned,
+        main_build_process(program, calibration),
+        calibration,
+    )
 }
 
 fn configure_eval(
     program: &Program,
     fn_name: &str,
     pinned: &BTreeMap<String, Quantity>,
-    build_process: Option<(String, BTreeMap<String, Quantity>)>,
+    build_process: Option<(String, BTreeMap<String, Quantity>, Vec<String>)>,
+    calibration: &crate::calibration::Calibration,
 ) -> ConfigureEval {
-    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
-    ev.prov_active = true;
-    if let Some((process, settings)) = build_process {
-        ev.default_process = Some(process.clone());
-        ev.design.manufacturing.default_process = Some(process);
-        ev.design.manufacturing.default_settings = settings;
-    }
-    ev.seed_imports();
-    let root = ev.run_configure(fn_name, pinned);
-    // The post-run checks judge the function as plain configure does: `main` may still give a
-    // part its own `.process`, so the seeded build default must not decide them (E0499).
-    let seeded = (
-        ev.default_process.take(),
-        ev.design.manufacturing.default_process.take(),
-    );
-    if !ev.aborted {
-        let roots: Vec<ShapeId> = root.into_iter().collect();
-        ev.check_printed_thread_processes(&roots, true);
-        if !ev.aborted {
-            ev.check_screw_engagement();
+    let mut root = None;
+    let ev = settled(|hints| {
+        let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+        ev.prov_active = true;
+        ev.calibration = calibration.clone();
+        ev.thread_hints = hints;
+        if let Some((process, settings, printers)) = build_process.clone() {
+            ev.default_process = Some(process.clone());
+            ev.design.manufacturing.default_process = Some(process);
+            ev.design.manufacturing.default_settings = settings;
+            ev.design.manufacturing.printers = printers;
         }
-    }
-    (ev.default_process, ev.design.manufacturing.default_process) = seeded;
+        ev.seed_imports();
+        root = ev.run_configure(fn_name, pinned);
+        // The post-run checks judge the function as plain configure does: `main` may still give
+        // a part its own `.process`, so the seeded build default must not decide them (E0499).
+        let seeded = (
+            ev.default_process.take(),
+            ev.design.manufacturing.default_process.take(),
+        );
+        ev.direct_run_checks(root);
+        (ev.default_process, ev.design.manufacturing.default_process) = seeded;
+        ev
+    });
     ConfigureEval {
         design: ev.design,
         root,
         diagnostics: ev.diagnostics,
         resolved_args: ev.resolved_args,
     }
+}
+
+/// Run an evaluation (`run`, from the printers and print orientations its printed threads
+/// are built for) and, when its calibrated threads are printed by another printer or in
+/// another orientation than they were built for ([`Evaluator::settle_thread_orientations`]),
+/// run it AGAIN with what it found — the evaluator is deterministic, so the second run builds
+/// the same threads in the same order. A second run that still finds another one (a clearance
+/// that changed what the design builds) is `E0712`. Without a calibration (or without such a
+/// thread) this is exactly one run.
+fn settled<'a>(mut run: impl FnMut(Vec<ThreadHint>) -> Evaluator<'a>) -> Evaluator<'a> {
+    let first = run(Vec::new());
+    let Some((hints, _)) = first.thread_rerun.clone() else {
+        return first;
+    };
+    drop(first);
+    let mut second = run(hints);
+    if let Some((_, span)) = second.thread_rerun.take() {
+        second.fatal(
+            "the printer or print orientation of this printed thread did not settle: built for \
+             the one it is printed with, the design changed so that it is printed with another \
+             — give its clearance as the 4th argument",
+            span,
+            "E0712",
+        );
+    }
+    second
 }
 
 /// The result of a PARAMETRIC evaluation ([`evaluate_entry_point`]): the design (its
@@ -386,10 +470,13 @@ pub(crate) struct EntrySpec {
     /// The direct run's build default process and its settings block — `fn main`'s
     /// `process …;` as the ordinary compile ends with it — seeded before the function
     /// runs, so its settings reads see what the build's do.
-    pub build_process: Option<(String, BTreeMap<String, Quantity>)>,
+    /// With the printers its settings name ([`crate::ir::Manufacturing::printers`]).
+    pub build_process: Option<(String, BTreeMap<String, Quantity>, Vec<String>)>,
     /// `Some(names)`: only these parameters (rows — `hub`, `c.tb`) are parameters of the
     /// export; every other one is held at its value (a constant). `None`: every one.
     pub only: Option<std::collections::BTreeSet<String>>,
+    /// The printer calibration the build uses (LANGUAGE.md §11.4); `None`: tested threads.
+    pub calibration: crate::calibration::Calibration,
 }
 
 /// The build default process (and its settings block) `fn main` ends with: an ordinary
@@ -397,19 +484,28 @@ pub(crate) struct EntrySpec {
 /// evaluate). What a part function run directly is seeded with ([`EntrySpec::build_process`]).
 pub(crate) fn main_build_process(
     program: &Program,
-) -> Option<(String, BTreeMap<String, Quantity>)> {
+    calibration: &crate::calibration::Calibration,
+) -> Option<(String, BTreeMap<String, Quantity>, Vec<String>)> {
     if !program
         .iter()
         .any(|i| matches!(i, Item::Fn(f) if f.name.node == "main"))
     {
         return None;
     }
-    let r = evaluate(program);
-    if r.has_errors() {
+    // An ordinary evaluation (entry-optional), with the calibration its `printer:` reads.
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.calibration = calibration.clone();
+    ev.run();
+    if ev
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == crate::diag::Severity::Error)
+    {
         return None;
     }
-    let m = r.design.manufacturing;
-    m.default_process.map(|p| (p, m.default_settings))
+    let m = ev.design.manufacturing;
+    m.default_process
+        .map(|p| (p, m.default_settings, m.printers))
 }
 
 /// Evaluate the part function a parametric compile exports ([`EntrySpec`]) — with the
@@ -440,47 +536,49 @@ pub(crate) fn evaluate_entry_point(
     } else {
         DEFAULT_FUEL
     };
-    let mut ev = Evaluator::new(program, fuel);
-    if track {
-        ev.param = Some(ParamState::new(&spec.symbol));
-    }
-    let (ret, root) = if let Some(call) = spec.call {
-        ev.entry = Some(spec.clone());
-        ev.require_entry_main = true;
-        ev.run();
-        if !ev.aborted && ev.entry_value.is_none() {
-            ev.fatal(
-                format!(
-                    "the emitted call of `{}` never ran: `fn main` returned before its `emit`",
-                    unmangle_name(&spec.symbol)
-                ),
-                call,
-                "E0473",
-            );
+    let mut out: (Option<Value>, Option<ShapeId>) = (None, None);
+    let mut ev = settled(|hints| {
+        let mut ev = Evaluator::new(program, fuel);
+        if track {
+            ev.param = Some(ParamState::new(&spec.symbol));
         }
-        let ret = ev.entry_value.take();
-        let root = ret.as_ref().and_then(Value::as_shape);
-        (ret, root)
-    } else {
-        ev.param_live = true;
-        if let Some((process, settings)) = &spec.build_process {
-            ev.default_process = Some(process.clone());
-            ev.design.manufacturing.default_process = Some(process.clone());
-            ev.design.manufacturing.default_settings = settings.clone();
-        }
-        ev.seed_imports();
-        ev.entry_only = spec.only.clone();
-        let ret = ev.run_parametric(&spec.symbol, &spec.pinned, &spec.set);
-        let root = ret.as_ref().and_then(Value::as_shape);
-        if !ev.aborted {
-            let roots: Vec<ShapeId> = root.into_iter().collect();
-            ev.check_printed_thread_processes(&roots, true);
-            if !ev.aborted {
-                ev.check_screw_engagement();
+        ev.calibration = spec.calibration.clone();
+        ev.thread_hints = hints;
+        out = if let Some(call) = spec.call {
+            ev.entry = Some(spec.clone());
+            ev.require_entry_main = true;
+            ev.run();
+            if !ev.aborted && ev.thread_rerun.is_none() && ev.entry_value.is_none() {
+                ev.fatal(
+                    format!(
+                        "the emitted call of `{}` never ran: `fn main` returned before its `emit`",
+                        unmangle_name(&spec.symbol)
+                    ),
+                    call,
+                    "E0473",
+                );
             }
-        }
-        (ret, root)
-    };
+            let ret = ev.entry_value.take();
+            let root = ret.as_ref().and_then(Value::as_shape);
+            (ret, root)
+        } else {
+            ev.param_live = true;
+            if let Some((process, settings, printers)) = &spec.build_process {
+                ev.default_process = Some(process.clone());
+                ev.design.manufacturing.default_process = Some(process.clone());
+                ev.design.manufacturing.default_settings = settings.clone();
+                ev.design.manufacturing.printers = printers.clone();
+            }
+            ev.seed_imports();
+            ev.entry_only = spec.only.clone();
+            let ret = ev.run_parametric(&spec.symbol, &spec.pinned, &spec.set);
+            let root = ret.as_ref().and_then(Value::as_shape);
+            ev.direct_run_checks(root);
+            (ret, root)
+        };
+        ev
+    });
+    let (ret, root) = out;
     let mut returned = Vec::new();
     let mut stack: Vec<&Value> = ret.iter().collect();
     while let Some(v) = stack.pop() {
@@ -588,11 +686,7 @@ fn material_along_axis(
             spans.push((z0 - grow, z1 + grow));
         };
         if let Some(t) = threads.get(&id).and_then(|&i| design.threads.get(i)) {
-            let kind = match t.kind {
-                crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
-                crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
-            };
-            let r = crate::printed_thread::radii(kind, t.d, t.pitch).major;
+            let r = crate::printed_thread::feature_radii(t).major;
             let z0 = if t.kind == crate::ir::ThreadKind::Hole {
                 -t.pitch
             } else {
@@ -1123,6 +1217,49 @@ struct Evaluator<'a> {
     /// Restricts [`Self::overrides`] to the one call of `fn main` at this span
     /// ([`evaluate_call_overrides`]); `None`: every eligible call (the optimizer's rule).
     override_call: Option<Span>,
+    /// The PRINTER CALIBRATION (LANGUAGE.md §11.4): a `printed_thread` /
+    /// `printed_thread_hole` call without a clearance argument takes its clearance from it.
+    /// `None` (every evaluation without one): datum's tested threads, exactly as before.
+    calibration: crate::calibration::Calibration,
+    /// The printer and print orientation each printed thread is BUILT for, by its index in
+    /// [`Design::threads`] (missing: the default printer, standing) — what the first run
+    /// found ([`Self::settle_thread_orientations`]) when a re-run builds them again
+    /// ([`settled`]).
+    thread_hints: Vec<ThreadHint>,
+    /// How each printed thread got its clearance, by its index in [`Design::threads`].
+    thread_uses: Vec<ThreadUse>,
+    /// Set after `main` when a calibrated thread is printed by another printer or in another
+    /// orientation than it was built for, with another clearance there: every thread's hint
+    /// for the re-run, and the first such thread's call (for an `E0712` when the re-run does
+    /// not settle).
+    thread_rerun: Option<(Vec<ThreadHint>, Span)>,
+    /// The (printer, piece, size) triples already warned about as not calibrated (`W0711`,
+    /// once each).
+    uncalibrated_warned: std::collections::BTreeSet<(Option<usize>, u8, u64, u64)>,
+}
+
+/// What a printed thread without a clearance argument is built for (LANGUAGE.md §11.4): the
+/// PRINTER that prints it (an index into the calibration's printers; `None`: no printer —
+/// datum's tested thread) and its PRINT ORIENTATION.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadHint {
+    printer: Option<usize>,
+    orientation: crate::calibration::Orientation,
+}
+
+/// How a printed thread feature got its clearance ([`Evaluator::thread_uses`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ThreadUse {
+    /// Written by the call (the 4th argument), or built without a calibration: never decided
+    /// again.
+    Fixed,
+    /// From the printer calibration (no 4th argument), built for `built_for`; `measured`:
+    /// the printer's measured value (else datum's tested thread: that printer did not
+    /// measure the size and piece, or there is no printer).
+    Calibrated {
+        built_for: ThreadHint,
+        measured: bool,
+    },
 }
 
 /// A non-recoverable evaluation failure (the carried diagnostic was already
@@ -1200,6 +1337,11 @@ impl<'a> Evaluator<'a> {
             entry_only: None,
             param_live: false,
             override_call: None,
+            calibration: None,
+            thread_hints: Vec::new(),
+            thread_uses: Vec::new(),
+            thread_rerun: None,
+            uncalibrated_warned: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1386,6 +1528,16 @@ impl<'a> Evaluator<'a> {
         }
         let roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
         self.check_printed_thread_processes(&roots, false);
+        if self.aborted {
+            return;
+        }
+        // Calibrated threads printed in another orientation than they were built for: the
+        // whole evaluation runs again ([`settled`]); nothing more to check on this run.
+        self.settle_thread_orientations(&roots);
+        if self.aborted || self.thread_rerun.is_some() {
+            return;
+        }
+        self.check_calibrated_pairs();
         if self.aborted {
             return;
         }
@@ -2199,6 +2351,46 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// The value of `fdm { printer: <id> }` (LANGUAGE.md §11.4): a printer of the printer
+    /// calibration, by id — its index in [`crate::ir::Manufacturing::printers`] (added when
+    /// first named). Not an id: `E0701`; no calibration, or none with that printer: `E0713`.
+    fn eval_printer_setting(&mut self, value: &Expr) -> EvalOut<usize> {
+        let Expr::Ident { name: id, span } = value else {
+            self.fatal(
+                "setting `printer` of `fdm` expects a printer id of `datum-printer.toml` (e.g. \
+                 `printer: neu`), found an expression",
+                value.span(),
+                "E0701",
+            );
+            return Err(Abort);
+        };
+        let known = match &self.calibration {
+            None => Err(format!(
+                "`printer: {id}` names a printer, but no printer calibration \
+                 (`datum-printer.toml`) governs this design: record one next to the design or \
+                 above it (`datum calibrate record --printer {id} …`)"
+            )),
+            Some(c) if c.index(id).is_none() => Err(format!(
+                "`printer: {id}`: {} has no printer `{id}` (it has {})",
+                c.describe_file(),
+                c.ids()
+            )),
+            Some(_) => Ok(()),
+        };
+        if let Err(msg) = known {
+            self.fatal(msg, *span, "E0713");
+            return Err(Abort);
+        }
+        let printers = &mut self.design.manufacturing.printers;
+        Ok(match printers.iter().position(|p| p == id) {
+            Some(i) => i,
+            None => {
+                printers.push(id.clone());
+                printers.len() - 1
+            }
+        })
+    }
+
     /// Evaluate and validate the fields of a process SETTINGS block / literal (W2)
     /// into canonical `name -> value` overrides: an unknown setting is `E0700`, a
     /// wrong type `E0701`, a value out of range `E0702`, a repeated field `E0703`.
@@ -2214,6 +2406,21 @@ impl<'a> Evaluator<'a> {
         };
         for fi in fields {
             let name = fi.name.node.as_str();
+            // `printer: neu` names a printer of the calibration (LANGUAGE.md §11.4): an id,
+            // never evaluated.
+            if name == crate::ir::PRINTER_SETTING && builtin == BuiltinProcess::Fdm {
+                if out.contains_key(name) {
+                    self.fatal(
+                        format!("setting `{}` is given more than once", name),
+                        fi.name.span,
+                        "E0703",
+                    );
+                    return Err(Abort);
+                }
+                let slot = self.eval_printer_setting(&fi.value)?;
+                out.insert(name.to_string(), Quantity::count(slot as f64));
+                continue;
+            }
             let v = self.eval_expr(&fi.value, scope)?;
             if out.contains_key(name) {
                 self.fatal(
@@ -2224,7 +2431,10 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
             let Some(spec) = builtin.setting(name) else {
-                let known: Vec<&str> = builtin.settings().iter().map(|s| s.name).collect();
+                let mut known: Vec<&str> = builtin.settings().iter().map(|s| s.name).collect();
+                if builtin == BuiltinProcess::Fdm {
+                    known.push(crate::ir::PRINTER_SETTING);
+                }
                 let msg = if known.is_empty() {
                     format!("process `{}` takes no settings, found `{}`", process, name)
                 } else {
@@ -2386,6 +2596,581 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// The checks after a DIRECT run of one function (`datum configure`, a parametric export
+    /// of a function `main` does not emit) on its returned `root`: the printed threads'
+    /// processes, their print orientations ([`Self::settle_thread_orientations`]) and the
+    /// printed screws' engagement — as [`Self::run`] does after `main`.
+    fn direct_run_checks(&mut self, root: Option<ShapeId>) {
+        if self.aborted {
+            return;
+        }
+        let roots: Vec<ShapeId> = root.into_iter().collect();
+        self.check_printed_thread_processes(&roots, true);
+        if self.aborted {
+            return;
+        }
+        self.settle_thread_orientations(&roots);
+        if self.aborted || self.thread_rerun.is_some() {
+            return;
+        }
+        self.check_calibrated_pairs();
+        if self.aborted {
+            return;
+        }
+        self.check_screw_engagement();
+    }
+
+    /// After the orientation pass ([`Self::settle_thread_orientations`]): the pair check of
+    /// every `screw(hole, thread)` whose screw or hole took its clearance from the printer
+    /// calibration — deferred from the call, where the clearance of the orientation the thread
+    /// ends up in was not known yet. The `E0499` names the calibration.
+    fn check_calibrated_pairs(&mut self) {
+        let mut out = Vec::new();
+        for s in &self.design.screws {
+            let calibrated =
+                [s.thread, s.hole]
+                    .iter()
+                    .find_map(|&i| match self.thread_uses.get(i) {
+                        Some(ThreadUse::Calibrated { built_for, .. }) => Some(built_for.printer),
+                        _ => None,
+                    });
+            let (Some(t), Some(h)) = (
+                self.design.threads.get(s.thread),
+                self.design.threads.get(s.hole),
+            ) else {
+                continue;
+            };
+            let Some(printer) = calibrated else {
+                continue;
+            };
+            let name = self.printer_name(printer);
+            if let Err(msg) = crate::printed_thread::validate_pair_of(
+                t.d,
+                t.pitch,
+                (t.basis, t.clearance),
+                (h.basis, h.clearance),
+            ) {
+                out.push(
+                    Diagnostic::error(
+                        format!(
+                            "{msg} (the printed clearances come from {name}: re-measure this size \
+                             on a coupon, or give one piece its clearance as the 4th argument)"
+                        ),
+                        s.span,
+                    )
+                    .with_code("E0499")
+                    .with_label(crate::diag::Label::new(t.span, "the printed screw"))
+                    .with_label(crate::diag::Label::new(h.span, "the printed hole")),
+                );
+            }
+        }
+        if !out.is_empty() {
+            self.diagnostics.extend(out);
+            self.aborted = true;
+        }
+    }
+
+    /// The hint a printed thread is built for when no re-run says otherwise: the DEFAULT
+    /// printer ([`crate::calibration::Printers::default`]), standing.
+    fn default_hint(&self) -> ThreadHint {
+        ThreadHint {
+            printer: self.calibration.as_ref().and_then(|c| c.default_index()),
+            orientation: crate::calibration::Orientation::Standing,
+        }
+    }
+
+    /// The clearance of a printed thread call WITHOUT a clearance argument (LANGUAGE.md
+    /// §11.4): the value of the printer it is built for, for its size and piece and the print
+    /// orientation it is built for ([`Self::thread_hints`]: the default printer, standing,
+    /// until the pass after `main` says otherwise). A size or piece that printer never
+    /// measured is the tested thread, warned once per printer and size (`W0711`); no printer
+    /// (none chosen) is the tested thread. No calibration: the tested thread, exactly as
+    /// before.
+    fn calibrated_clearance(
+        &mut self,
+        kind: crate::printed_thread::Kind,
+        d: f64,
+        p: f64,
+        span: Span,
+    ) -> (crate::printed_thread::Basis, f64, ThreadUse) {
+        use crate::calibration::{self as cal, Fit};
+        use crate::printed_thread::Basis;
+        let Some(printers) = self.calibration.clone() else {
+            return (Basis::Pretuned, 0.0, ThreadUse::Fixed);
+        };
+        let built_for = self
+            .thread_hints
+            .get(self.design.threads.len())
+            .copied()
+            .unwrap_or_else(|| self.default_hint());
+        let tested = ThreadUse::Calibrated {
+            built_for,
+            measured: false,
+        };
+        let Some(c) = built_for.printer.and_then(|i| printers.get(i)) else {
+            return (Basis::Pretuned, 0.0, tested);
+        };
+        match c.lookup(kind, d, p, built_for.orientation) {
+            Fit::Measured { clearance, .. } => (
+                c.basis,
+                clearance,
+                ThreadUse::Calibrated {
+                    built_for,
+                    measured: true,
+                },
+            ),
+            Fit::Tested => {
+                let piece = cal::piece_word(kind);
+                let key = (
+                    built_for.printer,
+                    u8::from(kind == crate::printed_thread::Kind::Hole),
+                    d.to_bits(),
+                    p.to_bits(),
+                );
+                if self.uncalibrated_warned.insert(key) {
+                    self.diagnostics.push(
+                        Diagnostic::warning(
+                            format!(
+                                "this printed {} {piece} is not in {} (its {piece}s: {}): it is \
+                                 datum's tested thread — measure the size on a coupon (`datum \
+                                 calibrate coupon --size {}`) to print it with this printer's fit",
+                                cal::format_size(d, p),
+                                c.describe(),
+                                c.sizes(kind),
+                                cal::size_arg(d, p)
+                            ),
+                            span,
+                        )
+                        .with_code("W0711"),
+                    );
+                }
+                (Basis::Pretuned, 0.0, tested)
+            }
+        }
+    }
+
+    /// `M6 x 1 screw standing` — a calibration value, for messages.
+    fn calibrated_piece(
+        &self,
+        kind: crate::printed_thread::Kind,
+        d: f64,
+        p: f64,
+        o: crate::calibration::Orientation,
+    ) -> String {
+        format!(
+            "{} {} {}",
+            crate::calibration::format_size(d, p),
+            crate::calibration::piece_word(kind),
+            o.word()
+        )
+    }
+
+    /// How messages name the calibration of printer `printer`.
+    fn printer_name(&self, printer: Option<usize>) -> String {
+        let cal = self.calibration.as_ref();
+        match (cal, printer.and_then(|i| cal.and_then(|c| c.get(i)))) {
+            (_, Some(p)) => p.describe(),
+            (Some(c), None) => format!("the printer calibration {}", c.describe_file()),
+            (None, None) => "the printer calibration".to_string(),
+        }
+    }
+
+    /// The printer the deliverable part `part` is printed by (LANGUAGE.md §11.4): the
+    /// `printer:` of its resolved `fdm` settings, else the default printer; and whether
+    /// its settings name one.
+    fn part_printer(
+        &self,
+        resolver: &crate::ir::ManufacturingResolver<'_>,
+        part: ShapeId,
+    ) -> (Option<usize>, bool) {
+        let named = resolver
+            .part(part)
+            .printer
+            .and_then(|i| self.design.manufacturing.printers.get(i))
+            .and_then(|id| self.calibration.as_ref().and_then(|c| c.index(id)));
+        match named {
+            Some(i) => (Some(i), true),
+            None => (self.default_hint().printer, false),
+        }
+    }
+
+    /// After `main` (after the configured function for `datum configure`): the PRINTER and the
+    /// PRINT ORIENTATION of every printed thread whose clearance the printer calibration gave
+    /// (LANGUAGE.md §11.4), where that may matter — its parts may name another printer than
+    /// the default one (`fdm { printer: … }`), or the printer measured its piece in one
+    /// orientation only, or in both with different values. Each deliverable part of `roots`
+    /// that holds the thread (a leaf member: its own modeling frame) is walked down to it,
+    /// composing every `rotate` / `mirror` / `circular_pattern` copy on the way; the thread's
+    /// axis (its builder `+Z`) against the part's resolved `print_up` is standing within 45°,
+    /// else lying ([`crate::calibration::Orientation::of`]); the part's printer is the
+    /// `printer:` of its resolved `fdm` settings, else the default printer.
+    ///
+    /// - A thread built for one printer and orientation (the default printer, standing: the
+    ///   first run) that is printed with another — a different printer, or a different
+    ///   clearance — asks for a RE-RUN ([`Self::thread_rerun`], [`settled`]): the evaluator
+    ///   is deterministic, so the re-run builds the same threads in the same order, each for
+    ///   what was found here. Nothing else is reported on this run.
+    /// - One thread printed in two parts with different clearances (standing in one, lying in
+    ///   the other; or by two printers) is `E0712` (it is one solid: build it once per part).
+    /// - A thread in a part that names no printer, when the calibration holds several and
+    ///   none is the default, is `E0714`.
+    /// - A thread printed in an orientation its printer did not measure takes the other
+    ///   orientation's value: `W0712` (once per call, orientation and printer).
+    /// - A thread whose orientation cannot be traced (a degenerate `rotate` / `mirror`, or the
+    ///   walk's budget spent) while the two clearances differ keeps the one it was built
+    ///   with: `W0713`.
+    ///
+    /// The walk visits each (shape, rotation) once per part and stops after
+    /// [`ORIENTATION_WALK_BUDGET`] steps: bounded, deterministic (a `Vec` stack, `BTreeSet` /
+    /// `BTreeMap` lookups).
+    fn settle_thread_orientations(&mut self, roots: &[ShapeId]) {
+        use crate::assembly::Transform;
+        use crate::calibration::{describe_clearance, Clearances, Orientation};
+        use crate::ir::ShapeKind as K;
+        let Some(cal) = self.calibration.clone() else {
+            return;
+        };
+        let n = self.design.threads.len();
+        let default = self.default_hint();
+        // Whether a part may be printed by another printer than the default one: the design
+        // names printers, or the file holds several and none is the default.
+        let per_part = !self.design.manufacturing.printers.is_empty()
+            || (default.printer.is_none() && cal.profiles.len() > 1);
+        let kind_of = |t: &crate::ir::ThreadFeature| match t.kind {
+            crate::ir::ThreadKind::Screw => crate::printed_thread::Kind::Screw,
+            crate::ir::ThreadKind::Hole => crate::printed_thread::Kind::Hole,
+        };
+        // The measured clearances of a thread's piece on printer `printer`.
+        let measured = |printer: Option<usize>, t: &crate::ir::ThreadFeature| -> Clearances {
+            printer
+                .and_then(|i| cal.get(i))
+                .and_then(|c| c.fit(t.d, t.pitch))
+                .map(|f| *f.piece(kind_of(t)))
+                .unwrap_or_default()
+        };
+        // The basis and clearance a thread gets printed with `h` (the tested thread:
+        // pretuned, 0).
+        let value =
+            |h: ThreadHint, t: &crate::ir::ThreadFeature| -> (crate::printed_thread::Basis, f64) {
+                let basis = h
+                    .printer
+                    .and_then(|i| cal.get(i))
+                    .map_or(crate::printed_thread::Basis::Pretuned, |c| c.basis);
+                measured(h.printer, t)
+                    .resolve(h.orientation)
+                    .map_or((crate::printed_thread::Basis::Pretuned, 0.0), |(v, _)| {
+                        (basis, v)
+                    })
+            };
+        // The calibrated threads whose clearance may depend on their part, by shape.
+        let mut watched: BTreeMap<usize, usize> = BTreeMap::new();
+        for (k, t) in self.design.threads.iter().enumerate() {
+            if !matches!(self.thread_uses.get(k), Some(ThreadUse::Calibrated { .. })) {
+                continue;
+            }
+            let c = measured(default.printer, t);
+            if per_part || !(c.is_empty() || (c.standing.is_some() && c.standing == c.lying)) {
+                watched.insert(t.shape.0, k);
+            }
+        }
+        if watched.is_empty() {
+            return;
+        }
+        // The deliverables' parts: every root's leaf members (through `union`s).
+        let shapes = &self.design.shapes;
+        let mut parts: Vec<usize> = Vec::new();
+        let mut seen_part = vec![false; shapes.len()];
+        let mut stack: Vec<usize> = roots.iter().rev().map(|r| r.0).collect();
+        while let Some(i) = stack.pop() {
+            let Some(slot) = seen_part.get_mut(i) else {
+                continue;
+            };
+            if std::mem::replace(slot, true) {
+                continue;
+            }
+            match shapes.get(i) {
+                Some(s) if matches!(s.kind, K::Union) => {
+                    stack.extend(s.inputs.iter().rev().map(|x| x.0));
+                }
+                Some(_) => parts.push(i),
+                None => {}
+            }
+        }
+        let hint = |hints: &[ThreadHint], k: usize| hints.get(k).copied().unwrap_or(default);
+        // Per thread: each (printer, orientation) it is printed with, the first part printing
+        // it so, and whether that part names its printer; whether it was untraceable.
+        let mut found: Vec<Vec<(ThreadHint, usize, bool)>> = vec![Vec::new(); n];
+        let mut unknown = vec![false; n];
+        let resolver = self.design.manufacturing_resolver();
+        let mut budget = ORIENTATION_WALK_BUDGET;
+        let bits = |t: &Transform| -> [u64; 9] {
+            let r = t.rot;
+            [
+                r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2],
+            ]
+            .map(f64::to_bits)
+        };
+        let compose =
+            |a: Option<Transform>, b: Option<Transform>| a.zip(b).map(|(a, b)| a.compose(&b));
+        'parts: for &part in &parts {
+            let up = resolver.part(ShapeId(part)).print_up;
+            let (printer, named) = self.part_printer(&resolver, ShapeId(part));
+            let mut seen: std::collections::BTreeSet<(usize, Option<[u64; 9]>)> =
+                std::collections::BTreeSet::new();
+            let mut stack: Vec<(usize, Option<Transform>)> =
+                vec![(part, Some(Transform::IDENTITY))];
+            while let Some((id, rot)) = stack.pop() {
+                if budget == 0 {
+                    break 'parts;
+                }
+                budget -= 1;
+                if !seen.insert((id, rot.as_ref().map(bits))) {
+                    continue;
+                }
+                if let Some(&k) = watched.get(&id) {
+                    let orientation = match rot.and_then(|r| Orientation::of(r.z_axis(), up)) {
+                        Some(o) => o,
+                        None => {
+                            // Untraceable: it keeps the orientation it was built for.
+                            unknown[k] = true;
+                            hint(&self.thread_hints, k).orientation
+                        }
+                    };
+                    let h = ThreadHint {
+                        printer,
+                        orientation,
+                    };
+                    if !found[k].iter().any(|(x, ..)| *x == h) {
+                        found[k].push((h, part, named));
+                    }
+                    // A thread's own construction holds no other thread.
+                    continue;
+                }
+                let Some(shape) = shapes.get(id) else {
+                    continue;
+                };
+                let first = shape.inputs.first().map(|x| x.0);
+                match &shape.kind {
+                    K::Rotate { ax, ay, az, angle } => {
+                        let r = Transform::rotation(ax.value, ay.value, az.value, angle.value);
+                        if let Some(i) = first {
+                            stack.push((i, compose(rot, r)));
+                        }
+                    }
+                    K::Mirror { nx, ny, nz } => {
+                        let v = [nx.value, ny.value, nz.value];
+                        let len2 = v.iter().map(|c| c * c).sum::<f64>();
+                        let m = (len2.is_finite() && len2 > 1e-24).then(|| {
+                            let mut m = [[0.0; 3]; 3];
+                            for (r, row) in m.iter_mut().enumerate() {
+                                for (c, cell) in row.iter_mut().enumerate() {
+                                    let unit = if r == c { 1.0 } else { 0.0 };
+                                    *cell = unit - 2.0 * v[r] * v[c] / len2;
+                                }
+                            }
+                            Transform {
+                                rot: m,
+                                trans: [0.0; 3],
+                            }
+                        });
+                        if let Some(i) = first {
+                            stack.push((i, compose(rot, m)));
+                        }
+                    }
+                    K::CircularPattern { count, .. } => {
+                        // Copy `j` is turned `j · 2π / count` about the Z axis.
+                        let Some(i) = first else { continue };
+                        let c = count.value;
+                        if !(c.is_finite() && (1.0..=ORIENTATION_WALK_BUDGET as f64).contains(&c)) {
+                            stack.push((i, None));
+                            continue;
+                        }
+                        let copies = c.round().max(1.0) as usize;
+                        for j in (0..copies).rev() {
+                            let a = std::f64::consts::TAU * j as f64 / copies as f64;
+                            stack.push((i, compose(rot, Transform::rotation(0.0, 0.0, 1.0, a))));
+                        }
+                    }
+                    // `move` / `linear_pattern` translate; every other kind keeps its inputs'
+                    // frame (booleans, fillets, …).
+                    _ => stack.extend(shape.inputs.iter().rev().map(|x| (x.0, rot))),
+                }
+            }
+        }
+        if budget == 0 {
+            // Spent: a thread not reached cannot be told.
+            for &k in watched.values() {
+                if found[k].is_empty() {
+                    unknown[k] = true;
+                }
+            }
+        }
+        let mut hints: Vec<ThreadHint> = (0..n).map(|k| hint(&self.thread_hints, k)).collect();
+        let mut rerun: Option<Span> = None;
+        let mut warnings: Vec<Diagnostic> = Vec::new();
+        let mut errors: Vec<Diagnostic> = Vec::new();
+        let mut warned: std::collections::BTreeSet<(Span, Orientation, Option<usize>)> =
+            std::collections::BTreeSet::new();
+        let printer_id = |p: Option<usize>| -> String {
+            p.and_then(|i| cal.get(i))
+                .map(|c| format!("printer `{}`", c.id))
+                .unwrap_or_else(|| "no printer".to_string())
+        };
+        for &k in watched.values() {
+            let t = &self.design.threads[k];
+            let kind = kind_of(t);
+            let size = crate::calibration::format_size(t.d, t.pitch);
+            let piece = crate::calibration::piece_word(kind);
+            let combos = &found[k];
+            // A part that names no printer while the file holds several and none is the
+            // default: which one prints it is not said anywhere.
+            if let Some(&(_, p, _)) = combos.iter().find(|(h, ..)| h.printer.is_none()) {
+                if cal.profiles.len() > 1 {
+                    errors.push(
+                        Diagnostic::error(
+                            format!(
+                                "which printer prints this printed {size} {piece}? Its part names \
+                                 none, and {} holds several ({}) with no default: name it in \
+                                 the part (`part.process = fdm {{ printer: {} }};`) or the \
+                                 design (`process fdm {{ printer: {} }};`), pass `--printer`, or \
+                                 set `[printer] default` in datum.toml",
+                                cal.describe_file(),
+                                cal.ids(),
+                                cal.profiles[0].id,
+                                cal.profiles[0].id
+                            ),
+                            t.span,
+                        )
+                        .with_code("E0714")
+                        .with_label(crate::diag::Label::new(
+                            shapes[p].span,
+                            "printed in this part, which names no printer",
+                        )),
+                    );
+                    continue;
+                }
+            }
+            if let Some(&(h0, ..)) = combos.first() {
+                if combos.iter().any(|&(h, ..)| value(h, t) != value(h0, t)) {
+                    let one_printer = combos.iter().all(|(h, ..)| h.printer == h0.printer);
+                    let message = if one_printer {
+                        format!(
+                            "this printed {size} {piece} prints standing in one part and lying in \
+                             another, and {} gives the two orientations different clearances: it \
+                             is one solid, so build it once per part (call `{}` for each), or \
+                             give its clearance as the 4th argument",
+                            self.printer_name(h0.printer),
+                            kind.builtin()
+                        )
+                    } else {
+                        let mut on: Vec<String> = Vec::new();
+                        for (h, ..) in combos {
+                            let id = printer_id(h.printer);
+                            if !on.contains(&id) {
+                                on.push(id);
+                            }
+                        }
+                        format!(
+                            "this printed {size} {piece} is printed by {} in different parts, \
+                             whose calibrations give it different clearances: it is one solid, \
+                             so build it once per part (call `{}` for each), or give its \
+                             clearance as the 4th argument",
+                            on.join(" and "),
+                            kind.builtin()
+                        )
+                    };
+                    let mut e = Diagnostic::error(message, t.span).with_code("E0712");
+                    for &(h, p, _) in combos {
+                        let on = if one_printer {
+                            String::new()
+                        } else {
+                            format!(" on {}", printer_id(h.printer))
+                        };
+                        e = e.with_label(crate::diag::Label::new(
+                            shapes[p].span,
+                            format!(
+                                "it prints {}{on} in this part ({})",
+                                h.orientation.word(),
+                                describe_clearance(value(h, t).1)
+                            ),
+                        ));
+                    }
+                    errors.push(e);
+                    continue;
+                }
+                let built = hint(&self.thread_hints, k);
+                if value(h0, t) != (t.basis, t.clearance) || h0.printer != built.printer {
+                    rerun.get_or_insert(t.span);
+                }
+                hints[k] = h0;
+            }
+            for &(h, p, _) in combos {
+                let o = h.orientation;
+                let c = measured(h.printer, t);
+                if c.is_empty() || c.get(o).is_some() || !warned.insert((t.span, o, h.printer)) {
+                    continue;
+                }
+                let (v, measured_in) = c.resolve(o).unwrap_or((0.0, o.other()));
+                let name = self.printer_name(h.printer);
+                warnings.push(
+                    Diagnostic::warning(
+                        format!(
+                            "this printed {size} {piece} prints {}, but {name} measured {size} \
+                             {piece}s {} only: it takes that clearance ({}) — measure {} \
+                             {piece}s on a coupon to be sure",
+                            o.word(),
+                            measured_in.word(),
+                            describe_clearance(v),
+                            o.word()
+                        ),
+                        t.span,
+                    )
+                    .with_code("W0712")
+                    .with_label(crate::diag::Label::new(
+                        shapes[p].span,
+                        format!("printed {} in this part", o.word()),
+                    )),
+                );
+            }
+            let built = hint(&self.thread_hints, k);
+            let c = measured(built.printer, t);
+            let differs = c.standing.is_some() && c.lying.is_some() && c.standing != c.lying;
+            if unknown[k] && differs && warned.insert((t.span, built.orientation, built.printer)) {
+                let other = built.orientation.other();
+                warnings.push(
+                    Diagnostic::warning(
+                        format!(
+                            "cannot tell how this printed {size} {piece} lies on the bed (its \
+                             placement in the part cannot be traced): it takes the {} clearance \
+                             ({}) of {}, the {} one is {} — give the clearance as the 4th \
+                             argument to choose",
+                            built.orientation.word(),
+                            describe_clearance(t.clearance),
+                            self.printer_name(built.printer),
+                            other.word(),
+                            c.resolve(other)
+                                .map(|(v, _)| describe_clearance(v))
+                                .unwrap_or_default()
+                        ),
+                        t.span,
+                    )
+                    .with_code("W0713"),
+                );
+            }
+        }
+        drop(resolver);
+        if !errors.is_empty() {
+            self.diagnostics.extend(errors);
+            self.aborted = true;
+            return;
+        }
+        if let Some(span) = rerun {
+            self.thread_rerun = Some((hints, span));
+            return;
+        }
+        self.diagnostics.extend(warnings);
+    }
+
     /// One `E0499` per `printed_thread` / `printed_thread_hole` that ends up in a part NOT
     /// made by `fdm`, judged once the parts' processes are known (after `main`; after the
     /// configured function for `datum configure`): each part of the deliverables `roots`
@@ -2501,10 +3286,7 @@ impl<'a> Evaluator<'a> {
                 None => judge(None),
             };
             let Ok(process) = verdict else { continue };
-            let name = match t.kind {
-                crate::ir::ThreadKind::Screw => "printed_thread",
-                crate::ir::ThreadKind::Hole => "printed_thread_hole",
-            };
+            let name = t.basis.builtin(crate::printed_thread::feature_kind(t));
             let process = process.unwrap_or_else(|| "not set".to_string());
             let whose = if owner.is_some() {
                 "the part it ends up in is made by"
@@ -5596,32 +6378,71 @@ impl<'a> Evaluator<'a> {
             // dimensions are E0499 here, at the call. A thread in a part that is not made
             // by `fdm` is E0499 once the parts' processes are known
             // ([`Self::check_printed_thread_processes`]).
-            "printed_thread" | "printed_thread_hole" => {
-                let kind = if name == "printed_thread" {
-                    crate::printed_thread::Kind::Screw
-                } else {
+            "printed_thread"
+            | "printed_thread_hole"
+            | "printed_thread_iso"
+            | "printed_thread_hole_iso" => {
+                let kind = if name.starts_with("printed_thread_hole") {
                     crate::printed_thread::Kind::Hole
+                } else {
+                    crate::printed_thread::Kind::Screw
                 };
+                // `printed_thread_iso` / `printed_thread_hole_iso` name their basis: the ISO
+                // 68-1 basic thread, never calibrated (LANGUAGE.md §11.4).
+                let explicit_iso = name.ends_with("_iso");
                 let d = self.arg_number(name, argv, 0, span)?;
                 let p = self.arg_number(name, argv, 1, span)?;
                 let len = self.arg_number(name, argv, 2, span)?;
-                if let Err(msg) = crate::printed_thread::validate(kind, d.value, p.value, len.value)
-                {
+                // The optional CLEARANCE: the flank-gap change against the tested thread.
+                // Absent, it is the printer calibration's value for this size, piece and
+                // print orientation (LANGUAGE.md §11.4) — else 0 mm, the tested thread itself.
+                let (basis, clearance, use_) = if argv.len() > 3 {
+                    (
+                        if explicit_iso {
+                            crate::printed_thread::Basis::Iso
+                        } else {
+                            crate::printed_thread::Basis::Pretuned
+                        },
+                        self.arg_number(name, argv, 3, span)?.value,
+                        ThreadUse::Fixed,
+                    )
+                } else if explicit_iso {
+                    (crate::printed_thread::Basis::Iso, 0.0, ThreadUse::Fixed)
+                } else {
+                    self.calibrated_clearance(kind, d.value, p.value, span)
+                };
+                if let Err(msg) = crate::printed_thread::validate_of(
+                    kind, basis, d.value, p.value, len.value, clearance,
+                ) {
+                    let msg = match use_ {
+                        ThreadUse::Calibrated {
+                            built_for,
+                            measured: true,
+                        } => format!(
+                            "{msg} (the clearance {} is the {} value of {})",
+                            crate::calibration::describe_clearance(clearance),
+                            self.calibrated_piece(kind, d.value, p.value, built_for.orientation),
+                            self.printer_name(built_for.printer)
+                        ),
+                        _ => msg,
+                    };
                     self.fatal(msg, span, "E0499");
                     return Err(Abort);
                 }
                 let mark = self.ir_mark();
-                let id = crate::printed_thread::build(
+                let id = crate::printed_thread::build_of(
                     &mut self.design,
                     kind,
+                    basis,
                     d.value,
                     p.value,
                     len.value,
+                    clearance,
                     span,
                 );
-                // Every number of the thread's construction is derived from (d, p, len):
-                // constant when all three are, otherwise untracked.
-                let all_const = arg_nums(argv, &[0, 1, 2])
+                // Every number of the thread's construction is derived from (d, p, len and
+                // the clearance): constant when all are, otherwise untracked.
+                let all_const = arg_nums(argv, &[0, 1, 2, 3])
                     .iter()
                     .all(|a| matches!(a, Some((_, Sym::Const))));
                 let sym = if all_const {
@@ -5639,9 +6460,12 @@ impl<'a> Evaluator<'a> {
                     d: d.value,
                     pitch: p.value,
                     length: len.value,
+                    clearance,
+                    basis,
                     shape: id,
                     span,
                 });
+                self.thread_uses.push(use_);
                 Ok(Some(Value::Shape(id)))
             }
             // ENVIRONMENT geometry: the same shape, recorded so the export never prints it
@@ -10660,20 +11484,35 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         // A lone hole is judged with a bought ISO screw's crest; a PRINTED screw in it must
-        // engage with its own (thinner below M8) crest. A DEFENSIVE re-check only — it cannot
-        // fire today: every screw feature already passed `printed_thread::validate(Screw, …)`,
-        // the same printed-crest engagement check on the same `d` and pitch, and `E0771`
-        // above makes the hole's equal. Kept so the pair stays judged if a screw feature is
-        // ever recorded another way.
-        if let Err(msg) = crate::printed_thread::validate_pair(t.d, t.pitch) {
-            self.diagnostics.push(
-                Diagnostic::error(msg, span)
-                    .with_code("E0499")
-                    .with_label(crate::diag::Label::new(t.span, "the printed screw"))
-                    .with_label(crate::diag::Label::new(h.span, "the printed hole")),
-            );
-            self.aborted = true;
-            return Err(Abort);
+        // engage with its own (thinner below M8) crest. With the tested clearances this is a
+        // DEFENSIVE re-check: every screw feature already passed `printed_thread::validate(Screw,
+        // …)`, the same printed-crest engagement check on the same `d` and pitch, and `E0771`
+        // above makes the hole's equal. With clearances (the optional 4th argument) each
+        // feature was judged against the TESTED partner only, so a looser hole can leave the
+        // printed screw without engagement: judged here with both. A pair with a CALIBRATED
+        // clearance (LANGUAGE.md §11.4) is judged after `main` instead, once every thread's
+        // print orientation — and so its clearance — is settled ([`Self::check_calibrated_pairs`]):
+        // judged now, with the clearance of the orientation the thread is built for on a first
+        // run, it could fail for a hole that prints in the other one.
+        let calibrated = [thread.1, hole.1]
+            .iter()
+            .any(|&i| matches!(self.thread_uses.get(i), Some(ThreadUse::Calibrated { .. })));
+        if !calibrated {
+            if let Err(msg) = crate::printed_thread::validate_pair_of(
+                t.d,
+                t.pitch,
+                (t.basis, t.clearance),
+                (h.basis, h.clearance),
+            ) {
+                self.diagnostics.push(
+                    Diagnostic::error(msg, span)
+                        .with_code("E0499")
+                        .with_label(crate::diag::Label::new(t.span, "the printed screw"))
+                        .with_label(crate::diag::Label::new(h.span, "the printed hole")),
+                );
+                self.aborted = true;
+                return Err(Abort);
+            }
         }
         let engaged = t.length.min(h.length);
         if engaged < 3.0 * t.pitch - 1e-9 {
@@ -13275,6 +14114,8 @@ fn is_builtin(name: &str) -> bool {
             | "helical_gear"
             | "printed_thread"
             | "printed_thread_hole"
+            | "printed_thread_iso"
+            | "printed_thread_hole_iso"
             | "reference"
             | "union"
             | "fuse"
@@ -16876,6 +17717,7 @@ mod manufacturing_tests {
                 laser_kerf: None,
                 material: None,
                 print_up: crate::process::BUILD_AXIS,
+                printer: None,
             }
         );
     }

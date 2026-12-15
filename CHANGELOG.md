@@ -4,6 +4,54 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.29.0.0] - 2026-12-15
+
+### Added
+
+- **Calibrate printed threads to your printer.** A `datum-printer.toml` next to
+  the design names your printers and records, per thread size, the clearance of
+  the screw, the standing nut and the lying nut. Every command builds the
+  design with it: `check`, `build`, `verify`, `export` (also for Fusion),
+  `assembly`, `configure`, `optimize`, `names`, `inspect` and the viewer. `--printer` picks
+  the default printer, and a part's own `fdm { printer: … }` overrides it. A
+  size that is printed but not calibrated is the warning `W0711`.
+- `printed_thread` and `printed_thread_hole` take an optional clearance as the
+  4th argument.
+- `datum calibrate coupon` writes a marked test coupon: screws standing, nuts
+  standing and lying, one per step of a clearance ladder. Grooves mark the
+  step and dots mark how the piece was printed. `--steps 1` prints a single
+  fit, so you can try one size at one value before printing a whole ladder.
+- `datum calibrate record` writes the best printed pair of a coupon into
+  `datum-printer.toml` and prints each value it changed.
+- A printer can measure its clearances from the plain ISO 68-1 thread
+  (`basis = "iso"`) or from datum's tested print thread (`basis = "pretuned"`,
+  the default). `printed_thread_iso` and `printed_thread_hole_iso` always build
+  on ISO. `datum calibrate coupon --basis iso` writes an ISO coupon, and
+  `record` refuses a coupon whose basis does not match the printer.
+- `--printed-threads` on `build`, `export` (also `--target fusion`), `assembly`
+  and `fusion-push` puts the printed thread into STEP and Fusion files.
+
+### Changed
+
+- STEP files now carry every printed thread as the ISO 68-1 basic thread, not
+  the printer-tuned one: a STEP may be machined, and one printer's fit is not
+  the part's. STL and 3MF stay byte for byte the same, and every check still
+  runs on the printed geometry. Each STEP's report line says which thread it
+  carries.
+- The Fusion export turns a printed thread into Fusion's own ISO Metric thread
+  feature (class 6g / 6H, size and class editable in Fusion).
+
+### Fixed
+
+- Springs of one spec at the same gap are one part in the exported assembly: one Fusion
+  document placed at each seat, not one document per spring (`Druckfeder`, `Druckfeder_2`,
+  …) that `fusion-push --tree` refused as unnamed parts.
+- `fusion-push` rebuilds a part whose joint origin moved from a face onto a circular edge.
+  The rebuild used to fail in Fusion (`InternalValidationError : entity`), and the outside joints
+  on that joint origin are kept.
+- A printed nut on its printed stud is no longer reported as a collision. An
+  intersect is now bounded where its operands meet, not by its first operand.
+
 ## [0.28.2.0] - 2026-12-15
 
 ### Fixed
@@ -172,6 +220,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- A printed nut seated on its printed stud is no longer reported as a collision
+  because of a feature elsewhere in the stud's part. The thread zone is forgiven
+  without the places the screw's material besides the thread stands, and those
+  were bounded by the FIRST operand of an `intersect` alone. A part whose body
+  is cut out of a tall helper body with `intersect` was therefore bounded over
+  the helper's whole length, which swallowed the zone and left the engaged
+  thread reported as a hard collision of exactly its engagement annulus. An
+  `intersect` is now bounded where its operands meet — its first operand clipped
+  to the span and radius each other operand holds — in the thread zone and in
+  every turn envelope. Material really fused onto a thread, filling its grooves
+  or left in a hole's bore is still a collision. On the Hochhaus-Verschalung the
+  ten M8 post nuts (`3-BS-A-2049_Pfostenmutter_M8`, 48.1312 mm³ each, from a
+  guide block 100 mm below the stud) now read "screwed in".
 - A connector to a shape that belongs to no emitted part is now one clear
   `E0368` error that names both causes, a second call of a builder function
   or a whole part left out of the `emit`. Before, the connector was dropped

@@ -404,6 +404,30 @@ impl<'m> Check<'m> {
                         }
                     }
                 },
+                FeatureKind::Thread(t) => {
+                    let finite = [t.d, t.pitch, t.length, t.radius]
+                        .iter()
+                        .chain(&t.origin)
+                        .chain(&t.axis)
+                        .all(|v| v.is_finite());
+                    let unit = (t.axis.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() < 1e-9;
+                    if !finite || !unit || t.d <= 0.0 || t.pitch <= 0.0 || t.radius <= 0.0 {
+                        self.err(
+                            &site,
+                            "a thread needs finite positive sizes and a unit axis",
+                        );
+                    }
+                    // Its face is on a body built before it: no body feature may follow.
+                    if comp.features[at + 1..]
+                        .iter()
+                        .any(|g| !matches!(g.kind, FeatureKind::Thread(_)))
+                    {
+                        self.err(
+                            &site,
+                            "a thread must follow every body feature of its component",
+                        );
+                    }
+                }
                 FeatureKind::Hole(h) => {
                     uses.push(h.body);
                     if let SketchPlane::PathStart { .. } = h.plane {

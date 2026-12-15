@@ -921,13 +921,14 @@ pub fn parameter_check_scripts(
         let check = match row {
             Some(row) => format!(
                 "\x20 let check: any = null, followed = true;\n\
-                 \x20 try {{ check = checkPart({n}, d.rootComponent, {row}); }} catch (err) {{ followed = \
+                 \x20 try {{ check = {f}({n}, d.rootComponent, {row}); }} catch (err) {{ followed = \
                  false; check = {{ part: {n}, mismatch: String(err) }}; }}\n\
                  \x20 if (!doc.save('datum: ' + {w})) throw new Error('cannot save ' + {n});\n\
                  \x20 doc.close(false);\n\
                  \x20 adsk.result = JSON.stringify({{ ok: true, followed, part: {n}, checks: followed ? \
                  [check] : [], mismatch: followed ? null : check.mismatch }});\n",
                 n = js(name),
+                f = super::writer::check_call(row),
                 w = js(&format!("{what}: {tag}")),
             ),
             // No measurement of it here: updated, saved, reported NOT CHECKED.

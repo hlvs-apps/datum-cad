@@ -236,6 +236,9 @@ pub struct PushArgs<'a> {
     pub tree: Option<&'a str>,
     /// Find `project` in the hub of this name (never created there) instead of the active hub.
     pub hub: Option<&'a str>,
+    /// `--printed-threads`: the export must carry the printed thread geometry (else Fusion's
+    /// ISO thread features) — checked against the main script's `// threads:` line.
+    pub printed_threads: bool,
 }
 
 /// A push failure: one line, printed as `[E0925] Error: …`.
@@ -248,6 +251,10 @@ impl<T: std::fmt::Display> From<T> for PushError {
 }
 
 pub fn run(args: &PushArgs<'_>) -> ExitCode {
+    if let Err(msg) = check_threads(args) {
+        eprintln!("error: fusion-push: {msg}");
+        return ExitCode::from(2);
+    }
     match push(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(PushError(m)) => {
@@ -278,6 +285,40 @@ pub fn run(args: &PushArgs<'_>) -> ExitCode {
             eprintln!("[{code}] Error: fusion-push: {m}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `--printed-threads` against the export: the main script's header line `// threads: iso` /
+/// `// threads: printed` (written when the design has a printed thread) must say what the flag
+/// says. An export without the line (no printed thread) is the same either way. `Err`: the
+/// refusal (a usage error, exit 2); an unreadable script is left to the push to report.
+fn check_threads(args: &PushArgs<'_>) -> Result<(), String> {
+    use datum_param::targets::fusion::THREADS_LINE;
+    let Ok(text) = std::fs::read_to_string(args.script) else {
+        return Ok(());
+    };
+    let Some(mode) = text
+        .lines()
+        .take_while(|l| l.starts_with("//"))
+        .find_map(|l| l.strip_prefix(THREADS_LINE))
+    else {
+        return Ok(());
+    };
+    let printed = mode.trim().starts_with("printed");
+    match (printed, args.printed_threads) {
+        (true, false) => Err(format!(
+            "`{}` was exported with `--printed-threads` (its threads are the printed helix \
+             solids): push it with `--printed-threads`, or export again without it for \
+             Fusion's ISO thread features",
+            args.script.display()
+        )),
+        (false, true) => Err(format!(
+            "`{}` carries Fusion's ISO thread features, not the printed threads: export it \
+             again with `datum export --target fusion --printed-threads`, or push it without \
+             `--printed-threads`",
+            args.script.display()
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -2537,7 +2578,10 @@ fn resume_marks_js(id: &str) -> String {
 
 /// The first script of [`wipe_part`]: document `id` opened, its references brought up to date,
 /// marked as datum's work (`sync::WORK_FN`), every joint origin detached and every other
-/// timeline item deleted.
+/// timeline item deleted. A detached joint origin sits on the origin point with the
+/// component's construction axes: Fusion refuses a `null` axis, and an axis on a sketch line
+/// the wipe deletes leaves the joint origin broken (`InternalValidationError : entity` when it
+/// is re-pointed onto an edge).
 fn wipe_part_js(id: &str) -> String {
     format!(
         "{WORK_FN}function run() {{ const app = adsk.core.Application.get(); const file = \
@@ -2548,8 +2592,8 @@ fn wipe_part_js(id: &str) -> String {
          const root = d.rootComponent, tl = d.timeline; tl.moveToEnd(); let kept = 0; for (let i = \
          0; i < root.jointOrigins.count; i++) {{ const j: any = root.jointOrigins.item(i); \
          j.timelineObject.rollTo(true); j.geometry = \
-         adsk.fusion.JointGeometry.createByPoint(root.originConstructionPoint); try {{ \
-         j.zAxisEntity = null; }} catch (e) {{}} try {{ j.xAxisEntity = null; }} catch (e) {{}} \
+         adsk.fusion.JointGeometry.createByPoint(root.originConstructionPoint); \
+         j.zAxisEntity = root.zConstructionAxis; j.xAxisEntity = root.xConstructionAxis; \
          j.isFlipped = false; j.angle.expression = '0 deg'; j.offsetX.expression = '0 mm'; \
          j.offsetY.expression = '0 mm'; j.offsetZ.expression = '0 mm'; tl.moveToEnd(); kept++; }} \
          let removed = 0; for (let i = tl.count - 1; i >= 0; i--) {{ const t = tl.item(i); const e: \
@@ -4701,6 +4745,7 @@ mod tests {
             dry_run: dry,
             tree: None,
             hub: None,
+            printed_threads: false,
         };
         let docs: Documents = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         // A single-document export would be built and saved into --project.

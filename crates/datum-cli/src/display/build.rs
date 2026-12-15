@@ -350,8 +350,24 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
             return out;
         }
     };
+    // Its printed threads are built with the printer calibration, as `datum configure` builds
+    // them (LANGUAGE.md §11.4); a broken one is the error, with its own source.
+    let printers = crate::load_calibration(design);
+    if printers.has_errors() {
+        out.source = printers.source_map();
+        out.diagnostics = printers.diagnostics;
+        return out;
+    }
+    let calibration = printers.calibration;
     // The evaluator recurses over the source; see `compile_input` for the big stack.
-    let run = || datum_core::eval::evaluate_for_configure(&loaded.program, &symbol, &pinned);
+    let run = || {
+        datum_core::eval::evaluate_for_configure_calibrated(
+            &loaded.program,
+            &symbol,
+            &pinned,
+            &calibration,
+        )
+    };
     let eval = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("datum-evaluate".into())

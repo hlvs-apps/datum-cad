@@ -84,6 +84,9 @@ pub struct LowerCx<'a, B: GeometryBackend> {
     pub(crate) anchor_joints: bool,
     /// Whether reference shapes need the measurements emitted in reference documents.
     pub(crate) measure_references: bool,
+    /// Printed threads are lowered as the target's own ISO thread on their plain cylinder /
+    /// bore ([`Self::use_native_threads`]); else as datum builds them (the helix sweep).
+    pub(crate) native_threads: bool,
     /// Connector poses for the global graph, or an explicit union deliverable's graph.
     member_transforms: BTreeMap<Option<ShapeId>, MemberTransforms>,
     /// Built geometry in the modeling frame, shared by checks and B-rep descriptions.
@@ -197,6 +200,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             slot_log: Vec::new(),
             anchor_joints: true,
             measure_references: true,
+            native_threads: false,
             member_transforms: BTreeMap::new(),
             built: BTreeMap::new(),
             measurement_memo: None,
@@ -211,6 +215,18 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     /// The compiled design.
     pub fn design(&self) -> &'a Design {
         self.design
+    }
+
+    /// Lower every printed thread as the target's own ISO thread (LANGUAGE.md §11.4): from
+    /// here on the design is `plain` — the compiled design's
+    /// [`datum_core::printed_thread::plain_view`], its threads the plain cylinders / bores
+    /// (the same ids, every other number the same) — which frozen bodies, anchors and the
+    /// check's measurements are built from; each thread then gets a [`crate::model::Thread`]
+    /// feature.
+    pub fn use_native_threads(&mut self, plain: &'a Design) {
+        self.design = plain;
+        self.external_geometry = import_dependent_shapes(plain);
+        self.native_threads = true;
     }
 
     pub(crate) fn member_transforms(
@@ -766,6 +782,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 min: bbox.min,
                 max: bbox.max,
                 turning,
+                threads: 0,
             },
         )
     }

@@ -520,6 +520,25 @@ impl Checker {
         let builtin = BuiltinProcess::from_ident(process);
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         for fi in fields {
+            // `printer: neu` names a printer of the calibration (LANGUAGE.md §11.4): an id,
+            // not an expression — never inferred (the evaluator checks it exists, E0713).
+            if fi.name.node == crate::ir::PRINTER_SETTING && builtin == Some(BuiltinProcess::Fdm) {
+                if !seen.insert(fi.name.node.as_str()) {
+                    self.error_code(
+                        format!("setting `{}` is given more than once", fi.name.node),
+                        fi.name.span,
+                        "E0703",
+                    );
+                } else if !matches!(fi.value, Expr::Ident { .. }) {
+                    self.error_code(
+                        "setting `printer` of `fdm` expects a printer id of `datum-printer.toml` \
+                         (e.g. `printer: neu`), found an expression",
+                        fi.value.span(),
+                        "E0701",
+                    );
+                }
+                continue;
+            }
             let t = self.infer_expr(&fi.value, scope);
             if !seen.insert(fi.name.node.as_str()) {
                 self.error_code(
@@ -4111,13 +4130,26 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::length(), Type::count(), Type::angle(), Type::length()],
             Type::Solid,
         ),
-        // Printed metric threads (diameter, pitch, length / depth) -> a Solid: the screw
-        // and the solid that cuts its threaded hole. Bad dimensions are the evaluator's
-        // E0499.
-        "printed_thread" | "printed_thread_hole" => b(
-            vec![Type::length(), Type::length(), Type::length()],
-            Type::Solid,
-        ),
+        // Printed metric threads (diameter, pitch, length / depth [, clearance]) -> a Solid:
+        // the screw and the solid that cuts its threaded hole; the optional clearance changes
+        // the flank gap against the tested thread. Bad dimensions are the evaluator's E0499.
+        // `printed_thread_iso` / `printed_thread_hole_iso`: the same on the ISO 68-1 basic
+        // thread (the clearance against it, default 0; never calibrated, LANGUAGE.md §11.4).
+        "printed_thread"
+        | "printed_thread_hole"
+        | "printed_thread_iso"
+        | "printed_thread_hole_iso" => Builtin {
+            required: Some(3),
+            ..b(
+                vec![
+                    Type::length(),
+                    Type::length(),
+                    Type::length(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
         // `reference(solid)` -> the same Solid, marked as ENVIRONMENT geometry (a field,
         // a fixture, a workpiece): assembled and checked, never printed or listed.
         "reference" => b(vec![Type::Solid], Type::Solid),
@@ -4399,7 +4431,15 @@ fn resolve_overload(name: &str, args: &[(Type, Span)], table: Builtin) -> Builti
 
 /// The `E0700` message for a field that is not a setting of `process`.
 fn unknown_setting_message(process: BuiltinProcess, field: &str) -> String {
-    let names: Vec<&str> = process.settings().iter().map(|s| s.name).collect();
+    if process == BuiltinProcess::Fdm && field == crate::ir::PRINTER_SETTING {
+        return "the `printer` of `fdm` chooses a printer calibration (`fdm { printer: neu }`); \
+                it is not a value and cannot be read"
+            .to_string();
+    }
+    let mut names: Vec<&str> = process.settings().iter().map(|s| s.name).collect();
+    if process == BuiltinProcess::Fdm {
+        names.push(crate::ir::PRINTER_SETTING);
+    }
     if names.is_empty() {
         format!(
             "process `{}` takes no settings, \

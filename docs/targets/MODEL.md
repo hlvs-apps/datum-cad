@@ -306,6 +306,7 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | mirror | p (origin planes only) | P | P (Symmetry) | P |
 | pattern linear / circular | P (full turn only) | P (arrays) | P | P |
 | hole | P | p (as a cut cylinder) | P | P |
+| thread (a printed thread as the target's ISO thread, LANGUAGE.md §11.4) | p (ISO Metric profile `M<d>x<p>` 6g / 6H, modeled, full length of the plain cylinder / D1 bore; fixed at export; checked by its parameters, the body with it not modeled; not yet run in Fusion) | unassessed | unassessed | unassessed |
 | frozen | p (exact `BRepBodyDefinition` in a base feature, `targets::fusion::brep`; follows no parameter) | P (internalised Brep) | P (isolated body) | P (imported) |
 | component / occurrence | P / P (placed by its joint) | P / P (block definition / instances) | P (Product / instances) | P |
 | sub-assembly | P (proven nesting, grounded at the identity) | P (nested blocks) | P | P |

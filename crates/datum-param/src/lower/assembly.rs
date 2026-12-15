@@ -549,10 +549,48 @@ fn plan_deliverable_impl<B: GeometryBackend>(
         &placements,
         backend,
     )?;
+    // A spring whose operating body is EXACTLY that of an earlier one of the same part name (one
+    // spec at the same gap: three springs round three legs) is one more occurrence of that
+    // component, as a part's equal copies are — one document, placed at each seat.
+    let mut shared: Vec<(Option<String>, datum_core::geom::BrepDesc, usize)> = Vec::new();
     for spring in springs {
-        let component = plan.components.len();
         let pose = spring.pose.frame();
         let site = spring.pose.site();
+        let body = if group_prints {
+            let h = datum_core::assembly_export::lower_spring_body(design, &spring.pose, backend)?;
+            let body = backend.describe_brep(h).map_err(|e| {
+                vec![Diagnostic::error(
+                    format!(
+                        "cannot extract exact B-rep of `{}`: {}",
+                        spring.name, e.message
+                    ),
+                    design
+                        .spring_sites
+                        .get(site.0)
+                        .map_or(Span::new(0, 0), |s| s.span),
+                )
+                .with_code("E0845")]
+            })?;
+            if let Some(&(_, _, component)) = shared
+                .iter()
+                .find(|(p, b, _)| *p == spring.product && *b == body)
+            {
+                plan.occurrences.push(PlannedOccurrence {
+                    path: vec![spring.name],
+                    component,
+                    pose,
+                    placed: Placed::Spring(site),
+                });
+                continue;
+            }
+            Some(body)
+        } else {
+            None
+        };
+        let component = plan.components.len();
+        if let Some(body) = body {
+            shared.push((spring.product.clone(), body, component));
+        }
         let name = match spring.product {
             Some(product) if spring_products.remove(&product) => product,
             Some(product) => unique(&mut taken, &product),

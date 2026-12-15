@@ -79,6 +79,10 @@ pub struct CompileResult {
     /// [`CompileResult::source`] / [`CompileResult::files`] so their diagnostics render
     /// under their own paths. `None` for a single-source compile or without a project file.
     pub project: Option<crate::naming::LoadedProject>,
+    /// The PRINTER CALIBRATION the design is built with (LANGUAGE.md §11.4): every printed
+    /// thread call without a clearance argument takes its clearance from it. `None`: datum's
+    /// tested threads (the compile is exactly the uncalibrated one).
+    pub calibration: crate::calibration::Calibration,
 }
 
 impl CompileResult {
@@ -145,8 +149,20 @@ pub fn compile_up_to_with_overrides(
     up_to: Phase,
     overrides: &BTreeMap<String, Quantity>,
 ) -> CompileResult {
+    compile_up_to_calibrated(source, up_to, overrides, &None)
+}
+
+/// [`compile_up_to_with_overrides`] built with the printer calibration `calibration`
+/// (LANGUAGE.md §11.4; `None` is exactly the uncalibrated compile).
+pub fn compile_up_to_calibrated(
+    source: &str,
+    up_to: Phase,
+    overrides: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+) -> CompileResult {
     let mut result = CompileResult {
         source: source.to_string(),
+        calibration: calibration.clone(),
         ..CompileResult::default()
     };
 
@@ -216,7 +232,8 @@ fn run_semantic_phases(
     // ENTRY compilation (the CLI / pipeline always build a deliverable), so a
     // missing `fn main` — or a `main` that emits nothing — is a HARD ERROR here, not
     // a silent "OK; 0 obligations".
-    let eval = crate::eval::evaluate_entry_with_overrides(&result.program, overrides);
+    let eval =
+        crate::eval::evaluate_entry_calibrated(&result.program, overrides, &result.calibration);
     result.diagnostics.extend(eval.diagnostics);
     result.emits = eval.emits;
     result.default_process = eval.default_process;
@@ -358,6 +375,14 @@ pub fn compile(source: &str) -> CompileResult {
     compile_up_to(source, Phase::Check)
 }
 
+/// [`compile`] with the printer calibration `calibration` (LANGUAGE.md §11.4).
+pub fn compile_calibrated(
+    source: &str,
+    calibration: &crate::calibration::Calibration,
+) -> CompileResult {
+    compile_up_to_calibrated(source, Phase::Check, &BTreeMap::new(), calibration)
+}
+
 // ---------------------------------------------------------------------------
 // Module-aware entry points (LANGUAGE v2): compile a FILE or a DIRECTORY.
 // ---------------------------------------------------------------------------
@@ -398,6 +423,17 @@ pub fn compile_path_up_to_with_overrides(
     up_to: Phase,
     overrides: &BTreeMap<String, Quantity>,
 ) -> CompileResult {
+    compile_path_up_to_calibrated(entry, up_to, overrides, &None)
+}
+
+/// [`compile_path_up_to_with_overrides`] built with the printer calibration `calibration`
+/// (LANGUAGE.md §11.4; `None` is exactly the uncalibrated compile).
+pub fn compile_path_up_to_calibrated(
+    entry: &Path,
+    up_to: Phase,
+    overrides: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+) -> CompileResult {
     let loaded = crate::module::load(entry);
     let mut result = CompileResult {
         program: loaded.program,
@@ -405,6 +441,7 @@ pub fn compile_path_up_to_with_overrides(
         diagnostics: loaded.diagnostics,
         files: loaded.files,
         contexts: loaded.contexts,
+        calibration: calibration.clone(),
         ..CompileResult::default()
     };
     // The loader has done lex + parse + flatten. Treat that as having reached the
@@ -435,6 +472,17 @@ pub fn compile_path_up_to_with_overrides(
 /// ([`crate::module::load_with_sibling`]). `datum configure` uses it to
 /// compile-check a generated wrapper against the module it will be saved into.
 pub fn compile_path_with_sibling(entry: &Path, sibling: &Path, text: &str) -> CompileResult {
+    compile_path_with_sibling_calibrated(entry, sibling, text, &None)
+}
+
+/// [`compile_path_with_sibling`] built with the printer calibration `calibration`
+/// (LANGUAGE.md §11.4; `None` is exactly the uncalibrated compile).
+pub fn compile_path_with_sibling_calibrated(
+    entry: &Path,
+    sibling: &Path,
+    text: &str,
+    calibration: &crate::calibration::Calibration,
+) -> CompileResult {
     let loaded = crate::module::load_with_sibling(entry, sibling, text);
     let mut result = CompileResult {
         program: loaded.program,
@@ -442,6 +490,7 @@ pub fn compile_path_with_sibling(entry: &Path, sibling: &Path, text: &str) -> Co
         diagnostics: loaded.diagnostics,
         files: loaded.files,
         contexts: loaded.contexts,
+        calibration: calibration.clone(),
         ..CompileResult::default()
     };
     result.reached = Some(Phase::Parse);
@@ -469,6 +518,9 @@ pub enum CompileInput<'a> {
     Source(&'a str),
     /// A module entry on disk — a `.datum` file or a module directory.
     Path(&'a Path),
+    /// A module entry on disk built with its printer calibration (LANGUAGE.md §11.4), as
+    /// `datum build` builds it: what `datum optimize` recompiles.
+    CalibratedPath(&'a Path, &'a crate::calibration::Calibration),
 }
 
 impl<'a> CompileInput<'a> {
@@ -478,6 +530,9 @@ impl<'a> CompileInput<'a> {
         match self {
             CompileInput::Source(s) => compile_with_overrides(s, overrides),
             CompileInput::Path(p) => compile_path_with_overrides(p, overrides),
+            CompileInput::CalibratedPath(p, calibration) => {
+                compile_path_up_to_calibrated(p, Phase::Check, overrides, calibration)
+            }
         }
     }
 }

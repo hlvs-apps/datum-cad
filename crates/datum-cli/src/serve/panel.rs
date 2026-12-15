@@ -230,7 +230,13 @@ fn check(model: &ArgModel, pins: &Pins) -> Result<(), BTreeMap<String, String>> 
 
 fn evaluate(target: &configure::Target, pins: &Pins) -> BTreeMap<String, Quantity> {
     let pins = quantities(&target.model, pins).unwrap_or_default();
-    datum_core::eval::evaluate_for_configure(&target.program, &target.symbol, &pins).resolved_args
+    datum_core::eval::evaluate_for_configure_calibrated(
+        &target.program,
+        &target.symbol,
+        &pins,
+        &target.calibration,
+    )
+    .resolved_args
 }
 
 /// The pins of an earlier wrapper as the user would type them. A wrapper also holds the

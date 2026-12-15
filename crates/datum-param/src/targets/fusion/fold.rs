@@ -117,6 +117,8 @@ fn touches(kind: &FeatureKind) -> Option<Vec<BodyId>> {
         | FeatureKind::Mirror { body, .. } => vec![*body],
         FeatureKind::Frozen(f) => vec![f.body],
         FeatureKind::Hole(h) => vec![h.body],
+        // A thread finds its face among every body: it may touch any.
+        FeatureKind::Thread(_) => return None,
         FeatureKind::Extrude { op, .. }
         | FeatureKind::Revolve { op, .. }
         | FeatureKind::Sweep { op, .. }

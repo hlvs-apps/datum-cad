@@ -17,6 +17,7 @@ pub mod assembly;
 pub mod cx;
 pub mod joints;
 pub mod part;
+pub mod threads;
 
 #[cfg(test)]
 mod tests;

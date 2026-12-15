@@ -28,6 +28,8 @@
 //! - `datum inspect <PATH>` — measure a geometry file (STEP / STL) or a design's built
 //!   deliverables: bodies, `--section` curves, `--ray` crossings, `--thread` fits and
 //!   screw / hole pairs (see [`inspect`]).
+//! - `datum calibrate coupon -o <coupon.datum> --size M8 …` — write the marked printed-thread
+//!   test coupon (see [`calibrate`]).
 //! - `datum lookup <PATH> --at x,y,z` — what lies at a point: the part, the construction
 //!   step and source line that made the surface there (see [`display`]).
 //! - `datum lex <FILE>` — print the token stream (front-end debugging).
@@ -47,10 +49,11 @@
 
 use clap::{Parser, Subcommand};
 use datum_core::diag::{render_all, render_all_mapped, SourceMap};
-use datum_core::pipeline::{compile_path, CompileResult};
+use datum_core::pipeline::CompileResult;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod calibrate;
 mod configure;
 mod display;
 mod fusion_push;
@@ -88,6 +91,94 @@ pub(crate) const EXIT_INDETERMINATE: u8 = 3;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+
+    /// The DEFAULT printer of the design's `datum-printer.toml` (LANGUAGE.md §11.4): it
+    /// prints every part whose source names no printer (`fdm { printer: … }`), over the
+    /// project's `[printer] default`. For `datum calibrate record`: the printer to record.
+    #[arg(long, global = true, value_name = "ID")]
+    printer: Option<String>,
+}
+
+/// `--printed-threads` of `build` / `export` / `assembly` / `fusion-push` (set once in `main`):
+/// CAD exchange files carry the printed thread geometry instead of the ISO 68-1 basic thread
+/// (LANGUAGE.md §11.4).
+static PRINTED_THREADS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this run writes the PRINTED thread geometry into STEP files and the Fusion export.
+pub(crate) fn printed_threads() -> bool {
+    PRINTED_THREADS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The ISO export view of `design` for a STEP / the Fusion export of this run
+/// (`printed_thread::iso_export_view`): `Ok(None)` with `--printed-threads` or when no thread
+/// changes. `Err`: a thread the view cannot rewrite (an `E0517` diagnostic; nothing may be
+/// written).
+pub(crate) fn step_thread_view(
+    design: &datum_core::ir::Design,
+) -> Result<Option<datum_core::printed_thread::IsoView>, Vec<datum_core::Diagnostic>> {
+    if printed_threads() {
+        return Ok(None);
+    }
+    datum_core::printed_thread::iso_export_view(design).map_err(|why| {
+        vec![datum_core::Diagnostic::error(
+            format!(
+                "cannot write the ISO 68-1 thread into the STEP: {why} — write the printed \
+                 thread with `--printed-threads`"
+            ),
+            datum_core::Span::new(0, 0),
+        )
+        .with_code("E0517")]
+    })
+}
+
+/// `", ISO 68-1 threads"` / `", printed threads"` when the STEP of `root` (the whole design:
+/// `None`) holds a printed thread, else nothing — the report line of a STEP.
+pub(crate) fn thread_note(
+    design: &datum_core::ir::Design,
+    root: Option<datum_core::ir::ShapeId>,
+) -> String {
+    let threads: std::collections::BTreeSet<datum_core::ir::ShapeId> =
+        design.threads.iter().map(|t| t.shape).collect();
+    let holds = match root {
+        Some(r) => datum_core::printed_thread::reaches(design, r, &threads),
+        None => !threads.is_empty(),
+    };
+    if holds {
+        format!(", {}", step_thread_words())
+    } else {
+        String::new()
+    }
+}
+
+/// How a report line names the thread geometry a STEP carries.
+pub(crate) fn step_thread_words() -> &'static str {
+    if printed_threads() {
+        "printed threads"
+    } else {
+        "ISO 68-1 threads"
+    }
+}
+
+/// `--printer` (set once in `main`, read by every compile: [`load_calibration`]).
+static PRINTER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// The `--printer` of this run.
+pub(crate) fn printer_flag() -> Option<&'static str> {
+    PRINTER.get().and_then(|p| p.as_deref())
+}
+
+/// The printer calibration that governs `file` (LANGUAGE.md §11.4): the nearest
+/// `datum-printer.toml` walking up to the repository root, its default printer chosen by
+/// `--printer` over datum.toml's `[printer] default` over the only printer. A `--printer` that
+/// names no printer is a usage error: printed, and the process exits `2`. A broken file or
+/// project default is returned as its diagnostics (with their own source).
+pub(crate) fn load_calibration(file: &Path) -> datum_core::calibration::discover::Loaded {
+    let loaded = datum_core::calibration::discover::load(file, printer_flag());
+    if let Some(msg) = &loaded.flag_error {
+        eprintln!("error: {msg}");
+        std::process::exit(2);
+    }
+    loaded
 }
 
 #[derive(Subcommand, Debug)]
@@ -154,6 +245,14 @@ enum Command {
         /// bound exits 3.
         #[arg(long)]
         motion: bool,
+
+        /// Write the PRINTED thread geometry (datum's pretuned thread with the printer
+        /// calibration — exactly what the STL / 3MF print) into a STEP (`-o x.step`) instead of the default
+        /// ISO 68-1 basic thread (no printer clearance: a STEP may be machined, a printer's fit
+        /// is not the part's). STL and 3MF always carry the printed geometry; every check runs
+        /// on it.
+        #[arg(long)]
+        printed_threads: bool,
     },
 
     /// Export EVERY part as its own STL (for printing) + STEP (the B-rep solid).
@@ -275,6 +374,15 @@ enum Command {
         /// there, then sets it back (docs/targets/FUSION.md §13.6). Repeatable.
         #[arg(long = "param-check", requires = "documents")]
         param_check: Vec<String>,
+
+        /// Write the PRINTED thread geometry (datum's pretuned thread with the printer
+        /// calibration — exactly what the STL / 3MF print) into the STEP files (each part's, each assembly's) and, with `--target fusion`,
+        /// the Fusion export (a modeled helix solid instead of Fusion's ISO thread feature) instead of the default
+        /// ISO 68-1 basic thread (no printer clearance: a STEP may be machined, a printer's fit
+        /// is not the part's). STL and 3MF always carry the printed geometry; every check runs
+        /// on it.
+        #[arg(long)]
+        printed_threads: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -416,6 +524,12 @@ enum Command {
         /// exist there (E0956; no hub of that name: E0955) — it is never created in it.
         #[arg(long, requires = "project")]
         hub: Option<String>,
+        /// The export carries the PRINTED thread geometry (`datum export --target fusion
+        /// --printed-threads`: a modeled helix solid) instead of Fusion's ISO thread feature.
+        /// The flag must match the export: an export made with it is pushed only with it, one
+        /// made without only without (exit 2 otherwise).
+        #[arg(long)]
+        printed_threads: bool,
     },
 
     /// Solve the assembly and report its instructions, loose/collision verdicts,
@@ -451,6 +565,14 @@ enum Command {
         /// Run any requested printed spring FEM cross-checks.
         #[arg(long)]
         fem: bool,
+
+        /// Write the PRINTED thread geometry (datum's pretuned thread with the printer
+        /// calibration — exactly what the STL / 3MF print) into the assembled STEP (`-o`) instead of the default
+        /// ISO 68-1 basic thread (no printer clearance: a STEP may be machined, a printer's fit
+        /// is not the part's). STL and 3MF always carry the printed geometry; every check runs
+        /// on it.
+        #[arg(long)]
+        printed_threads: bool,
     },
 
     /// Choose a design PARAM or a MATERIAL from declared constraints (Milestone 5).
@@ -694,6 +816,13 @@ enum Command {
         bind: std::net::SocketAddr,
     },
 
+    /// PRINTER CALIBRATION (LANGUAGE.md §11.4): write the marked thread test coupon that
+    /// measures a printer's thread fit.
+    Calibrate {
+        #[command(subcommand)]
+        action: calibrate::CalibrateAction,
+    },
+
     /// Part names and the project's name REGISTRY (LANGUAGE.md §7.5): list the design's
     /// named parts, register new names, rename / retire / rebind a registered one.
     Names {
@@ -732,6 +861,7 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let _ = PRINTER.set(cli.printer.clone());
     if let Command::Build {
         allow_indeterminate: true,
         ..
@@ -747,6 +877,25 @@ fn main() -> ExitCode {
     {
         ALLOW_INDETERMINATE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    if let Command::Build {
+        printed_threads: true,
+        ..
+    }
+    | Command::Export {
+        printed_threads: true,
+        ..
+    }
+    | Command::Assembly {
+        printed_threads: true,
+        ..
+    }
+    | Command::FusionPush {
+        printed_threads: true,
+        ..
+    } = &cli.command
+    {
+        PRINTED_THREADS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     match cli.command {
         Command::Check { file, target: _ } => run_compile(&file),
         Command::Build {
@@ -758,6 +907,7 @@ fn main() -> ExitCode {
             fem,
             allow_indeterminate: _,
             motion,
+            printed_threads: _,
         } => run_build(
             &file,
             output.as_deref(),
@@ -841,6 +991,7 @@ fn main() -> ExitCode {
             dry_run,
             tree,
             hub,
+            printed_threads,
         } => fusion_push::run(&fusion_push::PushArgs {
             script: &script,
             session: session.as_deref(),
@@ -857,6 +1008,7 @@ fn main() -> ExitCode {
             dry_run,
             tree: tree.as_deref(),
             hub: hub.as_deref(),
+            printed_threads,
         }),
         Command::Optimize {
             file,
@@ -877,6 +1029,7 @@ fn main() -> ExitCode {
         ),
         Command::Bom { file } => run_bom(&file),
         Command::Names { action } => names::run(&action),
+        Command::Calibrate { action } => calibrate::run(&action),
         Command::Draw {
             file,
             output,
@@ -971,12 +1124,34 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// to find out how deep a hostile source nests. The parser additionally refuses input
 /// nested beyond `parser::MAX_PARSE_NESTING` (`E0005`), so the depth every pass sees is
 /// bounded; the big stack keeps that bound far from any overflow.
+///
+/// The design is built with its PRINTER CALIBRATION ([`load_calibration`], LANGUAGE.md
+/// §11.4); a broken one rejects the compile with its own diagnostics (the result's source is
+/// then the calibration's files).
 fn compile_input(file: &Path) -> CompileResult {
+    let loaded = load_calibration(file);
+    if loaded.has_errors() {
+        return CompileResult {
+            diagnostics: loaded.diagnostics,
+            source: loaded.source,
+            files: loaded.files,
+            ..CompileResult::default()
+        };
+    }
+    let calibration = loaded.calibration;
+    let compile = || {
+        datum_core::pipeline::compile_path_up_to_calibrated(
+            file,
+            datum_core::pipeline::Phase::Check,
+            &std::collections::BTreeMap::new(),
+            &calibration,
+        )
+    };
     let spawned = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("datum-compile".into())
             .stack_size(COMPILE_STACK_BYTES)
-            .spawn_scoped(scope, || compile_path(file))
+            .spawn_scoped(scope, compile)
             .map(|handle| handle.join())
     });
     match spawned {
@@ -984,7 +1159,7 @@ fn compile_input(file: &Path) -> CompileResult {
         // A panic inside the pipeline is re-raised here unchanged.
         Ok(Err(panic)) => std::panic::resume_unwind(panic),
         // The thread could not be spawned: compile on this thread instead.
-        Err(_) => compile_path(file),
+        Err(_) => compile(),
     }
 }
 
@@ -2105,12 +2280,14 @@ fn run_export(
                     .map(|m| format!(" (member `{m}`)"))
                     .unwrap_or_default();
                 println!(
-                    "part `{}`{member}{times} (deliverable `{}`): {} + {} ({} triangles{oriented})",
+                    "part `{}`{member}{times} (deliverable `{}`): {} + {} ({} triangles{oriented}{})",
                     p.name,
                     p.deliverable,
                     p.step.display(),
                     p.stl.display(),
-                    p.triangles
+                    p.triangles,
+                    // The thread geometry its STEP carries (LANGUAGE.md §11.4).
+                    p.threads.replacen(", ", "; STEP with ", 1)
                 );
                 if let Some((svg, dxf, thickness)) = &p.cut {
                     println!(
@@ -2126,10 +2303,11 @@ fn run_export(
             // and committed together with the parts.
             for a in &exported.assemblies {
                 println!(
-                    "assembly `{}`: {} ({} parts at their solved poses, {})",
+                    "assembly `{}`: {} ({} parts at their solved poses{}, {})",
                     a.name,
                     a.step.display(),
                     a.members,
+                    a.threads,
                     file_size(&a.step)
                 );
             }
@@ -4793,7 +4971,20 @@ fn run_optimize(
     // The optimizer recompiles the WHOLE input each probe; a `.datum` file and a
     // module directory both lower through the same path-aware pipeline, so we hand
     // it the entry path (file OR directory) rather than a pre-read source string.
-    let input = CompileInput::Path(file);
+    // Every probe is built with the printer calibration, as `datum build` builds the design.
+    let printers = load_calibration(file);
+    if printers.has_errors() {
+        eprint!(
+            "{}",
+            render_all_mapped(&printers.diagnostics, &printers.source_map())
+        );
+        eprintln!(
+            "error: `{}` rejected: its printer calibration is broken",
+            file.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    let input = CompileInput::CalibratedPath(file, &printers.calibration);
 
     // MATERIAL SELECTION mode: `--material <budget grams>`.
     if let Some(budget) = material_budget {
@@ -5280,6 +5471,16 @@ fn assembly_step(
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
+    // The ISO 68-1 basic thread unless `--printed-threads` (LANGUAGE.md §11.4): the members
+    // lowered from the export view, at the poses solved on the printed design.
+    let threads = graph
+        .parts
+        .iter()
+        .map(|p| thread_note(design, Some(p.shape)))
+        .find(|n| !n.is_empty())
+        .unwrap_or_default();
+    let iso = step_thread_view(design)?;
+    let design = iso.as_ref().map_or(design, |v| &v.design);
     let plan = datum_core::assembly_export::write_assembly_step(
         design,
         graph,
@@ -5294,7 +5495,7 @@ fn assembly_step(
         String::new()
     };
     Ok(format!(
-        "OK: wrote {} (assembled STEP: {} part(s) + {} fastener(s){nuts} as named solids, {})",
+        "OK: wrote {} (assembled STEP: {} part(s) + {} fastener(s){nuts} as named solids{threads}, {})",
         out.display(),
         plan.members,
         plan.fasteners,
@@ -5474,6 +5675,20 @@ fn export(
         .unwrap_or("")
         .to_ascii_lowercase();
     let to_diag = |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
+    // A STEP carries the ISO 68-1 basic thread (LANGUAGE.md §11.4), unless
+    // `--printed-threads`: the deliverable is lowered from the export view of the design.
+    let step = matches!(ext.as_str(), "step" | "stp");
+    let iso = if step {
+        step_thread_view(design)?
+    } else {
+        None
+    };
+    let threads = if step {
+        thread_note(design, emitted.shape)
+    } else {
+        String::new()
+    };
+    let design = iso.as_ref().map_or(design, |v| &v.design);
     // Export EXACTLY the emitted deliverable. A made-solid emit lowers its recorded
     // shape; a pure purchased part (no made solid) exports its
     // envelope. We never fall back to the design's last unconsumed shape.
@@ -5488,7 +5703,7 @@ fn export(
                     write_named_plan(&plan, stem, output, &mut backend)?;
                     return Ok((
                         format!(
-                            "OK: wrote {} (STEP, {})",
+                            "OK: wrote {} (STEP{threads}, {})",
                             output.display(),
                             file_size(output)
                         ),
@@ -5567,7 +5782,7 @@ fn export(
             }
             .map_err(to_diag)?;
             let message = format!(
-                "OK: wrote {} (STEP, {})",
+                "OK: wrote {} (STEP{threads}, {})",
                 output.display(),
                 file_size(output)
             );

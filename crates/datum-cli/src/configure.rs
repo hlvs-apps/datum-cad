@@ -52,6 +52,8 @@ pub(crate) struct Target {
     pub model: ArgModel,
     /// How the design spells the functions of other modules.
     imports: Vec<EntryImport>,
+    /// The printer calibration its printed threads are built with (LANGUAGE.md §11.4).
+    pub calibration: datum_core::calibration::Calibration,
 }
 
 /// The module loader: every `import` resolved, imported names mangled, cross-module paths
@@ -89,6 +91,18 @@ pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<
     }
     let program = loaded.program;
 
+    // The printer calibration its printed threads are built with (LANGUAGE.md §11.4).
+    let printers = crate::load_calibration(file);
+    if printers.has_errors() {
+        return Err(Fail {
+            report: format!(
+                "{}error: `{filename}` rejected: its printer calibration is broken\n",
+                render_all_mapped(&printers.diagnostics, &printers.source_map())
+            ),
+            exit: 1,
+        });
+    }
+
     // Resolve the part function: `--fn` (local or `alias::name`), else the FIRST
     // `emit` in `fn main` (local or `alias::name`).
     let target = resolve_target(&program, &loaded.entry_imports, fn_name).map_err(|e| {
@@ -109,6 +123,7 @@ pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<
         symbol: target.symbol,
         model,
         imports: loaded.entry_imports,
+        calibration: printers.calibration,
     })
 }
 
@@ -603,6 +618,7 @@ pub(crate) fn write_wrapper(
         filename,
         symbol,
         model,
+        calibration,
         ..
     } = target;
     let mut pinned = default_pins(model);
@@ -626,7 +642,12 @@ pub(crate) fn write_wrapper(
     // SOURCE error (exit 1) with its real span — what `datum build` would say — not
     // a usage code. Validate the pinned + derived resolution BEFORE the E0476
     // wrapper compile-check. `evaluate_for_configure` is pure datum-core (no OCCT).
-    let evaluated = datum_core::eval::evaluate_for_configure_in_build(program, symbol, &pinned);
+    let evaluated = datum_core::eval::evaluate_for_configure_in_build_calibrated(
+        program,
+        symbol,
+        &pinned,
+        calibration,
+    );
     let errors: Vec<Diagnostic> = evaluated
         .diagnostics
         .into_iter()
@@ -669,7 +690,12 @@ pub(crate) fn write_wrapper(
     // folder, through the same module loader): its call resolves the part and its
     // `import` (an imported part) resolves against the entry's directory. A wrapper
     // that cannot resolve the part is E0476.
-    let check = datum_core::pipeline::compile_path_with_sibling(file, output, &text);
+    let check = datum_core::pipeline::compile_path_with_sibling_calibrated(
+        file,
+        output,
+        &text,
+        calibration,
+    );
     if !check.accepted() {
         return Err(Fail {
             report: format!(
@@ -731,7 +757,12 @@ pub(crate) fn render(
 
     let mut pinned = default_pins(&target.model);
     pinned.extend(sets.iter().map(|(name, q)| (name.clone(), *q)));
-    let eval = datum_core::eval::evaluate_for_configure(&target.program, &target.symbol, &pinned);
+    let eval = datum_core::eval::evaluate_for_configure_calibrated(
+        &target.program,
+        &target.symbol,
+        &pinned,
+        &target.calibration,
+    );
     let mut errors: Vec<Diagnostic> = eval.diagnostics;
     errors.retain(|d| d.severity == Severity::Error);
     // Values the part itself forbids would only draw a broken part.

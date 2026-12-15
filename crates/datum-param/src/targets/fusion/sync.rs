@@ -835,7 +835,11 @@ pub fn part_update_script(
         .map(|(d, f, e)| format!("[{}, {}, {}]", js(d), js(f), num(*e)))
         .collect();
     let check = match &row {
-        Some(r) => format!("  CHECKS.push(checkPart({}, root, {r}));\n", js(name)),
+        Some(r) => format!(
+            "  CHECKS.push({}({}, root, {r}));\n",
+            super::writer::check_call(r),
+            js(name)
+        ),
         None => String::new(),
     };
     let jos = if jo.is_empty() {
@@ -1037,7 +1041,11 @@ pub fn part_edit_script(
         .map(super::writer::expect_row);
     let rows = super::writer::joint_origin_rows(model, c.0)?;
     let check = match &row {
-        Some(r) => format!("  CHECKS.push(checkPart({}, root, {r}));\n", js(name)),
+        Some(r) => format!(
+            "  CHECKS.push({}({}, root, {r}));\n",
+            super::writer::check_call(r),
+            js(name)
+        ),
         None => String::new(),
     };
     let jos = if rows.is_empty() {

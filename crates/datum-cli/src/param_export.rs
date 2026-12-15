@@ -258,7 +258,7 @@ fn run_inner(_args: &TargetArgs<'_>) -> ExitCode {
 #[cfg(feature = "occt")]
 fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     use crate::part_export::export_profile;
-    use datum_param::export::{prepare_only, ExportRun, LowerOptions};
+    use datum_param::export::{prepare_calibrated, ExportRun, LowerOptions};
     use datum_param::target::{EmitOptions, Scope};
     use std::time::Instant;
 
@@ -298,8 +298,18 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     let input = datum_core::pipeline::CompileInput::Path(file);
     let only: Option<std::collections::BTreeSet<String>> =
         (!args.params.is_empty()).then(|| args.params.iter().cloned().collect());
-    let prepared = match prepare_only(input, args.fn_name, &pinned, only.as_ref()) {
-        Ok(p) => p,
+    let prepared = match prepare_calibrated(
+        input,
+        args.fn_name,
+        &pinned,
+        only.as_ref(),
+        &result.calibration,
+    ) {
+        // `--printed-threads`: the printed helix solids instead of Fusion's ISO threads.
+        Ok(p) => datum_param::export::Prepared {
+            printed_threads: crate::printed_threads(),
+            ..p
+        },
         Err(diags) => {
             eprint!("{}", render_all_mapped(&diags, &source));
             eprintln!("error: the parametric compile of `{filename}` failed — nothing was written");

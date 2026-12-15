@@ -720,6 +720,54 @@ function hole(c: Component, f: Frame, u: number, v: number, ue: string, ve: stri
   return H.add(hi)!;
 }
 
+// Fusion's own ISO metric THREAD (datum's printed thread exported as ISO 68-1, LANGUAGE.md
+// §11.4) on the cylindrical face of radius r (mm) whose axis is the line through o along a
+// (datum's frame, mm) and that overlaps the thread zone [lo, hi] along a the most: modeled,
+// the face's full length, tagged `datum` / `thread` = '<designation> <class> <internal>'.
+function thread(c: Component, name: string, internal: boolean, des: string, cls: string, r: number,
+                o: number[], a: number[], lo: number, hi: number) {
+  let best: BRepFace | null = null, over = 0;
+  for (let i = 0; i < c.bRepBodies.count; i++) {
+    const b = c.bRepBodies.item(i);
+    for (let k = 0; k < b.faces.count; k++) {
+      const f = b.faces.item(k), g: any = f.geometry;
+      if (g.surfaceType !== adsk.core.SurfaceTypes.CylinderSurfaceType) continue;
+      if (Math.abs(g.radius * 10 - r) > 1e-4) continue;
+      const ax = g.axis, n = Math.hypot(ax.x, ax.y, ax.z), u = [ax.x / n, ax.y / n, ax.z / n];
+      if (Math.hypot(u[1] * a[2] - u[2] * a[1], u[2] * a[0] - u[0] * a[2], u[0] * a[1] - u[1] * a[0]) > 1e-6) continue;
+      const q = [g.origin.x * 10 - o[0], g.origin.y * 10 - o[1], g.origin.z * 10 - o[2]], t = dot({ x: q[0], y: q[1], z: q[2] }, a);
+      if (Math.hypot(q[0] - t * a[0], q[1] - t * a[1], q[2] - t * a[2]) > 1e-4) continue;
+      let t0 = 1e99, t1 = -1e99;
+      for (let e = 0; e < f.edges.count; e++) {
+        for (const v of [f.edges.item(e).startVertex, f.edges.item(e).endVertex]) {
+          const p = v.geometry, s = (p.x * 10 - o[0]) * a[0] + (p.y * 10 - o[1]) * a[1] + (p.z * 10 - o[2]) * a[2];
+          t0 = Math.min(t0, s); t1 = Math.max(t1, s);
+        }
+      }
+      const ov = Math.min(t1, hi) - Math.max(t0, lo);
+      if (ov > over + 1e-9) { best = f; over = ov; }
+    }
+  }
+  if (!best) throw new Error('datum check: thread ' + name + ' (' + des + ' ' + cls + '): no cylindrical face of radius ' + r + ' mm on its axis in ' + c.name);
+  const T = c.features.threadFeatures, info = T.createThreadInfo(internal, 'ISO Metric profile', des, cls);
+  if (!info) throw new Error('datum check: Fusion has no ISO Metric profile thread ' + des + ' ' + cls + ' (thread ' + name + ')');
+  const ti = T.createInput(best, info);
+  ti.isModeled = true;
+  ti.isFullLength = true;
+  const tf = T.add(ti)!;
+  tf.name = name;
+  tf.attributes.add('datum', 'thread', des + ' ' + cls + ' ' + (internal ? 'internal' : 'external'));
+  return tf;
+}
+// Every thread feature of c datum made (its `datum` / `thread` attribute).
+function datumThreads(c: Component): any[] {
+  const out: any[] = [];
+  for (let i = 0; i < c.features.threadFeatures.count; i++) {
+    const t = c.features.threadFeatures.item(i);
+    if (t.attributes.itemByName('datum', 'thread')) out.push(t);
+  }
+  return out;
+}
 // A box / cylinder built where its constant moves put it (writer fold.rs): the footprint
 // `uv` (polygon, model mm) or the circle `circ` = [x, y, d] on XY, extruded from `z0` up by
 // `h`.
@@ -756,7 +804,9 @@ function upright(c: Component) {
 // c's bodies vs datum's build e = [solids, mm³, mm², box min, max, |ΔV|, |ΔA|] (FUSION.md §12):
 // a surface within 1e-4 mm of datum's — the box to 1e-4 mm, the volume and area to the bounds
 // that tolerance gives (export-time, `PartExpect::tolerances`).
-function checkPart(part: string, c: Component, e: number[]) {
+// `zUp`: c is measured with its timeline rolled back before `upright` (checkThreads), so its box
+// is turned as upright turns it — datum +Z to Fusion +Y, (x, y, z) -> (x, z, -y).
+function checkPart(part: string, c: Component, e: number[], zUp = false) {
   let n = 0, vol = 0, area = 0;
   const lo = [1e99, 1e99, 1e99], hi = [-1e99, -1e99, -1e99], bs: string[] = [], bad: string[] = [];
   const mm = adsk.core.Application.get().measureManager, X1 = adsk.core.Vector3D.create(1, 0, 0), Y1 = adsk.core.Vector3D.create(0, 1, 0);
@@ -768,6 +818,7 @@ function checkPart(part: string, c: Component, e: number[]) {
     const ob = mm.getOrientedBoundingBox(b, X1, Y1), m = ob.centerPoint.asArray(), x = [ob.length, ob.width, ob.height];
     for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], (m[k] - x[k] / 2) * 10); hi[k] = Math.max(hi[k], (m[k] + x[k] / 2) * 10); }
   }
+  if (zUp) { const l = lo.slice(), h = hi.slice(); lo[1] = l[2]; hi[1] = h[2]; lo[2] = -h[1]; hi[2] = -l[1]; }
   const off = (a: number, b: number, t: number) => !(Math.abs(a - b) <= t);
   const f = (q: number[]) => '(' + q.map((v) => v.toFixed(4)).join(', ') + ')';
   if (n !== e[0]) bad.push(n + ' solid(s) in ' + bs.length + ' bodies, datum built ' + e[0]);
@@ -779,6 +830,27 @@ function checkPart(part: string, c: Component, e: number[]) {
   const r6 = (v: number) => +v.toFixed(6);
   return { part, solids: n, bodies: bs.length, volume_mm3: r6(vol), area_mm2: r6(area), min: lo.map(r6), max: hi.map(r6),
     datum: { solids: e[0], volume_mm3: e[1], area_mm2: e[2], min: e.slice(3, 6), max: e.slice(6, 9), tol_volume_mm3: e[9], tol_area_mm2: e[10] } };
+}
+// checkPart of a part with datum's ISO threads (e[11]: how many, LANGUAGE.md §11.4): each one's
+// type, designation, class and modeling as datum made it, then its bodies measured BEFORE the
+// threads — datum's build is the plain cylinder / bore; a modeled thread is compared by its
+// parameters, never by its helix. Only the timeline marker moves (to the first thread and back):
+// no feature is edited, which would roll the timeline back through the features after it (cloud
+// Fusion refuses that: "Didn't roll editing feature back"). The marker there is before `upright`
+// too, so the box is turned as upright turns it.
+function checkThreads(part: string, c: Component, e: number[]) {
+  const ths = datumThreads(c), bad: string[] = [];
+  if (ths.length !== e[11]) bad.push(ths.length + ' datum thread feature(s), datum made ' + e[11]);
+  for (const t of ths) {
+    const want = t.attributes.itemByName('datum', 'thread').value, i = t.threadInfo;
+    const got = i.threadDesignation + ' ' + i.threadClass + ' ' + (i.isInternal ? 'internal' : 'external');
+    if (got !== want || i.threadType !== 'ISO Metric profile' || !t.isModeled) bad.push('thread ' + t.name + ' is ' + i.threadType + ' ' + got + (t.isModeled ? '' : ' (not modeled)') + ', datum made ISO Metric profile ' + want + ' (modeled)');
+  }
+  if (bad.length) throw new Error('datum check: part ' + part + ' does not match datum\'s threads: ' + bad.join('; '));
+  if (!ths.length) return Object.assign(checkPart(part, c, e), { threads: 0 });
+  const tl = DESIGN.timeline, was = tl.markerPosition;
+  tl.markerPosition = Math.min(...ths.map((t) => t.timelineObject.index));
+  try { return Object.assign(checkPart(part, c, e, true), { threads: ths.length }); } finally { tl.markerPosition = was; }
 }
 
 // ---- components and measuring ------------------------------------------------------
@@ -1004,8 +1076,13 @@ function jointOrigins(c: Component, rows: any[], keep = false) {
         roll(true);
         const e2 = ent();
         if (!e2) bad(name, EX());
-        EX().geometry = adsk.fusion.JointGeometry.createByCurve(e2, adsk.fusion.JointKeyPointTypes.CenterKeyPoint);
-        try { EX().zAxisEntity = null; EX().xAxisEntity = null; } catch (err) { /* none set */ }
+        const g2: any = adsk.fusion.JointGeometry.createByCurve(e2, adsk.fusion.JointKeyPointTypes.CenterKeyPoint);
+        EX().geometry = g2;
+        // Its axes along the edge's own (Fusion refuses `null`, and an axis it keeps from where
+        // it sat before — a face's sketch lines, the wipe's construction axes — would override
+        // the edge's): the frame is then the edge's, as a joint origin made on it has.
+        const L = (v: number[]) => { const l = lines.sketchCurves.sketchLines.addByTwoPoints(P(0, 0, 0), P(10 * v[0], 10 * v[1], 10 * v[2])); l.isConstruction = true; return l; };
+        EX().zAxisEntity = L(g2.primaryAxisVector.asArray()); EX().xAxisEntity = L(g2.secondaryAxisVector.asArray());
         off0(EX(), as, fl, os);
         jo = roll(false);
       } else {

@@ -116,6 +116,9 @@ pub struct WrittenPart {
     pub count: usize,
     /// A named part's member name ([`PlannedPart::member`]).
     pub member: Option<String>,
+    /// The thread geometry its STEP carries (`", ISO 68-1 threads"` / `", printed
+    /// threads"`), empty when it holds no printed thread ([`crate::thread_note`]).
+    pub threads: String,
 }
 
 /// One written mechanism assembly STEP.
@@ -127,6 +130,8 @@ pub struct WrittenAssembly {
     pub step: PathBuf,
     /// How many members it places.
     pub members: usize,
+    /// The thread geometry its STEP carries ([`WrittenPart::threads`]).
+    pub threads: String,
 }
 
 /// One written 3MF print file.
@@ -180,6 +185,19 @@ pub fn export_parts(
     let mut backend = OcctBackend::new();
     let mut lowered = Vec::with_capacity(plan.parts.len());
     let mut warnings = Vec::new();
+    // The STEPs carry the ISO 68-1 basic thread (LANGUAGE.md §11.4) unless
+    // `--printed-threads`: a part holding a printed thread is lowered a second time from the
+    // export view for its STEP; its STL and 3MF stay the printed geometry.
+    let iso = crate::step_thread_view(design).map_err(|diags| ExportError {
+        diags,
+        message: "error: the STEP thread geometry could not be made — nothing was written"
+            .to_string(),
+        code: std::process::ExitCode::FAILURE,
+    })?;
+    let mut step_handles: Vec<Option<datum_core::geom::Handle>> =
+        Vec::with_capacity(plan.parts.len());
+    let mut iso_once: std::collections::BTreeMap<usize, datum_core::geom::Handle> =
+        std::collections::BTreeMap::new();
     // Structurally IDENTICAL parts (the same construction — `joint::Canon`: same kinds,
     // parameters, profiles and inputs; 34 identical chain links) are lowered ONCE and every
     // copy is written from that solid: a part is lowered in its own frame, so identical
@@ -196,6 +214,44 @@ pub fn export_parts(
         } else {
             canon.id(part.shape)
         };
+        // The ISO STEP solid of a part whose geometry the export view changes.
+        let iso_step = match &iso {
+            Some(view)
+                if part.coil.is_none() && part.hinge.is_none() && view.changes(part.shape) =>
+            {
+                match key.and_then(|k| iso_once.get(&k)) {
+                    Some(h) => Some(*h),
+                    None => {
+                        let t0 = std::time::Instant::now();
+                        let built =
+                            lower_shape_to_with_warnings(&view.design, &mut backend, part.shape);
+                        export_profile(&format!("lower ISO STEP `{}`", part.name), t0);
+                        match built {
+                            Ok(l) => {
+                                if let Some(k) = key {
+                                    iso_once.insert(k, l.handle);
+                                }
+                                Some(l.handle)
+                            }
+                            Err(diags) => {
+                                return Err(ExportError {
+                                    diags,
+                                    message: format!(
+                                        "error: geometry build failed for the ISO-thread STEP of \
+                                         part `{}` — nothing was written (`--printed-threads` \
+                                         writes the printed thread)",
+                                        part.name
+                                    ),
+                                    code: std::process::ExitCode::FAILURE,
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            _ => None,
+        };
+        step_handles.push(iso_step);
         if let Some((h, w)) = key.and_then(|k| built_once.get(&k)) {
             warnings.extend(w.iter().cloned());
             lowered.push((part, *h));
@@ -249,9 +305,10 @@ pub fn export_parts(
             }
         }
     }
+    let step_design = iso.as_ref().map_or(design, |v| &v.design);
     let written = write_part_files(
         &mut backend,
-        design,
+        (design, step_design, &step_handles),
         roots,
         source,
         (&lowered, &plan.assemblies, &plan.print_sets, checks),
@@ -302,6 +359,16 @@ pub fn export_parts(
 #[cfg(feature = "occt")]
 type LoweredPart<'a> = (&'a PlannedPart, datum_core::geom::Handle);
 
+/// Where the STEPs come from: the printed design (every check, STL and 3MF), the design the
+/// STEPs are lowered from (the ISO export view, else the same), and per lowered part the
+/// ISO-thread solid of its STEP (`None`: its printed solid; LANGUAGE.md §11.4).
+#[cfg(feature = "occt")]
+type StepSource<'a> = (
+    &'a Design,
+    &'a Design,
+    &'a [Option<datum_core::geom::Handle>],
+);
+
 /// THE writer of the per-part export: every file `datum export` produces is written
 /// here and nowhere else.
 ///
@@ -324,7 +391,7 @@ type LoweredPart<'a> = (&'a PlannedPart, datum_core::geom::Handle);
 #[cfg(feature = "occt")]
 fn write_part_files(
     backend: &mut impl datum_core::geom::GeometryBackend,
-    design: &Design,
+    (design, step_design, step_handles): StepSource<'_>,
     roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
     (lowered, assemblies, print_sets, checks): (
@@ -368,7 +435,7 @@ fn write_part_files(
     };
     let result = stage_and_commit(
         backend,
-        design,
+        (design, step_design, step_handles),
         (lowered, assemblies, print_sets),
         dir,
         deflection,
@@ -439,7 +506,7 @@ struct Written {
 #[cfg(feature = "occt")]
 fn stage_and_commit(
     backend: &mut impl datum_core::geom::GeometryBackend,
-    design: &Design,
+    (design, step_design, step_handles): StepSource<'_>,
     (lowered, assemblies, print_sets): (&[LoweredPart<'_>], &[PlannedAssembly], &[PlannedPrintSet]),
     dir: &Path,
     deflection: f64,
@@ -456,15 +523,21 @@ fn stage_and_commit(
         // Each assembly's global STEP is PLANNED (the design scoped to the deliverable, every
         // member lowered at its solved pose on a fresh backend) on a worker thread while the
         // parts are staged here, then staged under its planned stem like a part's STEP.
-        let steps = AssemblySteps::prepare(scope, design, assemblies, &new_dir);
-        let (parts, print_meshes) =
-            match stage_parts(backend, design, lowered, &staging, dir, deflection) {
-                Ok(staged) => staged,
-                Err(e) => {
-                    steps.discard();
-                    return Err(e);
-                }
-            };
+        let steps = AssemblySteps::prepare(scope, (design, step_design), assemblies, &new_dir);
+        let (parts, print_meshes) = match stage_parts(
+            backend,
+            (design, step_design, step_handles),
+            lowered,
+            &staging,
+            dir,
+            deflection,
+        ) {
+            Ok(staged) => staged,
+            Err(e) => {
+                steps.discard();
+                return Err(e);
+            }
+        };
         let mut written_assemblies = Vec::with_capacity(assemblies.len());
         for (a, written) in assemblies.iter().zip(steps.write()) {
             let members = written.map_err(|diags| StageError {
@@ -480,6 +553,7 @@ fn stage_and_commit(
                 name: a.name.clone(),
                 step: dir.join(format!("{}.step", a.stem)),
                 members,
+                threads: crate::thread_note(design, Some(a.root)),
             });
         }
         Ok((parts, print_meshes, written_assemblies))
@@ -514,7 +588,7 @@ fn stage_and_commit(
 #[cfg(feature = "occt")]
 fn stage_parts(
     backend: &mut impl datum_core::geom::GeometryBackend,
-    design: &Design,
+    (design, step_design, step_handles): StepSource<'_>,
     lowered: &[LoweredPart<'_>],
     staging: &Staging,
     dir: &Path,
@@ -524,13 +598,16 @@ fn stage_parts(
     let untouched = || format!("nothing was written to `{}`", dir.display());
     // ALL STEPs first, from the still-unmeshed solids (meshing for an STL adds a
     // triangulation to the shape in place, and two parts may share kernel geometry).
-    for (part, handle) in lowered {
+    for (i, (part, handle)) in lowered.iter().enumerate() {
         let (step, _) = part_paths(&new_dir, &part.stem);
         let t0 = std::time::Instant::now();
+        // The ISO-thread solid of a threaded part (unless `--printed-threads`).
+        let handle = step_handles.get(i).copied().flatten().unwrap_or(*handle);
+        let handle = &handle;
         // A union deliverable (an assembled layout) is written as a named, grouped STEP:
         // one sub-assembly per nested union, one named component per member.
         let tree = if part.coil.is_none() {
-            datum_core::step_names::named_tree(design, part.shape, &part.stem)
+            datum_core::step_names::named_tree(step_design, part.shape, &part.stem)
         } else {
             None
         };
@@ -629,6 +706,7 @@ fn stage_parts(
             print_up: rotation.map(|_| part.print_up),
             count: part.count,
             member: part.member.clone(),
+            threads: crate::thread_note(design, Some(part.shape)),
         });
     }
     Ok((parts, print_meshes))
@@ -732,7 +810,7 @@ impl<'scope> AssemblySteps<'scope> {
     /// staging directory the STEPs are written into.
     fn prepare<'env>(
         scope: &'scope std::thread::Scope<'scope, 'env>,
-        design: &'env Design,
+        (design, step_design): (&'env Design, &'env Design),
         assemblies: &'env [PlannedAssembly],
         dir: &'env Path,
     ) -> Self {
@@ -743,13 +821,26 @@ impl<'scope> AssemblySteps<'scope> {
                 assemblies.len()
             );
         }
-        Self::prepare_with(scope, design, assemblies, dir, threads)
+        Self::prepare_with_step(scope, (design, step_design), assemblies, dir, threads)
     }
 
     /// [`AssemblySteps::prepare`] with `threads` workers (none when `assemblies` is empty).
+    #[cfg(test)]
     fn prepare_with<'env>(
         scope: &'scope std::thread::Scope<'scope, 'env>,
         design: &'env Design,
+        assemblies: &'env [PlannedAssembly],
+        dir: &'env Path,
+        threads: usize,
+    ) -> Self {
+        Self::prepare_with_step(scope, (design, design), assemblies, dir, threads)
+    }
+
+    /// [`AssemblySteps::prepare_with`] whose STEPs lower `step_design` (the ISO export view,
+    /// LANGUAGE.md §11.4) at the poses solved on `design`.
+    fn prepare_with_step<'env>(
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        (design, step_design): (&'env Design, &'env Design),
         assemblies: &'env [PlannedAssembly],
         dir: &'env Path,
         threads: usize,
@@ -769,9 +860,12 @@ impl<'scope> AssemblySteps<'scope> {
                     let mut backend = datum_occt::OcctBackend::new();
                     let scoped = design.scoped_to(a.root);
                     let graph = build_graph_for(&scoped, a.root);
+                    // The members of the STEP design at the poses solved on the printed one.
+                    let step_scoped =
+                        (!std::ptr::eq(design, step_design)).then(|| step_design.scoped_to(a.root));
                     let t0 = std::time::Instant::now();
                     let plan = datum_core::assembly_export::plan_named_assembly(
-                        &scoped,
+                        step_scoped.as_ref().unwrap_or(&scoped),
                         &graph,
                         &mut backend,
                     );

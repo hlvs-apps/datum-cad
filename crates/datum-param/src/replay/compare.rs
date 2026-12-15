@@ -280,6 +280,15 @@ pub fn check_against_datum<B: GeometryBackend>(
             ));
             continue;
         }
+        // A model with the target's own ISO threads reproduces datum's PLAIN view (each
+        // thread its plain cylinder / bore; the thread feature cuts nothing in a replay).
+        let plain;
+        let design = if model.threads == crate::model::ThreadMode::Iso {
+            plain = datum_core::printed_thread::plain_view(design);
+            &plain
+        } else {
+            design
+        };
         let mark = backend.arena_mark();
         let replayed = replay(model, point, &Scope::Assembly, backend);
         match replayed {

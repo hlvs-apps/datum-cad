@@ -435,3 +435,56 @@ fn a_named_leaf_host_names_its_parametric_component() {
         .collect();
     assert_eq!(hosts, ["Federbasis"]);
 }
+
+// Value: protects=springs of one spec at the same gap are ONE component of the exported
+// assembly (one Fusion document, one name), placed at each seat, and a spring at another gap
+// stays its own; fails_when=every spring site is its own component (three identical
+// documents `Druckfeder`, `Druckfeder_2`, `Druckfeder_3` — the Verschalung, 2026-12-15) or
+// unequal coils are merged; why_new=springs were never merged like a part's copies;
+// seam=datum_param::lower::assembly::plan_deliverable; no_claim=the Fusion run itself.
+#[test]
+fn equal_springs_are_one_component_placed_at_each_seat() {
+    let src = r#"
+struct Seat { d: Length }
+fn rig() -> Part {
+    let base = box(90mm, 24mm, 4mm);
+    let cap = box(60mm, 24mm, 4mm);
+    let cap2 = box(24mm, 24mm, 4mm);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    glue(provide(base.deck, Seat { d: 1mm }, move(marker, 0mm, 0mm, 36mm)), provide(cap.deck, Seat { d: 1mm }, marker));
+    glue(provide(base.deck2, Seat { d: 1mm }, move(marker, 64mm, 0mm, 32mm)), provide(cap2.deck, Seat { d: 1mm }, marker));
+    let spec = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(provide(base.s1, Seat { d: 18mm }, move(marker, 12mm, 12mm, 4mm)), provide(cap.s1, Seat { d: 18mm }, move(marker, 12mm, 12mm, 0mm)), spec);
+    spring(provide(base.s2, Seat { d: 18mm }, move(marker, 40mm, 12mm, 4mm)), provide(cap.s2, Seat { d: 18mm }, move(marker, 40mm, 12mm, 0mm)), spec);
+    spring(provide(base.s3, Seat { d: 18mm }, move(marker, 76mm, 12mm, 4mm)), provide(cap2.s3, Seat { d: 18mm }, move(marker, 12mm, 12mm, 0mm)), spec);
+    return assembly(base, cap, cap2);
+}
+fn main() { emit rig(); }
+"#;
+    let prepared = prepare(CompileInput::Source(src), None, &BTreeMap::new()).unwrap();
+    let mut backend = OcctBackend::new();
+    let plan = plan_deliverable(
+        prepared.design(),
+        Some(&prepared.report),
+        prepared.root(),
+        &prepared.model_name(),
+        &mut backend,
+    )
+    .unwrap();
+    let springs: Vec<usize> = (0..plan.components.len())
+        .filter(|&c| matches!(plan.components[c].source, Source::DeformedElement(_)))
+        .collect();
+    let placed: Vec<usize> = springs
+        .iter()
+        .map(|&c| plan.occurrences.iter().filter(|o| o.component == c).count())
+        .collect();
+    // the two coils at 32 mm share one component, the one at 28 mm is its own
+    assert_eq!(placed, [2, 1], "{:?}", plan.components);
+    let poses: Vec<_> = plan
+        .occurrences
+        .iter()
+        .filter(|o| o.component == springs[0])
+        .map(|o| o.pose.trans)
+        .collect();
+    assert_ne!(poses[0], poses[1], "each placed at its own seat");
+}

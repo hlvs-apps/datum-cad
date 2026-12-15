@@ -1120,6 +1120,119 @@ b.print_up = (0mm, 0mm, -1mm);   // [E0710] lengths, not a direction
 **Fix:** `b.print_up = (0, 0, -1);` to print it upside down, `(1, 0, 0)` standing on its `x = 0`
 end; omit it to print as modelled (`+Z` up).
 
+### Printer calibration (LANGUAGE.md §11.4)
+
+#### E0711 — the printer calibration file is broken
+The printer calibration `datum-printer.toml` (the measured thread fit of each printer: per size,
+piece and print orientation the clearance against datum's tested thread) is TOML read with byte
+spans; every error has a caret into the file. Messages: `` the printer calibration is not valid
+TOML: … `` / `` printer calibration: unknown key `thread` in the printer calibration (known:
+printer) — every measured size belongs to a printer: `[[printer.<id>.thread]]` under
+`[printer.<id>]` `` / `` printer calibration: `neuer drucker` is not a printer id … `` /
+`` printer calibration: unknown key `flat` in `hole` (known: standing, lying) `` /
+`` printer calibration: a thread entry needs `size` (e.g. `size = "M6 x 1"`) `` /
+`` printer calibration: `M6 x 1mm` is not a thread size … `` / `` … the M6 x 1 screw clearance
+"0.05mm" cannot be built: `printed_thread`: a printed M6 x 1 screw (clearance 0.05 mm) in its
+printed hole does not engage … `` / `` … the size M6 x 1 is listed twice for printer `neu` `` /
+`` … the M6 x 1 entry measures nothing: give `screw` and / or `hole` `` / `` … `measured_on` must
+be a date `YYYY-MM-DD` … `` / `` [printer.neu] basis must be "pretuned" (…) or "iso" (…), found
+"metric" `` / `` cannot read the printer calibration `…` ``. A printer's `basis` (missing:
+`pretuned`) says what its clearances change — datum's tested thread or the ISO 68-1 basic thread
+(LANGUAGE.md §11.4) — and its values are judged on that basis. A printer id is a datum
+identifier (`neu`, `prusa_mk4`); a clearance is a STRING with its unit (`"-0.1mm"`), and every
+value must be one the thread builders accept (at most a quarter pitch, a printed screw from M6, a
+hole from M5, and engaging the tested partner — the `E0499` rules), so a calibration never makes
+every thread call of a design fail. A broken file rejects every design below it (as a broken
+`datum.toml` does).
+```toml
+[printer.neu]
+[[printer.neu.thread]]
+size = "M6 x 1"
+screw = { standing = "0.05mm" }   # [E0711] a printed M6 screw looser than +0.008 mm does not engage
+```
+**Fix:** write the entry as the file's header describes (`[printer.neu]`, then per size
+`[[printer.neu.thread]]` with `size = "M6 x 1"`, `screw = { standing = "-0.1mm" }`, `hole = {
+standing = "-0.1mm", lying = "-0.1mm" }`), or let `datum calibrate record` write it; for a value the
+builders refuse, re-run the coupon: the best pair on a datum coupon is always buildable.
+
+#### E0712 — a calibrated printed thread has no single clearance (eval)
+With a printer calibration, a `printed_thread` / `printed_thread_hole` call WITHOUT a clearance
+argument takes the calibrated clearance of the printer that prints its part and of the orientation it
+PRINTS in — its axis in the part against the part's `print_up`: standing within 45°, else lying. It
+is judged after `main`, in every deliverable part that holds the thread. Three cases have no answer:
+(1) ONE thread solid (one call's value) ends up standing in one part and lying in another, and the
+printer gives the two orientations different clearances — `` this printed M8 x 1.25 hole prints
+standing in one part and lying in another, and the calibration of printer `neu` … gives the two
+orientations different clearances: it is one solid, so build it once per part (call
+`printed_thread_hole` for each), or give its clearance as the 4th argument `` (labels: each part);
+(2) it is in parts printed by two printers whose values differ — `` this printed M8 x 1.25 hole is
+printed by printer `neu` and printer `alt` in different parts, whose calibrations give it different
+clearances … `` (labels: each part, its printer and value); (3) built for the printer and orientation
+it was found with, the design changed so that the thread is printed with yet another one — `` the
+printer or print orientation of this printed thread did not settle … ``.
+```
+let h = printed_thread_hole(8mm, 1.25mm, 18mm);
+let up = cut(box(16mm, 16mm, 16mm), move(h, 8mm, 8mm, -1mm));
+let flat = move(cut(box(16mm, 16mm, 16mm), move(h, 8mm, 8mm, -1mm)), 20mm, 0mm, 0mm);
+flat.print_up = (1, 0, 0);              // [E0712] when M8 holes differ standing / lying
+```
+**Fix:** call the builder once per part (each call is its own thread, built for its own
+orientation and printer), or write the clearance as the 4th argument.
+
+#### E0713 — a printer that the printer calibration does not hold (eval / project)
+A printer is named by its id: in source (`fdm { printer: neu }`, LANGUAGE.md §11.2), or as the
+project's default (`[printer] default = "neu"` in `datum.toml`). The name must be a printer of the
+nearest `datum-printer.toml` walking up from the design (to the repository root). Messages:
+`` `printer: prusa`: `datum-printer.toml` has no printer `prusa` (it has `alt`, `neu`) `` (caret
+on the id) / `` `printer: neu` names a printer, but no printer calibration (`datum-printer.toml`)
+governs this design … `` / `` `[printer] default`: `datum-printer.toml` has no printer `alt` (it has
+`neu`) — name one of them `` (caret into datum.toml) / `` `datum.toml` names the default printer
+`neu`, but no printer calibration `datum-printer.toml` was found … ``. (`--printer <id>` naming no
+printer is a usage error, exit `2`.)
+```
+let b = cut(box(16mm, 16mm, 16mm), move(printed_thread_hole(8mm, 1.25mm, 18mm), 8mm, 8mm, -1mm));
+b.process = fdm { printer: prusa };   // [E0713] when datum-printer.toml has only `neu`, `alt`
+```
+**Fix:** name one of the file's printers, record the printer first (`datum calibrate record
+--printer prusa …`), or put `datum-printer.toml` next to the design or above it.
+
+#### E0714 — which printer prints this part is not said (eval)
+`datum-printer.toml` holds several printers and none is the DEFAULT (no `--printer`, no `[printer]
+default` in datum.toml), and a printed thread WITHOUT a clearance argument is in a part whose
+source names no printer either (its own `fdm { printer: … }`, an enclosing assembly's, the design's
+`process fdm { printer: … };`). Message: `` which printer prints this printed M8 x 1.25 hole? Its
+part names none, and `datum-printer.toml` holds several (`alt`, `neu`) with no default: … `` (label:
+the part). **Fix:** name the printer in the part or the design, pass `--printer <id>`, or set
+`[printer] default = "<id>"` in datum.toml.
+
+#### W0711 — a printed thread size is not in the printer calibration (warning)
+A printed thread call without a clearance argument whose size (diameter AND pitch) or piece (screw /
+hole) the printer that prints its part never measured is datum's tested thread (clearance 0, as
+without a calibration) — nothing is interpolated between sizes. Once per printer, size and piece:
+`` this printed M10 x 1.5 hole is not in the calibration of printer `neu` (`datum-printer.toml`)
+(its holes: M6 x 1, M8 x 1.25): it is datum's tested
+thread — measure the size on a coupon (`datum calibrate coupon --size M10x1.5`) to print it with this
+printer's fit ``. Exit code unaffected. **Fix:** print a coupon of that size and record it, or give
+the clearance as the 4th argument.
+
+#### W0712 — a calibrated printed thread prints in an orientation that was not measured (warning)
+The calibration measured this piece of this size in ONE orientation only (screws are usually
+measured standing only), and the thread prints in the other one: it takes the measured value. Once
+per call, orientation and printer, labelled with the part: `` this printed M6 x 1 screw prints
+lying, but the calibration of printer `neu` … measured M6 x 1 screws standing only: it takes that
+clearance (-0.1 mm) —
+measure lying screws on a coupon to be sure ``. Exit code unaffected. **Fix:** print that piece in
+the measured orientation, or measure the other one and record it.
+
+#### W0713 — the print orientation of a calibrated printed thread cannot be traced (warning)
+The calibration gives this piece different clearances standing and lying, but the thread's placement
+in its part cannot be followed (a `rotate` about a zero axis, a `mirror` with a zero normal, or a
+construction so large that the orientation walk's budget of 1 000 000 steps ran out): it keeps the
+clearance it was built with (standing). `` cannot tell how this printed M8 x 1.25 hole lies on the
+bed (its placement in the part cannot be traced): it takes the standing clearance (-0.05 mm) of …, the
+lying one is +0.05 mm — give the clearance as the 4th argument to choose ``. Exit code unaffected.
+**Fix:** give the clearance as the 4th argument.
+
 ## 4c. Retained joints — the `E072x`/`E073x` band (W5)
 
 `ball_joint(d, tilt, twist, style [, material [, hold]])` /
@@ -1464,6 +1577,14 @@ retention view it is no stop, and a slide-off / lift claim it would hold is INDE
 Printed by `datum assembly`, by the gate, and with the obligations of `verify` / `build -o` /
 `export`; the command exits `3`. **Fix:** build the screwed part from coaxial primitives
 (cylinders, a regular-profile head, cuts of those).
+
+The same bound decides where a printed screw's thread may engage: the thread zone is forgiven
+without the thread's core and without wherever the screw's other material stands or passes
+(LANGUAGE.md §9.5), so a loose bound of that material can swallow the whole zone and report a
+seated pair as a collision of exactly its engagement annulus. An `intersect` is therefore
+bounded by its first operand clipped to the axial span and radius every other operand holds
+(the intersection lies inside each of them): a body cut out of a tall helper body is bounded
+where it really is, not over the helper's whole length — even when it sits far from the thread.
 
 #### W0772 — the part a `screw` turns looks held (warning)
 A `screw` without `turning(…)` turns its THREAD's part, but that part is the ground part or fixed
@@ -2453,6 +2574,16 @@ export although it depends on parameter `off`: its tool misses the base at expor
 applied (a change that makes it reach the base needs a re-export)``. **Fix:** none needed to
 export; re-export after changing those parameters, or build the feature unconditionally (`cut`
 with a tool that reaches the base).
+
+#### W0914 — a printed thread is exported without Fusion's thread feature (warning)
+Without `--printed-threads` the Fusion export turns every printed thread into its plain cylinder
+(a screw, on `d`) or bore (a hole, on `D1`) with Fusion's own ISO thread feature on it (LANGUAGE.md
+§11.4). A thread the lowering cannot place in its part — under a `mirror` (a mirrored right-hand
+thread is left-hand, which an ISO metric thread feature is not), or past the placement walk's
+budget — keeps its plain cylinder / bore with no thread feature. Message: ``this printed M6 x 1
+thread is exported as its plain bore without a thread feature: it lies under a `mirror` …``.
+**Fix:** build the mirrored part's thread after the mirror (call the builder in the mirrored
+frame), or export with `--printed-threads` to get the printed thread solid.
 
 #### E0910 — internal error in the parametric lowering
 The lowering could not carry an expression or a binding over into the model, or produced a model
@@ -3453,7 +3584,7 @@ disambiguation.
 | E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
 | E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
-| E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, or a printed pair that does not engage |
+| E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` / `… a clearance of … mm is more than a quarter of the … mm pitch …` / `… (clearance … mm) … does not engage … with the tested clearances it engages by … mm: give the … a clearance of at most … mm` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, a clearance (4th argument) past a quarter pitch, or a printed pair that does not engage |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
 | E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
@@ -3609,14 +3740,24 @@ disambiguation.
   engagement and suggests only pitches that engage: the ISO coarse pitch where it does, else the finest
   pitch that does, and for the printed M6 / M7 screw a bought ISO coarse screw in the printed hole. A
   hole shallower than its own 45 deg entry chamfer (0.664 mm at M6 x 1), a screw shorter than its 45 deg
-  tip chamfer plus 1 mm, or more than 2000 turns is E0499 too. Raised in the evaluator, so `datum check`
-  reports it.
+  tip chamfer plus 1 mm, or more than 2000 turns is E0499 too. With a CLEARANCE (the optional 4th
+  argument, LANGUAGE.md §8.1): more than a quarter of the pitch is E0499, and the engagement is judged on
+  the radially shifted profile — a looser piece engages less, so a printed M6 screw looser than
+  +0.008 mm (alone, in the tested hole), an M6 hole looser than +0.148 mm (alone, with a bought screw) or
+  a `screw(hole, thread)` pair whose clearances together leave less than 0.1 mm is E0499; the message
+  names the engagement at the tested clearances and the largest clearance that still engages. With a
+  PRINTER CALIBRATION (LANGUAGE.md §11.4) a pair whose screw or hole took its clearance from it is
+  judged after `main`, with the clearances of the orientations the pieces print in, and the message
+  adds `(the printed clearances come from the printer calibration …)`. Raised in the evaluator, so
+  `datum check` reports it.
   **Fix:** make the part that holds the thread by `fdm` (`process fdm;`, or `part.process = fdm;`); for
   M5 and smaller put a bought screw into a
   `printed_thread_hole` (from M5); pass the nominal diameter and the ISO coarse pitch
   (`printed_thread(6mm, 1mm, 10mm)` for M6; coarse pitches: M5 0.8, M6 1, M8 1.25, M10 1.5, M12 1.75,
   M16 2, M20 2.5, M30 3.5 — a printed M7 screw needs at least 1.11 mm, or put a bought M7 x 1 screw into
-  the printed M7 x 1 hole) and a length / depth of a few pitches.
+  the printed M7 x 1 hole) and a length / depth of a few pitches. For a clearance: stay within the
+  largest clearance the message names, or loosen the other piece of the pair instead (an M6 hole takes
+  far more than the printed M6 screw), or make the partner tighter.
 - **`E0448` (geom): no clean analytic feature to separate (an STL mesh / a solid-free STEP).** Two cases,
   same root cause — a facet mesh has no analytic geometry to name. (1) A `.mate_outer`/`.mate_bore` was used
   on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
@@ -4055,6 +4196,7 @@ a partial directory.
 
 | code | meaning | exit |
 |---|---|---|
+| E0517 | a STEP should carry the ISO 68-1 basic thread (LANGUAGE.md §11.4) but a printed thread's recorded construction is not its builder's, so it cannot be rewritten in place (a compiler bug, never a source error) — nothing is written (`build -o`, `export`, `assembly -o`). **Fix:** write the printed geometry with `--printed-threads`, and report it | 1 |
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
@@ -4254,7 +4396,7 @@ measured failure — not a false alarm.
   datum's own geometry build failing at the exported values (its `E04xx`, e.g. `E0422`), an
   underivable pose (`E0921`), a target that cannot build the model (`E0922`), `--strict` refused
   (`E0920`) or a failed write (`E0510`) → **1**, nothing written; else **0**. Warnings (`W0901`,
-  `W0910`–`W0913`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
+  `W0910`–`W0914`, `W0920`–`W0923`, `W0940`, `W0941`) never change the exit code — under
   `--strict` each is an `E0920` refusal. `W0960`–`W0962` (parameter descriptions) are warnings only,
   `--strict` included.
 - **`datum fusion-push SCRIPT`** — runs an export's scripts in cloud Fusion: **0** every script ran

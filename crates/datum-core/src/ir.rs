@@ -1902,7 +1902,7 @@ pub enum ThreadKind {
 /// `z = 0` (the screw's thread start / the hole's entry face) to `length` (the screw's
 /// thread length / the hole's depth). Placed with `move` / `rotate`, the builder frame is
 /// carried with it; `screw(hole, thread)` makes the two placed frames coincide.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ThreadFeature {
     pub kind: ThreadKind,
     /// Nominal (ISO) diameter, mm.
@@ -1911,10 +1911,37 @@ pub struct ThreadFeature {
     pub pitch: f64,
     /// Thread length (screw) or hole depth (hole), mm.
     pub length: f64,
+    /// The flank-gap change against the tested thread, mm (the optional 4th argument; 0 =
+    /// the tested thread, positive looser): `printed_thread::radii_with`. Rendered by
+    /// `Debug` only when non-zero (the golden IR dumps are unchanged).
+    pub clearance: f64,
+    /// What the clearance is measured against (`printed_thread::Basis`): datum's tested
+    /// thread (every existing call), or the ISO 68-1 basic thread (`printed_thread_iso`, a
+    /// printer calibrated on the ISO basis). Rendered by `Debug` only when ISO.
+    pub basis: crate::printed_thread::Basis,
     /// The builder's result (the unplaced feature).
     pub shape: ShapeId,
     /// The call site.
     pub span: Span,
+}
+
+impl std::fmt::Debug for ThreadFeature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("ThreadFeature");
+        d.field("kind", &self.kind)
+            .field("d", &self.d)
+            .field("pitch", &self.pitch)
+            .field("length", &self.length);
+        if self.clearance != 0.0 {
+            d.field("clearance", &self.clearance);
+        }
+        if self.basis != crate::printed_thread::Basis::Pretuned {
+            d.field("basis", &self.basis);
+        }
+        d.field("shape", &self.shape)
+            .field("span", &self.span)
+            .finish()
+    }
 }
 
 /// Which part of a `screw` TURNS (its final angle is not controlled, so the assembly views
@@ -3005,7 +3032,10 @@ impl std::fmt::Debug for Design {
 /// The MANUFACTURING record of a design (W2, decision D8): what the source said about
 /// how parts are made. Resolution against the built-in defaults happens on read
 /// ([`Design::part_manufacturing`]), so the record holds exactly what was written.
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// `Debug` is implemented by hand only so that [`Self::printers`] is omitted while empty
+/// (every design that names no printer renders exactly as before).
+#[derive(Clone, Default, PartialEq)]
 pub struct Manufacturing {
     /// The build's default process ident (`process fdm;` in `fn main`), or `None`.
     pub default_process: Option<String>,
@@ -3024,7 +3054,36 @@ pub struct Manufacturing {
     /// `union(a, b)` (no assignments, in no container) passes nothing and so never
     /// hides an assembly's material from `a` (W2 review).
     pub assemblies: std::collections::BTreeSet<ShapeId>,
+    /// The PRINTERS the source names (`fdm { printer: neu }`, LANGUAGE.md §11.4), in the
+    /// order first named: an `fdm` settings map holds its printer as the setting `printer`
+    /// = the index into this list (a `Count`).
+    pub printers: Vec<String>,
 }
+
+impl std::fmt::Debug for Manufacturing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Manufacturing {
+            default_process,
+            default_settings,
+            parts,
+            assemblies,
+            printers,
+        } = self;
+        let mut d = f.debug_struct("Manufacturing");
+        d.field("default_process", default_process)
+            .field("default_settings", default_settings)
+            .field("parts", parts)
+            .field("assemblies", assemblies);
+        if !printers.is_empty() {
+            d.field("printers", printers);
+        }
+        d.finish()
+    }
+}
+
+/// The setting of an `fdm` settings map that holds its PRINTER (an index into
+/// [`Manufacturing::printers`]).
+pub const PRINTER_SETTING: &str = "printer";
 
 impl Manufacturing {
     /// A process field after layering local overrides on the design block and catalog.
@@ -3124,6 +3183,10 @@ pub struct PartManufacturing {
     /// assembly's, else the part's `+Z` ([`crate::process::BUILD_AXIS`]). The FEM print
     /// model, the joints' across-layer strain and the exported STL all read it.
     pub print_up: [f64; 3],
+    /// The PRINTER of an FDM part (LANGUAGE.md §11.4) — an index into
+    /// [`Manufacturing::printers`]: the `printer:` of its resolved `fdm` settings; `None`
+    /// when they name none (the calibration's default printer prints it).
+    pub printer: Option<usize>,
 }
 
 /// Manufacturing at one point in evaluation, including the source of its material.
@@ -3150,6 +3213,7 @@ impl std::fmt::Debug for PartManufacturing {
             laser_kerf,
             material,
             print_up,
+            printer,
         } = self;
         let mut d = f.debug_struct("PartManufacturing");
         d.field("process", process)
@@ -3160,6 +3224,9 @@ impl std::fmt::Debug for PartManufacturing {
         }
         if *print_up != crate::process::BUILD_AXIS {
             d.field("print_up", print_up);
+        }
+        if let Some(p) = printer {
+            d.field("printer", p);
         }
         d.finish()
     }
@@ -3281,7 +3348,10 @@ impl MfgContext {
             .map(|s| {
                 let fields: Vec<String> = s
                     .iter()
-                    .map(|(k, v)| format!("{k}: {}", format_quantity(v)))
+                    .map(|(k, v)| match m.printers.get(v.value as usize) {
+                        Some(id) if k == PRINTER_SETTING => format!("{k}: {id}"),
+                        _ => format!("{k}: {}", format_quantity(v)),
+                    })
                     .collect();
                 format!(" {{ {} }}", fields.join(", "))
             })
@@ -3301,19 +3371,24 @@ fn resolve_context(m: &Manufacturing, c: &MfgContext) -> PartManufacturing {
     use crate::process::{BuiltinProcess, FdmSettings};
     let ident = c.process.as_deref().or(m.default_process.as_deref());
     let process = ident.and_then(BuiltinProcess::from_ident);
+    let mut printer = None;
     let fdm = match (process, ident) {
         (Some(BuiltinProcess::Fdm), Some(ident)) => {
             let mut s = FdmSettings::defaults();
             if m.default_process.as_deref() == Some(ident) {
                 s.apply(&m.default_settings);
+                printer = m.default_settings.get(PRINTER_SETTING).copied();
             }
             if let Some(layer) = c.settings.get(ident) {
                 s.apply(layer);
+                printer = layer.get(PRINTER_SETTING).copied().or(printer);
             }
             Some(s)
         }
         _ => None,
     };
+    // A printer is a validated index (a whole Count), so the cast is exact.
+    let printer = printer.map(|q| q.value as usize);
     let material = c
         .material
         .as_deref()
@@ -3327,6 +3402,7 @@ fn resolve_context(m: &Manufacturing, c: &MfgContext) -> PartManufacturing {
         fdm,
         material,
         print_up: c.print_up.unwrap_or(crate::process::BUILD_AXIS),
+        printer,
     }
 }
 
