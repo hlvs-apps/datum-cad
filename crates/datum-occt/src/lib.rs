@@ -63,6 +63,15 @@ pub fn measure_commons_by_reference(on: bool) {
     ffi::set_common_reference(on);
 }
 
+/// TESTS: `false` runs this thread's booleans WITHOUT the section lines the shim draws into
+/// twisted loft walls first (`imprint_crossings`). The kernel then loses those lines as it does
+/// on its own, and the check of every boolean against its operands has to report it (`E0417`).
+/// `true` (the default) draws them.
+#[doc(hidden)]
+pub fn imprint_boolean_crossings(on: bool) {
+    ffi::set_imprint_crossings(on);
+}
+
 /// TESTS: how many common booleans on this thread left their inverted-solid check to the
 /// operand facts (every argument solid known not to be inverted).
 #[doc(hidden)]
@@ -196,6 +205,10 @@ mod ffi {
         /// TESTS: `true` measures this thread's common volumes without operand facts (every
         /// boolean checks its solids itself, every operand volume is measured anew).
         fn set_common_reference(on: bool);
+
+        /// TESTS: `false` runs this thread's booleans without the section lines the shim draws
+        /// into twisted loft walls before a boolean.
+        fn set_imprint_crossings(on: bool);
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
         /// operand facts.
@@ -1377,14 +1390,14 @@ impl OcctBackend {
                 } else if c[0] == 2.0 {
                     Some(Ok(true))
                 } else if c[0] == 3.0 {
-                    Some(Err(GeometryError::new(e[0].as_str())))
+                    Some(Err(message_err(&e[0])))
                 } else {
                     None
                 };
                 let common = if c[1] == 1.0 {
                     Some(Ok(c[2]))
                 } else if c[1] == 3.0 {
-                    Some(Err(GeometryError::new(e[1].as_str())))
+                    Some(Err(message_err(&e[1])))
                 } else {
                     None
                 };
@@ -1450,7 +1463,7 @@ impl OcctBackend {
                     .next()
                     .map(Handle)
                     .ok_or_else(|| GeometryError::new("the boolean batch lost a result")),
-                _ => Err(GeometryError::new(e)),
+                _ => Err(message_err(&e)),
             })
             .collect()
     }
@@ -1493,7 +1506,7 @@ impl OcctBackend {
                 .then(|| batch_volume_area(&c[1..], &e[1..]))
                 .flatten();
             out.push(if c[0] == 3.0 {
-                Err(GeometryError::new(e[0].as_str()))
+                Err(message_err(&e[0]))
             } else if let Some(rest) = rest {
                 Ok(rest)
             } else {
@@ -2346,7 +2359,7 @@ fn batch_volume_area(codes: &[f64], errors: &[String]) -> Option<datum_core::geo
         if code == 1.0 {
             Some(Ok(value))
         } else if code == 3.0 {
-            Some(Err(GeometryError::new(error)))
+            Some(Err(message_err(error)))
         } else {
             None
         }
@@ -2361,7 +2374,18 @@ fn batch_volume_area(codes: &[f64], errors: &[String]) -> Option<datum_core::geo
 }
 
 fn err(e: cxx::Exception) -> GeometryError {
-    GeometryError::new(e.what())
+    message_err(e.what())
+}
+
+/// A shim message as a [`GeometryError`]. One failure carries its code from wherever a boolean
+/// runs, and the operations around it may have put their own name in front: `E0417:`, the
+/// kernel returned a solid that contradicts its operands. What follows the tag names the
+/// boolean; any other message has no code.
+fn message_err(msg: &str) -> GeometryError {
+    match msg.split_once("E0417:") {
+        Some((_, rest)) => GeometryError::new(rest.trim()).with_code("E0417"),
+        None => GeometryError::new(msg),
+    }
 }
 
 /// The shim's flat `cylindrical_spans` rows (8 numbers each) as spans.
@@ -2409,7 +2433,7 @@ fn mate_err(e: cxx::Exception) -> GeometryError {
             return GeometryError::new(rest.trim()).with_code(code);
         }
     }
-    GeometryError::new(msg)
+    message_err(msg)
 }
 
 /// Map an `import_assembly` shim exception to a [`GeometryError`], extracting the E-code the
@@ -2424,7 +2448,7 @@ fn assembly_err(e: cxx::Exception) -> GeometryError {
             return GeometryError::new(rest.trim()).with_code(code);
         }
     }
-    GeometryError::new(msg)
+    message_err(msg)
 }
 
 /// Map a shim exception to a [`GeometryError`], lifting a leading `<CODE>:` tag (one of
@@ -2438,7 +2462,7 @@ fn coded_err(e: cxx::Exception, codes: &[&str]) -> GeometryError {
             return GeometryError::new(rest.trim()).with_code(*code);
         }
     }
-    GeometryError::new(msg)
+    message_err(msg)
 }
 
 impl OcctBackend {
@@ -4815,10 +4839,14 @@ mod tests {
             .expect("common sphere / cylinder");
         b.common_volume(rod, tilted)
             .expect("common cylinder / cylinder");
+        b.prism_solid(post, 0.0, 0.0, 5.0)
+            .expect("sweep a cylinder along its axis");
+        // The kernel gets these two wrong, and they are refused (tests/boolean_operands.rs). Their
+        // unions run all the same, and have to leave the operands alone.
         b.prism_solid(post, 3.0, 2.0, 5.0)
-            .expect("sweep a cylinder");
+            .expect_err("sweep a cylinder");
         b.prism_solid(rounded, 3.0, 2.0, 5.0)
-            .expect("sweep a filleted box");
+            .expect_err("sweep a filleted box");
         b.connected_pieces(pair).expect("pieces sphere / cylinder");
         b.connected_pieces(crossed)
             .expect("pieces cylinder / cylinder");

@@ -830,7 +830,8 @@ async fn a_saved_wrapper_does_not_lock_the_part_function() {
     agent.put("plate.gen.datum", "fn mine() {}\n");
     let why = agent.refused("open", open).await;
     assert!(
-        why.contains("E0479") && why.contains("Rename or move it") && !why.contains("-o"),
+        // `-o` in backticks: the path in the message may hold "-o" (a worktree `fix-foo-operand`).
+        why.contains("E0479") && why.contains("Rename or move it") && !why.contains("`-o`"),
         "{why}"
     );
     agent.close().await;
