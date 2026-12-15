@@ -804,7 +804,9 @@ function upright(c: Component) {
 // c's bodies vs datum's build e = [solids, mm³, mm², box min, max, |ΔV|, |ΔA|] (FUSION.md §12):
 // a surface within 1e-4 mm of datum's — the box to 1e-4 mm, the volume and area to the bounds
 // that tolerance gives (export-time, `PartExpect::tolerances`).
-function checkPart(part: string, c: Component, e: number[]) {
+// `zUp`: c is measured with its timeline rolled back before `upright` (checkThreads), so its box
+// is turned as upright turns it — datum +Z to Fusion +Y, (x, y, z) -> (x, z, -y).
+function checkPart(part: string, c: Component, e: number[], zUp = false) {
   let n = 0, vol = 0, area = 0;
   const lo = [1e99, 1e99, 1e99], hi = [-1e99, -1e99, -1e99], bs: string[] = [], bad: string[] = [];
   const mm = adsk.core.Application.get().measureManager, X1 = adsk.core.Vector3D.create(1, 0, 0), Y1 = adsk.core.Vector3D.create(0, 1, 0);
@@ -816,6 +818,7 @@ function checkPart(part: string, c: Component, e: number[]) {
     const ob = mm.getOrientedBoundingBox(b, X1, Y1), m = ob.centerPoint.asArray(), x = [ob.length, ob.width, ob.height];
     for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], (m[k] - x[k] / 2) * 10); hi[k] = Math.max(hi[k], (m[k] + x[k] / 2) * 10); }
   }
+  if (zUp) { const l = lo.slice(), h = hi.slice(); lo[1] = l[2]; hi[1] = h[2]; lo[2] = -h[1]; hi[2] = -l[1]; }
   const off = (a: number, b: number, t: number) => !(Math.abs(a - b) <= t);
   const f = (q: number[]) => '(' + q.map((v) => v.toFixed(4)).join(', ') + ')';
   if (n !== e[0]) bad.push(n + ' solid(s) in ' + bs.length + ' bodies, datum built ' + e[0]);
@@ -829,9 +832,12 @@ function checkPart(part: string, c: Component, e: number[]) {
     datum: { solids: e[0], volume_mm3: e[1], area_mm2: e[2], min: e.slice(3, 6), max: e.slice(6, 9), tol_volume_mm3: e[9], tol_area_mm2: e[10] } };
 }
 // checkPart of a part with datum's ISO threads (e[11]: how many, LANGUAGE.md §11.4): each one's
-// type, designation, class and modeling as datum made it, then its bodies measured with the
-// threads NOT modeled — datum's build is the plain cylinder / bore; a modeled thread is compared
-// by its parameters, never by its helix.
+// type, designation, class and modeling as datum made it, then its bodies measured BEFORE the
+// threads — datum's build is the plain cylinder / bore; a modeled thread is compared by its
+// parameters, never by its helix. Only the timeline marker moves (to the first thread and back):
+// no feature is edited, which would roll the timeline back through the features after it (cloud
+// Fusion refuses that: "Didn't roll editing feature back"). The marker there is before `upright`
+// too, so the box is turned as upright turns it.
 function checkThreads(part: string, c: Component, e: number[]) {
   const ths = datumThreads(c), bad: string[] = [];
   if (ths.length !== e[11]) bad.push(ths.length + ' datum thread feature(s), datum made ' + e[11]);
@@ -841,8 +847,10 @@ function checkThreads(part: string, c: Component, e: number[]) {
     if (got !== want || i.threadType !== 'ISO Metric profile' || !t.isModeled) bad.push('thread ' + t.name + ' is ' + i.threadType + ' ' + got + (t.isModeled ? '' : ' (not modeled)') + ', datum made ISO Metric profile ' + want + ' (modeled)');
   }
   if (bad.length) throw new Error('datum check: part ' + part + ' does not match datum\'s threads: ' + bad.join('; '));
-  for (const t of ths) t.isModeled = false;
-  try { return Object.assign(checkPart(part, c, e), { threads: ths.length }); } finally { for (const t of ths) t.isModeled = true; }
+  if (!ths.length) return Object.assign(checkPart(part, c, e), { threads: 0 });
+  const tl = DESIGN.timeline, was = tl.markerPosition;
+  tl.markerPosition = Math.min(...ths.map((t) => t.timelineObject.index));
+  try { return Object.assign(checkPart(part, c, e, true), { threads: ths.length }); } finally { tl.markerPosition = was; }
 }
 
 // ---- components and measuring ------------------------------------------------------
