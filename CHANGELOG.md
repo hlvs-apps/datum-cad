@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the design names your printers and records, per thread size, the clearance of
   the screw, the standing nut and the lying nut. Every command builds the
   design with it: `check`, `build`, `verify`, `export` (also for Fusion),
-  `assembly`, `configure`, `names`, `inspect` and the viewer. `--printer` picks
+  `assembly`, `configure`, `optimize`, `names`, `inspect` and the viewer. `--printer` picks
   the default printer, and a part's own `fdm { printer: … }` overrides it. A
   size that is printed but not calibrated is the warning `W0711`.
 - `printed_thread` and `printed_thread_hole` take an optional clearance as the
