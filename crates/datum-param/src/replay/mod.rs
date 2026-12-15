@@ -773,6 +773,9 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
         let comp = st.comp;
         match kind {
             FeatureKind::Sketch(_) => Ok(()),
+            // The target's thread on the plain cylinder / bore: the replay — datum's own build
+            // of the plain view — has no thread to cut (the check compares the plain body).
+            FeatureKind::Thread(_) => Ok(()),
             FeatureKind::Extrude {
                 profile,
                 distance,

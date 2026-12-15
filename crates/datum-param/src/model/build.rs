@@ -85,6 +85,7 @@ impl ModelBuilder {
                 loop_joints: Vec::new(),
                 motions: Vec::new(),
                 fixed: Vec::new(),
+                threads: ThreadMode::None,
             },
         }
     }
@@ -347,7 +348,13 @@ impl ModelBuilder {
     /// Record what datum's kernel built for component `c` ([`Component::expect`]).
     pub fn expect(&mut self, c: ComponentId, expect: Option<PartExpect>) {
         if let Some(comp) = self.m.components.get_mut(c.0) {
-            comp.expect = expect;
+            // The thread features lowered into it so far (they end its feature list).
+            let threads = comp
+                .features
+                .iter()
+                .filter(|f| matches!(f.kind, FeatureKind::Thread(_)))
+                .count();
+            comp.expect = expect.map(|e| PartExpect { threads, ..e });
         }
     }
 

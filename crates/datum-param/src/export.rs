@@ -64,6 +64,11 @@ pub struct Prepared<'a> {
     pub compile: ParametricCompile,
     /// Its perturbation check.
     pub report: DependencyReport,
+    /// Lower printed threads as datum builds them — the printed helix solid
+    /// (`--printed-threads`) — instead of the target's own ISO thread on the plain cylinder /
+    /// bore (the default, LANGUAGE.md §11.4). The checks before the export always run on the
+    /// printed design ([`Self::design`]).
+    pub printed_threads: bool,
 }
 
 /// Every diagnostic of `ds` that is an error.
@@ -173,6 +178,7 @@ fn prepare_compile<'a>(
         only: only.cloned(),
         compile,
         report,
+        printed_threads: false,
     })
 }
 
@@ -190,6 +196,10 @@ impl<'a> Prepared<'a> {
             only,
             self.compile.at_pins(pins, only),
         )
+        .map(|p| Prepared {
+            printed_threads: self.printed_threads,
+            ..p
+        })
     }
 
     /// The exported design (the parametric compile's).
@@ -447,7 +457,13 @@ fn lower_impl<B: GeometryBackend>(
         .iter()
         .map(|(p, v)| plan_at(prepared, &name, backend, p, *v))
         .collect();
+    // Declared before the context that borrows it.
+    let plain: Design;
     let mut cx = LowerCx::new(&prepared.compile, &prepared.report, backend, &name)?;
+    if !prepared.printed_threads && !prepared.design().threads.is_empty() {
+        plain = datum_core::printed_thread::plain_view(prepared.design());
+        cx.use_native_threads(&plain);
+    }
     cx.anchor_joints = anchor_joints;
     cx.measure_references = !opts.drop_references;
     if let Some(measurements) = measurements {
@@ -463,6 +479,14 @@ fn lower_impl<B: GeometryBackend>(
         },
     )?;
     let (mut model, diagnostics) = cx.finish()?;
+    model.threads = match (
+        prepared.design().threads.is_empty(),
+        prepared.printed_threads,
+    ) {
+        (true, _) => crate::model::ThreadMode::None,
+        (false, false) => crate::model::ThreadMode::Iso,
+        (false, true) => crate::model::ThreadMode::Printed,
+    };
     if opts.drop_references {
         model.drop_references();
     }

@@ -236,6 +236,9 @@ pub struct PushArgs<'a> {
     pub tree: Option<&'a str>,
     /// Find `project` in the hub of this name (never created there) instead of the active hub.
     pub hub: Option<&'a str>,
+    /// `--printed-threads`: the export must carry the printed thread geometry (else Fusion's
+    /// ISO thread features) — checked against the main script's `// threads:` line.
+    pub printed_threads: bool,
 }
 
 /// A push failure: one line, printed as `[E0925] Error: …`.
@@ -248,6 +251,10 @@ impl<T: std::fmt::Display> From<T> for PushError {
 }
 
 pub fn run(args: &PushArgs<'_>) -> ExitCode {
+    if let Err(msg) = check_threads(args) {
+        eprintln!("error: fusion-push: {msg}");
+        return ExitCode::from(2);
+    }
     match push(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(PushError(m)) => {
@@ -278,6 +285,40 @@ pub fn run(args: &PushArgs<'_>) -> ExitCode {
             eprintln!("[{code}] Error: fusion-push: {m}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `--printed-threads` against the export: the main script's header line `// threads: iso` /
+/// `// threads: printed` (written when the design has a printed thread) must say what the flag
+/// says. An export without the line (no printed thread) is the same either way. `Err`: the
+/// refusal (a usage error, exit 2); an unreadable script is left to the push to report.
+fn check_threads(args: &PushArgs<'_>) -> Result<(), String> {
+    use datum_param::targets::fusion::THREADS_LINE;
+    let Ok(text) = std::fs::read_to_string(args.script) else {
+        return Ok(());
+    };
+    let Some(mode) = text
+        .lines()
+        .take_while(|l| l.starts_with("//"))
+        .find_map(|l| l.strip_prefix(THREADS_LINE))
+    else {
+        return Ok(());
+    };
+    let printed = mode.trim().starts_with("printed");
+    match (printed, args.printed_threads) {
+        (true, false) => Err(format!(
+            "`{}` was exported with `--printed-threads` (its threads are the printed helix \
+             solids): push it with `--printed-threads`, or export again without it for \
+             Fusion's ISO thread features",
+            args.script.display()
+        )),
+        (false, true) => Err(format!(
+            "`{}` carries Fusion's ISO thread features, not the printed threads: export it \
+             again with `datum export --target fusion --printed-threads`, or push it without \
+             `--printed-threads`",
+            args.script.display()
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -4701,6 +4742,7 @@ mod tests {
             dry_run: dry,
             tree: None,
             hub: None,
+            printed_threads: false,
         };
         let docs: Documents = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         // A single-document export would be built and saved into --project.

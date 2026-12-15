@@ -668,6 +668,7 @@ fn the_check_bounds_are_the_surface_tolerance_times_area_and_turning() {
         min: [0.0; 3],
         max: [10.0; 3],
         turning: 60.0 * std::f64::consts::PI,
+        threads: 0,
     };
     let (dv, da) = e.tolerances(SURFACE_TOL_MM);
     // |ΔV| ≤ ε A: a 10 mm cube offset by 1e-4 mm gains 6 · 100 · 1e-4 = 0.06 mm³.

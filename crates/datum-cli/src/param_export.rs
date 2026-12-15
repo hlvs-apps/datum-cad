@@ -305,7 +305,11 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         only.as_ref(),
         &result.calibration,
     ) {
-        Ok(p) => p,
+        // `--printed-threads`: the printed helix solids instead of Fusion's ISO threads.
+        Ok(p) => datum_param::export::Prepared {
+            printed_threads: crate::printed_threads(),
+            ..p
+        },
         Err(diags) => {
             eprint!("{}", render_all_mapped(&diags, &source));
             eprintln!("error: the parametric compile of `{filename}` failed — nothing was written");

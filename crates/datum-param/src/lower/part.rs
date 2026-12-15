@@ -151,15 +151,19 @@ pub fn lower_part<B: GeometryBackend>(
     match p.lower(root) {
         Ok(bodies) => {
             p.name_roots(&bodies, &name);
-            Ok(())
         }
         Err(Fail::Part(why)) | Err(Fail::Freeze(why)) => {
             cx.rollback(&cp);
             cx.freeze_because(component, root, &name, Some(&why))?;
-            Ok(())
         }
-        Err(Fail::Error(d)) => Err(d),
+        Err(Fail::Error(d)) => return Err(d),
     }
+    // The target's own ISO threads on the plain cylinders / bores, after every body
+    // feature (LANGUAGE.md §11.4).
+    if cx.native_threads {
+        super::threads::add_thread_features(cx, component, root);
+    }
+    Ok(())
 }
 
 /// One edge of the box edge catalog, symbolically: its midpoint expressions, its
@@ -255,6 +259,14 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
 
     fn try_lower(&mut self, id: ShapeId) -> R<Vec<BodyId>> {
         let design = self.cx.design();
+        // A printed thread exported as the target's ISO thread: its plain cylinder / bore
+        // (the plain view's), its numbers fixed at export; the thread feature ends the
+        // component ([`super::threads`]).
+        if self.cx.native_threads {
+            if let Some(t) = design.threads.iter().find(|t| t.shape == id) {
+                return self.plain_thread(id, t);
+            }
+        }
         let shape = design.shapes.get(id.0).ok_or_else(|| {
             Fail::from(internal(
                 format!("dangling shape #{}", id.0),
@@ -917,6 +929,41 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         let name = format!("{kind}_{n}");
         self.names.insert(id, name.clone());
         name
+    }
+
+    /// A printed thread's plain solid (the plain view's, [`datum_core::printed_thread::plain_view`]):
+    /// the screw a cylinder on `d` from `z = 0` to its length, the hole cutter a cylinder on
+    /// the ISO minor diameter `D1` from one pitch outside the entry to its depth.
+    fn plain_thread(&mut self, id: ShapeId, t: &datum_core::ir::ThreadFeature) -> R<Vec<BodyId>> {
+        let r = datum_core::printed_thread::radii_of(
+            datum_core::printed_thread::feature_kind(t),
+            datum_core::printed_thread::Basis::Iso,
+            t.d,
+            t.pitch,
+        );
+        let hole = t.kind == datum_core::ir::ThreadKind::Hole;
+        let (diameter, height) = if hole {
+            (2.0 * r.bottom, t.length + t.pitch)
+        } else {
+            (2.0 * r.major, t.length)
+        };
+        let shape = Primitive::Cylinder {
+            diameter: self.mm(diameter)?,
+            height: self.mm(height)?,
+        };
+        let b = self.primitive(id, shape);
+        if hole {
+            let offset = [self.mm(0.0)?, self.mm(0.0)?, self.mm(-t.pitch)?];
+            self.feat(
+                id,
+                " entry",
+                FeatureKind::Move {
+                    bodies: vec![b],
+                    motion: Motion::Translate { offset },
+                },
+            );
+        }
+        Ok(vec![b])
     }
 
     fn new_body(&mut self, id: ShapeId) -> BodyId {

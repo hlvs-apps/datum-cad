@@ -90,6 +90,66 @@ struct Cli {
     printer: Option<String>,
 }
 
+/// `--printed-threads` of `build` / `export` / `assembly` / `fusion-push` (set once in `main`):
+/// CAD exchange files carry the printed thread geometry instead of the ISO 68-1 basic thread
+/// (LANGUAGE.md §11.4).
+static PRINTED_THREADS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this run writes the PRINTED thread geometry into STEP files and the Fusion export.
+pub(crate) fn printed_threads() -> bool {
+    PRINTED_THREADS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The ISO export view of `design` for a STEP / the Fusion export of this run
+/// (`printed_thread::iso_export_view`): `Ok(None)` with `--printed-threads` or when no thread
+/// changes. `Err`: a thread the view cannot rewrite (an `E0517` diagnostic; nothing may be
+/// written).
+pub(crate) fn step_thread_view(
+    design: &datum_core::ir::Design,
+) -> Result<Option<datum_core::printed_thread::IsoView>, Vec<datum_core::Diagnostic>> {
+    if printed_threads() {
+        return Ok(None);
+    }
+    datum_core::printed_thread::iso_export_view(design).map_err(|why| {
+        vec![datum_core::Diagnostic::error(
+            format!(
+                "cannot write the ISO 68-1 thread into the STEP: {why} — write the printed \
+                 thread with `--printed-threads`"
+            ),
+            datum_core::Span::new(0, 0),
+        )
+        .with_code("E0517")]
+    })
+}
+
+/// `", ISO 68-1 threads"` / `", printed threads"` when the STEP of `root` (the whole design:
+/// `None`) holds a printed thread, else nothing — the report line of a STEP.
+pub(crate) fn thread_note(
+    design: &datum_core::ir::Design,
+    root: Option<datum_core::ir::ShapeId>,
+) -> String {
+    let threads: std::collections::BTreeSet<datum_core::ir::ShapeId> =
+        design.threads.iter().map(|t| t.shape).collect();
+    let holds = match root {
+        Some(r) => datum_core::printed_thread::reaches(design, r, &threads),
+        None => !threads.is_empty(),
+    };
+    if holds {
+        format!(", {}", step_thread_words())
+    } else {
+        String::new()
+    }
+}
+
+/// How a report line names the thread geometry a STEP carries.
+pub(crate) fn step_thread_words() -> &'static str {
+    if printed_threads() {
+        "printed threads"
+    } else {
+        "ISO 68-1 threads"
+    }
+}
+
 /// `--printer` (set once in `main`, read by every compile: [`load_calibration`]).
 static PRINTER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
@@ -176,6 +236,14 @@ enum Command {
         /// bound exits 3.
         #[arg(long)]
         motion: bool,
+
+        /// Write the PRINTED thread geometry (datum's pretuned thread with the printer
+        /// calibration — exactly what the STL / 3MF print) into a STEP (`-o x.step`) instead of the default
+        /// ISO 68-1 basic thread (no printer clearance: a STEP may be machined, a printer's fit
+        /// is not the part's). STL and 3MF always carry the printed geometry; every check runs
+        /// on it.
+        #[arg(long)]
+        printed_threads: bool,
     },
 
     /// Export EVERY part as its own STL (for printing) + STEP (the B-rep solid).
@@ -297,6 +365,15 @@ enum Command {
         /// there, then sets it back (docs/targets/FUSION.md §13.6). Repeatable.
         #[arg(long = "param-check", requires = "documents")]
         param_check: Vec<String>,
+
+        /// Write the PRINTED thread geometry (datum's pretuned thread with the printer
+        /// calibration — exactly what the STL / 3MF print) into the STEP files (each part's, each assembly's) and, with `--target fusion`,
+        /// the Fusion export (a modeled helix solid instead of Fusion's ISO thread feature) instead of the default
+        /// ISO 68-1 basic thread (no printer clearance: a STEP may be machined, a printer's fit
+        /// is not the part's). STL and 3MF always carry the printed geometry; every check runs
+        /// on it.
+        #[arg(long)]
+        printed_threads: bool,
     },
 
     /// Compile and discharge obligations against built geometry (no export).
@@ -438,6 +515,12 @@ enum Command {
         /// exist there (E0956; no hub of that name: E0955) — it is never created in it.
         #[arg(long, requires = "project")]
         hub: Option<String>,
+        /// The export carries the PRINTED thread geometry (`datum export --target fusion
+        /// --printed-threads`: a modeled helix solid) instead of Fusion's ISO thread feature.
+        /// The flag must match the export: an export made with it is pushed only with it, one
+        /// made without only without (exit 2 otherwise).
+        #[arg(long)]
+        printed_threads: bool,
     },
 
     /// Solve the assembly and report its instructions, loose/collision verdicts,
@@ -473,6 +556,14 @@ enum Command {
         /// Run any requested printed spring FEM cross-checks.
         #[arg(long)]
         fem: bool,
+
+        /// Write the PRINTED thread geometry (datum's pretuned thread with the printer
+        /// calibration — exactly what the STL / 3MF print) into the assembled STEP (`-o`) instead of the default
+        /// ISO 68-1 basic thread (no printer clearance: a STEP may be machined, a printer's fit
+        /// is not the part's). STL and 3MF always carry the printed geometry; every check runs
+        /// on it.
+        #[arg(long)]
+        printed_threads: bool,
     },
 
     /// Choose a design PARAM or a MATERIAL from declared constraints (Milestone 5).
@@ -718,6 +809,25 @@ fn main() -> ExitCode {
     {
         ALLOW_INDETERMINATE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    if let Command::Build {
+        printed_threads: true,
+        ..
+    }
+    | Command::Export {
+        printed_threads: true,
+        ..
+    }
+    | Command::Assembly {
+        printed_threads: true,
+        ..
+    }
+    | Command::FusionPush {
+        printed_threads: true,
+        ..
+    } = &cli.command
+    {
+        PRINTED_THREADS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     match cli.command {
         Command::Check { file, target: _ } => run_compile(&file),
         Command::Build {
@@ -729,6 +839,7 @@ fn main() -> ExitCode {
             fem,
             allow_indeterminate: _,
             motion,
+            printed_threads: _,
         } => run_build(
             &file,
             output.as_deref(),
@@ -812,6 +923,7 @@ fn main() -> ExitCode {
             dry_run,
             tree,
             hub,
+            printed_threads,
         } => fusion_push::run(&fusion_push::PushArgs {
             script: &script,
             session: session.as_deref(),
@@ -828,6 +940,7 @@ fn main() -> ExitCode {
             dry_run,
             tree: tree.as_deref(),
             hub: hub.as_deref(),
+            printed_threads,
         }),
         Command::Optimize {
             file,
@@ -2333,12 +2446,14 @@ fn run_export(
                     .map(|m| format!(" (member `{m}`)"))
                     .unwrap_or_default();
                 println!(
-                    "part `{}`{member}{times} (deliverable `{}`): {} + {} ({} triangles{oriented})",
+                    "part `{}`{member}{times} (deliverable `{}`): {} + {} ({} triangles{oriented}{})",
                     p.name,
                     p.deliverable,
                     p.step.display(),
                     p.stl.display(),
-                    p.triangles
+                    p.triangles,
+                    // The thread geometry its STEP carries (LANGUAGE.md §11.4).
+                    p.threads.replacen(", ", "; STEP with ", 1)
                 );
                 if let Some((svg, dxf, thickness)) = &p.cut {
                     println!(
@@ -2354,10 +2469,11 @@ fn run_export(
             // and committed together with the parts.
             for a in &exported.assemblies {
                 println!(
-                    "assembly `{}`: {} ({} parts at their solved poses, {})",
+                    "assembly `{}`: {} ({} parts at their solved poses{}, {})",
                     a.name,
                     a.step.display(),
                     a.members,
+                    a.threads,
                     file_size(&a.step)
                 );
             }
@@ -5509,6 +5625,16 @@ fn assembly_step(
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
+    // The ISO 68-1 basic thread unless `--printed-threads` (LANGUAGE.md §11.4): the members
+    // lowered from the export view, at the poses solved on the printed design.
+    let threads = graph
+        .parts
+        .iter()
+        .map(|p| thread_note(design, Some(p.shape)))
+        .find(|n| !n.is_empty())
+        .unwrap_or_default();
+    let iso = step_thread_view(design)?;
+    let design = iso.as_ref().map_or(design, |v| &v.design);
     let plan = datum_core::assembly_export::write_assembly_step(
         design,
         graph,
@@ -5523,7 +5649,7 @@ fn assembly_step(
         String::new()
     };
     Ok(format!(
-        "OK: wrote {} (assembled STEP: {} part(s) + {} fastener(s){nuts} as named solids, {})",
+        "OK: wrote {} (assembled STEP: {} part(s) + {} fastener(s){nuts} as named solids{threads}, {})",
         out.display(),
         plan.members,
         plan.fasteners,
@@ -5704,6 +5830,20 @@ fn export(
         .unwrap_or("")
         .to_ascii_lowercase();
     let to_diag = |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
+    // A STEP carries the ISO 68-1 basic thread (LANGUAGE.md §11.4), unless
+    // `--printed-threads`: the deliverable is lowered from the export view of the design.
+    let step = matches!(ext.as_str(), "step" | "stp");
+    let iso = if step {
+        step_thread_view(design)?
+    } else {
+        None
+    };
+    let threads = if step {
+        thread_note(design, emitted)
+    } else {
+        String::new()
+    };
+    let design = iso.as_ref().map_or(design, |v| &v.design);
     // Export EXACTLY the emitted deliverable. A made-solid emit lowers its recorded
     // shape; a pure purchased part (no made solid: `emitted` is `None`) exports its
     // envelope. We never fall back to the design's last unconsumed shape.
@@ -5718,7 +5858,7 @@ fn export(
                     write_named_plan(&plan, stem, output, &mut backend)?;
                     return Ok((
                         format!(
-                            "OK: wrote {} (STEP, {})",
+                            "OK: wrote {} (STEP{threads}, {})",
                             output.display(),
                             file_size(output)
                         ),
@@ -5793,7 +5933,7 @@ fn export(
             }
             .map_err(to_diag)?;
             let message = format!(
-                "OK: wrote {} (STEP, {})",
+                "OK: wrote {} (STEP{threads}, {})",
                 output.display(),
                 file_size(output)
             );

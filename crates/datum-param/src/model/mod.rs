@@ -54,8 +54,10 @@ pub struct P2 {
     pub v: ExprId,
 }
 
-/// The whole parametric document.
-#[derive(Clone, Debug, PartialEq)]
+/// The whole parametric document. `Debug` (which an export's identity hashes) leaves
+/// [`Self::threads`] out while it is [`ThreadMode::None`]: a design without printed threads
+/// keeps the identity it had before the field.
+#[derive(Clone, PartialEq)]
 pub struct ParamModel {
     /// The design's name (the part function, or the emitted deliverable).
     pub name: String,
@@ -89,6 +91,55 @@ pub struct ParamModel {
     /// `W0901`): the model holds them as constants at the default point; every target
     /// states them as fixed at export.
     pub fixed: Vec<FixedNumber>,
+    /// How the design's printed threads are exported (LANGUAGE.md §11.4).
+    pub threads: ThreadMode,
+}
+
+impl std::fmt::Debug for ParamModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ParamModel {
+            name,
+            arena,
+            params,
+            guards,
+            components,
+            occurrences,
+            connectors,
+            joints,
+            loop_joints,
+            motions,
+            fixed,
+            threads,
+        } = self;
+        let mut d = f.debug_struct("ParamModel");
+        d.field("name", name)
+            .field("arena", arena)
+            .field("params", params)
+            .field("guards", guards)
+            .field("components", components)
+            .field("occurrences", occurrences)
+            .field("connectors", connectors)
+            .field("joints", joints)
+            .field("loop_joints", loop_joints)
+            .field("motions", motions)
+            .field("fixed", fixed);
+        if *threads != ThreadMode::None {
+            d.field("threads", threads);
+        }
+        d.finish()
+    }
+}
+
+/// How a model carries the design's printed threads ([`ParamModel::threads`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThreadMode {
+    /// The design has no printed thread.
+    #[default]
+    None,
+    /// The target's own ISO threads ([`FeatureKind::Thread`]) on the plain cylinders / bores.
+    Iso,
+    /// The printed geometry, as datum builds it (`--printed-threads`).
+    Printed,
 }
 
 /// A number held constant although it depends on parameters (see [`ParamModel::fixed`]).
@@ -223,8 +274,9 @@ pub struct Component {
 /// datum's exact build of one part, measured on its B-rep in the part's own modeling
 /// frame (mm, mm², mm³): what a target's build of the component must reproduce. The
 /// Fusion scripts compare their bodies with it after the recompute (docs/targets/FUSION.md
-/// §12) and fail naming the part when they differ.
-#[derive(Clone, Debug, PartialEq)]
+/// §12) and fail naming the part when they differ. `Debug` leaves [`Self::threads`] out
+/// while it is 0 (an export's identity of a part without threads is unchanged).
+#[derive(Clone, PartialEq)]
 pub struct PartExpect {
     /// The number of solids.
     pub solids: usize,
@@ -243,6 +295,10 @@ pub struct PartExpect {
     /// `|ΔA| ≤ ε · turning`, [`PartExpect::tolerances`]). `0`: not measured (a hand-built
     /// model; the area bound is then the floor alone).
     pub turning: f64,
+    /// How many [`FeatureKind::Thread`] the component carries: the check measures its bodies
+    /// with them NOT modeled (datum's build is the plain cylinder / bore) and checks each
+    /// one's ISO designation and class. `0`: none (the check row is unchanged).
+    pub threads: usize,
 }
 
 /// The SURFACE TOLERANCE of a target's build against datum's (mm): every point of the
@@ -250,6 +306,31 @@ pub struct PartExpect {
 /// `1e-4 mm` (0.1 µm) is far below anything that can be fabricated, and above the ~1e-5 mm a
 /// target's own booleans on helical faces come out off (docs/targets/FUSION.md §12).
 pub const SURFACE_TOL_MM: f64 = 1e-4;
+
+impl std::fmt::Debug for PartExpect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let PartExpect {
+            solids,
+            volume,
+            area,
+            min,
+            max,
+            turning,
+            threads,
+        } = self;
+        let mut d = f.debug_struct("PartExpect");
+        d.field("solids", solids)
+            .field("volume", volume)
+            .field("area", area)
+            .field("min", min)
+            .field("max", max)
+            .field("turning", turning);
+        if *threads != 0 {
+            d.field("threads", threads);
+        }
+        d.finish()
+    }
+}
 
 impl PartExpect {
     /// The volume and area bounds `(|ΔV| mm³, |ΔA| mm²)` a build whose surface lies within
@@ -714,7 +795,55 @@ pub enum FeatureKind {
         layout: PatternLayout,
     },
     Hole(Hole),
+    /// A target-native ISO metric thread on a cylindrical face (datum's printed thread
+    /// exported as the ISO 68-1 thread, LANGUAGE.md §11.4).
+    Thread(Thread),
     Frozen(Frozen),
+}
+
+/// A printed thread exported as the target's own ISO METRIC THREAD (LANGUAGE.md §11.4):
+/// datum lowers the thread as the plain cylinder (a screw, on the nominal diameter) or bore
+/// (a hole, on the ISO minor diameter `D1`) it is cut into, and this feature — always after
+/// every body feature of its component — puts the target's thread (ISO metric profile,
+/// designation `M<d>x<p>`, class `6g` / `6H`, modeled, the face's full length) on the
+/// cylindrical face of [`Thread::radius`] on its axis. Every number is fixed at export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    /// A hole's thread (`printed_thread_hole`), else a screw's.
+    pub internal: bool,
+    /// Nominal diameter (mm).
+    pub d: f64,
+    /// Pitch (mm).
+    pub pitch: f64,
+    /// The thread's length (a screw) or depth (a hole) from its entry along the axis (mm).
+    pub length: f64,
+    /// The thread's entry point (the builder's `z = 0`) in the component's modeling frame
+    /// (mm).
+    pub origin: [f64; 3],
+    /// The thread's axis (the builder's `+Z`, unit) in the component's modeling frame.
+    pub axis: [f64; 3],
+    /// The radius of the cylindrical face it lies on (mm): `d / 2`, or `D1 / 2` for a hole.
+    pub radius: f64,
+}
+
+impl Thread {
+    /// The target's designation: `M6x1`, `M8x1.25`.
+    pub fn designation(&self) -> String {
+        let f = |v: f64| {
+            let t = format!("{v:.4}");
+            t.trim_end_matches('0').trim_end_matches('.').to_string()
+        };
+        format!("M{}x{}", f(self.d), f(self.pitch))
+    }
+
+    /// The tolerance class: `6H` (internal) / `6g` (external) — ISO 965's medium fit.
+    pub fn class(&self) -> &'static str {
+        if self.internal {
+            "6H"
+        } else {
+            "6g"
+        }
+    }
 }
 
 /// The construct classes a target reports its support for.
@@ -738,6 +867,7 @@ pub enum Construct {
     Mirror,
     Pattern,
     Hole,
+    Thread,
     Frozen,
     Component,
     Occurrence,
@@ -749,7 +879,7 @@ pub enum Construct {
 
 impl Construct {
     /// Every construct, in declaration order.
-    pub const ALL: [Construct; 25] = [
+    pub const ALL: [Construct; 26] = [
         Construct::SurfacePatch,
         Construct::Parameter,
         Construct::Sketch,
@@ -768,6 +898,7 @@ impl Construct {
         Construct::Mirror,
         Construct::Pattern,
         Construct::Hole,
+        Construct::Thread,
         Construct::Frozen,
         Construct::Component,
         Construct::Occurrence,
@@ -798,6 +929,7 @@ impl Construct {
             Construct::Mirror => "mirror",
             Construct::Pattern => "pattern",
             Construct::Hole => "hole",
+            Construct::Thread => "thread",
             Construct::Frozen => "frozen",
             Construct::Component => "component",
             Construct::Occurrence => "occurrence",
@@ -829,6 +961,7 @@ impl FeatureKind {
             FeatureKind::Mirror { .. } => Construct::Mirror,
             FeatureKind::Pattern { .. } => Construct::Pattern,
             FeatureKind::Hole(_) => Construct::Hole,
+            FeatureKind::Thread(_) => Construct::Thread,
             FeatureKind::SurfacePatch { .. } => Construct::SurfacePatch,
             FeatureKind::Frozen(_) => Construct::Frozen,
         }
@@ -1342,6 +1475,8 @@ impl<'f> Walk<'f> {
                     self.at("angle", *angle, ValueKind::Angle);
                 }
             },
+            // A thread's numbers are fixed at export (no expression).
+            FeatureKind::Thread(_) => {}
             FeatureKind::Hole(h) => {
                 self.plane(&h.plane);
                 self.p2("at", h.at);

@@ -77,6 +77,7 @@ pub fn capabilities() -> Capabilities {
             row(C::Mirror, Partial("normals along X / Y / Z only (else reported); the normal is fixed at export"), true),
             row(C::Pattern, Partial("linear along X / Y / Z; circular over a constant full turn (else reported)"), true),
             row(C::Hole, Parametric, true),
+            row(C::Thread, Partial("ISO Metric profile, designation `M<d>x<p>`, class 6g / 6H, modeled, the full length of the cylindrical face picked at export on its axis (fixed at export; size and class editable in Fusion); the check measures the body with it not modeled and checks its designation and class"), false),
             row(C::Frozen, Partial("an exact fixed body: BRepBodyDefinition in a base feature (FUSION.md §7); follows no parameter; needs the B-rep in the model, else reported"), true),
             row(C::Component, Parametric, true),
             row(C::Occurrence, Partial("placed by its joint (the ground, sub-assemblies and parts no joint places grounded at their pose); the script checks every pose after recompute (1e-4 mm)"), true),
@@ -87,6 +88,11 @@ pub fn capabilities() -> Capabilities {
         ],
     }
 }
+
+/// The main script's header line that says how the design's printed threads are exported
+/// (`// threads: iso …` / `// threads: printed …`; absent: no printed thread) — what
+/// `datum fusion-push --printed-threads` is checked against.
+pub const THREADS_LINE: &str = "// threads: ";
 
 /// A JavaScript single-quoted string literal (`brep::js_quoted`'s escaping: control
 /// characters and the line terminators U+2028 / U+2029 included).
@@ -175,7 +181,7 @@ pub(super) fn expect_row(e: &PartExpect) -> String {
         let m = 10f64.powi(3 - v.log10().floor() as i32);
         (v * m).ceil() / m
     };
-    nums(&[
+    let mut row = vec![
         e.solids as f64,
         e.volume,
         e.area,
@@ -187,7 +193,24 @@ pub(super) fn expect_row(e: &PartExpect) -> String {
         -lo[1],
         up4(dv),
         up4(da),
-    ])
+    ];
+    // A component with Fusion thread features: their count (`checkPart` measures with them
+    // not modeled, then checks each one's ISO designation and class).
+    if e.threads > 0 {
+        row.push(e.threads as f64);
+    }
+    nums(&row)
+}
+
+/// The prelude function that checks a part against its [`expect_row`] `row`: `checkPart`, or
+/// `checkThreads` for a row that carries a thread count (12 numbers — Fusion's ISO threads
+/// checked by their parameters, the bodies with them not modeled; LANGUAGE.md §11.4).
+pub(super) fn check_call(row: &str) -> &'static str {
+    if row.matches(',').count() >= 11 {
+        "checkThreads"
+    } else {
+        "checkPart"
+    }
 }
 
 fn axis_vec(a: Axis) -> Vec3 {
@@ -1186,6 +1209,21 @@ impl<'m> Writer<'m> {
                 }
             }
             FeatureKind::Hole(h) => self.hole(ci, cv, fi, &site, &f.name, h),
+            FeatureKind::Thread(t) => {
+                let fv = format!("f{ci}_{fi}");
+                self.line(&format!(
+                    "const {fv} = thread({cv}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+                    js(&f.name),
+                    t.internal,
+                    js(&t.designation()),
+                    js(t.class()),
+                    number(t.radius),
+                    nums(&t.origin),
+                    nums(&t.axis),
+                    number(if t.internal { -t.pitch } else { 0.0 }),
+                    number(t.length)
+                ));
+            }
             FeatureKind::SurfacePatch {
                 body,
                 default_sheet,
@@ -2040,7 +2078,8 @@ impl Writer<'_> {
                 Some(e) => {
                     let row = expect_row(e);
                     self.line(&format!(
-                        "CHECKS.push(checkPart({}, {cv}, {row}));",
+                        "CHECKS.push({}({}, {cv}, {row}));",
+                        check_call(&row),
                         js(&comp.name)
                     ));
                 }
@@ -2546,6 +2585,24 @@ fn header(model: &ParamModel, notes: &[String], assembly: bool) -> String {
                 } else {
                     format!(" — {}", comment(&c.note))
                 }
+            );
+        }
+    }
+    match model.threads {
+        ThreadMode::None => {}
+        ThreadMode::Iso => {
+            let _ = writeln!(
+                h,
+                "{THREADS_LINE}iso — every printed thread is Fusion's ISO Metric profile thread \
+                 (6g / 6H, modeled) on its plain cylinder / bore; `--printed-threads` for the \
+                 printed geometry"
+            );
+        }
+        ThreadMode::Printed => {
+            let _ = writeln!(
+                h,
+                "{THREADS_LINE}printed — the printed thread solids datum builds \
+                 (`--printed-threads`: pretuned thread + printer calibration)"
             );
         }
     }
@@ -3395,6 +3452,7 @@ mod tests {
             min: [0.0, -5.0, 1.0],
             max: [10.0, 20.0, 30.0],
             turning: 100.0,
+            threads: 0,
         };
         // The box x stays, z becomes y, y becomes −z (min and max swap there); then the
         // bounds: 1e-4 mm × 2200 mm² (+ floor) and 1e-4 mm × 100 mm (+ floor).
