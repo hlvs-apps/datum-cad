@@ -137,16 +137,22 @@ fn printed_threads_are_measured_back_from_a_design_and_a_step_file() {
         "fn main() { process fdm; emit printed_thread(6mm, 1mm, 12mm); }\n",
     );
     let step = dir.join("screw.step");
-    let (code, out, err) = run(&["build", &one, "-o", step.to_str().expect("utf-8")]);
-    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    let (code, out, err) = run(&["inspect", step.to_str().expect("utf-8"), "--thread"]);
-    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(out.contains("1 body (STEP)"), "{out}");
-    assert!((number_after(&out, "major Ø") - 5.4).abs() < 2e-3, "{out}");
-    assert!(
-        (number_after(&out, "scaled radially ×") - 0.9).abs() < 2e-3,
-        "{out}"
-    );
+    let step = step.to_str().expect("utf-8");
+    // a STEP carries the ISO 68-1 thread by default, the printed one with `--printed-threads`
+    for (flag, major, scale) in [(None, 6.0, 1.0), (Some("--printed-threads"), 5.4, 0.9)] {
+        let mut args = vec!["build", one.as_str(), "-o", step];
+        args.extend(flag);
+        let (code, out, err) = run(&args);
+        assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+        let (code, out, err) = run(&["inspect", step, "--thread"]);
+        assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+        assert!(out.contains("1 body (STEP)"), "{out}");
+        assert!((number_after(&out, "major Ø") - major).abs() < 2e-3, "{out}");
+        assert!(
+            (number_after(&out, "scaled radially ×") - scale).abs() < 2e-3,
+            "{out}"
+        );
+    }
 }
 
 #[test]
