@@ -3,7 +3,8 @@
 //! (`crates/datum-occt/tests/fixtures/link_chain.datum`, 128 glued links) write the SAME
 //! files, byte for byte, with the memo on (the default) and off (`DATUM_GEOM_MEMO=off`) —
 //! and the per-part export still writes all 128 parts under the existing names (nothing
-//! merged). Requires the default `occt` feature.
+//! merged). And although the links share one kernel build, a face of link 57 still names link
+//! 57's construction (`datum_core::geom::face_origins`). Requires the default `occt` feature.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -121,4 +122,64 @@ fn build_writes_the_same_assembled_step_with_and_without_the_memo() {
         outputs[0] == outputs[1],
         "the memo changed the assembled STEP bytes"
     );
+}
+
+// Value: protects=memo instances keep their own ShapeIds: a click on link 57 names link 57;
+// fails_when=the origins of the kept copy (link 0's) are handed out with it; why_new=the tests
+// above compare bytes only; seam=none; no_claim=the lowering workers (datum-occt
+// tests/face_origins.rs)
+#[test]
+fn each_link_names_its_own_construction_with_and_without_the_memo() {
+    use datum_core::geom::{face_origins, lower_with_placements, GeometryBackend};
+    use datum_core::ir::ShapeId;
+    let design = datum_core::pipeline::compile_path(Path::new(&fixture()))
+        .design
+        .expect("the fixture compiles");
+    /// The shapes `root` is built from, itself included.
+    fn tree(design: &datum_core::ir::Design, root: ShapeId) -> std::collections::BTreeSet<ShapeId> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut open = vec![root];
+        while let Some(id) = open.pop() {
+            if seen.insert(id) {
+                open.extend(design.shapes[id.0].inputs.iter().copied());
+            }
+        }
+        seen
+    }
+    let mut answers = Vec::new();
+    for memo in [false, true] {
+        let mut b = datum_occt::OcctBackend::new();
+        b.set_geom_cache_dir(None);
+        b.set_parallel_lowering(false);
+        b.set_geom_memo(memo);
+        let (whole, placed) = lower_with_placements(&design, &mut b).expect("lowers");
+        assert_eq!(b.geom_memo_stats().hits > 0, memo);
+        let links = &placed[..128];
+        let mut of_links = Vec::new();
+        for &(link, h) in links {
+            let origins = face_origins(&design, &mut b, link, h).expect("origins");
+            let own = tree(&design, link);
+            for o in &origins {
+                assert!(o.exact && o.path.iter().all(|s| own.contains(&s.shape)));
+            }
+            of_links.push(origins);
+        }
+        // The same faces asked through the whole chain: below the chain's step, link by link.
+        let (root, _) = *placed.last().expect("the chain");
+        let through = face_origins(&design, &mut b, root, whole).expect("origins");
+        let below: Vec<_> = through.iter().map(|o| &o.path[1..]).collect();
+        let each: Vec<_> = of_links.iter().flatten().map(|o| &o.path[..]).collect();
+        assert_eq!(below, each);
+        assert_eq!(b.face_count(whole).expect("faces"), each.len());
+        // Link 57's walls are link 57's; link 0 has the same ones, and none of them.
+        let nodes = |k: usize| -> std::collections::BTreeSet<ShapeId> {
+            let links: &Vec<_> = &of_links[k];
+            links.iter().filter_map(|o| o.node()).collect()
+        };
+        assert_eq!(nodes(57).len(), nodes(0).len());
+        assert!(nodes(57).len() >= 5, "plate, rounding, two holes, slot");
+        assert!(nodes(57).is_disjoint(&nodes(0)));
+        answers.push((of_links, through));
+    }
+    assert!(answers[0] == answers[1], "the memo changed an origin");
 }

@@ -1031,12 +1031,12 @@ fn rewrite_in_place(view: &mut Design, t: &crate::ir::ThreadFeature) -> Result<(
         *slot = path;
     }
     for (i, new) in scratch.shapes.into_iter().enumerate() {
-        let kind = match new.kind {
+        let kind = match &new.kind {
             K::Sweep { profile, path } => K::Sweep {
                 profile: crate::ir::ProfileId(profile.0 + po),
                 path: crate::ir::PathId(path.0 + qo),
             },
-            other => other,
+            other => other.clone(),
         };
         view.shapes[base + i].kind = kind;
     }

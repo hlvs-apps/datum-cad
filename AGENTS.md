@@ -4,8 +4,7 @@ datum CAD is a **compiler-style CAD DSL**: geometry is described as deterministi
 source code in a small, C/Rust-flavored language, and a real compiler front end
 parses, type-checks composition, and statically *rejects* malformed designs with
 localized errors — the way `rustc` rejects code that won't compile — before any
-geometry is built. The Rust workspace lives under `crates/` (`datum-core`,
-`datum-occt`, `datum-cli`).
+geometry is built. The Rust workspace lives under `crates/`.
 
 There are **two** ways an agent works in this repo, and they need different docs.
 Pick your section:
@@ -13,7 +12,8 @@ Pick your section:
 - **You are writing `.datum` source** (the common case — generate, compile-check,
   repair): read **[Writing datum source](#writing-datum-source)**. You want the
   Markdown language docs and the `datum check` feedback loop. **Do not** read the
-  Rust API docs — they are compiler internals and irrelevant to authoring.
+  Rust API docs — they are compiler internals and irrelevant to authoring. To show
+  the user what you built and hear what they say about it: **[Viewer](#viewer)**.
 - **You are changing the compiler** (Rust contributor): read
   **[Working on the compiler](#working-on-the-compiler)**.
 
@@ -81,7 +81,7 @@ exports); for assemblies run `datum assembly <path>`.
 > <path>` as shorthand. The literal runnable command is
 > `cargo run -p datum-cli -- check <path>` (swap `check` for any subcommand).
 > Build the binary once with `cargo build -p datum-cli` — that needs
-> OpenCASCADE 7.9+ installed (see [Working on the compiler](#working-on-the-compiler)).
+> OpenCASCADE 7.9+ and Rust's wasm32 target installed (see [Working on the compiler](#working-on-the-compiler)).
 
 A program is a single `.datum` **file** or a **directory** of `.datum` files that
 share one module scope (the Go package model — sibling files see each other with
@@ -107,9 +107,12 @@ against `datum --help`.
 | `datum bom <PATH>` | Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts and installed springs (LANGUAGE.md §9.6: a line per spring specification — compression, extension, torsion, disc, wave spring, O-ring, printed coil (`FDM`); every installed spring site counts; an integral printed leaf adds no line, a living hinge print is one line by its file stem) — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. Counted per MACHINE like the per-part export: a mechanism emitted in several poses is bought once — an emit that is another pose of a machine an earlier emit planned (`part_plan::RepeatedPose`) adds none of the screws, washers, norm panel nuts, springs and glued joints it installs. A design with no standard parts prints an empty-BOM line (still exit `0`). A design with part NAMES (LANGUAGE.md §7.5) adds a `named parts` list (`Qty \| Name \| Kind \| Member`, sorted by name: the named parts and assemblies the emitted deliverables hold, counted per machine too). |
 | `datum names list\|register\|rename\|retire\|rebind\|csv\|backfill <PATH> …` | PART NAMES and the project's name REGISTRY (LANGUAGE.md §7.5, `src/names.rs`, `datum_core::naming`). `part.name = "3-BS-A-2001_Kopf";` names a part, assembly, printed-coil specification, or list of those (a string LITERAL — the second legal place for one); one name = one distinct part (the export's distinct-print rule; `E0202` / `E0203`); `datum.toml` (nearest one walking up to the repo root) holds the naming CONVENTION (a pattern of `choices` / `digits` / `text` fields; `E0204` / `E0205` with a caret into the file; a mismatch `E0206` names the wrong field; `W0201` the Verfahren code vs the part's process, `W0202` the Rang code vs assembly / single part) and names the registry `datum-names.toml` (every name ever given with its part's identity, the naming site `<file>:<fn>:<binding>`; a number of another part, retired, or another site `E0208`; not registered yet `W0200`, and `build -o` / `export` / `assembly -o` refuse it, `E0209`). `list` — every named part, its copies in the design (`×n`: a machine built once per emitted pose counts once per pose — `datum bom` and `datum export` count per machine), its identity and registry status; `register` — record every unregistered name of an accepted design; `rename <PATH> OLD NEW` — OLD stays `retired` with `renamed_to`; `retire <PATH> NAME [--note …]` — never given again; `rebind <PATH> NAME` — the `.name` assignment moved; `csv <PATH> [--include-retired] [-o FILE]` — the PART LIST (one row per active registered name, columns from `[partlist]` of `datum.toml`, `E0965`; `;`, UTF-8 BOM, CRLF, sorted by number; `W0965` a name off the convention, `W0966` no date); `backfill <PATH> [--registered D] [--retired D] [NAME …]` (at least one date) — record a known date where the registry has none. `register` / `rename` / `retire` stamp `registered_on` / `retired_on` (UTC; `SOURCE_DATE_EPOCH` if set). Atomic, byte-deterministic registry writes. Exit `0`, `1` a rejected design, `2` refused (`E0210`). |
 | `datum draw <PATH> -o <out>` | Export an engineering drawing of the emitted deliverable (an assembly drawn SOLVED — every member at its connector-derived pose, as `datum assembly -o` writes it — also when another shape is built after the `emit`): HLR-projected third-angle four-view sheet (FRONT seen from −Y, TOP from above, RIGHT from +X, ISO from front-right-above) to `.svg` / `.pdf` / `.png` (format by extension), with the tight measured overall W×D×H + title block; occluded features show as dashed hidden lines. `--color` renders shaded OCCT views (real holes/shading, per-part colors). `--section <axis>=<offset>` (repeatable, e.g. `--section x=0 --section z=12.5mm`) adds hatched SECTION views below the four views — the way to SEE internal slots/pockets/channels; a plane exactly on a face is cut 0.01 mm past it (labelled `CUT AT …`, plus a `note:`); a plane outside the part or cutting nothing is `E0484`. The default line drawing is byte-deterministic (with or without sections); `--color` is a per-machine GPU render. A non-`.svg/.pdf/.png` extension is a usage error (exit `2`). |
+| `datum draw <PATH> -o x.png --color-by part\|feature [--legend x.json] [--section <axis>=<offset>]` | A PICTURE to look things up in, instead of a drawing: every part (or every construction step) in ONE flat colour with a plain name (`red`, `teal`), seen from the top, iso, front and right, an assembly as assembled, all `emit`s together. The legend says what each colour is: name, path, source line, call chain, exact pixel count. With more things than the 14 colours some are used twice; the legend then says which (`same_color_as`), and `not_visible` lists the parts nobody can see, or that could not be meshed (`E0471`). `--section`, at most one here, takes the near side away in every view; a plane that misses the design is `E0484`. |
 | `datum inspect <PATH> [--section <axis>=<offset>]… [--ray x,y,z:dx,dy,dz]… [--thread [--axis x,y,z:dx,dy,dz]] [--body <n>]… [--points]` | MEASURE what a geometry file or a design contains — use it instead of writing an OCCT / mesh script to analyse a supplied part. `<PATH>` is a `.step` / `.stp` (every solid at its place, named by its product path, `part #2` for a product's second solid), an `.stl` (each connected mesh piece is a body, `<stem> #2` for the second; a cavity shell inside a piece, a hollow part, stays in that body; zero-area facets belong to none), or a `.datum` design (its emitted deliverables, built). Per body: volume, area, centroid, tight box, solids / shells / faces / edges and faces per surface kind (a body that bounds no volume reads `volume none — <why>`). `--section`: the curves the plane cuts from each body in the plane's coordinates (`x=c` → (y, z), `y=c` → (x, z), `z=c` → (x, y)) — `line` / `arc` exact from the kernel, `line≈` / `arc≈` a sampled curve within 0.1 µm of one, else `curve` with its end points (`--points` lists every sample). `--ray`: every crossing of that line with each body (a tangency is a `touch`) and the spans inside material. `--thread`: per body its thread, read from exact radial rays (no mesh) — axis (the body's symmetry axis of inertia, or `--axis`, re-centred on the crest in position AND direction), external / internal, its hand (`right-hand` / `left-hand`), pitch, major / minor Ø, both flank angles, roundness, and the ISO 68-1 external profile it matches (the scale from the crest and the PITCH DIAMETER — never the root rounding; a fit within 2 % of an ISO 261 size reported as that size, scale = major ÷ nominal, the free fit on the next line; rms / max deviation, `NOT this profile` past 1 % of the pitch) — then every SCREW / HOLE pair of one pitch and hand (bodies compared coaxially, the screw centred axially): flank gap (smallest distance between the profiles), axial play, engagement, crest and root gap (radial); sizes that fit with different hands are `not a pair`. A body without a thread is a `thread: none — <why>` line (a failed ray query is `thread: not measured (E0792)`, a flank the profile does not resolve `flanks not measured (E0792)`). Deterministic text; 10–30 s per threaded body (about 3000 exact rays). Exit `0` read, `1` a rejected design / unreadable file, `2` usage (also a `--ray` / `--axis` point more than 10 km out), `3` no OCCT or a requested measurement failed (`E0792` on stderr naming the body and the option; the report marks the place `not measured (E0792)`). |
+| `datum lookup <PATH> --at x,y,z [--json]` | What lies at a point: the distance to the nearest surface, the part, the construction step that MADE that surface (`bore (cylinder)`), where its builder stands in the source, the calls and loop passes that led there, and the exact surface (a bore's diameter and axis). Coordinates are those of `datum inspect` and the exported STEP, an assembly as assembled. A point on an edge lies on two surfaces and prints both. Of a chain of more than 33 steps the middle is left out (`… 29 more steps`). Use it to turn a coordinate into a source line. Exit `1`: rejected, or nothing is emitted; `3`: the kernel could not measure it (`E0792`). |
 | `datum robot-plan <PATH> -o <dir>` | Plan a ROBOT assembly: solve the connector graph, then write a plan FOLDER — `plan.json` (a deterministic per-part manifest: pick pose, seat pose, measured grasp, pick→seat motion incl. a bayonet `Twist`) plus one shaded four-view sheet per part rendered IN ITS OWN FEEDER FRAME with the grip point + jaw-close direction drawn on. `-o` is a directory (created if missing). `plan.json` is byte-deterministic; the sheets are per-machine GPU renders. Needs the `occt` feature to MEASURE grasps — without it every grasp is INDETERMINATE and the command exits `3`. An ungraspable / disconnected part is a localized `E060x` (exit `1`). |
-| `datum configure <PATH> -o <out.gen.datum>` | Open the parametric GUI to tune a part function's named arguments: a 3D orbit view, 2D feature plans whose dimensions are labeled with the **source argument name** (a `Direct`, single-arg dimension is editable; a `Derived` one is read-only), and a side table of every argument. Save writes a **Go-style private-sibling** `fn <part>_configured()` pinning the values (no `pub` / `fn main`; no `import` unless the part lives in an imported module — then exactly the one `import` its `alias::part` call needs), so other files in the module folder call it. Configure loads the entry through the same module loader as `build`, so a part that calls into (or lives in) an imported module works. `--headless` skips the window and generates the wrapper from defaults + `--set name=value` (CI / no-display). `--fn <name>` / `--fn <alias>::<name>` (a `pub fn` of an imported module) picks the function (else the FIRST `emit` in `fn main` — local or `alias::name` — or `E0473`); every parameter must be a number of a **named dimension** — `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`, `Density` (else `E0475`: geometry, lists, tuples) — or a STRUCT argument / module `context` whose default is a CONSTRUCTOR call (`c: Cfg = cfg()`, `pub fn cfg(tb: Length = 3mm, …)`), flattened into one row per constructor parameter `c.tb` (free when constant, derived when the constructor computes it; `--set c.tb=4mm`; the wrapper writes `c: lib::cfg(tb: 4mm, …)`; LANGUAGE.md §3.7; what cannot flatten is `E0474`, a non-number constructor parameter `E0491`). `--set` takes a unit of the argument's dimension (`w=62.5mm`, `a=90deg`, `n=4`, `r=0.35`, `f=20N`/`2.5kN`, `s=30MPa`, `ar=12mm²`, `tq=1.5N·m`, `k=5N/mm`, `m=2kg`, `t=250ms`, `rho=1.24g/cm³`; a wrong one is `E0477`), the GUI table edits each in its unit, and the wrapper writes an exact source spelling (`20N`, `30MPa`, `12mm * 1mm`, `0.002 * (9806.65N / standard_gravity())`). A parameter is **free** (a constant default — a literal or a name-free constant expression such as `6mm * 1mm` — seeded/pinned, written to the wrapper), **derived** (a default that references an earlier param — shown live/read-only, recomputed off its drivers, OMITTED from the wrapper until you pin it with `--set`), or **required** (no default — you must supply a value or it is `E0478`). The wrapper writes exactly the pinned set, so editing a driver keeps its dependents following. |
+| `datum mcp [--bind <addr:port>] [--build-timeout <s>]` | The viewer for an agent: an MCP server on stdin / stdout that shows a design in the user's browser and brings back what they say about it. Started by the agent's client, not by hand. See [Viewer](#viewer). |
+| `datum configure <PATH> -o <out.gen.datum>` | Try the arguments of a part function in the browser: opens the [viewer](#viewer) with a parameter panel (no agent), rebuilds the part after every change, runs until Ctrl+C. `--bind <addr:port>` serves it to another machine. **Save** writes a **Go-style private-sibling** `fn <part>_configured()` pinning the values (no `pub` / `fn main`; no `import` unless the part lives in an imported module — then exactly the one `import` its `alias::part` call needs), so other files in the module folder call it. The entry is loaded like `build` loads it, imported modules included. `--headless` opens nothing and writes the same wrapper from the defaults + `--set name=value`. `--render <dir>` opens nothing and writes four PNGs: the shaded part (`view3d.png`) and its `front` / `top` / `right` plans with the arguments on them as dimensions. `--fn <name>` / `--fn <alias>::<name>` (a `pub fn` of an imported module) picks the function (else the FIRST `emit` in `fn main` — local or `alias::name` — or `E0473`); every parameter must be a number of a **named dimension** — `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`, `Density` (else `E0475`: geometry, lists, tuples) — or a STRUCT argument / module `context` whose default is a CONSTRUCTOR call (`c: Cfg = cfg()`, `pub fn cfg(tb: Length = 3mm, …)`), flattened into one row per constructor parameter `c.tb` (free when constant, derived when the constructor computes it; `--set c.tb=4mm`; the wrapper writes `c: lib::cfg(tb: 4mm, …)`; LANGUAGE.md §3.7; what cannot flatten is `E0474`, a non-number constructor parameter `E0491`). `--set` takes a unit of the argument's dimension (`w=62.5mm`, `a=90deg`, `n=4`, `r=0.35`, `f=20N`/`2.5kN`, `s=30MPa`, `ar=12mm²`, `tq=1.5N·m`, `k=5N/mm`, `m=2kg`, `t=250ms`, `rho=1.24g/cm³`; a wrong one is `E0477`), the panel edits each in its unit, and the wrapper writes an exact source spelling (`20N`, `30MPa`, `12mm * 1mm`, `0.002 * (9806.65N / standard_gravity())`). A parameter is **free** (a constant default — a literal or a name-free constant expression such as `6mm * 1mm` — seeded/pinned, written to the wrapper), **derived** (a default that references an earlier param — shown live/read-only, recomputed off its drivers, OMITTED from the wrapper until you pin it with `--set`), or **required** (no default — you must supply a value or it is `E0478`). The wrapper writes exactly the pinned set, so editing a driver keeps its dependents following. |
 | `datum calibrate coupon -o <coupon.datum> --size M8 [--size M12 …] [--center <mm>] [--step <mm>] [--steps 1\|3\|5\|7] [--basis iso\|pretuned]` | PRINTER CALIBRATION (LANGUAGE.md §11.4): write the marked printed-thread TEST COUPON of those sizes as a design on a BASIS (`pretuned`: datum's tested thread, `printed_thread(…, c)`; `iso`: the ISO 68-1 basic thread, `printed_thread_iso(…, c)`, default center `0.05mm`; default: the basis of the default printer of the calibration above the coupon, else pretuned; every ladder line records `basis=…`, a line without it is pretuned) (`src/calibrate.rs`, `datum_core::calibration::coupon`): per size screws standing, nuts standing and lying, one per step of the clearance ladder `center + (k − mid) × step` (default `0mm`, `0.05mm`, 5 steps), each piece's clearance written as the 4th argument; marks: grooves = the step `k`, dots = the orientation (1 standing, 2 lying); a step the builders refuse is left out (`note:`). Prints the legend (also the file's header, with machine-readable `// datum-coupon …` ladder lines). Print it with `datum build <coupon.datum> -o coupon.stl`. Only a coupon datum wrote is overwritten; a bad size / ladder / `-o` is exit `2`. The result goes into the project's `datum-printer.toml` (below: `--printer`). |
 | `datum calibrate record --coupon <coupon.datum> --size M6 [--screw N] [--nut-standing N] [--nut-lying N] [--printer <id>] [--name <text>] [--file <path>] [--date YYYY-MM-DD] [--note <text>]` | PRINTER CALIBRATION: record a printed coupon's BEST PAIR (the grooves on the best screw / nut standing / nut lying) through the coupon's own ladder lines (`coupon::fit_from_marks`) into a printer of `datum-printer.toml` (`ThreadCalibration::record`: only the measured values change; prints each `(new)` / `(was …)`). File: `--file`, else the nearest one walking up from the working directory, else a new one beside datum.toml. Printer: `--printer`, else datum.toml's `[printer] default`, else the only one. A coupon is recorded only into a printer of its own basis (`basis = "iso"` in the file; missing = `pretuned`; a new printer or one without a measured size takes the coupon's), else exit `2`, unchanged. Rewritten sorted, atomically, only when it reads back; bad marks / a broken file / no printer named: exit `2`, unchanged. |
 | `datum lex <PATH>` | Print the token stream (front-end debugging). |
@@ -203,6 +206,142 @@ unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`
 
 ---
 
+## Viewer
+
+`datum mcp` shows a design to the user in the browser and brings you what they say about it.
+The user clicks a bore and writes "2 mm bigger"; you get the text together with the source line
+that made the bore. You change the source, the viewer never does.
+
+### Set it up (once)
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release -p datum-cli                             # → target/release/datum
+claude mcp add datum -- /abs/path/target/release/datum mcp     # Claude Code, in this project (-s user: in all)
+codex mcp add datum -- /abs/path/target/release/datum mcp      # Codex
+```
+
+Any other client: a stdio MCP server, command `/abs/path/target/release/datum`, argument `mcp`.
+The client starts it and ends it with the session. One server shows one design at a time.
+
+### The loop
+
+1. `open(design)` builds the design and returns a link. Give the link to the user.
+2. Get their message: from `inbox`, or it arrives by itself ([below](#how-messages-reach-you)).
+3. Edit the `.datum` source at the line the message names.
+4. `show()` builds what you edited. On `REJECTED`, fix the errors it prints and call it again.
+   The viewer does not notice edits by itself.
+5. `reply(message_id, text)`: what you changed, in a sentence or two. Answer every message.
+
+`show` only builds. It proves no clearance, joint or strength: run `datum verify` /
+`datum assembly` before you call a design right.
+
+### Which tool for what
+
+| You want | Tool | Without the server |
+| --- | --- | --- |
+| the source line and the face at a coordinate | `lookup` | `datum lookup <PATH> --at x,y,z` |
+| a gap, diameter, angle, length | `measure` | `datum inspect <PATH> --ray …` |
+| wall thickness, depth, what is inside | `section` | `datum inspect <PATH> --section x=0` |
+| an overview of a design you do not know | `render` | `datum draw <PATH> -o x.png --color-by part` |
+| what the user saw when they clicked | `user_view` | |
+| the user to look at something | `layout` (hide, highlight, camera, cut) | |
+
+Measure instead of judging a picture. `render` gives every part one flat colour and a legend with
+names and source lines; sizes and gaps are not to be read off it.
+
+A build can warn that a part cannot be shown (`E0471`), or that an assembly is shown without its
+bolts, nuts and springs. `measure` then refuses that part and every group it belongs to and names
+what is missing, because the numbers would be those of the rest. Measure the other parts one by one.
+`lookup` and `section` answer about the rest and start with `Without …`, which names what is missing: it
+may lie right there.
+
+`user_view(message_id)` gives one picture per thing the user selected, in the order of the clicks,
+each from their camera at that click and with their cut; for a message without a selection one
+picture of their view. What they measured on a build that none of these shows has a picture of its
+own. Use it when the words and the facts in the message do not settle what they
+mean. The first pick is red, the second blue, in every picture; the other steps of their parts are
+light, cut material is dark gray, a ring with a cross marks the click, and the text before each
+picture says what every colour is. Only the parts something was selected in are drawn;
+`others = true` draws everything the user saw. The pictures are of the build the user clicked on,
+also after `show`, and can be had until you `reply`. One answer has at most 8 of them; it says
+what is left out, and `first = 9` gets the next.
+
+Name things by part (`cover`), construction step (`blank`), source line (`plates.datum:16`) or id.
+An id carries its build: `face:7@1` is face 7 of build 1. Ids change with every build and an old
+one is refused, so get a new one with `lookup`. In a `layout` a face stands for the whole step that
+made it, and what an id named stays hidden or marked over rebuilds.
+
+A message can carry measurements the user attached ("make this 10 mm"): `Measured:` with the
+number, dx dy dz, whether it is exact, and for both ends the coordinates and what they lie on (part,
+step, source line) like a pick. It is called exact only when the geometry gave both places. When the
+user chose one by eye, also on a face or an edge, or on a cut they moved with the mouse, it says
+"not exact": the number is right for the two places, but nobody meant them to 0.01 mm. A point "in
+free space" lies on nothing: its plane and its height above that are said instead, or what it is
+level with. `user_view` draws the line black with a white rim.
+
+An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
+file and `datum.toml` count too) is not the one the last build read, also when an older version was
+put back, a `.datum` file was added to a module folder, or the last build failed. A file that was only
+touched or saved again as it was is no change, nor is a new design with a `fn main` of its own beside a
+design that is one file. Call `show` first if that matters.
+
+`open(design, function)` shows one part function alone and gives the user a panel to try its
+parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for
+`alias::part`, and `<file>.<function>.gen.datum` in a folder of designs with a `fn main` each, where
+another one can have a part of that name); the answer says which file. Take the values over into the
+source. If a second design with such a part came later, the values in `<function>.gen.datum` are not taken
+over, since they may be of either, and the answer says so. An earlier file of that kind gives the panel its values back; those the part has no parameter
+for any more are dropped, and the answer says which. Save never replaces a file that somebody has
+changed by hand, nor the values of another part that is still there, or may be: a design beside the file
+has errors, for example. Other numbers in the file are no such change: the panel takes them over.
+
+### How messages reach you
+
+**`inbox`** works in every client. Call it when you would otherwise end your turn. It waits 50 s
+(`wait_seconds`, at most 1500); empty is normal, call again. Nothing is lost between two calls.
+Claude Code moves a long call to the background and wakes you with its result, so there one
+`inbox(wait_seconds = 1500)` is enough.
+
+**Push** works only in Claude Code and only in a session started like this (a research preview;
+`datum` is the name given to `claude mcp add`):
+
+```sh
+claude --dangerously-load-development-channels server:datum
+```
+
+It asks for a confirmation at every start, and `claude -p` ignores it. The first message comes as a
+notice that asks you to call `inbox` with a `push_code`. Do that once: it proves that pushes
+arrive, and from then on every message comes in full by itself.
+
+### When something is wrong
+
+| What you see | What to do |
+| --- | --- |
+| "message 3 has not been read yet" | `reply` before `inbox`. Read it first; it is still in the queue. |
+| `CRASHED` | A bug in datum or the kernel, not in your source. The answer and the log have the last lines it wrote. Run `datum build <PATH>`: if that fails too, undo or simplify the last change. |
+| `TIMED OUT` | The build took longer than 300 s. Show one part with `open(design, function)`, or register the server with `--build-timeout 900`. |
+| The user wrote, the agent got nothing | The page says "Agent is not listening": the message waits, tell the agent to call `inbox`. `claude mcp list` must say `Connected`. For push, the session must have been started with the flag above. |
+| "This page is out of date" | The page is from another version of datum than the server. Reload it. |
+| "Connection lost", "datum does not answer" | The agent's session has ended and the server with it. `open` in a new session gives a new link. |
+| "cannot listen on …" | Another viewer has that `--bind` port. Take another one, or leave `--bind` out: it then takes a free port. |
+| "cannot make a folder for the builds' files" | `$TMPDIR` (or `/tmp`) is missing, full or not writable. |
+| You built datum again | A running server stays the old version. Start a new session. |
+
+The log is `~/.local/state/datum/mcp-<pid>.log` (`$XDG_STATE_HOME/datum/` when that is set);
+`datum configure` writes `configure-<pid>.log` there. It holds the conversation, so only you can read
+it. Every start deletes the logs there that nobody has written to for 7 days and whose server has
+ended.
+
+**From another machine:** register the server with an address others can reach, and open
+`http://<this machine>:8123/` there. There is no password, whoever reaches the port can use it.
+
+```sh
+claude mcp add datum -- /abs/path/target/release/datum mcp --bind 0.0.0.0:8123
+```
+
+---
+
 ## Working on the compiler
 
 You are modifying the Rust compiler. The whole compiler is `datum-core` (no
@@ -229,6 +368,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
+    geom/display.rs          what a backend gives the viewer: DisplayMesh (triangles by face, exact face / edge facts), closest points, single exact points, pictures by colour (GeometryBackend::display_mesh, closest_points, point_on, render_ids, …)
+    geom/origin.rs           face origins: which construction node made each face of a lowered shape (GeometryBackend::face_history per kernel operation → OriginTable, relative, kept with memo slots / cache entries / worker bundles → face_origins)
     geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     assembly.rs              connector-pair graph solver
@@ -258,6 +399,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     dfm.rs                   design-for-manufacture checks (min wall) — buildability pillar
     pipeline.rs process.rs   end-to-end driver + process annotations
     step_names.rs            the named product tree of a union deliverable (its STEP, `interference(x)` reports)
+    shapes.rs                `Shapes`, a design's shape list with an identity: a kept `ShapeId` is read only against the list it was for
+    build_chain.rs           `Design::build_chain`: the calls and loop passes each shape was built in
     inspect.rs               `datum inspect` analysis: body survey, section-curve fits, ray reports, thread fit (axis, pitch, ISO 68-1 match) + screw/hole pairs
     printed_thread.rs        `printed_thread` / `printed_thread_hole` (+ `_iso`): FDM thread clearances from tested sets, the ISO basis (`Basis`), the ISO export view of STEPs (`iso_export_view`, rewritten in place) and the plain view of the Fusion export (`plain_view`)
     calibration.rs           printer calibration (LANGUAGE.md §11.4): named printers (`Printers`, the default one's precedence `choose_default`), each a measured thread fit per size / piece / print orientation, the `datum-printer.toml` file (E0711), recording a coupon's result; the evaluator applies it to thread calls without a clearance, per part by its `fdm { printer: … }` (eval.rs `eval_printer_setting` E0713, `settle_thread_orientations`: E0712, E0714, W0711–W0713)
@@ -276,16 +419,29 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     profile.rs               wall + process CPU time of a phase for the `DATUM_ASSEMBLY_PROFILE` lines (`Stamp`)
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests
-crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/calibrate.rs: `datum calibrate coupon` / `record`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/mounting_pose.rs: the insertion order of every emitted deliverable, searched once per run and settled on its mounting pose; src/part_export.rs: `datum export -o` (the per-part files, staged and committed at once); src/threemf.rs: its 3MF print file per deliverable (welded print meshes, copies as build items, a deterministic ZIP); src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`, as many lanes as the memory holds, `DATUM_ASSEMBLY_LANES`; src/verdict_cache.rs: the verdict cache of the assembly checks, their printed reports replayed on an unchanged design (`DATUM_GATE_CACHE`); src/memory.rs: the available memory (`MemAvailable`, cgroup limits) that bounds the lanes and the concurrent spring roots)
+  tests/build_chain.rs       the calls and loop passes of `Design::build_chain`
+crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/calibrate.rs: `datum calibrate coupon` / `record`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/display/: the viewer's display build, exact queries and pictures (hidden `__display-*` children, `protocol.rs`), `datum lookup`, `draw --color-by`; src/display/user_view.rs + raster.rs: the pictures of what the user saw at a click, drawn from the scene's own triangles without the kernel, with same.rs to find a step or face of one build in another (display/tests.rs holds them against the viewer's own picking, compiled in from datum-view); src/serve/: the viewer's server: one session per design (builds in a child process, the last good scene, the files of older builds that a message without an answer or an open tab refers to, the message queue, the parameter panel), the page and its WebSocket, numbers.rs: the check of every number in a message from a page; src/mcp/: `datum mcp`, the agent's tools on that session and the push of messages; src/configure.rs + src/serve/host.rs: `datum configure`; build_viewer.rs + src/web_assets.rs: the viewer compiled to wasm by the build script and embedded; src/plan_view.rs: the plans of `datum configure --render`, the tunable arguments on them as dimensions; src/mounting_pose.rs: the insertion order of every emitted deliverable, searched once per run and settled on its mounting pose; src/part_export.rs: `datum export -o` (the per-part files, staged and committed at once); src/threemf.rs: its 3MF print file per deliverable (welded print meshes, copies as build items, a deterministic ZIP); src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`, as many lanes as the memory holds, `DATUM_ASSEMBLY_LANES`; src/verdict_cache.rs: the verdict cache of the assembly checks, their printed reports replayed on an unchanged design (`DATUM_GATE_CACHE`); src/memory.rs: the available memory (`MemAvailable`, cgroup limits) that bounds the lanes and the concurrent spring roots)
   tests/cli_build.rs         CLI pipeline tests
   tests/cli_iso_threads.rs   the thread geometry of STEP / Fusion files (ISO by default, `--printed-threads`)
+  tests/cli_display.rs       the viewer's builds, exact queries and pictures against the real kernel
+  tests/cli_mcp.rs           `datum mcp` over stdio as a client sees it; tests/cli_viewer.rs: `datum configure` over the socket; tests/cli_configure_render.rs: `--render`
+  tests/cli_export_bytes_golden.rs  the bytes of every file `datum export` writes for every example
+crates/datum-view/    the viewer itself, an egui + wgpu app (wasm in the browser, native in its tests)
+  src/viewport/              the 3D view: camera, picking (BVH), section caps and the arrow that moves the cut, dimensions, shaders; snap.rs: the point one measures from (what is near the pointer, what is in sight, which goes first), exact.rs: that point in closed form from the exact curves and surfaces of the scene (`Solved::Ask`: the kernel has to, `Query::Point`; tests/cli_display.rs holds the two against each other, also in random views), border.rs: where a face ends and only its surface goes on, plane.rs: the construction plane, live.rs: measurements as they are drawn
+  src/scroll.rs              what scrolling does: tells two fingers on a touchpad from a mouse wheel, per gesture, and what browsers send for each
+  src/buttons.rs             the releases of buttons that a browser does not report
+  src/app/                   everything around it: tree, inspector, messages, parameter panel, connection; measure/: the measuring tool (points.rs from point to point, things.rs between whole faces and parts, board.rs which construction plane, card.rs its panel); model_only.rs + panels.rs: the same things over the model instead of beside it; screen.rs: full screen and the keys that go one step back; unsent.rs: what the page keeps of a message when it has to start anew
+  src/web.rs                 the browser's entry, compiled only for wasm32
+  tests/, examples/viewport/ the view drawn without a window; `cargo run -p datum-view --example viewport` opens one with a made-up scene
+crates/datum-view-proto/  what the server and the page say to each other: scene, picks, messages, queries (src/codec.rs: the binary scene frame)
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
   src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
+  src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_mesh.cpp `display_mesh` (triangles by face ordinal + exact face / edge facts, meshed on a private copy so an export's bytes never change), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
   src/shared_meshes.rs       the process-wide collision-mesh share: each meshing built once per process, keyed by every input (exact shape bytes, deflection, acceptance bound); measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
-  tests/                     discharge, export, optimize, assembly, structural (FEM) tests
+  tests/                     discharge, export, optimize, assembly, structural (FEM), viewer (viewer.rs) and face origin (face_origins.rs) tests
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)
   src/assembly.rs            FEM of an ASSEMBLY: members meshed separately, interfaces found geometrically (contact pairs / ties), fasteners (printed screw: tied thread + thermal preload; bolt: spring + length-node preload), two steps (preload, load), per-member gate + joint gap
 crates/datum-cudss/   optional NVIDIA cuDSS acceleration for structural solves
@@ -322,6 +478,14 @@ starts its own private Xvfb for the process (`datum-occt/src/display.rs`: `-disp
 picks a free display, `-terminate` ends it with the process, `-nolisten tcp`, a fresh cookie through a pipe on its stdin (`-auth /proc/self/fd/0`, never a file), killed when no display comes within 10 s; `DATUM_XVFB=<path>` names
 another executable). No `xvfb-run` wrapper. Without Xvfb those renders are `E0471`, which
 names the install.
+
+`datum-cli` contains the browser viewer, compiled by its build script, so it needs Rust's
+wasm target: `rustup target add wasm32-unknown-unknown` (the build says so when it is
+missing). A clean build takes longer because of it; later builds compile the viewer again
+only when it changed. It is compiled in `viewer-wasm/` in the target folder, in a folder of
+its own for each checkout, also where several share a target folder. The viewer's render
+tests need a graphics adapter; without a GPU, Mesa's software Vulkan driver
+(`mesa-vulkan-drivers`) is one.
 
 Everything builds and tests **natively** — no container:
 
@@ -582,7 +746,10 @@ computes a CONTENT DIGEST of every cacheable shape (`memo::content_digests`: the
 kinds without its closed-subtree rule, plus `fuse` / `union` in a design without connectors,
 assemblies, joints, rides or FEM cases whose members no obligation measures —
 `geom::cacheable_compound`), asks the cache BEFORE building one (a hit skips the subtree) and
-stores every shape that took ≥ 40 ms. `DATUM_GEOM_CACHE` is the directory (`off` / empty
+stores every shape that took ≥ 40 ms, with the origins of its faces in front of it
+(`geom::origin::OriginTable`: which construction node made each face, for the viewer's picks;
+every build records them, and a table that does not fit its shape is dropped, never the shape).
+`DATUM_GEOM_CACHE` is the directory (`off` / empty
 disables it; default `$XDG_CACHE_HOME/datum/geom` or `~/.cache/datum/geom`; entries live in its own subdirectory `<dir>/datum-geom-cache-v1/`, nothing else there is read or deleted), capped at
 `DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted). It also holds small
 AUXILIARY records about shapes, not counted in its statistics, each kind under its own key
@@ -670,19 +837,16 @@ accessibility fastener scan has the same bounding-box prefilter
 cargo build --workspace
 cargo test --workspace               # needs OCCT (datum-occt) + Gmsh (FEM) + Xvfb (renders)
 cargo clippy --all-targets -- -D warnings
+cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings   # src/web.rs, which the line above never compiles
 ```
 
-Both `cargo test --workspace` and `cargo clippy --all-targets -- -D warnings`
-are gates — they must pass before you land a change. Use the default `./target`
+The test run and both clippy runs are gates — they must pass before you land a change. Use the default `./target`
 dir; the full suite runs ~20 min on the 24-thread dev box. The gate-verdict and FEM
 caches (`~/.cache/datum/{gate,fem}`) persist between runs on the host, so a test
 that asserts what a proof or a solve PRINTS must set `DATUM_GATE_CACHE=off` /
 `DATUM_FEM_CACHE=off` (or its own directory) — a warm cache skips that output.
 
-**Formatting.** The tree predates rustfmt: `cargo fmt --all` rewrites ~1000
-hunks across every crate and conflicts with every other branch — do not run it.
-Format only the files you touch: `rustfmt --edition 2021 <files>` (`--check`
-to verify).
+**Formatting.** The tree is formatted: run `cargo fmt --all` before you commit.
 
 **Interference volumes (`common_volume`, B16).** Every collision / interference /
 insertion check measures OCCT's boolean common. A common holding at least half of the
@@ -705,7 +869,8 @@ itself.
 
 [`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile) packages the
 same gates for a CI runner without the native packages: Ubuntu 24.04, OCCT 7.9.3
-built from source into `/usr/local`, Rust + clippy + rustfmt, `xvfb-run`, and the Gmsh shared library (`libgmsh4.12t64`). It derives from the local `datum-tight-xvfb` image (`datum-tight` +
+built from source into `/usr/local`, Rust + clippy + rustfmt + the wasm32 target, `xvfb-run`, Mesa's
+software Vulkan driver, and the Gmsh shared library (`libgmsh4.12t64`). It derives from the local `datum-tight-xvfb` image (`datum-tight` +
 xvfb/Mesa), whose recipe is not in this repository. Not needed for local work.
 
 ```sh
@@ -718,7 +883,8 @@ docker run --rm --network host --init \
   -v /srv/ci/<your-target-dir>:/target -e CARGO_TARGET_DIR=/target \
   --entrypoint bash datum-tight-fem -c '
     xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace &&
-    cargo clippy --all-targets -- -D warnings;
+    cargo clippy --all-targets -- -D warnings &&
+    cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings;
     rc=$?; chown -R 1000:1000 /datum /target; exit $rc'
 ```
 
@@ -758,6 +924,18 @@ with it). Give concurrent containerised gates distinct displays — `xvfb-run -n
 
   Never bless blindly: this is the regression contract for the units-algebra
   rewrite — it must stay byte-identical except a reviewed intended-change list.
+- **Export bytes golden** — `crates/datum-cli/tests/cli_export_bytes_golden.rs` pins the
+  SHA-256 of every file `datum export` writes for every example, with the geometry cache
+  empty and filled. The bytes depend on the kernel, so there is one snapshot per
+  OpenCASCADE version (`golden/snapshots/export_bytes_occt_<version>.snap`; recorded: 7.9.2).
+  With any other version (the containerised gate's 7.9.3) the test only compares the two
+  runs, passes, and prints `NOT CHECKED` with the command that records a snapshot. After an
+  INTENDED change:
+
+  ```sh
+  INSTA_UPDATE=always cargo test -p datum-cli --test cli_export_bytes_golden
+  git diff crates/datum-cli/tests/golden/snapshots/export_bytes_occt_7.9.2.snap
+  ```
 - **`docs/ERRORS.md` sync** — `cargo test -p datum-core errors_doc_sync` (see
   the *Every emitted code is documented* invariant below).
 

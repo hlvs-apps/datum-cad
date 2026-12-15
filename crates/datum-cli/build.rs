@@ -10,10 +10,16 @@
 //! dependency versions: the verdict cache stores reports RENDERED by them). Deterministic:
 //! files in sorted relative-path order, each as (path length, path, content length,
 //! content), `/` separators.
+//!
+//! It also builds the browser viewer that `src/web_assets.rs` embeds (`build_viewer.rs`).
+//! The viewer computes no verdict and is not in the hash.
 
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+
+mod build_once;
+mod build_viewer;
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir)
@@ -37,6 +43,13 @@ fn main() {
         .parent()
         .expect("datum-cli lives in crates/")
         .to_path_buf();
+    // First, because cargo repeats all output so far after the message of a failed script.
+    if let Err(message) = build_viewer::build(&crates) {
+        println!("cargo::error={message}");
+        // Cargo would stop on that line alone, but a compiler cache then takes the run for a
+        // good one and repeats the message after the cause is gone (seen with kache).
+        std::process::exit(1);
+    }
     let mut files = vec![crates.join("datum-occt/build.rs")];
     for dir in ["datum-core/src", "datum-occt/src", "datum-cli/src"] {
         collect(&crates.join(dir), &mut files);

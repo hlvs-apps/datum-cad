@@ -1472,16 +1472,17 @@ All take **positional arguments only**.
 - `cut(base, tool)` is the **general boolean subtraction** `base − tool`: the `tool` solid carved
   out of `base` (unlike `bore_hole`, which is a coaxial cylinder only). Use it for off-centre holes,
   channels, counterbores, and pockets — build overlapping `box`/`cylinder` tools and subtract them.
-  A cut that removes **nothing** (the tool misses the base — or is a `union`/import **compound**, which
-  the boolean engine silently no-ops on) or **everything** (the tool swallows the base) is degenerate
-  and rejected with `E0468`. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))`
-  notches a 10×10 corner column out of the block.
+  A cut that removes **nothing** (the tool misses the base) is rejected with `E0468`, one that
+  removes **everything** (the tool swallows the base) with `E0467`. An operand may be a group of
+  separate solids; a group whose solids overlap each other has to be welded with `fuse` first
+  (`E0417`). Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))` notches a
+  10×10 corner column out of the block.
 - `cut_opt(base, tool)` is the **optional** cut: exactly `cut`, except that a `tool` which
   genuinely **misses** the base (their measured common volume is zero — a parametric feature that
   only sometimes reaches, a drain hole a smaller variant does not need) leaves `base` **unchanged**
   and reports the non-fatal warning **`W0491`** (exit code unaffected) instead of `E0468`. A tool that
-  overlaps the base yet removes nothing (a compound operand the kernel no-op'd on) is still `E0468`,
-  and one that swallows the base is still `E0467`. W0491 is printed whenever the geometry is built:
+  overlaps the base yet removes nothing is still `E0468`, and one that swallows the base is still
+  `E0467`. W0491 is printed whenever the geometry is built:
   `build -o`, `draw`, and `verify` (when it has obligations to measure). Prefer plain `cut` whenever
   the tool must always reach — a miss is then a hard error, which is what you want.
 - `intersect(a, b)` is the **boolean intersection** `a ∩ b`: only the material inside **both**
@@ -3627,7 +3628,7 @@ diameter range. Keep the operating length below `L0` and at least
 `(n + 2)t + n × max(layer_height, 0.1t)`. The `min_length` specification
 field always uses the DEFAULT FDM layer height: a field is read while `main`
 runs, before the design-level `process fdm { … }` settings are final (and
-`datum configure` never runs `main`). The application check uses the design's
+`datum configure` runs the function without `main`). The application check uses the design's
 process settings, so with a custom `layer_height` above the default the
 enforced minimum can exceed `min_length` — compare against the formula with
 your layer height. Other fields are `free_length`, `solid_length`, `inner_d`, `outer_d`,
@@ -4528,6 +4529,22 @@ Subcommands (each accepts a `.datum` file or a module directory):
   ship, but there are still no fit/GD&T tolerance callouts, no per-feature dimension witness/extension
   lines, no `drawing { view … }` declaration grammar, and no detail (zoom) views; section views are
   axis-aligned planes only (`--section`).
+- `datum draw FILE -o out.png --color-by part|feature [--legend out.json] [--section <axis>=<offset>]`
+  — a picture to look things up in instead of a drawing: every part (or every construction step) in
+  one flat, named colour, and a legend with each one's source line. `--section` removes the near
+  side in every view; at most one, and a plane that misses the design is `E0484`. PNG only.
+- `datum lookup FILE --at x,y,z [--json]` — what lies at a point (mm, the coordinates of the
+  exported STEP): the part, the construction step that made the surface, its source line, the calls
+  that led there and the exact surface. Exit `1` rejected or nothing emitted, `3` not measurable
+  (`E0792`).
+- `datum configure FILE -o out.gen.datum [--fn <part>] [--set name=value]…` — try the arguments of a
+  part function in the browser: the viewer with a parameter panel, until Ctrl+C. Save writes
+  `fn <part>_configured()`, which pins the values, to `-o`. `--headless` writes the same file from
+  the defaults and `--set` and opens nothing; `--render DIR` writes pictures of the part and its
+  dimensioned plans instead. `--bind ADDR:PORT` serves the viewer to another machine. Usage errors
+  (exit `2`, only `E0476` exit `1`): `docs/ERRORS.md` §6, `E0473`–`E0479`, `E0491`.
+- `datum mcp [--bind ADDR:PORT] [--build-timeout SECONDS]` — the viewer for an AI agent: an
+  MCP server on stdin / stdout, started by the agent's client (`AGENTS.md`, "Viewer").
 - `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
   (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
   manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip

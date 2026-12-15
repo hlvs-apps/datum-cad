@@ -1,10 +1,10 @@
-//! `datum configure` support (pure, no OCCT / GUI deps).
+//! `datum configure` support (pure, no OCCT, no server).
 //!
 //! The non-geometry half of `datum configure`: discover a part function's tunable
-//! arguments ([`discover_args`]) for the side configure table, and render a
+//! arguments ([`discover_args`]) for the viewer's parameter panel, and render a
 //! Go-style private-sibling wrapper ([`render_wrapper`]) that pins them into a
-//! generated `.datum` file. The GUI (`datum-gui`) and the CLI both consume these;
-//! keeping them here makes them unit-testable in `datum-core`.
+//! generated `.datum` file. The panel (`serve/panel.rs` in `datum-cli`) and `--headless`
+//! both use these; keeping them here makes them unit-testable in `datum-core`.
 //!
 //! ## The generated wrapper is a Go-style sibling
 //!
@@ -37,7 +37,7 @@ pub struct ArgRow {
     pub default: Option<Quantity>,
     /// Whether the parameter's default is a COMPUTED expression (a formula that
     /// references an earlier param, or does not const-evaluate), not a constant — a
-    /// DERIVED row the GUI shows live/read-only until the user pins it. `false` for a
+    /// DERIVED row the panel shows live/read-only until the user pins it. `false` for a
     /// constant default (a literal, or a name-free constant expression such as
     /// `6mm * 1mm` for an `Area`) or no default at all.
     pub derived: bool,
@@ -59,7 +59,7 @@ pub struct ArgRow {
 
 impl ArgRow {
     /// A REQUIRED parameter — no default expression at all, so the user MUST supply
-    /// a value (`--set name=value` or the GUI). Distinct from a derived default that
+    /// a value (`--set name=value` or the parameter panel). Distinct from a derived default that
     /// failed pure const-eval (which has a `formula` and is NOT required).
     pub fn is_required(&self) -> bool {
         !self.derived && self.default.is_none()
@@ -270,7 +270,7 @@ pub enum ConfigureError {
     /// No such function, or the entry `emit` target could not be determined.
     FnNotFound { name: String },
     /// A parameter is not a number of a NAMED dimension (`Length`, `Force`, `Stress`,
-    /// … — see [`tunable_dim`]) the GUI can tune. The wrapper must pin every argument
+    /// … — see [`tunable_dim`]) the panel can tune. The wrapper must pin every argument
     /// to a value, so a geometry-typed (`Solid`/`Profile`/`Axis`/…), list, tuple or
     /// struct parameter makes the function non-configurable.
     NonTunableParam { param: String, ty: String },
@@ -336,7 +336,7 @@ impl ConfigureError {
     }
 }
 
-/// Map a parameter type to the dimension the configure GUI tunes, if any: EVERY
+/// Map a parameter type to the dimension `datum configure` tunes, if any: EVERY
 /// named dimension ([`Dimension::from_type_name`] — `Length`, `Angle`, `Count`,
 /// `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`,
 /// `Stiffness`, `Density`, `RotationalStiffness`). Anything else (geometry, lists, tuples, structs) is not
@@ -682,7 +682,7 @@ fn struct_rows(program: &Program, sp: &StructParam, group: Option<&str>) -> Vec<
 /// Render the Go-style private-sibling wrapper `.datum` text for `model`, pinning
 /// EXACTLY the arguments present in `pinned` (in declaration order).
 ///
-/// Pinned-only by design: a free row is pinned by the CLI/GUI (its constant default
+/// Pinned-only by design: a free row is pinned by its caller (its constant default
 /// seeds the pin set), so today's all-literal parts keep today's output; a DERIVED
 /// row is OMITTED unless the user pinned it, so it keeps following its formula when
 /// a driving param is edited later. There is no `.or(default)` fallback and no
@@ -813,7 +813,7 @@ fn const_value(expr: &Expr, dim: Dimension) -> Option<Quantity> {
 // ---------------------------------------------------------------------------
 
 /// A unit a `datum configure` value can be typed in (`--set name=value`) or shown in
-/// (the GUI side table): its spelling and its conversion to the canonical unit.
+/// (the parameter panel): its spelling and its conversion to the canonical unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ValueUnit {
     /// The spelling after the number (`"mm"`, `"kg"`, `"g/cm³"`); `""` for a bare
@@ -832,7 +832,7 @@ enum Scale {
     /// A DECIMAL shift by `10^k` (`kg` = 1e-3 t, `g/cm³` = 1e-9 t/mm³): the value's
     /// shortest decimal digits with the exponent moved, read back correctly rounded — so
     /// `7.85g/cm3` is the double nearest 7.85e-9 (it prints back as `0.00000000785`,
-    /// not `0.000000007849999999999999`), and the GUI's display round-trips exactly.
+    /// not `0.000000007849999999999999`), and the panel's display round-trips exactly.
     Pow10(i32),
 }
 
@@ -891,7 +891,7 @@ const fn canon(s: &'static str) -> ValueUnit {
 }
 
 /// Every unit a value of each NAMED dimension may be typed in. The FIRST entry is the
-/// unit the GUI shows and edits it in. Every source literal suffix of the dimension
+/// unit the parameter panel shows and edits it in. Every source literal suffix of the dimension
 /// is accepted (`mm`, `deg`/`rad`, `N`/`kN`, `MPa`/`GPa`), plus readable spellings for
 /// the dimensions that have none (`mm²`, `N·mm`, `kg`, `s`, `g/cm³`, …) — `²`/`³`/`·`
 /// also as ASCII (`mm2`, `mm^2`, `Nmm`, `N*mm`). A bare number is a `Count` / ratio,
@@ -921,7 +921,7 @@ const VALUE_UNITS: [(Dimension, &[ValueUnit]); 14] = [
     (Dimension::RotationalStiffness, &[canon("N·mm/rad"), canon("Nmm/rad"), canon("N*mm/rad")]),
 ];
 
-/// The units a value of `dim` may be typed in, the GUI's display unit first. Empty
+/// The units a value of `dim` may be typed in, the panel's display unit first. Empty
 /// for a dimension `datum configure` cannot tune (an anonymous derived one).
 pub fn value_units(dim: Dimension) -> &'static [ValueUnit] {
     VALUE_UNITS
@@ -931,7 +931,7 @@ pub fn value_units(dim: Dimension) -> &'static [ValueUnit] {
         .unwrap_or(&[])
 }
 
-/// The unit the GUI side table shows and edits a `dim` value in (`mm`, `deg`, `N`,
+/// The unit the parameter panel shows and edits a `dim` value in (`mm`, `deg`, `N`,
 /// `MPa`, `mm²`, `kg`, `g/cm³`, …; a bare number for a `Count` / ratio).
 pub fn display_unit(dim: Dimension) -> ValueUnit {
     value_units(dim).first().copied().unwrap_or(canon(""))

@@ -636,6 +636,44 @@ fn build_exports_the_emitted_shape_not_a_trailing_shape() {
 }
 
 #[test]
+fn an_emitted_purchased_part_is_exported_and_drawn_not_a_later_one() {
+    let design = |after: &str| {
+        let path = unique_tmp("datum_cli_purchased", "datum");
+        let source = format!(
+            "fn bearing() -> StandardPart {{ return ball_bearing(608); }}\n\
+             fn main() {{ process fdm; emit bearing();{after} }}\n"
+        );
+        std::fs::write(&path, source).expect("write the design");
+        path
+    };
+    let (alone, followed) = (design(""), design(" let s = cap_screw(M8, 20);"));
+    for (verb, ext) in [("build", "stl"), ("draw", "svg")] {
+        let [want, got] = [&alone, &followed].map(|path| {
+            let out = unique_tmp("datum_cli_purchased", ext);
+            let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+                .arg(verb)
+                .arg(path)
+                .arg("-o")
+                .arg(&out)
+                .output()
+                .expect("run datum");
+            let err = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{verb}: {err}");
+            let file = std::fs::read(&out).expect("the file");
+            let _ = std::fs::remove_file(&out);
+            file
+        });
+        assert!(
+            want == got,
+            "`datum {verb}` wrote the screw, not the bearing"
+        );
+    }
+    for path in [alone, followed] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
 fn build_multiple_emits_with_one_output_is_a_usage_error_exit_two() {
     // BUG D2: TWO emits and a single `-o` must NOT silently pick one — it is a usage
     // error (exit 2) telling the user to disambiguate. No file is written.
@@ -2181,6 +2219,155 @@ fn configure_required_param_without_a_value_is_e0478() {
 }
 
 #[test]
+fn configure_headless_refuses_values_the_part_rejects() {
+    let dir = std::env::temp_dir().join("datum_cli_configure_rejected_values");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.datum"),
+        "fn main() { process fdm; emit funnel(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("funnel.datum"),
+        "struct Bore { d: Length, fit: FitClass }
+struct Shaft { d: Length, fit: FitClass }
+fn pin_of(d: Length) -> Solid {
+    let body = cylinder(d, 6mm, datum_z());
+    provide(body.outer, Shaft { d: d, fit: s6 });
+    return body;
+}
+fn funnel(mouth: Length = 120mm, wall: Length = 3mm, pin: Length = 8mm) -> Part {
+    require(mouth <= 180mm);
+    ensure(wall == 3mm);
+    let ring = bore_hole(cylinder(mouth, 20mm, datum_z()), 8mm, datum_z());
+    provide(ring.inner, Bore { d: 8mm, fit: H7 });
+    let p = pin_of(pin);
+    connect(ring.inner, p.outer);
+    let _taper = 1mm / (mouth - 170mm);
+    return assembly(ring, p);
+}
+",
+    )
+    .unwrap();
+    let out = dir.join("w.datum");
+    let configure = |set: &str| {
+        Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(["configure", dir.to_str().unwrap(), "-o"])
+            .args([out.to_str().unwrap(), "--headless", "--set", set])
+            .output()
+            .expect("run datum configure")
+    };
+
+    // Each broken value: the check's own code at its own line, exit 1, nothing written.
+    for (set, code, line) in [
+        ("mouth=500mm", "E0402", "funnel.datum:9:"),
+        ("wall=4mm", "E0403", "funnel.datum:10:"),
+        ("pin=9mm", "E0407", "funnel.datum:14:"),
+    ] {
+        let rejected = configure(set);
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert_eq!(rejected.status.code(), Some(1), "{set}: {stderr}");
+        assert!(stderr.contains(code), "{set}: {stderr}");
+        assert!(
+            stderr.contains(line) && stderr.contains("no wrapper was written"),
+            "{set}: {stderr}"
+        );
+        assert!(rejected.stdout.is_empty(), "{set}: no OK line");
+        assert!(!out.exists(), "{set}: nothing is written");
+    }
+
+    // Value: protects=a value the part's body cannot evaluate is refused with the evaluator's own
+    // code, nothing written; fails_when=the evaluation-error guard in write_wrapper is dropped
+    // or its errors filtered out; why_new=no configure test reached that branch; seam=none;
+    // no_claim=the panel path (serve::tests::params covers its Save separately)
+    let unevaluable = configure("mouth=170mm");
+    let stderr = String::from_utf8_lossy(&unevaluable.stderr);
+    assert_eq!(unevaluable.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("E0305") && stderr.contains("funnel.datum:15:"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("failed to evaluate"), "{stderr}");
+    assert!(!out.exists(), "an unevaluable value writes nothing");
+
+    // A value the part accepts is written, and a rejected one leaves that wrapper alone.
+    let accepted = configure("mouth=150mm");
+    assert_eq!(accepted.status.code(), Some(0));
+    let wrapper = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(wrapper.contains("mouth: 150mm,"), "{wrapper}");
+    assert_eq!(configure("mouth=500mm").status.code(), Some(1));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), wrapper);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The values are judged as the build calls the part: a `fdm.<setting>` in a `require` reads
+/// the process block `fn main` declares, not the built-in default, and a spring builder that
+/// leaves assembling its seats to the caller is not refused for it (E0831 is the caller's).
+#[test]
+fn configure_headless_judges_values_in_the_build_context() {
+    let dir = std::env::temp_dir().join("datum_cli_configure_build_context");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let configure = |design: &str, args: &[&str]| {
+        let out = dir.join("w.datum");
+        let _ = std::fs::remove_file(&out);
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(["configure", dir.join(design).to_str().unwrap(), "-o"])
+            .args([out.to_str().unwrap(), "--headless"])
+            .args(args)
+            .output()
+            .expect("run datum configure");
+        (run, out.exists())
+    };
+
+    std::fs::write(
+        dir.join("plate.datum"),
+        "fn plate(w: Length = 1mm) -> Part {
+    require(w >= fdm.line_width);
+    return box(10mm, 10mm, w);
+}
+fn main() { process fdm { line_width: 0.3mm }; emit plate(); }
+",
+    )
+    .unwrap();
+    // 0.4 mm is under the built-in line width but over the 0.3 mm the design declares.
+    let (accepted, written) = configure("plate.datum", &["--set", "w=0.4mm"]);
+    let stderr = String::from_utf8_lossy(&accepted.stderr);
+    assert_eq!(accepted.status.code(), Some(0), "{stderr}");
+    assert!(written, "{stderr}");
+    let (refused, written) = configure("plate.datum", &["--set", "w=0.2mm"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("E0402") && !written, "{stderr}");
+
+    let spring = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/compression_spring.datum"),
+    )
+    .unwrap()
+    .replace(
+        "fn spring_fixture(force_min: Force = 39N) -> Part {",
+        "fn spring_members(force_min: Force = 39N) -> (Part, Part) {",
+    )
+    .replace("    return assembly(base, cap);", "    return (base, cap);")
+    .replace(
+        "emit spring_fixture();",
+        "let (b, c) = spring_members(); emit assembly(b, c);",
+    );
+    assert!(spring.contains("-> (Part, Part)") && spring.contains("let (b, c)"));
+    std::fs::write(dir.join("spring.datum"), spring).unwrap();
+    let (members, written) = configure(
+        "spring.datum",
+        &["--fn", "spring_members", "--set", "force_min=30N"],
+    );
+    let stderr = String::from_utf8_lossy(&members.stderr);
+    assert_eq!(members.status.code(), Some(0), "{stderr}");
+    assert!(written, "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn configure_unknown_fn_is_usage_error() {
     let out = std::env::temp_dir().join("datum_cli_cfg_badfn.datum");
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
@@ -3208,8 +3395,8 @@ fn configure_regenerates_over_a_stale_wrapper_in_the_module_folder() {
     let wrapper = dir.join("tuned.gen.datum");
     std::fs::write(
         &wrapper,
-        "// GENERATED by `datum configure` — do not edit by hand.\n// Source fn: tiny\n\
-         import \"gone.datum\";\nfn tiny_configured() -> Solid {\n    return tiny(\n        w: 6mm,\n    );\n}\n",
+        "// GENERATED by `datum configure` — do not edit by hand.\n// Source fn: gone::tiny\n\
+         import \"gone.datum\";\nfn tiny_configured() -> Solid {\n    return gone::tiny(\n        w: 6mm,\n    );\n}\n",
     )
     .unwrap();
     let (code, _stdout, stderr) = run_full(&[
@@ -3228,10 +3415,223 @@ fn configure_regenerates_over_a_stale_wrapper_in_the_module_folder() {
         "{text}"
     );
     assert!(
-        !stderr.contains("note:"),
+        stderr.contains("another function, `gone::tiny`, which is gone"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("Go-style"),
         "saved beside the part: no sibling note:\n{stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder with `files` and what `datum configure --headless <files[0]> -o out.gen.datum` says
+/// to it and leaves there.
+struct Configured {
+    dir: std::path::PathBuf,
+}
+
+impl Configured {
+    fn new(prefix: &str, files: &[(&str, &str)]) -> Self {
+        let dir = unique_tmp(prefix, "d");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let this = Configured { dir };
+        for (name, text) in files {
+            this.put(name, text);
+        }
+        this
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        std::fs::write(self.dir.join(name), text).unwrap();
+    }
+
+    fn out(&self) -> String {
+        std::fs::read_to_string(self.dir.join("out.gen.datum")).unwrap()
+    }
+
+    fn run(&self, file: &str, more: &[&str]) -> (Option<i32>, String) {
+        let (file, out) = (self.dir.join(file), self.dir.join("out.gen.datum"));
+        let mut args = vec!["configure", "--headless", file.to_str().unwrap()];
+        args.extend(["-o", out.to_str().unwrap()]);
+        args.extend(more);
+        let (code, _, stderr) = run_full(&args);
+        (code, stderr)
+    }
+}
+
+impl Drop for Configured {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn configure_never_overwrites_what_somebody_wrote_into_a_wrapper() {
+    let part = "fn main() { process fdm; emit tiny(); }\n\
+                fn hand() -> Length { return 9mm; }\n\
+                fn cfg(tb: Length = 3mm, n: Count = 2) -> Cfg { return Cfg { tb: tb, n: n }; }\n\
+                struct Cfg { tb: Length, n: Count }\n\
+                fn tiny(w: Length = 5mm, m: Mass = 2N / standard_gravity(), c: Cfg = cfg(n: 1 + 1)) -> Solid {\n\
+                    return box(w, w, c.tb);\n}\n";
+    let case = Configured::new("datum_cli_cfg_edited", &[("part.datum", part)]);
+    let sets = ["--set", "w=6mm", "--set", "m=2kg", "--set", "c.tb=4mm"];
+    let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!(code, Some(0), "{stderr}");
+    let ours = case.out();
+    for (from, to) in [
+        // Forwarded through an argument of the wrapper.
+        ("_configured()", "_configured(big: Length = 9mm)"),
+        ("w: 6mm", "w: hand()"),
+        ("tb: 4mm", "tb: hand()"),
+        ("w: 6mm", "w: 6mm, // fits the rail"),
+        ("fn tiny", "// Measured at the machine.\nfn tiny"),
+        ("fn tiny_configured", "pub fn tiny_configured"),
+        ("fn tiny_configured", "fn tiny_big_configured"),
+        ("    return", "    let w = 6mm;\n    return"),
+        ("fn tiny", "import \"lib\";\nfn tiny"),
+        ("// GENERATED", "// Once GENERATED"),
+        ("}\n", "}\nfn more() {}\n"),
+    ] {
+        let edited = ours.replacen(from, to, 1);
+        assert_ne!(edited, ours, "`{from}` is in\n{ours}");
+        case.put("out.gen.datum", &edited);
+        let (code, stderr) = case.run("part.datum", &sets);
+        assert_eq!(code, Some(2), "{edited}\n{stderr}");
+        assert!(stderr.contains("E0479"), "{stderr}");
+        assert_eq!(case.out(), edited);
+    }
+    // Another number, other line breaks and a value the part does not have any more are fine.
+    let other = ours
+        .replace("w: 6mm,\n", "w: 7mm, old: 1mm * 2,")
+        .replace('\n', "\r\n");
+    case.put("out.gen.datum", &other);
+    let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!((code, case.out()), (Some(0), ours), "{stderr}");
+}
+
+/// The wrapper is the only record of a part's values, so a mistyped `-o` must not destroy it.
+#[test]
+fn configure_replaces_the_wrapper_of_another_function_only_when_that_is_gone() {
+    let bracket = "fn bracket(w: Length = 5mm) -> Solid { return box(w, w, w); }\n";
+    let plate = "fn main() { process fdm; emit plate(); }\n\
+                 fn plate(h: Length = 5mm) -> Solid { return box(h, h, h); }\n";
+    let both = format!("{plate}{bracket}");
+    let case = Configured::new("datum_cli_cfg_other", &[("plate.datum", &both)]);
+    let (code, stderr) = case.run("plate.datum", &["--fn", "bracket", "--set", "w=42mm"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let tuned = case.out();
+    let refused = || {
+        let (code, stderr) = case.run("plate.datum", &[]);
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(
+            stderr.contains("E0479") && stderr.contains("`bracket`, which is still there"),
+            "{stderr}"
+        );
+        assert_eq!(case.out(), tuned);
+    };
+    refused();
+    // Nor when it is of another design in the same folder.
+    case.put("plate.datum", plate);
+    let other = format!("fn main() {{ process fdm; emit bracket(); }}\n{bracket}");
+    case.put("other.datum", &other);
+    refused();
+
+    case.put("other.datum", &other.replace("bracket", "angle"));
+    let (code, stderr) = case.run("plate.datum", &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains("another function, `bracket`, which is gone; it is replaced"),
+        "{stderr}"
+    );
+    assert!(case.out().contains("fn plate_configured"));
+}
+
+/// Neither where the mistyped `-o` lies nor a design in the middle of an edit may hide that the
+/// other function is still there. Refused until it is certain.
+#[test]
+fn configure_refuses_to_replace_a_wrapper_whose_function_may_still_be_there() {
+    let design = |part: &str| {
+        format!(
+            "fn main() {{ process fdm; emit {part}(); }}\n\
+             fn {part}(w: Length = 5mm) -> Solid {{ return box(w, w, w); }}\n"
+        )
+    };
+    let (lid, hinge) = (design("lid"), design("hinge"));
+    let broken = hinge.replace("w, w);", "w, w;");
+    let with_lib = format!("import \"lib\";\n{hinge}").replace("emit hinge", "emit lib::hinge");
+    let gone = "which is gone; it is replaced";
+    // The file the values were saved for, what happened to it since, the design configured then,
+    // and what is said.
+    for (name, saved, now, other, said) in [
+        (
+            "folder",
+            &hinge,
+            Some(&hinge),
+            "lid/lid.datum",
+            "which is still there",
+        ),
+        (
+            "edit",
+            &hinge,
+            Some(&broken),
+            "lid.datum",
+            "`hinge.datum` has errors",
+        ),
+        (
+            "both",
+            &hinge,
+            Some(&broken),
+            "lid/lid.datum",
+            "`hinge.datum` has errors",
+        ),
+        (
+            "import",
+            &with_lib,
+            None,
+            "lid.datum",
+            "which is still there",
+        ),
+        (
+            "alone",
+            &hinge,
+            None,
+            "lid/lid.datum",
+            "no design lies beside the file",
+        ),
+        ("gone", &hinge, Some(&lid), "lid.datum", gone),
+        ("far", &hinge, Some(&lid), "lid/lid.datum", gone),
+    ] {
+        let case = Configured::new(&format!("datum_cli_cfg_may_{name}"), &[]);
+        for folder in ["lib", "lid"] {
+            std::fs::create_dir(case.dir.join(folder)).unwrap();
+        }
+        case.put(
+            "lib/lib.datum",
+            "pub fn hinge(w: Length = 5mm) -> Solid { return box(w, w, w); }\n",
+        );
+        case.put("hinge.datum", saved);
+        let (code, stderr) = case.run("hinge.datum", &["--set", "w=33mm"]);
+        assert_eq!(code, Some(0), "{name}: {stderr}");
+        let tuned = case.out();
+        match now {
+            Some(now) => case.put("hinge.datum", now),
+            None => std::fs::remove_file(case.dir.join("hinge.datum")).unwrap(),
+        }
+        case.put(other, &lid);
+        let (code, stderr) = case.run(other, &[]);
+        assert!(stderr.contains(said), "{name}: {stderr}");
+        assert!(stderr.contains("hinge`, which"), "{name}: {stderr}");
+        if said == gone {
+            assert_eq!(code, Some(0), "{name}: {stderr}");
+            assert!(case.out().contains("fn lid_configured"), "{name}");
+        } else {
+            assert_eq!(code, Some(2), "{name}: {stderr}");
+            assert!(stderr.contains("E0479"), "{name}: {stderr}");
+            assert_eq!(case.out(), tuned, "{name}");
+        }
+    }
 }
 
 /// W7 bug 2: two located-bolt plates `plates()` (fully constrained, clear) and a LOOSE

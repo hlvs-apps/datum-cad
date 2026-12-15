@@ -1557,6 +1557,8 @@ option (`` [E0792] Error: `part.stl` body 2 `part #2`: --ray 0,0,0:1,0,0: … ``
 stdout marks the place `not measured (E0792)` and goes on; the exit is `3`. **Not a source bug.**
 **Fix:** check the geometry file (repair or drop the degenerate facets), or measure the body
 with another option; select the bodies that can be measured with `--body`.
+`datum lookup` reports it the same way when the kernel cannot tell the distance from the point to a
+surface: nothing on stdout, exit `3`.
 
 #### W0770 — radial play below the running clearance (warning)
 A pivot's / slide's bore is larger than its pin / guide by less than twice the process
@@ -3504,9 +3506,9 @@ disambiguation.
 
 | code | meaning in **check** | meaning in **geom-lower** / **CLI export** |
 |---|---|---|
-| E0400 | `shape #a references non-existent shape #b` (dangling ref) | `no geometry to build: the design produced no solid shape` |
+| E0400 | `shape #a references non-existent shape #b` (dangling ref) | `no geometry to build: the design produced no solid shape`; (parameter panel) `` `f` builds no solid to show `` |
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
-| E0402 | `requirement `X` does not hold` (a `require(...)` is false) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
+| E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
 | E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify` | a gear has `< 1` tooth / module or width `<= 0` / pressure angle not in (0°, 85°) / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B` | `bore_hole's blank is a construction datum, not a solid` |
@@ -3521,6 +3523,7 @@ disambiguation.
 | E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the default `datum draw` HLR op on a no-OCCT build) |
 | E0415 | — | *(retired)* was the old `project_faces()` painter's-fill stub; the op was removed when `datum draw --color` became an OCCT shaded render — the code is now unused |
 | E0416 | — | (stub) `render_shaded() is unrenderable without a real kernel` (the `datum draw --color` OCCT shaded-render op on a no-OCCT build) |
+| E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, or a face that is missing or should not be there) |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | — | `a gear's helix angle must be at most 45°` |
 | E0422 | — | `a box's x, y and z extents must all be positive` |
@@ -3722,7 +3725,7 @@ disambiguation.
 - **`E0499` (eval): a printed thread that cannot be built.** `printed_thread(d, pitch, length)` /
   `printed_thread_hole(d, pitch, depth)` ends up in a part not made by `fdm` (judged once the parts are
   known: the part's own `.process`, its assembly's, else the build default — a `process` statement
-  anywhere in `main`, which `datum configure` reads too (configure never runs `main`: when the program
+  anywhere in `main`, which `datum configure` reads too (configure runs the function without `main`: when the program
   assigns a `.process` anywhere, a part the configured function names no process for is not judged there,
   since that assignment may make it `fdm`); a thread in no deliverable part by the build
   default; the label marks the part); asked for a
@@ -3881,7 +3884,8 @@ disambiguation.
   separable compound), or cut one solid
   at a time; or `move`/`rotate` the tool so it actually overlaps the material you mean to remove. (A `tool`
   that fully **contains** the base — an empty result — is `E0467`, not this.) This guard needs a real kernel
-  to measure, so it fires under the default `occt` build, not the stub.
+  to measure, so it fires under the default `occt` build, not the stub. An operand whose solids overlap *each
+  other* is `E0417`.
 - **`E0469` (geom): degenerate cone.** A `cone(base_diameter, top_diameter, height, axis)` whose dimensions
   cannot build a valid frustum. `lower_cone` rejects, before any geometry is built (the no-silent-failures
   invariant), any of: a non-positive `height`; a **negative** diameter; **both** diameters zero (a
@@ -3906,6 +3910,10 @@ disambiguation.
   `DATUM_XVFB` at an Xvfb executable, or set `DISPLAY` — or drop `--color` to emit the wireframe line
   drawing. (macOS renders through its own OpenGL and needs neither `DISPLAY` nor Xvfb; there the message
   names the GL failure itself.)
+  Also, in the viewer and in `datum draw --color-by`: **`` `<part>` cannot be shown: … ``** — the part was
+  built, but the kernel could not mesh it, so the picture is without it. A warning as long as anything else
+  is shown. **Fix:** change the step that made the bad faces (often a fillet almost as big as the part is
+  thick).
 - **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
   <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
   `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along
@@ -3917,7 +3925,8 @@ disambiguation.
   (each is outside the part, also on a face, or cuts nothing) is it `E0484`, listing every plane tried and
   why. More than 8 sections on one sheet is also `E0484` from the API (the CLI rejects it earlier as a usage
   error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an offset strictly
-  inside the extent and clearly inside the material, or move it onto a body.
+  inside the extent and clearly inside the material, or move it onto a body. `datum draw --color-by` gives
+  `E0484` too, exit `1` and without a source line, when its one `--section` plane misses the whole design.
 - **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
@@ -3925,13 +3934,13 @@ disambiguation.
   never a plan built on an impossible pose (distinct from the unmeasurable `E0481` Indeterminate). **Fix:** the
   imported bodies are modeled overlapping — separate them into their true mounted (touching, not overlapping)
   poses before inferring, or fix the source geometry so the assembled state has only surface contact.
-- **`E0473`/`E0474`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479`/`E0491` (configure): usage errors of `datum configure` (exit `2`).** These
-  are CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
+- **`E0473`/`E0474`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479`/`E0491` (configure): usage errors of `datum configure` (exit `2`, only `E0476` exit `1`).** These
+  are CLI-side invocation errors (like the `draw` extension guard), reported before the viewer starts — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
   determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` names a user function (local or `alias::name`). **`E0475`**:
   the chosen function has a parameter that is not a number of a **named dimension** (`Length`, `Angle`,
   `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
-  `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the GUI
+  `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the parameter panel
   cannot tune. `configure` pins **every** argument to a value, so such a parameter makes the function
   non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
   Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
@@ -3943,9 +3952,9 @@ disambiguation.
   e.g. `--set f=20mm` for a `Force` reports ``error: [E0477] `f` is a Force — use N or kN (got `mm`)``. **`E0478`**: a
   **required** parameter (one with **no default** at all — not a derived default, which computes itself) has no
   value at generate time, so the wrapper would have nothing to write for it (the old silent-`0mm` hole).
-  **Fix:** pass `--set <name>=<value>` or set it in the GUI. For example, a part `fn tiny(w: Length) -> Solid`
+  **Fix:** pass `--set <name>=<value>` or set it in the parameter panel. For example, a part `fn tiny(w: Length) -> Solid`
   with no default for `w`, run headless with no `--set`, reports
-  `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the GUI`.
+  `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the parameter panel`.
   **`E0474`**: a STRUCT parameter or module `context` (LANGUAGE.md §3.7) is tunable only through
   its default CONSTRUCTOR call — `c: Cfg = cfg()` with `pub fn cfg(tb: Length = 3mm, …) -> Cfg` —
   flattened into one row per constructor parameter (`c.tb`); `E0474` names why this one cannot:
@@ -3958,13 +3967,22 @@ disambiguation.
   named dimension (`b: Solid`, a list, a struct) — message `` `c.b` cannot be a parameter: the
   constructor `mk` of `c` takes `b: Solid` … ``. **Fix:** build that value INSIDE the constructor
   from number parameters. (Both are configure / export usage errors, exit `2`.)
-  **`E0479`**: the file at `-o` already exists and is **not** one of our generated wrappers (it lacks the
-  `// GENERATED by \`datum configure\`` header, or does not re-parse to the deterministic
-  `fn <part>_configured()` shape) — opening the GUI would let a Save clobber a hand-written file (and
-  `--headless -o <file>` would clobber it directly, e.g. the input source), so `configure`
-  refuses and asks for a different `-o`. (An existing *generated* wrapper is instead re-read to re-seed the GUI's
-  pins, so a returning user's tuned values survive.) **Fix:** point `-o` at a fresh path or the previously-generated
-  wrapper. **Fix (all):** correct the invocation; none of these is a source bug. (A generated wrapper that fails to
+  **`E0479`**: the file at `-o` already exists and holds what a Save in the panel (or `--headless`) would
+  destroy, so `configure` refuses and leaves it as it is. Either it is **not** one of our generated wrappers: it
+  does not open with the ``// GENERATED by `datum configure` `` header, or it holds anything `configure` would not
+  have written, such as a parameter of the wrapper, a comment, a second function, or a value that is not a plain
+  number (another number is fine, it is taken over). Or it is the wrapper of **another function that is still
+  there**, in this design, in another one of the same folder or in one beside the file at `-o`: the file is the
+  only record of that function's values. The message names the function. It is refused too when the function **may**
+  still be there, and the message says why: a design in one of the two folders has errors, or no design lies beside
+  the file. (The existing wrapper of the *same* function is instead re-read to
+  re-seed the panel's pins, so a returning user's tuned values survive. An edit of the source never blocks: values
+  the part has no parameter for any more are dropped with a note, and the wrapper of a function that is certainly
+  gone, one that was renamed for example, is replaced with a note. While the wrapper of another function is in the way the
+  viewer still shows the part; only Save is refused, and the panel says why.) **Fix:** point `-o` at a fresh path or the previously-generated
+  wrapper, or rename or move the file that is in the way. **Fix (all):** correct the invocation; none of these is a source bug. (While the viewer is open, a
+  part function that is renamed or gets an untunable parameter is an edit like any other: the build is rejected with
+  `E0473` / `E0475` / `E0474` / `E0491`, and the last good one stays on screen. A generated wrapper that fails to
   *recompile* for a genuine source reason surfaces the normal source E-code, exit `1`, with the file kept. In
   particular a parameter **default that fails to evaluate** — a divide-by-zero or unit mismatch inside a
   derived default — is that source case: it surfaces its real spanned E-code at exit `1`, not a usage code.)
@@ -4091,9 +4109,30 @@ disambiguation.
   when the tool's measured overlap with the base is zero it returns the base unchanged and warns
   instead of failing. **Fix:** nothing, if the miss is intended (that is what `cut_opt` is for);
   otherwise move the tool so it reaches the base — and use plain `cut` to make a miss the hard `E0468`.
-  A `cut_opt` that overlaps the base yet removes nothing (a compound operand) is still `E0468`.
+  A `cut_opt` that overlaps the base yet removes nothing is still `E0468`; with an operand whose solids overlap
+  each other it is `E0417`.
 - **`E0420` (assembly): gear hub unsupported.** A gear that meshes with 3+ gears. **Fix:** restructure
   as a gear **chain** (each gear meshes with at most two neighbours), which is supported.
+- **`E0417` (geom): the geometry kernel returned a wrong solid.** A `cut`, `fuse` or `intersect` ran without
+  reporting a failure, and its result contradicts its operands. Every boolean is compared with them:
+  - **Volume.** `cut(a, b)`: between a − b and a. `fuse`: between the largest operand and the sum.
+    `intersect`: at most the smallest operand. Allowed error: 1e-6 of the operands' volumes together.
+  - **Faces.** The kernel splits the operands' faces where they meet and keeps or drops each piece. A piece
+    outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
+    so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
+    their surface.
+
+  The message names the boolean and the volume, or the operand and a point on the face. It has two causes:
+  - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
+    each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
+    group returned without it. The message then says so and names the operand. **Fix:** weld the group with
+    `fuse` first. A group of separate solids is fine.
+  - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
+    coincide. **Fix:** change how the operands meet, so that their walls no longer run almost into each
+    other: let them overlap further, end one at the other's end face instead of a little inside it, or make
+    the walls in the overlap truly the same.
+
+  A collision check that meets it is INDETERMINATE, never clear.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
   These appear only on a build **without** the `occt` feature
   (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`/`render_shaded` — the last is the
@@ -4390,14 +4429,24 @@ measured failure — not a false alarm.
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
   obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
+- **`datum lookup FILE --at x,y,z`** — **0** something was found, **1** a rejected design or one that
+  emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).
+- **`datum mcp`** — **0** when its client closes the connection, **2** when it cannot start. Errors in a
+  design are in the answers of its tools, never in the exit code.
 - **`datum optimize …`** — **2** on argument-spec errors; otherwise success/failure per the search
   outcome.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
-  part function, discover its tunable args, and (headless) write a Go-style pinned wrapper.
-  **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0476` the wrapper does not
-  compile against the original, `E0477` a bad `--set`, `E0478` a **required** param with no value);
-  **1** if the source is rejected or a parameter **default fails to evaluate** (its real spanned E-code);
-  **0** on a written wrapper. A **derived** default (one that references an earlier param) is left
+  part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
+  then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).
+  **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0477` a bad `--set`, `E0478` a **required** param with no value,
+  `E0479` a file at `-o` that is no generated wrapper, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
+  **1** if the source is rejected, a parameter **default fails to evaluate** (its real spanned E-code),
+  the part fails its own checks at the given values with `--headless` or the viewer's Save (a
+  `require`: `E0402`, an `ensure`: `E0403`, a connection — each with its real spanned E-code, judged
+  with the process settings `fn main` declares; no wrapper written; `--render` refuses only a broken
+  `require`),
+  the wrapper does not compile against the original (`E0476`) or, with `--render`, the part cannot be built; **0** on a written wrapper. In the viewer a build that
+  fails never ends the command: the page shows the errors and keeps the last good build. A **derived** default (one that references an earlier param) is left
   live/unpinned in the wrapper unless the user pins it via `--set`, so editing a driver keeps its
   dependents following.
 

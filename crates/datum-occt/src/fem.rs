@@ -245,7 +245,7 @@ impl OcctBackend {
         self.ctx
             .pin_mut()
             .region_overlap(h.0, region.0, &mut out)
-            .map_err(|e| GeometryError::new(e.what()))?;
+            .map_err(|e| crate::message_err(e.what()))?;
         if out.len() != 7 || !out.iter().all(|v| v.is_finite()) {
             return Err(GeometryError::new(
                 "region_overlap: malformed result buffer",

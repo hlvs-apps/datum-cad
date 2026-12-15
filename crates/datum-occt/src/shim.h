@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 #include "rust/cxx.h"
@@ -27,6 +29,64 @@ namespace datum_occt {
 // the complete definition is included where they are defined / called).
 struct ImportResult;
 struct MateResult;
+struct FaceIndex;  // a shape's face map, in shim.cpp
+
+// Where the faces of one arena shape come from, recorded by the operation that built it
+// while its OCCT builder is alive (the builder holds the history, and dies with the call).
+// Operands are arena handles: an operand is always older than its result, so it is live as
+// long as the result is. A face is named by its position in the shape's face map
+// (TopExp::MapShapes(FACE)). Recording reads what the operation computed; it never changes a
+// shape.
+struct FaceHist {
+  enum Kind : std::uint8_t {
+    Unknown = 0,  // no history (an import, a read-back shape, a failed recording)
+    New = 1,      // every face was made by the operation
+    Same = 2,     // the faces of `of`, in its order (a move, a mirror)
+    Shared = 3,   // every face IS a face of an operand (a compound); which one is looked up
+                  // when asked, so grouping shapes stays free
+    Table = 4,    // per face, the operand face it was taken over from, or made here
+    Piece = 5,    // every face IS a face of `of`, a compound this was taken out of; looked up
+                  // when asked
+  };
+  struct Sources {
+    std::vector<std::size_t> operands;
+    // Table: per face 0 (made here) or 1 + the position of its source among the faces of
+    // all operands, one operand after the other; `starts[i]` is operand i's first position.
+    std::vector<std::uint32_t> starts;
+    std::vector<std::uint32_t> faces;
+  };
+  Kind kind = Unknown;
+  std::size_t of = 0;
+  std::unique_ptr<Sources> sources;
+  // This shape's own face map, kept once a piece of it was looked up: a compound may have
+  // thousands of pieces, and each has only a few of its faces.
+  mutable std::shared_ptr<const FaceIndex> index;
+
+  static FaceHist made() {
+    FaceHist h;
+    h.kind = New;
+    return h;
+  }
+  static FaceHist same(std::size_t operand) {
+    FaceHist h;
+    h.kind = Same;
+    h.of = operand;
+    return h;
+  }
+  static FaceHist piece(std::size_t whole) {
+    FaceHist h;
+    h.kind = Piece;
+    h.of = whole;
+    return h;
+  }
+  static FaceHist shared(std::vector<std::size_t> operands) {
+    FaceHist h;
+    h.kind = Shared;
+    h.sources = std::make_unique<Sources>();
+    h.sources->operands = std::move(operands);
+    return h;
+  }
+};
 
 // Shapes MOVED out of one context's arena (`OcctCtx::arena_export`) into another's
 // (`OcctCtx::arena_import`): how a parallel lowering's worker hands the shapes it built
@@ -34,6 +94,8 @@ struct MateResult;
 // exporting arena no longer holds them — so it may cross threads.
 struct ShapeBundle {
   std::vector<TopoDS_Shape> shapes;
+  // `OcctCtx::hists` of those shapes, an operand named by its position in `shapes`.
+  std::vector<FaceHist> hists;
 };
 
 // What `common_volume`'s booleans learn about their operands that depends on the operand alone
@@ -57,6 +119,9 @@ struct BBoxResult;
 struct CentroidResult;
 struct PairAnswerRaw;
 
+// A checked boolean's result (`shim.cpp`).
+struct CheckedBoolean;
+
 struct OcctCtx {
   // The shape arena. A handle is `(generation << 32) | slot`: `slot` indexes `shapes`,
   // and `generation` must equal `gens[slot]` (see `push` / `at` / `arena_truncate`).
@@ -64,11 +129,34 @@ struct OcctCtx {
   std::vector<TopoDS_Shape> shapes;
   // Per-slot generation: the `epoch` current when the slot was filled.
   std::vector<std::uint32_t> gens;
+  // Per-slot volume once measured (NaN: not yet), behind `volumes_lock` (the batches measure
+  // from several threads). A boolean needs its operands' volumes and measures its own, and its
+  // caller asks for both again.
+  mutable std::vector<double> volumes;
+  mutable std::mutex volumes_lock;
+  // Per-slot handle of the shape this one is a rigid copy of: their volumes are the same but
+  // for rounding, which is all a bound needs (`bound_volume`).
+  std::vector<std::size_t> moved_from;
+  std::size_t push_moved(const TopoDS_Shape& s, std::size_t from, FaceHist hist = FaceHist());
+  double bound_volume(std::size_t h) const;
+  // Per-slot face history, released with the slot.
+  std::vector<FaceHist> hists;
   // Advances once per (non-empty) `arena_truncate`; new slots are stamped with it.
   std::uint32_t epoch = 0;
 
-  // Append `s` to the arena and return its (generation-tagged) handle.
-  std::size_t push(const TopoDS_Shape& s);
+  // Append `s` to the arena and return its (generation-tagged) handle. Without `hist` the
+  // shape's faces have no known history.
+  std::size_t push(const TopoDS_Shape& s, FaceHist hist = FaceHist());
+  // The same for a checked boolean, whose volume and face history are known.
+  std::size_t push(CheckedBoolean b);
+  // The face history of `h`: the kind (`FaceHist::Kind`; a `Shared` or `Piece` one is looked
+  // up here and told as a `Table`), its operands and, for a `Table`, two numbers per face: the
+  // operand's position and the face's position in that operand, or 0xFFFFFFFF twice for a face
+  // made by the operation.
+  std::uint8_t face_history(std::size_t h, rust::Vec<std::size_t>& operands,
+                            rust::Vec<std::uint32_t>& faces) const;
+  // The number of faces of `h` (the size of its face map).
+  std::size_t face_total(std::size_t h) const;
 
   // Arena mark / truncate (P3 — bounded memory in long sampling loops). A MARK is the
   // pair (`arena_len()`, `arena_epoch()`). `arena_truncate(len, epoch)` releases every
@@ -91,6 +179,7 @@ struct OcctCtx {
   // a FRESH deep copy of the kept shape into the arena and returns its handle, so two
   // instances never share kernel topology (exactly like two independent builds).
   std::vector<TopoDS_Shape> memo_shapes;
+  std::vector<std::size_t> memo_from;  // the handle each was kept from
   std::size_t memo_keep(std::size_t h);
   std::size_t memo_instance(std::size_t slot);
   // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
@@ -647,8 +736,7 @@ struct OcctCtx {
                            rust::Slice<const double> rgb, rust::Str top_name, rust::Str path);
   std::size_t write_stl(std::size_t h, rust::Str path, double deflection);
 
-  // TRIANGULATE solid `h` into an in-memory triangle mesh for in-process 3D preview
-  // ("Lane A" of the `datum configure` GUI) — the SAME deflection-based meshing as
+  // TRIANGULATE solid `h` into an in-memory triangle mesh — the SAME deflection-based meshing as
   // `write_stl`, but the triangles are returned as DATA instead of written to an STL
   // file. Meshes the shape with BRepMesh_IncrementalMesh(`deflection`) (smaller is
   // finer), then walks every face's Poly_Triangulation IN KERNEL INDEX ORDER (TopExp
@@ -735,6 +823,9 @@ std::uint64_t gap_engine_queries();
 // boolean checks its solids for inversion itself, every operand volume is measured anew (the
 // same values, bit for bit).
 void set_common_reference(bool on);
+// TESTS: `false` runs this thread's booleans without the section lines `boolean_of` draws
+// into twisted walls: the kernel's own, wrong, result then meets the consistency check.
+void set_imprint_crossings(bool on);
 // TESTS: how many booleans on this thread left their inverted-solid check to the facts.
 std::uint64_t common_checks_skipped();
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use datum_core::eval::evaluate_for_configure;
+use datum_core::eval::{evaluate_for_configure, evaluate_for_configure_in_build};
 use datum_core::lexer::lex;
 use datum_core::parser::parse;
 use datum_core::pipeline::compile;
@@ -150,6 +150,37 @@ fn configure_does_not_judge_a_part_main_makes_fdm() {
             &format!("fn main() {{ process fdm; emit stud(); }}\n{own}"),
             "stud"
         ),
+        1
+    );
+}
+
+// Value: protects=`datum configure`'s wrapper check (main's process settings seeded) still
+// skips a part `main` may make `fdm`, as plain configure does; fails_when=the seeded build
+// default judges the part's thread (a false E0499 that only the wrapper check raises);
+// why_new=the in-build evaluation is new; seam=none; no_claim=none beyond protects
+#[test]
+fn configure_in_the_build_context_does_not_judge_a_part_main_makes_fdm() {
+    let e0499 = |src: &str| {
+        let lexed = lex(src);
+        assert!(lexed.errors.is_empty(), "{:?}", lexed.errors);
+        let parsed = parse(lexed.tokens, src.len());
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let c = evaluate_for_configure_in_build(&parsed.program, "stud", &BTreeMap::new());
+        c.diagnostics
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("E0499"))
+            .count()
+    };
+    let part = "fn stud(l: Length = 10mm) -> Solid { return printed_thread(6mm, 1mm, l); }";
+    let src = format!(
+        "fn main() {{ process cnc_mill; let b = stud(); b.process = fdm; emit b; }}\n{part}"
+    );
+    assert!(accepted(&src), "{src}");
+    assert_eq!(e0499(&src), 0, "{src}");
+    assert_eq!(
+        e0499(&format!(
+            "fn main() {{ process cnc_mill; emit stud(); }}\n{part}"
+        )),
         1
     );
 }
