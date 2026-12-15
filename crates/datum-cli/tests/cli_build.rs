@@ -2301,6 +2301,72 @@ fn funnel(mouth: Length = 120mm, wall: Length = 3mm, pin: Length = 8mm) -> Part 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The values are judged as the build calls the part: a `fdm.<setting>` in a `require` reads
+/// the process block `fn main` declares, not the built-in default, and a spring builder that
+/// leaves assembling its seats to the caller is not refused for it (E0831 is the caller's).
+#[test]
+fn configure_headless_judges_values_in_the_build_context() {
+    let dir = std::env::temp_dir().join("datum_cli_configure_build_context");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let configure = |design: &str, args: &[&str]| {
+        let out = dir.join("w.datum");
+        let _ = std::fs::remove_file(&out);
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(["configure", dir.join(design).to_str().unwrap(), "-o"])
+            .args([out.to_str().unwrap(), "--headless"])
+            .args(args)
+            .output()
+            .expect("run datum configure");
+        (run, out.exists())
+    };
+
+    std::fs::write(
+        dir.join("plate.datum"),
+        "fn plate(w: Length = 1mm) -> Part {
+    require(w >= fdm.line_width);
+    return box(10mm, 10mm, w);
+}
+fn main() { process fdm { line_width: 0.3mm }; emit plate(); }
+",
+    )
+    .unwrap();
+    // 0.4 mm is under the built-in line width but over the 0.3 mm the design declares.
+    let (accepted, written) = configure("plate.datum", &["--set", "w=0.4mm"]);
+    let stderr = String::from_utf8_lossy(&accepted.stderr);
+    assert_eq!(accepted.status.code(), Some(0), "{stderr}");
+    assert!(written, "{stderr}");
+    let (refused, written) = configure("plate.datum", &["--set", "w=0.2mm"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("E0402") && !written, "{stderr}");
+
+    let spring = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/compression_spring.datum"),
+    )
+    .unwrap()
+    .replace(
+        "fn spring_fixture(force_min: Force = 39N) -> Part {",
+        "fn spring_members(force_min: Force = 39N) -> (Part, Part) {",
+    )
+    .replace("    return assembly(base, cap);", "    return (base, cap);")
+    .replace(
+        "emit spring_fixture();",
+        "let (b, c) = spring_members(); emit assembly(b, c);",
+    );
+    assert!(spring.contains("-> (Part, Part)") && spring.contains("let (b, c)"));
+    std::fs::write(dir.join("spring.datum"), spring).unwrap();
+    let (members, written) = configure(
+        "spring.datum",
+        &["--fn", "spring_members", "--set", "force_min=30N"],
+    );
+    let stderr = String::from_utf8_lossy(&members.stderr);
+    assert_eq!(members.status.code(), Some(0), "{stderr}");
+    assert!(written, "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn configure_unknown_fn_is_usage_error() {
     let out = std::env::temp_dir().join("datum_cli_cfg_badfn.datum");

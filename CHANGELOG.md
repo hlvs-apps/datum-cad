@@ -10,9 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - `datum configure --headless` no longer writes a wrapper with values the part itself rejects.
   With `require(mouth <= 180mm)` in the part, `--set mouth=500mm` wrote the wrapper and
-  reported OK. Now the part is checked at the given values as `datum check` does: a broken
-  `require`, `ensure` or connection is shown with its code and place, nothing is written, and
-  the exit code is 1.
+  reported OK. Now the part's `require`, `ensure` and connection checks run at the given
+  values, with the process settings `fn main` declares: a broken one is shown with its code
+  and place, nothing is written, and the exit code is 1. The viewer's "Save wrapper" goes
+  through the same check.
 
 ## [0.28.0.0] - 2026-12-14
 

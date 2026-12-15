@@ -626,7 +626,7 @@ pub(crate) fn write_wrapper(
     // SOURCE error (exit 1) with its real span — what `datum build` would say — not
     // a usage code. Validate the pinned + derived resolution BEFORE the E0476
     // wrapper compile-check. `evaluate_for_configure` is pure datum-core (no OCCT).
-    let evaluated = datum_core::eval::evaluate_for_configure(program, symbol, &pinned);
+    let evaluated = datum_core::eval::evaluate_for_configure_in_build(program, symbol, &pinned);
     let errors: Vec<Diagnostic> = evaluated
         .diagnostics
         .into_iter()
@@ -638,12 +638,15 @@ pub(crate) fn write_wrapper(
 
     // The values have to satisfy the part as `datum check` would judge it: its `require` and
     // `ensure` statements and its connections. Nothing calls the wrapper yet, so the
-    // compile-check below never evaluates the part at these values.
+    // compile-check below never evaluates the part at these values. Only the values are
+    // judged here, not what the caller builds from the result: whether one emitted
+    // deliverable holds both seats of a spring (E0831) is the caller's, so it is left out.
     let broken: Vec<Diagnostic> =
         datum_core::check::check_design_for_roots(&evaluated.design, evaluated.root)
             .diagnostics
             .into_iter()
             .filter(|d| d.severity == datum_core::Severity::Error)
+            .filter(|d| d.code.as_deref() != Some("E0831"))
             .collect();
     if !broken.is_empty() {
         return Err(target.rejected(
