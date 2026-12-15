@@ -2578,7 +2578,10 @@ fn resume_marks_js(id: &str) -> String {
 
 /// The first script of [`wipe_part`]: document `id` opened, its references brought up to date,
 /// marked as datum's work (`sync::WORK_FN`), every joint origin detached and every other
-/// timeline item deleted.
+/// timeline item deleted. A detached joint origin sits on the origin point with the
+/// component's construction axes: Fusion refuses a `null` axis, and an axis on a sketch line
+/// the wipe deletes leaves the joint origin broken (`InternalValidationError : entity` when it
+/// is re-pointed onto an edge).
 fn wipe_part_js(id: &str) -> String {
     format!(
         "{WORK_FN}function run() {{ const app = adsk.core.Application.get(); const file = \
@@ -2589,8 +2592,8 @@ fn wipe_part_js(id: &str) -> String {
          const root = d.rootComponent, tl = d.timeline; tl.moveToEnd(); let kept = 0; for (let i = \
          0; i < root.jointOrigins.count; i++) {{ const j: any = root.jointOrigins.item(i); \
          j.timelineObject.rollTo(true); j.geometry = \
-         adsk.fusion.JointGeometry.createByPoint(root.originConstructionPoint); try {{ \
-         j.zAxisEntity = null; }} catch (e) {{}} try {{ j.xAxisEntity = null; }} catch (e) {{}} \
+         adsk.fusion.JointGeometry.createByPoint(root.originConstructionPoint); \
+         j.zAxisEntity = root.zConstructionAxis; j.xAxisEntity = root.xConstructionAxis; \
          j.isFlipped = false; j.angle.expression = '0 deg'; j.offsetX.expression = '0 mm'; \
          j.offsetY.expression = '0 mm'; j.offsetZ.expression = '0 mm'; tl.moveToEnd(); kept++; }} \
          let removed = 0; for (let i = tl.count - 1; i >= 0; i--) {{ const t = tl.item(i); const e: \

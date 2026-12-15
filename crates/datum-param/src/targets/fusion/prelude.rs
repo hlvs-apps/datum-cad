@@ -1076,8 +1076,13 @@ function jointOrigins(c: Component, rows: any[], keep = false) {
         roll(true);
         const e2 = ent();
         if (!e2) bad(name, EX());
-        EX().geometry = adsk.fusion.JointGeometry.createByCurve(e2, adsk.fusion.JointKeyPointTypes.CenterKeyPoint);
-        try { EX().zAxisEntity = null; EX().xAxisEntity = null; } catch (err) { /* none set */ }
+        const g2: any = adsk.fusion.JointGeometry.createByCurve(e2, adsk.fusion.JointKeyPointTypes.CenterKeyPoint);
+        EX().geometry = g2;
+        // Its axes along the edge's own (Fusion refuses `null`, and an axis it keeps from where
+        // it sat before — a face's sketch lines, the wipe's construction axes — would override
+        // the edge's): the frame is then the edge's, as a joint origin made on it has.
+        const L = (v: number[]) => { const l = lines.sketchCurves.sketchLines.addByTwoPoints(P(0, 0, 0), P(10 * v[0], 10 * v[1], 10 * v[2])); l.isConstruction = true; return l; };
+        EX().zAxisEntity = L(g2.primaryAxisVector.asArray()); EX().xAxisEntity = L(g2.secondaryAxisVector.asArray());
         off0(EX(), as, fl, os);
         jo = roll(false);
       } else {
