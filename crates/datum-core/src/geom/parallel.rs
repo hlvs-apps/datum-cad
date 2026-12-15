@@ -180,7 +180,7 @@ fn kind_is_heavy(kind: &ShapeKind) -> bool {
 }
 
 /// The sub-shape references of a kind (the shapes they name).
-fn sub_shape_targets(kind: &ShapeKind) -> Vec<ShapeId> {
+pub(crate) fn sub_shape_targets(kind: &ShapeKind) -> Vec<ShapeId> {
     match kind {
         ShapeKind::Shell { open, .. } => open.iter().map(|r| r.shape).collect(),
         ShapeKind::FilletEdges { edges, .. } | ShapeKind::ChamferEdges { edges, .. } => {

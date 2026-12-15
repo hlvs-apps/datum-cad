@@ -230,6 +230,10 @@ pub struct ThreadCalibration {
     pub id: String,
     /// Its `name`, shown in messages.
     pub name: Option<String>,
+    /// What its clearances are measured against (`basis = "iso"`; missing: `pretuned`, the
+    /// meaning every calibration written before the key had): a thread call it calibrates is
+    /// built on this basis ([`printed_thread::Basis`]).
+    pub basis: printed_thread::Basis,
     /// The file it was read from, as shown in messages (empty when built in memory).
     pub source: String,
     /// One fit per size, sorted by (diameter, pitch).
@@ -595,10 +599,21 @@ pub fn parse_clearance(text: &str) -> Result<f64, String> {
 /// accept (any length): [`printed_thread::validate_with`]'s verdict, its `E0499` message when
 /// not.
 pub fn check_value(kind: Kind, d: f64, pitch: f64, c: f64) -> Result<(), String> {
+    check_value_of(kind, printed_thread::Basis::Pretuned, d, pitch, c)
+}
+
+/// [`check_value`] of a clearance on `basis`.
+pub fn check_value_of(
+    kind: Kind,
+    basis: printed_thread::Basis,
+    d: f64,
+    pitch: f64,
+    c: f64,
+) -> Result<(), String> {
     // A length every buildable size accepts: past the screw's tip chamfer, below the
     // runaway limit.
     let len = 10.0 * pitch + 10.0;
-    printed_thread::validate_with(kind, d, pitch, len, c)
+    printed_thread::validate_of(kind, basis, d, pitch, len, c)
 }
 
 /// The piece word in the file and in messages.
@@ -690,7 +705,7 @@ fn parse_printer(
     source: &str,
 ) -> Option<ThreadCalibration> {
     let before = r.diags.len();
-    r.only(t, &["name", "thread"], &format!("[printer.{id}]"));
+    r.only(t, &["name", "basis", "thread"], &format!("[printer.{id}]"));
     let mut cal = ThreadCalibration {
         id: id.to_string(),
         source: source.to_string(),
@@ -699,6 +714,22 @@ fn parse_printer(
     if let Some((_, _, v, vs)) = get(t, "name") {
         cal.name = r.str_of(v, *vs, &format!("[printer.{id}] name"));
     }
+    if let Some((_, _, v, vs)) = get(t, "basis") {
+        if let Some(word) = r.str_of(v, *vs, &format!("[printer.{id}] basis")) {
+            match printed_thread::Basis::parse(&word) {
+                Some(b) => cal.basis = b,
+                None => r.err(
+                    format!(
+                        "[printer.{id}] basis must be \"pretuned\" (the clearances change datum's \
+                         tested thread; also when `basis` is missing) or \"iso\" (they change the \
+                         ISO 68-1 basic thread), found \"{word}\""
+                    ),
+                    *vs,
+                ),
+            }
+        }
+    }
+    let basis = cal.basis;
     let mut fits: Vec<(ThreadFit, Span)> = Vec::new();
     if let Some((_, _, v, vs)) = get(t, "thread") {
         let Tv::Arr(xs) = v else {
@@ -719,7 +750,7 @@ fn parse_printer(
                 );
                 continue;
             };
-            if let Some(fit) = parse_fit(r, t, *s) {
+            if let Some(fit) = parse_fit(r, t, *s, basis) {
                 if let Some((_, first)) = fits.iter().find(|(f, _)| f.is_size(fit.d, fit.pitch)) {
                     r.diags.push(
                         Diagnostic::error(
@@ -749,7 +780,12 @@ fn parse_printer(
 }
 
 /// One thread entry (its errors pushed to `r`).
-fn parse_fit(r: &mut Reader, t: &[(String, Span, Tv, Span)], s: Span) -> Option<ThreadFit> {
+fn parse_fit(
+    r: &mut Reader,
+    t: &[(String, Span, Tv, Span)],
+    s: Span,
+    basis: printed_thread::Basis,
+) -> Option<ThreadFit> {
     r.only(
         t,
         &["size", "screw", "hole", "measured_on", "note"],
@@ -793,7 +829,9 @@ fn parse_fit(r: &mut Reader, t: &[(String, Span, Tv, Span)], s: Span) -> Option<
             let Some(ct) = r.str_of(cv, *cs, &format!("`{word}.{}`", o.word())) else {
                 continue;
             };
-            match parse_clearance(&ct).and_then(|c| check_value(kind, d, pitch, c).map(|()| c)) {
+            match parse_clearance(&ct)
+                .and_then(|c| check_value_of(kind, basis, d, pitch, c).map(|()| c))
+            {
                 Ok(c) => fit.piece_mut(kind).set(o, c),
                 Err(msg) => r.err(
                     format!(
@@ -866,6 +904,9 @@ fn write_printer(s: &mut String, cal: &ThreadCalibration) {
     s.push_str(&format!("\n[printer.{}]\n", cal.id));
     if let Some(name) = &cal.name {
         s.push_str(&format!("name = {}\n", toml_str(name)));
+    }
+    if cal.basis != printed_thread::Basis::Pretuned {
+        s.push_str(&format!("basis = {}\n", toml_str(cal.basis.word())));
     }
     let mut fits: Vec<&ThreadFit> = cal.fits.iter().collect();
     fits.sort_by(|a, b| a.d.total_cmp(&b.d).then(a.pitch.total_cmp(&b.pitch)));
@@ -1194,5 +1235,35 @@ mod tests {
         let (_, d) = parse(text, 100, "x.toml");
         let at = text.find("\"9mm\"").unwrap() + 100;
         assert_eq!(d[0].span, Span::new(at, at + 5));
+    }
+
+    // Value: protects=a printer's BASIS: missing is `pretuned` (every existing file keeps its
+    // meaning and is written back byte-identically, no `basis` line), `iso` is read and written
+    // back, a bad word is E0711 naming both, and its values are judged on that basis (an ISO
+    // M6 screw of +0.05 mm engages, the pretuned one does not); fails_when=a missing key reads
+    // as ISO, the writer adds `basis = "pretuned"`, or values are judged on the wrong basis;
+    // why_new=the basis is new; seam=the evaluator's calibrated threads; no_claim=the coupon.
+    #[test]
+    fn a_printers_basis_is_pretuned_unless_it_says_iso() {
+        let cal = parsed(OWNER_M6);
+        assert_eq!(cal.basis, printed_thread::Basis::Pretuned);
+        assert!(!write(&file(OWNER_M6)).contains("basis"));
+        let iso = "[printer.p]\nbasis = \"iso\"\n\n[[printer.p.thread]]\nsize = \"M6 x 1\"\n\
+                   screw = { standing = \"0.05mm\" }\n";
+        let cal = parsed(iso);
+        assert_eq!(cal.basis, printed_thread::Basis::Iso);
+        let text = write(&file(iso));
+        assert!(text.contains("[printer.p]\nbasis = \"iso\"\n"), "{text}");
+        assert_eq!(write(&file(&text)), text);
+        let e = errors("[printer.p]\nbasis = \"metric\"\n");
+        assert!(
+            e.iter().any(|m| m.contains("basis must be \"pretuned\"")
+                && m.contains("\"iso\"")
+                && m.contains("\"metric\"")),
+            "{e:?}"
+        );
+        // the same value on the pretuned basis does not engage the tested hole
+        let e = errors(&iso.replace("basis = \"iso\"\n", ""));
+        assert!(e.iter().any(|m| m.contains("does not engage")), "{e:?}");
     }
 }

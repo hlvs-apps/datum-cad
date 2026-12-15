@@ -23,11 +23,17 @@
 //! [`read_ladders`]): a best pair read off the pieces' marks ([`BestPair`]) becomes the
 //! measured fit from the coupon itself ([`fit_from_marks`]), whatever ladder it was printed
 //! with. Everything is a pure function of the spec: byte-deterministic.
+//!
+//! BASIS ([`Basis`]): a coupon measures clearances against datum's tested thread (`pretuned`,
+//! `printed_thread(…, c)`) or against the ISO 68-1 basic thread (`iso`,
+//! `printed_thread_iso(…, c)`); every ladder line records it (`basis=iso`; a line without it,
+//! written before the key, is pretuned), and a coupon is only recorded into a printer of the
+//! same basis ([`coupon_basis`]).
 
 use crate::calibration::{
-    check_value, fmt_mm, format_clearance, format_size, piece_word, size_arg, Orientation,
+    check_value_of, fmt_mm, format_clearance, format_size, piece_word, size_arg, Orientation,
 };
-use crate::printed_thread::{radii_with, Kind};
+use crate::printed_thread::{radii_with_of, Basis, Kind};
 
 /// The first line of every coupon datum writes (it only ever overwrites a file starting so).
 pub const MARK: &str = "// datum calibrate coupon";
@@ -163,8 +169,26 @@ fn mm(v: f64) -> String {
 }
 
 /// Generate the coupon of `sizes` (diameter, pitch in mm; in the order given, each once) on
-/// `ladder`. `Err` when the ladder or a size cannot be printed at all.
+/// `ladder`, on datum's tested thread. `Err` when the ladder or a size cannot be printed at
+/// all.
 pub fn generate(sizes: &[(f64, f64)], ladder: &Ladder) -> Result<Coupon, String> {
+    generate_of(sizes, ladder, Basis::Pretuned)
+}
+
+/// The ladder center a coupon on `basis` uses when none is given: 0 on datum's tested thread
+/// (the owner's M6 ladder); on the ISO basic thread +0.05 mm per piece — its clearance 0 has
+/// no flank gap at all, so the ladder (−0.05 … +0.15 mm with the default step) starts at a
+/// tight fit instead of an interference.
+pub fn default_center(basis: Basis) -> f64 {
+    match basis {
+        Basis::Pretuned => 0.0,
+        Basis::Iso => 0.05,
+    }
+}
+
+/// [`generate`] on `basis`: every piece calls the builder of that basis with its clearance
+/// (`printed_thread_iso(…, c)` on the ISO basis), the ladder lines record it.
+pub fn generate_of(sizes: &[(f64, f64)], ladder: &Ladder, basis: Basis) -> Result<Coupon, String> {
     ladder.check()?;
     if sizes.is_empty() {
         return Err("name at least one thread size (`--size M8`)".into());
@@ -178,7 +202,7 @@ pub fn generate(sizes: &[(f64, f64)], ladder: &Ladder) -> Result<Coupon, String>
             return Err(format!("the size {} is given twice", format_size(d, p)));
         }
         // The size itself (with the tested clearance) must be one the hole builder takes.
-        check_value(Kind::Hole, d, p, 0.0)
+        check_value_of(Kind::Hole, basis, d, p, 0.0)
             .map_err(|e| format!("{} cannot be printed: {e}", format_size(d, p)))?;
         seen.push((d, p));
     }
@@ -217,15 +241,16 @@ pub fn generate(sizes: &[(f64, f64)], ladder: &Ladder) -> Result<Coupon, String>
             };
             let mut row = format!("  {label:<16}");
             let mut ladder_line = format!(
-                "{LADDER_LINE}{} {} {}",
+                "{LADDER_LINE}{} {} {} basis={}",
                 size_arg(d, p),
                 piece_word(kind),
-                o.word()
+                o.word(),
+                basis.word()
             );
             let mut any = false;
             for k in 1..=ladder.steps {
                 let c = ladder.clearance(k);
-                if let Err(why) = check_value(kind, d, p, c) {
+                if let Err(why) = check_value_of(kind, basis, d, p, c) {
                     // The builder's engagement message ends with the clearance that still
                     // engages: that is the reason worth a line.
                     let why = match why.rsplit_once(": ") {
@@ -262,7 +287,7 @@ pub fn generate(sizes: &[(f64, f64)], ladder: &Ladder) -> Result<Coupon, String>
                         ),
                     ),
                     (Kind::Hole, o) => {
-                        let r = radii_with(Kind::Hole, d, p, c);
+                        let r = radii_with_of(Kind::Hole, basis, d, p, c);
                         // The 45° exit chamfer: from inside the minor bore up to 0.3 mm past
                         // the major diameter at the far face, ending 1 mm above it.
                         let base = r.bottom - 0.25;
@@ -325,7 +350,7 @@ pub fn generate(sizes: &[(f64, f64)], ladder: &Ladder) -> Result<Coupon, String>
          edit.\n"
     ));
     out.push_str(&format!(
-        "// Sizes: {}. Ladder: {} steps of {} around {} (the middle step).\n",
+        "// Sizes: {}. Ladder: {} steps of {} around {} (the middle step). Basis: {}.\n",
         sizes
             .iter()
             .map(|&(d, p)| format_size(d, p))
@@ -333,10 +358,11 @@ pub fn generate(sizes: &[(f64, f64)], ladder: &Ladder) -> Result<Coupon, String>
             .join(", "),
         ladder.steps,
         format_clearance(ladder.step),
-        format_clearance(ladder.center)
+        format_clearance(ladder.center),
+        basis.word()
     ));
     out.push_str("//\n");
-    for l in legend_header()
+    for l in legend_header(basis)
         .lines()
         .chain(legend.iter().map(String::as_str))
     {
@@ -365,8 +391,16 @@ pub fn generate(sizes: &[(f64, f64)], ladder: &Ladder) -> Result<Coupon, String>
     out.push_str("    // no two pieces touch on the bed\n");
     out.push_str("    obligation(interference(coupon) <= 0.0, fdm);\n");
     out.push_str("    emit coupon;\n}\n");
-    out.push_str(HELPERS);
-    let mut text = legend_header();
+    match basis {
+        Basis::Pretuned => out.push_str(HELPERS),
+        Basis::Iso => out.push_str(
+            &HELPERS
+                .replace("printed_thread(", "printed_thread_iso(")
+                .replace("printed_thread_hole(", "printed_thread_hole_iso(")
+                .replace("datum's\n// hole,", "the ISO\n// hole,"),
+        ),
+    }
+    let mut text = legend_header(basis);
     for l in &legend {
         text.push_str(l);
         text.push('\n');
@@ -380,14 +414,16 @@ pub fn generate(sizes: &[(f64, f64)], ladder: &Ladder) -> Result<Coupon, String>
 }
 
 /// The legend's fixed part.
-fn legend_header() -> String {
-    "How to read the pieces:\n\
+fn legend_header(basis: Basis) -> String {
+    format!(
+        "How to read the pieces:\n\
      - CLEARANCE STEP = the number of GROOVES across one side face (1 = the tightest);\n\
      - PRINT ORIENTATION = the number of round DOTS on one end face: 1 standing, 2 lying.\n\
      Screw every screw into the nuts of its size, standing and lying; note per size the screw\n\
      and the standing and lying nut of the best pair (no play, no force), then record them.\n\
-     Clearance: the change of the flank gap against datum's tested thread (positive looser).\n"
-        .to_string()
+     Clearance: the change of the flank gap against {} (positive looser).\n",
+        basis.reference()
+    )
 }
 
 /// The coupon's helper functions (the same for every coupon).
@@ -438,6 +474,8 @@ pub struct LadderLine {
     pub pitch: f64,
     pub kind: Kind,
     pub orientation: Orientation,
+    /// What its clearances are measured against (`basis=…`; a line without it is pretuned).
+    pub basis: Basis,
     /// `(grooves, clearance mm)`, in the order written.
     pub steps: Vec<(usize, f64)>,
 }
@@ -472,6 +510,12 @@ pub fn read_ladders(source: &str) -> Result<Vec<LadderLine>, String> {
             _ => return Err(bad()),
         };
         let mut steps = Vec::new();
+        let mut basis = Basis::Pretuned;
+        let mut words = words.peekable();
+        if let Some(b) = words.peek().and_then(|w| w.strip_prefix("basis=")) {
+            basis = Basis::parse(b).ok_or_else(bad)?;
+            words.next();
+        }
         for w in words {
             let (k, c) = w.split_once('=').ok_or_else(bad)?;
             let k: usize = k.parse().map_err(|_| bad())?;
@@ -486,10 +530,25 @@ pub fn read_ladders(source: &str) -> Result<Vec<LadderLine>, String> {
             pitch,
             kind,
             orientation,
+            basis,
             steps,
         });
     }
     Ok(out)
+}
+
+/// The basis of a coupon's ladder lines ([`read_ladders`]): every line's (pretuned when the
+/// coupon has none). `Err` when its lines name two (a hand-edited coupon).
+pub fn coupon_basis(ladders: &[LadderLine]) -> Result<Basis, String> {
+    let first = ladders.first().map_or(Basis::Pretuned, |l| l.basis);
+    if ladders.iter().any(|l| l.basis != first) {
+        return Err(
+            "the coupon's ladder lines name two bases (`basis=pretuned` and `basis=iso`): one \
+             coupon measures against one basis — generate it again"
+                .to_string(),
+        );
+    }
+    Ok(first)
 }
 
 /// The marks of the best pair of one size, as read off the printed pieces: the number of
@@ -791,5 +850,54 @@ mod tests {
         assert!(read_ladders(&bad).unwrap_err().contains("line 2"));
         assert_eq!(ident(8.0, 1.0), "m8x1");
         assert_eq!(ident(8.0, 1.25), "m8");
+    }
+
+    // Value: protects=an ISO-basis coupon: every piece calls the ISO builder with its own
+    // clearance (no calibration moves it), every ladder line records `basis=iso`, a pretuned
+    // coupon records `basis=pretuned`, a line written before the key reads as pretuned and a
+    // coupon naming two bases is refused; fails_when=the coupon calls `printed_thread` on the
+    // ISO basis, the ladder loses the basis, or old coupons stop reading; why_new=the basis is
+    // new; seam=`datum calibrate record` (its mismatch refusal, the CLI test); no_claim=the
+    // geometry of the pieces (the builders' tests).
+    #[test]
+    fn a_coupon_records_its_basis() {
+        let ladder = Ladder {
+            center: default_center(Basis::Iso),
+            ..DEFAULT_LADDER
+        };
+        let c = generate_of(&[(6.0, 1.0)], &ladder, Basis::Iso).unwrap();
+        assert!(
+            c.source.contains("printed_thread_iso(d, p, len, c)"),
+            "{}",
+            c.source
+        );
+        assert!(c
+            .source
+            .contains("printed_thread_hole_iso(d, p, h + 1mm, c)"));
+        assert!(!c.source.contains("printed_thread("), "{}", c.source);
+        assert!(c
+            .source
+            .contains("// datum-coupon M6x1 screw standing basis=iso 1=-0.05mm"));
+        assert!(c.legend.contains("against the ISO 68-1 basic thread"));
+        let lines = read_ladders(&c.source).unwrap();
+        assert!(lines.iter().all(|l| l.basis == Basis::Iso));
+        assert_eq!(coupon_basis(&lines), Ok(Basis::Iso));
+        let p = generate(&[(6.0, 1.0)], &DEFAULT_LADDER).unwrap();
+        assert!(p
+            .source
+            .contains("// datum-coupon M6x1 hole lying basis=pretuned 1=-0.1mm"));
+        assert_eq!(
+            coupon_basis(&read_ladders(&p.source).unwrap()),
+            Ok(Basis::Pretuned)
+        );
+        // a coupon written before the basis key
+        let old = p.source.replace(" basis=pretuned", "");
+        let lines = read_ladders(&old).unwrap();
+        assert_eq!(coupon_basis(&lines), Ok(Basis::Pretuned));
+        assert_eq!(lines, read_ladders(&p.source).unwrap());
+        // mixed
+        let mixed = p.source.replacen("basis=pretuned", "basis=iso", 1);
+        assert!(coupon_basis(&read_ladders(&mixed).unwrap()).is_err());
+        assert!(read_ladders(&p.source.replacen("basis=pretuned", "basis=x", 1)).is_err());
     }
 }

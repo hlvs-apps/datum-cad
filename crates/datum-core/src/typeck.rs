@@ -4133,7 +4133,12 @@ fn builtin(name: &str) -> Option<Builtin> {
         // Printed metric threads (diameter, pitch, length / depth [, clearance]) -> a Solid:
         // the screw and the solid that cuts its threaded hole; the optional clearance changes
         // the flank gap against the tested thread. Bad dimensions are the evaluator's E0499.
-        "printed_thread" | "printed_thread_hole" => Builtin {
+        // `printed_thread_iso` / `printed_thread_hole_iso`: the same on the ISO 68-1 basic
+        // thread (the clearance against it, default 0; never calibrated, LANGUAGE.md §11.4).
+        "printed_thread"
+        | "printed_thread_hole"
+        | "printed_thread_iso"
+        | "printed_thread_hole_iso" => Builtin {
             required: Some(3),
             ..b(
                 vec![

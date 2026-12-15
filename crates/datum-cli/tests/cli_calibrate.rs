@@ -196,8 +196,9 @@ fn a_coupon_s_best_pair_is_recorded_into_the_project_s_printer() {
     ]);
     assert_eq!(code, Some(0), "{out}\n{err}");
     assert!(
-        out.contains("recorded M6 x 1 into printer `neu` (new) of `datum-printer.toml`:")
-            && out.contains("  screw standing: -0.1mm (new)")
+        out.contains(
+            "recorded M6 x 1 into printer `neu` (new) of `datum-printer.toml` (basis pretuned):"
+        ) && out.contains("  screw standing: -0.1mm (new)")
             && out.contains("  hole lying: -0.1mm (new)"),
         "{out}"
     );
@@ -277,5 +278,145 @@ fn a_coupon_s_best_pair_is_recorded_into_the_project_s_printer() {
         assert!(err.starts_with("error: "), "{args:?}: {err}");
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before_bad);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=the ISO BASIS end to end: a coupon defaults to the basis of the project's
+// default printer (`--basis` overrides it), its pieces call the ISO builders with their own
+// clearances and record `basis=iso`; recording it into an ISO printer works, into a printer
+// of the other basis is refused (exit 2, the file unchanged), a new printer takes the
+// coupon's basis; a design below builds its plain calls on the ISO basis; fails_when=the
+// default ignores the printer, a mismatched coupon is recorded (its values would change
+// another thread), or the new printer is written without `basis = "iso"`; why_new=the basis
+// is new; seam=CLI → coupon::generate_of / coupon_basis → calibration::write; no_claim=the
+// physical fit.
+#[test]
+fn an_iso_coupon_is_recorded_only_into_an_iso_printer() {
+    let dir = scratch("iso");
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(
+        dir.join("datum.toml"),
+        "[project]\nname = \"p\"\n\n[printer]\ndefault = \"neu\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("datum-printer.toml"),
+        "[printer.neu]\nbasis = \"iso\"\n\n[printer.alt]\n\n[[printer.alt.thread]]\n\
+         size = \"M6 x 1\"\nhole = { standing = \"-0.1mm\" }\n",
+    )
+    .unwrap();
+    // the default printer `neu` is on the ISO basis: so is the coupon (center +0.05 mm)
+    let (code, out, err) = run(
+        &dir,
+        &[
+            "calibrate",
+            "coupon",
+            "-o",
+            "iso.datum",
+            "--size",
+            "M6",
+            "--steps",
+            "3",
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(out.contains("(basis iso)"), "{out}");
+    let text = std::fs::read_to_string(dir.join("iso.datum")).unwrap();
+    assert!(
+        text.contains("// datum-coupon M6x1 screw standing basis=iso 1=0mm 2=0.05mm 3=0.1mm"),
+        "{text}"
+    );
+    assert!(text.contains("printed_thread_iso(d, p, len, c)"), "{text}");
+    let (code, out, err) = run(&dir, &["check", "iso.datum"]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    // `--basis` overrides it; a bad word is refused
+    let (code, out, err) = run(
+        &dir,
+        &[
+            "calibrate",
+            "coupon",
+            "-o",
+            "pre.datum",
+            "--size",
+            "M6",
+            "--basis",
+            "pretuned",
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(std::fs::read_to_string(dir.join("pre.datum"))
+        .unwrap()
+        .contains("basis=pretuned"));
+    let (code, _, err) = run(
+        &dir,
+        &[
+            "calibrate",
+            "coupon",
+            "-o",
+            "x.datum",
+            "--size",
+            "M6",
+            "--basis",
+            "metric",
+        ],
+    );
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("--basis: `metric` is no basis"), "{err}");
+    // recorded into the ISO printer
+    let record = |coupon: &str, printer: &str| {
+        run(
+            &dir,
+            &[
+                "calibrate",
+                "record",
+                "--coupon",
+                coupon,
+                "--size",
+                "M6",
+                "--screw",
+                "2",
+                "--nut-standing",
+                "2",
+                "--printer",
+                printer,
+                "--date",
+                "2026-12-15",
+            ],
+        )
+    };
+    let (code, out, err) = record("iso.datum", "neu");
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(
+        out.contains("(basis iso)") && out.contains("screw standing: 0.05mm (new)"),
+        "{out}"
+    );
+    // … not into the pretuned one, nor a pretuned coupon into the ISO one
+    let file = dir.join("datum-printer.toml");
+    let before = std::fs::read_to_string(&file).unwrap();
+    for (coupon, printer) in [("iso.datum", "alt"), ("pre.datum", "neu")] {
+        let (code, out, err) = record(coupon, printer);
+        assert_eq!(code, Some(2), "{coupon} → {printer}: {out}\n{err}");
+        assert!(
+            err.contains("a value is only meaningful against its own basis")
+                && err.contains(&format!("printer `{printer}`")),
+            "{err}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    // a new printer takes the coupon's basis
+    let (code, out, err) = record("iso.datum", "drei");
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("[printer.drei]\nbasis = \"iso\"\n"), "{text}");
+    assert!(text.contains("[printer.neu]\nbasis = \"iso\"\n"), "{text}");
+    // a design below: its plain M6 screw is built on the ISO basis (+0.05 mm, accepted —
+    // the pretuned M6 screw would not engage at +0.05 mm)
+    std::fs::write(
+        dir.join("screw.datum"),
+        "fn main() {\n    process fdm;\n    emit printed_thread(6mm, 1mm, 10mm);\n}\n",
+    )
+    .unwrap();
+    let (code, out, err) = run(&dir, &["check", "screw.datum"]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1912,6 +1912,10 @@ pub struct ThreadFeature {
     /// the tested thread, positive looser): `printed_thread::radii_with`. Rendered by
     /// `Debug` only when non-zero (the golden IR dumps are unchanged).
     pub clearance: f64,
+    /// What the clearance is measured against (`printed_thread::Basis`): datum's tested
+    /// thread (every existing call), or the ISO 68-1 basic thread (`printed_thread_iso`, a
+    /// printer calibrated on the ISO basis). Rendered by `Debug` only when ISO.
+    pub basis: crate::printed_thread::Basis,
     /// The builder's result (the unplaced feature).
     pub shape: ShapeId,
     /// The call site.
@@ -1927,6 +1931,9 @@ impl std::fmt::Debug for ThreadFeature {
             .field("length", &self.length);
         if self.clearance != 0.0 {
             d.field("clearance", &self.clearance);
+        }
+        if self.basis != crate::printed_thread::Basis::Pretuned {
+            d.field("basis", &self.basis);
         }
         d.field("shape", &self.shape)
             .field("span", &self.span)

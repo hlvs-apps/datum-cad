@@ -1,7 +1,9 @@
 //! `datum calibrate` — PRINTER CALIBRATION (LANGUAGE.md §11.4, `datum_core::calibration`).
 //!
 //! - `coupon -o <coupon.datum> --size M8 [--size M12 …] [--center <mm>] [--step <mm>]
-//!   [--steps <n>]`: write the marked THREAD COUPON of those sizes
+//!   [--steps <n>] [--basis iso|pretuned]`: write the marked THREAD COUPON of those sizes
+//!   on that BASIS (default: the basis of the default printer of the calibration that governs
+//!   the coupon's directory, else `pretuned`)
 //!   (`datum_core::calibration::coupon`) as datum source, print its legend. Build it like any
 //!   design (`datum build coupon.datum -o coupon.stl`). It only ever overwrites a coupon datum
 //!   wrote (first line `// datum calibrate coupon`); the write is atomic.
@@ -15,7 +17,9 @@
 //!   walking up from the working directory (to the repository root), else a new one next to
 //!   the project's `datum.toml` (else in the working directory). The printer is `--printer`,
 //!   else datum.toml's `[printer] default`, else the file's only printer — the same default
-//!   the compiles use. The write is atomic and re-read before it lands.
+//!   the compiles use. A coupon is recorded only into a printer of its own basis (a printer
+//!   new or without measured sizes takes the coupon's). The write is atomic and re-read
+//!   before it lands.
 //!
 //! Exit `0` written, `2` refused (a bad size or ladder, a file that is no coupon, marks the
 //! coupon does not have, a broken calibration file, no printer named, a failed write).
@@ -47,6 +51,12 @@ pub enum CalibrateAction {
         /// Pieces per row: 1, 3, 5 or 7 (default 5); 1 = only the center, one fit tried at a time.
         #[arg(long)]
         steps: Option<usize>,
+        /// What the clearances change: `pretuned` (datum's tested thread, `printed_thread(…,
+        /// c)`) or `iso` (the ISO 68-1 basic thread, `printed_thread_iso(…, c)`; default center
+        /// `0.05mm`). Default: the basis of the default printer of the `datum-printer.toml`
+        /// governing the coupon's directory, else `pretuned`.
+        #[arg(long, value_name = "iso|pretuned")]
+        basis: Option<String>,
     },
     /// Record a printed coupon's BEST PAIR of one size — the grooves on the best screw and on
     /// the best nut printed standing and lying — into a printer of the project's
@@ -94,7 +104,15 @@ pub fn run(action: &CalibrateAction) -> ExitCode {
             center,
             step,
             steps,
-        } => write_coupon(output, sizes, center.as_deref(), step.as_deref(), *steps),
+            basis,
+        } => write_coupon(
+            output,
+            sizes,
+            center.as_deref(),
+            step.as_deref(),
+            *steps,
+            basis.as_deref(),
+        ),
         CalibrateAction::Record {
             coupon,
             size,
@@ -145,6 +163,10 @@ fn record(req: &Record<'_>) -> ExitCode {
     };
     let ladders = match coupon::read_ladders(&coupon_text) {
         Ok(l) => l,
+        Err(e) => return refuse(format!("`{}`: {e}", req.coupon.display())),
+    };
+    let basis = match coupon::coupon_basis(&ladders) {
+        Ok(b) => b,
         Err(e) => return refuse(format!("`{}`: {e}", req.coupon.display())),
     };
     let (mut fit, notes) = match coupon::fit_from_marks(&ladders, d, pitch, &req.best) {
@@ -242,6 +264,25 @@ fn record(req: &Record<'_>) -> ExitCode {
     }
     let new_printer = printers.index(&id).is_none();
     let profile = printers.profile_mut(&id);
+    // One printer, one basis: its clearances all change the same thread. A printer without a
+    // measured size yet takes the coupon's.
+    if profile.fits.is_empty() {
+        profile.basis = basis;
+    } else if profile.basis != basis {
+        return refuse(format!(
+            "the coupon `{}` measures against {} (`basis={}`), but printer `{id}` of `{label}` \
+             holds clearances against {} (basis `{}`): a value is only meaningful against its \
+             own basis — record it into another printer (`--printer <id>`), or print a coupon \
+             of basis `{}` (`datum calibrate coupon --basis {} …`); `{label}` unchanged",
+            req.coupon.display(),
+            basis.reference(),
+            basis.word(),
+            profile.basis.reference(),
+            profile.basis.word(),
+            profile.basis.word(),
+            profile.basis.word()
+        ));
+    }
     if let Some(n) = req.name {
         profile.name = Some(n.to_string());
     }
@@ -264,8 +305,9 @@ fn record(req: &Record<'_>) -> ExitCode {
     }
     let size = calibration::format_size(d, pitch);
     println!(
-        "recorded {size} into printer `{id}`{} of `{label}`:",
-        if new_printer { " (new)" } else { "" }
+        "recorded {size} into printer `{id}`{} of `{label}` (basis {}):",
+        if new_printer { " (new)" } else { "" },
+        basis.word()
     );
     if changes.is_empty() {
         println!("  nothing changed (the same values were recorded before)");
@@ -311,8 +353,28 @@ fn write_coupon(
     center: Option<&str>,
     step: Option<&str>,
     steps: Option<usize>,
+    basis: Option<&str>,
 ) -> ExitCode {
-    let mut ladder = coupon::DEFAULT_LADDER;
+    use datum_core::printed_thread::Basis;
+    let basis = match basis {
+        Some(word) => match Basis::parse(word) {
+            Some(b) => b,
+            None => {
+                return refuse(format!(
+                    "--basis: `{word}` is no basis: `pretuned` (datum's tested thread) or `iso` \
+                     (the ISO 68-1 basic thread)"
+                ))
+            }
+        },
+        None => match default_basis(output) {
+            Ok(b) => b,
+            Err(code) => return code,
+        },
+    };
+    let mut ladder = coupon::Ladder {
+        center: coupon::default_center(basis),
+        ..coupon::DEFAULT_LADDER
+    };
     let length = |what: &str, text: &str| -> Result<f64, ExitCode> {
         calibration::parse_clearance(text).map_err(|e| refuse(format!("--{what}: {e}")))
     };
@@ -357,7 +419,7 @@ fn write_coupon(
             ));
         }
     }
-    let c = match coupon::generate(&parsed, &ladder) {
+    let c = match coupon::generate_of(&parsed, &ladder, basis) {
         Ok(c) => c,
         Err(e) => return refuse(e),
     };
@@ -382,14 +444,15 @@ fn write_coupon(
         eprintln!("note: left out {s}");
     }
     println!(
-        "wrote `{}`: {} pieces of {}",
+        "wrote `{}`: {} pieces of {} (basis {})",
         output.display(),
         c.pieces.len(),
         parsed
             .iter()
             .map(|&(d, p)| calibration::format_size(d, p))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        basis.word()
     );
     println!();
     print!("{}", c.legend);
@@ -401,4 +464,30 @@ fn write_coupon(
         stl.display()
     );
     ExitCode::SUCCESS
+}
+
+/// The basis a coupon is generated on without `--basis`: that of the DEFAULT printer
+/// (`--printer`, else datum.toml's `[printer] default`, else the only one) of the calibration
+/// governing the coupon's directory, else `pretuned`. A `--printer` the file does not hold is
+/// refused (exit 2); a broken file says so and keeps `pretuned`.
+fn default_basis(output: &Path) -> Result<datum_core::printed_thread::Basis, ExitCode> {
+    let dir = output
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty() && d.is_dir())
+        .unwrap_or(Path::new("."));
+    let loaded = calibration::discover::load(dir, crate::printer_flag());
+    if let Some(msg) = &loaded.flag_error {
+        return Err(refuse(msg));
+    }
+    if loaded.has_errors() {
+        eprintln!(
+            "note: the printer calibration above the coupon could not be read: the coupon is \
+             on basis `pretuned` (choose with `--basis`)"
+        );
+    }
+    Ok(loaded
+        .calibration
+        .as_ref()
+        .and_then(|c| c.default_index().and_then(|i| c.get(i)))
+        .map_or(datum_core::printed_thread::Basis::Pretuned, |p| p.basis))
 }

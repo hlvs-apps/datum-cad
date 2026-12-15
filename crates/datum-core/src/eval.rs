@@ -2548,9 +2548,12 @@ impl<'a> Evaluator<'a> {
                 continue;
             };
             let name = self.printer_name(printer);
-            if let Err(msg) =
-                crate::printed_thread::validate_pair_with(t.d, t.pitch, t.clearance, h.clearance)
-            {
+            if let Err(msg) = crate::printed_thread::validate_pair_of(
+                t.d,
+                t.pitch,
+                (t.basis, t.clearance),
+                (h.basis, h.clearance),
+            ) {
                 out.push(
                     Diagnostic::error(
                         format!(
@@ -2593,10 +2596,11 @@ impl<'a> Evaluator<'a> {
         d: f64,
         p: f64,
         span: Span,
-    ) -> (f64, ThreadUse) {
+    ) -> (crate::printed_thread::Basis, f64, ThreadUse) {
         use crate::calibration::{self as cal, Fit};
+        use crate::printed_thread::Basis;
         let Some(printers) = self.calibration.clone() else {
-            return (0.0, ThreadUse::Fixed);
+            return (Basis::Pretuned, 0.0, ThreadUse::Fixed);
         };
         let built_for = self
             .thread_hints
@@ -2608,10 +2612,11 @@ impl<'a> Evaluator<'a> {
             measured: false,
         };
         let Some(c) = built_for.printer.and_then(|i| printers.get(i)) else {
-            return (0.0, tested);
+            return (Basis::Pretuned, 0.0, tested);
         };
         match c.lookup(kind, d, p, built_for.orientation) {
             Fit::Measured { clearance, .. } => (
+                c.basis,
                 clearance,
                 ThreadUse::Calibrated {
                     built_for,
@@ -2643,7 +2648,7 @@ impl<'a> Evaluator<'a> {
                         .with_code("W0711"),
                     );
                 }
-                (0.0, tested)
+                (Basis::Pretuned, 0.0, tested)
             }
         }
     }
@@ -2747,12 +2752,20 @@ impl<'a> Evaluator<'a> {
                 .map(|f| *f.piece(kind_of(t)))
                 .unwrap_or_default()
         };
-        // The clearance a thread gets printed with `h` (the tested thread: 0).
-        let value = |h: ThreadHint, t: &crate::ir::ThreadFeature| -> f64 {
-            measured(h.printer, t)
-                .resolve(h.orientation)
-                .map_or(0.0, |(v, _)| v)
-        };
+        // The basis and clearance a thread gets printed with `h` (the tested thread:
+        // pretuned, 0).
+        let value =
+            |h: ThreadHint, t: &crate::ir::ThreadFeature| -> (crate::printed_thread::Basis, f64) {
+                let basis = h
+                    .printer
+                    .and_then(|i| cal.get(i))
+                    .map_or(crate::printed_thread::Basis::Pretuned, |c| c.basis);
+                measured(h.printer, t)
+                    .resolve(h.orientation)
+                    .map_or((crate::printed_thread::Basis::Pretuned, 0.0), |(v, _)| {
+                        (basis, v)
+                    })
+            };
         // The calibrated threads whose clearance may depend on their part, by shape.
         let mut watched: BTreeMap<usize, usize> = BTreeMap::new();
         for (k, t) in self.design.threads.iter().enumerate() {
@@ -2982,7 +2995,7 @@ impl<'a> Evaluator<'a> {
                             format!(
                                 "it prints {}{on} in this part ({})",
                                 h.orientation.word(),
-                                describe_clearance(value(h, t))
+                                describe_clearance(value(h, t).1)
                             ),
                         ));
                     }
@@ -2990,7 +3003,7 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 let built = hint(&self.thread_hints, k);
-                if value(h0, t) != t.clearance || h0.printer != built.printer {
+                if value(h0, t) != (t.basis, t.clearance) || h0.printer != built.printer {
                     rerun.get_or_insert(t.span);
                 }
                 hints[k] = h0;
@@ -3177,10 +3190,7 @@ impl<'a> Evaluator<'a> {
                 None => judge(None),
             };
             let Ok(process) = verdict else { continue };
-            let name = match t.kind {
-                crate::ir::ThreadKind::Screw => "printed_thread",
-                crate::ir::ThreadKind::Hole => "printed_thread_hole",
-            };
+            let name = t.basis.builtin(crate::printed_thread::feature_kind(t));
             let process = process.unwrap_or_else(|| "not set".to_string());
             let whose = if owner.is_some() {
                 "the part it ends up in is made by"
@@ -6256,28 +6266,41 @@ impl<'a> Evaluator<'a> {
             // dimensions are E0499 here, at the call. A thread in a part that is not made
             // by `fdm` is E0499 once the parts' processes are known
             // ([`Self::check_printed_thread_processes`]).
-            "printed_thread" | "printed_thread_hole" => {
-                let kind = if name == "printed_thread" {
-                    crate::printed_thread::Kind::Screw
-                } else {
+            "printed_thread"
+            | "printed_thread_hole"
+            | "printed_thread_iso"
+            | "printed_thread_hole_iso" => {
+                let kind = if name.starts_with("printed_thread_hole") {
                     crate::printed_thread::Kind::Hole
+                } else {
+                    crate::printed_thread::Kind::Screw
                 };
+                // `printed_thread_iso` / `printed_thread_hole_iso` name their basis: the ISO
+                // 68-1 basic thread, never calibrated (LANGUAGE.md §11.4).
+                let explicit_iso = name.ends_with("_iso");
                 let d = self.arg_number(name, argv, 0, span)?;
                 let p = self.arg_number(name, argv, 1, span)?;
                 let len = self.arg_number(name, argv, 2, span)?;
                 // The optional CLEARANCE: the flank-gap change against the tested thread.
                 // Absent, it is the printer calibration's value for this size, piece and
                 // print orientation (LANGUAGE.md §11.4) — else 0 mm, the tested thread itself.
-                let (clearance, use_) = if argv.len() > 3 {
+                let (basis, clearance, use_) = if argv.len() > 3 {
                     (
+                        if explicit_iso {
+                            crate::printed_thread::Basis::Iso
+                        } else {
+                            crate::printed_thread::Basis::Pretuned
+                        },
                         self.arg_number(name, argv, 3, span)?.value,
                         ThreadUse::Fixed,
                     )
+                } else if explicit_iso {
+                    (crate::printed_thread::Basis::Iso, 0.0, ThreadUse::Fixed)
                 } else {
                     self.calibrated_clearance(kind, d.value, p.value, span)
                 };
-                if let Err(msg) = crate::printed_thread::validate_with(
-                    kind, d.value, p.value, len.value, clearance,
+                if let Err(msg) = crate::printed_thread::validate_of(
+                    kind, basis, d.value, p.value, len.value, clearance,
                 ) {
                     let msg = match use_ {
                         ThreadUse::Calibrated {
@@ -6295,9 +6318,10 @@ impl<'a> Evaluator<'a> {
                     return Err(Abort);
                 }
                 let mark = self.ir_mark();
-                let id = crate::printed_thread::build(
+                let id = crate::printed_thread::build_of(
                     &mut self.design,
                     kind,
+                    basis,
                     d.value,
                     p.value,
                     len.value,
@@ -6325,6 +6349,7 @@ impl<'a> Evaluator<'a> {
                     pitch: p.value,
                     length: len.value,
                     clearance,
+                    basis,
                     shape: id,
                     span,
                 });
@@ -11321,9 +11346,12 @@ impl<'a> Evaluator<'a> {
             .iter()
             .any(|&i| matches!(self.thread_uses.get(i), Some(ThreadUse::Calibrated { .. })));
         if !calibrated {
-            if let Err(msg) =
-                crate::printed_thread::validate_pair_with(t.d, t.pitch, t.clearance, h.clearance)
-            {
+            if let Err(msg) = crate::printed_thread::validate_pair_of(
+                t.d,
+                t.pitch,
+                (t.basis, t.clearance),
+                (h.basis, h.clearance),
+            ) {
                 self.diagnostics.push(
                     Diagnostic::error(msg, span)
                         .with_code("E0499")
@@ -13934,6 +13962,8 @@ fn is_builtin(name: &str) -> bool {
             | "helical_gear"
             | "printed_thread"
             | "printed_thread_hole"
+            | "printed_thread_iso"
+            | "printed_thread_hole_iso"
             | "reference"
             | "union"
             | "fuse"
