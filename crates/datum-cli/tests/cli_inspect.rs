@@ -147,7 +147,10 @@ fn printed_threads_are_measured_back_from_a_design_and_a_step_file() {
         let (code, out, err) = run(&["inspect", step, "--thread"]);
         assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
         assert!(out.contains("1 body (STEP)"), "{out}");
-        assert!((number_after(&out, "major Ø") - major).abs() < 2e-3, "{out}");
+        assert!(
+            (number_after(&out, "major Ø") - major).abs() < 2e-3,
+            "{out}"
+        );
         assert!(
             (number_after(&out, "scaled radially ×") - scale).abs() < 2e-3,
             "{out}"
