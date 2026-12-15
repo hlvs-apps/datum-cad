@@ -4,42 +4,47 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.29.0.0] - 2026-12-15
 
 ### Added
 
-- A printer calibration can be measured against the plain ISO 68-1 thread:
-  `basis = "iso"` on a printer of `datum-printer.toml` (a missing key is
-  `pretuned`, so every existing calibration keeps its meaning and builds the
-  same geometry). On the ISO basis the screw is the basic external profile and
-  the hole is cut by the basic profile with its crest flat on D1, so a pair of
-  clearance 0 has no flank gap; a clearance moves the flanks as before.
-- `printed_thread_iso` / `printed_thread_hole_iso` build that thread with an
-  explicit clearance and are never calibrated. `datum calibrate coupon --basis
-  iso` writes a coupon of them (default: the basis of the project's default
-  printer; ISO center +0.05 mm), its ladder lines record `basis=…`, and `datum
-  calibrate record` refuses to record a coupon into a printer of the other
-  basis (exit 2).
+- **Calibrate printed threads to your printer.** A `datum-printer.toml` next to
+  the design names your printers and records, per thread size, the clearance of
+  the screw, the standing nut and the lying nut. Every command builds the
+  design with it: `check`, `build`, `verify`, `export` (also for Fusion),
+  `assembly`, `configure`, `names`, `inspect` and the viewer. `--printer` picks
+  the default printer, and a part's own `fdm { printer: … }` overrides it. A
+  size that is printed but not calibrated is the warning `W0711`.
+- `printed_thread` and `printed_thread_hole` take an optional clearance as the
+  4th argument.
+- `datum calibrate coupon` writes a marked test coupon: screws standing, nuts
+  standing and lying, one per step of a clearance ladder. Grooves mark the
+  step and dots mark how the piece was printed. `--steps 1` prints a single
+  fit, so you can try one size at one value before printing a whole ladder.
+- `datum calibrate record` writes the best printed pair of a coupon into
+  `datum-printer.toml` and prints each value it changed.
+- A printer can measure its clearances from the plain ISO 68-1 thread
+  (`basis = "iso"`) or from datum's tested print thread (`basis = "pretuned"`,
+  the default). `printed_thread_iso` and `printed_thread_hole_iso` always build
+  on ISO. `datum calibrate coupon --basis iso` writes an ISO coupon, and
+  `record` refuses a coupon whose basis does not match the printer.
 - `--printed-threads` on `build`, `export` (also `--target fusion`), `assembly`
-  and `fusion-push` writes the printed thread geometry into STEP and Fusion
-  files.
+  and `fusion-push` puts the printed thread into STEP and Fusion files.
 
 ### Changed
 
-- STEP files (`build -o`, every part's and assembled machine's STEP of
-  `export`, `assembly -o`) now carry every printed thread as the ISO 68-1 basic
-  thread of clearance 0, not datum's pretuned thread with the printer's
-  clearance: a STEP may be machined, and a printer's fit is not the part's.
-  STL and 3MF are unchanged byte for byte, and every check still runs on the
-  printed geometry. Each STEP's report line says which thread it carries. On
-  the Hochhaus-Verschalung all 42 STL and both 3MF stay byte-identical; 25
-  threaded parts and both machine STEPs change, an M8+ screw of clearance 0
-  already is the ISO thread.
-- The Fusion export turns a printed thread into Fusion's own thread: a plain
-  cylinder or a D1 bore with a modeled ISO Metric profile thread feature
-  (`M6x1`, class 6g / 6H; size and class editable in Fusion). The datum check
-  compares it by its parameters and the body with the thread not modeled.
-  Exports without printed threads are byte-identical to before.
+- STEP files now carry every printed thread as the ISO 68-1 basic thread, not
+  the printer-tuned one: a STEP may be machined, and one printer's fit is not
+  the part's. STL and 3MF stay byte for byte the same, and every check still
+  runs on the printed geometry. Each STEP's report line says which thread it
+  carries.
+- The Fusion export turns a printed thread into Fusion's own ISO Metric thread
+  feature (class 6g / 6H, size and class editable in Fusion).
+
+### Fixed
+
+- A printed nut on its printed stud is no longer reported as a collision. An
+  intersect is now bounded where its operands meet, not by its first operand.
 
 ## [0.28.2.0] - 2026-12-15
 
