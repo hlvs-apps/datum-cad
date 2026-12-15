@@ -286,6 +286,33 @@ async fn a_file_of_the_user_is_never_overwritten() {
     assert_eq!(bench.read("tuned.gen.datum"), "fn mine() {}\n");
 }
 
+// Value: protects=the panel's Save writes no wrapper for pins that break the part's own require;
+// fails_when=the check moves out of write_wrapper into the headless caller only, or is dropped;
+// why_new=cli_build.rs covers only `--headless`; seam=none; no_claim=ensure/connect codes (cli_build)
+/// Save is refused for values the part rejects, as `--headless` refuses them; values it accepts
+/// still save.
+#[tokio::test]
+async fn save_is_refused_for_values_the_part_rejects() {
+    let bench = Bench::new().await;
+    let guarded = DESIGN.replace("    return box", "    require(w <= 40mm);\n    return box");
+    bench.put("design.datum", guarded.as_bytes());
+    bench.open_panel(pins(&[("w", "50mm")])).await.unwrap();
+    match soon(bench.session.save_params()).await {
+        Err(SessionError::Refused(why)) => assert!(
+            why.contains("E0402")
+                && why.contains("no wrapper was written")
+                && !why.contains('\u{1b}'),
+            "{why}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(!bench.path("tuned.gen.datum").exists());
+
+    bench.open_panel(pins(&[("w", "30mm")])).await.unwrap();
+    soon(bench.session.save_params()).await.unwrap();
+    assert!(bench.read("tuned.gen.datum").contains("w: 30mm"));
+}
+
 /// Nothing stops the compiler in the middle of a slow design, so a quick slider must not start it
 /// again and again beside itself: the values that were overtaken are never read, the last are.
 #[tokio::test]

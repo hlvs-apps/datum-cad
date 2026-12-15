@@ -271,10 +271,42 @@ pub fn evaluate_for_configure(
     fn_name: &str,
     pinned: &BTreeMap<String, Quantity>,
 ) -> ConfigureEval {
+    configure_eval(program, fn_name, pinned, None)
+}
+
+/// [`evaluate_for_configure`] in the build's context: the function first sees the process
+/// (and its settings block) `fn main` ends with, so a `fdm.<setting>` read in its body or in a
+/// `require` takes the value the build gives it. What `datum configure` judges a wrapper's
+/// values with before it writes one.
+pub fn evaluate_for_configure_in_build(
+    program: &Program,
+    fn_name: &str,
+    pinned: &BTreeMap<String, Quantity>,
+) -> ConfigureEval {
+    configure_eval(program, fn_name, pinned, main_build_process(program))
+}
+
+fn configure_eval(
+    program: &Program,
+    fn_name: &str,
+    pinned: &BTreeMap<String, Quantity>,
+    build_process: Option<(String, BTreeMap<String, Quantity>)>,
+) -> ConfigureEval {
     let mut ev = Evaluator::new(program, DEFAULT_FUEL);
     ev.prov_active = true;
+    if let Some((process, settings)) = build_process {
+        ev.default_process = Some(process.clone());
+        ev.design.manufacturing.default_process = Some(process);
+        ev.design.manufacturing.default_settings = settings;
+    }
     ev.seed_imports();
     let root = ev.run_configure(fn_name, pinned);
+    // The post-run checks judge the function as plain configure does: `main` may still give a
+    // part its own `.process`, so the seeded build default must not decide them (E0499).
+    let seeded = (
+        ev.default_process.take(),
+        ev.design.manufacturing.default_process.take(),
+    );
     if !ev.aborted {
         let roots: Vec<ShapeId> = root.into_iter().collect();
         ev.check_printed_thread_processes(&roots, true);
@@ -282,6 +314,7 @@ pub fn evaluate_for_configure(
             ev.check_screw_engagement();
         }
     }
+    (ev.default_process, ev.design.manufacturing.default_process) = seeded;
     ConfigureEval {
         design: ev.design,
         root,

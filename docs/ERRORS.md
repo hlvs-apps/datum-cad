@@ -3377,7 +3377,7 @@ disambiguation.
 |---|---|---|
 | E0400 | `shape #a references non-existent shape #b` (dangling ref) | `no geometry to build: the design produced no solid shape`; (parameter panel) `` `f` builds no solid to show `` |
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
-| E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure` and the parameter panel say `requirement does not hold: X` | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
+| E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
 | E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify` | a gear has `< 1` tooth / module or width `<= 0` / pressure angle not in (0°, 85°) / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B` | `bore_hole's blank is a construction datum, not a solid` |
@@ -3594,7 +3594,7 @@ disambiguation.
 - **`E0499` (eval): a printed thread that cannot be built.** `printed_thread(d, pitch, length)` /
   `printed_thread_hole(d, pitch, depth)` ends up in a part not made by `fdm` (judged once the parts are
   known: the part's own `.process`, its assembly's, else the build default — a `process` statement
-  anywhere in `main`, which `datum configure` reads too (configure never runs `main`: when the program
+  anywhere in `main`, which `datum configure` reads too (configure runs the function without `main`: when the program
   assigns a `.process` anywhere, a part the configured function names no process for is not judged there,
   since that assignment may make it `fdm`); a thread in no deliverable part by the build
   default; the label marks the part); asked for a
@@ -4299,6 +4299,10 @@ measured failure — not a false alarm.
   **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0477` a bad `--set`, `E0478` a **required** param with no value,
   `E0479` a file at `-o` that is no generated wrapper, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
   **1** if the source is rejected, a parameter **default fails to evaluate** (its real spanned E-code),
+  the part fails its own checks at the given values with `--headless` or the viewer's Save (a
+  `require`: `E0402`, an `ensure`: `E0403`, a connection — each with its real spanned E-code, judged
+  with the process settings `fn main` declares; no wrapper written; `--render` refuses only a broken
+  `require`),
   the wrapper does not compile against the original (`E0476`) or, with `--render`, the part cannot be built; **0** on a written wrapper. In the viewer a build that
   fails never ends the command: the page shows the errors and keeps the last good build. A **derived** default (one that references an earlier param) is left
   live/unpinned in the wrapper unless the user pins it via `--set`, so editing a driver keeps its

@@ -626,14 +626,36 @@ pub(crate) fn write_wrapper(
     // SOURCE error (exit 1) with its real span — what `datum build` would say — not
     // a usage code. Validate the pinned + derived resolution BEFORE the E0476
     // wrapper compile-check. `evaluate_for_configure` is pure datum-core (no OCCT).
-    let errors: Vec<Diagnostic> =
-        datum_core::eval::evaluate_for_configure(program, symbol, &pinned)
+    let evaluated = datum_core::eval::evaluate_for_configure_in_build(program, symbol, &pinned);
+    let errors: Vec<Diagnostic> = evaluated
+        .diagnostics
+        .into_iter()
+        .filter(|d| d.severity == datum_core::Severity::Error)
+        .collect();
+    if !errors.is_empty() {
+        return Err(target.rejected(&errors, "a parameter default failed to evaluate"));
+    }
+
+    // The values have to satisfy the part as `datum check` would judge it: its `require` and
+    // `ensure` statements and its connections. Nothing calls the wrapper yet, so the
+    // compile-check below never evaluates the part at these values. Only the values are
+    // judged here, not what the caller builds from the result: whether one emitted
+    // deliverable holds both seats of a spring (E0831) is the caller's, so it is left out.
+    let broken: Vec<Diagnostic> =
+        datum_core::check::check_design_for_roots(&evaluated.design, evaluated.root)
             .diagnostics
             .into_iter()
             .filter(|d| d.severity == datum_core::Severity::Error)
+            .filter(|d| d.code.as_deref() != Some("E0831"))
             .collect();
-    if !errors.is_empty() {
-        return Err(target.rejected(&errors, "a parameter default failed to evaluate"));
+    if !broken.is_empty() {
+        return Err(target.rejected(
+            &broken,
+            &format!(
+                "`{}` fails its own checks at these values; no wrapper was written",
+                model.fn_name
+            ),
+        ));
     }
 
     let text = render_wrapper(model, &pinned);

@@ -2219,6 +2219,155 @@ fn configure_required_param_without_a_value_is_e0478() {
 }
 
 #[test]
+fn configure_headless_refuses_values_the_part_rejects() {
+    let dir = std::env::temp_dir().join("datum_cli_configure_rejected_values");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.datum"),
+        "fn main() { process fdm; emit funnel(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("funnel.datum"),
+        "struct Bore { d: Length, fit: FitClass }
+struct Shaft { d: Length, fit: FitClass }
+fn pin_of(d: Length) -> Solid {
+    let body = cylinder(d, 6mm, datum_z());
+    provide(body.outer, Shaft { d: d, fit: s6 });
+    return body;
+}
+fn funnel(mouth: Length = 120mm, wall: Length = 3mm, pin: Length = 8mm) -> Part {
+    require(mouth <= 180mm);
+    ensure(wall == 3mm);
+    let ring = bore_hole(cylinder(mouth, 20mm, datum_z()), 8mm, datum_z());
+    provide(ring.inner, Bore { d: 8mm, fit: H7 });
+    let p = pin_of(pin);
+    connect(ring.inner, p.outer);
+    let _taper = 1mm / (mouth - 170mm);
+    return assembly(ring, p);
+}
+",
+    )
+    .unwrap();
+    let out = dir.join("w.datum");
+    let configure = |set: &str| {
+        Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(["configure", dir.to_str().unwrap(), "-o"])
+            .args([out.to_str().unwrap(), "--headless", "--set", set])
+            .output()
+            .expect("run datum configure")
+    };
+
+    // Each broken value: the check's own code at its own line, exit 1, nothing written.
+    for (set, code, line) in [
+        ("mouth=500mm", "E0402", "funnel.datum:9:"),
+        ("wall=4mm", "E0403", "funnel.datum:10:"),
+        ("pin=9mm", "E0407", "funnel.datum:14:"),
+    ] {
+        let rejected = configure(set);
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert_eq!(rejected.status.code(), Some(1), "{set}: {stderr}");
+        assert!(stderr.contains(code), "{set}: {stderr}");
+        assert!(
+            stderr.contains(line) && stderr.contains("no wrapper was written"),
+            "{set}: {stderr}"
+        );
+        assert!(rejected.stdout.is_empty(), "{set}: no OK line");
+        assert!(!out.exists(), "{set}: nothing is written");
+    }
+
+    // Value: protects=a value the part's body cannot evaluate is refused with the evaluator's own
+    // code, nothing written; fails_when=the evaluation-error guard in write_wrapper is dropped
+    // or its errors filtered out; why_new=no configure test reached that branch; seam=none;
+    // no_claim=the panel path (serve::tests::params covers its Save separately)
+    let unevaluable = configure("mouth=170mm");
+    let stderr = String::from_utf8_lossy(&unevaluable.stderr);
+    assert_eq!(unevaluable.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("E0305") && stderr.contains("funnel.datum:15:"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("failed to evaluate"), "{stderr}");
+    assert!(!out.exists(), "an unevaluable value writes nothing");
+
+    // A value the part accepts is written, and a rejected one leaves that wrapper alone.
+    let accepted = configure("mouth=150mm");
+    assert_eq!(accepted.status.code(), Some(0));
+    let wrapper = std::fs::read_to_string(&out).expect("wrapper written");
+    assert!(wrapper.contains("mouth: 150mm,"), "{wrapper}");
+    assert_eq!(configure("mouth=500mm").status.code(), Some(1));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), wrapper);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The values are judged as the build calls the part: a `fdm.<setting>` in a `require` reads
+/// the process block `fn main` declares, not the built-in default, and a spring builder that
+/// leaves assembling its seats to the caller is not refused for it (E0831 is the caller's).
+#[test]
+fn configure_headless_judges_values_in_the_build_context() {
+    let dir = std::env::temp_dir().join("datum_cli_configure_build_context");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let configure = |design: &str, args: &[&str]| {
+        let out = dir.join("w.datum");
+        let _ = std::fs::remove_file(&out);
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(["configure", dir.join(design).to_str().unwrap(), "-o"])
+            .args([out.to_str().unwrap(), "--headless"])
+            .args(args)
+            .output()
+            .expect("run datum configure");
+        (run, out.exists())
+    };
+
+    std::fs::write(
+        dir.join("plate.datum"),
+        "fn plate(w: Length = 1mm) -> Part {
+    require(w >= fdm.line_width);
+    return box(10mm, 10mm, w);
+}
+fn main() { process fdm { line_width: 0.3mm }; emit plate(); }
+",
+    )
+    .unwrap();
+    // 0.4 mm is under the built-in line width but over the 0.3 mm the design declares.
+    let (accepted, written) = configure("plate.datum", &["--set", "w=0.4mm"]);
+    let stderr = String::from_utf8_lossy(&accepted.stderr);
+    assert_eq!(accepted.status.code(), Some(0), "{stderr}");
+    assert!(written, "{stderr}");
+    let (refused, written) = configure("plate.datum", &["--set", "w=0.2mm"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("E0402") && !written, "{stderr}");
+
+    let spring = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/compression_spring.datum"),
+    )
+    .unwrap()
+    .replace(
+        "fn spring_fixture(force_min: Force = 39N) -> Part {",
+        "fn spring_members(force_min: Force = 39N) -> (Part, Part) {",
+    )
+    .replace("    return assembly(base, cap);", "    return (base, cap);")
+    .replace(
+        "emit spring_fixture();",
+        "let (b, c) = spring_members(); emit assembly(b, c);",
+    );
+    assert!(spring.contains("-> (Part, Part)") && spring.contains("let (b, c)"));
+    std::fs::write(dir.join("spring.datum"), spring).unwrap();
+    let (members, written) = configure(
+        "spring.datum",
+        &["--fn", "spring_members", "--set", "force_min=30N"],
+    );
+    let stderr = String::from_utf8_lossy(&members.stderr);
+    assert_eq!(members.status.code(), Some(0), "{stderr}");
+    assert!(written, "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn configure_unknown_fn_is_usage_error() {
     let out = std::env::temp_dir().join("datum_cli_cfg_badfn.datum");
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))

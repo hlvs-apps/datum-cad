@@ -3573,7 +3573,7 @@ diameter range. Keep the operating length below `L0` and at least
 `(n + 2)t + n × max(layer_height, 0.1t)`. The `min_length` specification
 field always uses the DEFAULT FDM layer height: a field is read while `main`
 runs, before the design-level `process fdm { … }` settings are final (and
-`datum configure` never runs `main`). The application check uses the design's
+`datum configure` runs the function without `main`). The application check uses the design's
 process settings, so with a custom `layer_height` above the default the
 enforced minimum can exceed `min_length` — compare against the formula with
 your layer height. Other fields are `free_length`, `solid_length`, `inner_d`, `outer_d`,
