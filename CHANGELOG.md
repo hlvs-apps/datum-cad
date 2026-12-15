@@ -15,6 +15,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   and place, nothing is written, and the exit code is 1. The viewer's "Save wrapper" goes
   through the same check.
 
+## [0.28.1.0] - 2026-12-15
+
+### Added
+
+- Every `cut`, `fuse` and `intersect` is compared with its operands: its volume, and for each
+  piece of their faces whether it belongs in the result. A solid from the kernel that
+  contradicts them is the new error `E0417` at the expression that asked for it. Before, it was
+  passed on as a success.
+
+### Changed
+
+- An operand that is a `union` whose parts overlap each other is now `E0417`, and the message
+  names the operand to weld with `fuse` first. Before, `cut` reported it as `E0468`, `intersect`
+  as `E0490`, and `fuse` returned a solid without that operand and no error.
+- The spring mounting search no longer trusts a swept body that lost walls. The kernel gets the
+  sweep of a curved body along a slanted direction wrong (a 10 x 10 mm cylinder measured 1267 mm³
+  for 1539), and clearances were measured on it. Such a move now counts as not proven.
+
+### Fixed
+
+- `fuse`, `cut` and `intersect` of two lofts that overlap end to end no longer lose one of them.
+  Where a twisted wall of one starts in a flat wall of the other, OpenCASCADE loses a line in
+  which the two cross, and then drops the solids it cannot close: a lane piece of 74367 mm³
+  fused with the next one of 27564 mm³ came back as 27564 mm³. datum now draws that line into
+  the twisted wall first. Collision checks had the same gap and could measure such an overlap
+  as zero.
+
 ## [0.28.0.0] - 2026-12-14
 
 ### Added

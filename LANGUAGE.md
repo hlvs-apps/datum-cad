@@ -1460,16 +1460,17 @@ All take **positional arguments only**.
 - `cut(base, tool)` is the **general boolean subtraction** `base − tool`: the `tool` solid carved
   out of `base` (unlike `bore_hole`, which is a coaxial cylinder only). Use it for off-centre holes,
   channels, counterbores, and pockets — build overlapping `box`/`cylinder` tools and subtract them.
-  A cut that removes **nothing** (the tool misses the base — or is a `union`/import **compound**, which
-  the boolean engine silently no-ops on) or **everything** (the tool swallows the base) is degenerate
-  and rejected with `E0468`. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))`
-  notches a 10×10 corner column out of the block.
+  A cut that removes **nothing** (the tool misses the base) is rejected with `E0468`, one that
+  removes **everything** (the tool swallows the base) with `E0467`. An operand may be a group of
+  separate solids; a group whose solids overlap each other has to be welded with `fuse` first
+  (`E0417`). Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))` notches a
+  10×10 corner column out of the block.
 - `cut_opt(base, tool)` is the **optional** cut: exactly `cut`, except that a `tool` which
   genuinely **misses** the base (their measured common volume is zero — a parametric feature that
   only sometimes reaches, a drain hole a smaller variant does not need) leaves `base` **unchanged**
   and reports the non-fatal warning **`W0491`** (exit code unaffected) instead of `E0468`. A tool that
-  overlaps the base yet removes nothing (a compound operand the kernel no-op'd on) is still `E0468`,
-  and one that swallows the base is still `E0467`. W0491 is printed whenever the geometry is built:
+  overlaps the base yet removes nothing is still `E0468`, and one that swallows the base is still
+  `E0467`. W0491 is printed whenever the geometry is built:
   `build -o`, `draw`, and `verify` (when it has obligations to measure). Prefer plain `cut` whenever
   the tool must always reach — a miss is then a hard error, which is what you want.
 - `intersect(a, b)` is the **boolean intersection** `a ∩ b`: only the material inside **both**

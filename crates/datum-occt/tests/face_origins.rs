@@ -1329,9 +1329,14 @@ fn shared_part(seed: u64) -> String {
                 size_a + size_b,
                 format!("fuse({a}, rotate({b}, {axis}, 90deg))"),
             ),
+            // The copies stay apart: copies that overlap each other are a group the kernel
+            // cannot fuse with anything (E0417).
             7 => (
                 size_b + 3 * size_a,
-                format!("fuse({b}, linear_pattern({a}, 3, {y}mm, datum_z()))"),
+                format!(
+                    "fuse({b}, linear_pattern({a}, 3, {}mm, datum_z()))",
+                    300 + y
+                ),
             ),
             _ => (
                 2 * size_a,
