@@ -4,14 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.28.2.0] - 2026-12-15
 
 ### Fixed
 
 - `datum configure --headless` no longer writes a wrapper with values the part itself rejects.
   With `require(mouth <= 180mm)` in the part, `--set mouth=500mm` wrote the wrapper and
   reported OK. Now the part's `require`, `ensure` and connection checks run at the given
-  values, with the process settings `fn main` declares: a broken one is shown with its code
+  values, with the process settings `fn main` declares. A broken one is shown with its code
   and place, nothing is written, and the exit code is 1. The viewer's "Save wrapper" goes
   through the same check.
 
