@@ -301,6 +301,12 @@ fn configure_eval(
     }
     ev.seed_imports();
     let root = ev.run_configure(fn_name, pinned);
+    // The post-run checks judge the function as plain configure does: `main` may still give a
+    // part its own `.process`, so the seeded build default must not decide them (E0499).
+    let seeded = (
+        ev.default_process.take(),
+        ev.design.manufacturing.default_process.take(),
+    );
     if !ev.aborted {
         let roots: Vec<ShapeId> = root.into_iter().collect();
         ev.check_printed_thread_processes(&roots, true);
@@ -308,6 +314,7 @@ fn configure_eval(
             ev.check_screw_engagement();
         }
     }
+    (ev.default_process, ev.design.manufacturing.default_process) = seeded;
     ConfigureEval {
         design: ev.design,
         root,

@@ -4276,8 +4276,10 @@ measured failure — not a false alarm.
   **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0477` a bad `--set`, `E0478` a **required** param with no value,
   `E0479` a file at `-o` that is no generated wrapper, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
   **1** if the source is rejected, a parameter **default fails to evaluate** (its real spanned E-code),
-  the part fails its own checks at the given values (a `require`: `E0402`, an `ensure`: `E0403`, a
-  connection — each with its real spanned E-code, no wrapper written),
+  the part fails its own checks at the given values with `--headless` or the viewer's Save (a
+  `require`: `E0402`, an `ensure`: `E0403`, a connection — each with its real spanned E-code, judged
+  with the process settings `fn main` declares; no wrapper written; `--render` refuses only a broken
+  `require`),
   the wrapper does not compile against the original (`E0476`) or, with `--render`, the part cannot be built; **0** on a written wrapper. In the viewer a build that
   fails never ends the command: the page shows the errors and keeps the last good build. A **derived** default (one that references an earlier param) is left
   live/unpinned in the wrapper unless the user pins it via `--set`, so editing a driver keeps its
