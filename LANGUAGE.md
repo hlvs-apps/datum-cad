@@ -4064,7 +4064,7 @@ default = "neu"
   M6, a hole from M5, engaging the tested partner — the `E0499` rules), so a calibration never makes
   every thread call of a design fail.
 - **The coupon.** `datum calibrate coupon -o coupon.datum --size M8 --size M12 [--center <mm>]
-  [--step <mm>] [--steps 3|5|7]` writes the marked TEST COUPON of those sizes as an ordinary design:
+  [--step <mm>] [--steps 1|3|5|7]` writes the marked TEST COUPON of those sizes as an ordinary design:
   per size a row of screws printed standing (head on the bed), a row of nuts printed standing (axis
   vertical) and a row printed lying (axis horizontal), one piece per step of the clearance LADDER
   `center + (k − mid) × step` (default `0mm`, `0.05mm`, 5 steps: −0.10 … +0.10 mm). Every piece
@@ -4080,7 +4080,9 @@ default = "neu"
   calibrate coupon`); anything else, a bad size or ladder is refused, exit `2`. Then screw every
   screw into the nuts of its size and note the screw and the standing and lying nut of the best pair
   (no play, no force). A best piece at the END of the ladder means the right value may lie beyond
-  it: print a coupon centred there (`--center -0.1mm`).
+  it: print a coupon centred there (`--center -0.1mm`). `--steps 1` tries ONE fit at a time: per
+  size one screw and one nut each way, all at `--center`, 1 groove; it fits → record it, else print
+  the next centre (`--center -0.05mm` looser, `-0.15mm` tighter) — a few pieces per try.
 - **Recording.** `datum calibrate record --coupon coupon.datum --size M6 [--screw <grooves>]
   [--nut-standing <grooves>] [--nut-lying <grooves>] [--printer <id>] [--name <text>] [--file
   <path>] [--date YYYY-MM-DD] [--note <text>]` reads the best pair's marks (the grooves on the best

@@ -42,7 +42,8 @@ pub struct Ladder {
     pub center: f64,
     /// The clearance step between neighbouring pieces (mm).
     pub step: f64,
-    /// How many pieces per row (odd, 3 ..= 7: the middle one is the center).
+    /// How many pieces per row (odd, 1 ..= 7: the middle one is the center; 1 = only the center,
+    /// one fit tried at a time).
     pub steps: usize,
 }
 
@@ -66,13 +67,13 @@ impl Ladder {
         }
     }
 
-    /// Whether this ladder can be printed and read: an odd number of steps from 3 to 7 (the
-    /// grooves must fit a side face), a step of more than 0 and at most 0.25 mm, a center of
+    /// Whether this ladder can be printed and read: an odd number of steps from 1 to 7 (the
+    /// grooves must fit a side face; 1 is the center alone), a step of more than 0 and at most 0.25 mm, a center of
     /// at most ±0.5 mm.
     pub fn check(&self) -> Result<(), String> {
-        if !(3..=7).contains(&self.steps) || self.steps.is_multiple_of(2) {
+        if !(1..=7).contains(&self.steps) || self.steps.is_multiple_of(2) {
             return Err(format!(
-                "a coupon has 3, 5 or 7 steps (the middle one is the center), not {}",
+                "a coupon has 1, 3, 5 or 7 steps (the middle one is the center), not {}",
                 self.steps
             ));
         }
@@ -652,6 +653,10 @@ mod tests {
         assert_eq!(tight.clearance(3), -0.1);
         for bad in [
             Ladder {
+                steps: 0,
+                ..DEFAULT_LADDER
+            },
+            Ladder {
                 steps: 4,
                 ..DEFAULT_LADDER
             },
@@ -727,6 +732,49 @@ mod tests {
             generate(&[(6.0, 1.0), (8.0, 1.25)], &DEFAULT_LADDER).unwrap(),
             c
         );
+    }
+
+    // Value: protects=`--steps 1` (the owner tries one fit at a time, a few pieces per print)
+    // gives per size exactly one screw standing and one nut each way, all at the center with 1
+    // groove, and recording that one piece takes the center without an end-of-ladder hint;
+    // fails_when=a one-step ladder is refused, shifts off the center, prints more pieces, or
+    // records with "the right clearance may lie beyond it"; why_new=1 step is new;
+    // seam=none; no_claim=that the source compiles (the integration test does).
+    #[test]
+    fn a_one_step_coupon_is_one_fit() {
+        let one = Ladder {
+            center: -0.1,
+            step: 0.05,
+            steps: 1,
+        };
+        assert!(one.check().is_ok());
+        assert_eq!(one.clearance(1), -0.1);
+        let c = generate(&[(8.0, 1.25)], &one).unwrap();
+        let rows: Vec<(Kind, Orientation, usize, f64)> = c
+            .pieces
+            .iter()
+            .map(|p| (p.kind, p.orientation, p.grooves, p.clearance))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Kind::Screw, Orientation::Standing, 1, -0.1),
+                (Kind::Hole, Orientation::Standing, 1, -0.1),
+                (Kind::Hole, Orientation::Lying, 1, -0.1),
+            ]
+        );
+        let l = read_ladders(&c.source).unwrap();
+        let best = BestPair {
+            screw: Some(1),
+            hole_standing: Some(1),
+            hole_lying: Some(1),
+        };
+        let (fit, notes) = fit_from_marks(&l, 8.0, 1.25, &best).unwrap();
+        assert_eq!(
+            (fit.screw.standing, fit.hole.standing, fit.hole.lying),
+            (Some(-0.1), Some(-0.1), Some(-0.1))
+        );
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]

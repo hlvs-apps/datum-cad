@@ -44,7 +44,7 @@ pub enum CalibrateAction {
         /// The clearance step between neighbouring pieces (default `0.05mm`).
         #[arg(long)]
         step: Option<String>,
-        /// Pieces per row: 3, 5 or 7 (default 5).
+        /// Pieces per row: 1, 3, 5 or 7 (default 5); 1 = only the center, one fit tried at a time.
         #[arg(long)]
         steps: Option<usize>,
     },
