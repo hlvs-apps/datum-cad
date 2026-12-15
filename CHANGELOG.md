@@ -46,6 +46,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Springs of one spec at the same gap are one part in the exported assembly: one Fusion
   document placed at each seat, not one document per spring (`Druckfeder`, `Druckfeder_2`,
   …) that `fusion-push --tree` refused as unnamed parts.
+- `fusion-push` rebuilds a part whose joint origin moved from a face onto a circular edge.
+  The rebuild used to fail in Fusion (`InternalValidationError : entity`), and the outside joints
+  on that joint origin are kept.
 - A printed nut on its printed stud is no longer reported as a collision. An
   intersect is now bounded where its operands meet, not by its first operand.
 
