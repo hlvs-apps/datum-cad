@@ -317,3 +317,42 @@ fn the_fusion_export_uses_fusions_iso_thread_unless_printed_threads() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=a part split off a threaded whole (two holes drilled, then intersected with a
+// half) carries a Fusion thread feature only for the hole it still has; fails_when=every thread
+// of the tree becomes a feature and Fusion's check finds no bore for the cut-away one (E0926 in
+// the MSUP push of the Verschalung's Kopf_B, 2026-12-15); why_new=the thread walk follows the
+// construction tree, which keeps the cut-away hole's builder; seam=datum_param lower::threads
+// (in_part); no_claim=the Fusion run itself.
+#[test]
+fn a_split_part_gets_a_thread_feature_only_for_the_holes_it_has() {
+    let dir = scratch("split");
+    std::fs::write(
+        dir.join("haelfte.datum"),
+        "fn main() {\n    process fdm;\n    emit haelfte();\n}\n\
+         fn haelfte() -> Solid {\n    \
+         let ganz = cut(cut(move(box(40mm, 14mm, 8mm), -20mm, -7mm, 0mm), \
+         move(printed_thread_hole(6mm, 1mm, 9mm), -10mm, 0mm, 0mm)), \
+         move(printed_thread_hole(6mm, 1mm, 9mm), 10mm, 0mm, 0mm));\n    \
+         return intersect(ganz, move(box(20mm, 14mm, 8mm), -20mm, -7mm, 0mm));\n}\n",
+    )
+    .unwrap();
+    let (code, o, e) = run(
+        &dir,
+        &[
+            "export",
+            "haelfte.datum",
+            "--target",
+            "fusion",
+            "-o",
+            "out",
+            "--readable",
+        ],
+    );
+    assert_eq!(code, Some(0), "{o}\n{e}");
+    let ts = std::fs::read_to_string(dir.join("out").join("haelfte.fusion.ts")).expect("script");
+    let calls: Vec<&str> = ts.lines().filter(|l| l.contains("= thread(")).collect();
+    assert_eq!(calls.len(), 1, "{calls:#?}");
+    // the hole at x = -10 (the one the half keeps)
+    assert!(calls[0].contains("[-10, 0, "), "{}", calls[0]);
+}

@@ -141,14 +141,28 @@ pub(crate) fn placed_threads(
 
 /// Append one [`Thread`] feature per thread placed in the part rooted at `root` to
 /// `component` (after every body feature), and a `W0914` per thread that keeps its plain
-/// cylinder / bore.
+/// cylinder / bore. A thread whose cylinder / bore the part does not have — its builder is in
+/// the part's tree, but a later cut or intersect took it away (a part split in two halves:
+/// each hole is in one of them) — is not this part's, and gets no feature here
+/// ([`in_part`]).
 pub(crate) fn add_thread_features<B: GeometryBackend>(
     cx: &mut LowerCx<'_, B>,
     component: ComponentId,
     root: ShapeId,
 ) {
     let design = cx.design();
-    let (placed, untraced) = placed_threads(design, root);
+    let (mut placed, untraced) = placed_threads(design, root);
+    if !placed.is_empty() {
+        let faces = datum_core::geom::lower_shape_to(design, cx.backend, root)
+            .ok()
+            .and_then(|(h, _)| cx.backend.describe_brep(h).ok())
+            .map(|brep| cylinders(&brep));
+        // Unknown (the part did not lower): every thread stays; the target's check names one
+        // it does not find.
+        if let Some(faces) = faces {
+            placed.retain(|(k, frame)| in_part(&design.threads[*k], frame, &faces));
+        }
+    }
     for (n, (k, frame)) in placed.iter().enumerate() {
         let t = &design.threads[*k];
         let r = datum_core::printed_thread::radii_of(
@@ -200,4 +214,95 @@ pub(crate) fn add_thread_features<B: GeometryBackend>(
             .with_code("W0914"),
         );
     }
+}
+
+/// One cylindrical face of a part: its radius, axis point and unit axis, and the positions of
+/// its vertices (mm).
+struct Cylinder {
+    radius: f64,
+    origin: [f64; 3],
+    axis: [f64; 3],
+    vertices: Vec<[f64; 3]>,
+}
+
+/// Every cylindrical face of `brep`.
+fn cylinders(brep: &datum_core::geom::BrepDesc) -> Vec<Cylinder> {
+    use datum_core::geom::BrepSurface;
+    brep.faces
+        .iter()
+        .filter_map(|f| match &f.surface {
+            BrepSurface::Cylinder { frame, radius } => {
+                let vertices = f
+                    .loops
+                    .iter()
+                    .flat_map(|l| &l.coedges)
+                    .filter_map(|c| brep.edges.get(c.edge))
+                    .flat_map(|e| [e.start, e.end])
+                    .filter_map(|v| brep.vertices.get(v).map(|v| v.point))
+                    .collect();
+                Some(Cylinder {
+                    radius: *radius,
+                    origin: frame.origin,
+                    axis: frame.z,
+                    vertices,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the part has the plain cylinder / bore of thread `t` placed at `frame`: a
+/// cylindrical face of its radius on its axis that overlaps its thread zone — the face the
+/// target's thread feature goes on, found by the same test the Fusion script makes
+/// (`thread` in the prelude: radius within 1e-4 mm, axis parallel within 1e-6, on the axis
+/// within 1e-4 mm, a zone of `-pitch ..= length` for a hole, `0 ..= length` for a screw).
+fn in_part(t: &datum_core::ir::ThreadFeature, frame: &Transform, faces: &[Cylinder]) -> bool {
+    let r = datum_core::printed_thread::radii_of(
+        datum_core::printed_thread::feature_kind(t),
+        datum_core::printed_thread::Basis::Iso,
+        t.d,
+        t.pitch,
+    );
+    let radius = if t.kind == ThreadKind::Hole {
+        r.bottom
+    } else {
+        r.major
+    };
+    let (lo, hi) = if t.kind == ThreadKind::Hole {
+        (-t.pitch, t.length)
+    } else {
+        (0.0, t.length)
+    };
+    let o = frame.apply([0.0, 0.0, 0.0]);
+    let z = frame.z_axis();
+    let n = z.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let a = z.map(|v| v / n);
+    let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let sub = |p: [f64; 3], q: [f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    faces.iter().any(|f| {
+        if (f.radius - radius).abs() > 1e-4 {
+            return false;
+        }
+        let u = f.axis;
+        let cross = [
+            u[1] * a[2] - u[2] * a[1],
+            u[2] * a[0] - u[0] * a[2],
+            u[0] * a[1] - u[1] * a[0],
+        ];
+        if dot(cross, cross).sqrt() > 1e-6 {
+            return false;
+        }
+        let q = sub(f.origin, o);
+        let t = dot(q, a);
+        let off = sub(q, a.map(|v| v * t));
+        if dot(off, off).sqrt() > 1e-4 {
+            return false;
+        }
+        let along = f.vertices.iter().map(|p| dot(sub(*p, o), a));
+        let (t0, t1) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), s| {
+            (a.min(s), b.max(s))
+        });
+        t1.min(hi) - t0.max(lo) > 1e-9
+    })
 }
