@@ -2244,6 +2244,7 @@ fn funnel(mouth: Length = 120mm, wall: Length = 3mm, pin: Length = 8mm) -> Part 
     provide(ring.inner, Bore { d: 8mm, fit: H7 });
     let p = pin_of(pin);
     connect(ring.inner, p.outer);
+    let _taper = 1mm / (mouth - 170mm);
     return assembly(ring, p);
 }
 ",
@@ -2275,6 +2276,20 @@ fn funnel(mouth: Length = 120mm, wall: Length = 3mm, pin: Length = 8mm) -> Part 
         assert!(rejected.stdout.is_empty(), "{set}: no OK line");
         assert!(!out.exists(), "{set}: nothing is written");
     }
+
+    // Value: protects=a value the part's body cannot evaluate is refused with the evaluator's own
+    // code, nothing written; fails_when=the evaluation-error guard in write_wrapper is dropped
+    // or its errors filtered out; why_new=no configure test reached that branch; seam=none;
+    // no_claim=the panel path (serve::tests::params covers its Save separately)
+    let unevaluable = configure("mouth=170mm");
+    let stderr = String::from_utf8_lossy(&unevaluable.stderr);
+    assert_eq!(unevaluable.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("E0305") && stderr.contains("funnel.datum:15:"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("failed to evaluate"), "{stderr}");
+    assert!(!out.exists(), "an unevaluable value writes nothing");
 
     // A value the part accepts is written, and a rejected one leaves that wrapper alone.
     let accepted = configure("mouth=150mm");
