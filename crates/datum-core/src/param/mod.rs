@@ -867,7 +867,8 @@ pub fn compile_parametric_calibrated(
             out.diagnostics = parsed.diagnostics;
             (parsed.program, Vec::new())
         }
-        CompileInput::Path(path) => {
+        // The calibration of a parametric compile is its own argument.
+        CompileInput::Path(path) | CompileInput::CalibratedPath(path, _) => {
             let loaded = crate::module::load(path);
             out.source = loaded.source;
             out.files = loaded.files;

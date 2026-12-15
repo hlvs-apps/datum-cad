@@ -518,6 +518,9 @@ pub enum CompileInput<'a> {
     Source(&'a str),
     /// A module entry on disk — a `.datum` file or a module directory.
     Path(&'a Path),
+    /// A module entry on disk built with its printer calibration (LANGUAGE.md §11.4), as
+    /// `datum build` builds it: what `datum optimize` recompiles.
+    CalibratedPath(&'a Path, &'a crate::calibration::Calibration),
 }
 
 impl<'a> CompileInput<'a> {
@@ -527,6 +530,9 @@ impl<'a> CompileInput<'a> {
         match self {
             CompileInput::Source(s) => compile_with_overrides(s, overrides),
             CompileInput::Path(p) => compile_path_with_overrides(p, overrides),
+            CompileInput::CalibratedPath(p, calibration) => {
+                compile_path_up_to_calibrated(p, Phase::Check, overrides, calibration)
+            }
         }
     }
 }

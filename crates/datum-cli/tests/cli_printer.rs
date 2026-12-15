@@ -143,3 +143,38 @@ fn configure_builds_with_the_calibration() {
     assert_eq!(code, Some(0), "{out}\n{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=`datum optimize` recompiles every probe with the calibration (a part on a
+// printer of the file is feasible, as `datum build` builds it); fails_when=optimize compiles
+// uncalibrated and every probe of such a part is E0713; why_new=review of PR #36 found
+// optimize was the one command left uncalibrated; seam=CLI run_optimize →
+// pipeline::CompileInput::CalibratedPath; no_claim=the optimum itself (optimize tests).
+#[test]
+fn optimize_builds_with_the_calibration() {
+    let dir = scratch("optimize");
+    write(&dir, "datum-printer.toml", PRINTERS);
+    write(
+        &dir,
+        "nut.datum",
+        "fn main() {\n    process fdm;\n    emit nut(20mm);\n}\nfn nut(w: Length = 20mm) -> \
+         Solid {\n    let n = cut(box(w, w, 12mm), move(printed_thread_hole(8mm, 1.25mm, \
+         14mm), w / 2, w / 2, -1mm));\n    n.process = fdm { printer: alt };\n    \
+         return n;\n}\n",
+    );
+    let (code, out, err) = run(
+        &dir,
+        &[
+            "optimize",
+            "nut.datum",
+            "--var",
+            "w",
+            "--range",
+            "16..30",
+            "--minimize",
+            "param",
+        ],
+    );
+    assert!(!err.contains("[E0713]"), "{out}\n{err}");
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

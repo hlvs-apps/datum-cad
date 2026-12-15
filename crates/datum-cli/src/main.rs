@@ -4971,7 +4971,20 @@ fn run_optimize(
     // The optimizer recompiles the WHOLE input each probe; a `.datum` file and a
     // module directory both lower through the same path-aware pipeline, so we hand
     // it the entry path (file OR directory) rather than a pre-read source string.
-    let input = CompileInput::Path(file);
+    // Every probe is built with the printer calibration, as `datum build` builds the design.
+    let printers = load_calibration(file);
+    if printers.has_errors() {
+        eprint!(
+            "{}",
+            render_all_mapped(&printers.diagnostics, &printers.source_map())
+        );
+        eprintln!(
+            "error: `{}` rejected: its printer calibration is broken",
+            file.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    let input = CompileInput::CalibratedPath(file, &printers.calibration);
 
     // MATERIAL SELECTION mode: `--material <budget grams>`.
     if let Some(budget) = material_budget {
