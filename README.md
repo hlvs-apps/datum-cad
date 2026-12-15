@@ -63,6 +63,10 @@ cargo run -p datum-cli -- assembly examples/bolted_assembly
 cargo run -p datum-cli -- check examples/bad_module.datum
 cargo run -p datum-cli -- check examples/bad_fit.datum
 
+# Try a part's arguments in the browser (Save writes tuned.gen.datum, Ctrl+C ends it):
+mkdir -p /tmp/hinge && cp examples/cabinet_hinge_mount.datum /tmp/hinge/
+cargo run -p datum-cli -- configure /tmp/hinge/cabinet_hinge_mount.datum -o /tmp/hinge/tuned.gen.datum
+
 # Run all tests:
 cargo test
 ```
@@ -73,6 +77,85 @@ cargo test
 > sibling files see each other with no `import`. Single-file examples
 > (`examples/bushing.datum`) are self-contained modules passed as the file.
 
+### The viewer
+
+`datum` contains a 3D viewer that runs in the browser, for working on a design together with an
+AI agent. You click a part, a bore or a single face, write "make this 2 mm bigger", and the agent
+gets your words together with the source line that made what you clicked. It edits the source,
+builds again, and the page shows the result. You can also hide parts, cut the model open and
+measure exactly, from any point to any other. The viewer never changes source itself.
+
+| To | Mouse | Touchpad |
+| --- | --- | --- |
+| turn the model | drag with the right button | two fingers pressed and dragged, or Shift and two fingers |
+| move it | drag with the middle button, or Shift and drag | two fingers |
+| zoom to the pointer | wheel | pinch |
+| move the cut (S opens one) | drag its arrow, with Shift finely | the same |
+| go one step back (deselect, stop measuring, put a dragged cut back) | Esc or Backspace | the same |
+| fill the screen | the button with the two arrows, or Shift + F | the same |
+| see the model only, without panels and bars | the button beside it, or O | the same |
+| show or hide the parts, the details | P, D | the same |
+
+Otherwise dragging with the left button alone does nothing. One finger on a touch screen turns the model.
+
+**Measuring** (M) works as `Distance` does in Rhino: click a point, then another one. The line and
+its length follow the pointer, and between the two clicks you can turn, move and zoom.
+
+| While measuring | |
+| --- | --- |
+| the pointer near a corner, an edge, a circle | snaps to it: End, Mid, Center, Quad, Int, Perp, Tan, Edge, each with a switch. Center also from the rim and from the wall of a bore |
+| on a face or a cut surface | the point right under the pointer |
+| beside the model | the point on the grid. The grid takes the plane that faces you best (or Top, Front, Right, …), and can be put through a point or on a face |
+| hold Alt (⌥) | no snapping |
+| hold Shift | along X, Y or Z from the last point |
+| Tab | keep the direction; a corner far away then gives only the length |
+| Ctrl + click (⌘ + click) | start on the grid and go straight up from it; the next click is the height |
+| C, A | go on from the last point and add up the lengths; an angle between three points |
+| Esc | one step back, then out. The results stay until you remove them |
+
+Every result says whether it is exact, can be copied, and can be added to your message ("make this
+10 mm"). **Things** next to **Points** measures between whole faces, edges and parts instead: the
+smallest distance, the distance of two axes, the angle of two faces.
+
+The page finds out by itself whether you scroll with a wheel or with two fingers. Where it is wrong
+(a Magic Mouse is a touchpad to macOS), say so under **View → Scrolling**.
+
+**Model only** gives the whole window to the model. The tools are small and faint until the pointer
+comes near; the parts and the details slide in over the model when the pointer rests at the left or
+right edge, and can be pinned; what you select is said on a small card; `/` opens a line to write to
+the agent, and its answers come as cards. An answer you did not read stays marked at the message
+button, and what else was said is behind the dot in the corner. It can be combined with full screen,
+in any order.
+
+**Full screen** takes away the bars of the browser and of the system, nothing else. Browsers end it
+on Esc. Where they let the page have the key, a short Esc goes one step back and holding it leaves
+full screen: Firefox from 151, Safari from 26.4, and Chrome or Edge for pages over https or from the
+same computer. In Chrome over plain http, Esc only ends full screen, and the key for a step back is
+Backspace. The list of keys in the viewer names the one that works.
+
+Chrome and a page from another machine over plain http (`--bind 0.0.0.0:8123`, see AGENTS.md):
+
+| To | Do this once | Checked |
+| --- | --- | --- |
+| have Esc work in full screen | enter the page's address (`http://10.0.0.5:8123`) at `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and enable it; Chrome then trusts this one address | Chrome 159 on Linux |
+| have a window without any browser bars | start it with `--app=http://10.0.0.5:8123/`, on a Mac `open -na "Google Chrome" --args --app=http://10.0.0.5:8123/`. The system's own full screen (F11, Ctrl + Cmd + F) then shows the viewer alone, and Esc does not end it | Chrome 159 on Linux, not on a Mac |
+| have it as an app | ⋮ → Cast, save and share → Install page as app. Over http the window keeps a bar that says "Not secure", unless the address is trusted as above | Chrome 159 on Linux |
+
+In Safari from macOS 14, File → Add to Dock makes such an app (not checked).
+
+The agent starts it. Register it once, then ask the agent to show you a design:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release -p datum-cli
+claude mcp add datum -- "$PWD/target/release/datum" mcp     # Claude Code, in this project
+codex mcp add datum -- "$PWD/target/release/datum" mcp      # Codex
+```
+
+The tools, how your messages reach the agent and what to do when something is wrong:
+[AGENTS.md → Viewer](AGENTS.md#viewer). Without an agent, `datum configure` opens the same
+viewer with a panel to try the arguments of one part.
+
 ### The CLI (`datum`)
 
 Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
@@ -82,10 +165,14 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | `datum check <PATH>`             | Parse, type-check, and check composition. Exit `0` accepted, `1` rejected.        |
 | `datum build <PATH> [-o <out>]`  | Full pipeline: compile + OCCT build + obligation discharge. With `-o` it writes STL, STEP, or a cutter SVG or DXF for a single laser-cut plate. With no `-o` it behaves like `check`. Exit `3` if an obligation could not be MEASURED (indeterminate). With a single `emit`, `-o` exports the EMITTED shape; with multiple `emit`s, `-o` is a usage error (exit `2`) — disambiguate. |
 | `datum verify <PATH>`            | Compile and discharge obligations against built geometry (no export). Nonzero if any obligation hard-FAILs; exit `3` if any obligation could not be MEASURED (indeterminate). |
-| `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, and fastener tool-accessibility. Exit `1` on a loose/colliding/obstructed part or no insertion order; exit `3` if a collision / accessibility / insertion result could not be MEASURED (indeterminate). |
+| `datum assembly <PATH>`          | Solve the connector graph: assembly instructions, no-loose-parts, collision, fastener tool-accessibility, and a collision-free insertion order (when no part leaves along a mate axis, a bounded search for a path with turns). Exit `1` on a loose/colliding/obstructed part or no insertion order; exit `3` if a collision / accessibility / insertion result could not be MEASURED (indeterminate). |
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
 | `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts and springs — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
 | `datum inspect <PATH>`           | Measure a `.step` / `.stp` / `.stl` file or a design's built deliverables: per-body volume, box, topology; `--section` curves, `--ray` crossings, `--thread` fits (pitch, diameters, matching ISO 68-1 profile) and screw / hole pairs (flank gap, axial play, engagement). See `AGENTS.md`. |
+| `datum draw <PATH> -o <out>`     | Engineering drawing as `.svg` / `.pdf` / `.png`: four views with overall dimensions, `--section <axis>=<offset>` for cut views, `--color` for shaded ones. `--color-by part\|feature` (`.png`) instead paints every part or construction step in one flat, named colour and says which is what (`--legend <json>` for data). |
+| `datum lookup <PATH> --at x,y,z`  | What lies at a point: the part, the construction step that made the surface, its source line and call chain, the exact surface (`--json` for data). |
+| `datum configure <PATH> -o <out.gen.datum>` | Try the arguments of a part function in the browser and save them as a wrapper function. `--headless` writes the wrapper from `--set name=value` alone, `--render <dir>` writes pictures of the part and its dimensioned plans. |
+| `datum mcp`                      | The viewer for an AI agent: an MCP server its client starts. See [AGENTS.md → Viewer](AGENTS.md#viewer). |
 | `datum export <PATH> -o <dir>`   | Write one `<part>.step` + `<part>.stl` per fabricated part into a directory, plus SVG and DXF for each laser-cut plate, plus one `<deliverable>.3mf` per deliverable holding all its 3-D printed parts (in print orientation, one build item per copy) for the slicer to arrange. With `--target fusion [--fn <part>] [--set name=value]… [--part <name>] [--strict] [--no-references]` it is instead a **parametric** export to Autodesk Fusion: a TypeScript script (`<design>.fusion.ts`, plus `<design>.fusion.params.ts`) that rebuilds the design with its parameters as Fusion user parameters, assemblies as components placed by joints (`--no-references` leaves playing fields and other environment geometry out). Joint proofs, spring proofs and obligations run before anything is written. `datum fusion-push <design>.fusion.ts [--project <name>]` then runs it in cloud Fusion over the Fusion MCP server and saves it into a project. See [`docs/targets/FUSION.md`](docs/targets/FUSION.md). |
 | `datum names list\|register\|rename\|retire\|rebind\|csv\|backfill <PATH> …` | Part names (`part.name = "…";`) and the project's name registry `datum-names.toml`: list the named parts, register new names, rename / retire / rebind one, write the part list as CSV for Excel (`csv`) or record a known registry date (`backfill`). The naming convention lives in `datum.toml`. See [`LANGUAGE.md` §7.5](LANGUAGE.md#75-part-names-the-project-file-and-the-name-registry). |
 | `datum lex <PATH>`               | Print the token stream (front-end debugging).                                         |
@@ -209,10 +296,13 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     pipeline.rs process.rs   end-to-end driver + process annotations
   (src/ unit tests)          541 unit tests across the modules above
   tests/integration.rs       55 end-to-end integration tests
-crates/datum-cli/     binary `datum`: CLI driver
+crates/datum-cli/     binary `datum`: CLI driver, viewer server and MCP server (src/serve/, src/mcp/)
   tests/cli_build.rs         49 CLI pipeline tests
+crates/datum-view/    the viewer: an egui + wgpu app, compiled to wasm and embedded in `datum`
+crates/datum-view-proto/  what the viewer and its server say to each other
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   tests/                     82 discharge, export, optimize, assembly tests
+crates/datum-param/   parametric export to other CAD programs (Autodesk Fusion)
 crates/datum-fem/     Gmsh meshing and print-aware structural analysis with FieldCraft
 crates/datum-cudss/   optional NVIDIA cuDSS acceleration for structural solves
 examples/             37 example programs (33 single-file + 4 directory modules; 39 .datum files)
@@ -229,6 +319,13 @@ for shaded renders (`draw --color`, robot-plan sheets). OCCT's
 renderer is GLX, so with no `DISPLAY` datum starts a private Xvfb by itself (no `xvfb-run`
 needed; without Xvfb those renders are `E0471`). `datum-core` builds with zero OCCT — the
 geometry kernel stays behind a trait.
+
+The browser viewer is compiled along with `datum` and needs Rust's wasm target, which makes the
+first build take longer:
+
+```sh
+rustup target add wasm32-unknown-unknown
+```
 
 - **Ubuntu 26.04** (OCCT 7.9.2 from apt — found automatically under `/usr`):
   `sudo apt install 'libocct-*-dev' libgmsh-dev xvfb`
@@ -264,6 +361,7 @@ contains prototype reproduction instructions for datum revision `a7f6105`.
 cargo build --workspace
 cargo test --workspace     # headless is fine: datum starts its own Xvfb for the renders
 cargo clippy --all-targets -- -D warnings
+cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
 ```
 
 [`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile) is an

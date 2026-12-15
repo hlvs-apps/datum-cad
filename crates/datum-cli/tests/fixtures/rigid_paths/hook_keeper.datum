@@ -1,0 +1,35 @@
+// A wall keeps the hooks' keeper from leaving along its pins; sideways it is free.
+struct Seat { d: Length }
+
+fn spring_fixture(keeper_d: Length = 34mm) -> Part {
+    // The bearing points are at Z=0 and Z=45. The pins run along +Y.
+    let pin = rotate(cylinder(13.2mm, 22mm, datum_z()), 1, 0, 0, -90deg);
+    let a_pin = move(pin, 0mm, -11mm, 6.6mm);
+    let b_pin = move(pin, 0mm, -11mm, 38.4mm);
+    let pad = rotate(cylinder(34mm, 3mm, datum_z()), 1, 0, 0, -90deg);
+    let back_a = move(pad, 0mm, -14mm, 6.6mm);
+    let back_b = move(pad, 0mm, -14mm, 38.4mm);
+    let back = fuse(box(3mm, 3mm, 45mm), move(box(2mm, 3mm, 45mm), -1mm, 0mm, 0mm));
+    let bridge = move(back, 0mm, -14mm, 0mm);
+    let foot = move(box(10mm, 3mm, 12mm), -5mm, -14mm, -16mm);
+    let arm = move(box(10mm, 40mm, 4mm), -5mm, -14mm, -16mm);
+    let window = move(rotate(cylinder(16mm, 8mm, datum_z()), 1, 0, 0, -90deg), 0mm, 21mm, 38.4mm);
+    let wall = cut(move(box(40mm, 2mm, 76mm), -20mm, 24mm, -16mm), window);
+    let base = fuse(fuse(back_a, back_b, bridge), a_pin, foot, arm, wall);
+    let front_pad = rotate(cylinder(keeper_d, 3mm, datum_z()), 1, 0, 0, -90deg);
+    let keeper = fuse(move(front_pad, 0mm, 0mm, 6.6mm), move(front_pad, 0mm, 0mm, 38.4mm), back);
+    let m = rotate(cylinder(1mm, 1mm, datum_z()), 1, 0, 0, -90deg);
+    glue(provide(base.pin_mount, Seat { d: 1mm }, move(m, 0mm, -11mm, 38.4mm)),
+         provide(b_pin.back, Seat { d: 1mm }, move(m, 0mm, -11mm, 38.4mm)));
+    glue(provide(base.keeper_mount, Seat { d: 1mm }, move(m, 0mm, 11mm, 6.6mm)),
+         provide(keeper.mount, Seat { d: 1mm }, move(m, 0mm, 0mm, 6.6mm)));
+    let bearing = cylinder(13.2mm, 1mm, datum_z());
+    let a = provide(base.pin_a, Seat { d: 13.2mm }, bearing);
+    let b = provide(b_pin.pin_b, Seat { d: 13.2mm }, move(bearing, 0mm, 0mm, 45mm));
+    let pull = extension_spring(2mm, 16mm, 6, 10N, 4mm, spring_wire_dh);
+    let bias = spring(a, b, pull);
+    obligation(spring_force(bias) >= 28N, fdm);
+    return assembly(base, b_pin, keeper);
+}
+
+fn main() { process fdm; emit spring_fixture(); }

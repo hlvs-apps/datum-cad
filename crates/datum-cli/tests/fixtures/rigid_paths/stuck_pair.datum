@@ -1,0 +1,19 @@
+// `key` goes up, then out at +X. Its tab hangs before the window `small` leaves by.
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let body = move(box(24mm, 17mm, 36mm), -7mm, -7mm, -10mm);
+    let low = move(box(8mm, 10mm, 24.5mm), -4mm, -4mm, -6.5mm);
+    let mid = move(box(30mm, 10mm, 14.5mm), -4mm, -4mm, 10mm);
+    let window = move(box(5.6mm, 10mm, 5mm), -2.8mm, 4mm, -6.5mm);
+    let frame = cut(cut(cut(body, low), mid), window);
+    let cube = move(box(6.5mm, 6.5mm, 6.5mm), -3.25mm, -3.25mm, 0.5mm);
+    let tab = move(box(4mm, 1mm, 6mm), -2mm, 4.5mm, -5mm);
+    let arm = move(box(4mm, 2.5mm, 1mm), -2mm, 3mm, 0.5mm);
+    let key = fuse(cube, tab, arm);
+    let small = move(box(5mm, 5mm, 4mm), -2.5mm, -2.5mm, -6mm);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    glue(provide(frame.seat, Seat { d: 1mm }, marker), provide(key.seat, Seat { d: 1mm }, marker));
+    glue(provide(frame.seat2, Seat { d: 1mm }, marker), provide(small.seat, Seat { d: 1mm }, marker));
+    emit assembly(frame, small, key);
+}

@@ -1444,6 +1444,8 @@ option (`` [E0792] Error: `part.stl` body 2 `part #2`: --ray 0,0,0:1,0,0: … ``
 stdout marks the place `not measured (E0792)` and goes on; the exit is `3`. **Not a source bug.**
 **Fix:** check the geometry file (repair or drop the degenerate facets), or measure the body
 with another option; select the bodies that can be measured with `--body`.
+`datum lookup` reports it the same way when the kernel cannot tell the distance from the point to a
+surface: nothing on stdout, exit `3`.
 
 #### W0770 — radial play below the running clearance (warning)
 A pivot's / slide's bore is larger than its pin / guide by less than twice the process
@@ -2987,8 +2989,12 @@ datum's moves, not a proof that no person could assemble the design.
 The CARRY is datum's move for such a closing member: it is held one stroke short of its
 place with its coils standing relaxed under it; each guide goes in through it and its coil
 until the guide's stop (a shoulder, a head) meets it; then all of them go home together
-through the closing stroke, the coils compressing on the guides. A closing member with parts
-fastened to it goes in as that pre-assembled group. The carry is refused, with a witness and
+through the closing stroke, the coils compressing on the guides. The closing member and
+each guide can bring their own pre-assembled group. The search verifies the bench assembly
+and sweeps the groups and their hardware. For a full coaxial lead-in up to 45° from the
+guide axis, datum can verify a centered carry. The instructions require keeping the coils
+within 0.1 mm radially of their axes and the sweep checks the widened coil envelopes.
+The carry is refused, with a witness and
 so NO-ORDER, only when a guide is too short to reach into the coil's turns at the start of the
 stroke ("… short of spring #N's active turns …: the loaded turns there would ride on no
 guide"). Everything else it cannot prove leaves it unproven (`W0832`, INDETERMINATE), with the
@@ -3007,8 +3013,8 @@ recess centring the coil's end); any other face of a guide toward the first seat
 loaded turns (a key, a flat, a polygon or cone section, an off-axis collar); a sweep of the
 carry not certified clear (including a guide threading past hardware the closing member's
 group carries in); and a carry open to the closing member but not tried in a state ("the carry
-of … is not tried here: …": guides fastened to each other, hardware on a guide or between the
-closing member's group and a part outside it, a relaxed leaf standing, no hold). Continuing the wider section past the loaded turns removes the
+of … is not tried here: …": hardware between units or between a unit and a stationary
+member, a relaxed leaf standing, no hold). Continuing the wider section past the loaded turns removes the
 shoulder reason. The finished-state guide
 rule (active turns within t/2 of radial play, E0837) is not asked of the stroke: what the
 carry needs there is CAPTIVITY, guide material inside the coil's bore over every wire
@@ -3188,10 +3194,18 @@ Other mounting orders can remain open for verification. Environment geometry
 as the rigid order search does — unless a moving part carries it (`attach`) or a spring
 bears on it.
 
-The search also withdraws a turning screw first only as far as its thread needs
-(plus 1 mm) and then sideways, takes a group of parts fastened only to each other
-out as one unit (put together on its own, then inserted whole, with the bolts and panel
-nuts fastening it swept along), and lets one closing
+For a turning screw, the search can back it out until its thread clears (plus 1 mm),
+then exit sideways. When translations fail, it also searches for a tilted exit and
+checks clearance continuously against the full solids after disengagement. The
+mounting instructions give the poses to follow in reverse. A part witnessed blocking
+a spring carry and the fasteners holding it are tried earlier in the backward search.
+When the cheaper candidates stall, a bounded search translates and rotates a single part or
+a pre-assembled group in three dimensions, and the mounting instructions list the verified
+poses. It only adds ways in: when it finds none, the stall it started from is reported
+unchanged.
+The search takes a group of parts fastened only to each other out as one unit (put together
+on its own, then inserted whole, with the bolts and panel nuts fastening it swept along), and
+lets one closing
 member of a printed coil or strip be HELD until the parts that take its push are in:
 every `slide` / `rail` of it runs along the push, sits at its end stop, is measured
 engaged on its finished guide, ends on a part fastened to the first seat, and together
@@ -3208,15 +3222,40 @@ place … Push `rod1` in … until its stop meets `lid`. Then push … together 
 W0832 names a carry that is not proven (the full list is under `E0840`): a guide that touches
 the closing member but is no measured end stop of it or that it is not measured bearing on, a
 bore guide, a guide section ending inside the loaded turns in a lead-in datum does
-not measure, a coil not kept captive, a carry not tried in a state (guides fastened to each
-other, hardware on a guide, a relaxed leaf standing), a carry stroke or approach that collides
+not measure, a coil not kept captive, a carrier group with an unverified bench assembly,
+a carry not tried in a state (hardware outside a unit, a relaxed leaf standing), a carry
+stroke or approach that collides
 ("the carry stroke of … collides with …"), or a coil envelope met while the parts move. W0832 also names a hold that
 breaks these rules ("more than 1 closing member would have to be held at once", "printed
 coil guide must be fixed to the first seat when the held closing member is released").
 
+A deliverable emitted OFF its end stops (a yoke lifted to check the clearances there) is not
+judged in that pose alone. When the search finds no order there, datum looks for the pose it is
+put together in, one `slide` / `rail` with an `at` away:
+
+- another `emit` of the same machine: the same parts made the same way, the same joints at the
+  same places and the same springs, whose slide or rail reaches this pose inside its range.
+  Parts marked `reference(…)` may look different, since they are drawn for one pose; imported
+  parts may not;
+- else this deliverable with its own slide or rail set back to the end its springs push it to,
+  inside its range (for a printed coil that another part guides).
+
+The order is verified in that pose and the report says so ("put together as emitted pose #1, the
+same machine, …; then #1 moves 1 mm down (−Z) along its guides into this pose"; poses are numbered
+like the report's `Springs in emitted pose #N` lines, in `emit` order without purchased parts).
+The motion check of that pose sweeps the move, so a collision there still fails the run. It meets
+the reference parts as that pose draws them. When this pose draws one differently and its own
+slide range does not cover the move, the report names it ("NOT checked on the way: the reference
+geometry #4, …"): look at that part yourself.
+
+A W0832 that says a guide "does not touch" the closing member of a pose off its stops means
+neither pose was found or proven: the slide's range may end before the stops, as it does in a
+pose whose reference geometry is drawn for one height.
+
 **Fix:** provide a straight coaxial entry and enough room for the relaxed coil,
 and secure the closing member before releasing the preload hold — or, for a held
-closing member, give it end stops that bear on it in the finished pose. For a supported axial
+closing member, give it end stops that bear on it in the finished pose. For a pose off its stops,
+let the slide's range reach them, or `emit` the machine resting on them in the same program. For a supported axial
 carriage, provide a bonded stop with a finished contact face at the opening end of
 the rail and install it while holding preload. Hook-on requires a common removable keeper
 and an unobstructed slide. Strip and O-ring closure require a straight axial path. A
@@ -3336,9 +3375,9 @@ disambiguation.
 
 | code | meaning in **check** | meaning in **geom-lower** / **CLI export** |
 |---|---|---|
-| E0400 | `shape #a references non-existent shape #b` (dangling ref) | `no geometry to build: the design produced no solid shape` |
+| E0400 | `shape #a references non-existent shape #b` (dangling ref) | `no geometry to build: the design produced no solid shape`; (parameter panel) `` `f` builds no solid to show `` |
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
-| E0402 | `requirement `X` does not hold` (a `require(...)` is false) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
+| E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure` and the parameter panel say `requirement does not hold: X` | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
 | E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify` | a gear has `< 1` tooth / module or width `<= 0` / pressure angle not in (0°, 85°) / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B` | `bore_hole's blank is a construction datum, not a solid` |
@@ -3728,6 +3767,10 @@ disambiguation.
   `DATUM_XVFB` at an Xvfb executable, or set `DISPLAY` — or drop `--color` to emit the wireframe line
   drawing. (macOS renders through its own OpenGL and needs neither `DISPLAY` nor Xvfb; there the message
   names the GL failure itself.)
+  Also, in the viewer and in `datum draw --color-by`: **`` `<part>` cannot be shown: … ``** — the part was
+  built, but the kernel could not mesh it, so the picture is without it. A warning as long as anything else
+  is shown. **Fix:** change the step that made the bad faces (often a fillet almost as big as the part is
+  thick).
 - **`E0484` (draw): a `--section` plane cannot produce a section view.** Fired by `datum draw --section
   <axis>=<offset>` (localized at the drawn part's `emit`), never a blank or silently-wrong view, when the plane
   `p[axis] = offset` (a) lies **outside** — or exactly on the boundary of — the part's measured extent along
@@ -3739,7 +3782,8 @@ disambiguation.
   (each is outside the part, also on a face, or cuts nothing) is it `E0484`, listing every plane tried and
   why. More than 8 sections on one sheet is also `E0484` from the API (the CLI rejects it earlier as a usage
   error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an offset strictly
-  inside the extent and clearly inside the material, or move it onto a body.
+  inside the extent and clearly inside the material, or move it onto a body. `datum draw --color-by` gives
+  `E0484` too, exit `1` and without a source line, when its one `--section` plane misses the whole design.
 - **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
@@ -3747,13 +3791,13 @@ disambiguation.
   never a plan built on an impossible pose (distinct from the unmeasurable `E0481` Indeterminate). **Fix:** the
   imported bodies are modeled overlapping — separate them into their true mounted (touching, not overlapping)
   poses before inferring, or fix the source geometry so the assembled state has only surface contact.
-- **`E0473`/`E0474`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479`/`E0491` (configure): usage errors of `datum configure` (exit `2`).** These
-  are CLI-side invocation errors (like the `draw` extension guard), reported before any window opens — the
+- **`E0473`/`E0474`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479`/`E0491` (configure): usage errors of `datum configure` (exit `2`, only `E0476` exit `1`).** These
+  are CLI-side invocation errors (like the `draw` extension guard), reported before the viewer starts — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
   determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` names a user function (local or `alias::name`). **`E0475`**:
   the chosen function has a parameter that is not a number of a **named dimension** (`Length`, `Angle`,
   `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
-  `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the GUI
+  `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the parameter panel
   cannot tune. `configure` pins **every** argument to a value, so such a parameter makes the function
   non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
   Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
@@ -3765,9 +3809,9 @@ disambiguation.
   e.g. `--set f=20mm` for a `Force` reports ``error: [E0477] `f` is a Force — use N or kN (got `mm`)``. **`E0478`**: a
   **required** parameter (one with **no default** at all — not a derived default, which computes itself) has no
   value at generate time, so the wrapper would have nothing to write for it (the old silent-`0mm` hole).
-  **Fix:** pass `--set <name>=<value>` or set it in the GUI. For example, a part `fn tiny(w: Length) -> Solid`
+  **Fix:** pass `--set <name>=<value>` or set it in the parameter panel. For example, a part `fn tiny(w: Length) -> Solid`
   with no default for `w`, run headless with no `--set`, reports
-  `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the GUI`.
+  `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the parameter panel`.
   **`E0474`**: a STRUCT parameter or module `context` (LANGUAGE.md §3.7) is tunable only through
   its default CONSTRUCTOR call — `c: Cfg = cfg()` with `pub fn cfg(tb: Length = 3mm, …) -> Cfg` —
   flattened into one row per constructor parameter (`c.tb`); `E0474` names why this one cannot:
@@ -3780,13 +3824,22 @@ disambiguation.
   named dimension (`b: Solid`, a list, a struct) — message `` `c.b` cannot be a parameter: the
   constructor `mk` of `c` takes `b: Solid` … ``. **Fix:** build that value INSIDE the constructor
   from number parameters. (Both are configure / export usage errors, exit `2`.)
-  **`E0479`**: the file at `-o` already exists and is **not** one of our generated wrappers (it lacks the
-  `// GENERATED by \`datum configure\`` header, or does not re-parse to the deterministic
-  `fn <part>_configured()` shape) — opening the GUI would let a Save clobber a hand-written file (and
-  `--headless -o <file>` would clobber it directly, e.g. the input source), so `configure`
-  refuses and asks for a different `-o`. (An existing *generated* wrapper is instead re-read to re-seed the GUI's
-  pins, so a returning user's tuned values survive.) **Fix:** point `-o` at a fresh path or the previously-generated
-  wrapper. **Fix (all):** correct the invocation; none of these is a source bug. (A generated wrapper that fails to
+  **`E0479`**: the file at `-o` already exists and holds what a Save in the panel (or `--headless`) would
+  destroy, so `configure` refuses and leaves it as it is. Either it is **not** one of our generated wrappers: it
+  does not open with the ``// GENERATED by `datum configure` `` header, or it holds anything `configure` would not
+  have written, such as a parameter of the wrapper, a comment, a second function, or a value that is not a plain
+  number (another number is fine, it is taken over). Or it is the wrapper of **another function that is still
+  there**, in this design, in another one of the same folder or in one beside the file at `-o`: the file is the
+  only record of that function's values. The message names the function. It is refused too when the function **may**
+  still be there, and the message says why: a design in one of the two folders has errors, or no design lies beside
+  the file. (The existing wrapper of the *same* function is instead re-read to
+  re-seed the panel's pins, so a returning user's tuned values survive. An edit of the source never blocks: values
+  the part has no parameter for any more are dropped with a note, and the wrapper of a function that is certainly
+  gone, one that was renamed for example, is replaced with a note. While the wrapper of another function is in the way the
+  viewer still shows the part; only Save is refused, and the panel says why.) **Fix:** point `-o` at a fresh path or the previously-generated
+  wrapper, or rename or move the file that is in the way. **Fix (all):** correct the invocation; none of these is a source bug. (While the viewer is open, a
+  part function that is renamed or gets an untunable parameter is an edit like any other: the build is rejected with
+  `E0473` / `E0475` / `E0474` / `E0491`, and the last good one stays on screen. A generated wrapper that fails to
   *recompile* for a genuine source reason surfaces the normal source E-code, exit `1`, with the file kept. In
   particular a parameter **default that fails to evaluate** — a divide-by-zero or unit mismatch inside a
   derived default — is that source case: it surfaces its real spanned E-code at exit `1`, not a usage code.)
@@ -4211,16 +4264,22 @@ measured failure — not a false alarm.
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
   obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
+- **`datum lookup FILE --at x,y,z`** — **0** something was found, **1** a rejected design or one that
+  emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).
+- **`datum mcp`** — **0** when its client closes the connection, **2** when it cannot start. Errors in a
+  design are in the answers of its tools, never in the exit code.
 - **`datum optimize …`** — **2** on argument-spec errors; otherwise success/failure per the search
   outcome.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
-  part function, discover its tunable args, and (headless) write a Go-style pinned wrapper.
-  **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0476` the wrapper does not
-  compile against the original, `E0477` a bad `--set`, `E0478` a **required** param with no value);
-  **1** if the source is rejected, a parameter **default fails to evaluate**, or the part fails its own
-  checks at the given values (a `require`: `E0402`, an `ensure`: `E0403`, a connection), each with its
-  real spanned E-code and no wrapper written;
-  **0** on a written wrapper. A **derived** default (one that references an earlier param) is left
+  part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
+  then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).
+  **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0477` a bad `--set`, `E0478` a **required** param with no value,
+  `E0479` a file at `-o` that is no generated wrapper, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
+  **1** if the source is rejected, a parameter **default fails to evaluate** (its real spanned E-code),
+  the part fails its own checks at the given values (a `require`: `E0402`, an `ensure`: `E0403`, a
+  connection — each with its real spanned E-code, no wrapper written),
+  the wrapper does not compile against the original (`E0476`) or, with `--render`, the part cannot be built; **0** on a written wrapper. In the viewer a build that
+  fails never ends the command: the page shows the errors and keeps the last good build. A **derived** default (one that references an earlier param) is left
   live/unpinned in the wrapper unless the user pins it via `--set`, so editing a driver keeps its
   dependents following.
 

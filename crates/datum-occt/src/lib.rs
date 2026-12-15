@@ -12,6 +12,7 @@
 use std::path::Path;
 
 use datum_core::geom::memo::GeomDigest;
+use datum_core::geom::origin::{FaceHistory, OriginStore, OriginTable};
 use datum_core::geom::{
     canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox,
     BrepDesc, EdgeKey, EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend,
@@ -28,6 +29,7 @@ mod geom_cache;
 mod measure_batch;
 mod pair_batch;
 pub mod shared_meshes;
+mod viewer;
 
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
 
@@ -463,6 +465,16 @@ mod ffi {
         fn arena_truncate(self: Pin<&mut OcctCtx>, len: usize, epoch: u64) -> Result<()>;
         // Whether a mark (len, epoch) still names live shapes (no truncate released any).
         fn arena_mark_live(self: &OcctCtx, len: usize, epoch: u64) -> bool;
+        // The number of faces of a shape (its canonical face map's).
+        fn face_total(self: &OcctCtx, h: usize) -> Result<usize>;
+        // Where the faces of a shape come from (`FaceHist` in shim.h): the kind, the operand
+        // handles and (operand, face) per face.
+        fn face_history(
+            self: &OcctCtx,
+            h: usize,
+            operands: &mut Vec<usize>,
+            faces: &mut Vec<u32>,
+        ) -> Result<u8>;
         // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
         fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
@@ -601,6 +613,13 @@ mod ffi {
             bore: bool,
         ) -> Result<Vec<f64>>;
         /// READS the context only (measurement batches).
+        fn conical_spans(
+            self: &OcctCtx,
+            member: usize,
+            nominal_radius: f64,
+            bore: bool,
+        ) -> Result<Vec<f64>>;
+        /// READS the context only (measurement batches).
         fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
@@ -700,7 +719,7 @@ mod ffi {
             path: &str,
             deflection: f64,
         ) -> Result<usize>;
-        // TRIANGULATE solid `h` into an in-memory triangle mesh ("Lane A" of the GUI):
+        // TRIANGULATE solid `h` into an in-memory triangle mesh:
         // the SAME deflection-based meshing as write_stl, but the triangles come back as
         // DATA in two out-params instead of being written to an STL file. `out_positions`
         // is filled with flat [x,y,z, …] coords (mm), `out_indices` with flat
@@ -1066,7 +1085,10 @@ static STEP_PRODUCT_IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A [`ffi::ShapeBundle`] on its way between two backends' arenas
 /// ([`GeometryBackend::arena_export`] / [`GeometryBackend::arena_import`]).
-struct SendBundle(cxx::UniquePtr<ffi::ShapeBundle>);
+struct SendBundle(
+    cxx::UniquePtr<ffi::ShapeBundle>,
+    datum_core::geom::origin::MovedOrigins,
+);
 
 // SAFETY: a bundle owns its shapes exclusively. `arena_export` released them from the
 // exporting arena (whose kept memo shapes are deep copies sharing no TShape with them), so
@@ -1077,6 +1099,8 @@ unsafe impl Send for SendBundle {}
 /// A real OpenCascade geometry backend.
 pub struct OcctBackend {
     ctx: cxx::UniquePtr<ffi::OcctCtx>,
+    /// The meshes `render_ids` drew last.
+    picture_meshes: cxx::UniquePtr<viewer::PictureMeshes>,
     /// FEM configuration + the once-per-backend Gmsh lookup (W4b).
     fem: fem::FemState,
     /// The P2 geometry memo (`datum_core::geom::memo`): ON unless `DATUM_GEOM_MEMO=off`
@@ -1105,6 +1129,9 @@ pub struct OcctBackend {
     solid_meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::SolidsMesh>>,
     /// The designs lowered on this backend (`datum_core::geom::LoweringMemo`).
     lowering: datum_core::geom::LoweringMemo,
+    /// Which construction node each arena shape is the result of (`datum_core::geom::origin`);
+    /// the per-operation face history it is read with lives in the shim, beside the shape.
+    origins: datum_core::geom::origin::OriginStore,
     /// Whether this backend's lowerings hand independent sub-trees to worker backends
     /// (`datum_core::geom::parallel`; on unless switched off here or by
     /// `DATUM_PARALLEL_LOWERING=off`).
@@ -1538,6 +1565,7 @@ impl OcctBackend {
     pub fn new() -> Self {
         OcctBackend {
             ctx: ffi::new_ctx(),
+            picture_meshes: viewer::new_picture_meshes(),
             fem: fem::FemState::default(),
             memo: GeomMemo::from_env(),
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
@@ -1548,7 +1576,17 @@ impl OcctBackend {
             pair_memo_stats: CollisionMemoStats::default(),
             solid_meshes: std::collections::BTreeMap::new(),
             lowering: datum_core::geom::LoweringMemo::default(),
+            origins: datum_core::geom::origin::OriginStore::default(),
             parallel_lowering: true,
+        }
+    }
+
+    /// `h` is a copy of a shape whose faces `table` describes. The copy has its source's
+    /// sub-shape order, so the ordinals carry over; a table of another length is not this
+    /// shape's and is dropped (the faces' origins are then approximate).
+    fn give_origins(&mut self, h: Handle, table: std::sync::Arc<OriginTable>) {
+        if self.face_count(h).is_ok_and(|n| n == table.len()) {
+            self.origins.give(h, table);
         }
     }
 
@@ -2340,6 +2378,22 @@ fn decode_spans(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::Cylindric
             _ => Err(GeometryError::new(
                 "could not read cylindrical spring guide",
             )),
+        })
+        .collect()
+}
+
+/// The shim's flat `conical_spans` rows (9 numbers each) as spans.
+fn decode_cones(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::ConicalSpan>> {
+    spans
+        .chunks(9)
+        .map(|row| match row {
+            [r_lo, r_hi, x, y, nx, ny, nz, lo, hi] => Ok(datum_core::geom::ConicalSpan {
+                axial: [*lo, *hi],
+                radius: [*r_lo, *r_hi],
+                origin: [*x, *y, 0.0],
+                axis: [*nx, *ny, *nz],
+            }),
+            _ => Err(GeometryError::new("could not read conical spring guide")),
         })
         .collect()
 }
@@ -3599,6 +3653,7 @@ impl GeometryBackend for OcctBackend {
         self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.solid_meshes
             .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.origins.release(|h| (h.0 & 0xFFFF_FFFF) < mark.len);
         Ok(())
     }
 
@@ -3643,9 +3698,11 @@ impl GeometryBackend for OcctBackend {
         self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.solid_meshes
             .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        let handles: Vec<Handle> = handles.into_iter().map(Handle).collect();
+        let origins = self.origins.take(&handles);
         Ok((
-            datum_core::geom::ArenaBundle(Box::new(SendBundle(bundle))),
-            handles.into_iter().map(Handle).collect(),
+            datum_core::geom::ArenaBundle(Box::new(SendBundle(bundle, origins))),
+            handles,
         ))
     }
 
@@ -3656,8 +3713,11 @@ impl GeometryBackend for OcctBackend {
         let bundle = bundle.0.downcast::<SendBundle>().map_err(|_| {
             GeometryError::new("arena_import: the shapes come from another kind of backend")
         })?;
-        let handles = self.ctx.pin_mut().arena_import(bundle.0).map_err(err)?;
-        Ok(handles.into_iter().map(Handle).collect())
+        let SendBundle(shapes, origins) = *bundle;
+        let handles = self.ctx.pin_mut().arena_import(shapes).map_err(err)?;
+        let handles: Vec<Handle> = handles.into_iter().map(Handle).collect();
+        self.origins.put(origins, &handles);
+        Ok(handles)
     }
 
     fn collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
@@ -3710,8 +3770,45 @@ impl GeometryBackend for OcctBackend {
         Some(&mut self.memo)
     }
 
+    fn face_history(&mut self, h: Handle) -> FaceHistory {
+        let (mut operands, mut faces) = (Vec::new(), Vec::new());
+        let Ok(kind) = self.ctx.face_history(h.0, &mut operands, &mut faces) else {
+            return FaceHistory::Unknown;
+        };
+        // `FaceHist::Kind` in shim.h (a `Shared` one is answered as a table).
+        match (kind, operands.as_slice()) {
+            (1, _) => FaceHistory::New,
+            (2, &[of]) => FaceHistory::Same(Handle(of)),
+            (4, _) => FaceHistory::From {
+                operands: operands.into_iter().map(Handle).collect(),
+                faces: faces
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[operand, face]| (operand != u32::MAX).then_some((operand, face)))
+                    .collect(),
+            },
+            _ => FaceHistory::Unknown,
+        }
+    }
+
+    fn face_count(&mut self, h: Handle) -> GeometryResult<usize> {
+        self.ctx.face_total(h.0).map_err(err)
+    }
+
+    fn origin_store(&mut self) -> Option<&mut OriginStore> {
+        Some(&mut self.origins)
+    }
+
     fn memo_keep(&mut self, h: Handle) -> GeometryResult<MemoSlot> {
-        self.ctx.pin_mut().memo_keep(h.0).map(MemoSlot).map_err(err)
+        let slot = self
+            .ctx
+            .pin_mut()
+            .memo_keep(h.0)
+            .map(MemoSlot)
+            .map_err(err)?;
+        self.origins.keep(slot, h);
+        Ok(slot)
     }
 
     fn geom_cache_enabled(&self) -> bool {
@@ -3724,13 +3821,17 @@ impl GeometryBackend for OcctBackend {
 
     fn geom_cache_load(&mut self, key: &GeomDigest) -> Option<Handle> {
         let payload = self.geom_cache.load(key)?;
-        match self.ctx.pin_mut().brep_load(&payload) {
-            Ok(h) => Some(Handle(h)),
-            Err(_) => {
-                self.geom_cache.unread(payload.len());
-                None
+        let loaded = geom_cache::unpack_shape(&payload).and_then(|(brep, origins)| {
+            let h = self.ctx.pin_mut().brep_load(brep).ok().map(Handle)?;
+            if let Some(table) = OriginTable::from_bytes(origins) {
+                self.give_origins(h, std::sync::Arc::new(table));
             }
+            Some(h)
+        });
+        if loaded.is_none() {
+            self.geom_cache.unread(payload.len());
         }
+        loaded
     }
 
     fn compound_children(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
@@ -3742,16 +3843,23 @@ impl GeometryBackend for OcctBackend {
         // A shape that does not read back EXACTLY is refused by the shim (`brep_bytes`):
         // it is simply rebuilt every time — never served inexact.
         if let Ok(bytes) = self.ctx.pin_mut().brep_bytes(h.0) {
-            self.geom_cache.store(key, &bytes);
+            let origins = self.origins.current(h).map(|table| table.to_bytes());
+            let entry = geom_cache::pack_shape(&bytes, &origins.unwrap_or_default());
+            self.geom_cache.store(key, &entry);
         }
     }
 
     fn memo_instance(&mut self, slot: MemoSlot) -> GeometryResult<Handle> {
-        self.ctx
+        let h = self
+            .ctx
             .pin_mut()
             .memo_instance(slot.0)
             .map(Handle)
-            .map_err(err)
+            .map_err(err)?;
+        if let Some(table) = self.origins.kept(slot) {
+            self.give_origins(h, table);
+        }
+        Ok(h)
     }
 
     fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
@@ -3947,6 +4055,19 @@ impl GeometryBackend for OcctBackend {
         decode_spans(&spans)
     }
 
+    fn conical_spans(
+        &mut self,
+        member: Handle,
+        nominal_radius: f64,
+        bore: bool,
+    ) -> GeometryResult<Vec<datum_core::geom::ConicalSpan>> {
+        let spans = self
+            .ctx
+            .conical_spans(member.0, nominal_radius, bore)
+            .map_err(err)?;
+        decode_cones(&spans)
+    }
+
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.volume(h.0).map_err(err)
     }
@@ -4083,8 +4204,11 @@ impl GeometryBackend for OcctBackend {
                     else {
                         break;
                     };
-                    self.geom_cache
-                        .store(&step_product_key(other, bytes), &other_bytes[at..end]);
+                    // (An imported body has no face history: no origins go with it.)
+                    self.geom_cache.store(
+                        &step_product_key(other, bytes),
+                        &geom_cache::pack_shape(&other_bytes[at..end], &[]),
+                    );
                     at = end;
                 }
             }
@@ -4365,9 +4489,8 @@ impl GeometryBackend for OcctBackend {
         })
     }
 
-    /// Triangulate solid `h` into a [`TriMesh`] for in-process 3D preview ("Lane A" of
-    /// the `datum configure` GUI). The shim meshes the shape with the SAME deflection-
-    /// based tessellation `write_stl` uses (so the preview matches the export) and fills
+    /// Triangulate solid `h` into a [`TriMesh`]. The shim meshes the shape with the SAME
+    /// deflection-based tessellation `write_stl` uses (so it matches the STL) and fills
     /// two flat out-buffers: `positions` interleaved `[x, y, z, …]` (mm) and `indices`
     /// interleaved `[i, j, k, …]` triangle vertex indices. We reassemble them into the
     /// `[f64; 3]` / `[u32; 3]` arrays of a `TriMesh`. The shim already applies each
@@ -4418,6 +4541,71 @@ impl GeometryBackend for OcctBackend {
             positions: mesh_positions,
             tris,
         })
+    }
+
+    fn display_mesh(
+        &mut self,
+        h: Handle,
+        deflection: f64,
+    ) -> GeometryResult<datum_core::geom::display::DisplayMesh> {
+        viewer::display_mesh(&self.ctx, h.0, deflection)
+    }
+
+    fn display_meshes(
+        &mut self,
+        shapes: &[(Handle, f64)],
+    ) -> Vec<GeometryResult<datum_core::geom::display::DisplayMesh>> {
+        viewer::display_meshes(&self.ctx, shapes)
+    }
+
+    fn closest_points(
+        &mut self,
+        a: datum_core::geom::display::SubShape,
+        b: datum_core::geom::display::SubShape,
+    ) -> GeometryResult<datum_core::geom::display::ClosestPoints> {
+        viewer::closest_points(&self.ctx, a, b)
+    }
+
+    fn point_on(
+        &mut self,
+        on: datum_core::geom::display::SubShape,
+        rule: datum_core::geom::display::PointRule,
+        near: [f64; 3],
+    ) -> GeometryResult<[f64; 3]> {
+        viewer::point_on(&self.ctx, on, rule, near)
+    }
+
+    /// The exact bytes of the geometry cache (they read back to a shape with the same bytes,
+    /// or are refused), sealed with a checksum.
+    fn save_shape(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
+        let bytes = geom_cache::seal(&self.exact_brep_bytes(h)?);
+        write_atomically(path, |staged| {
+            std::fs::write(staged, &bytes)
+                .map_err(|e| GeometryError::new(format!("write {}: {e}", path.display())))
+        })
+    }
+
+    fn load_shape(&mut self, path: &Path) -> GeometryResult<Handle> {
+        let sealed = std::fs::read(path)
+            .map_err(|e| GeometryError::new(format!("read {}: {e}", path.display())))?;
+        let bytes = geom_cache::unseal(&sealed).ok_or_else(|| {
+            GeometryError::new(format!("{} is not a whole saved shape", path.display()))
+        })?;
+        self.ctx
+            .pin_mut()
+            .brep_load(&bytes)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn render_ids(
+        &mut self,
+        items: &[datum_core::geom::display::IdColored],
+        view: &datum_core::geom::display::RenderView,
+        w: u32,
+        hgt: u32,
+    ) -> GeometryResult<Vec<u8>> {
+        viewer::render_ids(&self.ctx, &self.picture_meshes, items, view, w, hgt)
     }
 }
 
@@ -4540,6 +4728,52 @@ mod tests {
         assert_ne!(shape(coarse), mesh_key(&[0u8; 32], MeshOf::Shape, coarse));
         assert_ne!(shape(coarse), mesh_key(&content, MeshOf::Solids, coarse));
         assert_ne!(shape(fine), mesh_key(&content, MeshOf::Solids, fine));
+    }
+
+    // Value: protects=a cached shape whose origin table does not have one entry per face is
+    // still served, with approximate origins instead of wrong ones; fails_when=the count is not
+    // checked after the read, or the shape is refused with its table; why_new=new entry part;
+    // seam=the private store; no_claim=a table of the right length for another shape
+    #[test]
+    fn an_origin_table_that_does_not_fit_its_shape_is_dropped() {
+        use datum_core::geom::{face_origins, lower};
+        let src = "fn main() { process fdm; emit bore_hole(cylinder(9mm, 5mm, datum_z()), \
+                   3mm, datum_z()); }";
+        let design = datum_core::pipeline::compile(src).design.expect("design");
+        let root = design.shapes.last().expect("the bored part").id;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cached = || {
+            let mut b = OcctBackend::new();
+            b.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+            b.set_geom_cache_min_build(std::time::Duration::ZERO);
+            b
+        };
+        let mut b = cached();
+        let h = lower(&design, &mut b).expect("build");
+        let built = face_origins(&design, &mut b, root, h).expect("origins");
+        assert!(built.iter().all(|o| o.exact));
+        let volume = b.volume(h).expect("volume");
+        // The same entry with the table of a shape of another face count.
+        let key = datum_core::geom::memo::shape_digests(&design)[root.0].expect("a key");
+        let payload = b.geom_cache.load(&key).expect("the stored entry");
+        let (brep, _) = geom_cache::unpack_shape(&payload).expect("an entry");
+        let brep = brep.to_vec();
+        let blank = design.shapes[root.0].inputs[0];
+        let (other, _) =
+            datum_core::geom::lower_shape_to(&design, &mut b, blank).expect("the blank");
+        face_origins(&design, &mut b, blank, other).expect("origins");
+        let table = b.origins.current(other).expect("a table").to_bytes();
+        for origins in [table, b"nonsense".to_vec()] {
+            let entry = geom_cache::pack_shape(&brep, &origins);
+            b.geom_cache.store(&key, &entry);
+            let mut again = cached();
+            let h = lower(&design, &mut again).expect("read back");
+            assert_eq!(again.geom_cache_stats().hits, 1);
+            assert_eq!(again.volume(h).expect("volume"), volume);
+            let found = face_origins(&design, &mut again, root, h).expect("origins");
+            assert_eq!(found.len(), built.len());
+            assert!(found.iter().all(|o| !o.exact && o.node() == Some(root)));
+        }
     }
 
     fn tmp(name: &str) -> std::path::PathBuf {
@@ -5438,12 +5672,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // ---- Lane A: triangulate — the in-process triangle-mesh getter for the GUI ----
+    // ---- triangulate — the in-process triangle-mesh getter ----
     //
-    // The `datum configure` GUI renders the built solid in a 3D viewport directly from a
-    // TriMesh, WITHOUT round-tripping through an STL file on disk. This is the proof that
-    // `triangulate` meshes a real solid through the same deflection-based tessellation
-    // `write_stl` uses and returns valid, in-range, correctly-placed triangles.
+    // This is the proof that `triangulate` meshes a real solid through the same
+    // deflection-based tessellation `write_stl` uses and returns valid, in-range,
+    // correctly-placed triangles.
     #[test]
     fn triangulate_returns_an_in_range_mesh_matching_the_cube_bbox() {
         // A 20 x 30 x 40 mm box: a closed solid with 6 planar faces, so a correct mesh

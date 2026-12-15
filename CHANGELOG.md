@@ -14,6 +14,91 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `require`, `ensure` or connection is shown with its code and place, nothing is written, and
   the exit code is 1.
 
+## [0.28.0.0] - 2026-12-14
+
+### Added
+
+- A 3D viewer in the browser, contained in the `datum` binary, for working on a
+  design together with an AI agent. You click a part, one bore of a plate or a
+  single face and write what should change. The agent gets your words together
+  with the source line that made what you clicked, the calls and loop passes
+  that led there and its exact size. It edits the source and builds again, and
+  the page shows the new model with the agent's answer under your message.
+- `datum mcp` gives the agent the tools of the viewer. It can open a design, set
+  the view, read your messages, reply, look up a point, measure, cut and draw
+  pictures in named colours. `user_view` shows the agent what you saw at each click. Claude
+  Code can get messages pushed, every other client fetches them. See "Viewer" in
+  `AGENTS.md`.
+- Free measuring as in Rhino, from any point to any other, on the model, on a
+  cut surface or on a grid beside it, with snaps to ends, middles, centres,
+  quadrants, crossings and perpendiculars. Each result says whether it is exact
+  or placed by eye, and can go into your message.
+- A cut view with filled faces. "Face" cuts into the part you clicked, parallel
+  to that face, and an arrow in the model moves the cut.
+- Touchpad gestures, full screen, and a "model only" mode without panels.
+- `datum lookup FILE --at x,y,z` says what lies at a point: the part, the source
+  line and calls that made the surface, and the exact surface.
+- `datum draw --color-by part|feature` draws every part or construction step in
+  one flat, named colour, with a legend of their source lines.
+
+### Changed
+
+- `datum configure` opens in the browser, with sliders and value fields for the
+  arguments of a part. `--headless` works as before. `--render` draws with the
+  geometry kernel, so its pictures look different. An earlier output file of a
+  part that no longer exists is replaced with a note; one you edited by hand, or
+  that belongs to another part, is still refused (`E0479`).
+- Building `datum` needs Rust's wasm target once:
+  `rustup target add wasm32-unknown-unknown`. A missing target is an error that
+  names this command.
+
+### Fixed
+
+- `datum build` and `datum draw` of a design that emits several purchased parts
+  now give the part each `emit` names. Before, it could be the last purchased
+  part of the design, such as a screw instead of the bearing.
+
+### Removed
+
+- The old `datum configure` window (`datum-gui`), and with it the 2D plans whose
+  dimensions could be dragged.
+
+## [0.27.0.0] - 2026-12-14
+
+### Added
+
+- `datum assembly` now finds ways in that need a turn. When no part can leave
+  along a mate axis, it looks for a path with turns and bends for a single part
+  or for a group fastened together. A pivot, slide or rail in the way may be
+  opened meanwhile and closed again. Every stretch of the path is proven clear,
+  not only sampled, and the mounting instructions list the poses to follow.
+- A printed screw that cannot leave straight or sideways may lean over once its
+  thread is clear. The instructions give the poses.
+- The carry, which brings a closing member home on its guides, now accepts
+  guides that are fastened together or have parts resting on them, such as two
+  legs with a bottom plate. They go in as one pre-assembled unit.
+- A guide that narrows inside a loaded coil through a full lead-in of up to 45°
+  can now be proven, with the coils kept centered within 0.1 mm of their axes.
+  The instructions say so. The 228-part Hochhaus-Verschalung with chamfered
+  legs now gets a complete verified order (exit 0). With square steps it stays
+  INDETERMINATE.
+- A spring machine can be emitted off its end stops, such as a yoke lifted to
+  check the clearances there, and still be proven mountable. datum verifies the
+  order where the parts really go together: in another emitted pose of the same
+  machine, or with the slide set back to its stop. The report names that pose and
+  the instructions end with the move from it. A `reference(…)` part drawn
+  differently for the two poses is named when nothing checks the move past it.
+  Before, `datum verify` ended with exit 3 and `datum export` wrote nothing
+  without `--allow-indeterminate`.
+
+### Changed
+
+- A part that can slide or turn out is no longer reported as trapped. A part
+  with no way out still fails with NO-ORDER (exit 1), and the message says
+  whether the search for a path found nothing or reached its work limit. That
+  search adds a few seconds to a design with a trapped part, up to about half a
+  minute for parts with many curved faces.
+
 ## [0.26.0.0] - 2026-12-11
 
 ### Added

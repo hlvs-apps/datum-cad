@@ -1,0 +1,15 @@
+// A block in a Z-shaped shaft: up, sideways, then up again. No single or
+// two-leg straight exit exists, and turning does not help.
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let body = move(box(32mm, 14mm, 34mm), -7mm, -7mm, -2mm);
+    let low = move(box(8mm, 8mm, 14mm), -4mm, -4mm, 0mm);
+    let mid = move(box(25mm, 8mm, 8mm), -4mm, -4mm, 10mm);
+    let high = move(box(8mm, 8mm, 30mm), 13mm, -4mm, 10mm);
+    let frame = cut(cut(cut(body, low), mid), high);
+    let key = move(box(6.5mm, 6.5mm, 6.5mm), -3.25mm, -3.25mm, 0.5mm);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    glue(provide(frame.seat, Seat { d: 1mm }, marker), provide(key.seat, Seat { d: 1mm }, marker));
+    emit assembly(frame, key);
+}

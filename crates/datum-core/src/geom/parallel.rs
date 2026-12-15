@@ -10,7 +10,8 @@
 //! ([`arena_export`](super::GeometryBackend::arena_export) /
 //! [`arena_import`](super::GeometryBackend::arena_import)), and the handles, placements,
 //! warnings and transformed-compound marks the worker's walk recorded are taken over in
-//! the place the walk would have recorded them itself.
+//! the place the walk would have recorded them itself. The shapes bring the record of where
+//! their faces come from ([`super::origin`]) in the bundle.
 //!
 //! ## Why the result is the serial one
 //!

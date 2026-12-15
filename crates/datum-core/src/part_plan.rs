@@ -59,6 +59,11 @@ impl<'d> PrintKeys<'d> {
             .map(|d| (d, self.resolver.part(shape)))
     }
 
+    /// The content digest of `shape` alone; `None` when its geometry has none.
+    pub(crate) fn digest(&self, shape: ShapeId) -> Option<GeomDigest> {
+        self.digests.get(shape.0).copied().flatten()
+    }
+
     /// The design's manufacturing resolver (a part's `print_up`, process, material).
     pub fn resolver(&self) -> &ManufacturingResolver<'d> {
         &self.resolver

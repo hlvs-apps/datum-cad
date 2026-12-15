@@ -1,0 +1,19 @@
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let floor = move(box(12mm, 12mm, 3mm), -6mm, -6mm, -2mm);
+    let roof = move(box(12mm, 12mm, 2.5mm), -6mm, -6mm, 4.5mm);
+    let left = move(box(1mm, 12mm, 8mm), -6mm, -6mm, -1.5mm);
+    let right = move(box(1mm, 12mm, 8mm), 5mm, -6mm, -1.5mm);
+    let back = move(box(12mm, 1mm, 8mm), -6mm, -6mm, -1.5mm);
+    let face_a = move(box(4.75mm, 1mm, 8mm), -6mm, 5mm, -1.5mm);
+    let face_b = move(box(4.75mm, 1mm, 8mm), 1.25mm, 5mm, -1.5mm);
+    let frame = fuse(floor, roof, left, right, back, face_a, face_b);
+    let hole = move(cylinder(1.25mm, 8mm, datum_z()), 0mm, 0mm, 0mm);
+    let capsule = cut(move(box(5mm, 2mm, 3.1mm), -2.5mm, -1mm, 1.2mm), hole);
+    let pin = move(cylinder(1.1mm, 3.1mm, datum_z()), 0mm, 0mm, 1.2mm);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    glue(provide(frame.seat, Seat { d: 1mm }, marker), provide(capsule.seat, Seat { d: 1mm }, marker));
+    glue(provide(capsule.pin, Seat { d: 1mm }, marker), provide(pin.seat, Seat { d: 1mm }, marker));
+    emit assembly(frame, capsule, pin);
+}

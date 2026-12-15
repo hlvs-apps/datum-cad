@@ -1,0 +1,87 @@
+//! Pictures of the app, to look at. They claim nothing.
+//!
+//! ```sh
+//! DATUM_VIEW_SHOTS=target/shots cargo test -p datum-view shots -- --ignored
+//! ```
+
+use super::fakes::done;
+use super::*;
+
+fn shoot(rig: &mut Rig, name: &str) {
+    let dir = std::env::var_os("DATUM_VIEW_SHOTS").expect("the folder to write to");
+    let image = rig.h.render().expect("a renderer");
+    std::fs::create_dir_all(&dir).unwrap();
+    image
+        .save(std::path::Path::new(&dir).join(format!("{name}.png")))
+        .unwrap();
+}
+
+#[test]
+#[ignore = "draws pictures for people"]
+fn shots() {
+    let mut server = FakeServer::with(demo::scene(12));
+    server.messages = messaging::conversation();
+    let mut rig = Rig::sized(server, [1440.0, 900.0], egui::Theme::Light);
+    rig.hit("bore_hole", 2, "");
+    shoot(&mut rig, "ready");
+
+    let mut server = FakeServer::with(demo::scene(12));
+    server.messages = messaging::conversation();
+    server.agent = AgentLink::NotListening;
+    let mut rig = Rig::new(server);
+    rig.hit("bore_hole", 2, "");
+    rig.hit("2102_leg", 1, "shift");
+    rig.type_message("Move this hole so it aligns with that leg");
+    shoot(&mut rig, "selected");
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.settle();
+    shoot(&mut rig, "rebuilt");
+
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let mut rig = Rig::sized(FakeServer::with(demo::scene(12)), [1280.0, 800.0], theme);
+        rig.key(egui::Key::M);
+        rig.hit("bore_hole", 0, "");
+        rig.hit("bore_hole", 2, "");
+        measuring::answer(&mut rig);
+        rig.hit("2102_leg", 0, "");
+        rig.click("Section");
+        shoot(&mut rig, &format!("measure_{theme:?}"));
+    }
+
+    let mut rig = Rig::new(FakeServer::state(states::rejected(), Some(demo::scene(12))));
+    shoot(&mut rig, "rejected");
+    let mut rig = Rig::new(FakeServer::state(states::crashed(), None));
+    shoot(&mut rig, "crashed");
+    let mut rig = Rig::new(FakeServer::state(states::running(), None));
+    shoot(&mut rig, "first_build");
+    let mut rig = Rig::new(FakeServer::idle());
+    shoot(&mut rig, "idle");
+
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let mut server = FakeServer::with(demo::scene(12));
+        server.params = Some(parameters::params());
+        let mut rig = Rig::sized(server, [1280.0, 800.0], theme);
+        rig.click("Parameters (1 set)");
+        rig.hit("bore_hole", 1, "alt");
+        shoot(&mut rig, &format!("params_{theme:?}"));
+    }
+
+    let mut rig = Rig::sized(
+        FakeServer::with(demo::scene(12)),
+        [760.0, 620.0],
+        egui::Theme::Light,
+    );
+    rig.hit("M6x20_ISO4762", 0, "");
+    rig.click("Show the details");
+    rig.server.get().status(done(12));
+    rig.server.get().down = true;
+    rig.server.get().hang_up();
+    rig.settle();
+    shoot(&mut rig, "narrow_lost");
+
+    let mut server = FakeServer::with(demo::scene(12));
+    server.params = Some(parameters::params());
+    server.agent = AgentLink::Absent;
+    let mut rig = Rig::new(server);
+    shoot(&mut rig, "configure");
+}

@@ -43,6 +43,19 @@
 
 ## Architecture
 
+- **[P3] Language-level `color:` attribute on parts (viewer, STEP, 3MF, Fusion)**  
+  **Priority:** P3  
+  **What:** Let the author write `color: <name|rgb>` on a part and carry it through IR, the web
+  viewer, STEP/3MF colors and `datum fusion-push`.  
+  **Why:** The viewer's automatic ID palette + legend gives agents distinct colors, but those
+  colors don't survive export; a chosen color would match across viewer, STEP and Fusion.  
+  **Pros:** stable, author-chosen colors everywhere. **Cons:** language surface (parser, typeck,
+  IR, three exporters) for a cosmetic gain.  
+  **Context:** Deferred by the owner in the web-viewer CEO review 2026-12-12 (decision D3). The
+  lookup command and automatic color-by-part/feature render with a legend JSON shipped instead.
+  Start at LANGUAGE.md §7.5 (part names) and `assembly_export` product colors.  
+  **Effort:** human M / CC+gstack S. **Depends on:** the web viewer (color-by modes).
+
 - **[P3] `PocketToFit` / `InsertionBevel` should lower to existing IR, not their own `ShapeKind` variants**  
   **Priority:** P3  
   The Pillar-5 design (`docs/design/pillar5-import-and-insertion-bevel.md` §4.3) specified
@@ -196,21 +209,18 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   (the default line drawing is clean). All on the GPU-render path:  
   • **Honor `Image_PixMap::IsTopDown()`** — `render_shaded` reads `PixelColor(x,y)` top-down; if a
   future OCCT hands back a bottom-up buffer the shaded view flips silently (visually upright today).
-  Assert/flip on the flag. _(shim.cpp `render_shaded` pixel readback.)_  
+  Assert/flip on the flag. _(viewer_render.cpp, the pixel readback.)_  
   • **GL-context lifecycle** — a driver/viewer/view/context is created per view per call (relying on
   `Handle` destruction). Fine for the CLI one-shot; confirm no leak / reuse the context if `draw
-  --color` is ever called in a long-lived/loop process. _(shim.cpp `render_shaded`.)_  
+  --color` is ever called in a long-lived/loop process. _(viewer_render.cpp `render_shaded`.)_  
   • **Dimension cap** — `render_shaded(w,hgt)` accepts arbitrary `u32`; `w*hgt*3` has no overflow
-  guard (the CLI only passes bounded A4 sizes). Reject sizes above a sane max. _(shim.cpp / the
+  guard (the CLI only passes bounded A4 sizes). Reject sizes above a sane max. _(viewer_render.cpp / the
   OcctBackend wrapper.)_  
   _Source: M11 `/ship` pre-landing review (Claude + Codex)._
 
-- **[P3] Non-macOS GL linking for `--color` / no-OCCT CLI E-code surfacing**  
+- **[P3] The no-OCCT CLI prints uncoded errors**  
   **Priority:** P3  
-  Two portability/consistency gaps from the same review: (1) `build.rs` links `TKV3d`/`TKOpenGl`/
-  `TKService` + the `OpenGL`/`Cocoa` frameworks **macOS-only** — a Linux build of `--color` needs
-  libGL/EGL/X11 wired (the whole `datum-occt` crate is already macOS/brew-OCCT bound, so this is the
-  existing limitation, not a new regression). (2) The no-OCCT CLI `datum draw` prints an **uncoded**
+  `datum draw` (and the other kernel commands) of a `--no-default-features` build prints an **uncoded**
   "built without OCCT" error + exit 1, so the documented stub codes `E0414`/`E0416` are unreachable
   via the CLI (they only fire when datum-core's StubBackend is driven directly). Align the docs or
   surface the code from the CLI no-OCCT path.  
@@ -233,7 +243,7 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   `3rd-angle projection`; the frozen-sheet fixture was re-baselined for that text row (its 2D
   segments are fixed data, so the flip itself does not move it; the CLI determinism tests compare
   two runs, not goldens). New OCCT test `drawing_views.rs` pins TOP/RIGHT pocket mouths as VISIBLE.
-  The configure GUI plans and robot-plan sheets follow automatically (same `ViewDir`)._  
+  The `configure --render` plans and robot-plan sheets follow automatically (same `ViewDir`)._  
   Found while building `--section`: the HLR projector's eye sits on the `+dir` side of
   `project_hlr`'s view direction (verified: `dir = (0,0,1)` sees a top blind hole as 35 visible /
   0 hidden segments, `dir = (0,0,-1)` as 4 visible / 31 hidden). `ViewDir::Top` uses
@@ -512,7 +522,7 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   against the exact surface and refines up to 8 rounds (down to 0.25^8 of the step) before it
   throws. A face whose edge tolerance exceeds `--deflection` (default now 0.01 mm; a loosely
   toleranced imported STEP) may never reach the bound: the whole shape is re-meshed ever finer
-  (memory, time), then the build fails. `triangulate` shares the path, so the GUI preview and
+  (memory, time), then the build fails. `triangulate` shares the path, so
   `datum-param` turning (`cx.rs`, where `.ok()?` then silently drops the Fusion-vs-datum geometry
   expectation) inherit it. No current example reaches it (fillets, booleans, imports mesh in ~1 s).  
   _Fix: subtract the face / edge tolerance from boundary samples (or sample interiors only),
@@ -659,30 +669,23 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the issue #28 verdicts ship review (2026-12-11)
 
-- **[P2] The carry's remaining gaps (guide groups, lead-ins, other springs)**  
-  **Priority:** P2  
-  The CARRY (`spring_mount/carry.rs`, `insertion.rs` `withdraw_carry`) mounts a closing member
-  (or its fastened group) held one stroke short, its guides pushed in through it until their
-  stops meet it, then all home together. What it does not do yet:
-  - a guide that is itself a pre-assembled group (a CARRIER group). On the
-    Hochhaus-Verschalung (msup bb0016e) the bottom plate rests on the legs' Ø24->Ø20 shoulders
-    (z 231) under the lower yoke: with the shoulder rule below switched off, the carry is
-    reached at depth 188 of 216 and refused there because the lower yoke's inserts (`einsatz`)
-    meet the bottom plate 5 mm down; the plate would have to ride on the legs, which needs
-    the legs + plate halves + their screws as one carrier group;
-  - a lead-in (chamfer, cone) at the end of a guide section inside the loaded turns is not
-    measured: such a section is W0832, never certified;
+- **[P2] The carry's remaining gaps**
+  **Priority:** P2
+  The carry mounts a closing member held one stroke short while its guides thread through
+  the relaxed coils, then moves them home together. The closing member and guides can each
+  bring a pre-assembled group. A full coaxial lead-in up to 45° can use a measured centered
+  path whose instructions specify the allowed radial offset. Remaining gaps:
   - a D-shaped, keyed, polygon or cone guide section, or an off-axis collar, with a face
-    toward the first seat inside the loaded turns is W0832 (only full coaxial cylinders are
-    measured);
+    toward the first seat inside the loaded turns is W0832 when the guide has no supported
+    lead-in opening a centered path;
   - a guide that stands off the closing member is no carrier, but it might still go in on its
     own through the held member before the others carry it home: that carry is not planned
     (W0832);
   - a carry with another spring installed or a relaxed leaf standing, with a guide that is no
     measured end stop of the closing member or that it does not measurably bear on, a stop
-    that guides no coil, guides fastened to each other, hardware on a guide, or a bore guide,
+    that guides no coil, hardware connecting separate units, or a bore guide,
     or not tried in a state for another reason, is W0832;
-  - the relaxed coils have no catch proof while the guides thread in;
+  - outside the centered path, the relaxed coils have no catch proof while guides thread in;
   - a closing member that is also a seat of another spring is never carried
     (`carry_rule`), even where that spring is installed later (completeness only);
   - CAPTIVITY probes at most 256 half-wire slabs; a longer stroke is W0832.  
@@ -691,11 +694,26 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   5.5 mm to 0.5 mm into turns that sat on the Ø16 spigot (1.7 mm play in the Ø19.4 bore); a
   turn more than 0.7 mm off-centre would catch on it, and the Ø29.1 recess lets the coil's end
   (Ø27.1) float 1 mm. Where the turns sit inside that play is not measured, so the carry is
-  unproven, not refused (it was E0840 until the issue #28 ship review). Continuing the Ø18
-  section into the recess removes that reason; a chamfer is not measured yet (above).  
-  _Fix: carrier groups in `withdraw_carry` (the carriers' fastened and resting riders swept
-  and pre-assembled like the closer's group); a measured lead-in; D-section spans._  
+  unproven. A guide whose chamfer supports the centered path can proceed to the sweeps.
+  On the chamfered design (msup df33998), the centered path reaches the carry search.
+  With the bottom plate and legs fastened together, the 5 mm closing stroke brings
+  `pfosten_mitte_1` into `hebel 5`. Bringing that lever in with the closer makes it
+  intersect the plate during the carrier's approach. Datum now finds a complete
+  order for that revision. It installs the two middle levers after the carry and
+  certifies tilted insertion paths for their pivot screws.
+  _Remaining work: support other guide profiles and groups that cannot be found by following
+  fastenings._
   _Source: issue #28, the carry (2026-12-11)._
+
+- **[P2] A straight withdrawal does not meet the bolts already in**  
+  **Priority:** P2  
+  The located insertion search sweeps a part against the other parts, not against bolts,
+  washers and panel nuts. A cover with a 9.4 mm hole is ORDERED sliding in over an M3 head
+  (5.5 mm) that stands in its way, also before the path search was added. The path search
+  itself and its bench steps do count them (`insertion/advanced.rs`, `bench_bolt.datum`), and
+  so do the spring search's groups.  
+  _Fix: sweep every straight candidate against the hardware whose two parts are in._  
+  _Source: path search /ship review, second pass (2026-12-14)._
 
 - **[P2] A rail stop is found on the centred axial path only**  
   **Priority:** P2  
@@ -925,9 +943,9 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the configure dims/viewer/derived-params eng-review (2026-07-02, branch hlvs-apps/cabinet-hinge-mount)
 
-- **[P3] `clean_dims` cannot prefer the *visible* instance of a reused arg**
+- **[P3] The plans of `configure --render` cannot prefer the *visible* instance of a reused arg**
   **Priority:** P3
-  `clean_dims` (datum-gui `session.rs`) dedupes one drawn dimension per arg name by
+  `one_per_argument` (datum-cli `plan_view.rs`) dedupes one drawn dimension per arg name by
   "longest projected segment, deterministic tie-break". When an arg is reused verbatim on
   several primitives (`screw_d` on 8 pilot cylinders AND 8 countersink cone bases — all
   ties), the pick is arbitrary-but-deterministic, and can label a feature that is hidden
@@ -935,33 +953,10 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   visible/hidden classification per anchor) that the layout layer doesn't have. Related:
   dims anchored on cut TOOLS inherit the tool's overshoot extents (e.g. `chan_len + 1mm`)
   — same future fix: snap witness endpoints to visible projected edges.
-  _Fix: thread the HLR visible-segment set into `clean_dims` scoring (prefer instances
+  _Fix: thread the HLR visible-segment set into `one_per_argument`'s ranking (prefer instances
   whose projected anchors lie on visible edges), or snap dim endpoints to the nearest
   visible edge within tolerance._
   _Source: dims/viewer/derived-params eng-review (outside-voice V8, NOT-in-scope)._
-
-- **[P3] Two-sided dimension ladders + rotated label text**
-  **Priority:** P3
-  The reworked layout attaches labels to their dimension lines with a per-level stagger
-  (fixes the screenshot overlap). Classic drafting also splits ladders across both sides
-  (vertical left/right, horizontal below/above), halving ladder depth, and rotates
-  vertical-dim text along the line. Both were demoted to stretch: stagger alone should
-  carry the hinge; rotated text needs per-backend support (egui galley rotation + a
-  rotated 5×7 raster blit).
-  _Fix: side-assignment by feature-midpoint proximity in `placed_dims` (both callers
-  shared); rotated text as a separate rendering capability._
-  _Source: dims/viewer/derived-params eng-review (V11, stretch)._
-
-- **[P3] B2 progressive rebuild (Stage1 mesh / Stage2 plans) — only if release timing misses**
-  **Priority:** P3
-  The two-stage rebuild split (3D updates after triangulate, plans after 3× HLR) was
-  deferred pending a release-build `DATUM_GUI_TIMING=1` measurement: debug full pipeline
-  is ~2.65 s on the hinge; release is expected to land inside the 1.5 s edit→3D target
-  unsplit. If it misses: implement per the plan's B2 spec INCLUDING the
-  superseded-flag Stage2 skip (releases `in_flight` early — the piece that actually
-  helps consecutive edits), the staleness affordance, and serial HLR (static mutex).
-  _Fix: `.context/plans/hinge-dims-viewer-derived-params-plan.md` §B2 has the full spec._
-  _Source: dims/viewer/derived-params eng-review (V1 — codex + panel cross-model consensus)._
 
 ## Deferred from the configure ship pre-landing review (2026-07-06, branch hlvs-apps/cabinet-hinge-mount)
 
@@ -1024,7 +1019,7 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 - **[P3] `W0491` is not surfaced by every consumer**
   **Priority:** P3
   `build -o`, `draw` and `verify` (when it has obligations) print a no-op `cut_opt`'s W0491;
-  `robot-plan`, `assembly` and the configure GUI lower through the warning-dropping entry points
+  `robot-plan`, `assembly` and `configure --render` lower through the warning-dropping entry points
   (the geometry is the intended base, so nothing is wrong — but the author is not told).
   _Fix: switch those callers to `geom::lower_shape_to_with_warnings` and render the warnings._
 
