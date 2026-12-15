@@ -54,7 +54,7 @@ pub enum MountAction {
 mod carry;
 mod general;
 mod hold;
-pub(crate) use carry::{CarryPlan, CarryRefusal};
+pub(crate) use carry::{CarryPlan, CarryRefusal, CARRY_CENTERING_MM};
 use general::GeneralInstalled;
 
 #[derive(Clone, Copy)]
@@ -534,6 +534,19 @@ impl<'a> Scene<'a> {
             .map(|s| s.pose.members)
             .chain(self.general.iter().map(|s| s.pose.members))
             .any(|ends| [ends.a, ends.b].contains(&member))
+    }
+
+    /// Whether every spring is as installed in `after` as in `present`, and no leaf relaxes.
+    /// A withdrawal that certifies no spring step must leave them so: the keeper of an
+    /// extension spring's hook is no seat, yet the spring goes on with it.
+    pub(crate) fn springs_unchanged(&self, present: &[bool], after: &[bool]) -> bool {
+        self.springs
+            .iter()
+            .all(|s| Self::installed(s, present) == Self::installed(s, after))
+            && self.general.iter().all(|s| {
+                s.installed(present) == s.installed(after)
+                    && s.relaxed_leaf(present) == s.relaxed_leaf(after)
+            })
     }
 
     pub(crate) fn torsion_hub(&self, present: &[bool], moving: usize) -> bool {

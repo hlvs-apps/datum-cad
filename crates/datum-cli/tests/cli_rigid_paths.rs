@@ -1,0 +1,233 @@
+//! The search for a path with turns, when no part leaves along a mate axis.
+
+#![cfg(feature = "occt")]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn fixture(filename: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/rigid_paths")
+        .join(filename)
+}
+
+fn assemble(source: &Path, expected: i32) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .env("DATUM_GATE_CACHE", "off")
+        .arg("assembly")
+        .arg(source)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.code() == Some(expected),
+        "{out}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    out.into_owned()
+}
+
+#[test]
+fn turns_a_key_to_pass_a_narrow_slot() {
+    let out = assemble(&fixture("key.datum"), 0);
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order"),
+        "{out}"
+    );
+    assert!(out.contains("Guide `key` through these poses"), "{out}");
+    assert!(out.contains("90.000000°"), "{out}");
+}
+
+#[test]
+fn turns_an_assembled_cartridge_to_pass_a_narrow_slot() {
+    let out = assemble(&fixture("cartridge.datum"), 0);
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order"),
+        "{out}"
+    );
+    assert!(out.contains("Pre-assemble `capsule`, `pin`"), "{out}");
+    assert!(
+        out.contains(
+            "Guide the pre-assembled group (`capsule` with 1 more part(s)) as one unit through \
+             these poses"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn opens_and_restores_a_pivoting_gate_to_mount_the_key() {
+    // The independent slide-off check for the tiny pin remains indeterminate.
+    let out = assemble(&fixture("latched_gate.datum"), 3);
+    assert!(
+        out.contains("ORDERED: a collision-free insertion order"),
+        "{out}"
+    );
+    let path = out
+        .lines()
+        .find(|line| line.contains("Guide `key` through these poses"))
+        .unwrap();
+    assert!(
+        path.contains("to move `wing`") && path.contains("joint 1 at -90.000000°"),
+        "{path}"
+    );
+    assert!(path.matches("joint 1 at 0.000000°").count() >= 2, "{path}");
+}
+
+// Value: protects=the pose grid behind the quick seed poses: a shaft with two bends is left only
+// by a chain of poses (up, across, up) and needs most of the work limit; fails_when=the grid
+// search, its limit or the mesh-judged interval splitting stops it short (NO-ORDER);
+// why_new=every other fixture is solved by a seed pose; seam=none; no_claim=the shortest path.
+#[test]
+fn follows_a_shaft_with_two_bends() {
+    let out = assemble(&fixture("zigzag.datum"), 0);
+    let path = out
+        .lines()
+        .find(|line| line.contains("Guide `key` through these poses"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(path.matches(" → ").count() >= 3, "{path}");
+}
+
+// Value: protects=a part with no way out stays a determinate failure: the path search is
+// bounded, so finding nothing is no reason to call the order unverified (exit 3 can be waved
+// through with `--allow-indeterminate`); fails_when=a fruitless search turns NO-ORDER into
+// INDETERMINATE; why_new=it did when the path search was first added; seam=none; no_claim=a
+// proof that no path exists.
+#[test]
+fn a_sealed_key_is_still_a_determinate_failure() {
+    let out = assemble(&fixture("sealed.datum"), 1);
+    let verdict = out
+        .lines()
+        .find(|line| line.starts_with("NO-ORDER: "))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        verdict.contains("parts #1 are trapped") && verdict.contains("a path with turns"),
+        "{verdict}"
+    );
+}
+
+// Value: protects=the spring-mounting search reaches the same path search: a key behind a slot
+// is turned in on a machine that also closes a spring; fails_when=the widened retry is not run,
+// forgets the first pass's dead ends, or drops the path on the way to the instructions;
+// why_new=the located fixtures have no spring and take another solver; seam=none; no_claim=a
+// path past the installed coil.
+#[test]
+fn turns_a_key_in_beside_a_mounted_spring() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spring_key.datum");
+    std::fs::write(
+        &path,
+        r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let floor = move(box(12.5mm, 12mm, 1mm), -12mm, 6mm, 3mm);
+    let roof = move(box(12mm, 12mm, 1mm), -12mm, 6mm, 6.5mm);
+    let left = move(box(1mm, 12mm, 4mm), -12mm, 6mm, 3mm);
+    let right = move(box(1mm, 12mm, 4mm), -1mm, 6mm, 3mm);
+    let back = move(box(12mm, 1mm, 4mm), -12mm, 6mm, 3mm);
+    let face_a = move(box(5.2mm, 1mm, 4mm), -12mm, 17mm, 3mm);
+    let face_b = move(box(5.2mm, 1mm, 4mm), -5.2mm, 17mm, 3mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin, floor, roof, left, right, back, face_a, face_b);
+    let key = move(box(4mm, 1mm, 1mm), -8mm, 11.5mm, 4.6mm);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let deck = move(marker, 44mm, 12mm, 36mm);
+    let top = move(marker, 44mm, 12mm, 0mm);
+    let spot = move(marker, -6mm, 12mm, 4mm);
+    glue(provide(base.key, Seat { d: 1mm }, spot), provide(key.seat, Seat { d: 1mm }, spot));
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(a, b, coil, spring_rod(rod, 0.7mm));
+    emit assembly(base, key, cap);
+}
+"#,
+    )
+    .unwrap();
+    let out = assemble(&path, 0);
+    assert!(out.contains("Guide `key` through these poses"), "{out}");
+    assert!(
+        out.contains("Release the preload hold on spring #0"),
+        "{out}"
+    );
+}
+
+// Value: protects=the printed instructions carry every certified motion: a key that goes into
+// its housing on the bench by a path with bends has that path in its own step; fails_when=only
+// parts outside a pre-assembled group print theirs ("Bond `key` to `case`" and no word of how,
+// with exit 0); why_new=all four reviews of the path search found it; seam=none; no_claim=the
+// group's own way in (the cartridge covers it).
+#[test]
+fn a_key_brought_into_its_housing_on_the_bench_has_its_path_printed() {
+    let out = assemble(&fixture("bench_key.datum"), 0);
+    assert!(out.contains("Pre-assemble `case`, `key`"), "{out}");
+    assert!(out.contains("Guide `key` through these poses"), "{out}");
+}
+
+// Value: protects=a bolt is an obstacle only while both parts it clamps are in: the key goes in
+// before the lid, whose bolts hang over its way later; fails_when=a withdrawn lid leaves its
+// bolts behind (NO-ORDER, exit 1); why_new=no path fixture had hardware; seam=none;
+// no_claim=hardware that moves with a group.
+#[test]
+fn a_lid_that_is_out_took_its_bolts_along() {
+    let out = assemble(&fixture("bolted_lid.datum"), 0);
+    assert!(out.contains("Guide `key` through these poses"), "{out}");
+}
+
+// Value: protects=a printed screw's tilted way out end to end: lead, lean, rise, leave, and the
+// step that says so; fails_when=the tilt search or its instruction is lost; why_new=only its
+// interval proof had a test; seam=none; no_claim=the shortest lean.
+#[test]
+fn a_screw_leans_out_of_its_collar() {
+    let out = assemble(&fixture("tilted_screw.datum"), 0);
+    assert!(out.contains("Bring `bolt` in tilted"), "{out}");
+}
+
+// Value: protects=no order without the spring's own step: the keeper of an extension spring's
+// hooks is no seat of it, yet the spring goes on with it; fails_when=the path search slides the
+// keeper in and prints ORDERED, exit 0, with no word of hooking the spring on; why_new=it did;
+// seam=none; no_claim=a supported way to mount this design.
+#[test]
+fn a_hook_keeper_does_not_slide_in_without_its_spring() {
+    let out = assemble(&fixture("hook_keeper.datum"), 3);
+    assert!(!out.contains("ORDERED: a collision-free"), "{out}");
+}
+
+// Value: protects=the bench steps of a group meet the bolts already put in there: a cover that
+// would slide into a bolt's head is no order; fails_when=only the group's parts are checked
+// ("Bolt `b` to `a`", then "Bond `c` to `a`" through the head, exit 0); why_new=it did;
+// seam=none; no_claim=putting the bolt in last.
+#[test]
+fn a_cover_does_not_slide_into_a_bolt_on_the_bench() {
+    let out = assemble(&fixture("bench_bolt.datum"), 1);
+    assert!(
+        out.contains("NO-ORDER: ") && out.contains("cannot be put together on its own"),
+        "{out}"
+    );
+    // With a spring the group is put together by the spring mounting search.
+    let out = assemble(&fixture("bench_bolt_spring.datum"), 3);
+    assert!(!out.contains("ORDERED: a collision-free"), "{out}");
+}
+
+// Value: protects=two parts stuck at once: the order they are listed in does not decide whether
+// the one that can leave is found; fails_when=they share one work limit and the first spends it;
+// why_new=it did; seam=none; no_claim=more than two at once (they share the same total).
+#[test]
+fn the_order_of_stuck_parts_does_not_decide_the_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let small_first = std::fs::read_to_string(fixture("stuck_pair.datum")).unwrap();
+    let key_first = small_first.replace("(frame, small, key)", "(frame, key, small)");
+    assert_ne!(small_first, key_first);
+    for src in [small_first, key_first] {
+        let path = dir.path().join("pair.datum");
+        std::fs::write(&path, &src).unwrap();
+        let out = assemble(&path, 0);
+        assert!(out.contains("Guide `key` through these poses"), "{out}");
+    }
+}

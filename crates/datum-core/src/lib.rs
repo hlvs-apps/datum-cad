@@ -49,7 +49,9 @@ pub mod types;
 pub mod units;
 
 // IR.
+pub mod build_chain;
 pub mod ir;
+pub mod shapes;
 
 // Construction-history READERS: pure, backend-independent functions over a
 // `Design` that descend a shape's `inputs[0]` history to read a fact about the
@@ -105,7 +107,7 @@ pub mod eval;
 pub mod fit;
 pub mod param;
 
-// `datum configure` GUI backend: driven 2D dimensioning. `placement` is the tiny,
+// The dimensions of `datum configure --render`'s plans. `placement` is the tiny,
 // pure affine-transform helper shared with the kernel's pattern lowering (so the
 // dimensioning walk and the geometry build place every copy identically);
 // `dimension` walks the construction tree, emits one driven dimension per core
@@ -191,6 +193,8 @@ pub mod spring_pose;
 pub mod spring_statics;
 // Mounting instructions written from a VERIFIED insertion order.
 pub mod mounting;
+// The pose a spring machine is put together in when it is emitted at another one.
+pub mod mounting_pose;
 // The motion check: every declared range swept, no collision anywhere along it.
 pub mod motion_check;
 // RETAINED JOINTS (W5): `ball_joint` / `hinge_joint` builders with process-derived

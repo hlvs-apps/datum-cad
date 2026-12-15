@@ -1,0 +1,29 @@
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let floor = move(box(12mm, 12mm, 3mm), -6mm, -6mm, -2mm);
+    let roof_raw = move(box(12mm, 12mm, 2mm), -6mm, -6mm, 4.8mm);
+    let pin_exit = move(cylinder(2.65mm, 9mm, datum_z()), -3.25mm, 3.5mm, 0mm);
+    let roof = cut(roof_raw, pin_exit);
+    let left = move(box(1mm, 12mm, 5.5mm), -6mm, -6mm, 0mm);
+    let right_wall = move(box(1mm, 12mm, 5.5mm), 5mm, -6mm, 0mm);
+    let wing_exit = move(box(3mm, 3.2mm, 2.65mm), 4.5mm, 1.9mm, 1.1mm);
+    let right = cut(right_wall, wing_exit);
+    let back = move(box(12mm, 1mm, 4.5mm), -6mm, -6mm, 0mm);
+    let face_a = move(box(4mm, 1mm, 5.5mm), -6mm, 5mm, 0mm);
+    let face_b = move(box(3.7mm, 1mm, 5.5mm), 2.3mm, 5mm, 0mm);
+    let frame = fuse(floor, roof, left, right, back, face_a, face_b);
+    let axle = move(cylinder(2.4mm, 2.35mm, datum_z()), -3.25mm, 3.5mm, 1.15mm);
+    let bore = move(cylinder(2.55mm, 4mm, datum_z()), -3.25mm, 3.5mm, 1.15mm);
+    let wing_hub = move(cylinder(2.94mm, 2.45mm, datum_z()), -3.25mm, 3.5mm, 1.2mm);
+    let wing_tail = move(box(7.0mm, 2.4mm, 2.45mm), -3.25mm, 2.3mm, 1.2mm);
+    let wing = cut(fuse(wing_hub, wing_tail), bore);
+    let shoe = move(box(2mm, 0.8mm, 2.6mm), -2mm, -4.7mm, 1.7mm);
+    let tab = move(box(3.5mm, 9.2mm, 0.6mm), -3.5mm, -4.7mm, 3.9mm);
+    let key = fuse(shoe, tab);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    glue(provide(frame.seat, Seat { d: 1mm }, marker), provide(key.seat, Seat { d: 1mm }, marker));
+    glue(provide(frame.axle, Seat { d: 1mm }, marker), provide(axle.mount, Seat { d: 1mm }, marker));
+    pivot(provide(axle.pin, Seat { d: 2.4mm }, axle), provide(wing.bore, Seat { d: 2.55mm }, bore), -90deg, 0deg);
+    emit assembly(frame, key, axle, wing);
+}

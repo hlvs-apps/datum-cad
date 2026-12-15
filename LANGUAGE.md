@@ -2145,8 +2145,12 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   there — so neither the order of a connector's arguments (`glue(a, b)` = `glue(b, a)`) nor which
   connector is written first changes the verdict; a retained joint's partner moves the joint's way.
   The search is a disassembly greedy, so "seat the nested parts, then close the cover" is found
-  whatever order the members were written in. A located bolt's tool-access check uses its mate axis. `robot-plan` does
-  not yet plan located connectors (`E0367`).
+  whatever order the members were written in. When no part leaves along a mate axis, a bounded
+  search looks for a path with turns: a part or a group fastened together, with up to two ranged
+  pivots, slides or rails opened meanwhile and closed again (none in a design with springs). The
+  mounting instructions list its poses; finding none leaves the verdict as it was (trapped:
+  exit `1`; not certified: exit `3`). A located bolt's tool-access check uses its mate axis.
+  `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
 struct Coil { d: Length }
@@ -3310,14 +3314,22 @@ diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite
   planar end stop accepts the load at the opening end of the range. A closing member that
   cannot pass the guides of its printed coils (nor they it) can be CARRIED: held one stroke
   short with the coils relaxed under it (with any parts fastened to it, pre-assembled), each
-  guide pushed in through it until the guide's stop meets it, then all home together through
-  the stroke. It needs each guide to reach into its coil's turns over the whole stroke
+  guide (with any parts fastened to it, pre-assembled too) pushed in through it until the
+  guide's stop meets it, then all home together through the stroke. It needs each guide to reach into its coil's turns over the whole stroke
   (`E0840` when refused); a guide that does not touch the closing member or that the closing
   member is not measured bearing on, a guide that is a bore round the coil (only rods are
   measured), a square shoulder or any other face of a guide toward the first seat moving into
-  the loaded turns, hardware in a guide's threading path, guides fastened to each other, or a
-  carry not tried in a state (a relaxed leaf standing, hardware on a guide) leaves it unproven
-  (`W0832`), as does anything else not proven either way. General coupled travel and unsupported assembly paths can remain indeterminate.
+  the loaded turns (a full coaxial lead-in up to 45° is allowed: the instructions then ask for
+  the coils to be kept centred within 0.1 mm), hardware in a guide's threading path, or a carry
+  not tried in a state (a relaxed leaf standing, hardware between two of the carried units or
+  to a part outside them) leaves it unproven (`W0832`), as does anything else not proven either
+  way. A machine emitted OFF the stops its springs press it onto (a yoke lifted to check the
+  clearances there) is put together on them: as another emitted pose of the same machine (the
+  same parts, joints and springs) whose driven slide or rail reaches this pose inside its
+  range, else with its own driven slide or rail set back to its end stop. The report names that
+  pose, and the mounting instructions end with the move from it. The motion check of the pose the
+  parts go together in sweeps that move, with the `reference(…)` parts as that pose draws them;
+  one drawn differently here is named as not checked on the way. General coupled travel and unsupported assembly paths can remain indeterminate.
 - **Writes.** `build -o`, `assembly -o`, `export` and Fusion export gate on the
   spring and statics proofs and their obligations. A failure exits 1 before writing. An undecided
   check exits 3 and writes only with `--allow-indeterminate`, still exiting 3.
@@ -4302,6 +4314,22 @@ Subcommands (each accepts a `.datum` file or a module directory):
   ship, but there are still no fit/GD&T tolerance callouts, no per-feature dimension witness/extension
   lines, no `drawing { view … }` declaration grammar, and no detail (zoom) views; section views are
   axis-aligned planes only (`--section`).
+- `datum draw FILE -o out.png --color-by part|feature [--legend out.json] [--section <axis>=<offset>]`
+  — a picture to look things up in instead of a drawing: every part (or every construction step) in
+  one flat, named colour, and a legend with each one's source line. `--section` removes the near
+  side in every view; at most one, and a plane that misses the design is `E0484`. PNG only.
+- `datum lookup FILE --at x,y,z [--json]` — what lies at a point (mm, the coordinates of the
+  exported STEP): the part, the construction step that made the surface, its source line, the calls
+  that led there and the exact surface. Exit `1` rejected or nothing emitted, `3` not measurable
+  (`E0792`).
+- `datum configure FILE -o out.gen.datum [--fn <part>] [--set name=value]…` — try the arguments of a
+  part function in the browser: the viewer with a parameter panel, until Ctrl+C. Save writes
+  `fn <part>_configured()`, which pins the values, to `-o`. `--headless` writes the same file from
+  the defaults and `--set` and opens nothing; `--render DIR` writes pictures of the part and its
+  dimensioned plans instead. `--bind ADDR:PORT` serves the viewer to another machine. Usage errors
+  (exit `2`, only `E0476` exit `1`): `docs/ERRORS.md` §6, `E0473`–`E0479`, `E0491`.
+- `datum mcp [--bind ADDR:PORT] [--build-timeout SECONDS]` — the viewer for an AI agent: an
+  MCP server on stdin / stdout, started by the agent's client (`AGENTS.md`, "Viewer").
 - `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
   (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
   manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip

@@ -1,10 +1,9 @@
-//! Driven 2D dimensioning for the `datum configure` GUI.
+//! The dimensions on the plans of `datum configure --render`.
 //!
 //! "Driven" means the dimension's VALUE is read straight off the model (the
 //! evaluated IR), not authored on a drawing — and, via the evaluator's
 //! [`crate::ir::Provenance`] sidecar, a dimension that is exactly one tunable
-//! argument is *editable in place* (drag the witness line in the GUI ⇒ re-run the
-//! part fn with the new arg). This module is the geometry half of that:
+//! argument is labelled with that argument's name. This module is the geometry half:
 //!
 //! 1. [`driven_dimensions`] walks the construction tree from a deliverable root,
 //!    accumulating a world [`crate::placement::Xform`], and emits one [`DrivenDim`]
@@ -24,7 +23,7 @@ use crate::ir::{Design, Provenance, ShapeId, ShapeKind};
 use crate::placement::Xform;
 use crate::units::Quantity;
 
-/// What a dimension measures — drives how the GUI renders it (a plain linear
+/// What a dimension measures — drives how a plan draws it (a plain linear
 /// witness pair, a diameter symbol, a radius arrow, an angular arc, a count badge).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DimKind {
@@ -42,7 +41,7 @@ pub enum DimKind {
 
 /// One world-space driven dimension: the value read off the model, what it
 /// measures, the two world points it spans, a suggested witness/offset direction,
-/// and the provenance that makes it editable (or not) in the GUI.
+/// and the provenance that says which argument it is, if it is exactly one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrivenDim {
     /// The IR shape this dimension belongs to.
@@ -93,7 +92,7 @@ pub fn driven_dimensions(design: &Design, root: ShapeId) -> Vec<DrivenDim> {
 
 /// A global ceiling on distinct (shape, frame) nodes the walk visits. Patterns take
 /// and return a `Solid`, so `linear_pattern(linear_pattern(…))` fans out ~64^depth
-/// distinct frames — a runaway that would hang this GUI helper (it is NOT the
+/// distinct frames — a runaway that would hang this walk (it is NOT the
 /// fuel-bounded sandbox evaluator, so nothing else caps it). Bail once exceeded: the
 /// emitted dim set truncates at a deterministic point (the walk order is fixed) rather
 /// than the tool hanging. No real part approaches this — a 1000-copy pattern re-walks
@@ -134,7 +133,7 @@ fn walk(
 ) {
     // Runaway guard: once the walk has visited MAX_WALK_FRAMES distinct frames, stop.
     // This bounds pathologically nested patterns (~64^depth frames) to a finite,
-    // deterministic amount of work instead of hanging the configure GUI.
+    // deterministic amount of work instead of hanging `datum configure`.
     if visited.len() >= MAX_WALK_FRAMES {
         return;
     }
@@ -556,9 +555,8 @@ fn unit_dir(f: &Xform, local: [f64; 3]) -> [f64; 3] {
 // Orthographic projection into one drawing view.
 // ---------------------------------------------------------------------------
 
-/// A driven dimension projected into one 2D drawing view, ready for the GUI to
-/// render. Page coordinates follow the `draw.rs` HLR convention:
-/// `page(p) = (p · (up × dir), p · up)`.
+/// A driven dimension projected into one 2D drawing view, ready to be drawn. Page
+/// coordinates follow the `draw.rs` HLR convention: `page(p) = (p · (up × dir), p · up)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedDim {
     /// The view this projection is for.
@@ -579,7 +577,7 @@ pub struct ProjectedDim {
     pub kind: DimKind,
     /// Where the value came from.
     pub provenance: Provenance,
-    /// `true` iff the dimension is exactly one tunable arg (drag-editable).
+    /// `true` iff the dimension is exactly one tunable arg.
     pub editable: bool,
 }
 

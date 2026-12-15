@@ -11,6 +11,14 @@
 //! The guides are fastened to the first seats afterwards (the hold of `b` lasts until then,
 //! [`super::hold`]).
 //!
+//! `b` may be a pre-assembled GROUP, and so may a guide: a guide with the parts fastened to it
+//! that cannot leave it on their own (a bottom plate resting on the shoulders of two legs and
+//! screwed to both) is put together on the bench and threaded in as ONE CARRIER GROUP, which
+//! then carries `b` home with the other groups. The groups and their sweeps are the search's
+//! (`insertion.rs` `withdraw_carry`, [`crate::insertion::Carry::carrier_groups`]); every rule
+//! below is per guide: each member of a carrier group that guides a coil is its own guide of
+//! its own coil.
+//!
 //! [`Scene::carry_rule`] decides, once per closing member and independent of which other
 //! parts are in, whether that move is open to it; [`Scene::carry_coils`] proves the coils'
 //! side of one carry in a given state (the rigid sweeps are the search's,
@@ -39,10 +47,10 @@
 //!   that side (a square shoulder), a turn off-centre by more than the bore's clearance on the
 //!   section would catch on it. Where the turns sit inside their play is not measured, so a
 //!   square shoulder leaves the carry UNPROVEN (never refused), with the clearance and what
-//!   locates the coil's end in the reason; so does a partly filled band (a lead-in datum does
-//!   not measure). Every other face of the guide toward the first seat inside the bore in that
-//!   band (a key, a flat, a polygon or cone section, an off-axis collar: material of the guide
-//!   shifted 0.001 mm toward the first seat where the guide is not) leaves it UNPROVEN too.
+//!   locates the coil's end in the reason. A full coaxial taper up to 45° opens a centered
+//!   path. The sweep checks the coil envelope enlarged by the positioning allowance against
+//!   every solid in that state, including the complete guide. Without that envelope proof,
+//!   other guide faces toward the first seat can also leave the carry unproven.
 //!
 //! A REFUSED rule (the reach of CAPTIVITY) is a witnessed `E0840` (the carry is no move for
 //! this design); anything not proven either way is a `W0832`.
@@ -54,7 +62,6 @@ use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
 use crate::mechanism::place;
 use crate::spring::GuideKind;
 use crate::spring_pose::general::scale;
-use crate::spring_pose::Envelope;
 
 /// How far inside a guide section's radius (mm) the band on the first seat's side of its end
 /// must be empty for the end to count as a square shoulder.
@@ -77,6 +84,14 @@ const FACE_EPS: f64 = FACE_SHIFT * FACE_SHIFT * FACE_SHIFT;
 /// The most half-wire slabs CAPTIVITY probes over one stroke: a longer stroke (or a thinner
 /// wire) leaves the carry unproven instead of running unbounded geometry.
 const MAX_SLABS: usize = 256;
+/// Radial allowance around the coaxial coil path when the installer keeps the turns centered.
+pub(crate) const CARRY_CENTERING_MM: f64 = 0.1;
+
+enum CoilCarry {
+    Clear,
+    Centered,
+    Unproven(String),
+}
 
 /// A carry open to closing member `closer` ([`Scene::carry_rule`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +107,8 @@ pub(crate) struct CarryPlan {
     pub stroke: f64,
     /// `(guide, spring site)` of each coil, by guide.
     pub threads: Vec<(usize, usize)>,
+    /// Use the wider envelope for the controlled, centered coil path.
+    pub center_coils: bool,
 }
 
 /// Why no carry is open to a closing member: the reason, and whether it is witnessed (`E0840`) or only unproven (`W0832`).
@@ -274,10 +291,12 @@ impl Scene<'_> {
         }
         // CAPTIVITY and NO CATCH, coil by coil.
         let mut unproven = None;
+        let mut center_coils = false;
         for &i in &springs {
             match self.carry_coil_rule(backend, i, stroke, name) {
-                Ok(None) => {}
-                Ok(Some(why)) => {
+                Ok(CoilCarry::Clear) => {}
+                Ok(CoilCarry::Centered) => center_coils = true,
+                Ok(CoilCarry::Unproven(why)) => {
                     unproven.get_or_insert(unknown(why));
                 }
                 Err(refusal) => return Err(refusal),
@@ -301,29 +320,32 @@ impl Scene<'_> {
             axis,
             stroke,
             threads,
+            center_coils,
         })
     }
 
     /// CAPTIVITY and NO CATCH ([`self`]) for general spring `i` carried through `stroke`:
-    /// `Ok(None)` proven, `Ok(Some(why))` unproven, `Err` refused (witnessed).
+    /// An error is a witnessed obstruction.
     fn carry_coil_rule(
         &self,
         backend: &mut impl GeometryBackend,
         i: usize,
         stroke: f64,
         name: &dyn Fn(usize) -> String,
-    ) -> Result<Option<String>, CarryRefusal> {
+    ) -> Result<CoilCarry, CarryRefusal> {
         let s = &self.general[i];
         let p = &s.pose;
         let Some(c) = s.printed_coil() else {
-            return Ok(Some("the coil is no printed coil".into()));
+            return Ok(CoilCarry::Unproven("the coil is no printed coil".into()));
         };
         let Some(g) = s.guide_first() else {
-            return Ok(Some("the coil has no guide of its own".into()));
+            return Ok(CoilCarry::Unproven(
+                "the coil has no guide of its own".into(),
+            ));
         };
         let site = p.site.0;
         if c.guide.spec.kind != GuideKind::Rod {
-            return Ok(Some(format!(
+            return Ok(CoilCarry::Unproven(format!(
                 "spring #{site}'s guide {} is a bore round the coil, not a rod through it: the \
                  carry is measured for a rod only",
                 name(g)
@@ -336,7 +358,9 @@ impl Scene<'_> {
         let unmeasured =
             |e: GeometryError| format!("the carry of spring #{site} is unmeasured: {}", e.message);
         let (Some(guide), Some(seat)) = (self.members.get(g), self.members.get(p.members.a)) else {
-            return Ok(Some(format!("the carry of spring #{site} is unmeasured")));
+            return Ok(CoilCarry::Unproven(format!(
+                "the carry of spring #{site} is unmeasured"
+            )));
         };
         let length = p.length;
         let end = c.coil.thickness + 0.002 * c.coil.thickness + 0.0001;
@@ -345,12 +369,12 @@ impl Scene<'_> {
         let to_pose = p.frame.inverse();
         let local = match place(backend, guide.handle, &to_pose) {
             Ok(h) => h,
-            Err(e) => return Ok(Some(unmeasured(e))),
+            Err(e) => return Ok(CoilCarry::Unproven(unmeasured(e))),
         };
         // CAPTIVITY: the guide's reach toward the first seat at the start of the stroke.
         let reach = match backend.measure_bbox_tight(local) {
             Ok(b) => b.min[2],
-            Err(e) => return Ok(Some(unmeasured(e))),
+            Err(e) => return Ok(CoilCarry::Unproven(unmeasured(e))),
         };
         if reach > end - stroke + 1e-6 {
             return Err(refuse(format!(
@@ -366,9 +390,11 @@ impl Scene<'_> {
         // NO CATCH: every full cylindrical section's end toward the first seat.
         let spans = match backend.cylindrical_spans(local, bore, false) {
             Ok(spans) => spans,
-            Err(e) => return Ok(Some(unmeasured(e))),
+            Err(e) => return Ok(CoilCarry::Unproven(unmeasured(e))),
         };
         let mut unproven = None;
+        let mut tapers = None;
+        let mut centered = false;
         for span in spans {
             if span.axis[0].hypot(span.axis[1]) > 1e-7
                 || span.origin[0].hypot(span.origin[1]) > 1e-6
@@ -390,10 +416,12 @@ impl Scene<'_> {
             })();
             let (filled, full) = match band {
                 Ok(v) => v,
-                Err(e) => return Ok(Some(unmeasured(e))),
+                Err(e) => return Ok(CoilCarry::Unproven(unmeasured(e))),
             };
             if !(filled.is_finite() && full.is_finite()) {
-                return Ok(Some(format!("the carry of spring #{site} is unmeasured")));
+                return Ok(CoilCarry::Unproven(format!(
+                    "the carry of spring #{site} is unmeasured"
+                )));
             }
             if filled >= full - PROBE_EPS {
                 // The guide is at least as wide toward the first seat: no shoulder faces the
@@ -401,6 +429,28 @@ impl Scene<'_> {
                 continue;
             }
             if filled > PROBE_EPS {
+                // A measured taper leading to this cylindrical section opens a centered
+                // path. The path relies on positioning the coils. The full widened envelope
+                // is swept in carry_coils, so it needs no friction or self-centering model.
+                let cones = tapers.get_or_insert_with(|| {
+                    backend
+                        .conical_spans(local, bore, false)
+                        .unwrap_or_default()
+                });
+                if cones.iter().any(|cone| {
+                    let [lo, hi] = cone.axial;
+                    let [small, large] = cone.radius;
+                    cone.axis[0].hypot(cone.axis[1]) <= 1e-7
+                        && cone.origin[0].hypot(cone.origin[1]) <= 1e-6
+                        && (hi - z).abs() <= 1e-5
+                        && (large - r).abs() <= 1e-5
+                        && large > small + 1e-6
+                        && large - small <= hi - lo + 1e-6
+                        && large <= bore - CARRY_CENTERING_MM
+                }) {
+                    centered = true;
+                    continue;
+                }
                 unproven.get_or_insert_with(|| {
                     format!(
                         "the Ø{} section of {} ends {} mm from the first seat, inside spring \
@@ -417,7 +467,7 @@ impl Scene<'_> {
             let clearance = bore - r;
             let recess = match self.seat_recess(backend, seat.handle, &to_pose, outside, end) {
                 Ok(recess) => recess,
-                Err(e) => return Ok(Some(unmeasured(e))),
+                Err(e) => return Ok(CoilCarry::Unproven(unmeasured(e))),
             };
             let centred = recess.is_some_and(|wall| wall - outside <= clearance + 1e-6);
             if centred {
@@ -466,7 +516,7 @@ impl Scene<'_> {
             });
         }
         if let Some(why) = unproven {
-            return Ok(Some(why));
+            return Ok(CoilCarry::Unproven(why));
         }
         // NO CATCH, every other shape: the spans above are the full, exactly coaxial
         // cylinders only. Any face of the guide inside the bore that faces the first seat
@@ -476,7 +526,7 @@ impl Scene<'_> {
         // further down. Datum measures no catch for such a face, so it leaves the carry
         // unproven.
         let (lo, hi) = (end - stroke, length - end - FACE_SHIFT);
-        if hi > lo {
+        if !centered && hi > lo {
             let faces = (|| -> GeometryResult<f64> {
                 let shifted = backend.translate(local, 0.0, 0.0, -FACE_SHIFT)?;
                 let below = backend.cut(shifted, local)?;
@@ -486,11 +536,15 @@ impl Scene<'_> {
             })();
             let faces = match faces {
                 Ok(v) if v.is_finite() => v,
-                Ok(_) => return Ok(Some(format!("the carry of spring #{site} is unmeasured"))),
-                Err(e) => return Ok(Some(unmeasured(e))),
+                Ok(_) => {
+                    return Ok(CoilCarry::Unproven(format!(
+                        "the carry of spring #{site} is unmeasured"
+                    )))
+                }
+                Err(e) => return Ok(CoilCarry::Unproven(unmeasured(e))),
             };
             if faces > FACE_EPS {
-                return Ok(Some(format!(
+                return Ok(CoilCarry::Unproven(format!(
                     "{} has a face toward the first seat inside spring #{site}'s loaded turns \
                      during the stroke that is no full coaxial cylinder's end (a key, a flat, a \
                      polygon or cone section, an off-axis collar): a turn could catch on it, and \
@@ -504,7 +558,7 @@ impl Scene<'_> {
         let slab = c.coil.thickness / 2.0;
         let slabs = (stroke / slab).ceil();
         if !(slab > 0.0 && slabs.is_finite() && slabs <= MAX_SLABS as f64) {
-            return Ok(Some(format!(
+            return Ok(CoilCarry::Unproven(format!(
                 "spring #{site}'s stroke ({} mm) is more than {MAX_SLABS} half-wire slabs: the \
                  guide inside its turns over it is not measured",
                 mm(stroke)
@@ -522,17 +576,21 @@ impl Scene<'_> {
             match present {
                 Ok(true) => {}
                 Ok(false) => {
-                    return Ok(Some(format!(
+                    return Ok(CoilCarry::Unproven(format!(
                         "{} is not proven inside spring #{site}'s turns {} mm from the first \
                          seat at the start of the stroke",
                         name(g),
                         mm(at)
                     )))
                 }
-                Err(e) => return Ok(Some(unmeasured(e))),
+                Err(e) => return Ok(CoilCarry::Unproven(unmeasured(e))),
             }
         }
-        Ok(None)
+        Ok(if centered {
+            CoilCarry::Centered
+        } else {
+            CoilCarry::Clear
+        })
     }
 
     /// The radius of the narrowest bore wall of the first seat (placed by `to_pose` in the
@@ -561,31 +619,37 @@ impl Scene<'_> {
             .reduce(f64::min))
     }
 
-    /// Whether the carry `plan` may start in `present`, the closing member's fastened group
-    /// being the members of `group`: its coils installed and no other spring (no other coil's
-    /// state to keep), no relaxed leaf standing (its blade is in no member's rigid view), no
-    /// installed hardware on a carrier or between the group and a part outside it (only the
-    /// hardware fastening the group's members to each other is put in on the bench and comes
-    /// in with it; a guide comes in alone), and each coil's closing member released or held
-    /// there (a later part takes its push) — released onto guides fastened to the first seat
-    /// when the closing member is not held.
-    pub(crate) fn carry_ready(&self, present: &[bool], plan: &CarryPlan, group: &[bool]) -> bool {
-        let grouped = |m: usize| Self::present(group, m);
-        let unit = |m: usize| grouped(m) || plan.carriers.contains(&m);
+    /// Whether the carry `plan` may start in `present`, its UNITS being the members of
+    /// `units` (the closing member's fastened group first, then the carrier groups — each goes
+    /// in as one): its coils installed and no other spring (no other coil's state to keep), no
+    /// installed hardware between two units or between a unit and a part outside the carry
+    /// (only the hardware fastening ONE unit's members to each other is put in on the bench
+    /// and comes in with it), no relaxed leaf standing (its blade is in no member's rigid
+    /// view), and each coil's closing member released or held there (a later part takes its
+    /// push) — released onto guides fastened to the first seat when the closing member is not
+    /// held.
+    pub(crate) fn carry_ready(
+        &self,
+        present: &[bool],
+        plan: &CarryPlan,
+        units: &[Vec<usize>],
+    ) -> bool {
+        let unit_of = |m: usize| units.iter().position(|u| u.contains(&m));
         plan.springs
             .iter()
             .all(|&i| self.general[i].installed(present))
-            && !self.springs.iter().any(|s| Self::installed(s, present))
             && self
                 .general
                 .iter()
                 .enumerate()
                 .all(|(i, s)| plan.springs.contains(&i) || !s.installed(present))
+            && !self.springs.iter().any(|s| Self::installed(s, present))
             && !self.general.iter().any(|s| s.relaxed_leaf(present))
             && !self.hardware.iter().any(|h| {
+                let home = h.members.first().copied().and_then(&unit_of);
                 h.members.iter().all(|&m| Self::present(present, m))
-                    && h.members.iter().any(|&m| unit(m))
-                    && !h.members.iter().all(|&m| grouped(m))
+                    && h.members.iter().any(|&m| unit_of(m).is_some())
+                    && !(home.is_some() && h.members.iter().all(|&m| unit_of(m) == home))
             })
             && plan.springs.iter().all(|&i| {
                 if self.held_spring(present, i) {
@@ -607,23 +671,25 @@ impl Scene<'_> {
 
     /// The coils' side of the carry `plan` in `present` ([`self`]), the carried unit being
     /// the members of `inside`: for each coil, the tube it may fill — relaxed while the
-    /// closing member's group comes in (as one unit over the longest of the `riders`'
-    /// travels, on the closer or on the first seat), loaded over the stroke — clear of every
-    /// present part outside the unit and of the installed hardware not carried with it; the
-    /// tube relative to each rider over that travel and the stroke (and to the hardware
-    /// carried with the group), and relative to each guide over its `threading` travel (from
-    /// its stop pose out) and the stroke, clear of them. Returns each coil's spring step.
+    /// closing member's group comes in (as one unit over `approach`, on the closer or on the
+    /// first seat), loaded over the stroke — clear of every present part outside the unit and
+    /// of the installed hardware not carried with it; the tube relative to each member of the
+    /// unit over that member's own travel in `moves` (its group's: the closer group's
+    /// `approach`, a carrier group's threading travel from its stop pose out) and the stroke,
+    /// and relative to the hardware carried in with each unit over that unit's travel, clear
+    /// of them. Returns each coil's spring step.
     pub(crate) fn carry_coils(
         &self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
         plan: &CarryPlan,
         inside: &[bool],
-        riders: &[(usize, f64)],
-        threading: &[(usize, f64)],
+        approach: f64,
+        moves: &[(usize, f64)],
     ) -> Result<Vec<SpringStep>, Diagnostic> {
         let unit = |m: usize| Self::present(inside, m);
-        let approach = riders.iter().map(|&(_, t)| t).fold(0.0, f64::max);
+        let travel_of = |m: usize| moves.iter().find(|&&(x, _)| x == m).map(|&(_, t)| t);
+        let furthest = moves.iter().map(|&(_, t)| t).fold(approach, f64::max);
         let mut steps = Vec::with_capacity(plan.springs.len());
         for &i in &plan.springs {
             let s = &self.general[i];
@@ -635,13 +701,26 @@ impl Scene<'_> {
             let up = p.frame.z_axis();
             let stroke = plan.stroke;
             let length = p.length;
-            let tube = |length: f64| Envelope {
-                length,
-                ..c.envelope(c.coil.free)
+            let centering = if plan.center_coils {
+                CARRY_CENTERING_MM
+            } else {
+                0.0
+            };
+            // The carry accepts nearly parallel axes. Cover their lateral divergence over
+            // the entire translation, including the approach from outside the assembly.
+            let error = std::array::from_fn::<_, 3, _>(|j| up[j] - plan.axis[j]);
+            let drift = error[0].hypot(error[1]).hypot(error[2]);
+            let tube = |length: f64, travel: f64| {
+                let mut envelope = c.envelope(length);
+                let extra = centering + drift * travel;
+                envelope.inner_radius -= extra;
+                envelope.outer_radius += extra;
+                envelope
             };
             let hit = (|| -> GeometryResult<Option<String>> {
                 // Relaxed (on the closer as it comes in, or on the first seat) and loaded.
-                let fixed = tube(length + approach.max(stroke)).build(backend, &p.frame)?;
+                let fixed_travel = approach.max(stroke);
+                let fixed = tube(length + fixed_travel, fixed_travel).build(backend, &p.frame)?;
                 for (m, member) in self.members.iter().enumerate() {
                     if Self::present(present, m)
                         && !unit(m)
@@ -663,7 +742,15 @@ impl Scene<'_> {
                         GeometryError::new(format!("hardware `{}` is unmeasured", h.name))
                     })?;
                     if h.members.iter().all(|&m| unit(m)) {
-                        riding.push((solid.handle, h.name.clone()));
+                        // It rides with its own unit: over that unit's travel (the furthest of
+                        // them when no member of it moves, which cannot happen).
+                        let travel = h
+                            .members
+                            .iter()
+                            .filter_map(|&m| travel_of(m))
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        let travel = if travel.is_finite() { travel } else { furthest };
+                        riding.push((solid.handle, h.name.clone(), travel));
                     } else if overlap(backend, fixed, solid.handle)? {
                         return Ok(Some(format!(
                             "the carried coil's envelope meets hardware `{}`",
@@ -671,18 +758,12 @@ impl Scene<'_> {
                         )));
                     }
                 }
-                // Relative to each rider (approach and stroke) and to each guide (threading
-                // and stroke).
-                let mut relative: Vec<(usize, f64)> = riders
-                    .iter()
-                    .map(|&(m, _)| (m, approach.max(stroke)))
-                    .collect();
-                relative.extend(threading.iter().map(|&(g, t)| (g, t.max(stroke))));
-                for (m, travel) in relative {
+                // Relative to every member of the unit, over its own travel and the stroke.
+                for (m, travel) in moves.iter().map(|&(m, t)| (m, t.max(stroke))) {
                     let Some(member) = self.members.get(m) else {
                         continue;
                     };
-                    let rel = tube(length + travel)
+                    let rel = tube(length + travel, travel)
                         .build(backend, &shift(p.frame, scale(up, -travel)))?;
                     if overlap(backend, rel, member.handle)? {
                         return Ok(Some(format!(
@@ -690,16 +771,14 @@ impl Scene<'_> {
                         )));
                     }
                 }
-                if !riding.is_empty() {
-                    let travel = approach.max(stroke);
-                    let rel = tube(length + travel)
+                for (handle, name, travel) in riding {
+                    let travel = travel.max(stroke);
+                    let rel = tube(length + travel, travel)
                         .build(backend, &shift(p.frame, scale(up, -travel)))?;
-                    for (handle, name) in riding {
-                        if overlap(backend, rel, handle)? {
-                            return Ok(Some(format!(
-                                "the carried coil's envelope meets hardware `{name}` as it moves"
-                            )));
-                        }
+                    if overlap(backend, rel, handle)? {
+                        return Ok(Some(format!(
+                            "the carried coil's envelope meets hardware `{name}` as it moves"
+                        )));
                     }
                 }
                 Ok(None)

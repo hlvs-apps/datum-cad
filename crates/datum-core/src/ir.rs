@@ -14,6 +14,7 @@
 //! These types are FROZEN; the evaluator constructs them, the checker reads
 //! them.
 
+pub use crate::shapes::{Shapes, ShapesId};
 use crate::span::Span;
 use crate::units::Dimension;
 // Re-export Quantity through the IR so downstream modules (e.g. geom_stub) can
@@ -26,16 +27,18 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ShapeId(pub usize);
 
-/// A symbolic stub shape produced by a geometry builder (`cylinder`,
-/// `bore_hole`, `union`). In M0 there is NO real geometry — a shape is a node in
-/// the build graph plus the symbolic construction-history names it exposes
-/// (`.inner`, `.axis`). The kernel is not involved.
+/// One node of the construction tree, produced by a geometry builder (`cylinder`,
+/// `bore_hole`, `union`): what to build from which inputs, plus the symbolic
+/// construction-history names it exposes (`.inner`, `.axis`). It holds no geometry; the
+/// lowering ([`crate::geom`]) builds that from the tree, and [`crate::geom::face_origins`]
+/// leads from a face of the built shape back to the node that made it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     pub id: ShapeId,
     /// Which builder produced this shape (for diagnostics / lowering later).
     pub kind: ShapeKind,
-    /// The source span of the builder call that produced this shape.
+    /// The source span of the builder call that produced this shape: the same for every
+    /// shape a helper or a loop builds there ([`Design::build_chain`] tells them apart).
     pub span: Span,
     /// Construction-history child shapes this shape was built from (e.g. a
     /// `bore_hole` references the blank it was drilled into).
@@ -2568,7 +2571,7 @@ pub enum Provenance {
 
 /// One `(shape, dim_index) -> provenance` entry, recorded as a parallel sidecar on
 /// [`Design::dim_provenance`]. `dim_index` follows the fixed per-`ShapeKind`
-/// dimensional ordering used by the `datum configure` GUI (Box 0/1/2 = dx/dy/dz,
+/// dimensional ordering of [`crate::dimension`] (Box 0/1/2 = dx/dy/dz,
 /// Cylinder 0/1 = diameter/height, Cone 0/1/2, Revolve 0/1/2, Translate 0/1/2,
 /// LinearPattern 0/1 = count/spacing, CircularPattern 0/1 = count/radius).
 #[derive(Clone, Debug, PartialEq)]
@@ -2582,14 +2585,15 @@ pub struct DimProvenance {
 /// evaluator; consumed by the checker. Everything is insertion-ordered or
 /// key-ordered for determinism.
 ///
-/// `Debug` is implemented by hand (below) only so that [`Design::manufacturing`] is
-/// omitted while it holds nothing the W2 surface syntax wrote; every other field is
-/// rendered exactly as `#[derive(Debug)]` would. A new field MUST be added there too
-/// (the exhaustive destructure makes forgetting it a compile error).
+/// `Debug` is implemented by hand (below) because the golden IR snapshots freeze its text:
+/// a field added since is rendered only when a design uses it, and the presentation tables
+/// and the build chains ([`Design::build_chain`], which every design with a helper or a loop
+/// fills) are never rendered. A new field MUST be added there too (the exhaustive
+/// destructure makes forgetting it a compile error).
 #[derive(Clone, Default, PartialEq)]
 pub struct Design {
     /// All symbolic shapes, indexed by `ShapeId.0`.
-    pub shapes: Vec<Shape>,
+    pub shapes: Shapes,
     /// All 2D profiles produced by profile-builder builtins (Pillar 2), indexed by
     /// `ProfileId.0`. Insertion-ordered, deterministic (`Vec`, never a `HashMap`),
     /// mirroring `shapes` / `connectors` / `standard_parts`. An `extrude`/`sweep`/
@@ -2632,7 +2636,7 @@ pub struct Design {
     pub standard_parts: Vec<StandardPart>,
     /// Declared process targets, by name (e.g. "fdm" -> its parameters).
     pub targets: BTreeMap<String, TargetInfo>,
-    /// Arg -> dimension provenance for the `datum configure` GUI, pushed in
+    /// Arg -> dimension provenance for `datum configure --render`'s plans, pushed in
     /// evaluation order (deterministic; never a `HashMap`). EMPTY on every
     /// ordinary compile; populated only when the evaluator runs in configure mode.
     /// No other pass reads this — adding it must not change any existing behavior.
@@ -2733,6 +2737,9 @@ pub struct Design {
     pub part_names: BTreeMap<ShapeId, PartName>,
     /// Names of separately fabricated printed coil specifications.
     pub coil_names: BTreeMap<crate::spring::SpringId, PartName>,
+    /// The calls and loop passes each shape was built in ([`Design::build_chain`]), filled by
+    /// [`Design::add_shape`]. Never rendered.
+    pub(crate) build_chains: crate::build_chain::BuildChains,
 }
 
 /// One named shape's NAME and every place in the source that wrote it (LANGUAGE.md §7.5).
@@ -2895,6 +2902,9 @@ impl std::fmt::Debug for Design {
             param,
             part_names,
             coil_names,
+            // Every design with a helper or a loop has chains, so "omitted while empty" would
+            // still change nearly every golden dump.
+            build_chains: _,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -3590,9 +3600,11 @@ impl Design {
     }
 
     /// Allocate a new shape, returning its id. Deterministic: ids are assigned
-    /// sequentially in evaluation order.
+    /// sequentially in evaluation order. During evaluation the running calls and loop passes
+    /// become its [`Design::build_chain`].
     pub fn add_shape(&mut self, kind: ShapeKind, span: Span, inputs: Vec<ShapeId>) -> ShapeId {
         let id = ShapeId(self.shapes.len());
+        self.build_chains.record(id);
         self.shapes.push(Shape {
             id,
             kind,

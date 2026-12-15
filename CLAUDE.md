@@ -14,6 +14,7 @@ The most critical project gates, restated inline so they are never missed:
 ```sh
 cargo test --workspace                 # full test suite (needs OpenCASCADE 7.9+ for datum-occt)
 cargo clippy --all-targets -- -D warnings
+cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings   # browser-only viewer code
 ```
 
 ## Invariants (preserve in every change)
