@@ -43,6 +43,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Springs of one spec at the same gap are one part in the exported assembly: one Fusion
+  document placed at each seat, not one document per spring (`Druckfeder`, `Druckfeder_2`,
+  …) that `fusion-push --tree` refused as unnamed parts.
 - A printed nut on its printed stud is no longer reported as a collision. An
   intersect is now bounded where its operands meet, not by its first operand.
 
