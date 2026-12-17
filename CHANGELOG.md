@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.30.0.0] - 2026-12-17
+
+### Added
+
+- **Draw exact circular arcs alongside straight edges.** Use `outline_profile`
+  with `line_to` and `arc_through` for shapes such as keyhole grooves, or
+  `sector_profile` for an annular sector. Fusion exports keep the sketch
+  arcs editable.
+- **Spot faceted curves before building.** `datum check` suggests exact
+  alternatives when consecutive points in `polygon_profile` trace a circle.
+  The advisory warning `W0486` leaves intentional flat faces unchanged.
+
 ## [0.29.0.0] - 2026-12-15
 
 ### Added
