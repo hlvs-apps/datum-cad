@@ -63,7 +63,10 @@ fn rejected(s: &str, code: &str) -> datum_core::diag::Diagnostic {
 }
 
 fn close(a: &Transform, b: &Transform, tol: f64) -> bool {
-    a.trans.iter().zip(&b.trans).all(|(x, y)| (x - y).abs() <= tol)
+    a.trans
+        .iter()
+        .zip(&b.trans)
+        .all(|(x, y)| (x - y).abs() <= tol)
         && a.rot
             .iter()
             .flatten()
@@ -138,7 +141,8 @@ fn a_carriage_off_its_path_is_e0525_with_the_offset_and_the_nearest_s() {
         "E0525",
     );
     assert!(
-        d.message.contains("2.0000mm from the path frame at the nearest arc length s = "),
+        d.message
+            .contains("2.0000mm from the path frame at the nearest arc length s = "),
         "{}",
         d.message
     );
@@ -148,7 +152,12 @@ fn a_carriage_off_its_path_is_e0525_with_the_offset_and_the_nearest_s() {
 fn a_home_outside_the_range_is_e0773_and_a_range_off_the_path_e0525() {
     let s = src(ON, "", "18deg", DRIVE).replace("20.0mm, 80.0mm", "40.0mm, 80.0mm");
     let d = rejected(&s, "E0773");
-    assert!(d.message.contains("lies outside its range s = 40mm .. 80mm"), "{}", d.message);
+    assert!(
+        d.message
+            .contains("lies outside its range s = 40mm .. 80mm"),
+        "{}",
+        d.message
+    );
     let s = src(ON, "", "18deg", DRIVE).replace("20.0mm, 80.0mm", "20.0mm, 180.0mm");
     let d = rejected(&s, "E0525");
     assert!(d.message.contains("leaves the path"), "{}", d.message);

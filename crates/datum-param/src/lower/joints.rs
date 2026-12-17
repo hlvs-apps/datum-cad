@@ -822,7 +822,12 @@ fn loop_joint<B: GeometryBackend>(
         },
         false => (sx.identity()?, sx.identity()?),
     };
-    let kind = joint_kind(conn.intended_free).unwrap_or(JointKind::Rigid);
+    // A travel along a curved path (`rail_along`) is no straight slider: rigid at its pose.
+    let kind = if matches!(conn.kind, ConnectorKind::PathRail { .. }) {
+        JointKind::Rigid
+    } else {
+        joint_kind(conn.intended_free).unwrap_or(JointKind::Rigid)
+    };
     let note = format!(
         "{} `{}` → `{}` (closes a loop)",
         conn.kind.name(),
@@ -1029,7 +1034,14 @@ fn member_joint<B: GeometryBackend>(
             },
         );
     }
-    let kind = match joint_kind(conn.intended_free) {
+    // A travel along a curved path (`rail_along`) is no straight slider: no joint kind of the
+    // target expresses it (W0941, rigid at its pose).
+    let free_kind = if matches!(conn.kind, ConnectorKind::PathRail { .. }) {
+        None
+    } else {
+        joint_kind(conn.intended_free)
+    };
+    let kind = match free_kind {
         Some(k) => k,
         None => {
             sx.cx.diagnostics.push(

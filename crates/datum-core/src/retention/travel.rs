@@ -218,39 +218,78 @@ pub(super) fn probe_travel(
             .clone()
     };
     let t_sweep = std::time::Instant::now();
-    let mut excluded: Vec<(usize, usize)> = Vec::new();
-    let mut hit: Option<(f64, usize)> = None;
-    'samples: for i in 0..=n {
-        let u = u_start + (u_far - u_start) * i as f64 / n as f64;
-        let Some(pl) = pose_at(u) else {
-            taint(
-                &mut probe,
-                format!(
-                    "the mechanism could not be posed at s = {:.4}mm",
-                    rail.shown(u)
-                ),
-            );
-            return probe;
-        };
+    // Every sample's pose (pure solves, in parallel), and the box the moving parts sweep: a
+    // sample the meshes leave to the kernel is measured against the still part clipped to it
+    // (any overlap lies inside it, so the common volume is the whole part's).
+    let us: Vec<f64> = (0..=n)
+        .map(|i| u_start + (u_far - u_start) * i as f64 / n as f64)
+        .collect();
+    let poses: Vec<Option<Vec<Option<Transform>>>> = {
+        use rayon::prelude::*;
+        us.par_iter().map(|&u| pose_at(u)).collect()
+    };
+    let mut swept: Option<BBox> = None;
+    for pl in poses.iter().flatten() {
+        for &m in &moving {
+            if let (Some(t), Some(mb)) = (rel(pl, m), bboxes.get(m).copied().flatten()) {
+                let b = moved_box(&mb, &t);
+                swept = Some(match swept {
+                    None => b,
+                    Some(x) => BBox {
+                        min: std::array::from_fn(|k| x.min[k].min(b.min[k])),
+                        max: std::array::from_fn(|k| x.max[k].max(b.max[k])),
+                    },
+                });
+            }
+        }
+    }
+    let swept = swept.map(|b| BBox {
+        min: b.min.map(|v| v - 1.0),
+        max: b.max.map(|v| v + 1.0),
+    });
+    // Each sample's pairs in order: the boxes and the meshes decide what they can; the rest
+    // go to the kernel in batches (answered concurrently, read in order exactly as the serial
+    // calls would be), the first sample's on their own (an overlap there is no stop, only
+    // an exclusion), the others up to the first block.
+    if let Some(k) = poses.iter().position(Option::is_none) {
+        taint(
+            &mut probe,
+            format!(
+                "the mechanism could not be posed at s = {:.4}mm",
+                rail.shown(us[k])
+            ),
+        );
+        return probe;
+    }
+    enum Job {
+        Pass,
+        Block,
+        Kernel(usize),
+        Unmeasured,
+    }
+    let outer = backend.arena_mark();
+    let mut clips: BTreeMap<usize, Handle> = BTreeMap::new();
+    // (sample, moving, still, job)
+    let mut jobs: Vec<(usize, usize, usize, Job)> = Vec::new();
+    let mut queries: Vec<Vec<crate::geom::PairQuery>> = vec![Vec::new(), Vec::new()];
+    for (i, pl) in poses.iter().enumerate() {
+        let Some(pl) = pl else { continue };
         for &m in &moving {
             let (Some(t), Some(mh), Some(mb)) = (
-                rel(&pl, m),
+                rel(pl, m),
                 handles.get(m).copied().flatten(),
                 bboxes.get(m).copied().flatten(),
             ) else {
-                probe.tainted = true;
+                jobs.push((i, m, usize::MAX, Job::Unmeasured));
                 continue;
             };
             let mbox = moved_box(&mb, &t);
             for &c in theirs {
-                if excluded.contains(&(m, c)) {
-                    continue;
-                }
                 let (Some(ch), Some(cb)) = (
                     handles.get(c).copied().flatten(),
                     bboxes.get(c).copied().flatten(),
                 ) else {
-                    probe.tainted = true;
+                    jobs.push((i, m, c, Job::Unmeasured));
                     continue;
                 };
                 if apart(&mbox, &cb, 0.1) {
@@ -269,38 +308,111 @@ pub(super) fn probe_travel(
                     _ => None,
                 };
                 use crate::collide::Verdict;
-                let status = match verdict {
-                    Some(Verdict::Apart(_) | Verdict::Touch) => Status::Pass,
-                    Some(Verdict::Collide) => Status::Fail,
+                let job = match verdict {
+                    Some(Verdict::Apart(_) | Verdict::Touch) => Job::Pass,
+                    Some(Verdict::Collide) => Job::Block,
                     Some(Verdict::Unsure) | None => match t.axis_angle() {
                         Some((axis, angle)) => {
-                            let mark = backend.arena_mark();
-                            let st = match backend.locate(mh, axis, angle, t.trans) {
-                                Ok(placed) => backend
-                                    .common_volume(placed, ch)
-                                    .map(decide_block)
-                                    .unwrap_or(Status::Indeterminate),
-                                Err(_) => Status::Indeterminate,
+                            let still = match (clips.get(&c), swept) {
+                                (Some(&h), _) => h,
+                                (None, Some(col)) => {
+                                    let clipped = backend
+                                        .box3(
+                                            col.max[0] - col.min[0],
+                                            col.max[1] - col.min[1],
+                                            col.max[2] - col.min[2],
+                                        )
+                                        .and_then(|bx| {
+                                            backend
+                                                .translate(bx, col.min[0], col.min[1], col.min[2])
+                                        })
+                                        .and_then(|bx| backend.intersect(ch, bx))
+                                        .unwrap_or(ch);
+                                    clips.insert(c, clipped);
+                                    clipped
+                                }
+                                (None, None) => ch,
                             };
-                            let _ = backend.arena_truncate(mark);
-                            st
+                            let batch = usize::from(i > 0);
+                            queries[batch].push(crate::geom::PairQuery {
+                                a: mh,
+                                a_at: Some(crate::geom::Placement {
+                                    axis,
+                                    angle,
+                                    trans: t.trans,
+                                }),
+                                b: still,
+                                b_at: None,
+                                // Apart by a positive separation needs no boolean.
+                                measure: crate::geom::PairMeasure::SeparationThenCommon {
+                                    apart_above: 1e-6,
+                                },
+                            });
+                            Job::Kernel(queries[batch].len() - 1)
                         }
-                        None => Status::Indeterminate,
+                        None => Job::Unmeasured,
                     },
                 };
-                match status {
-                    // Overlapping already at the range's end: no stop.
-                    Status::Fail if i == 0 => excluded.push((m, c)),
-                    Status::Fail => {
-                        hit = Some((u, c));
-                        break 'samples;
-                    }
-                    Status::Pass => {}
-                    Status::Indeterminate => probe.tainted = true,
-                }
+                jobs.push((i, m, c, job));
             }
         }
     }
+    let read = |a: &crate::geom::PairAnswer| match (&a.first, &a.then) {
+        (Ok(d), _) if d.is_finite() && *d > 1e-6 => Status::Pass,
+        (_, Some(Ok(v))) => decide_block(*v),
+        _ => Status::Indeterminate,
+    };
+    let first: Vec<Option<crate::geom::PairAnswer>> = if queries[0].is_empty() {
+        Vec::new()
+    } else {
+        backend
+            .pair_queries(&queries[0])
+            .into_iter()
+            .map(Some)
+            .collect()
+    };
+    let rest: Vec<Option<crate::geom::PairAnswer>> = if queries[1].is_empty() {
+        Vec::new()
+    } else {
+        backend.pair_queries_until(&queries[1], &|a| read(a) == Status::Fail)
+    };
+    let mut excluded: Vec<(usize, usize)> = Vec::new();
+    let mut first_hit: Option<(usize, usize)> = None;
+    for (i, m, c, job) in &jobs {
+        let (i, m, c) = (*i, *m, *c);
+        if first_hit.is_some_and(|(h, _)| h < i) {
+            break;
+        }
+        if excluded.contains(&(m, c)) {
+            continue;
+        }
+        let status = match job {
+            Job::Pass => Status::Pass,
+            Job::Block => Status::Fail,
+            Job::Unmeasured => Status::Indeterminate,
+            Job::Kernel(k) => {
+                let answers = if i == 0 { &first } else { &rest };
+                match answers.get(*k) {
+                    Some(Some(a)) => read(a),
+                    // Past the batch's first block: not needed (a block came before it).
+                    _ => continue,
+                }
+            }
+        };
+        match status {
+            // Overlapping already at the range's end: no stop.
+            Status::Fail if i == 0 => excluded.push((m, c)),
+            Status::Fail => {
+                if first_hit.is_none() {
+                    first_hit = Some((i, c));
+                }
+            }
+            Status::Pass => {}
+            Status::Indeterminate => probe.tainted = true,
+        }
+    }
+    let hit = first_hit.map(|(i, c)| (us[i], c));
+    let _ = backend.arena_truncate(outer);
     if crate::ride_assembly::profiling() {
         eprintln!(
             "[assembly-profile]     path run-off sweep of #{member}: {n} samples, stop {hit:?}: {:.3} s",

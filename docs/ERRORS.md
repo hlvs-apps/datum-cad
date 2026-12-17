@@ -2729,8 +2729,9 @@ when it moves``. **Fix:** none needed; check the moved mechanism with `--motion 
 #### W0941 — a connector's freedom has no joint kind (warning)
 The connector leaves a motion free on purpose (`Connector::intended_free`) that no joint kind of the
 model expresses — rigid, revolute, slider, cylindrical, planar, ball — e.g. two translations
-without the turn, or a turn and a travel about different axes. The connector is exported as a
-RIGID joint at its pose. Message: ``the `connect` connector between `a` and `b` leaves a motion
+without the turn, or a turn and a travel about different axes, or a `rail_along`'s travel along a
+curved path (no target joint follows a path). The connector is exported as a RIGID joint at its
+pose. Message: ``the `connect` connector between `a` and `b` leaves a motion
 free that no joint kind expresses (free: Tx Ty): it is exported as a RIGID joint at its pose``.
 **Fix:** none needed to export; declare freedoms one joint kind holds (a turn, a travel, both about
 one axis, a plane's two travels and its turn, three turns).

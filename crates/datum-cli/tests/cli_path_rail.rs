@@ -14,10 +14,8 @@ fn example() -> String {
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "datum_cli_path_rail_{name}_{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("datum_cli_path_rail_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -61,13 +59,13 @@ fn the_example_travels_rolls_is_held_and_threads_in() {
     let (code, out) = run(&dir, &["assembly", &src]);
     assert_eq!(code, Some(0), "{out}");
     for want in [
-        "PASS: motion of rail_along #0 from 18.000mm to 190.000mm",
-        "RETAINED: part #1 along its path run-off — stopped by part #0 at s = 191.9",
-        "RETAINED: part #1 along its path run-off — stopped by part #4 at s = 16.0",
+        "PASS: motion of rail_along #0 from 30.000mm to 80.000mm",
+        "RETAINED: part #1 along its path run-off — stopped by part #0 at s = 108.8",
+        "RETAINED: part #1 along its path run-off — stopped by part #4 at s = 16.5",
         "captured in its guide on the way",
-        "Thread `carriage` onto its guide on `part-0` (it travels along its path from s = 18mm to \
-         s = 190mm), in at the start of its path (s = 0mm) and along the path to its seat at s = \
-         77.61mm.",
+        "Thread `carriage` onto its guide on `part-0` (it travels along its path from s = 30mm to \
+         s = 80mm), in at the start of its path (s = 0mm) and along the path to its seat at s = \
+         56.85mm.",
     ] {
         assert!(out.contains(want), "missing {want:?} in\n{out}");
     }
@@ -88,7 +86,7 @@ fn a_pinion_half_a_tooth_off_is_e0527_at_the_carriage_s() {
     assert_ne!(code, Some(0), "{out}");
     assert!(out.contains("[E0527]"), "{out}");
     assert!(
-        out.contains("out of phase at s = 77.6092mm")
+        out.contains("out of phase at s = 56.8477mm")
             && out.contains("(0.500 of a tooth pitch)")
             && out.contains("a tooth on a tooth")
             && out.contains("15.0000° about its axis"),
@@ -105,7 +103,7 @@ fn a_bump_in_the_groove_is_a_motion_collision_at_its_s() {
     let dir = scratch("bump");
     let bumped = example().replace(
         "    return Track { part: fuse(body, rack, wall), rack: rack };",
-        "    let bump = on_path(move(box(3.0mm, 4.5mm, 2.0mm), -1.5mm, -6.5mm, -1.0mm), path, 120.0mm);\n    return Track { part: fuse(body, rack, wall, bump), rack: rack };",
+        "    let bump = on_path(move(box(3.0mm, 4.5mm, 2.0mm), -1.5mm, -6.5mm, -1.0mm), path, 70.0mm);\n    return Track { part: fuse(body, rack, wall, bump), rack: rack };",
     );
     assert_ne!(bumped, example(), "the bump was not put in");
     let src = write(&dir, "bump.datum", &bumped);
@@ -113,7 +111,7 @@ fn a_bump_in_the_groove_is_a_motion_collision_at_its_s() {
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("FAIL: motion of rail_along #0"), "{out}");
     let s = collision_s(&out).unwrap_or_else(|| panic!("no collision s in\n{out}"));
-    // The tenon (±3 mm along the path) meets the bump (s 119 .. 121) from about s = 116.
-    assert!((114.0..=122.0).contains(&s), "collision at s = {s}\n{out}");
+    // The tenon (±3 mm along the path) meets the bump (s 69 .. 71) from about s = 66.
+    assert!((64.0..=72.0).contains(&s), "collision at s = {s}\n{out}");
     assert!(out.contains("`carriage`"), "{out}");
 }

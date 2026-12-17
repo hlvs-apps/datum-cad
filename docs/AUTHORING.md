@@ -1379,11 +1379,11 @@ other AFTER the carriage is threaded in from it. The full program is
 
 ```datum
 // (excerpt) the carriage at its home, a tooth station of the rack
-let stations = rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 8.0mm, path_length(path) - 8.0mm);
-let home = stations[20];
+let stations = rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 20.0mm, path_length(path) - 20.0mm);
+let home = stations[10];
 let carriage = on_path(carriage_body(), path, home);
 let frame = on_path(cylinder(0.1mm, 0.1mm, datum_z()), path, home);
-rail_along(t.part, provide(carriage.rail, Seat { d: 4mm }, frame), path, 18.0mm, 190.0mm);
+rail_along(t.part, provide(carriage.rail, Seat { d: 4mm }, frame), path, 30.0mm, 80.0mm);
 // the pinion (12 teeth, turned half a tooth: a gap faces the rack) on its post
 pivot(provide(carriage.post, Seat { d: 3mm }, axle), provide(pinion.bore, Seat { d: 3.6mm }, hub));
 rack_drive(t.rack, pinion);

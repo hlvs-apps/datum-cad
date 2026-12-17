@@ -1,20 +1,21 @@
 // path_rail_drive.datum — a carriage that TRAVELS a curved, climbing track, driven by a pinion
 // that rolls on a rack along it.
 //
-// The track's centre line is ONE `point_path`: 200 mm along +X, an S of 40 mm sideways and a
-// 30 mm climb at the same time. Everything is built in the PATH FRAME of that path (x to the left
+// The track's centre line is ONE `point_path`: 120 mm along +X, an S of 25 mm sideways and a
+// 20 mm climb at the same time. Everything is built in the PATH FRAME of that path (x to the left
 // of travel, y up, z along it) — the channel, the keyhole groove in its floor and the rack on
 // its left wall are swept / laid along it, the carriage and its pinion are placed on it with
 // `on_path` — so they fit by construction:
 //
 // - `rail_along(track, carriage, path, lo, hi)`: the carriage's frame rides the path frame;
-//   its coordinate is the arc length s, here 18 mm .. 190 mm. Its round tenon (Ø4 on a 2.4
+//   its coordinate is the arc length s, here 30 mm .. 80 mm. Its round tenon (Ø4 on a 2.4
 //   neck) runs in the groove (Ø4.5, 3.4 neck): captured, it can only leave at the path's
 //   ends — so it is threaded in from the start, and an end stop glued in after it closes
 //   that end; the far end is closed by the track's own end wall.
-// - `rack_drive(rack, pinion)`: the pinion turns on its post (a `pivot`) by the arc length its
-//   pitch point runs along the rack's pitch line over its pitch radius — the travel rolls it
-//   on the rack. The carriage's home is a tooth station of the rack, so with a GAP of the
+// - `rack_drive(rack, pinion)`: the pinion turns on its post (a `pivot`) by how far its pitch
+//   point ROLLS along the rack (its motion along the frame's tangent) over its pitch radius —
+//   the travel rolls it on the rack, whose teeth `rack_along` spaces by the same measure. The
+//   carriage's home is a tooth station of the rack (`rolling_stations`), so with a GAP of the
 //   pinion facing the rack there (the gear turned half a tooth) it meshes.
 //
 // `datum assembly` sweeps s over the range (the pinion turning with it), proves the carriage
@@ -35,8 +36,8 @@ fn smooth(t: Dimensionless) -> Dimensionless {
 
 /// The track's centre line: on the floor's top face, `up` kept vertical.
 fn rail_path() -> Path {
-    let n = 64;
-    return point_path([(200.0mm * i / n, 40.0mm * smooth(i / n), 30.0mm * smooth(i / n)) for i in 0..n + 1], (0, 0, 1));
+    let n = 40;
+    return point_path([(120.0mm * i / n, 25.0mm * smooth(i / n), 20.0mm * smooth(i / n)) for i in 0..n + 1], (0, 0, 1));
 }
 
 /// The channel: an 8 mm floor 40 mm wide and two 6 mm walls 20 mm high.
@@ -67,7 +68,7 @@ fn groove() -> Profile {
 struct Track { part: Solid, rack: Solid }
 fn track(path: Path) -> Track {
     let body = cut(sweep(channel(), path), sweep(groove(), path));
-    let rack = rack_along(path, 1.0mm, 20deg, 6.0mm, (11.75mm, 14.0mm), (-1, 0), 8.0mm, path_length(path) - 8.0mm);
+    let rack = rack_along(path, 1.0mm, 20deg, 6.0mm, (11.75mm, 14.0mm), (-1, 0), 20.0mm, path_length(path) - 20.0mm);
     // (Its faces off the channel's: below its top, short of the path's end.)
     let wall = on_path(move(box(30.0mm, 20.0mm, 6.0mm), -15.0mm, -1.0mm, -3.0mm), path, path_length(path) - 3.5mm);
     return Track { part: fuse(body, rack, wall), rack: rack };
@@ -93,13 +94,13 @@ fn up_marker(x: Length, y: Length) -> Solid {
 fn drive(phase: Angle) -> Part {
     let path = rail_path();
     let t = track(path);
-    // The carriage's home: the 20th tooth station of the rack (`rolling_stations`: the teeth
+    // The carriage's home: the 10th tooth station of the rack (`rolling_stations`: the teeth
     // are spaced by how far a pinion carried in the path frame rolls).
-    let stations = rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 8.0mm, path_length(path) - 8.0mm);
-    let home = stations[20];
+    let stations = rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 20.0mm, path_length(path) - 20.0mm);
+    let home = stations[10];
     let carriage = on_path(carriage_body(), path, home);
     let frame = on_path(cylinder(0.1mm, 0.1mm, datum_z()), path, home);
-    rail_along(t.part, provide(carriage.rail, Seat { d: 4mm }, frame), path, 18.0mm, 190.0mm);
+    rail_along(t.part, provide(carriage.rail, Seat { d: 4mm }, frame), path, 30.0mm, 80.0mm);
 
     // The pinion: module 1, 12 teeth (pitch radius 6), its centre 6.5 mm from the pitch line
     // (0.5 mm of backlash offset), its 4 mm face 12 .. 16 mm up, a Ø3.6 bore on the Ø3 post.
