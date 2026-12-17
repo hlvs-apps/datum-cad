@@ -435,14 +435,53 @@ fn find_fn<'a>(program: &'a Program, name: &str) -> Option<&'a FnDecl> {
     })
 }
 
-/// The user function `fn main`'s first `emit <call>` target, if it is an unambiguous
-/// call to a single user function — the default when `--fn` is omitted.
+/// The user function `fn main`'s first `emit` whose value is the result of a call to a
+/// single user function ([`emit_source_call`]) — the default when `--fn` is omitted.
 pub fn default_emit_target(program: &Program) -> Option<String> {
     let main = find_fn(program, "main")?;
-    main.body.stmts.iter().find_map(|stmt| match stmt {
-        Stmt::Emit { value, .. } => call_callee_name(value),
-        _ => None,
+    (0..main.body.stmts.len()).find_map(|i| {
+        emit_source_call(&main.body.stmts, i).and_then(|(call, _)| call_callee_name(call))
     })
+}
+
+/// The CALL whose result the top-level statement `stmts[at]` — an `emit` — emits, traced
+/// back through the earlier top-level bindings of the same block: `emit f(…)`; `emit x`
+/// after `let x = f(…)`; or a FIELD of such a result — `let z = f(…); let x = z.part;
+/// emit x`, `emit z.part` — the part a function returning a struct of parts made. Each step
+/// goes to the LAST earlier `let` of the name (a later one shadows it; a name a
+/// `let (…) = …` binds there is not traced). With the call: whether a field was taken on
+/// the way (the emitted value is then a part of the call's result, not the result itself).
+/// `None` when `stmts[at]` is no `emit`, or the value is anything else (a computed one).
+pub fn emit_source_call(stmts: &[Stmt], at: usize) -> Option<(&Expr, bool)> {
+    let Some(Stmt::Emit { value, .. }) = stmts.get(at) else {
+        return None;
+    };
+    let (mut expr, mut before, mut field) = (value, at, false);
+    // Every step either descends into a field's base or moves `before` strictly back:
+    // bounded by the expression depth plus the statement count.
+    loop {
+        match expr {
+            Expr::Call { .. } => return Some((expr, field)),
+            Expr::Field { base, .. } => {
+                field = true;
+                expr = base;
+            }
+            Expr::Ident { name, .. } => {
+                let (i, value) = stmts[..before].iter().enumerate().rev().find_map(
+                    |(i, s)| match s {
+                        Stmt::Let { name: n, value, .. } if n.node == *name => Some((i, Some(value))),
+                        Stmt::LetTuple { names, .. } if names.iter().any(|n| n.node == *name) => {
+                            Some((i, None))
+                        }
+                        _ => None,
+                    },
+                )?;
+                expr = value?;
+                before = i;
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// Resolve the function to configure against a LOADED module (its flattened
@@ -1370,6 +1409,39 @@ mod tests {
     fn default_emit_target_is_the_emitted_fn() {
         let p = program_of(HINGEY);
         assert_eq!(default_emit_target(&p).as_deref(), Some("part"));
+    }
+
+    // Value: protects=the default target follows `main`'s `let` bindings to the call whose
+    // result (or a field of it) is emitted, to the LAST binding of the name, and never
+    // through a tuple binding; fails_when=`let x = f(…); emit x;` has no target (E0473) or a
+    // shadowed / tuple-bound name is traced to the wrong call; why_new=designs bind the
+    // builder's result before emitting it; seam=default_emit_target
+    #[test]
+    fn default_emit_target_follows_let_bindings_and_fields() {
+        let target = |src: &str| default_emit_target(&program_of(src));
+        let kit = "struct K { a: Solid }\nfn mk() -> K { return K { a: box(1mm, 1mm, 1mm) }; }\n\
+                   fn other() -> K { return K { a: box(2mm, 1mm, 1mm) }; }\n";
+        assert_eq!(
+            target(&format!("{kit}fn main() {{ let k = mk(); let a = k.a; emit a; }}")).as_deref(),
+            Some("mk")
+        );
+        assert_eq!(
+            target(&format!("{kit}fn main() {{ let k = mk(); emit k.a; }}")).as_deref(),
+            Some("mk")
+        );
+        // The last binding before the `emit` is the one emitted.
+        assert_eq!(
+            target(&format!("{kit}fn main() {{ let k = mk(); let k = other(); emit k.a; }}"))
+                .as_deref(),
+            Some("other")
+        );
+        // A tuple binding is not traced.
+        assert_eq!(
+            target(&format!(
+                "{kit}fn main() {{ let k = mk(); let (k, j) = (other(), 1); emit k.a; }}"
+            )),
+            None
+        );
     }
 
     #[test]

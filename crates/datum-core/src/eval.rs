@@ -465,6 +465,11 @@ pub(crate) struct EntrySpec {
     /// `main`'s first top-level `emit` of the function) is the exported one. `None`: the
     /// function is run directly, as `datum configure` runs it.
     pub call: Option<Span>,
+    /// With [`Self::call`]: the top-level `emit` statement of `main` that emits the call's
+    /// result — written in it, or bound by a `let` (`let z = f(…); emit z.part;`,
+    /// [`crate::configure::emit_source_call`]). Its shape is the deliverable root when the
+    /// call returns no shape itself (a struct of parts).
+    pub emit: Option<Span>,
     /// The caller's pins (`--set`): they replace whatever the call or a default binds.
     pub set: BTreeMap<String, Quantity>,
     /// The direct run's pins: every free row's constant default, overlaid with `set`.
@@ -564,7 +569,11 @@ pub(crate) fn evaluate_entry_point(
                 );
             }
             let ret = ev.entry_value.take();
-            let root = ret.as_ref().and_then(Value::as_shape);
+            // A call returning a struct: the deliverable is the part of it `main` emits.
+            let root = ret.as_ref().and_then(Value::as_shape).or_else(|| {
+                let at = spec.emit?;
+                ev.emits.iter().find(|e| e.span == at).and_then(|e| e.shape)
+            });
             (ret, root)
         } else {
             ev.param_live = true;
