@@ -766,6 +766,9 @@ mod ffi {
             out_faces: &mut Vec<f64>,
             out_tri_faces: &mut Vec<u32>,
         ) -> Result<f64>;
+        // Per face: 10 values (`OcctBackend::collision_face_bounds`; for the tests of the
+        // collision mesh's bounds).
+        fn collision_face_bounds(self: &OcctCtx, h: usize, deflection: f64) -> Result<Vec<f64>>;
         // The NON-SOLID geometry of shape `h` (faces outside its solids, edges outside its
         // faces, vertices outside its edges) into `out`: [1 any / 0, 1 every atom of it has a
         // PROVEN box / 0, the union of those boxes, each grown by its tolerance (xmin, ymin,
@@ -1154,6 +1157,26 @@ pub struct OcctBackend {
 }
 
 impl OcctBackend {
+    /// Per face of `h` meshed for collision at `deflection`: `[kind (0 no proven bound, 1
+    /// planar, 2 curved), BRepMesh's figure, the own sampled measure (surface against the
+    /// triangle's plane), the proven bound (-1: none), the dense-sampled same-parameter
+    /// distance, the largest node's distance from the surface, the dense value of the
+    /// triangles' interiors only, the surface type (OCCT's `GeomAbs_SurfaceType`), the
+    /// sampled real distances surface → the face's triangles and triangles → surface (-1 on a
+    /// face of more than 3000 triangles)]` — what the tests of the collision mesh's bounds
+    /// check (the real distances never above a face's proven bound).
+    pub fn collision_face_bounds(
+        &self,
+        h: Handle,
+        deflection: f64,
+    ) -> GeometryResult<Vec<[f64; 10]>> {
+        let v = self
+            .ctx
+            .collision_face_bounds(h.0, deflection)
+            .map_err(err)?;
+        Ok(v.as_chunks::<10>().0.to_vec())
+    }
+
     /// [`GeometryBackend::exact_pairs`] on up to `threads` threads (the same results on any
     /// number of them).
     ///

@@ -773,6 +773,13 @@ struct OcctCtx {
                         rust::Vec<double>& out_pose,
                         rust::Vec<double>& out_faces,
                         rust::Vec<std::uint32_t>& out_tri_faces) const;
+  // Per face of shape `h` meshed for collision at `deflection` (as `collision_mesh` meshes
+  // it), 10 values: kind (0 no proven bound, 1 planar, 2 curved), BRepMesh's figure, the own
+  // sampled measure, the proven bound (or -1), the dense same-parameter distance, the nodes'
+  // distance from the surface, the dense interior value, the surface type, and the sampled
+  // real distances surface -> triangles and triangles -> surface (-1 past 3000 triangles) —
+  // for the tests of the bounds (the real distances must never exceed the bound).
+  rust::Vec<double> collision_face_bounds(std::size_t h, double deflection) const;
   // The faces of every handle of `hs` (0 for a stale one): a meshing batch's cost estimate.
   rust::Vec<std::size_t> face_counts(rust::Slice<const std::size_t> hs) const;
   // The CONTENT KEY of every handle's collision mesh (src/shared_meshes.rs), on up to

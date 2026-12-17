@@ -106,7 +106,7 @@ const KEY_DOMAIN: &[u8] = b"datum collision mesh key 1\n";
 pub(crate) type ContentKey = [u8; 32];
 
 /// The domain of a meshing's key ([`mesh_key`]).
-const MESH_DOMAIN: &[u8] = b"datum collision meshing 2\n";
+const MESH_DOMAIN: &[u8] = b"datum collision meshing 3\n";
 
 /// A MESHING's key ([`mesh_key`]): the share's key, and the refusal records' — every input
 /// of one meshing.

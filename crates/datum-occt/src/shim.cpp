@@ -14659,6 +14659,854 @@ static bool planar_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface
   return std::isfinite(out) && std::isfinite(out_normal) && std::isfinite(out_inplane);
 }
 
+// How far an edge's 3D curve over [t0, t1] (its own frame) strays ACROSS the line through
+// `a` along the unit `e`, and whether it runs MONOTONE along `e` (its projection on the line
+// never turning back), PROVEN: a line exactly; a circle by its sagitta (monotone below a half
+// turn); a non-rational B-spline or Bézier by the convex hull of the control points of its
+// piece over [t0, t1] (`Segment`, exact knot insertion): every curve point is a convex
+// combination of them, so lies within their largest distance from the line, and the
+// projection's derivative is a non-negative combination of the control polygon's legs'
+// projections, so all of those `≥ 0` make it monotone. The piece is cut in `parts` equal
+// sub-pieces first (their hulls hug the curve closer). `false`: no such bound.
+static bool chord_hull(const Handle(Geom_Curve)& curve_in, const gp_Trsf& t, double t0,
+                       double t1, const gp_Pnt& a, const gp_Vec& e, int parts, double& across,
+                       bool& monotone) {
+  across = 0.0;
+  monotone = true;
+  Handle(Geom_Curve) curve = curve_in;
+  for (int k = 0; k < 4 && !curve.IsNull(); ++k) {
+    Handle(Geom_TrimmedCurve) tr = Handle(Geom_TrimmedCurve)::DownCast(curve);
+    if (tr.IsNull()) break;
+    curve = tr->BasisCurve();
+  }
+  if (curve.IsNull()) return false;
+  const double lo = std::min(t0, t1), hi = std::max(t0, t1);
+  const double sign = t1 >= t0 ? 1.0 : -1.0;
+  const auto dist = [&](const gp_Pnt& q) {
+    const gp_Vec aq(a, q);
+    const double along = aq.Dot(e);
+    return std::sqrt(std::max(0.0, aq.SquareMagnitude() - along * along));
+  };
+  GeomAdaptor_Curve ad(curve);
+  switch (ad.GetType()) {
+    case GeomAbs_Line: {
+      gp_Pnt p0 = curve->Value(t0), p1 = curve->Value(t1);
+      p0.Transform(t);
+      p1.Transform(t);
+      across = std::max(dist(p0), dist(p1)) + 1e-12 * (1.0 + gp_Vec(p0, p1).Magnitude());
+      monotone = gp_Vec(p0, p1).Dot(e) >= 0.0;
+      return std::isfinite(across);
+    }
+    case GeomAbs_Circle: {
+      const double r = std::fabs(ad.Circle().Radius()) * std::fabs(t.ScaleFactor());
+      const double dth = hi - lo;
+      if (!(dth < M_PI)) return false;
+      gp_Pnt p0 = curve->Value(t0), p1 = curve->Value(t1);
+      p0.Transform(t);
+      p1.Transform(t);
+      // The arc lies within its sagitta of its own chord, whose ends lie within `dist` of
+      // the line.
+      across = r * (1.0 - std::cos(0.5 * dth)) + std::max(dist(p0), dist(p1)) + 1e-12 * r;
+      monotone = gp_Vec(p0, p1).Dot(e) > 0.0;
+      return std::isfinite(across);
+    }
+    case GeomAbs_BSplineCurve:
+    case GeomAbs_BezierCurve:
+      break;
+    default:
+      return false;
+  }
+  Handle(Geom_BSplineCurve) bs = Handle(Geom_BSplineCurve)::DownCast(curve);
+  if (bs.IsNull()) {
+    Handle(Geom_BezierCurve) bz = Handle(Geom_BezierCurve)::DownCast(curve);
+    if (bz.IsNull() || bz->IsRational()) return false;
+    TColgp_Array1OfPnt poles(1, bz->NbPoles());
+    bz->Poles(poles);
+    TColStd_Array1OfReal knots(1, 2);
+    TColStd_Array1OfInteger mults(1, 2);
+    knots(1) = 0.0;
+    knots(2) = 1.0;
+    mults(1) = mults(2) = bz->Degree() + 1;
+    bs = new Geom_BSplineCurve(poles, knots, mults, bz->Degree());
+  }
+  if (bs->IsRational() || bs->IsPeriodic()) return false;
+  if (!(hi > lo)) return true;
+  try {
+    for (int m = 0; m < parts; ++m) {
+      const double a0 = lo + (hi - lo) * m / parts;
+      const double a1 = m + 1 == parts ? hi : lo + (hi - lo) * (m + 1) / parts;
+      Handle(Geom_BSplineCurve) piece = Handle(Geom_BSplineCurve)::DownCast(bs->Copy());
+      piece->Segment(a0, a1);
+      const int n = piece->NbPoles();
+      gp_Pnt prev;
+      for (int i = 1; i <= n; ++i) {
+        gp_Pnt q = piece->Pole(i);
+        q.Transform(t);
+        across = std::max(across, dist(q));
+        if (i > 1 && sign * gp_Vec(prev, q).Dot(e) < 0.0) monotone = false;
+        prev = q;
+      }
+    }
+  } catch (const Standard_Failure&) {
+    return false;
+  }
+  // (a margin for the rounding of the knot insertion)
+  across += 1e-9;
+  return std::isfinite(across);
+}
+
+// A PROVEN bound on how far a face's real boundary and its edge polygons lie from each other:
+// per chord [P_a, P_b] of a polygon, over [t_a, t_b] of the edge's curve C, the curve runs
+// monotone along the chord and so is matched to it point by point within its distance across
+// it (`chord_hull`), its ends within `|C(t) - P|` of the chord's; plus the edge's tolerance.
+// `false`: no bound (a missing polygon or 3D curve, an unsupported curve, a chord not shown
+// monotone).
+static bool proven_edge_offset(const TopoDS_Face& face, const Handle(Poly_Triangulation)& tri,
+                               const TopLoc_Location& loc, const std::vector<gp_Pnt>& nodes,
+                               double& out) {
+  const int nb_nodes = tri->NbNodes();
+  double edge_off = 0.0;
+  for (TopExp_Explorer ee(face, TopAbs_EDGE); ee.More(); ee.Next()) {
+    const TopoDS_Edge e = TopoDS::Edge(ee.Current());
+    if (BRep_Tool::Degenerated(e)) {
+      continue;
+    }
+    const Handle(Poly_PolygonOnTriangulation)& poly =
+        BRep_Tool::PolygonOnTriangulation(e, tri, loc);
+    if (poly.IsNull() || !poly->HasParameters() || poly->NbNodes() < 2) {
+      return false;
+    }
+    TopLoc_Location cloc;
+    double cf = 0.0, cl = 0.0;
+    const Handle(Geom_Curve) geom = BRep_Tool::Curve(e, cloc, cf, cl);
+    if (geom.IsNull()) {
+      return false;
+    }
+    const gp_Trsf ctrsf = cloc.Transformation();
+    const double etol = BRep_Tool::Tolerance(e);
+    for (int i = 1; i < poly->NbNodes(); ++i) {
+      const int ia = poly->Node(i), ib = poly->Node(i + 1);
+      if (ia < 1 || ib < 1 || ia > nb_nodes || ib > nb_nodes) {
+        return false;
+      }
+      const gp_Pnt& pa = nodes[static_cast<std::size_t>(ia)];
+      const gp_Pnt& pb = nodes[static_cast<std::size_t>(ib)];
+      const double ta = poly->Parameter(i), tb = poly->Parameter(i + 1);
+      gp_Pnt ca = geom->Value(ta), cb = geom->Value(tb);
+      ca.Transform(ctrsf);
+      cb.Transform(ctrsf);
+      const double ends = std::max(ca.Distance(pa), cb.Distance(pb));
+      const gp_Vec ab(pa, pb);
+      const double len = ab.Magnitude();
+      if (!(len > 1e-9)) {
+        // A point-like chord: the curve within its hull's reach of P_a in any direction.
+        double across = 0.0;
+        bool mono = true;
+        double reach = 0.0;
+        for (const gp_Vec& dir : {gp_Vec(1, 0, 0), gp_Vec(0, 1, 0), gp_Vec(0, 0, 1)}) {
+          if (!chord_hull(geom, ctrsf, ta, tb, pa, dir, 1, across, mono)) {
+            return false;
+          }
+          reach = std::max(reach, across);
+        }
+        edge_off = std::max(edge_off, 2.0 * reach + ends + etol);
+        continue;
+      }
+      const gp_Vec dir = ab / len;
+      double across = 0.0;
+      bool mono = false;
+      bool ok = chord_hull(geom, ctrsf, ta, tb, pa, dir, 1, across, mono);
+      if (ok && (!mono || across > 1e-3)) {
+        // Sub-pieces hug the curve closer.
+        double across8 = 0.0;
+        bool mono8 = false;
+        if (chord_hull(geom, ctrsf, ta, tb, pa, dir, 8, across8, mono8) && mono8) {
+          across = mono ? std::min(across, across8) : across8;
+          mono = true;
+        }
+      }
+      if (!ok || !mono) {
+        return false;
+      }
+      // The arc's points within `across` of the chord's line, matched to the chord's points
+      // monotonically; the ends' feet within `ends` of P_a, P_b.
+      const double off = across + 2.0 * ends;
+      if (!std::isfinite(off)) {
+        return false;
+      }
+      edge_off = std::max(edge_off, off + etol);
+    }
+  }
+  out = edge_off;
+  return std::isfinite(out);
+}
+
+// Bounds of the SECOND DERIVATIVES of a surface over a box of its parameters: `a` ≥ |S_uu|,
+// `b` ≥ |S_uv|, `c` ≥ |S_vv| everywhere in [u0, u1] x [v0, v1]. Built once per face
+// (`SecondDerivatives::make`), asked once per triangle; `kind == kNone`: the surface has no
+// such bound here (a rational or periodic B-spline, another kind of surface).
+//
+// - a non-rational, non-periodic B-SPLINE: cut into CELLS (every knot span split into equal
+//   parts about the size of the face's triangles); a cell's patch (`Segment`, exact knot
+//   insertion) is one Bézier patch, its second-derivative surfaces Bézier patches too, with
+//   control points from the poles' differences (Piegl & Tiller, the derivative of a
+//   B-spline); each is a convex combination of those control points (the Bernstein bases are
+//   non-negative and sum to one), so their largest norm bounds it over the cell — and over a
+//   box, the largest over the cells the box meets. A cell small against the knot span makes
+//   the bound tight (the control net converges to the derivative under subdivision);
+// - a CYLINDER (|S_uu| = R), a CONE (S = O + (R + v sin α)(cos u X + sin u Y) + v cos α Z:
+//   |S_uu| = |R + v sin α|, |S_uv| = |sin α|, S_vv = 0), a SPHERE (each ≤ R) and a TORUS
+//   (|S_uu| ≤ R + r, |S_uv| ≤ r, |S_vv| = r), in closed form.
+// Every bound includes the surface's location (an elementary surface's its scale factor, a
+// B-spline cell's control vectors moved by it).
+struct SecondDerivatives {
+  enum Kind { kNone, kBSpline, kCylinder, kCone, kSphere, kTorus } kind = kNone;
+  // A B-spline cell: its second-derivative control vectors (the surface's location applied)
+  // and their largest norms; filled when first asked for.
+  struct Cell {
+    bool done = false;
+    double a = 0.0, b = 0.0, c = 0.0;
+    std::vector<gp_Vec> uu, uv, vv;
+  };
+  // B-spline: the cells' breaks; per cell (row-major, u outer).
+  Handle(Geom_BSplineSurface) bs;
+  gp_Trsf trsf;
+  std::vector<double> ub, vb;
+  mutable std::vector<Cell> cells;
+  // Elementary surfaces.
+  double r1 = 0.0, r2 = 0.0, sin_a = 0.0;
+  double scale = 1.0;
+  // An elementary surface's axes in the world (unit; the location's rotation applied, its
+  // scale in `scale`).
+  gp_Vec ax, ay, az;
+
+  void set_axes(const gp_Ax3& pos) {
+    const gp_Vec x(pos.XDirection()), y(pos.YDirection()), z(pos.Direction());
+    const double k = scale > 0.0 ? 1.0 / scale : 0.0;
+    ax = x.Transformed(trsf) * k;
+    ay = y.Transformed(trsf) * k;
+    az = z.Transformed(trsf) * k;
+  }
+
+  // The range [lo, hi] of `a cos t + b sin t` over [t0, t1] (with a rounding margin).
+  static void sinusoid(double a, double b, double t0, double t1, double& lo, double& hi) {
+    const double r = std::sqrt(a * a + b * b);
+    const double m = 1e-12 * r + 1e-300;
+    if (!(t1 - t0 < 2.0 * M_PI)) {
+      lo = -r - m;
+      hi = r + m;
+      return;
+    }
+    const auto f = [&](double t) { return a * std::cos(t) + b * std::sin(t); };
+    lo = std::min(f(t0), f(t1));
+    hi = std::max(f(t0), f(t1));
+    const double phi = std::atan2(b, a);
+    // The extrema at t = phi + k pi: r for even k, -r for odd.
+    const double k0 = std::ceil((t0 - phi) / M_PI), k1 = std::floor((t1 - phi) / M_PI);
+    for (double k = k0; k <= k1 && k <= k0 + 3.0; k += 1.0) {
+      const double v = (static_cast<long long>(k) % 2 == 0) ? r : -r;
+      lo = std::min(lo, v);
+      hi = std::max(hi, v);
+    }
+    lo -= m;
+    hi += m;
+  }
+  static double maxabs(double lo, double hi) { return std::max(std::fabs(lo), std::fabs(hi)); }
+  static double minabs(double lo, double hi) {
+    return (lo <= 0.0 && hi >= 0.0) ? 0.0 : std::min(std::fabs(lo), std::fabs(hi));
+  }
+
+  // `projected` for an elementary surface, in closed form: with ρ(u) = cos u X + sin u Y and
+  // ρ'(u), both unit and across Z, the second derivatives are
+  // - cylinder: S_uu = -R ρ;
+  // - cone: S_uu = -(R + v sin α) ρ, S_uv = sin α ρ';
+  // - sphere: S_uu = -R cos v ρ, S_uv = -R sin v ρ', S_vv = -R (cos v ρ + sin v Z);
+  // - torus: S_uu = -(R + r cos v) ρ, S_uv = -r sin v ρ', S_vv = -r (cos v ρ + sin v Z);
+  // `d · ρ(u)` is a sinusoid in u (its range over the box exact, `sinusoid`), and the part of a
+  // unit ρ across a unit `e` is √(1 - (e · ρ)²).
+  bool elementary_projected(double u0, double u1, double v0, double v1, const gp_Vec& nrm,
+                            const gp_Vec (&dir)[3], double (&n)[3], double (&q)[3][3]) const {
+    double lo = 0.0, hi = 0.0;
+    sinusoid(nrm.Dot(ax), nrm.Dot(ay), u0, u1, lo, hi);
+    const double rho_n = maxabs(lo, hi);
+    sinusoid(nrm.Dot(ay), -nrm.Dot(ax), u0, u1, lo, hi);
+    const double drho_n = maxabs(lo, hi);
+    double rho_q[3], drho_q[3];
+    for (int e = 0; e < 3; ++e) {
+      sinusoid(dir[e].Dot(ax), dir[e].Dot(ay), u0, u1, lo, hi);
+      const double m1 = std::min(1.0, minabs(lo, hi));
+      rho_q[e] = std::sqrt(std::max(0.0, 1.0 - m1 * m1)) + 1e-9;
+      sinusoid(dir[e].Dot(ay), -dir[e].Dot(ax), u0, u1, lo, hi);
+      const double m2 = std::min(1.0, minabs(lo, hi));
+      drho_q[e] = std::sqrt(std::max(0.0, 1.0 - m2 * m2)) + 1e-9;
+    }
+    const double nz = std::fabs(nrm.Dot(az));
+    double cos_lo = 0.0, cos_hi = 0.0, sin_lo = 0.0, sin_hi = 0.0;
+    sinusoid(1.0, 0.0, v0, v1, cos_lo, cos_hi);
+    sinusoid(0.0, 1.0, v0, v1, sin_lo, sin_hi);
+    const double cv = maxabs(cos_lo, cos_hi), sv = maxabs(sin_lo, sin_hi);
+    double kuu = 0.0, kuv = 0.0, kvv = 0.0;  // the amplitudes
+    double vv_n = 0.0;                        // |n · S_vv| / kvv
+    switch (kind) {
+      case kCylinder:
+        kuu = std::fabs(r1);
+        break;
+      case kCone:
+        kuu = std::max(std::fabs(r1 + v0 * sin_a), std::fabs(r1 + v1 * sin_a));
+        kuv = std::fabs(sin_a);
+        break;
+      case kSphere:
+        kuu = std::fabs(r1) * cv;
+        kuv = std::fabs(r1) * sv;
+        kvv = std::fabs(r1);
+        vv_n = std::min(1.0, cv * rho_n + sv * nz);
+        break;
+      case kTorus:
+        kuu = std::max(std::fabs(r1 + r2 * cos_lo), std::fabs(r1 + r2 * cos_hi));
+        kuv = std::fabs(r2) * sv;
+        kvv = std::fabs(r2);
+        vv_n = std::min(1.0, cv * rho_n + sv * nz);
+        break;
+      default:
+        return false;
+    }
+    n[0] = scale * kuu * rho_n;
+    n[1] = scale * kuv * drho_n;
+    n[2] = scale * kvv * vv_n;
+    for (int e = 0; e < 3; ++e) {
+      q[e][0] = scale * kuu * rho_q[e];
+      q[e][1] = scale * kuv * drho_q[e];
+      q[e][2] = scale * kvv;
+    }
+    for (int k = 0; k < 3; ++k) {
+      if (!std::isfinite(n[k])) return false;
+      for (int e = 0; e < 3; ++e) {
+        if (!std::isfinite(q[e][k])) return false;
+      }
+    }
+    return true;
+  }
+
+  // The second-derivative control nets of a single-span (Bézier) patch, each vector moved by
+  // `t`, and their largest norms: over the patch every second derivative is a convex
+  // combination of its net's vectors. `false`: a non-finite value.
+  static bool net_vectors(const Handle(Geom_BSplineSurface)& s, const gp_Trsf& t, Cell& out) {
+    out.uu.clear();
+    out.uv.clear();
+    out.vv.clear();
+    const int p = s->UDegree(), q = s->VDegree();
+    const int nu = s->NbUPoles(), nv = s->NbVPoles();
+    TColStd_Array1OfReal uk(1, nu + p + 1), vk(1, nv + q + 1);
+    s->UKnotSequence(uk);
+    s->VKnotSequence(vk);
+    std::vector<double> U, V;
+    for (int i = uk.Lower(); i <= uk.Upper(); ++i) U.push_back(uk(i));
+    for (int i = vk.Lower(); i <= vk.Upper(); ++i) V.push_back(vk(i));
+    auto P = [&](int i, int j) { return gp_Vec(s->Pole(i + 1, j + 1).XYZ()); };
+    // First derivative nets (0-based): Du_i = p (P_{i+1} - P_i) / (U[i+p+1] - U[i+1]).
+    auto du_at = [&](int i, int j) {
+      const double den = U[i + p + 1] - U[i + 1];
+      return den > 0.0 ? (P(i + 1, j) - P(i, j)) * (p / den) : gp_Vec(0, 0, 0);
+    };
+    auto dv_at = [&](int i, int j) {
+      const double den = V[j + q + 1] - V[j + 1];
+      return den > 0.0 ? (P(i, j + 1) - P(i, j)) * (q / den) : gp_Vec(0, 0, 0);
+    };
+    // Second: Duu_i = (p-1)(Du_{i+1} - Du_i) / (U[i+p+1] - U[i+2]); likewise in v; the mixed
+    // one the v-difference of the u-net.
+    if (p >= 2) {
+      for (int i = 0; i + 2 < nu; ++i) {
+        const double den = U[i + p + 1] - U[i + 2];
+        if (den <= 0.0) continue;
+        for (int j = 0; j < nv; ++j) {
+          out.uu.push_back((du_at(i + 1, j) - du_at(i, j)) * ((p - 1) / den));
+        }
+      }
+    }
+    if (q >= 2) {
+      for (int i = 0; i < nu; ++i) {
+        for (int j = 0; j + 2 < nv; ++j) {
+          const double den = V[j + q + 1] - V[j + 2];
+          if (den <= 0.0) continue;
+          out.vv.push_back((dv_at(i, j + 1) - dv_at(i, j)) * ((q - 1) / den));
+        }
+      }
+    }
+    if (p >= 1 && q >= 1) {
+      for (int i = 0; i + 1 < nu; ++i) {
+        for (int j = 0; j + 1 < nv; ++j) {
+          const double den = V[j + q + 1] - V[j + 1];
+          if (den <= 0.0) continue;
+          out.uv.push_back((du_at(i, j + 1) - du_at(i, j)) * (q / den));
+        }
+      }
+    }
+    const auto norms = [&t](std::vector<gp_Vec>& vs) {
+      double m = 0.0;
+      for (gp_Vec& v : vs) {
+        v.Transform(t);
+        m = std::max(m, v.Magnitude());
+      }
+      return m;
+    };
+    out.a = norms(out.uu);
+    out.b = norms(out.uv);
+    out.c = norms(out.vv);
+    out.done = true;
+    return std::isfinite(out.a) && std::isfinite(out.b) && std::isfinite(out.c);
+  }
+
+  // The breaks of one direction: every knot span of positive length split into parts of
+  // about `target` (at most `max_split` each).
+  static std::vector<double> breaks(const TColStd_Array1OfReal& knots, double target,
+                                    int max_split) {
+    std::vector<double> out;
+    for (int i = knots.Lower(); i < knots.Upper(); ++i) {
+      const double k0 = knots(i), k1 = knots(i + 1);
+      if (!(k1 > k0)) continue;
+      const double len = k1 - k0;
+      int n = target > 0.0 ? static_cast<int>(std::ceil(len / target)) : 1;
+      n = std::clamp(n, 1, max_split);
+      // Parts no finer than the knot-insertion tolerance allows.
+      while (n > 1 && len / n < 1e3 * Precision::PConfusion()) --n;
+      if (out.empty()) out.push_back(k0);
+      for (int k = 1; k < n; ++k) out.push_back(k0 + len * k / n);
+      out.push_back(k1);
+    }
+    return out;
+  }
+
+  // `du`, `dv`: the size the cells should have (the face's triangles' parameter extents).
+  static SecondDerivatives make(const Handle(Geom_Surface)& surf_in, double du, double dv,
+                                const gp_Trsf& trsf) {
+    SecondDerivatives d;
+    d.trsf = trsf;
+    d.scale = std::fabs(trsf.ScaleFactor());
+    if (!std::isfinite(d.scale)) {
+      return d;
+    }
+    Handle(Geom_Surface) surf = surf_in;
+    // A rectangular trim keeps its basis surface's parametrization.
+    for (int k = 0; k < 4 && !surf.IsNull(); ++k) {
+      Handle(Geom_RectangularTrimmedSurface) tr =
+          Handle(Geom_RectangularTrimmedSurface)::DownCast(surf);
+      if (tr.IsNull()) {
+        break;
+      }
+      surf = tr->BasisSurface();
+    }
+    if (surf.IsNull()) {
+      return d;
+    }
+    GeomAdaptor_Surface ad(surf);
+    switch (ad.GetType()) {
+      case GeomAbs_Cylinder:
+        d.kind = kCylinder;
+        d.r1 = ad.Cylinder().Radius();
+        d.set_axes(ad.Cylinder().Position());
+        return d;
+      case GeomAbs_Cone:
+        d.kind = kCone;
+        d.r1 = ad.Cone().RefRadius();
+        d.sin_a = std::sin(ad.Cone().SemiAngle());
+        d.set_axes(ad.Cone().Position());
+        return d;
+      case GeomAbs_Sphere:
+        d.kind = kSphere;
+        d.r1 = ad.Sphere().Radius();
+        d.set_axes(ad.Sphere().Position());
+        return d;
+      case GeomAbs_Torus:
+        d.kind = kTorus;
+        d.r1 = ad.Torus().MajorRadius();
+        d.r2 = ad.Torus().MinorRadius();
+        d.set_axes(ad.Torus().Position());
+        return d;
+      case GeomAbs_BSplineSurface:
+        break;
+      default:
+        return d;
+    }
+    Handle(Geom_BSplineSurface) bs = Handle(Geom_BSplineSurface)::DownCast(surf);
+    if (bs.IsNull() || bs->IsURational() || bs->IsVRational() || bs->IsUPeriodic() ||
+        bs->IsVPeriodic()) {
+      return d;
+    }
+    TColStd_Array1OfReal uk(1, bs->NbUKnots()), vk(1, bs->NbVKnots());
+    bs->UKnots(uk);
+    bs->VKnots(vk);
+    // At most 64 parts per span and about 16000 cells per face.
+    int su = 64, sv = 64;
+    for (;;) {
+      d.ub = breaks(uk, du, su);
+      d.vb = breaks(vk, dv, sv);
+      const double n = static_cast<double>(d.ub.size()) * static_cast<double>(d.vb.size());
+      if (n <= 16384.0 || (su == 1 && sv == 1)) break;
+      su = std::max(1, su / 2);
+      sv = std::max(1, sv / 2);
+    }
+    if (d.ub.size() < 2 || d.vb.size() < 2) {
+      return d;
+    }
+    d.cells.assign((d.ub.size() - 1) * (d.vb.size() - 1), Cell{});
+    d.bs = bs;
+    d.kind = kBSpline;
+    return d;
+  }
+
+  // The cell index range [i0, i1] of `breaks` a parameter interval [t0, t1] meets; `false`:
+  // it leaves the domain by more than the parametric confusion.
+  static bool cell_range(const std::vector<double>& br, double t0, double t1, std::size_t& i0,
+                         std::size_t& i1) {
+    const double tol = Precision::PConfusion();
+    if (!(t0 >= br.front() - tol && t1 <= br.back() + tol)) {
+      return false;
+    }
+    auto idx = [&](double t) {
+      const auto it = std::upper_bound(br.begin(), br.end(), t);
+      const std::ptrdiff_t k = (it - br.begin()) - 1;
+      return static_cast<std::size_t>(
+          std::clamp<std::ptrdiff_t>(k, 0, static_cast<std::ptrdiff_t>(br.size()) - 2));
+    };
+    i0 = idx(t0);
+    i1 = idx(t1);
+    // A box ending exactly on a break needs only the cell below it.
+    if (i1 > i0 && t1 <= br[i1]) --i1;
+    return true;
+  }
+
+  const Cell* cell(std::size_t i, std::size_t j) const {
+    Cell& c = cells[i * (vb.size() - 1) + j];
+    if (!c.done) {
+      try {
+        Handle(Geom_BSplineSurface) piece = Handle(Geom_BSplineSurface)::DownCast(bs->Copy());
+        piece->Segment(ub[i], ub[i + 1], vb[j], vb[j + 1]);
+        if (!net_vectors(piece, trsf, c)) {
+          return nullptr;
+        }
+      } catch (const Standard_Failure&) {
+        return nullptr;  // no patch: no bound
+      }
+    }
+    return &c;
+  }
+
+  bool bounds(double u0, double u1, double v0, double v1, double& a, double& b,
+              double& c) const {
+    a = b = c = 0.0;
+    switch (kind) {
+      case kNone:
+        return false;
+      case kCylinder:
+        a = std::fabs(r1) * scale;
+        return std::isfinite(a);
+      case kCone:
+        a = std::max(std::fabs(r1 + v0 * sin_a), std::fabs(r1 + v1 * sin_a)) * scale;
+        b = std::fabs(sin_a) * scale;
+        return std::isfinite(a) && std::isfinite(b);
+      case kSphere:
+        a = b = c = std::fabs(r1) * scale;
+        return std::isfinite(a);
+      case kTorus:
+        a = (std::fabs(r1) + std::fabs(r2)) * scale;
+        b = c = std::fabs(r2) * scale;
+        return std::isfinite(a) && std::isfinite(b);
+      case kBSpline:
+        break;
+    }
+    std::size_t i0 = 0, i1 = 0, j0 = 0, j1 = 0;
+    if (!cell_range(ub, u0, u1, i0, i1) || !cell_range(vb, v0, v1, j0, j1)) {
+      return false;
+    }
+    for (std::size_t i = i0; i <= i1; ++i) {
+      for (std::size_t j = j0; j <= j1; ++j) {
+        const Cell* cb = cell(i, j);
+        if (cb == nullptr) {
+          return false;
+        }
+        a = std::max(a, cb->a);
+        b = std::max(b, cb->b);
+        c = std::max(c, cb->c);
+      }
+    }
+    return std::isfinite(a) && std::isfinite(b) && std::isfinite(c);
+  }
+
+  // The second-derivative bounds PROJECTED, over the box: `n[k]` ≥ |nrm · D_k| (`nrm` a unit
+  // vector) and `q[e][k]` ≥ |D_k - (dir_e · D_k) dir_e| (the part across each unit `dir_e`),
+  // k = uu, uv, vv. A projection is linear and the norm convex, so over a B-spline cell the
+  // largest over its control vectors bounds it; an elementary surface takes the full norms.
+  bool projected(double u0, double u1, double v0, double v1, const gp_Vec& nrm,
+                 const gp_Vec (&dir)[3], double (&n)[3], double (&q)[3][3]) const {
+    for (int k = 0; k < 3; ++k) {
+      n[k] = 0.0;
+      for (int e = 0; e < 3; ++e) q[e][k] = 0.0;
+    }
+    if (kind == kNone) {
+      return false;
+    }
+    if (kind != kBSpline) {
+      return elementary_projected(u0, u1, v0, v1, nrm, dir, n, q);
+    }
+    std::size_t i0 = 0, i1 = 0, j0 = 0, j1 = 0;
+    if (!cell_range(ub, u0, u1, i0, i1) || !cell_range(vb, v0, v1, j0, j1)) {
+      return false;
+    }
+    for (std::size_t i = i0; i <= i1; ++i) {
+      for (std::size_t j = j0; j <= j1; ++j) {
+        const Cell* cb = cell(i, j);
+        if (cb == nullptr) {
+          return false;
+        }
+        const std::vector<gp_Vec>* nets[3] = {&cb->uu, &cb->uv, &cb->vv};
+        for (int k = 0; k < 3; ++k) {
+          for (const gp_Vec& v : *nets[k]) {
+            n[k] = std::max(n[k], std::fabs(nrm.Dot(v)));
+            const double v2 = v.SquareMagnitude();
+            for (int e = 0; e < 3; ++e) {
+              const double along = dir[e].Dot(v);
+              // (with a margin for the rounding of the difference)
+              q[e][k] = std::max(q[e][k], std::sqrt(std::max(0.0, v2 - along * along)) +
+                                              1e-7 * std::sqrt(v2));
+            }
+          }
+        }
+      }
+    }
+    for (int k = 0; k < 3; ++k) {
+      if (!std::isfinite(n[k])) return false;
+      for (int e = 0; e < 3; ++e) {
+        if (!std::isfinite(q[e][k])) return false;
+      }
+    }
+    return true;
+  }
+};
+
+// A PROVEN bound on how far a CURVED face's real surface and its triangulation lie from each
+// other — in place of BRepMesh's own figure, which on a skewed parametrization (a sweep's
+// ruled B-spline wall, degree 1 across and long along the path) measures the parametric
+// offset, not the distance, and refuses the whole part's collision mesh at a tenth of a
+// millimetre while the surface lies within thousandths of its triangles. The bound:
+// - every triangle's nodes lie within `node_err` of their surface points `S(w_i)`;
+// - per triangle the smaller of two bounds, each covering both ways at once (every surface
+//   point over the parameter triangle within it of the mesh, every point of the triangle
+//   within it of the surface):
+//   - PARAMETRIC: a point `w = Σ λ_i w_i` maps to `S(w)` and to the mesh point `M = Σ λ_i
+//     P_i`; by Taylor at `w`, `S(w_i) = S(w) + DS(w)(w_i - w) + R_i` with `|R_i| ≤ ½ (A Δu_i²
+//     + 2B |Δu_i Δv_i| + C Δv_i²)`, `(Δu_i, Δv_i) = w_i - w` (`A`, `B`, `C`: the second-
+//     derivative bounds over the parameter box, [`SecondDerivatives`]; the segment from `w` to
+//     `w_i` lies in the triangle), and the linear terms cancel (`Σ λ_i (w_i - w) = 0`):
+//     `|S(w) - M| ≤ Σ λ_i |R_i|`. `Σ λ_i Δu_i²` is the variance of the nodes' u under the
+//     weights λ, at most `du² / 4` (Popoviciu), likewise in v, and `Σ λ_i |Δu_i Δv_i| ≤ (du /
+//     2)(dv / 2)` (Cauchy-Schwarz): `|S(w) - M| ≤ ⅛ (A du² + 2B du dv + C dv²)`;
+//   - GEOMETRIC, for a skewed parametrization whose points slide along the surface far from
+//     `M` while the surface stays close to the triangle: (a) the distance from the triangle's
+//     PLANE, `g(w) = n · (S(w) - P_0)`, by the same Taylor argument on the scalar `g` with the
+//     bounds of `n · S_uu`, ... (`SecondDerivatives::projected`): `|g| ≤ G`; (b) each EDGE
+//     curve `S(w_i + t (w_j - w_i))` runs monotone along its chord (its slope at `t = 0` larger
+//     than its second derivative can take back) and so is matched point by point to the
+//     chord within `F` (its offset across the chord, ⅛ of the bound on the second
+//     derivative's part across it, and its ends' node errors); (c) the projection of the
+//     patch onto the plane is a local homeomorphism (its Jacobian at the centroid farther
+//     from singular than the second derivatives let it change, Weyl). Then the projected
+//     patch's outline lies within `F` of the triangle's, so by degree theory it covers every
+//     point of the triangle farther than `F` from its sides (one at most `2F` from a surface
+//     point on an edge) and, being open inside (c), lies within `F` of the triangle:
+//     `max(G + F, 2F)`;
+// - the real face's boundary against its edge polygons, PROVEN per chord
+//   (`proven_edge_offset`), and the face's tolerance on top.
+// `false`: no bound (an unsupported surface, missing UV nodes or polygons) — the caller keeps
+// BRepMesh's figure (and with it the refusal / the kernel).
+static bool curved_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface)& surf,
+                              const gp_Trsf& strsf, const Handle(Poly_Triangulation)& tri,
+                              const TopLoc_Location& loc, const std::vector<gp_Pnt>& nodes,
+                              double& out) {
+  if (surf.IsNull() || tri.IsNull() || !tri->HasUVNodes()) {
+    return false;
+  }
+  const int nb_nodes = tri->NbNodes();
+  if (static_cast<int>(nodes.size()) != nb_nodes + 1) {
+    return false;
+  }
+  // The cells' size: the triangles' median parameter extents (a cell much larger than the
+  // triangles over it bounds them loosely; the cell count is capped in `make`).
+  std::vector<double> eu, ev;
+  for (int i = 1; i <= tri->NbTriangles(); ++i) {
+    int n1 = 0, n2 = 0, n3 = 0;
+    tri->Triangle(i).Get(n1, n2, n3);
+    if (n1 < 1 || n2 < 1 || n3 < 1 || n1 > nb_nodes || n2 > nb_nodes || n3 > nb_nodes) {
+      return false;
+    }
+    const gp_Pnt2d w1 = tri->UVNode(n1), w2 = tri->UVNode(n2), w3 = tri->UVNode(n3);
+    eu.push_back(std::max({w1.X(), w2.X(), w3.X()}) - std::min({w1.X(), w2.X(), w3.X()}));
+    ev.push_back(std::max({w1.Y(), w2.Y(), w3.Y()}) - std::min({w1.Y(), w2.Y(), w3.Y()}));
+  }
+  if (eu.empty()) {
+    return false;
+  }
+  const auto median = [](std::vector<double>& e) {
+    const auto mid = e.begin() + static_cast<std::ptrdiff_t>(e.size() / 2);
+    std::nth_element(e.begin(), mid, e.end());
+    return *mid;
+  };
+  const double tdu = median(eu), tdv = median(ev);
+  const SecondDerivatives sd = SecondDerivatives::make(surf, tdu, tdv, strsf);
+  if (sd.kind == SecondDerivatives::kNone) {
+    return false;
+  }
+  // The nodes on the surface (the surface's location applied, the triangulation's too).
+  double node_err = 0.0;
+  for (int i = 1; i <= nb_nodes; ++i) {
+    const gp_Pnt2d w = tri->UVNode(i);
+    gp_Pnt sp = surf->Value(w.X(), w.Y());
+    sp.Transform(strsf);
+    const double e = sp.Distance(nodes[static_cast<std::size_t>(i)]);
+    if (!std::isfinite(e)) {
+      return false;
+    }
+    node_err = std::max(node_err, e);
+  }
+  // The surface's first derivatives at a parameter point (the location applied).
+  const auto d1 = [&](double u, double v, gp_Vec& su, gp_Vec& sv) {
+    gp_Pnt p;
+    surf->D1(u, v, p, su, sv);
+    su.Transform(strsf);
+    sv.Transform(strsf);
+    return std::isfinite(su.X()) && std::isfinite(su.Y()) && std::isfinite(su.Z()) &&
+           std::isfinite(sv.X()) && std::isfinite(sv.Y()) && std::isfinite(sv.Z());
+  };
+  double interior = 0.0;
+  for (int i = 1; i <= tri->NbTriangles(); ++i) {
+    int nn[3] = {0, 0, 0};
+    tri->Triangle(i).Get(nn[0], nn[1], nn[2]);
+    for (const int n : nn) {
+      if (n < 1 || n > nb_nodes) {
+        return false;
+      }
+    }
+    const gp_Pnt2d w[3] = {tri->UVNode(nn[0]), tri->UVNode(nn[1]), tri->UVNode(nn[2])};
+    const gp_Pnt* P[3] = {&nodes[static_cast<std::size_t>(nn[0])],
+                          &nodes[static_cast<std::size_t>(nn[1])],
+                          &nodes[static_cast<std::size_t>(nn[2])]};
+    const double u0 = std::min({w[0].X(), w[1].X(), w[2].X()});
+    const double u1 = std::max({w[0].X(), w[1].X(), w[2].X()});
+    const double v0 = std::min({w[0].Y(), w[1].Y(), w[2].Y()});
+    const double v1 = std::max({w[0].Y(), w[1].Y(), w[2].Y()});
+    double a = 0.0, b = 0.0, c = 0.0;
+    if (!sd.bounds(u0, u1, v0, v1, a, b, c)) {
+      return false;
+    }
+    const double du = u1 - u0, dv = v1 - v0;
+    // The PARAMETRIC bound: ½ (A du²/4 + 2B du dv/4 + C dv²/4), see above.
+    const double param = node_err + 0.125 * (a * du * du + 2.0 * b * du * dv + c * dv * dv);
+    double tri_bound = param;
+    // The GEOMETRIC bound (see above), when every condition of it is shown.
+    const gp_Vec e01(*P[0], *P[1]), e02(*P[0], *P[2]);
+    gp_Vec nrm = e01.Crossed(e02);
+    const double area2 = nrm.Magnitude();
+    const double longest = std::max({e01.Magnitude(), e02.Magnitude(), P[1]->Distance(*P[2])});
+    if (param > 0.0 && area2 > 1e-12 * longest * longest && area2 > 1e-300) {
+      nrm /= area2;
+      gp_Vec dir[3];
+      double len[3];
+      bool ok = true;
+      for (int k = 0; k < 3; ++k) {
+        const gp_Vec ek(*P[k], *P[(k + 1) % 3]);
+        len[k] = ek.Magnitude();
+        if (!(len[k] > 1e-300)) {
+          ok = false;
+          break;
+        }
+        dir[k] = ek / len[k];
+      }
+      double pn[3] = {0, 0, 0}, pq[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+      ok = ok && sd.projected(u0, u1, v0, v1, nrm, dir, pn, pq);
+      // Each edge: monotone along its chord, and its offset across it.
+      double across = 0.0;
+      for (int k = 0; ok && k < 3; ++k) {
+        const gp_Pnt2d& wa = w[k];
+        const gp_Pnt2d& wb = w[(k + 1) % 3];
+        const double eu = wb.X() - wa.X(), ev = wb.Y() - wa.Y();
+        gp_Vec su, sv;
+        if (!d1(wa.X(), wa.Y(), su, sv)) {
+          ok = false;
+          break;
+        }
+        const double slope0 = dir[k].Dot(su * eu + sv * ev);
+        const double bend = a * eu * eu + 2.0 * b * std::fabs(eu * ev) + c * ev * ev;
+        if (!(slope0 > bend)) {
+          ok = false;  // not shown monotone
+          break;
+        }
+        across = std::max(across, 2.0 * node_err +
+                                      0.125 * (pq[k][0] * eu * eu +
+                                               2.0 * pq[k][1] * std::fabs(eu * ev) +
+                                               pq[k][2] * ev * ev));
+      }
+      // The projection onto the triangle's plane a local homeomorphism: its Jacobian at the
+      // centroid farther from singular than it can change over the triangle (Weyl).
+      if (ok) {
+        const double uc = (w[0].X() + w[1].X() + w[2].X()) / 3.0;
+        const double vc = (w[0].Y() + w[1].Y() + w[2].Y()) / 3.0;
+        gp_Vec su, sv;
+        if (!d1(uc, vc, su, sv)) {
+          ok = false;
+        } else {
+          const gp_Vec x = dir[0], y = nrm.Crossed(dir[0]);
+          const double j11 = x.Dot(su), j12 = x.Dot(sv), j21 = y.Dot(su), j22 = y.Dot(sv);
+          const double det = std::fabs(j11 * j22 - j12 * j21);
+          const double fro = j11 * j11 + j12 * j12 + j21 * j21 + j22 * j22;
+          const double smax =
+              std::sqrt(0.5 * (fro + std::sqrt(std::max(0.0, fro * fro - 4.0 * det * det))));
+          const double smin = smax > 0.0 ? det / smax : 0.0;
+          double ru = 0.0, rv = 0.0;
+          for (const gp_Pnt2d& wk : w) {
+            ru = std::max(ru, std::fabs(wk.X() - uc));
+            rv = std::max(rv, std::fabs(wk.Y() - vc));
+          }
+          const double cu = a * ru + b * rv, cv = b * ru + c * rv;
+          // (a margin of a millionth for the rounding)
+          ok = smin > std::sqrt(cu * cu + cv * cv) * (1.0 + 1e-6) + 1e-12 * std::sqrt(fro);
+        }
+      }
+      if (ok) {
+        const double normal =
+            node_err + 0.125 * (pn[0] * du * du + 2.0 * pn[1] * du * dv + pn[2] * dv * dv);
+        const double geom = std::max(normal + across, 2.0 * across);
+        if (std::isfinite(geom) && geom < tri_bound) {
+          tri_bound = geom;
+        }
+      }
+    }
+    interior = std::max(interior, tri_bound);
+  }
+  double edge_off = 0.0;
+  if (!proven_edge_offset(face, tri, loc, nodes, edge_off)) {
+    return false;
+  }
+  out = interior + edge_off + BRep_Tool::Tolerance(face);
+  return std::isfinite(out);
+}
+
+// Mesh `shape` for collision at `deflection` (linear, absolute; 0.5 rad angular). The finer
+// retries (below 0.004 mm) also hold the ANALYTIC faces' interiors to the deflection
+// (`EnableControlSurfaceDeflectionAllSurfaces`): BRepMesh otherwise splits a cone's or a
+// cylinder's interior by its own rule and leaves a cone a few hundredths off its facets
+// however fine the deflection asked for.
+static void mesh_for_collision(const TopoDS_Shape& shape, double deflection) {
+  IMeshTools_Parameters params;
+  params.Deflection = deflection;
+  params.Angle = 0.5;
+  params.Relative = Standard_False;
+  params.InParallel = Standard_True;
+  params.EnableControlSurfaceDeflectionAllSurfaces = deflection < 0.004;
+  BRepMesh_IncrementalMesh mesher(shape, params);
+}
+
+// The collision mesh's acceptance bound: datum_core::collide::MAX_MESH_DEVIATION_MM.
+constexpr double kMaxCollisionDeviation = 0.0125;
+
 // The largest B-rep tolerance of `face`: its own, its edges' and its vertices' (the face
 // band's `tol`, `datum_core::collide::FaceBand`).
 static double face_tolerance(const TopoDS_Face& face) {
@@ -14695,10 +15543,10 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
   BRepBuilderAPI_Copy copier(shape.Located(TopLoc_Location()), Standard_True,
                              Standard_False);
   const TopoDS_Shape local = copier.Shape();
-  BRepMesh_IncrementalMesh mesher(local, deflection, Standard_False, 0.5, Standard_True);
+  mesh_for_collision(local, deflection);
   double deviation = 0.0;
   std::size_t total = 0;
-  bool face_reported = false;
+  double worst_reported = kMaxCollisionDeviation;
   std::uint32_t face_index = 0;
   for (TopExp_Explorer ex(local, TopAbs_FACE); ex.More(); ex.Next(), ++face_index) {
     const TopoDS_Face face = TopoDS::Face(ex.Current());
@@ -14735,7 +15583,7 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
     const bool check = tri->HasUVNodes() && !surf.IsNull();
     const gp_Trsf& strsf = sloc.Transformation();
     const int nb_tris = tri->NbTriangles();
-    double face_measured = 0.0;
+    double face_measured = 0.0, face_contribution = 0.0, face_curved = -1.0;
     for (int i = 1; i <= nb_tris; ++i) {
       int n1 = 0, n2 = 0, n3 = 0;
       tri->Triangle(i).Get(n1, n2, n3);
@@ -14782,7 +15630,17 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
       const bool proven =
           planar_face_bound(face, surf, strsf, tri, loc, nodes, planar, normal, inplane);
       const double figure = tri->Deflection();
-      deviation = std::max(deviation, proven ? std::min(figure, planar) : figure);
+      // A curved face over the acceptance bound takes its PROVEN bound when that is smaller
+      // (`curved_face_bound`); every face within it keeps BRepMesh's figure, as before.
+      double curved = -1.0;  // -1: not computed or no bound
+      const double kept =
+          (!proven && figure > kMaxCollisionDeviation &&
+           curved_face_bound(face, surf, strsf, tri, loc, nodes, curved))
+              ? std::min(figure, std::max(curved, face_measured))
+              : figure;
+      face_contribution = std::max(face_measured, proven ? std::min(figure, planar) : kept);
+      face_curved = curved;
+      deviation = std::max(deviation, proven ? std::min(figure, planar) : kept);
       // The face's own band: the proven planar bound by direction (else none: the mesh-wide
       // deviation bounds the face).
       out_faces.push_back(proven ? 1.0 : 0.0);
@@ -14791,13 +15649,17 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
       out_faces.push_back(proven ? face_tolerance(face) : 0.0);
     }
     total += static_cast<std::size_t>(nb_tris);
-    if (std::getenv("DATUM_MESH_DEBUG") != nullptr && deviation > 0.0125 && !face_reported) {
-      face_reported = true;
+    // Debug: each face that raises the worst contribution so far (the last one printed is
+    // the face that sets the mesh's deviation).
+    if (std::getenv("DATUM_MESH_DEBUG") != nullptr && face_contribution > worst_reported) {
+      worst_reported = face_contribution;
       BRepAdaptor_Surface ad(face);
       Bnd_Box fb;
       BRepBndLib::Add(face, fb);
       double x0, y0, z0, x1, y1, z1;
       fb.Get(x0, y0, z0, x1, y1, z1);
+      double fu0 = 0.0, fu1 = 0.0, fv0 = 0.0, fv1 = 0.0;
+      BRepTools::UVBounds(face, fu0, fu1, fv0, fv1);
       int ud = -1, vd = -1, nu = -1, nv = -1;
       if (ad.GetType() == GeomAbs_BSplineSurface) {
         Handle(Geom_BSplineSurface) bs = ad.BSpline();
@@ -14810,10 +15672,13 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
                    "[mesh-debug]   face over the limit: surface type %d (degree %d x %d, "
                    "poles %d x %d), BRepMesh deflection %.5f, own interior measure %.5f, face "
                    "tolerance %.5f, max edge tolerance %.5f, %d triangles, box "
-                   "[%.2f %.2f %.2f]..[%.2f %.2f %.2f]\n",
+                   "[%.2f %.2f %.2f]..[%.2f %.2f %.2f], proven curved bound %.5f, "
+                   "contribution %.5f, uv [%.4g %.4g]x[%.4g %.4g] of [%.4g %.4g]x[%.4g %.4g]\n",
                    static_cast<int>(ad.GetType()), ud, vd, nu, nv, tri->Deflection(),
                    face_measured, BRep_Tool::Tolerance(face),
-                   BRep_Tool::MaxTolerance(face, TopAbs_EDGE), nb_tris, x0, y0, z0, x1, y1, z1);
+                   BRep_Tool::MaxTolerance(face, TopAbs_EDGE), nb_tris, x0, y0, z0, x1, y1, z1,
+                   face_curved, face_contribution, fu0, fu1, fv0, fv1, ad.FirstUParameter(),
+                   ad.LastUParameter(), ad.FirstVParameter(), ad.LastVParameter());
     }
   }
   if (total == 0 || out_positions.empty()) {
@@ -14825,6 +15690,182 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
     }
   }
   return deviation;
+}
+
+// The distance from `p` to the triangle (a, b, c) (Ericson, closest point on a triangle).
+static double point_triangle_distance(const gp_Pnt& p, const gp_Pnt& a, const gp_Pnt& b,
+                                      const gp_Pnt& c) {
+  const gp_Vec ab(a, b), ac(a, c), ap(a, p);
+  const double d1 = ab.Dot(ap), d2 = ac.Dot(ap);
+  if (d1 <= 0.0 && d2 <= 0.0) return p.Distance(a);
+  const gp_Vec bp(b, p);
+  const double d3 = ab.Dot(bp), d4 = ac.Dot(bp);
+  if (d3 >= 0.0 && d4 <= d3) return p.Distance(b);
+  const double vc = d1 * d4 - d3 * d2;
+  if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+    const double v = d1 / (d1 - d3);
+    return p.Distance(a.Translated(ab * v));
+  }
+  const gp_Vec cp(c, p);
+  const double d5 = ab.Dot(cp), d6 = ac.Dot(cp);
+  if (d6 >= 0.0 && d5 <= d6) return p.Distance(c);
+  const double vb = d5 * d2 - d1 * d6;
+  if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+    const double w = d2 / (d2 - d6);
+    return p.Distance(a.Translated(ac * w));
+  }
+  const double va = d3 * d6 - d5 * d4;
+  if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+    const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    return p.Distance(b.Translated(gp_Vec(b, c) * w));
+  }
+  const double denom = 1.0 / (va + vb + vc);
+  const double v = vb * denom, w = vc * denom;
+  return p.Distance(a.Translated(ab * v + ac * w));
+}
+
+rust::Vec<double> OcctCtx::collision_face_bounds(std::size_t h, double deflection) const {
+  try {
+    const TopoDS_Shape& shape = at(h);
+    BRepBuilderAPI_Copy copier(shape.Located(TopLoc_Location()), Standard_True, Standard_False);
+    const TopoDS_Shape local = copier.Shape();
+    mesh_for_collision(local, deflection);
+    rust::Vec<double> out;
+    for (TopExp_Explorer ex(local, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopoDS_Face face = TopoDS::Face(ex.Current());
+      TopLoc_Location loc;
+      Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+      if (tri.IsNull()) {
+        throw std::runtime_error("a face was not meshed");
+      }
+      const gp_Trsf& trsf = loc.Transformation();
+      std::vector<gp_Pnt> nodes(static_cast<std::size_t>(tri->NbNodes()) + 1);
+      for (int i = 1; i <= tri->NbNodes(); ++i) {
+        gp_Pnt q = tri->Node(i);
+        q.Transform(trsf);
+        nodes[static_cast<std::size_t>(i)] = q;
+      }
+      TopLoc_Location sloc;
+      Handle(Geom_Surface) surf = BRep_Tool::Surface(face, sloc);
+      const gp_Trsf& strsf = sloc.Transformation();
+      double planar = 0.0, normal = 0.0, inplane = 0.0;
+      const bool flat = planar_face_bound(face, surf, strsf, tri, loc, nodes, planar, normal, inplane);
+      double curved = 0.0;
+      const bool round = !flat && curved_face_bound(face, surf, strsf, tri, loc, nodes, curved);
+      double own = 0.0, dense = 0.0, node_err = 0.0, interior_dense = 0.0;
+      if (tri->HasUVNodes() && !surf.IsNull()) {
+        for (int i = 1; i <= tri->NbNodes(); ++i) {
+          const gp_Pnt2d w = tri->UVNode(i);
+          gp_Pnt sp = surf->Value(w.X(), w.Y());
+          sp.Transform(strsf);
+          node_err = std::max(node_err, sp.Distance(nodes[static_cast<std::size_t>(i)]));
+        }
+        for (int i = 1; i <= tri->NbTriangles(); ++i) {
+          int n1 = 0, n2 = 0, n3 = 0;
+          tri->Triangle(i).Get(n1, n2, n3);
+          const gp_Pnt2d w[3] = {tri->UVNode(n1), tri->UVNode(n2), tri->UVNode(n3)};
+          const gp_Pnt p[3] = {nodes[static_cast<std::size_t>(n1)], nodes[static_cast<std::size_t>(n2)],
+                               nodes[static_cast<std::size_t>(n3)]};
+          const gp_Vec nrm = gp_Vec(p[0], p[1]).Crossed(gp_Vec(p[0], p[2]));
+          for (int a = 0; a <= 7; ++a) {
+            for (int b = 0; a + b <= 7; ++b) {
+              const double l1 = a / 7.0, l2 = b / 7.0, l0 = 1.0 - l1 - l2;
+              gp_Pnt sp = surf->Value(l0 * w[0].X() + l1 * w[1].X() + l2 * w[2].X(),
+                                      l0 * w[0].Y() + l1 * w[1].Y() + l2 * w[2].Y());
+              sp.Transform(strsf);
+              const gp_Pnt m(l0 * p[0].X() + l1 * p[1].X() + l2 * p[2].X(),
+                             l0 * p[0].Y() + l1 * p[1].Y() + l2 * p[2].Y(),
+                             l0 * p[0].Z() + l1 * p[1].Z() + l2 * p[2].Z());
+              dense = std::max(dense, sp.Distance(m));
+              if (a > 0 && b > 0 && a + b < 7) {
+                interior_dense = std::max(interior_dense, sp.Distance(m));
+              }
+              if (nrm.Magnitude() > 1e-300) {
+                own = std::max(own, std::fabs(gp_Vec(p[0], sp).Dot(nrm) / nrm.Magnitude()));
+              }
+            }
+          }
+        }
+      }
+      out.push_back(flat ? 1.0 : (round ? 2.0 : 0.0));
+      out.push_back(tri->Deflection());
+      out.push_back(own);
+      out.push_back(flat ? planar : (round ? curved : -1.0));
+      out.push_back(dense);
+      out.push_back(node_err);
+      out.push_back(interior_dense);
+      out.push_back(surf.IsNull() ? -1.0 : static_cast<double>(BRepAdaptor_Surface(face).GetType()));
+      // The real two-sided distance, sampled (faces up to 3000 triangles, else -1): surface
+      // points over each parameter triangle against the face's triangles, and points of
+      // each triangle against the (untrimmed) surface.
+      double to_mesh = -1.0, to_surface = -1.0;
+      if (tri->HasUVNodes() && !surf.IsNull() && tri->NbTriangles() <= 3000) {
+        to_mesh = to_surface = 0.0;
+        const int nt = tri->NbTriangles();
+        std::vector<std::array<int, 3>> tris(static_cast<std::size_t>(nt));
+        for (int i = 1; i <= nt; ++i) {
+          tri->Triangle(i).Get(tris[i - 1][0], tris[i - 1][1], tris[i - 1][2]);
+        }
+        double bu0 = 0.0, bu1 = 0.0, bv0 = 0.0, bv1 = 0.0;
+        BRepTools::UVBounds(face, bu0, bu1, bv0, bv1);
+        for (const auto& t3 : tris) {
+          const gp_Pnt2d w[3] = {tri->UVNode(t3[0]), tri->UVNode(t3[1]), tri->UVNode(t3[2])};
+          const gp_Pnt* p[3] = {&nodes[static_cast<std::size_t>(t3[0])],
+                                &nodes[static_cast<std::size_t>(t3[1])],
+                                &nodes[static_cast<std::size_t>(t3[2])]};
+          for (int a = 0; a <= 5; ++a) {
+            for (int b = 0; a + b <= 5; ++b) {
+              const double l1 = a / 5.0, l2 = b / 5.0, l0 = 1.0 - l1 - l2;
+              gp_Pnt sp = surf->Value(l0 * w[0].X() + l1 * w[1].X() + l2 * w[2].X(),
+                                      l0 * w[0].Y() + l1 * w[1].Y() + l2 * w[2].Y());
+              sp.Transform(strsf);
+              double best = std::numeric_limits<double>::infinity();
+              for (const auto& u3 : tris) {
+                best = std::min(best, point_triangle_distance(
+                                          sp, nodes[static_cast<std::size_t>(u3[0])],
+                                          nodes[static_cast<std::size_t>(u3[1])],
+                                          nodes[static_cast<std::size_t>(u3[2])]));
+              }
+              to_mesh = std::max(to_mesh, best);
+              const gp_Pnt m(l0 * p[0]->X() + l1 * p[1]->X() + l2 * p[2]->X(),
+                             l0 * p[0]->Y() + l1 * p[1]->Y() + l2 * p[2]->Y(),
+                             l0 * p[0]->Z() + l1 * p[1]->Z() + l2 * p[2]->Z());
+              // The nearest surface point found from the same parameter by Gauss-Newton
+              // steps (each step's point a surface point: the least distance seen is an
+              // upper estimate of the true one).
+              double uu = l0 * w[0].X() + l1 * w[1].X() + l2 * w[2].X();
+              double vv = l0 * w[0].Y() + l1 * w[1].Y() + l2 * w[2].Y();
+              double near = std::numeric_limits<double>::infinity();
+              for (int it = 0; it < 12; ++it) {
+                gp_Pnt q;
+                gp_Vec su, sv;
+                surf->D1(uu, vv, q, su, sv);
+                q.Transform(strsf);
+                su.Transform(strsf);
+                sv.Transform(strsf);
+                const gp_Vec r(q, m);
+                near = std::min(near, r.Magnitude());
+                const double a11 = su.Dot(su), a12 = su.Dot(sv), a22 = sv.Dot(sv);
+                const double b1 = su.Dot(r), b2 = sv.Dot(r);
+                const double det = a11 * a22 - a12 * a12;
+                if (!(std::fabs(det) > 1e-300)) break;
+                uu = std::clamp(uu + (a22 * b1 - a12 * b2) / det, bu0, bu1);
+                vv = std::clamp(vv + (a11 * b2 - a12 * b1) / det, bv0, bv1);
+              }
+              to_surface = std::max(to_surface, near);
+            }
+          }
+        }
+      }
+      out.push_back(to_mesh);
+      out.push_back(to_surface);
+    }
+    return out;
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("collision_face_bounds: ") + e.what());
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT collision_face_bounds: ") + e.GetMessageString());
+  }
 }
 
 double OcctCtx::collision_mesh(std::size_t h, double deflection,
