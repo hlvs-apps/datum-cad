@@ -682,7 +682,8 @@ fn under(p: &str, f: &str) -> bool {
 /// tree header, `st` the tree. Every document of this export ([`Owner::Ours`]) the export does
 /// not hold any more, whose name the registry retired (`h.discarded`, by its identity key or its
 /// name), goes to the retired folder. Every other datum document that recorded its rule folder (`Found::rule`) — of this
-/// export or another — stays at that folder (it moves when the collapse decides so); a
+/// export or another — stays at that folder (it moves when the collapse decides so), except
+/// another export's document in the retired folder (that export retired it: it stays); a
 /// document datum did not make, and every file that is no design, never moves. With
 /// `h.collapse`, a subfolder below a top-level folder that would hold ONE document (counted
 /// over its whole subtree, every file counted) is not used: the document goes into the parent
@@ -747,6 +748,16 @@ pub fn plan_tree(
             (Some(r), true, _) => {
                 out.retired.push(fi);
                 (true, r.clone(), "its name is retired")
+            }
+            // Another export's document in the retired folder: its own export retired it
+            // there — a move makes no new version, so its stamped rule folder is still the one
+            // it had before. It stays (this export never moves it back).
+            (Some(r), false, Some(_))
+                if !r.is_empty()
+                    && plan.owner.get(fi) != Some(&Owner::Ours)
+                    && under(&f.folder, r) =>
+            {
+                (false, f.folder.clone(), "")
             }
             (_, _, Some(rule)) if f.is_datum() => (true, rule.clone(), "its rule"),
             _ => (false, f.folder.clone(), ""),
@@ -1562,6 +1573,41 @@ mod tests {
             "{:?}",
             p.refusals
         );
+    }
+
+    // Value: protects=a push never moves another export's RETIRED document out of the
+    // retired folder; fails_when=its stamped rule folder (the one it had before its own export
+    // retired it — a move makes no new version) sends it back (`3-BS-A-2003_Bein: Verworfen →
+    // Komponenten/Verschalung` in the Zentrifuge's MSUP dry run, 2026-12-17); why_new=a team
+    // tree holds several exports; seam=plan_tree; no_claim=the Fusion move itself
+    #[test]
+    fn another_exports_retired_document_stays_in_the_retired_folder() {
+        let sys = system();
+        let f = saved_in(
+            &sys,
+            &["Komponenten/V", "Komponenten/V", "Verworfen", "Subsysteme"],
+        );
+        let st = tree(
+            &[
+                ("Komponenten", "k"),
+                ("Subsysteme", "s"),
+                ("Komponenten/V", "kv"),
+                ("Verworfen", "x"),
+            ],
+            &["k", "s", "kv", "x"],
+        );
+        let grp = vec![at(part("name:d", "3-D", "fd", "sd"), "Komponenten/G")];
+        let mut h = header();
+        h.scope = "name:grp".into();
+        h.subsystem = "G".into();
+        let p = plan_scoped(&grp, &f, false, Some(&h.scope));
+        let t = plan_tree(&grp, &f, &p, &h, &st);
+        assert!(t.moves.is_empty(), "{:?}", moves(&t, &f));
+        assert!(t.retired.is_empty());
+        // The system's own push still brings a document it holds again back by its rule.
+        let p = plan_scoped(&sys, &f, false, Some("name:sys"));
+        let t = plan_tree(&sys, &f, &p, &header(), &st);
+        assert_eq!(moves(&t, &f), ["3-C: Verworfen -> Komponenten/V"]);
     }
 
     #[test]
