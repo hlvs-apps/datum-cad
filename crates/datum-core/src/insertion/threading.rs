@@ -124,6 +124,7 @@ pub(super) fn thread_out(
                 joint,
                 (u_b, u_out),
                 &mine,
+                &|_, _| true,
             );
             match r.status {
                 Status::Pass => {

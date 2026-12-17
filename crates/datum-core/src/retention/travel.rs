@@ -5,14 +5,15 @@
 //! - **Stop.** From the end of its range, the carriage's coordinate is driven on toward
 //!   the path's end and past it, straight on along the end tangent until the moving parts
 //!   are clear of the track (the solver places every part at every sample: a rack-driven
-//!   pinion turns with it). The first sample at which a moving part overlaps a member of
-//!   the track's rigid body (beyond the press-fit allowance) is the STOP. A stop met while
-//!   the carriage's frame is still on the path holds it; one met only past the path's end
-//!   is not proven to hold it before it leaves its guide (INDETERMINATE); no stop at all is
-//!   a run-off (`E0366`). A pair already overlapping at the range's end is no stop. On a
-//!   closed path there is no end: the claim holds outright. Samples are at most
-//!   [`STEP_MM`] of travel apart, so a missed thin stop can only report the carriage loose
-//!   (the safe direction).
+//!   pinion turns with it; the carriage's stop is what its own rigid body — the carriage and
+//!   what is fixed to it — runs into), certified like a motion sweep
+//!   ([`crate::motion_check::travel_clearance`], the pairs of a moving part and a member of
+//!   the track's rigid body only). The first collision along the run is the STOP. A stop
+//!   met while the carriage's frame is still on the path holds it; one met only past the
+//!   path's end is not proven to hold it before it leaves its guide (INDETERMINATE); no
+//!   collision at all is a run-off (`E0366`), a pair left uncertified INDETERMINATE. A pair
+//!   already overlapping at the range's end is no stop. On a closed path there is no end:
+//!   the claim holds outright.
 //! - **Capture.** In the path frame's section at stations along the range and up to the
 //!   stop (at most [`STATION_MM`] apart, at most [`MAX_STATIONS`]), the carriage's tenon
 //!   must be CAPTURED in its guide: exact kernel rays in the section, chained into the plane
@@ -26,19 +27,13 @@
 use std::collections::BTreeMap;
 
 use super::{
-    crossings, decide_block, groove, scale2, Probe, GROOVE_CENTRE_DEPTH_MM, GROOVE_MARGIN_MM,
-    GROOVE_RAYS,
+    crossings, groove, scale2, Probe, GROOVE_CENTRE_DEPTH_MM, GROOVE_MARGIN_MM, GROOVE_RAYS,
 };
 use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim, SolveResult, Transform};
-use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::{Design, MechKind};
 
-/// The largest step of carriage travel (mm) between two samples of the stop sweep.
-pub(super) const STEP_MM: f64 = 0.5;
-/// The most samples one stop sweep takes (a bound; past it the step grows).
-const MAX_SAMPLES: usize = 4000;
 /// The largest spacing (mm of travel) of the capture stations.
 pub(super) const STATION_MM: f64 = 25.0;
 /// The most capture stations per claim.
@@ -74,10 +69,6 @@ fn moved_box(b: &BBox, t: &Transform) -> BBox {
     out
 }
 
-fn apart(a: &BBox, b: &BBox, margin: f64) -> bool {
-    (0..3).any(|i| a.min[i] > b.max[i] + margin || b.min[i] > a.max[i] + margin)
-}
-
 /// Whether a rigid motion moves anything (a corner of a 1 mm box by more than 1e-6 mm).
 fn moves(t: &Transform) -> bool {
     let unit = BBox {
@@ -98,7 +89,7 @@ pub(super) fn probe_travel(
     backend: &mut impl GeometryBackend,
     (handles, bboxes): (&[Option<Handle>], &[Option<BBox>]),
     (member, claim): (usize, &RetentionClaim),
-    theirs: &[usize],
+    (own, theirs): (&[usize], &[usize]),
     shared: &mut TravelShared,
 ) -> Probe {
     let mut probe = Probe {
@@ -180,7 +171,12 @@ pub(super) fn probe_travel(
         );
         return probe;
     };
-    let moving: Vec<usize> = (0..graph.parts.len())
+    // The carriage moves with everything rigidly fixed to it (as a hub's slide-off does): a
+    // part it only carries on a joint (a rack-driven pinion) is no part of its stop — the
+    // motion check measures that one over the range.
+    let moving: Vec<usize> = own
+        .iter()
+        .copied()
         .filter(|m| !theirs.contains(m))
         .filter(|&m| m == member || rel(&at_end, m).is_some_and(|t| moves(&t)))
         .collect();
@@ -195,224 +191,46 @@ pub(super) fn probe_travel(
         }
     }
     let u_far = u_end + dir * (reach + 2.0);
-    let span = (u_far - u_start).abs();
-    let n = ((span / STEP_MM).ceil() as usize).clamp(1, MAX_SAMPLES);
-    // Every moving / still pair, its meshes fetched once.
-    let mut meshes: BTreeMap<usize, Option<crate::collide::MeshInstance>> = BTreeMap::new();
-    let mesh_of = |backend: &mut _,
-                   meshes: &mut BTreeMap<usize, _>,
-                   m: usize|
-     -> Option<crate::collide::MeshInstance> {
-        if !crate::collide::enabled() {
-            return None;
-        }
-        meshes
-            .entry(m)
-            .or_insert_with(|| {
-                handles
-                    .get(m)
-                    .copied()
-                    .flatten()
-                    .and_then(|h| GeometryBackend::collision_mesh(backend, h))
-            })
-            .clone()
-    };
+    // The run on past the range, certified like a motion sweep ([`crate::motion_check::
+    // travel_clearance`]: samples refined until nothing moves more than 0.25 mm between two,
+    // every interval certified) for the pairs of a moving part and the track's body: the
+    // first collision along the run is the stop.
     let t_sweep = std::time::Instant::now();
-    // Every sample's pose (pure solves, in parallel), and the box the moving parts sweep: a
-    // sample the meshes leave to the kernel is measured against the still part clipped to it
-    // (any overlap lies inside it, so the common volume is the whole part's).
-    let us: Vec<f64> = (0..=n)
-        .map(|i| u_start + (u_far - u_start) * i as f64 / n as f64)
+    let mover = |m: usize| moving.contains(&m);
+    let still = |m: usize| theirs.contains(&m);
+    // Only these parts' motion refines the samples.
+    let present: Vec<bool> = (0..graph.parts.len())
+        .map(|m| mover(m) || still(m))
         .collect();
-    let poses: Vec<Option<Vec<Option<Transform>>>> = {
-        use rayon::prelude::*;
-        us.par_iter().map(|&u| pose_at(u)).collect()
-    };
-    let mut swept: Option<BBox> = None;
-    for pl in poses.iter().flatten() {
-        for &m in &moving {
-            if let (Some(t), Some(mb)) = (rel(pl, m), bboxes.get(m).copied().flatten()) {
-                let b = moved_box(&mb, &t);
-                swept = Some(match swept {
-                    None => b,
-                    Some(x) => BBox {
-                        min: std::array::from_fn(|k| x.min[k].min(b.min[k])),
-                        max: std::array::from_fn(|k| x.max[k].max(b.max[k])),
-                    },
-                });
-            }
-        }
-    }
-    let swept = swept.map(|b| BBox {
-        min: b.min.map(|v| v - 1.0),
-        max: b.max.map(|v| v + 1.0),
-    });
-    // Each sample's pairs in order: the boxes and the meshes decide what they can; the rest
-    // go to the kernel in batches (answered concurrently, read in order exactly as the serial
-    // calls would be), the first sample's on their own (an overlap there is no stop, only
-    // an exclusion), the others up to the first block.
-    if let Some(k) = poses.iter().position(Option::is_none) {
-        taint(
-            &mut probe,
-            format!(
-                "the mechanism could not be posed at s = {:.4}mm",
-                rail.shown(us[k])
-            ),
-        );
-        return probe;
-    }
-    enum Job {
-        Pass,
-        Block,
-        Kernel(usize),
-        Unmeasured,
-    }
-    let outer = backend.arena_mark();
-    let mut clips: BTreeMap<usize, Handle> = BTreeMap::new();
-    // (sample, moving, still, job)
-    let mut jobs: Vec<(usize, usize, usize, Job)> = Vec::new();
-    let mut queries: Vec<Vec<crate::geom::PairQuery>> = vec![Vec::new(), Vec::new()];
-    for (i, pl) in poses.iter().enumerate() {
-        let Some(pl) = pl else { continue };
-        for &m in &moving {
-            let (Some(t), Some(mh), Some(mb)) = (
-                rel(pl, m),
-                handles.get(m).copied().flatten(),
-                bboxes.get(m).copied().flatten(),
-            ) else {
-                jobs.push((i, m, usize::MAX, Job::Unmeasured));
-                continue;
-            };
-            let mbox = moved_box(&mb, &t);
-            for &c in theirs {
-                let (Some(ch), Some(cb)) = (
-                    handles.get(c).copied().flatten(),
-                    bboxes.get(c).copied().flatten(),
-                ) else {
-                    jobs.push((i, m, c, Job::Unmeasured));
-                    continue;
-                };
-                if apart(&mbox, &cb, 0.1) {
+    let run = crate::motion_check::travel_clearance(
+        design,
+        graph,
+        backend,
+        j,
+        (u_start, u_far),
+        &present,
+        &|a, b| (mover(a) && still(b)) || (mover(b) && still(a)),
+    );
+    let n = run.samples;
+    let mut hit: Option<(f64, usize)> = None;
+    for p in &run.pairs {
+        match (p.status, p.at) {
+            (Status::Fail, Some(at)) => {
+                let u = at - rail.home;
+                let c = if still(p.a) { p.a } else { p.b };
+                // A pair already overlapping at the range's end is no stop (and may hide one).
+                if (u - u_start).abs() <= 1e-9 {
+                    probe.tainted = true;
                     continue;
                 }
-                let verdict = match (
-                    mesh_of(backend, &mut meshes, m),
-                    mesh_of(backend, &mut meshes, c),
-                ) {
-                    (Some(a), Some(b)) => Some(crate::collide::judge_verdict(
-                        &a.moved(&t),
-                        &b,
-                        PRESS_FIT_ALLOWANCE,
-                        1.0,
-                    )),
-                    _ => None,
-                };
-                use crate::collide::Verdict;
-                let job = match verdict {
-                    Some(Verdict::Apart(_) | Verdict::Touch) => Job::Pass,
-                    Some(Verdict::Collide) => Job::Block,
-                    Some(Verdict::Unsure) | None => match t.axis_angle() {
-                        Some((axis, angle)) => {
-                            let still = match (clips.get(&c), swept) {
-                                (Some(&h), _) => h,
-                                (None, Some(col)) => {
-                                    let clipped = backend
-                                        .box3(
-                                            col.max[0] - col.min[0],
-                                            col.max[1] - col.min[1],
-                                            col.max[2] - col.min[2],
-                                        )
-                                        .and_then(|bx| {
-                                            backend
-                                                .translate(bx, col.min[0], col.min[1], col.min[2])
-                                        })
-                                        .and_then(|bx| backend.intersect(ch, bx))
-                                        .unwrap_or(ch);
-                                    clips.insert(c, clipped);
-                                    clipped
-                                }
-                                (None, None) => ch,
-                            };
-                            let batch = usize::from(i > 0);
-                            queries[batch].push(crate::geom::PairQuery {
-                                a: mh,
-                                a_at: Some(crate::geom::Placement {
-                                    axis,
-                                    angle,
-                                    trans: t.trans,
-                                }),
-                                b: still,
-                                b_at: None,
-                                // Apart by a positive separation needs no boolean.
-                                measure: crate::geom::PairMeasure::SeparationThenCommon {
-                                    apart_above: 1e-6,
-                                },
-                            });
-                            Job::Kernel(queries[batch].len() - 1)
-                        }
-                        None => Job::Unmeasured,
-                    },
-                };
-                jobs.push((i, m, c, job));
-            }
-        }
-    }
-    let read = |a: &crate::geom::PairAnswer| match (&a.first, &a.then) {
-        (Ok(d), _) if d.is_finite() && *d > 1e-6 => Status::Pass,
-        (_, Some(Ok(v))) => decide_block(*v),
-        _ => Status::Indeterminate,
-    };
-    let first: Vec<Option<crate::geom::PairAnswer>> = if queries[0].is_empty() {
-        Vec::new()
-    } else {
-        backend
-            .pair_queries(&queries[0])
-            .into_iter()
-            .map(Some)
-            .collect()
-    };
-    let rest: Vec<Option<crate::geom::PairAnswer>> = if queries[1].is_empty() {
-        Vec::new()
-    } else {
-        backend.pair_queries_until(&queries[1], &|a| read(a) == Status::Fail)
-    };
-    let mut excluded: Vec<(usize, usize)> = Vec::new();
-    let mut first_hit: Option<(usize, usize)> = None;
-    for (i, m, c, job) in &jobs {
-        let (i, m, c) = (*i, *m, *c);
-        if first_hit.is_some_and(|(h, _)| h < i) {
-            break;
-        }
-        if excluded.contains(&(m, c)) {
-            continue;
-        }
-        let status = match job {
-            Job::Pass => Status::Pass,
-            Job::Block => Status::Fail,
-            Job::Unmeasured => Status::Indeterminate,
-            Job::Kernel(k) => {
-                let answers = if i == 0 { &first } else { &rest };
-                match answers.get(*k) {
-                    Some(Some(a)) => read(a),
-                    // Past the batch's first block: not needed (a block came before it).
-                    _ => continue,
+                if hit.is_none_or(|(h, _)| dir * u < dir * h) {
+                    hit = Some((u, c));
                 }
             }
-        };
-        match status {
-            // Overlapping already at the range's end: no stop.
-            Status::Fail if i == 0 => excluded.push((m, c)),
-            Status::Fail => {
-                if first_hit.is_none() {
-                    first_hit = Some((i, c));
-                }
-            }
-            Status::Pass => {}
-            Status::Indeterminate => probe.tainted = true,
+            (Status::Pass, _) => {}
+            _ => probe.tainted = true,
         }
     }
-    let hit = first_hit.map(|(i, c)| (us[i], c));
-    let _ = backend.arena_truncate(outer);
     if crate::ride_assembly::profiling() {
         eprintln!(
             "[assembly-profile]     path run-off sweep of #{member}: {n} samples, stop {hit:?}: {:.3} s",

@@ -861,8 +861,9 @@ nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line 
 off its pin / guide`).
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
-its range it is driven on along the path (and past its end, straight on) until something of its
-track's rigid body is in the way; a stop met while its frame is still on the path holds it, one met
+its range it — with what is rigidly fixed to it — is driven on along the path (and past its end,
+straight on; certified like the motion sweep) until something of its track's rigid body is in the
+way; a stop met while its frame is still on the path holds it, one met
 only past the path's end is `INDETERMINATE`, none at all is this error (``part #1 can run off the
 end of its path: its `rail_along` on part #0 leaves it free to travel on along …``; the `LOOSE:` line
 reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path

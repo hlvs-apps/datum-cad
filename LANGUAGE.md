@@ -3391,8 +3391,9 @@ pinion turns with the travel, so its real teeth are checked against the rack's a
   INDETERMINATE; nothing in the way at all is still a slide-off. A part that can slide off
   is LOOSE (`E0366`). A `rail_along` carriage must be stopped before it RUNS OFF either end of
   its path: driven on from the end of its range along the path (and past its end, straight on),
-  it must run into its track's rigid body while its frame is still on the path (a stop met only
-  past the end is INDETERMINATE, none is `E0366`); a closed path has no end. And it must be
+  it — with what is rigidly fixed to it — must run into its track's rigid body while its frame
+  is still on the path (the run certified like the motion sweep; a stop met only past the end
+  is INDETERMINATE, none is `E0366`); a closed path has no end. And it must be
   CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
   same certificate a `rail`'s groove gets, in the path frame's section every 25 mm of its range
   and on to each stop; a section without it leaves the claim INDETERMINATE.

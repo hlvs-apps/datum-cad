@@ -664,6 +664,7 @@ fn measure<B: GeometryBackend>(
                         cluster[m] == cluster[claim.partner] && cluster[m] != cluster[member]
                     })
                     .collect();
+                let own: Vec<usize> = (0..n).filter(|&m| cluster[m] == cluster[member]).collect();
                 travel::probe_travel(
                     design,
                     graph,
@@ -671,7 +672,7 @@ fn measure<B: GeometryBackend>(
                     backend,
                     (&handles, &bboxes),
                     (member, claim),
-                    &theirs,
+                    (&own, &theirs),
                     &mut travel_shared,
                 )
             }

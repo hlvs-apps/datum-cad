@@ -259,6 +259,8 @@ pub(crate) struct TravelClearance {
     pub status: Status,
     /// The first pair that is not clear, if any.
     pub worst: Option<PairMotion>,
+    /// Every measured pair (its `at`: the driver value of its first collision, shown).
+    pub pairs: Vec<PairMotion>,
     /// The samples taken.
     pub samples: usize,
 }
@@ -277,6 +279,7 @@ pub(crate) fn travel_clearance(
     j: usize,
     (u0, u1): (f64, f64),
     present: &[bool],
+    include: &dyn Fn(usize, usize) -> bool,
 ) -> TravelClearance {
     let indeterminate = |why: String| TravelClearance {
         status: Status::Indeterminate,
@@ -289,6 +292,7 @@ pub(crate) fn travel_clearance(
             at: None,
             detail: why,
         }),
+        pairs: Vec::new(),
         samples: 0,
     };
     let n = graph.parts.len();
@@ -388,7 +392,7 @@ pub(crate) fn travel_clearance(
         &untraced,
         &mut pose_at,
         crate::mechanism::shown_value(design, j, 0.0),
-        &|a, b| on(a) && on(b),
+        &|a, b| on(a) && on(b) && include(a, b),
     );
     let status = pairs
         .iter()
@@ -401,6 +405,7 @@ pub(crate) fn travel_clearance(
     TravelClearance {
         status,
         worst,
+        pairs,
         samples: qs.len(),
     }
 }
