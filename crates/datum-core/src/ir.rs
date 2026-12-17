@@ -58,7 +58,7 @@ pub struct ProfileId(pub usize);
 /// is guaranteed by construction (the author can never get it wrong), the same trick
 /// `revolve`'s hard-coded rectangular section already uses.
 ///
-/// `polygon_profile` is the one variant that carries AUTHORED coordinates — but they
+/// The authored coordinates of polygon, spline and line/arc profiles
 /// are SECTION-LOCAL outline points (a 2D sketch drawn in the profile's own plane,
 /// placed later by `extrude`/`sweep`/`loft` along a datum), never a part's position
 /// in space, so the absolute-coordinate ban on PART PLACEMENT (LANGUAGE §0) holds.
@@ -104,11 +104,11 @@ pub enum Profile {
     /// `fillet_profile(base, radius | [radius, …])` — `base`'s sharp corners rounded
     /// with exact tangent arcs. A radius that does not fit is E0488.
     Fillet { base: ProfileId, radii: FilletRadii },
-    /// A BUILDER outline (no builtin makes it; the joint builders draw their fillets and
-    /// rounds with it): one closed loop of straight segments and EXACT circular arcs, in
-    /// order, the first vertex NOT repeated (the lowerer normalizes the winding). The
-    /// kernel builds each arc as a true circle edge, so a revolved / extruded arc is a
-    /// true toroidal / spherical / cylindrical face — not a polygon's narrow facets.
+    /// `outline_profile`, `sector_profile` and the joint builders share one closed loop
+    /// of straight segments and exact circular arcs. The first vertex is omitted at
+    /// the end and the lowerer normalizes the winding. The kernel builds each arc
+    /// as a circle edge, so a revolved or extruded arc can produce a toroidal,
+    /// spherical or cylindrical face.
     Outline { vertices: Vec<OutlineVertex> },
 }
 

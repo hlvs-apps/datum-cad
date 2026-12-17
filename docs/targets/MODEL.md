@@ -508,6 +508,7 @@ Profiles (closed sketch curves):
 | `circle_profile(d)` | the EXACT `Circle` — datum's kernel builds the same exact circle (two half-circle edges, `geom::circle_outline`) |
 | `rounded_rect_profile(w, h, r)` | the exact `Outline` (four lines, four quarter arcs; a stadium drops the sides its arcs meet across) — datum's kernel builds the same exact outline (`geom::rounded_rect_outline`) |
 | `regular_profile(n, af)` | `Polygon` with datum's vertices (vertex 0 at +Y, circumradius `af / 2 / cos(π/n)`); the side count is built in (`FixedNumber` when it reads a parameter) |
+| `outline_profile`, `sector_profile` | `Outline` with line and three-point arc segments. Sector coordinates follow both radii and angles. |
 | `polygon_profile` | `Polygon`, wound counter-clockwise like datum (vertex 0 kept) |
 | a builder outline | `Outline`: its lines and exact three-point arcs |
 | `fillet_profile` of a polygon / rect / regular | `Outline`: each rounded corner the 2D fillet's exact tangent arc (tangent points `r / tan(α/2)` along both edges, the mid point on the bisector pinning it); the rounded corners are checked against datum's `fillet_corners` |

@@ -1513,3 +1513,43 @@ fn joint_origins_a_parameter_moves_keep_every_structure() {
         }
     }
 }
+
+#[test]
+fn outline_profile_exports_native_arcs_with_live_through_points() {
+    for (name, args, profile, arcs, expressions) in [
+        (
+            "groove",
+            "depth: Length = 5mm, neck: Length = 3mm",
+            "outline_profile([line_to((-neck,8mm)),line_to((-neck,4mm)),
+          arc_through((0mm,-depth),(neck,4mm)),line_to((neck,8mm))])",
+            1,
+            ["-{depth}", "{neck}"],
+        ),
+        (
+            "band",
+            "radius: Length = 10mm, finish: Angle = 285deg",
+            "sector_profile(5mm,radius,15deg,finish)",
+            2,
+            ["{radius} * cos(", "sin({finish})"],
+        ),
+    ] {
+        let dir = tmp(name);
+        let out = dir.join("out");
+        let src = write(&dir, "main.datum", &format!(
+            "fn main() {{ emit {name}(); }} fn {name}({args}) -> Solid {{ return extrude({profile}, 3mm, datum_z()); }}"
+        ));
+        let (code, stdout, stderr) = export(&src, &out, &["--strict"]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        assert!(stdout.contains("0 fixed numbers"), "{stdout}");
+        let ts = read(&out.join(format!("{name}.fusion.ts")));
+        let chain = ts
+            .lines()
+            .find(|line| line.trim_start().starts_with("chain("))
+            .expect("sketch chain");
+        assert_eq!(chain.matches("['A',").count(), arcs, "{chain}");
+        assert_eq!(chain.matches("['L',").count(), 4 - arcs, "{chain}");
+        for expr in expressions {
+            assert!(chain.contains(expr), "{chain}");
+        }
+    }
+}

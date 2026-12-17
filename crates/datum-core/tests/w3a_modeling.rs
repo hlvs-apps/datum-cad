@@ -508,3 +508,98 @@ fn list_literals_still_parse_as_before() {
         "[]",
     );
 }
+
+#[test]
+fn outline_profile_rejects_bad_segments_and_sectors_at_check_time() {
+    for profile in [
+        "outline_profile([line_to((0mm,0mm))])",
+        "outline_profile([line_to((0mm,0mm)),arc_through((1mm,0mm),(2mm,0mm))])",
+        "outline_profile([line_to((0mm,0mm)),line_to((1mm,0mm)),line_to((0mm,1mm)),line_to((0mm,0mm))])",
+        "outline_profile([[(0mm,0mm),(1mm,0mm),(0mm,1mm)]])",
+        "outline_profile([line_to((0mm,0mm)),line_to((4mm,3mm)),line_to((0mm,4mm)),line_to((3mm,0mm))])",
+        "sector_profile(4mm,3mm,10deg,30deg)",
+        "sector_profile(2mm,3mm,30deg,10deg)",
+        "sector_profile(2mm,3mm,0deg,360deg)",
+    ] {
+        rejected(&format!("return extrude({profile}, 5mm, datum_z());"), "E0486", profile);
+    }
+    rejected(
+        "return extrude(outline_profile([line_to((0deg,0mm))]), 2mm, datum_z());",
+        "E0100",
+        "0deg",
+    );
+}
+
+#[test]
+fn polygon_circle_warning_is_advisory_and_follows_the_closing_edge() {
+    for (points, expected) in [
+        (
+            "[(10mm*cos(i*15deg),10mm*sin(i*15deg)) for i in 0..24]",
+            ["24 consecutive", "360.000deg", "circle_profile"],
+        ),
+        // Four consecutive points on the r=5 arc in clockwise order, split
+        // across the seam. The origin closes the sector.
+        (
+            "[(4mm,3mm),(5mm,0mm),(0mm,0mm),(0mm,5mm),(3mm,4mm)]",
+            ["4 consecutive", "90.000deg", "arc_through"],
+        ),
+    ] {
+        let body =
+            format!("return loft([polygon_profile({points}) for j in 0..3], 10mm, datum_z());");
+        let result = accepted(&body);
+        let warnings: Vec<_> = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("W0486"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{:?}", result.diagnostics);
+        let warning = warnings[0];
+        assert_eq!(
+            &program(&body)[warning.span.start..warning.span.end],
+            format!("polygon_profile({points})")
+        );
+        for text in expected {
+            assert!(warning.message.contains(text), "{}", warning.message);
+        }
+    }
+}
+
+#[test]
+fn polygon_circle_warning_spares_ordinary_polygons_and_real_curves() {
+    for profile in [
+        "polygon_profile([(0mm,0mm),(20mm,0mm),(20mm,10mm),(0mm,10mm)])",
+        "polygon_profile([(10mm*cos(i*60deg),10mm*sin(i*60deg)) for i in 0..6])",
+        "polygon_profile([(4mm,3mm),(5mm,0mm),(0mm,0mm),(0mm,5mm),(3mm,4.01mm)])",
+        "spline_profile([(10mm*cos(i*15deg),10mm*sin(i*15deg)) for i in 0..24])",
+        "outline_profile([arc_through((0mm,5mm),(-5mm,0mm)),arc_through((0mm,-5mm),(5mm,0mm))])",
+    ] {
+        let result = accepted(&format!("return extrude({profile}, 5mm, datum_z());"));
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("W0486")),
+            "{profile}"
+        );
+    }
+}
+
+#[test]
+fn existing_profile_helpers_keep_their_meaning() {
+    for name in [
+        "line_to",
+        "arc_through",
+        "outline_profile",
+        "sector_profile",
+    ] {
+        let r = compile(&format!(
+            "fn {name}(d: Length) -> Profile {{ return circle_profile(d); }}
+             fn main() {{ emit extrude({name}(10mm), 2mm, datum_z()); }}"
+        ));
+        assert!(r.accepted(), "{name}: {:?}", r.diagnostics);
+        assert!(matches!(
+            r.design.unwrap().profiles.as_slice(),
+            [datum_core::ir::Profile::Circle { .. }]
+        ));
+    }
+}

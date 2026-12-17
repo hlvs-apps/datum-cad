@@ -3572,7 +3572,8 @@ disambiguation.
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
 | E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, `atan2(0mm, 0mm)` (a zero vector has no direction), or `asin(x)`/`acos(x)` with `x` outside `[-1, 1]` — never a silent `inf`/`NaN` |
-| E0486 | — | (eval) an **invalid `polygon_profile`**: fewer than 3 / more than 1024 points, two consecutive points coincide (incl. repeating the first point at the end), zero area (collinear points), or the outline **self-intersects** (edges cross/touch, or a zero-width fold-back spike) — the message names the point/edge indices |
+| E0486 | — | Invalid polygon, spline landmark loop, line/arc outline or annular sector. Check for duplicate points, crossed edges, zero area, degenerate arcs and invalid sector bounds. |
+| W0486 | — | A `polygon_profile` traces a circular arc with chords. Use `circle_profile` or `outline_profile` for exact curves. |
 | E0487 | — | `offset_profile by <d>mm failed`: an **inward offset collapses** the outline (deeper than its narrowest half-width) or **splits** it into several loops, or the kernel offset failed |
 | E0488 | — | a **`fillet_profile` radius is unusable**: non-positive (negative per-corner), all `0mm`, a per-corner list whose length ≠ the corner count, a positive radius on a straight-through vertex, a radius that **does not fit** its edges, an already-round base (`circle_profile`/`rounded_rect_profile`), a per-corner list on an offset/fillet result, no sharp corner left, or the kernel fillet failed |
 | E0489 | — | a **`mirror` plane normal is zero** — `(0, 0, 0)` names no mirror plane |
@@ -4047,11 +4048,22 @@ disambiguation.
   restate the geometry (`atan2(rise, run)` instead of `tan` when the run can be zero). A wrong argument
   *dimension* (`sin(1.0mm)`, `sqrt(4.0mm)` — `sqrt` needs even exponents, e.g. an `Area`) is typeck
   `E0100`, not `E0485`.
-- **`E0486` (eval): an invalid `polygon_profile` or `spline_profile` landmark polygon.** Fired at the call (plain `datum check` reports it) by
-  the same pure validator lowering re-runs (`geom::polygon_points`). The message names the 0-based point or
+- **`E0486` (eval) flags an invalid profile at its call.** For a `polygon_profile`
+  or `spline_profile` landmark loop, the message names the 0-based point or
   edge indices (`edges 0–1 and 2–3 … cross or touch`). **Fix:** list each corner ONCE (do not close the loop
   by repeating point 0); keep the outline a single simple loop — no figure-eight, no vertex resting on
   another edge, no spike that doubles back along itself; ≤ 1024 points.
+  For `outline_profile`, use two or more segments, each a `line_to(end)` or
+  `arc_through(through, end)`. Avoid collinear arc points. The sampled loop must
+  be simple and fit the same 1024-point limit (64 chords per turn, rounded up,
+  minimum two per arc). For `sector_profile`, use increasing positive radii and
+  an end angle strictly between the start angle and one turn beyond it.
+- **`W0486` (eval, advisory)** reports the centre, radius and span of a circular run
+  in `polygon_profile` once per call site, including loft sections. At least four successive points
+  must follow the circle in one direction, with radial error at most `1e-8` times the radius,
+  stepping at most 60° at a time. Full loops with fewer than eight vertices are
+  exempt. Use `circle_profile(diameter)` for a centred circle or `outline_profile`
+  with `arc_through` for a curved edge. Ignore this warning for intentional facets.
 - **`E0487` (geom): an `offset_profile` collapses or splits the outline.** An inward (negative) offset
   deeper than the outline's narrowest half-width leaves no loop, or pinches a waist into several loops.
   **Fix:** reduce `|distance|`, or offset a wider outline. (An outward offset never collapses.)
@@ -4061,8 +4073,9 @@ disambiguation.
   each edge must hold the setbacks of both its ends — the message names the two corners and the edge
   length. Per-corner lists go in authored point order (rect: CCW from the lower-left; regular: CCW from
   the `+Y` vertex), `0mm` keeps a corner sharp. **Fix:** reduce the radius (or round only some corners);
-  give exactly one radius per corner; use one radius on an `offset_profile`/`fillet_profile` result;
-  don't fillet a `circle_profile`/`rounded_rect_profile`.
+  give exactly one radius per corner. Use a single radius for `outline_profile`, `sector_profile`,
+  `offset_profile` and `fillet_profile` results.
+  Don't fillet a `circle_profile`/`rounded_rect_profile`.
 - **`E0489` (geom): a `mirror` with a zero plane normal.** `mirror(s, nx, ny, nz)` reflects across the
   plane through the origin whose normal is `(nx, ny, nz)`; `(0, 0, 0)` has no direction. **Fix:** name
   the normal of the mirror plane — `1, 0, 0` mirrors `x → −x` (across the YZ plane), `0, 0, 1` mirrors

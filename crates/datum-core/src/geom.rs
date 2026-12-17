@@ -4414,8 +4414,11 @@ pub fn outline_polygon(outline: &[OutlinePoint]) -> Result<Vec<(f64, f64)>, Stri
         let (c, r, a0, sweep) = arc_through(v.at, t, q).ok_or_else(|| {
             format!("the arc leaving vertex {i} of a builder outline is degenerate")
         })?;
-        let k = ((sweep.abs() / std::f64::consts::TAU * PROFILE_ARC_SEGMENTS as f64).ceil() as u32)
-            .clamp(2, PROFILE_ARC_SEGMENTS);
+        // Concentric arcs of a thin sector must use the same angular grid.
+        // Roundoff in the two independently recovered sweeps can otherwise
+        // put one just above an integer and make the validation chords cross.
+        let steps = sweep.abs() / std::f64::consts::TAU * PROFILE_ARC_SEGMENTS as f64;
+        let k = ((steps - 1e-10).ceil() as u32).clamp(2, PROFILE_ARC_SEGMENTS);
         for j in 1..k {
             let a = a0 + sweep * j as f64 / k as f64;
             pts.push((c.0 + r * a.cos(), c.1 + r * a.sin()));
@@ -4673,7 +4676,7 @@ pub type FilletCorner = (f64, f64, f64);
 ///    exact here: a corner whose two edges meet at angle `α` needs a setback
 ///    `t = r / tan(α/2)` along both edges, and every edge must hold the setbacks of
 ///    both its ends;
-///  - `Ok(None)` — `base` is itself an offset/fillet result: a UNIFORM radius rounds
+///  - `Ok(None)` — for an outline or offset/fillet result, a UNIFORM radius rounds
 ///    every non-tangent vertex the kernel finds (and the kernel reports a misfit).
 ///
 /// Every rejection is `E0488`: a non-positive uniform / negative per-corner radius,
@@ -4729,7 +4732,16 @@ pub fn fillet_corners(
                 "fillet_profile's base is a smooth closed curve with no sharp corners".into(),
             ));
         }
-        Profile::Circle { .. } | Profile::RoundedRect { .. } | Profile::Outline { .. } => {
+        Profile::Outline { .. } => {
+            if matches!(radii, FilletRadii::PerCorner(_)) {
+                return Err(fail(
+                    "fillet_profile on a line/arc outline or sector needs one uniform radius"
+                        .into(),
+                ));
+            }
+            return Ok(None);
+        }
+        Profile::Circle { .. } | Profile::RoundedRect { .. } => {
             return Err(fail(
                 "fillet_profile's base is already round (a circle_profile / \
                  rounded_rect_profile has no sharp corner to fillet)"
@@ -4947,7 +4959,7 @@ fn rounded_rect_dims(w: f64, h: f64, r: f64, span: Span) -> Result<(f64, f64, f6
 }
 
 /// The plain-`f64` points of an IR builder outline.
-fn outline_points(vertices: &[crate::ir::OutlineVertex]) -> Vec<OutlinePoint> {
+pub(crate) fn outline_points(vertices: &[crate::ir::OutlineVertex]) -> Vec<OutlinePoint> {
     vertices
         .iter()
         .map(|v| OutlinePoint {
