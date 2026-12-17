@@ -205,6 +205,8 @@ pub struct RackDrive {
     pub dir: (f64, f64),
     /// The first tooth's centre (the path's arc length).
     pub rack_s0: f64,
+    /// The rack's own backlash allowance (`rack_along`'s `backlash`, mm along the pitch line).
+    pub rack_backlash: f64,
     /// The gear's teeth and face width.
     pub teeth: u32,
     pub gear_width: f64,
@@ -303,7 +305,8 @@ pub struct DriveGeometry {
     /// The phase error (mm along the pitch line): `0` = a rack tooth centred in a pinion
     /// gap, `±π·m/2` = a tooth on a tooth.
     pub phase: f64,
-    /// The backlash the centre offset leaves (mm along the pitch line, both flanks).
+    /// The backlash the centre offset and the rack's own allowance leave (mm along the pitch
+    /// line, both flanks).
     pub backlash: f64,
     /// The arc length `s` this was read at.
     pub s: f64,
@@ -411,7 +414,7 @@ pub fn drive_geometry(
     let sense = dot(cross(a, [-d[0], -d[1], -d[2]]), z).signum();
     let e_p = r * beta * sense;
     let phase = wrap(e_p + e_r - pitch / 2.0, pitch);
-    let backlash = 2.0 * offset.max(0.0) * drive.pressure_angle.tan();
+    let backlash = 2.0 * offset.max(0.0) * drive.pressure_angle.tan() + drive.rack_backlash;
     Some(DriveGeometry {
         sign,
         offset,

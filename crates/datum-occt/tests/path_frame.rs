@@ -401,6 +401,7 @@ fn a_rack_along_the_climbing_s_builds_as_one_solid_with_one_tooth_per_pitch() {
         s0,
         s1,
         backing: 1.25 + 2.0,
+        backlash: 0.0,
     };
     let layout = rack_layout(&rail, &rack).expect("layout");
     // The teeth are spaced by the pitch line's ROLLING advance (what a carried pinion rolls).
@@ -485,6 +486,7 @@ fn an_offset_rack_cuts_every_gap_on_a_straight_and_is_refused_where_it_would_not
             s0: 10.0,
             s1: 180.0,
             backing: 2.5,
+            backlash: 0.0,
         };
         let layout = rack_layout(&rail, &rack).expect("layout");
         let teeth = layout.teeth.len() as f64;

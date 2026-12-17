@@ -12661,6 +12661,7 @@ impl<'a> Evaluator<'a> {
             pitch_z: spec.pitch_z,
             dir: (spec.dir.0 / dn, spec.dir.1 / dn),
             rack_s0: spec.s0,
+            rack_backlash: spec.backlash,
             teeth,
             gear_width: width.value,
             locus: crate::path_rail::LocusCache(std::sync::Arc::new(table)),
@@ -13184,6 +13185,11 @@ impl<'a> Evaluator<'a> {
         } else {
             1.25 * module + 2.0
         };
+        let backlash = if argv.len() > 9 {
+            self.arg_number(name, argv, 9, span)?.value
+        } else {
+            0.0
+        };
         let (base, offset) = match self.design.paths.get(path.0) {
             Some(crate::ir::Path::Points { .. }) => (path, 0.0),
             Some(crate::ir::Path::Sub { base, from, .. }) => (*base, from.value),
@@ -13208,6 +13214,7 @@ impl<'a> Evaluator<'a> {
             s0,
             s1,
             backing,
+            backlash,
         };
         let before = rail.work();
         let laid = rack_layout(&rail, &spec);

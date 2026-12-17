@@ -1416,7 +1416,7 @@ All take **positional arguments only**.
 | `trace_path(path, (x, y, z), s0, s1)` | `(Path, (Length, Length, Length), Length, Length)` | `Path` |
 | `path_stations(path, (x, y, z), pitch, s0, s1)` | `(Path, (Length, Length, Length), Length, Length, Length)` | `[Length]` |
 | `rolling_stations(path, (x, y, z), pitch, s0, s1)` | `(Path, (Length, Length, Length), Length, Length, Length)` | `[Length]` |
-| `rack_along(path, module, pressure_angle, width, (x, y[, z]), (dx, dy), s0, s1[, backing])` | `(Path, Length, Angle, Length, (Length, Length) \| (Length, Length, Length), (n, n), Length, Length[, Length])` | `Solid` |
+| `rack_along(path, module, pressure_angle, width, (x, y[, z]), (dx, dy), s0, s1[, backing[, backlash]])` | `(Path, Length, Angle, Length, (Length, Length) \| (Length, Length, Length), (n, n), Length, Length[, Length[, Length]])` | `Solid` |
 | `loft_sections(sections)` | `([(Profile, (Length, Length, Length), (Angle, Angle, Angle))])` | `Solid` |
 | `loft(profiles, height, axis)` | `([Profile], Length, Axis)` | `Solid` |
 | `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
@@ -1816,11 +1816,11 @@ holds); see the tag catalog in §8.3.
     0.6 %, locally 8 %, ahead: more than half a tooth over its length). The tooth stations of
     `rack_along`; put a carriage that carries a pinion at one of them (with a gap of the pinion
     facing the rack) and it meshes. Same limits and fuel as `path_stations`.
-  - `rack_along(path, module, pressure_angle, width, (x, y[, z]), (dx, dy), s0, s1[, backing])
+  - `rack_along(path, module, pressure_angle, width, (x, y[, z]), (dx, dy), s0, s1[, backing[, backlash]])
     -> Solid` — a toothed rack along the path that meshes with `spur_gear(module, teeth,
     pressure_angle, width)` (the same ISO 53 basic rack: addendum `module`, dedendum `1.25 ·
     module`, tooth thickness `π · module / 2` on the pitch line, flanks at the pressure angle,
-    no backlash). Its PITCH LINE is the line of the frame-fixed point `(x, y, z)` (`z`, default
+    no backlash unless `backlash` is given: every gap that much wider at the pitch line, the teeth as much thinner, centred on their stations — `0` … `π · module / 4`, else `E0523`; `rack_drive`'s phase check allows it). Its PITCH LINE is the line of the frame-fixed point `(x, y, z)` (`z`, default
     `0`, along the frame's tangent: a pinion carried `z` ahead of the carriage's reference
     station; its band is then the profile-plane band swept `z` further along — exact on a
     straight stretch, and where the frame turns too much over `z` for the band to hold every
@@ -3360,7 +3360,7 @@ pose). Proven on the assembled pose (`datum check`): the gear's axis lies along 
 width, on its pivot's axis, its centre at the pitch point's `s` and `r` (plus at most half a
 module of backlash offset) from the pitch line along the teeth's direction, its face over the
 rack's (`E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
-within the backlash the centre offset leaves, else `E0527` (a tooth on a tooth), naming the turn
+within the backlash the centre offset and the rack's own `backlash` leave, else `E0527` (a tooth on a tooth), naming the turn
 that fixes it. Model the pinion at the carriage's home with a gap facing the rack at a tooth
 station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1)[k]` and turn the
 `spur_gear` (tooth 0 on its `+X`) half a tooth so a gap points at the rack. In the motion sweep the

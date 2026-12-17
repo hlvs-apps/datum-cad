@@ -1066,6 +1066,9 @@ pub struct RackSpec {
     pub s1: f64,
     /// The depth of the band behind the root line (mm).
     pub backing: f64,
+    /// The BACKLASH allowance (mm along the pitch line): every gap this much wider than the
+    /// basic rack's (`π · module / 2`), the teeth as much thinner, centred on their stations.
+    pub backlash: f64,
 }
 
 /// Why a rack cannot be laid out.
@@ -1144,7 +1147,9 @@ fn band_holds_gaps(
     let m = spec.module;
     let e = rack_overshoot(m);
     // The farthest a gap's flank point lies from its centre (along the path, across the rack).
-    let reach = (std::f64::consts::PI * m / 4.0 + 2.25 * m * spec.pressure_angle.tan())
+    let reach = (std::f64::consts::PI * m / 4.0
+        + spec.backlash / 2.0
+        + 2.25 * m * spec.pressure_angle.tan())
         .hypot(spec.width / 2.0)
         .hypot(2.25 * m);
     for &(s, g) in gaps {
@@ -1215,6 +1220,18 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
         return Err(RackError::Spec(format!(
             "the backing must not be negative (got {} mm)",
             spec.backing
+        )));
+    }
+    // A tooth must keep at least half its basic thickness at the pitch line.
+    if !(spec.backlash.is_finite()
+        && spec.backlash >= 0.0
+        && spec.backlash <= std::f64::consts::PI * spec.module / 4.0)
+    {
+        return Err(RackError::Spec(format!(
+            "the backlash must be 0 .. π · module / 4 = {:.4} mm (half the tooth's thickness), \
+             got {} mm",
+            std::f64::consts::PI * spec.module / 4.0,
+            spec.backlash
         )));
     }
     let (px, py) = spec.pitch_point;
@@ -1297,7 +1314,7 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
     ];
     // The gap prism: centred on the pitch line, flanks at the pressure angle, root flat.
     let e = rack_overshoot(m);
-    let hw = |v: f64| std::f64::consts::PI * m / 4.0 + v * alpha.tan();
+    let hw = |v: f64| std::f64::consts::PI * m / 4.0 + spec.backlash / 2.0 + v * alpha.tan();
     let (yr, yt) = (-1.25 * m, m + e);
     let gap_outline = [(-hw(yr), yr), (hw(yr), yr), (hw(yt), yt), (-hw(yt), yt)];
     let gap_z = (-(spec.width / 2.0 + e), spec.width / 2.0 + e);
@@ -1604,6 +1621,47 @@ mod tests {
             .is_none());
     }
 
+    /// `backlash` widens every gap by exactly that much at the pitch line (the teeth as much
+    /// thinner, their stations unchanged); one that would leave less than half a tooth is
+    /// refused (`E0523`).
+    #[test]
+    fn backlash_widens_every_gap_by_its_amount_and_keeps_the_stations() {
+        let straight = PointPathSpec {
+            points: (0..=10).map(|i| (20.0 * i as f64, 0.0, 0.0)).collect(),
+            closed: false,
+            up: PathUp::Fixed((0.0, 0.0, 1.0)),
+        };
+        let rail = Rail::points(&straight).unwrap();
+        let spec = |b: f64| RackSpec {
+            module: 1.0,
+            pressure_angle: 20f64.to_radians(),
+            width: 3.4,
+            pitch_point: (8.0, 6.0),
+            pitch_z: 0.0,
+            dir: (-1.0, 0.0),
+            s0: 10.0,
+            s1: 180.0,
+            backing: 2.5,
+            backlash: b,
+        };
+        // the gap's width at the pitch line (its outline's y = 0), from its flank lines
+        let width_at_pitch = |l: &RackLayout| {
+            let g = l.gap_outline;
+            let x_at = |a: (f64, f64), b: (f64, f64)| a.0 + (b.0 - a.0) * (0.0 - a.1) / (b.1 - a.1);
+            x_at(g[1], g[2]) - x_at(g[0], g[3])
+        };
+        let plain = rack_layout(&rail, &spec(0.0)).unwrap();
+        let loose = rack_layout(&rail, &spec(0.2)).unwrap();
+        assert!((width_at_pitch(&plain) - std::f64::consts::PI / 2.0).abs() < 1e-9);
+        assert!((width_at_pitch(&loose) - width_at_pitch(&plain) - 0.2).abs() < 1e-9);
+        assert_eq!(plain.teeth, loose.teeth);
+        assert!(matches!(
+            rack_layout(&rail, &spec(std::f64::consts::PI / 4.0 + 0.01)),
+            Err(RackError::Spec(_))
+        ));
+        assert!(matches!(rack_layout(&rail, &spec(-0.1)), Err(RackError::Spec(_))));
+    }
+
     /// A pitch point `z` along the frame (a pinion ahead of the carriage's station): on a
     /// straight stretch the band swept `z` further along holds every gap; on a climbing turn
     /// it would miss them (the band is in the frame at `s + z`, the gaps at `s`, `z` along it)
@@ -1641,6 +1699,7 @@ mod tests {
                 s0: 10.0,
                 s1: len - 10.0,
                 backing: 2.5,
+                backlash: 0.0,
             };
             let rail = Rail::points(&straight).unwrap();
             let layout = rack_layout(&rail, &spec(rail.length())).unwrap();
