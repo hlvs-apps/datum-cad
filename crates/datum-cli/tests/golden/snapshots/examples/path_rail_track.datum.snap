@@ -246,19 +246,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9999534069055598,
+                    value: -0.9999534069773584,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.007722808618623463,
+                    value: -0.0077228026680666705,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.005791566714110389,
+                    value: -0.005791562252440424,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.141503195099035,
+                    value: 3.141503195236887,
                     dim: Angle,
                 },
             },
@@ -275,15 +275,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 5.8755588316599665,
+                    value: 5.875556580656334,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 11.778863424200416,
+                    value: 11.778863391358934,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 14.02363809155339,
+                    value: 14.023638063854847,
                     dim: Length,
                 },
             },
@@ -300,19 +300,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.999740068491281,
+                    value: -0.9997400675922236,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.018242632205565996,
+                    value: -0.018242663762271735,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.013674860996046883,
+                    value: -0.013674884626667013,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1410935929593395,
+                    value: 3.1410935912332043,
                     dim: Angle,
                 },
             },
@@ -329,15 +329,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 9.01554627708171,
+                    value: 9.015554062181637,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 11.852384690898182,
+                    value: 11.852384950913772,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 14.087894857456211,
+                    value: 14.087895090889916,
                     dim: Length,
                 },
             },
@@ -354,19 +354,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9991514060108587,
+                    value: -0.9991513842627563,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.03297069792898647,
+                    value: -0.03297112075620743,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.024686047569420524,
+                    value: -0.024686363075537784,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.139963438973187,
+                    value: 3.1399633972213046,
                     dim: Angle,
                 },
             },
@@ -383,15 +383,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 12.15093154448815,
+                    value: 12.151011168883167,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 11.995210737075439,
+                    value: 11.995215411044631,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 14.220181953221585,
+                    value: 14.220186388901574,
                     dim: Length,
                 },
             },
@@ -408,19 +408,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.997950754462611,
+                    value: -0.9979505669775727,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.051264894958860364,
+                    value: -0.05126724452553503,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.03829101999637444,
+                    value: -0.038292760515537996,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1376586266300186,
+                    value: 3.1376582667584514,
                     dim: Angle,
                 },
             },
@@ -437,15 +437,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 15.275831566507502,
+                    value: 15.276201345064841,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 12.225140403438814,
+                    value: 12.225173410322187,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 14.444026610569358,
+                    value: 14.444059398344011,
                     dim: Length,
                 },
             },
@@ -462,19 +462,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9959567983632037,
+                    value: -0.9959558958918447,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.07207624708186938,
+                    value: -0.07208432111150104,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.0536196829598048,
+                    value: -0.053625591727896195,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.133831903070423,
+                    value: 3.1338301713764665,
                     dim: Angle,
                 },
             },
@@ -491,15 +491,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 18.38183223312238,
+                    value: 18.382987481460738,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 12.555528777911992,
+                    value: 12.555672177418417,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 14.777365032094094,
+                    value: 14.77751135370921,
                     dim: Length,
                 },
             },
@@ -516,19 +516,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9931293584490674,
+                    value: -0.9931265108631275,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.09408136022027488,
+                    value: -0.09410098001394537,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.06959004990403947,
+                    value: -0.06960415922374946,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1284080031643895,
+                    value: 3.1284025422331014,
                     dim: Angle,
                 },
             },
@@ -545,15 +545,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 21.45922454883471,
+                    value: 21.461936968140932,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 12.995083424409096,
+                    value: 12.99552312174697,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 15.228734671072965,
+                    value: 15.229187245371872,
                     dim: Length,
                 },
             },
@@ -570,19 +570,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9896007920582801,
+                    value: -0.9895943570001818,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.11593692515235027,
+                    value: -0.11597313924441553,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.08514048240316134,
+                    value: -0.08516595309859445,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1216440066818674,
+                    value: 3.1216316768179224,
                     dim: Angle,
                 },
             },
@@ -599,15 +599,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 24.498914127899845,
+                    value: 24.504019403830007,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 13.548093824955718,
+                    value: 13.549125714994664,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 15.796007393264208,
+                    value: 15.797060076909876,
                     dim: Length,
                 },
             },
@@ -624,19 +624,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9856142463298971,
+                    value: -0.9856029950251076,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.13661406755846509,
+                    value: -0.13666819701426647,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.09950454249269193,
+                    value: -0.09954165018929147,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.114010141478215,
+                    value: 3.11398861003348,
                     dim: Angle,
                 },
             },
@@ -653,15 +653,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 27.494098632321954,
+                    value: 27.502212830901094,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 14.214294327710299,
+                    value: 14.216265786199532,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 16.468775566606624,
+                    value: 16.470743925715762,
                     dim: Length,
                 },
             },
@@ -678,19 +678,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9814455381787099,
+                    value: -0.9814293197776105,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.15545142685557758,
+                    value: -0.155520521793426,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.11224753662182202,
+                    value: -0.11229362217845268,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.106038563402966,
+                    value: 3.106007574882697,
                     dim: Angle,
                 },
             },
@@ -707,15 +707,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 30.440988095523576,
+                    value: 30.452332896256735,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 14.989563056947212,
+                    value: 14.992776627652143,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 17.23212331651079,
+                    value: 17.235242826783004,
                     dim: Length,
                 },
             },
@@ -732,19 +732,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9773280929935834,
+                    value: -0.9773078707059029,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.17216397306481965,
+                    value: -0.17224234583236017,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.12324514198970077,
+                    value: -0.12329598597870184,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.098178286109321,
+                    value: 3.098139717510919,
                     dim: Angle,
                 },
             },
@@ -761,15 +761,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 33.338657460160974,
+                    value: 33.35308301216851,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 15.86656146899162,
+                    value: 15.87120633021702,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 18.070349644169063,
+                    value: 18.07472159811223,
                     dim: Length,
                 },
             },
@@ -786,19 +786,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9734351112614046,
+                    value: -0.9734124918381036,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.18669445442525476,
+                    value: -0.18677586314795877,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.13254910354413202,
+                    value: -0.13260051915007223,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0907605979393855,
+                    value: 3.0907175425782203,
                     dim: Angle,
                 },
             },
@@ -815,15 +815,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 36.188439138997325,
+                    value: 36.20554236893239,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 16.83609943542283,
+                    value: 16.842227271284365,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 18.968840199381454,
+                    value: 18.974433486280518,
                     dim: Length,
                 },
             },
@@ -840,19 +840,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9698775235152587,
+                    value: -0.9698542457387388,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.19912765689630432,
+                    value: -0.1992067045525499,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.1403059715012039,
+                    value: -0.14035466106921854,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.083995535390895,
+                    value: 3.083951316599924,
                     dim: Angle,
                 },
             },
@@ -869,15 +869,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 38.99326126836656,
+                    value: 39.01252482764619,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 17.888075116072258,
+                    value: 17.895619028716865,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 19.914950311353333,
+                    value: 19.921638010598947,
                     dim: Length,
                 },
             },
@@ -894,19 +894,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9667200483275407,
+                    value: -0.966697644400796,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.20960609906866962,
+                    value: -0.20967878105985194,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.1466888932223991,
+                    value: -0.14673265854337597,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.078003354150823,
+                    value: 3.0779608794773563,
                     dim: Angle,
                 },
             },
@@ -923,15 +923,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 41.757075981294605,
+                    value: 41.77796989286629,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 19.01232710975251,
+                    value: 19.021137293865557,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 20.89800705042262,
+                    value: 20.905608437705308,
                     dim: Length,
                 },
             },
@@ -948,19 +948,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9639946492289257,
+                    value: -0.9639742949723421,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.2182903124036692,
+                    value: -0.2183540221712457,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.1518672307270682,
+                    value: -0.15190483742861846,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0728410561609745,
+                    value: 3.0728025385316315,
                     dim: Angle,
                 },
             },
@@ -977,15 +977,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 44.484442668620474,
+                    value: 44.506486252598016,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 20.199075327600106,
+                    value: 20.20895680582658,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 21.90908594893049,
+                    value: 21.91740182492051,
                     dim: Length,
                 },
             },
@@ -1002,19 +1002,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9617127149434341,
+                    value: -0.9616952198563982,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.22533429685355033,
+                    value: -0.2253875569772648,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.15599073234537014,
+                    value: -0.15602164357926113,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.068526295823955,
+                    value: 3.068493243173457,
                     dim: Angle,
                 },
             },
@@ -1031,15 +1031,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 47.180236087861175,
+                    value: 47.20302717764336,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 21.43916831321519,
+                    value: 21.44991184614703,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 22.940675256597004,
+                    value: 22.949511885999605,
                     dim: Length,
                 },
             },
@@ -1056,19 +1056,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9598730391525175,
+                    value: -0.9598588875051678,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.2308761182278629,
+                    value: -0.23091830016340806,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.15918532199968558,
+                    value: -0.15920946808209618,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0650530616229,
+                    value: 3.065026362758496,
                     dim: Angle,
                 },
             },
@@ -1085,15 +1085,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 49.84945864114873,
+                    value: 49.87268300485545,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 22.724147174016416,
+                    value: 22.735551083927874,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 23.986374413563716,
+                    value: 23.995558261494182,
                     dim: Length,
                 },
             },
@@ -1110,19 +1110,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9584671010620219,
+                    value: -0.9584565235579295,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.2350347376618016,
+                    value: -0.2350657835449457,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.1615533604540992,
+                    value: -0.16157094372333358,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0624020246075716,
+                    value: 3.0623820908206674,
                     dim: Angle,
                 },
             },
@@ -1139,15 +1139,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 52.49712325448277,
+                    value: 52.52055305906332,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 24.04622031147175,
+                    value: 24.058104600286995,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 25.040638546429584,
+                    value: 25.050023772701945,
                     dim: Length,
                 },
             },
@@ -1164,19 +1164,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9574824244833656,
+                    value: -0.9574754725371468,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.23790985463225786,
+                    value: -0.23793004686285535,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.1631756963346989,
+                    value: -0.16318704694186642,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.060547083359829,
+                    value: 3.060533992488317,
                     dim: Angle,
                 },
             },
@@ -1193,15 +1193,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 55.12818379513145,
+                    value: 55.151670942534686,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 25.39819216330909,
+                    value: 25.410406460321305,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 26.098571280120588,
+                    value: 26.10804242041508,
                     dim: Length,
                 },
             },
@@ -1218,19 +1218,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9569045635797228,
+                    value: -0.9569011748979297,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.23958327722227446,
+                    value: -0.23959306083363463,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.1641143183142015,
+                    value: -0.16411979368538043,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.059459196010966,
+                    value: 3.0594528179659166,
                     dim: Angle,
                 },
             },
@@ -1247,15 +1247,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 57.74749633012881,
+                    value: 57.77096405433036,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 26.773369758520708,
+                    value: 26.785796777894557,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 27.155761652874908,
+                    value: 27.16523328266414,
                     dim: Length,
                 },
             },
@@ -1272,19 +1272,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9567181566779275,
+                    value: -0.956718208434414,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.2401209519656334,
+                    value: -0.24012080282200485,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.16441501485541615,
+                    value: -0.16441493150611577,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.059108374744134,
+                    value: 3.0591084721432917,
                     dim: Angle,
                 },
             },
@@ -1301,15 +1301,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 60.35979911856553,
+                    value: 60.383233556001926,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 28.165461671240465,
+                    value: 28.178017519261708,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 28.2081574584589,
+                    value: 28.217572032359648,
                     dim: Length,
                 },
             },
@@ -1326,19 +1326,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9569073627584697,
+                    value: -0.9569107135865069,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.23957519533204047,
+                    value: -0.23956552039194848,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.16410979519896168,
+                    value: -0.16410438038851097,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0594644645297775,
+                    value: 3.0594707713600937,
                     dim: Angle,
                 },
             },
@@ -1355,15 +1355,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 62.969702708288274,
+                    value: 62.993145116432586,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 29.568477622221845,
+                    value: 29.58110992801072,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 29.25196751748627,
+                    value: 29.261292072985242,
                     dim: Length,
                 },
             },
@@ -1380,19 +1380,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9574558798927195,
+                    value: -0.957462397464916,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.2379869466179482,
+                    value: -0.23796801998462944,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.16321902860366486,
+                    value: -0.1632083910383592,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.06049709893283,
+                    value: 3.060509371657407,
                     dim: Angle,
                 },
             },
@@ -1409,15 +1409,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 65.58168404136119,
+                    value: 65.60522378510296,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 30.976632766391937,
+                    value: 30.98931710042011,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 30.283587005850897,
+                    value: 30.292809230840202,
                     dim: Length,
                 },
             },
@@ -1434,19 +1434,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9583466783557955,
+                    value: -0.9583562576641373,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.23538797967341846,
+                    value: -0.23535989695775789,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.16175334033546218,
+                    value: -0.16173744866302045,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.062175092505431,
+                    value: 3.0621931435551515,
                     dim: Angle,
                 },
             },
@@ -1463,15 +1463,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 68.20008008957527,
+                    value: 68.2238481310556,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 32.384258814411986,
+                    value: 32.39699384873485,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 31.299541347321806,
+                    value: 31.308665126316292,
                     dim: Length,
                 },
             },
@@ -1488,19 +1488,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9595615608037636,
+                    value: -0.9595741338742296,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.2318030053545733,
+                    value: -0.23176565304842955,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.1597153021361229,
+                    value: -0.15969396878579034,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0644654862160463,
+                    value: 3.064489201409593,
                     dim: Angle,
                 },
             },
@@ -1517,15 +1517,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 70.82907747540702,
+                    value: 70.85323996903664,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 33.78572397153175,
+                    value: 33.79852556882747,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 32.29644487910144,
+                    value: 32.305485426006236,
                     dim: Length,
                 },
             },
@@ -1542,19 +1542,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9610805940571003,
+                    value: -0.9610961302908063,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.22725174617784877,
+                    value: -0.22720478823418627,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.15710103623455035,
+                    value: -0.15707390790164955,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0673323326137845,
+                    value: 3.067361671010456,
                     dim: Angle,
                 },
             },
@@ -1571,15 +1571,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 73.47269555168734,
+                    value: 73.49744708108129,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 35.17536233383154,
+                    value: 35.18825666330525,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 33.27097247930138,
+                    value: 33.27995116494837,
                     dim: Length,
                 },
             },
@@ -1596,19 +1596,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9628814612156142,
+                    value: -0.9628999582296983,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.22175102825732015,
+                    value: -0.22169391128202728,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.15390182946964814,
+                    value: -0.1538683857773319,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0707353152509236,
+                    value: 3.0707702911072596,
                     dim: Angle,
                 },
             },
@@ -1625,15 +1625,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 76.13476088712555,
+                    value: 76.16031686761892,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 36.54741418298451,
+                    value: 36.56043000857947,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 34.21984273176424,
+                    value: 34.22878171765776,
                     dim: Length,
                 },
             },
@@ -1650,19 +1650,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9649387844040872,
+                    value: -0.9649602493230254,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.21531692370298025,
+                    value: -0.21524890344957948,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.15010584505557242,
+                    value: -0.15006540837314414,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.074628301503227,
+                    value: 3.0746689480723903,
                     dim: Angle,
                 },
             },
@@ -1679,15 +1679,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 78.81887163712709,
+                    value: 78.84545947005887,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 37.895979299956764,
+                    value: 37.90913968084953,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 35.13981163171927,
+                    value: 35.148728486667615,
                     dim: Length,
                 },
             },
@@ -1704,19 +1704,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9672234747532332,
+                    value: -0.9672478964726253,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.20796696295900874,
+                    value: -0.20788715514545872,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.14570000756310234,
+                    value: -0.14565176790828652,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.078957942758071,
+                    value: 3.0790042587242263,
                     dim: Angle,
                 },
             },
@@ -1733,15 +1733,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 81.52835092518914,
+                    value: 81.55619963351785,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 39.214986142131664,
+                    value: 39.22829994405838,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 36.027676115383585,
+                    value: 36.03657868271979,
                     dim: Length,
                 },
             },
@@ -1758,19 +1758,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9697021767479216,
+                    value: -0.9697294908259871,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.19972241699671048,
+                    value: -0.19962987454367587,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.14067211720641243,
+                    value: -0.14061517632193232,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.083662459426314,
+                    value: 3.083714340952284,
                     dim: Angle,
                 },
             },
@@ -1787,15 +1787,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 84.26618920489514,
+                    value: 84.29551751755355,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 40.49818041861589,
+                    value: 40.511634234232886,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 36.88028681225833,
+                    value: 36.8891686926281,
                     dim: Length,
                 },
             },
@@ -1812,19 +1812,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9723368856485123,
+                    value: -0.9723669351151876,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.19061062634974701,
+                    value: -0.19050444275976697,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.13501322131520735,
+                    value: -0.13494665903047523,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.088670773526742,
+                    value: 3.0887279381082027,
                     dim: Angle,
                 },
             },
@@ -1841,15 +1841,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 87.03497668361413,
+                    value: 87.06597987247271,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 41.73913709419785,
+                    value: 41.752688371261314,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 37.69456941418258,
+                    value: 37.70340650625359,
                     dim: Length,
                 },
             },
@@ -1866,19 +1866,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9750848272654624,
+                    value: -0.9751173233073436,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.180667324494307,
+                    value: -0.1805467637757712,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.12872022955523382,
+                    value: -0.12864319599581367,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.0939021737463555,
+                    value: 3.0939640835047855,
                     dim: Angle,
                 },
             },
@@ -1895,15 +1895,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 89.83682827360052,
+                    value: 89.86966447039926,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 42.93130002856117,
+                    value: 42.944872313072835,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 38.46755394355544,
+                    value: 38.476302538984456,
                     dim: Length,
                 },
             },
@@ -1920,19 +1920,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9778986924775522,
+                    value: -0.9779331830632125,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.1699388762816636,
+                    value: -0.16980351716636452,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.12179870926581654,
+                    value: -0.12171053784198617,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.099266703494691,
+                    value: 3.0993325035404053,
                     dim: Angle,
                 },
             },
@@ -1949,15 +1949,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 92.67330515394275,
+                    value: 92.70808230797354,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 44.068053086783515,
+                    value: 44.081534370809365,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.196411097735584,
+                    value: 39.20500791400319,
                     dim: Length,
                 },
             },
@@ -1974,19 +1974,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9807272911313205,
+                    value: -0.9807631480391001,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.15848441126216445,
+                    value: -0.15833428069898964,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.11426579460672834,
+                    value: -0.11416612021071597,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1046664059856397,
+                    value: 3.104734898234497,
                     dim: Angle,
                 },
             },
@@ -2003,15 +2003,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 95.54533883179354,
+                    value: 95.58210382006038,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 45.14282497643711,
+                    value: 45.15606999752331,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 39.87849523942177,
+                    value: 39.88685957468023,
                     dim: Length,
                 },
             },
@@ -2028,19 +2028,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9835166916031786,
+                    value: -0.9835531187671209,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.14637775426386923,
+                    value: -0.14621344614487752,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.10615305174418752,
+                    value: -0.10604192911254012,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1099975564672264,
+                    value: 3.1100672149464503,
                     dim: Angle,
                 },
             },
@@ -2057,15 +2057,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 98.45316499317438,
+                    value: 98.49189661656447,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 46.149229026402296,
+                    value: 46.16206576441739,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 40.51139307654379,
+                    value: 40.51943116680545,
                     dim: Length,
                 },
             },
@@ -2082,19 +2082,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9862118668296703,
+                    value: -0.9862479353349627,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.13370910032370592,
+                    value: -0.1335318565914237,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.09750912888013004,
+                    value: -0.09738713119694281,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1151539159049446,
+                    value: 3.115222954032223,
                     dim: Angle,
                 },
             },
@@ -2111,15 +2111,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 101.39627557420621,
+                    value: 101.4368830214884,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 47.081236616587844,
+                    value: 47.09347676746723,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 41.09297740391559,
+                    value: 41.10058861847405,
                     dim: Length,
                 },
             },
@@ -2136,19 +2136,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9887588165449841,
+                    value: -0.9887935254791969,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.12058642377936518,
+                    value: -0.12039816421773394,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.0884020197996969,
+                    value: -0.08827030091384294,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1200309334925467,
+                    value: 3.120097421862995,
                     dim: Angle,
                 },
             },
@@ -2165,15 +2165,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 104.37339781016907,
+                    value: 104.41572565687882,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 47.93338036965671,
+                    value: 47.9448328214916,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 41.62146553768337,
+                    value: 41.6285497567476,
                     dim: Length,
                 },
             },
@@ -2190,19 +2190,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.991107079770147,
+                    value: -0.9911394367040992,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.10713666161300132,
+                    value: -0.10693995727416743,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.07892079680231791,
+                    value: -0.07878110527328373,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.12453071194063,
+                    value: 3.124592734461398,
                     dim: Angle,
                 },
             },
@@ -2219,15 +2219,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 107.38250830861408,
+                    value: 107.42634821490665,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 48.700980810262976,
+                    value: 48.711466517252404,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 42.09548236094236,
+                    value: 42.101947636285836,
                     dim: Length,
                 },
             },
@@ -2244,19 +2244,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.993212495073643,
+                    value: -0.9932416052294718,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.09350678263299449,
+                    value: -0.09330477999404616,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.0691767390906408,
+                    value: -0.06903138178716191,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1285674391758653,
+                    value: 3.1286232661361826,
                     dim: Angle,
                 },
             },
@@ -2273,15 +2273,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 110.42088834848379,
+                    value: 110.46599646667636,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 49.380388361120865,
+                    value: 49.38975466089059,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 42.514128333591074,
+                    value: 42.5198978548525,
                     dim: Length,
                 },
             },
@@ -2298,19 +2298,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9950400181194808,
+                    value: -0.99506516893414,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.0798649476396429,
+                    value: -0.07966126354981035,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.05930389935999462,
+                    value: -0.059155664679887664,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.132072901697022,
+                    value: 3.132121153807389,
                     dim: Angle,
                 },
             },
@@ -2327,15 +2327,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 113.48522369306266,
+                    value: 113.53134163751972,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 49.96923178617564,
+                    value: 49.97736429088876,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 42.87705348094602,
+                    value: 42.88207100737822,
                     dim: Length,
                 },
             },
@@ -2352,19 +2352,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9965663750048054,
+                    value: -0.9965871038387067,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.06640208299887534,
+                    value: -0.066200700631505,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.049459312401123695,
+                    value: -0.04931137493800932,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1350016435772257,
+                    value: 3.13504142313146,
                     dim: Angle,
                 },
             },
@@ -2381,15 +2381,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 116.57174846908855,
+                    value: 116.61862484546009,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 50.46666498010095,
+                    value: 50.47349573181938,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 43.184539453802856,
+                    value: 43.18877272009159,
                     dim: Length,
                 },
             },
@@ -2406,19 +2406,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9977823164561717,
+                    value: -0.9977984531520594,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.0533343744812928,
+                    value: -0.05313957717551191,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.03982327794199028,
+                    value: -0.03967911572811804,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.137335319348106,
+                    value: 3.137366292469956,
                     dim: Angle,
                 },
             },
@@ -2435,15 +2435,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 119.6764285161101,
+                    value: 119.72383773094077,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 50.87360655231592,
+                    value: 50.87911805238428,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 43.43759363033786,
+                    value: 43.44103573990332,
                     dim: Length,
                 },
             },
@@ -2460,19 +2460,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9986942483771079,
+                    value: -0.9987059303610348,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.04090738513445298,
+                    value: -0.04072376038312688,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.030600393787415005,
+                    value: -0.03046374898066832,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1390858174076053,
+                    value: 3.13910824303803,
                     dim: Angle,
                 },
             },
@@ -2489,15 +2489,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 122.7951754011841,
+                    value: 122.84293093629894,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 51.19297168327663,
+                    value: 51.197197455362456,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 43.63806239269779,
+                    value: 43.64073174468446,
                     dim: Length,
                 },
             },
@@ -2514,19 +2514,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9993250012757315,
+                    value: -0.9993326622794128,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.02940317436171694,
+                    value: -0.029235735009583968,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.02202260572033451,
+                    value: -0.02189753182417118,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.140296709978973,
+                    value: 3.140311417872472,
                     dim: Angle,
                 },
             },
@@ -2543,15 +2543,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 125.92407848633448,
+                    value: 125.97203897923698,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 51.42990204758658,
+                    value: 51.43292525225713,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 43.788776387489655,
+                    value: 43.79071619941644,
                     dim: Length,
                 },
             },
@@ -2568,19 +2568,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9997135353040361,
+                    value: -0.9997178735863449,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.019151332975915012,
+                    value: -0.01900572506239061,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.014355269943522429,
+                    value: -0.01424625027331264,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.1410426509380165,
+                    value: 3.14105098015092,
                     dim: Angle,
                 },
             },
@@ -2597,15 +2597,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 129.05963847978347,
+                    value: 129.10770659966758,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 51.59201258697187,
+                    value: 51.59396467250161,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 43.89374972017974,
+                    value: 43.895028377552165,
                     dim: Length,
                 },
             },
@@ -2622,19 +2622,19 @@ design: Design {
             ),
             kind: Rotate {
                 ax: Quantity {
-                    value: -0.9999130076534098,
+                    value: -0.9999149193027982,
                     dim: Dimensionless,
                 },
                 ay: Quantity {
-                    value: -0.010552692037954113,
+                    value: -0.010436091329313264,
                     dim: Dimensionless,
                 },
                 az: Quantity {
-                    value: -0.007913141996968976,
+                    value: -0.007825736607186044,
                     dim: Dimensionless,
                 },
                 angle: Quantity {
-                    value: 3.141425629159241,
+                    value: 3.1414292994879722,
                     dim: Angle,
                 },
             },
@@ -2651,15 +2651,15 @@ design: Design {
             ),
             kind: Translate {
                 dx: Quantity {
-                    value: 132.19898215261287,
+                    value: 132.24709789753177,
                     dim: Length,
                 },
                 dy: Quantity {
-                    value: 51.689679274124785,
+                    value: 51.690740763755194,
                     dim: Length,
                 },
                 dz: Quantity {
-                    value: 43.958476000102465,
+                    value: 43.959190441603944,
                     dim: Length,
                 },
             },
@@ -4389,11 +4389,11 @@ design: Design {
                 0,
             ),
             from: Quantity {
-                value: 6.2194282382600745,
+                value: 6.219425722067962,
                 dim: Length,
             },
             to: Quantity {
-                value: 144.52728654248187,
+                value: 144.57023123699827,
                 dim: Length,
             },
         },
