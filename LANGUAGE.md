@@ -1822,7 +1822,11 @@ holds); see the tag catalog in §8.3.
     module`, tooth thickness `π · module / 2` on the pitch line, flanks at the pressure angle,
     no backlash). Its PITCH LINE is the line of the frame-fixed point `(x, y, z)` (`z`, default
     `0`, along the frame's tangent: a pinion carried `z` ahead of the carriage's reference
-    station meshes it exactly); its teeth point along the profile-plane direction `(dx, dy)` and
+    station; its band is then the profile-plane band swept `z` further along — exact on a
+    straight stretch, and where the frame turns too much over `z` for the band to hold every
+    gap (a gap off it, or turned from it, by more than three quarters of the 0.1 · module the
+    gaps reach past it) the rack is `E0524` at that `s`: keep `z = 0` there, the carriage's
+    reference station at the pinion); its teeth point along the profile-plane direction `(dx, dy)` and
     its face `width` runs across it (the in-plane perpendicular). A tooth is centred at `s0`,
     the next ones at `rolling_stations(path, (x, y, z), π · module, s0, s1)` — spaced by how far
     a pinion carried in the moving frame ROLLS, so a `rack_drive` pinion stays in phase over

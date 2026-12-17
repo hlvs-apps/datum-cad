@@ -4249,6 +4249,14 @@ overlap), or the band's section reaches past the centre of a bend (it would fold
 names the arc length `s` and both gap stations. **Fix:** widen the bend there, use a smaller
 module, or put the pitch line (and the teeth) on the outside of the bend.
 
+With a pitch point OFF the profile plane (`(x, y, z)`, `z ≠ 0`) the band is the profile-plane
+band swept `z` further along; where the path's frame turns over `z` (a curve, a climbing turn
+with a fixed `up`) that band stands off the gaps set in the frame at their stations — a gap off
+it along the teeth or across the face width, or turned from it, by more than three quarters of
+what the gaps reach past it would cut a shallow pocket or nothing. The message names the `s`
+and how far off it is. **Fix:** keep `z = 0` (put the carriage's reference station at the
+pinion's pitch point), or keep the offset rack to straight stretches.
+
 ### E0525 — a `rail_along` carriage is not on its path, or its range leaves the path
 
 `rail_along(track, carriage, path, lo, hi [, at])` takes the track SOLID the path is drawn in,

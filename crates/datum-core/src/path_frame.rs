@@ -1123,6 +1123,66 @@ fn rack_overshoot(module: f64) -> f64 {
     (0.1 * module).max(0.1)
 }
 
+/// Whether the band `rack_layout` sweeps holds every tooth gap: the band is the
+/// profile-plane section swept `z` (the pitch point's offset along the frame) further along
+/// than the gaps' stations, so at gap station `s` the band stands in the frame at `s + z`
+/// while the gap stands in the frame at `s`, `z` along it. Exact on a straight stretch (and
+/// for `z = 0`); where the frame turns over `z` the two part, and a gap whose centre lies off
+/// the band's pitch point across the rack (along the teeth or the face width), or whose frame
+/// is turned from the band's, by more than three quarters of what the gaps reach past the band
+/// would not cut through it ([`RackError::TooTight`], `E0524`, at that `s`).
+fn band_holds_gaps(
+    rail: &Rail,
+    spec: &RackSpec,
+    gaps: &[(f64, PathFrame)],
+) -> Result<(), RackError> {
+    let pz = spec.pitch_z;
+    if pz == 0.0 {
+        return Ok(());
+    }
+    let (px, py) = spec.pitch_point;
+    let m = spec.module;
+    let e = rack_overshoot(m);
+    // The farthest a gap's flank point lies from its centre (along the path, across the rack).
+    let reach = (std::f64::consts::PI * m / 4.0 + 2.25 * m * spec.pressure_angle.tan())
+        .hypot(spec.width / 2.0)
+        .hypot(2.25 * m);
+    for &(s, g) in gaps {
+        let at = s + pz;
+        if !rail.is_closed() && !(0.0..=rail.length()).contains(&at) {
+            continue;
+        }
+        let fb = rail.frame(at)?;
+        let fg = rail.frame(s)?;
+        let off = sub(fg.point([px, py, pz]), fb.point([px, py, 0.0]));
+        // The gap's tooth direction and face width (`g`: the gap's own frame, y and z).
+        let along_d = dot(off, g.y).abs();
+        let along_w = dot(off, g.z).abs();
+        let rel = [
+            [dot(fb.x, fg.x), dot(fb.y, fg.x), dot(fb.z, fg.x)],
+            [dot(fb.x, fg.y), dot(fb.y, fg.y), dot(fb.z, fg.y)],
+            [dot(fb.x, fg.z), dot(fb.y, fg.z), dot(fb.z, fg.z)],
+        ];
+        let (_, turn) = axis_angle(&rel);
+        let miss = along_d + along_w + turn * reach;
+        if miss > 0.75 * e {
+            return Err(RackError::TooTight {
+                s,
+                why: format!(
+                    "the rack's band (its section swept {pz} mm further along, the pitch point's \
+                     offset) stands {miss:.4} mm off the tooth gap there (off {along_d:.4} mm \
+                     along the teeth, {along_w:.4} mm across, turned {:.4}°), more than the gaps \
+                     reach past it ({e:.4} mm): over {pz} mm the path's frame turns too much for \
+                     an offset pitch point — keep the pitch point in the profile plane (z = 0: \
+                     put the carriage's station at the pinion)",
+                    turn.to_degrees()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The least distance between two neighbouring gap prisms, as a fraction of the module:
 /// a thinner tooth (or none) means the curve is too tight for the tooth form.
 pub const RACK_MIN_TOOTH: f64 = 0.1;
@@ -1200,8 +1260,9 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
         let last = *teeth.last().unwrap_or(&s0);
         gap_s.push(rail.advance_by(p, last, half, true, true)?);
     }
-    // (A pitch point off the profile plane sets each gap `z` further along: the band's
-    // stretch with it, inside an open path.)
+    // A pitch point off the profile plane (`z ≠ 0`): the band is the profile-plane band swept
+    // `z` further along — exact on a straight stretch; where the frame turns over `z` the
+    // check below ([`band_holds_gaps`]) refuses a band that would miss its gaps.
     let shift = |v: f64| {
         if rail.is_closed() {
             v + pz
@@ -1316,6 +1377,12 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
             });
         }
     }
+    let placed: Vec<(f64, PathFrame)> = gap_s
+        .iter()
+        .zip(&gaps)
+        .filter_map(|(g, f)| g.map(|s| (s, *f)))
+        .collect();
+    band_holds_gaps(rail, spec, &placed)?;
     Ok(RackLayout {
         band,
         band_from,
@@ -1535,6 +1602,70 @@ mod tests {
             .first_fold([-30.0, 0.0, 0.0], 0.0, 50.0, 0.0)
             .unwrap()
             .is_none());
+    }
+
+    /// A pitch point `z` along the frame (a pinion ahead of the carriage's station): on a
+    /// straight stretch the band swept `z` further along holds every gap; on a climbing turn
+    /// it would miss them (the band is in the frame at `s + z`, the gaps at `s`, `z` along it)
+    /// — refused with the `s`, never built with uncut teeth.
+    #[test]
+    fn an_offset_pitch_point_is_held_on_a_straight_and_refused_where_the_band_misses() {
+        let straight = PointPathSpec {
+            points: (0..=10).map(|i| (20.0 * i as f64, 0.0, 0.0)).collect(),
+            closed: false,
+            up: PathUp::Fixed((0.0, 0.0, 1.0)),
+        };
+        let n = 40;
+        let turn = PointPathSpec {
+            points: (0..=n)
+                .map(|i| {
+                    let f = std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+                    (
+                        100.0 * f.sin(),
+                        100.0 * (1.0 - f.cos()),
+                        150.0 * i as f64 / n as f64,
+                    )
+                })
+                .collect(),
+            closed: false,
+            up: PathUp::Fixed((0.0, 0.0, 1.0)),
+        };
+        for dir in [(-1.0, 0.0), (1.0, 0.0)] {
+            let spec = |len: f64| RackSpec {
+                module: 1.0,
+                pressure_angle: 20f64.to_radians(),
+                width: 3.4,
+                pitch_point: (8.0 * -dir.0, 6.0),
+                pitch_z: 5.75,
+                dir,
+                s0: 10.0,
+                s1: len - 10.0,
+                backing: 2.5,
+            };
+            let rail = Rail::points(&straight).unwrap();
+            let layout = rack_layout(&rail, &spec(rail.length())).unwrap();
+            let rolled = rail
+                .rolling([8.0 * -dir.0, 6.0, 5.75], 10.0, rail.length() - 10.0)
+                .unwrap()
+                .length();
+            let teeth = layout.teeth.len() as f64;
+            assert!(
+                (teeth - rolled / std::f64::consts::PI).abs() <= 1.0,
+                "{teeth} teeth"
+            );
+            let rail = Rail::points(&turn).unwrap();
+            assert!(
+                matches!(
+                    rack_layout(&rail, &spec(rail.length())),
+                    Err(RackError::TooTight { .. })
+                ),
+                "the band would miss the gaps on the turn"
+            );
+            // In the profile plane the same rack is fine.
+            let mut flat = spec(rail.length());
+            flat.pitch_z = 0.0;
+            assert!(rack_layout(&rail, &flat).is_ok());
+        }
     }
 
     #[test]

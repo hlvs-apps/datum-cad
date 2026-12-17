@@ -447,6 +447,77 @@ fn a_rack_along_the_climbing_s_builds_as_one_solid_with_one_tooth_per_pitch() {
     );
 }
 
+/// A rack whose pitch point sits `z = 5.75` along the frame (a pinion ahead of the carriage's
+/// station), both tooth directions. On a straight path its band (the profile-plane band swept
+/// `z` further along) holds every gap: the solid is valid, it has one tooth per π of rolling
+/// advance and holds the band's volume less every gap's full volume (a gap that missed the
+/// band, or only grazed it, would leave its volume in). On the ramp (a climbing S, fixed `up`)
+/// the frame turns too much over `z`: the band would miss its gaps where the path curves — the
+/// rack is refused (`E0524`, with its `s`), never built with plain band where teeth belong.
+#[test]
+fn an_offset_rack_cuts_every_gap_on_a_straight_and_is_refused_where_it_would_not() {
+    let tan = 20f64.to_radians().tan();
+    let gap_area = 0.5 * ((PI / 2.0 - 2.5 * tan) + (PI / 2.0 + 2.0 * tan)) * 2.25;
+    for (x, dir) in [(-20.75, 1.0), (20.75, -1.0)] {
+        let body = format!(
+            "let path = point_path([(0mm, 0mm, 0mm), (100mm, 0mm, 0mm), (200mm, 0mm, 0mm)], (0, 0, 1));\n\
+             return rack_along(path, 1.0mm, 20deg, 3.4mm, ({x}mm, 34.0mm, 5.75mm), ({dir}, 0), 10mm, 180mm, 2.5mm);"
+        );
+        let (mut b, h) = build(&body);
+        assert!(
+            b.valid_single_solid(h).unwrap(),
+            "the rack is one valid solid"
+        );
+        let v = b.volume(h).unwrap();
+        let spec = PointPathSpec {
+            points: vec![(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (200.0, 0.0, 0.0)],
+            closed: false,
+            up: PathUp::Fixed((0.0, 0.0, 1.0)),
+        };
+        let rail = Rail::points(&spec).unwrap();
+        let rack = RackSpec {
+            module: 1.0,
+            pressure_angle: 20f64.to_radians(),
+            width: 3.4,
+            pitch_point: (x, 34.0),
+            pitch_z: 5.75,
+            dir: (dir, 0.0),
+            s0: 10.0,
+            s1: 180.0,
+            backing: 2.5,
+        };
+        let layout = rack_layout(&rail, &rack).expect("layout");
+        let teeth = layout.teeth.len() as f64;
+        assert!((teeth - 170.0 / PI).abs() <= 1.0, "{teeth} teeth");
+        let band = (1.0 + 1.25 + 2.5) * 3.4 * (layout.band_to - layout.band_from);
+        let one_gap = gap_area * 3.4;
+        let expect = band - (layout.gaps.len() as f64 - 1.0) * one_gap;
+        eprintln!("[path-frame] offset rack dir {dir}: volume {v:.3} mm³ (estimate {expect:.3})");
+        assert!(
+            (v - expect).abs() < 0.25 * one_gap,
+            "rack volume {v} vs {expect}"
+        );
+        // On the ramp: refused where the band would miss.
+        let path = ramp_source("(0, 0, 1)");
+        let src = format!(
+            "fn main() {{ process fdm; emit part(); }}\nfn part() -> Solid {{\nlet path = {path};\n\
+             return rack_along(path, 1.0mm, 20deg, 3.4mm, ({x}mm, 34.0mm, 5.75mm), ({dir}, 0), 10mm, 200mm, 2.5mm);\n}}"
+        );
+        let r = compile(&src);
+        let d = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E0524"))
+            .unwrap_or_else(|| panic!("expected E0524, got {:#?}", r.diagnostics));
+        assert!(
+            d.message
+                .contains("keep the pitch point in the profile plane"),
+            "{}",
+            d.message
+        );
+    }
+}
+
 #[test]
 fn a_rack_on_a_loop_may_start_at_its_seam() {
     // A tooth centred at s = 0 of a closed loop: the band starts half a pitch before the
