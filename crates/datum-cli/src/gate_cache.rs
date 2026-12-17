@@ -272,6 +272,20 @@ struct OrderRec {
     /// The pose the parts are put together in ([`datum_core::mounting_pose::MountingPose`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mounting_pose: Option<MountingPoseRec>,
+    /// The carriages threaded in along their paths
+    /// ([`datum_core::insertion::threading::Threading`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    threadings: Vec<ThreadingRec>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ThreadingRec {
+    member: usize,
+    connector: usize,
+    track: usize,
+    entry: u64,
+    seat: u64,
+    samples: usize,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -571,6 +585,18 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         center_coils: c.center_coils,
                     })
                     .collect(),
+                threadings: o
+                    .threadings
+                    .iter()
+                    .map(|(&member, t)| ThreadingRec {
+                        member,
+                        connector: t.connector,
+                        track: t.track,
+                        entry: t.entry.to_bits(),
+                        seat: t.seat.to_bits(),
+                        samples: t.samples,
+                    })
+                    .collect(),
                 mounting_pose: o.mounting_pose.as_ref().map(|p| MountingPoseRec {
                     emitted: p.emitted,
                     joint: p.joint,
@@ -769,6 +795,22 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         threads: c.threads,
                         carrier_groups: c.carrier_groups,
                         center_coils: c.center_coils,
+                    })
+                    .collect(),
+                threadings: o
+                    .threadings
+                    .into_iter()
+                    .map(|t| {
+                        (
+                            t.member,
+                            datum_core::insertion::threading::Threading {
+                                connector: t.connector,
+                                track: t.track,
+                                entry: f64::from_bits(t.entry),
+                                seat: f64::from_bits(t.seat),
+                                samples: t.samples,
+                            },
+                        )
                     })
                     .collect(),
                 mounting_pose: o
@@ -1291,6 +1333,16 @@ mod tests {
                         direction: [0.0, tight, -1.0],
                         redrawn: vec![5],
                     }),
+                    threadings: std::collections::BTreeMap::from([(
+                        3,
+                        datum_core::insertion::threading::Threading {
+                            connector: 2,
+                            track: 0,
+                            entry: 0.0,
+                            seat: tight,
+                            samples: 400,
+                        },
+                    )]),
                     rigid_paths: std::collections::BTreeMap::from([(
                         1,
                         datum_core::insertion::RigidPath {

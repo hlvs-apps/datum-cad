@@ -641,7 +641,19 @@ impl Rail {
     /// (canonical, see [`Rail::normalize_range`]). Stalls (the locus speed below
     /// [`LOCUS_STALL`] of the spine's) are [`RailError::Stall`].
     pub fn locus(&self, p: V3, s0: f64, s1: f64) -> Result<LocusTable, RailError> {
-        LocusTable::build(self, p, self.u_of(s0), self.u_of(s1))
+        LocusTable::build(self, p, self.u_of(s0), self.u_of(s1), false)
+    }
+
+    /// The ROLLING-ADVANCE table of the frame-fixed `p` over `[s0, s1]`: `λ(s) = ∫ (dq/ds ·
+    /// z(s)) ds`, the point's velocity projected on the frame's own `+Z` (its tangential
+    /// direction there). It is how far a gear carried in the frame with its pitch point at
+    /// `p` (its axis and its line of centres in the profile plane) ROLLS on a rack laid along
+    /// the line `p` traces: the parts of the point's motion that do not roll it (sideways
+    /// and along the axis, which a frame twisting on a climbing turn adds) are left out —
+    /// `λ` is shorter than the true locus length there. A stall (`λ` not advancing) is
+    /// [`RailError::Stall`].
+    pub fn rolling(&self, p: V3, s0: f64, s1: f64) -> Result<LocusTable, RailError> {
+        LocusTable::build(self, p, self.u_of(s0), self.u_of(s1), true)
     }
 
     /// The spine arc lengths `s_k` (this rail's `s`, ascending, `s_0 = s0`) at which the
@@ -649,6 +661,25 @@ impl Rail {
     /// `s1`. `pitch > 0`, `[s0, s1]` canonical.
     pub fn stations(&self, p: V3, pitch: f64, s0: f64, s1: f64) -> Result<Vec<f64>, RailError> {
         let table = self.locus(p, s0, s1)?;
+        self.stations_on(&table, pitch, s0)
+    }
+
+    /// [`Rail::stations`] by the ROLLING advance of `p` ([`Rail::rolling`]): where a gear
+    /// carried in the frame has rolled exactly `k · pitch` — the stations `rack_along` sets
+    /// its teeth at.
+    pub fn rolling_stations(
+        &self,
+        p: V3,
+        pitch: f64,
+        s0: f64,
+        s1: f64,
+    ) -> Result<Vec<f64>, RailError> {
+        let table = self.rolling(p, s0, s1)?;
+        self.stations_on(&table, pitch, s0)
+    }
+
+    /// The stations `k · pitch` apart along `table` (built from `s0`).
+    fn stations_on(&self, table: &LocusTable, pitch: f64, s0: f64) -> Result<Vec<f64>, RailError> {
         let total = table.length();
         let count = ((total + 1e-9 * total.max(1.0)) / pitch).floor() as usize + 1;
         if count > MAX_STATIONS {
@@ -787,6 +818,8 @@ const FOLD_STEP: f64 = 0.5;
 #[derive(Clone, Debug)]
 pub struct LocusTable {
     p: V3,
+    /// The ROLLING ADVANCE instead of the arc length ([`Rail::rolling`]).
+    rolling: bool,
     /// Panel boundaries (spine parameter, ascending, unwrapped).
     u: Vec<f64>,
     /// Cumulative locus length at each boundary (mm, `lam[0] = 0`).
@@ -794,9 +827,10 @@ pub struct LocusTable {
 }
 
 impl LocusTable {
-    fn build(rail: &Rail, p: V3, ua: f64, ub: f64) -> Result<LocusTable, RailError> {
+    fn build(rail: &Rail, p: V3, ua: f64, ub: f64, rolling: bool) -> Result<LocusTable, RailError> {
         let mut table = LocusTable {
             p,
+            rolling,
             u: vec![ua],
             lam: vec![0.0],
         };
@@ -809,12 +843,12 @@ impl LocusTable {
         let tol = LOCUS_TOL;
         for w in pts.windows(2) {
             // An explicit stack (no recursion): (a, b, depth, integral over [a, b]).
-            let first = gl(rail, p, w[0], w[1])?;
+            let first = gl(rail, p, w[0], w[1], rolling)?;
             let mut stack = vec![(w[0], w[1], 0u32, first)];
             while let Some((a, b, depth, whole)) = stack.pop() {
                 let m = 0.5 * (a + b);
-                let left = gl(rail, p, a, m)?;
-                let right = gl(rail, p, m, b)?;
+                let left = gl(rail, p, a, m, rolling)?;
+                let right = gl(rail, p, m, b, rolling)?;
                 if (left + right - whole).abs() <= tol * (b - a) || depth >= LOCUS_MAX_DEPTH {
                     let base = *table.lam.last().unwrap_or(&0.0);
                     table.u.push(m);
@@ -843,6 +877,22 @@ impl LocusTable {
         *self.lam.last().unwrap_or(&0.0)
     }
 
+    /// The locus length from the table's start to this rail's arc length `s` (clamped into
+    /// the table): the stored length at the panel boundary below `s` plus one 5-point
+    /// Gauss-Legendre panel up to it (the panels are already refined to [`LOCUS_TOL`]).
+    pub fn length_at(&self, rail: &Rail, s: f64) -> Result<f64, RailError> {
+        let n = self.u.len();
+        let u = rail.u_of_unclamped(s);
+        if n < 2 || u <= self.u[0] {
+            return Ok(0.0);
+        }
+        if u >= self.u[n - 1] {
+            return Ok(self.length());
+        }
+        let k = self.u.partition_point(|&x| x <= u).clamp(1, n - 1) - 1;
+        Ok(self.lam[k] + gl(rail, self.p, self.u[k], u, self.rolling)?)
+    }
+
     /// The spine parameter at locus length `target` (clamped into the table).
     fn u_at(&self, rail: &Rail, target: f64) -> Result<f64, RailError> {
         let n = self.u.len();
@@ -863,7 +913,7 @@ impl LocusTable {
             a
         };
         for _ in 0..64 {
-            let have = gl(rail, self.p, a, u)?;
+            let have = gl(rail, self.p, a, u, self.rolling)?;
             let r = have - want;
             if r.abs() <= 1e-12 * span.max(1.0) {
                 break;
@@ -873,8 +923,8 @@ impl LocusTable {
             } else {
                 lo = u;
             }
-            let (_, _, dq) = rail.frame_d(u, self.p)?;
-            let g = norm(dq);
+            let (f, _, dq) = rail.frame_d(u, self.p)?;
+            let g = if self.rolling { dot(dq, f.z) } else { norm(dq) };
             let next = u - r / g;
             u = if g > 0.0 && next > lo && next < hi {
                 next
@@ -890,14 +940,15 @@ impl LocusTable {
 }
 
 /// The locus length of `p` over `[a, b]` by 5-point Gauss-Legendre, checking every node for
-/// a stall.
-fn gl(rail: &Rail, p: V3, a: f64, b: f64) -> Result<f64, RailError> {
+/// a stall — or, `rolling`, its ROLLING ADVANCE: the integral of `p`'s velocity projected on
+/// the frame's own `+Z` ([`Rail::rolling`]).
+fn gl(rail: &Rail, p: V3, a: f64, b: f64, rolling: bool) -> Result<f64, RailError> {
     let (c, r) = (0.5 * (a + b), 0.5 * (b - a));
     let mut sum = 0.0;
     for (x, w) in GL_X.iter().zip(GL_W) {
         let u = c + r * x;
         let (f, d_o, d_q) = rail.frame_d(u, p)?;
-        let g = norm(d_q);
+        let g = if rolling { dot(d_q, f.z) } else { norm(d_q) };
         if g.is_nan() || g < LOCUS_STALL * norm(d_o) {
             return Err(RailError::Stall {
                 s: rail.s_of(u),
@@ -923,6 +974,18 @@ impl Rail {
         dist: f64,
         forward: bool,
     ) -> Result<Option<f64>, RailError> {
+        self.advance_by(p, s, dist, forward, false)
+    }
+
+    /// [`Rail::advance`] by the locus length, or (`rolling`) by the rolling advance.
+    fn advance_by(
+        &self,
+        p: V3,
+        s: f64,
+        dist: f64,
+        forward: bool,
+        rolling: bool,
+    ) -> Result<Option<f64>, RailError> {
         if dist.is_nan() || dist <= 0.0 {
             return Ok(Some(s));
         }
@@ -940,8 +1003,13 @@ impl Rail {
                 ((s - w).max(lo), s)
             };
             if b > a {
-                let table =
-                    LocusTable::build(self, p, self.u_of_unclamped(a), self.u_of_unclamped(b))?;
+                let table = LocusTable::build(
+                    self,
+                    p,
+                    self.u_of_unclamped(a),
+                    self.u_of_unclamped(b),
+                    rolling,
+                )?;
                 let total = table.length();
                 if total >= dist {
                     let target = if forward { dist } else { total - dist };
@@ -987,6 +1055,9 @@ pub struct RackSpec {
     pub width: f64,
     /// The pitch point `(x, y)` in the profile plane (mm).
     pub pitch_point: (f64, f64),
+    /// The pitch point's offset along the frame's `+Z` (mm; `0` = in the profile plane): the
+    /// teeth stand at the frame-fixed `(x, y, z)` of their stations.
+    pub pitch_z: f64,
     /// The in-plane direction the teeth point along (need not be unit).
     pub dir: (f64, f64),
     /// The first tooth's centre (this rail's arc length, mm).
@@ -1111,20 +1182,35 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
             }
         ))
     })?;
-    let p = [px, py, 0.0];
+    let pz = spec.pitch_z;
+    if !pz.is_finite() {
+        return Err(RackError::Spec("the pitch point must be finite".into()));
+    }
+    let p = [px, py, pz];
     let half = std::f64::consts::PI * m / 2.0;
-    // Every half pitch along the pitch line: even = tooth centres, odd = gap centres.
-    let hs = rail.stations(p, half, s0, s1)?;
+    // Every half pitch of ROLLING advance along the pitch line (how far a pinion carried in
+    // the frame rolls — not the line's true length, which a twisting frame stretches): even
+    // = tooth centres, odd = gap centres.
+    let hs = rail.rolling_stations(p, half, s0, s1)?;
     let teeth: Vec<f64> = hs.iter().step_by(2).copied().collect();
     let mut gap_s: Vec<Option<f64>> = Vec::with_capacity(teeth.len() + 1);
-    gap_s.push(rail.advance(p, s0, half, false)?);
+    gap_s.push(rail.advance_by(p, s0, half, false, true)?);
     gap_s.extend(hs.iter().skip(1).step_by(2).map(|&g| Some(g)));
     if hs.len() % 2 == 1 {
         let last = *teeth.last().unwrap_or(&s0);
-        gap_s.push(rail.advance(p, last, half, true)?);
+        gap_s.push(rail.advance_by(p, last, half, true, true)?);
     }
-    let mut band_from = gap_s[0].unwrap_or(0.0);
-    let mut band_to = gap_s[gap_s.len() - 1].unwrap_or(rail.length());
+    // (A pitch point off the profile plane sets each gap `z` further along: the band's
+    // stretch with it, inside an open path.)
+    let shift = |v: f64| {
+        if rail.is_closed() {
+            v + pz
+        } else {
+            (v + pz).clamp(0.0, rail.length())
+        }
+    };
+    let mut band_from = shift(gap_s[0].unwrap_or(0.0));
+    let mut band_to = shift(gap_s[gap_s.len() - 1].unwrap_or(rail.length()));
     // On a loop the gap before the first tooth may lie before the seam: the band's stretch
     // starts inside the first lap (a stretch runs up to one lap past its start).
     if rail.is_closed() && band_from < 0.0 {
@@ -1157,7 +1243,7 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
     // The tooth-plane frame inside the profile frame: x along the path (local +Z), y the
     // tooth direction, z the face width.
     let tooth_plane = PathFrame {
-        origin: [px, py, 0.0],
+        origin: [px, py, pz],
         x: [0.0, 0.0, 1.0],
         y: [d.0, d.1, 0.0],
         z: [w.0, w.1, 0.0],
@@ -1181,7 +1267,7 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
                     *teeth.last().unwrap_or(&s0)
                 };
                 let (lo, hi) = if at_start { (se, tooth) } else { (tooth, se) };
-                let covered = rail.locus(p, lo, hi)?.length();
+                let covered = rail.rolling(p, lo, hi)?.length();
                 let f = rail.frame(se)?;
                 let shift = (half - covered).max(0.0) * if at_start { -1.0 } else { 1.0 };
                 stations.push(se);

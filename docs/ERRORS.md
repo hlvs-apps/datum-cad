@@ -860,6 +860,16 @@ its pin / guide: its `pivot` with part #1 leaves it free to slide along (0.000, 
 nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line reads `free to slide
 off its pin / guide`).
 
+A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
+its range it is driven on along the path (and past its end, straight on) until something of its
+track's rigid body is in the way; a stop met while its frame is still on the path holds it, one met
+only past the path's end is `INDETERMINATE`, none at all is this error (``part #1 can run off the
+end of its path: its `rail_along` on part #0 leaves it free to travel on along …``; the `LOOSE:` line
+reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path
+(exact rays in the path frame's section, every 25 mm of the range and on to the stop): a station
+without that certificate leaves the claim `INDETERMINATE`. A closed path has no end. **Fix:** an
+end wall or a stop on the track, mounted after the carriage is threaded in.
+
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
 measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
 beyond it, before the carriage is clear of its guide, is `INDETERMINATE` (unproven, never a
@@ -1504,7 +1514,7 @@ pattern, a mirror) keeps `min(length, depth)`. **Fix:** a longer screw thread or
 part thick enough around it.
 
 #### E0773 — bad mechanism-joint range or pose (eval)
-`pivot` / `slide` / `rail` / `rest` / `flexure_joint` got the wrong arity, a range with `lo ≥ hi`, a pivot range
+`pivot` / `slide` / `rail` / `rail_along` / `rest` / `flexure_joint` got the wrong arity, a range with `lo ≥ hi`, a pivot range
 over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
 does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
 around the pose, or the pose as `at`.
@@ -4185,10 +4195,11 @@ Each UV interval of `trim_surface` needs increasing dimensionless bounds between
 and 1, inclusive. For nested trims, express the bounds as fractions of the current
 face's domain. A kernel failure to construct the bounded face also reports E0515.
 
-### Path frames — `E0520`–`E0524` (`path_length`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rack_along`; LANGUAGE.md *Path frames*)
+### Path frames — `E0520`–`E0527` (`path_length`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
 
-All of these fire at the call, in plain `datum check` (the frames are computed without the
-kernel), with the span on the call or the offending argument.
+All of these fire in plain `datum check` (the frames are computed without the kernel), with the
+span on the call or the offending argument; `E0525` / `E0526`'s operand checks at the call,
+`E0526`'s geometry and `E0527` on the assembled pose of every deliverable that holds the drive.
 
 ### E0520 — a path range or station is unusable
 
@@ -4234,6 +4245,46 @@ tooth form two neighbouring gaps leave less than `0.1 · module` of tooth betwee
 overlap), or the band's section reaches past the centre of a bend (it would fold). The message
 names the arc length `s` and both gap stations. **Fix:** widen the bend there, use a smaller
 module, or put the pitch line (and the teeth) on the outside of the bend.
+
+### E0525 — a `rail_along` carriage is not on its path, or its range leaves the path
+
+`rail_along(track, carriage, path, lo, hi [, at])` takes the track SOLID the path is drawn in,
+the carriage's LOCATED interface, the path and arc lengths along it (5 or 6 arguments). At its
+modeled pose the carriage's located frame must coincide with the path frame at some arc length
+— its origin within 0.001 mm of the spine point, its axes within 0.0057° of the path frame's
+(`+Z` along the path, `+Y` its up), compared in the coordinates the track's path is drawn in. The
+message gives how far off it is and the nearest `s` (e.g. `its origin is 2.0000mm from the path
+frame at the nearest arc length s = 77.6092mm`). On an open path the range `lo .. hi` must lie
+on it (`0 <= lo < hi <= path_length(path)`). **Fix:** place the carriage's locator with
+`on_path(marker, path, s)` (and model the carriage in the same frame, e.g. with `on_path` too);
+keep the range on the path. (A range with `lo >= hi`, an `at` outside it, or a modeled `s`
+outside it without `at` is `E0773`.)
+
+### E0526 — a `rack_drive` that does not resolve, or a pinion not on the rack's pitch line
+
+`rack_drive(rack, pinion)`: the rack must hold exactly one `rack_along` rack, the pinion exactly
+one `spur_gear` (a helical gear is refused) with the rack's module and pressure angle; exactly
+one `rail_along` must travel along the rack's path (the same path value), and exactly one
+`pivot` written BEFORE the `rack_drive` must have the gear's part on one side — a free pivot
+(no `at`) that no other `rack_drive` drives. On the assembled pose: the rack is part of the
+track's part and moved with the `rail_along`'s track solid (it is laid along the path the
+carriage travels); the gear's axis lies along the rack's face width (within 0.057°), on its
+pivot's axis (within 0.057° and 0.01 mm), its centre at the pitch point's `s` (within 0.01 mm
+along the path) and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
+plus at most half a module of backlash offset; its face overlaps the rack's. **Fix:** what the
+message names — usually place the pinion with `on_path` at the carriage's `s`, its centre at
+`(x, y) + (r + offset)·(dx, dy)` of the rack's pitch point, its axis across the rack.
+
+### E0527 — the pinion meshes the rack out of phase (a tooth on a tooth)
+
+On the assembled pose the rack tooth nearest the pitch point sits further off the middle of the
+pinion's gap than the backlash the centre offset leaves (`2 · offset · tan α`, both flanks): the
+teeth would collide, at worst tooth on tooth. The rack's teeth are spaced by the pitch line's
+rolling advance from `s0`, the pinion's by its pitch; the message gives the error along the
+pitch line, as a fraction of a tooth pitch, and the turn of the pinion about its own axis (or
+the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by the stated angle
+(a half-tooth turn is `180° / teeth`), or put the carriage's home at a tooth station
+(`rolling_stations(path, (x, y, z), π·module, s0, s1)`) with a gap of the pinion facing the rack.
 
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
 

@@ -1525,6 +1525,15 @@ pub enum ConnectorKind {
         /// Index into [`Design::mech_joints`].
         joint: usize,
     },
+    /// A KEYED CARRIAGE ALONG A PATH (`rail_along(track, carriage, path, lo, hi [, at])`):
+    /// interface `a` is the path frame at the carriage's home arc length on the track
+    /// (synthesized), `b` the carriage's; only the travel along the path is free — at
+    /// coordinate `u` the carriage's frame is the path frame at `s_h + u`
+    /// ([`crate::path_rail`]). In the connector's local frame that is the travel `Tz`.
+    PathRail {
+        /// Index into [`Design::mech_joints`].
+        joint: usize,
+    },
     /// SET DOWN, held by gravity (`rest(support, part)`): the part's face lies on the
     /// support face (its `+Z` up): no sinking in, no tilting; it may slide in the plane
     /// and turn about the normal (its in-plane coordinates) unless other connectors
@@ -1573,6 +1582,7 @@ impl ConnectorKind {
             ConnectorKind::Flexure { .. } => "flexure_joint",
             ConnectorKind::Slide { .. } => "slide",
             ConnectorKind::Rail { .. } => "rail",
+            ConnectorKind::PathRail { .. } => "rail_along",
             ConnectorKind::Rest { .. } => "rest",
             ConnectorKind::Attach => "attached reference",
             ConnectorKind::Dovetail { .. } => "dovetail",
@@ -1587,6 +1597,7 @@ impl ConnectorKind {
             | ConnectorKind::Flexure { joint }
             | ConnectorKind::Slide { joint }
             | ConnectorKind::Rail { joint }
+            | ConnectorKind::PathRail { joint }
             | ConnectorKind::Rest { joint } => Some(joint),
             _ => None,
         }
@@ -1697,8 +1708,9 @@ impl ConnectorKind {
             ConnectorKind::Slide { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
             }
-            // A keyed rail also holds the spin.
-            ConnectorKind::Rail { .. } => {
+            // A keyed rail also holds the spin; a rail along a path the same, in the path
+            // frame at its pose (its travel is the path's tangent there).
+            ConnectorKind::Rail { .. } | ConnectorKind::PathRail { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
             }
             // A rest holds the part ON its support: no sinking, no tilt.
@@ -1793,9 +1805,9 @@ impl Connector {
             ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
                 DofSet::from_slice(&[Dof::Rz])
             }
-            ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => {
-                DofSet::from_slice(&[Dof::Tz])
-            }
+            ConnectorKind::Slide { .. }
+            | ConnectorKind::Rail { .. }
+            | ConnectorKind::PathRail { .. } => DofSet::from_slice(&[Dof::Tz]),
             ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rz]),
             // A bayonet's spin is LOCKED by the twist, not an intended freedom — so,
             // like every non-gear kind, it declares nothing intentionally free.
@@ -2014,9 +2026,15 @@ impl ScrewSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MechKind {
     Pivot,
-    Flexure { site: crate::spring::SpringSiteId },
+    Flexure {
+        site: crate::spring::SpringSiteId,
+    },
     Slide,
     Rail,
+    /// `rail_along`: index into [`Design::path_rails`].
+    PathRail {
+        rail: usize,
+    },
     Rest,
 }
 
@@ -2032,6 +2050,7 @@ impl MechKind {
             MechKind::Flexure { .. } => "flexure_joint",
             MechKind::Slide => "slide",
             MechKind::Rail => "rail",
+            MechKind::PathRail { .. } => "rail_along",
             MechKind::Rest => "rest",
         }
     }
@@ -2750,6 +2769,12 @@ pub struct Design {
     /// Every mechanism joint (`pivot` / `slide` / `rail` / `rest`): its range and pose.
     /// Rendered only when non-empty.
     pub mech_joints: Vec<MechJoint>,
+    /// Every `rail_along(...)` (index of [`MechKind::PathRail`]): its path, track and home
+    /// arc length. Rendered only when non-empty.
+    pub path_rails: Vec<crate::path_rail::PathRailSpec>,
+    /// Every `rack_drive(rack, pinion)`: a pinion's pivot driven by a `rail_along`'s
+    /// travel. Rendered only when non-empty.
+    pub rack_drives: Vec<crate::path_rail::RackDrive>,
     /// Every `dovetail_joint(...)` built, in evaluation order (index of
     /// [`ConnectorKind::Dovetail`]; see [`crate::dovetail`]). Rendered only when non-empty.
     pub dovetails: Vec<crate::dovetail::DovetailSpec>,
@@ -2936,6 +2961,8 @@ impl std::fmt::Debug for Design {
             threads,
             screws,
             mech_joints,
+            path_rails,
+            rack_drives,
             dovetails,
             check_view: _,
             view_subset: _,
@@ -3018,6 +3045,12 @@ impl std::fmt::Debug for Design {
         }
         if !mech_joints.is_empty() {
             d.field("mech_joints", mech_joints);
+        }
+        if !path_rails.is_empty() {
+            d.field("path_rails", path_rails);
+        }
+        if !rack_drives.is_empty() {
+            d.field("rack_drives", rack_drives);
         }
         if !dovetails.is_empty() {
             d.field("dovetails", dovetails);

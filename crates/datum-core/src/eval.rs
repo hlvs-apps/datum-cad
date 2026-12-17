@@ -1246,6 +1246,9 @@ struct Evaluator<'a> {
     /// The frames of every path a path query (`path_length`, `on_path`, …) read, built once
     /// per path (its fuel paid once, per point) — [`crate::path_frame::Rail`].
     rails: BTreeMap<PathId, std::sync::Arc<crate::path_frame::Rail>>,
+    /// Every rack `rack_along` built (`rack_drive` traces its operand to one): the shape,
+    /// its path and its tooth form, in build order.
+    racks: Vec<(ShapeId, PathId, crate::path_frame::RackSpec)>,
 }
 
 /// What a printed thread without a clearance argument is built for (LANGUAGE.md §11.4): the
@@ -1354,6 +1357,7 @@ impl<'a> Evaluator<'a> {
             uncalibrated_warned: std::collections::BTreeSet::new(),
             polygon_warned: std::collections::BTreeSet::new(),
             rails: BTreeMap::new(),
+            racks: Vec::new(),
         }
     }
 
@@ -5033,6 +5037,8 @@ impl<'a> Evaluator<'a> {
                 Some(self.eval_mech_joint(crate::ir::MechKind::Rail, args, span, scope)),
                 untracked,
             ),
+            "rail_along" => (Some(self.eval_rail_along(args, span, scope)), untracked),
+            "rack_drive" => (Some(self.eval_rack_drive(args, span, scope)), untracked),
             "rest" => (
                 Some(self.eval_mech_joint(crate::ir::MechKind::Rest, args, span, scope)),
                 untracked,
@@ -6120,7 +6126,7 @@ impl<'a> Evaluator<'a> {
                 self.bind_since(mark, Sym::Untracked, span);
                 Ok(Some(Value::Path(id)))
             }
-            "path_stations" => {
+            "path_stations" | "rolling_stations" => {
                 let path = self.arg_path(name, argv, 0, span)?;
                 let p = self.arg_length3(name, argv, 1, span)?;
                 let pitch = self.arg_number(name, argv, 2, span)?.value;
@@ -6128,7 +6134,7 @@ impl<'a> Evaluator<'a> {
                 let s1 = self.arg_number(name, argv, 4, span)?.value;
                 if !(pitch.is_finite() && pitch > 0.0) {
                     self.fatal(
-                        format!("`path_stations` needs a positive pitch (got {pitch} mm)"),
+                        format!("`{name}` needs a positive pitch (got {pitch} mm)"),
                         argv[2].1,
                         "E0520",
                     );
@@ -6137,7 +6143,13 @@ impl<'a> Evaluator<'a> {
                 let rail = self.path_rail(name, path, argv[0].1)?;
                 let (a, b) = self.path_range(name, &rail, s0, s1, argv[3].1.merge(argv[4].1))?;
                 let before = rail.work();
-                let found = rail.stations(p, pitch, a, b);
+                // `rolling_stations`: by how far a pinion carried in the frame rolls (the
+                // spacing of `rack_along`'s teeth), not by the line's true length.
+                let found = if name == "rolling_stations" {
+                    rail.rolling_stations(p, pitch, a, b)
+                } else {
+                    rail.stations(p, pitch, a, b)
+                };
                 self.charge_rail_work(&rail, before, span)?;
                 let stations = match found {
                     Ok(v) => v,
@@ -11880,7 +11892,7 @@ impl<'a> Evaluator<'a> {
                 matches!(exprs.len(), 4 | 5),
                 "4 or 5 arguments (guide, carriage, lo, hi[, at])",
             ),
-            MechKind::Flexure { .. } => return Err(Abort),
+            MechKind::Flexure { .. } | MechKind::PathRail { .. } => return Err(Abort),
             MechKind::Rest => (exprs.len() == 2, "2 arguments (support, part)"),
         };
         if !arity_ok {
@@ -12031,9 +12043,629 @@ impl<'a> Evaluator<'a> {
             MechKind::Slide => ConnectorKind::Slide { joint: j },
             MechKind::Rail => ConnectorKind::Rail { joint: j },
             MechKind::Rest => ConnectorKind::Rest { joint: j },
-            MechKind::Flexure { .. } => return Err(Abort),
+            MechKind::Flexure { .. } | MechKind::PathRail { .. } => return Err(Abort),
         };
         self.design.add_connector(Connector::new(ck, a, b, span));
+        Ok(Value::Unit)
+    }
+
+    /// `rail_along(track, carriage, path, lo, hi [, at])` — a KEYED carriage that travels
+    /// along `path` ([`crate::path_rail`]): `track` is the solid the path is drawn in, the
+    /// carriage a LOCATED interface whose frame lies on the path frame at its home arc length
+    /// (found here: the nearest path frame, `E0525` when it is off the path or turned from
+    /// it); `lo, hi` and `at` are absolute arc lengths along the path (an open path's range
+    /// inside it, `E0525`; `lo < hi`, `at` / the home inside the range, `E0773`). The track's
+    /// side is a synthesized interface: the path frame at the home `s` on the track. The
+    /// joint's coordinate is the travel from the home `s` (0 = the modeled pose).
+    fn eval_rail_along(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        use crate::assembly::Transform;
+        use crate::path_rail::{frame_transform, ON_PATH_MM, ON_PATH_RAD};
+        let exprs = self.positional_exprs("rail_along", args)?;
+        if !matches!(exprs.len(), 5 | 6) {
+            self.fatal(
+                format!(
+                    "`rail_along` takes 5 or 6 arguments (track, carriage, path, lo, hi[, at]), \
+                     found {}",
+                    exprs.len()
+                ),
+                span,
+                "E0525",
+            );
+            return Err(Abort);
+        }
+        let track = match self.eval_expr(exprs[0], scope)? {
+            Value::Shape(id)
+            | Value::Part {
+                shape: id,
+                part: None,
+                ..
+            } => id,
+            other => {
+                self.fatal(
+                    format!(
+                        "the first argument of `rail_along` is the track solid the path is drawn \
+                         in, found {}",
+                        other.kind_name()
+                    ),
+                    exprs[0].span(),
+                    "E0525",
+                );
+                return Err(Abort);
+            }
+        };
+        let carriage = self.resolve_connect_operand(exprs[1], scope)?;
+        let Some(cframe) = self.design.interfaces.get(carriage).and_then(|i| i.frame) else {
+            let name = self.design.interfaces[carriage].face.name.clone();
+            self.fatal(
+                format!(
+                    "`rail_along` places the carriage by its frame, so its interface must be \
+                     LOCATED — `{name}` has no locator; write `provide(face, Sig {{ .. }}, \
+                     locator)` with a marker solid placed on the path frame (`on_path`)"
+                ),
+                exprs[1].span(),
+                "E0525",
+            );
+            return Err(Abort);
+        };
+        let path = match self.eval_expr(exprs[2], scope)? {
+            Value::Path(id) => id,
+            other => {
+                self.fatal(
+                    format!(
+                        "the third argument of `rail_along` is the path the carriage travels \
+                         along, found {}",
+                        other.kind_name()
+                    ),
+                    exprs[2].span(),
+                    "E0525",
+                );
+                return Err(Abort);
+            }
+        };
+        let mut nums: Vec<f64> = Vec::new();
+        for e in exprs.iter().skip(3) {
+            match self.eval_expr(e, scope)? {
+                Value::Number(q, _)
+                    if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
+                {
+                    nums.push(q.value)
+                }
+                other => {
+                    self.fatal(
+                        format!(
+                            "the range and pose of `rail_along` are arc lengths along the path \
+                             (a length each), found {}",
+                            other.kind_name()
+                        ),
+                        e.span(),
+                        "E0773",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+        let (lo, hi, at) = (nums[0], nums[1], nums.get(2).copied());
+        let rail = self.path_rail("rail_along", path, exprs[2].span())?;
+        let len = rail.length();
+        let closed = rail.is_closed();
+        if lo >= hi {
+            self.fatal(
+                format!(
+                    "the range of `rail_along` must have lo < hi, found s = {}mm .. {}mm",
+                    fmt_mm(lo),
+                    fmt_mm(hi)
+                ),
+                exprs[3].span().merge(exprs[4].span()),
+                "E0773",
+            );
+            return Err(Abort);
+        }
+        let slack = 1e-9 * len.max(1.0);
+        if !closed && (lo < -slack || hi > len + slack) {
+            self.fatal(
+                format!(
+                    "the range s = {}mm .. {}mm of `rail_along` leaves the path (an open path of \
+                     arc length {}mm: the carriage travels 0 <= lo < hi <= {}mm along it)",
+                    fmt_mm(lo),
+                    fmt_mm(hi),
+                    fmt_mm(len),
+                    fmt_mm(len)
+                ),
+                exprs[3].span().merge(exprs[4].span()),
+                "E0525",
+            );
+            return Err(Abort);
+        }
+        // The home: the path frame nearest the carriage's frame — a scan of the whole path
+        // (every 0.5 mm, which also proves its frames exist there), then the projection.
+        let c = Transform::from_frame(&cframe);
+        let target = c.trans;
+        let before = rail.work();
+        let n = ((len / 0.5).ceil() as usize).clamp(16, 20_000);
+        let mut best = (f64::INFINITY, 0.0);
+        for i in 0..=n {
+            let s = len * i as f64 / n as f64;
+            if closed && i == n {
+                break;
+            }
+            let f = match rail.frame(s) {
+                Ok(f) => f,
+                Err(e) => {
+                    self.charge_rail_work(&rail, before, span)?;
+                    return Err(self.rail_fail("rail_along", e, exprs[2].span()));
+                }
+            };
+            let d: f64 = (0..3)
+                .map(|k| (f.origin[k] - target[k]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if d < best.0 {
+                best = (d, s);
+            }
+        }
+        let mut home = best.1;
+        for _ in 0..100 {
+            let Ok(f) = rail.frame(home) else { break };
+            let step: f64 = (0..3).map(|k| (target[k] - f.origin[k]) * f.z[k]).sum();
+            let next = if closed {
+                home + step
+            } else {
+                (home + step).clamp(0.0, len)
+            };
+            if (next - home).abs() <= 1e-13 * (1.0 + home.abs()) {
+                home = next;
+                break;
+            }
+            home = next;
+        }
+        if closed {
+            home = home.rem_euclid(len);
+        }
+        let hf = match rail.frame(home) {
+            Ok(f) => f,
+            Err(e) => {
+                self.charge_rail_work(&rail, before, span)?;
+                return Err(self.rail_fail("rail_along", e, exprs[2].span()));
+            }
+        };
+        self.charge_rail_work(&rail, before, span)?;
+        let home_frame = frame_transform(&hf);
+        let off: f64 = (0..3)
+            .map(|k| (hf.origin[k] - target[k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let turned = home_frame
+            .inverse()
+            .compose(&c)
+            .axis_angle()
+            .map_or(f64::INFINITY, |(_, a)| a);
+        if off > ON_PATH_MM || turned > ON_PATH_RAD {
+            let name = self.design.interfaces[carriage].face.name.clone();
+            self.fatal(
+                format!(
+                    "`rail_along`: the carriage's frame (interface `{name}`) is not on the path: \
+                     its origin is {off:.4}mm from the path frame at the nearest arc length \
+                     s = {home:.4}mm (of {len:.4}mm) and its axes are turned {:.4}° from it. At \
+                     its modeled pose the carriage's located frame must coincide with the path \
+                     frame at some s (within {ON_PATH_MM}mm and {:.4}°) — origin on the path, \
+                     +Z along it, +Y its up — in the coordinates the track's path is drawn in: \
+                     place the locator with `on_path(marker, path, s)`",
+                    turned.to_degrees(),
+                    ON_PATH_RAD.to_degrees()
+                ),
+                exprs[1].span(),
+                "E0525",
+            );
+            return Err(Abort);
+        }
+        // On a loop, the lap of the home that lies in the range (or nearest its start).
+        if closed {
+            let pick = at.unwrap_or(lo);
+            let k = ((pick - home) / len).round();
+            let mut h = home + k * len;
+            for cand in [h, h + len, h - len] {
+                if cand >= lo - 1e-9 && cand <= hi + 1e-9 {
+                    h = cand;
+                    break;
+                }
+            }
+            home = h;
+        }
+        match at {
+            Some(v) if v < lo - 1e-9 || v > hi + 1e-9 => {
+                self.fatal(
+                    format!(
+                        "the pose `at` s = {}mm of `rail_along` lies outside its range s = {}mm \
+                         .. {}mm",
+                        fmt_mm(v),
+                        fmt_mm(lo),
+                        fmt_mm(hi)
+                    ),
+                    exprs[5].span(),
+                    "E0773",
+                );
+                return Err(Abort);
+            }
+            None if home < lo - 1e-9 || home > hi + 1e-9 => {
+                self.fatal(
+                    format!(
+                        "the modeled pose of `rail_along` (the carriage's frame on the path at \
+                         s = {}mm) lies outside its range s = {}mm .. {}mm; give the pose \
+                         explicitly as the 6th argument `at`",
+                        fmt_mm(home),
+                        fmt_mm(lo),
+                        fmt_mm(hi)
+                    ),
+                    span,
+                    "E0773",
+                );
+                return Err(Abort);
+            }
+            _ => {}
+        }
+        let k = self.design.path_rails.len();
+        self.design.interfaces.push(Interface {
+            face: FaceRef {
+                shape: track,
+                name: format!("rail_along{k}_track"),
+            },
+            signature: Signature::Generic {
+                struct_name: "PathTrack".into(),
+                fields: BTreeMap::new(),
+            },
+            span,
+            frame: Some(home_frame.to_frame()),
+            locator: None,
+        });
+        let track_iface = self.design.interfaces.len() - 1;
+        self.design.path_rails.push(crate::path_rail::PathRailSpec {
+            path,
+            track,
+            carriage,
+            home,
+            home_frame,
+            frames: crate::path_rail::RailFrames(rail),
+            span,
+        });
+        let j = self.design.mech_joints.len();
+        self.design.mech_joints.push(crate::ir::MechJoint {
+            kind: crate::ir::MechKind::PathRail { rail: k },
+            range: Some((lo - home, hi - home)),
+            at: at.map(|v| v - home),
+            fit: None,
+            span,
+        });
+        self.design.add_connector(Connector::new(
+            ConnectorKind::PathRail { joint: j },
+            track_iface,
+            carriage,
+            span,
+        ));
+        Ok(Value::Unit)
+    }
+
+    /// The shapes of `root`'s construction history (itself included) that `pick` keeps,
+    /// in id order. One step of fuel per 64 shapes visited.
+    fn history_picks(
+        &mut self,
+        root: ShapeId,
+        span: Span,
+        pick: impl Fn(&Self, ShapeId) -> bool,
+    ) -> EvalOut<Vec<ShapeId>> {
+        let n = self.design.shapes.len();
+        let mut seen = vec![false; n];
+        let mut stack = vec![root];
+        let mut out = Vec::new();
+        let mut visited = 0u64;
+        while let Some(id) = stack.pop() {
+            match seen.get_mut(id.0) {
+                Some(slot) if !*slot => *slot = true,
+                _ => continue,
+            }
+            visited += 1;
+            if pick(self, id) {
+                out.push(id);
+            }
+            if let Some(shape) = self.design.shapes.get(id.0) {
+                stack.extend(shape.inputs.iter().copied());
+            }
+        }
+        self.spend_n(visited / 64, span)?;
+        out.sort();
+        Ok(out)
+    }
+
+    /// `rack_drive(rack, pinion)` — the pinion (a part or feature holding exactly one
+    /// `spur_gear`) turns on its `pivot` as the `rail_along` on the rack's path travels,
+    /// ROLLING on the rack (a part or feature holding exactly one `rack_along`): the pivot's
+    /// coordinate becomes a dependent one ([`crate::path_rail::RackDrive`]). Resolved here:
+    /// the rack and the gear, the same module and pressure angle, the one `rail_along` on
+    /// the rack's path and the one `pivot` with the gear on exactly one side (written before
+    /// this call), free (no `at`) and driven by nothing else — else `E0526`. How the pinion
+    /// sits on the rack is proven on the assembled pose (`E0526`, `E0527`).
+    fn eval_rack_drive(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let argv = self.eval_positional_args("rack_drive", args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(msg, at, "E0526");
+            Err(Abort)
+        };
+        if argv.len() != 2 {
+            return bad(
+                self,
+                format!(
+                    "`rack_drive` takes 2 arguments (rack, pinion), found {}",
+                    argv.len()
+                ),
+                span,
+            );
+        }
+        let solid = |v: &Value| match v {
+            Value::Shape(id)
+            | Value::Part {
+                shape: id,
+                part: None,
+                ..
+            } => Some(*id),
+            _ => None,
+        };
+        let (Some(rack_v), Some(pinion_v)) = (solid(&argv[0].0), solid(&argv[1].0)) else {
+            return bad(
+                self,
+                format!(
+                    "`rack_drive(rack, pinion)` takes two solids — the rack built by \
+                     `rack_along` (or the part it is fused into) and the pinion's gear built by \
+                     `spur_gear` (or the part it is in); found {} and {}",
+                    argv[0].0.kind_name(),
+                    argv[1].0.kind_name()
+                ),
+                span,
+            );
+        };
+        // The rack: exactly one `rack_along` in the operand's history.
+        let racks: Vec<ShapeId> = self.racks.iter().map(|r| r.0).collect();
+        let found = self.history_picks(rack_v, argv[0].1, |_, id| racks.contains(&id))?;
+        let rack =
+            match found.as_slice() {
+                [one] => *one,
+                [] => return bad(
+                    self,
+                    "the first argument of `rack_drive` holds no rack built by `rack_along`: pass \
+                     the rack (or the part it is fused into)"
+                        .into(),
+                    argv[0].1,
+                ),
+                _ => {
+                    return bad(
+                        self,
+                        format!(
+                        "the first argument of `rack_drive` holds {} racks built by `rack_along`: \
+                         pass the one the pinion meshes",
+                        found.len()
+                    ),
+                        argv[0].1,
+                    )
+                }
+            };
+        let Some((_, rack_path, spec)) = self.racks.iter().find(|r| r.0 == rack).cloned() else {
+            return Err(Abort);
+        };
+        // The gear: exactly one involute gear in the pinion's history.
+        let gears = self.history_picks(pinion_v, argv[1].1, |me, id| {
+            matches!(
+                me.design.shapes.get(id.0).map(|s| &s.kind),
+                Some(crate::ir::ShapeKind::Gear { .. })
+            )
+        })?;
+        let gear = match gears.as_slice() {
+            [one] => *one,
+            [] => {
+                return bad(
+                    self,
+                    "the second argument of `rack_drive` holds no gear: pass the pinion's \
+                     `spur_gear` (or the part it is in)"
+                        .into(),
+                    argv[1].1,
+                )
+            }
+            _ => {
+                return bad(
+                    self,
+                    format!(
+                        "the second argument of `rack_drive` holds {} gears: pass the one that \
+                         meshes the rack",
+                        gears.len()
+                    ),
+                    argv[1].1,
+                )
+            }
+        };
+        let Some(crate::ir::ShapeKind::Gear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            helix_angle,
+        }) = self.design.shapes.get(gear.0).map(|s| s.kind.clone())
+        else {
+            return Err(Abort);
+        };
+        if helix_angle.value.abs() > 1e-12 {
+            return bad(
+                self,
+                "`rack_drive` rolls a SPUR gear on a straight-toothed `rack_along`: this pinion \
+                 is a helical gear"
+                    .into(),
+                argv[1].1,
+            );
+        }
+        if (module.value - spec.module).abs() > 1e-9
+            || (pressure_angle.value - spec.pressure_angle).abs() > 1e-9
+        {
+            return bad(
+                self,
+                format!(
+                    "the pinion (module {}mm, {:.3}°) does not fit the rack (module {}mm, \
+                     {:.3}°): `rack_drive` needs the same module and pressure angle",
+                    fmt_mm(module.value),
+                    pressure_angle.value.to_degrees(),
+                    fmt_mm(spec.module),
+                    spec.pressure_angle.to_degrees()
+                ),
+                span,
+            );
+        }
+        let teeth = teeth.value.round();
+        if !(teeth >= 1.0 && teeth <= f64::from(u32::MAX)) {
+            return bad(self, "the pinion has no teeth".into(), argv[1].1);
+        }
+        let teeth = teeth as u32;
+        // The rail: the one `rail_along` on the rack's path.
+        let want = self.design.paths.get(rack_path.0).cloned();
+        let rails: Vec<usize> = self
+            .design
+            .path_rails
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r.path == rack_path || self.design.paths.get(r.path.0).cloned() == want
+            })
+            .map(|(k, _)| k)
+            .collect();
+        let rail_k = match rails.as_slice() {
+            [one] => *one,
+            [] => {
+                return bad(
+                    self,
+                    "no `rail_along` travels along this rack's path: `rack_drive` comes after \
+                     the `rail_along` of the carriage that carries the pinion, on the same path \
+                     the rack was laid along"
+                        .into(),
+                    span,
+                )
+            }
+            _ => {
+                return bad(
+                    self,
+                    format!(
+                        "{} `rail_along` joints travel along this rack's path: `rack_drive` \
+                         cannot tell which carriage carries the pinion",
+                        rails.len()
+                    ),
+                    span,
+                )
+            }
+        };
+        let Some(rail_joint) = self.design.mech_joints.iter().position(
+            |m| matches!(m.kind, crate::ir::MechKind::PathRail { rail } if rail == rail_k),
+        ) else {
+            return Err(Abort);
+        };
+        // The pivot: the one `pivot` with the gear on exactly one side.
+        let pivots: Vec<(usize, usize)> = self
+            .design
+            .connectors
+            .iter()
+            .enumerate()
+            .filter_map(|(ci, c)| match c.kind {
+                ConnectorKind::Pivot { joint } => Some((ci, joint)),
+                _ => None,
+            })
+            .collect();
+        let mut hits: Vec<(usize, usize, bool)> = Vec::new();
+        for (ci, joint) in pivots {
+            let c = self.design.connectors[ci].clone();
+            let mut on = [false; 2];
+            for (k, i) in [c.a, c.b].into_iter().enumerate() {
+                let Some(shape) = self.design.interfaces.get(i).map(|x| x.face.shape) else {
+                    continue;
+                };
+                on[k] = !self
+                    .history_picks(shape, span, |_, id| id == gear)?
+                    .is_empty();
+            }
+            if on[0] != on[1] {
+                hits.push((ci, joint, on[1]));
+            }
+        }
+        let (pivot_connector, pivot_joint, pinion_is_hub) = match hits.as_slice() {
+            [one] => *one,
+            [] => {
+                return bad(
+                    self,
+                    "the pinion turns on no `pivot`: `rack_drive` comes after the pinion's \
+                     `pivot(axle, hub)`, one of whose interfaces is on the part the gear is in"
+                        .into(),
+                    argv[1].1,
+                )
+            }
+            _ => {
+                return bad(
+                    self,
+                    format!(
+                        "the pinion's part is joined by {} pivots: `rack_drive` turns the one it \
+                         turns on, so it must be the only one",
+                        hits.len()
+                    ),
+                    argv[1].1,
+                )
+            }
+        };
+        if self
+            .design
+            .mech_joints
+            .get(pivot_joint)
+            .is_some_and(|m| m.at.is_some())
+        {
+            return bad(
+                self,
+                "the pinion's `pivot` has a pose `at`: a pinion `rack_drive` turns is set by the \
+                 carriage's travel — drop its `at`"
+                    .into(),
+                self.design.mech_joints[pivot_joint].span,
+            );
+        }
+        if self
+            .design
+            .rack_drives
+            .iter()
+            .any(|d| d.pivot_joint == pivot_joint)
+        {
+            return bad(
+                self,
+                "this pinion is already driven by another `rack_drive`".into(),
+                span,
+            );
+        }
+        // The pitch line's locus over the whole path, once.
+        let rail = self.design.path_rails[rail_k].frames.0.clone();
+        let p = [spec.pitch_point.0, spec.pitch_point.1, spec.pitch_z];
+        let before = rail.work();
+        let table = rail.rolling(p, 0.0, rail.length());
+        self.charge_rail_work(&rail, before, span)?;
+        let table = match table {
+            Ok(t) => t,
+            Err(e) => return Err(self.rail_fail("rack_drive", e, argv[0].1)),
+        };
+        let dn = spec.dir.0.hypot(spec.dir.1).max(1e-300);
+        self.design.rack_drives.push(crate::path_rail::RackDrive {
+            rail_joint,
+            pivot_joint,
+            pivot_connector,
+            pinion_is_hub,
+            rack,
+            gear,
+            module: spec.module,
+            pressure_angle: spec.pressure_angle,
+            rack_width: spec.width,
+            pitch_point: spec.pitch_point,
+            pitch_z: spec.pitch_z,
+            dir: (spec.dir.0 / dn, spec.dir.1 / dn),
+            rack_s0: spec.s0,
+            teeth,
+            gear_width: width.value,
+            locus: crate::path_rail::LocusCache(std::sync::Arc::new(table)),
+            span,
+        });
         Ok(Value::Unit)
     }
 
@@ -12536,7 +13168,14 @@ impl<'a> Evaluator<'a> {
         let module = self.arg_number(name, argv, 1, span)?.value;
         let pressure_angle = self.arg_number(name, argv, 2, span)?.value;
         let width = self.arg_number(name, argv, 3, span)?.value;
-        let pitch_point = self.arg_pair(name, argv, 4, true, span)?;
+        // `(x, y)` or `(x, y, z)`: z along the frame's tangent.
+        let (pitch_point, pitch_z) = match argv.get(4) {
+            Some((Value::Tuple(xs), _)) if xs.len() == 3 => {
+                let p = self.arg_length3(name, argv, 4, span)?;
+                ((p[0], p[1]), p[2])
+            }
+            _ => (self.arg_pair(name, argv, 4, true, span)?, 0.0),
+        };
         let dir = self.arg_pair(name, argv, 5, false, span)?;
         let s0 = self.arg_number(name, argv, 6, span)?.value;
         let s1 = self.arg_number(name, argv, 7, span)?.value;
@@ -12564,6 +13203,7 @@ impl<'a> Evaluator<'a> {
             pressure_angle,
             width,
             pitch_point,
+            pitch_z,
             dir,
             s0,
             s1,
@@ -12638,6 +13278,7 @@ impl<'a> Evaluator<'a> {
         let tool = geom_stub::union(&mut self.design, &gaps, span);
         let id = geom_stub::cut(&mut self.design, band, tool, span);
         self.bind_since(mark, Sym::Untracked, span);
+        self.racks.push((id, path, spec));
         Ok(Value::Shape(id))
     }
 
@@ -14620,6 +15261,7 @@ fn is_builtin(name: &str) -> bool {
             | "on_path"
             | "trace_path"
             | "path_stations"
+            | "rolling_stations"
             | "rack_along"
             | "loft"
             | "stitch"

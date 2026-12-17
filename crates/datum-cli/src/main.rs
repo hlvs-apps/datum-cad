@@ -3311,6 +3311,7 @@ fn report_checks(
             datum_core::assembly::ClaimKind::Lift => "lift-out",
             datum_core::assembly::ClaimKind::Spin => "spin",
             datum_core::assembly::ClaimKind::Axial => "slide-off",
+            datum_core::assembly::ClaimKind::Travel => "run-off",
         };
         let tag = match r.status {
             datum_core::discharge::Status::Pass => "RETAINED",
@@ -3319,6 +3320,8 @@ fn report_checks(
         };
         let on = if r.claim.kind == datum_core::assembly::ClaimKind::Axial {
             "on its pin / guide"
+        } else if r.claim.kind == datum_core::assembly::ClaimKind::Travel {
+            "along its path"
         } else if datum_core::assembly::claim_is_dovetail(design, &r.claim) {
             "dovetail"
         } else {
@@ -5359,11 +5362,15 @@ fn print_motion(
     }
     for s in &r.sweeps {
         let spec = &design.mech_joints[s.joint];
+        // A `rail_along`'s coordinate is shown as the arc length along its path.
         let unit = |v: f64| {
             if spec.kind.is_angular() {
                 format!("{:.2}°", v.to_degrees())
             } else {
-                format!("{v:.3}mm")
+                format!(
+                    "{:.3}mm",
+                    datum_core::mechanism::shown_value(design, s.joint, v)
+                )
             }
         };
         let certified = s
@@ -5408,7 +5415,10 @@ fn print_motion(
                 if kspec.kind.is_angular() {
                     format!("{:.2}°", v.to_degrees())
                 } else {
-                    format!("{v:.3}mm")
+                    format!(
+                        "{:.3}mm",
+                        datum_core::mechanism::shown_value(design, *k, *v)
+                    )
                 }
             );
         }

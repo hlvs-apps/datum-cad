@@ -256,6 +256,10 @@ pub mod route;
 // length, stations spaced along it and a dense trace of it (`on_path`, `path_stations`,
 // `trace_path`, `rack_along`). Pure Rust: the mechanism solver can call it kernel-free.
 pub mod path_frame;
+// `rail_along` (a keyed carriage travelling along a path: the joint's frames, its motion,
+// the coordinate read back from a pose) and `rack_drive` (a pinion on the carriage rolled
+// on a `rack_along` rack by the travel: the coupled turn, the mesh's geometry and phase).
+pub mod path_rail;
 
 // W6b RIDES: the `ride(track, path, links, phase [, tensioner])` connector in the assembly
 // walk — resolve the chain against the graph (link frames derived from the joints, one

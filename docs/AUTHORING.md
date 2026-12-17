@@ -464,7 +464,8 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `on_path(solid: Solid, path: Path, s: Length)` | `Solid` | `solid` (modelled as if the path ran along `+Z` through the origin, `+Y` up, `+X` left) set EXACTLY into the frame `sweep` gives a profile at `s` — it fits what is swept along the path. Off an open path → `E0520`; no upright frame → `E0521` |
 | `trace_path(path: Path, (x, y, z), s0: Length, s1: Length)` | `Path` | the line the frame-fixed point traces (within 0.001 mm), per-point `up` = the frame's `+Y`: sweep a rail or groove beside the track along it |
 | `path_stations(path: Path, (x, y, z), pitch: Length, s0: Length, s1: Length)` | `[Length]` | the `s` at which that point has moved `k · pitch` along ITS OWN line (inside of a bend: shorter than the spine) — spacing cleats, sleepers, teeth |
-| `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1[, backing])` | `Solid` | a rack meshing with `spur_gear(module, …, pressure_angle, …)`: pitch line = the line of `(x, y, 0)`, teeth along `(dx, dy)`, a tooth centred at `s0` and one per `π·module` of pitch line to `s1`; ONE swept band with all gaps cut in one boolean. Too tight a bend → `E0524` at that `s` |
+| `rolling_stations(path: Path, (x, y, z), pitch: Length, s0: Length, s1: Length)` | `[Length]` | the `s` at which a pinion carried in the frame with its pitch point there has ROLLED `k · pitch` (the point's motion along the frame's tangent — on a climbing turn shorter than its true line): the tooth stations of `rack_along`, where to put a carriage that carries a pinion |
+| `rack_along(path, module, pressure_angle, width, (x, y[, z]), (dx, dy), s0, s1[, backing])` | `Solid` | a rack meshing with `spur_gear(module, …, pressure_angle, …)`: pitch line = the line of `(x, y, z)` (`z` along the tangent, default 0), teeth along `(dx, dy)`, a tooth centred at `s0` and one per `π·module` of ROLLING advance (`rolling_stations`) to `s1`; ONE swept band with all gaps cut in one boolean. Too tight a bend → `E0524` at that `s` |
 | `loft(profiles: [Profile], height: Length, axis: Axis)` | `Solid` | `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())` — **blend** between 2+ `profiles` placed evenly along `axis` (`+Z`) over `height` (a square-to-round transition). Fewer than 2 (or more than 256) profiles → `E0442`; height **positive** else `E0441`; incompatible sections → `E0443` |
 | `stitch(patches: [Surface])` | `Solid` | Sew 2–256 patch faces into one closed solid. Share the boundary curves along a seam. A missing side, duplicate patch, or disconnected shell fails with `E0513`. |
 | `thicken(patch: Surface, distance: Length)` | `Solid` | Offset one patch along its normal and close the sides. A negative length offsets the opposite way. A zero distance or failed solid is `E0514`. |
@@ -1323,7 +1324,7 @@ teeth fused one by one): sweep the channel / guide along the path, model the car
 the path ran along `+Z` through the origin (`+Y` up, `+X` to the left of travel — the frame its
 sections are drawn in) and set it at any `s` with `on_path`; it sits exactly where the sweep is.
 The rack is `rack_along`: one band swept along the stretch it covers with every tooth gap cut in a
-single boolean, a tooth every `π·module` along its OWN pitch line. Keep its root line off the wall
+single boolean, a tooth every `π·module` of how far a pinion carried along it ROLLS. Keep its root line off the wall
 face (let the band stand a little proud and reach back into the wall), then `fuse` it in. The full
 program is `examples/path_rail_track.datum`:
 
@@ -1357,6 +1358,36 @@ fn track() -> Solid {
 or groove for a pin that sits off the centre line), `sub_path` a stretch of the path to sweep a
 guide over part of it. A part placed with `on_path` at several `s` is still ONE part's geometry:
 a carriage that MOVES is its own part in an `assembly` (§6.13).
+
+**The carriage that travels: `rail_along` and `rack_drive`.** Never place the carriage at many `s`
+by hand to check it (probe files, clearances measured one pose at a time): make it a part joined to
+the track by `rail_along(track, carriage, path, lo, hi)` and `datum assembly` sweeps `s` over the
+range (every pair certified clear between samples, contacts reported at their `s`), proves the
+carriage is stopped before it runs off either end of the path and captured in its guide on the
+way, and threads it in from an open end of the path when mounting. Its locator is a marker placed
+with `on_path` at the carriage's home `s` (in the track's coordinates), the carriage built there
+with `on_path` too. A pinion on the carriage that meshes a `rack_along` rack is a part on a free
+`pivot`, then `rack_drive(rack, pinion)`: the travel turns it so it rolls on the rack, and its
+real teeth are checked against the rack's in the sweep. Put the home at a tooth station
+(`rolling_stations(path, (x, y, z), π·module, s0, s1)[k]`) and turn the gear half a tooth
+(`180° / teeth`) so a gap faces the rack (`E0527` names the turn when it does not); its centre
+`r + offset` from the pitch point along the teeth's direction (`offset` ≤ half a module: the
+backlash). Capture the carriage in the groove (a round tenon on a narrower neck in a keyhole
+groove) and close the ends: an end wall fused to the track at one end, a stop glued on at the
+other AFTER the carriage is threaded in from it. The full program is
+`examples/path_rail_drive.datum`:
+
+```datum
+// (excerpt) the carriage at its home, a tooth station of the rack
+let stations = rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 8.0mm, path_length(path) - 8.0mm);
+let home = stations[20];
+let carriage = on_path(carriage_body(), path, home);
+let frame = on_path(cylinder(0.1mm, 0.1mm, datum_z()), path, home);
+rail_along(t.part, provide(carriage.rail, Seat { d: 4mm }, frame), path, 18.0mm, 190.0mm);
+// the pinion (12 teeth, turned half a tooth: a gap faces the rack) on its post
+pivot(provide(carriage.post, Seat { d: 3mm }, axle), provide(pinion.bore, Seat { d: 3.6mm }, hub));
+rack_drive(t.rack, pinion);
+```
 
 ### 6.13 A machine is an ASSEMBLY — never solids moved into place and `union`ed
 
@@ -1860,7 +1891,9 @@ self-intersects, `E0497` a list comprehension past 100000 elements. Path frames 
 `datum check`): `E0520` an arc length / range off the path (or a `sub_path` / `rack_along` of an
 arc or helix), `E0521` no upright frame there, `E0522` a traced line that stalls or needs too
 many points / stations, `E0523` a bad `rack_along` tooth parameter, `E0524` a curve too tight for
-the rack (names the `s`). Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+the rack (names the `s`), `E0525` a `rail_along` carriage off its path (how far, the nearest `s`)
+or a range off the path, `E0526` a `rack_drive` that does not resolve or a pinion not on the
+rack's pitch line, `E0527` a pinion meshing the rack out of phase (the turn that fixes it). Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
 
 Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/pattern),
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame

@@ -1415,7 +1415,8 @@ All take **positional arguments only**.
 | `on_path(solid, path, s)` | `(Solid, Path, Length)` | `Solid` |
 | `trace_path(path, (x, y, z), s0, s1)` | `(Path, (Length, Length, Length), Length, Length)` | `Path` |
 | `path_stations(path, (x, y, z), pitch, s0, s1)` | `(Path, (Length, Length, Length), Length, Length, Length)` | `[Length]` |
-| `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1[, backing])` | `(Path, Length, Angle, Length, (Length, Length), (n, n), Length, Length[, Length])` | `Solid` |
+| `rolling_stations(path, (x, y, z), pitch, s0, s1)` | `(Path, (Length, Length, Length), Length, Length, Length)` | `[Length]` |
+| `rack_along(path, module, pressure_angle, width, (x, y[, z]), (dx, dy), s0, s1[, backing])` | `(Path, Length, Angle, Length, (Length, Length) \| (Length, Length, Length), (n, n), Length, Length[, Length])` | `Solid` |
 | `loft_sections(sections)` | `([(Profile, (Length, Length, Length), (Angle, Angle, Angle))])` | `Solid` |
 | `loft(profiles, height, axis)` | `([Profile], Length, Axis)` | `Solid` |
 | `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
@@ -1799,21 +1800,33 @@ holds); see the tag catalog in §8.3.
     from `s_0 = s0` up to `s1`, at which the frame-fixed point has advanced EXACTLY `k · pitch`
     along its own line (its true arc length — not the chord, not the spine length): on a curve a
     point on the inside of the bend runs shorter than the spine, on the outside longer. Space
-    teeth, cleats or sleepers by what actually meshes: `[on_path(cleat, p, s) for s in
+    cleats or sleepers by where they actually stand: `[on_path(cleat, p, s) for s in
     path_stations(p, (0mm, 12mm, 0mm), 25mm, 0mm, path_length(p))]`. A non-positive pitch is
     `E0520`; more than 10000 stations or a stalling line `E0522`. FUEL: one step per station (per
     stored point of a `trace_path`), plus one per 32 frames a query evaluates (about one more per
     station); the first query of a path pays one step per point of it (its frames are built
     once per path). A `rack_along` costs about ten steps per tooth, an `on_path` a few.
-  - `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1[, backing]) ->
-    Solid` — a toothed rack along the path that meshes with `spur_gear(module, teeth,
+  - `rolling_stations(path, (x, y, z), pitch, s0, s1) -> [Length]` — the same, spaced by the
+    point's ROLLING ADVANCE `λ(s) = ∫ (dq/ds · z(s)) ds`: its velocity projected on the frame's
+    own `+Z` (the frame-fixed tangential direction there). That is how far a gear CARRIED in the
+    frame (its axis and its line of centres in the profile plane, its pitch point at `(x, y,
+    z)`) rolls without slipping on a rack laid along the point's line — not the line's true
+    length: on a climbing turn with a fixed `up` the frame twists, and the point picks up
+    sideways and axial motion that does not roll the gear (on a ramp the true length runs
+    0.6 %, locally 8 %, ahead: more than half a tooth over its length). The tooth stations of
+    `rack_along`; put a carriage that carries a pinion at one of them (with a gap of the pinion
+    facing the rack) and it meshes. Same limits and fuel as `path_stations`.
+  - `rack_along(path, module, pressure_angle, width, (x, y[, z]), (dx, dy), s0, s1[, backing])
+    -> Solid` — a toothed rack along the path that meshes with `spur_gear(module, teeth,
     pressure_angle, width)` (the same ISO 53 basic rack: addendum `module`, dedendum `1.25 ·
     module`, tooth thickness `π · module / 2` on the pitch line, flanks at the pressure angle,
-    no backlash). Its PITCH LINE is the line of the frame-fixed point `(x, y, 0)`; its teeth point
-    along the profile-plane direction `(dx, dy)` and its face `width` runs across it (the
-    in-plane perpendicular). A tooth is centred at `s0`, the next ones at
-    `path_stations(path, (x, y, 0mm), π · module, s0, s1)`, each tooth and gap set in the moving
-    frame at its station. Built ROBUSTLY: one band (from `backing` behind the root line to the
+    no backlash). Its PITCH LINE is the line of the frame-fixed point `(x, y, z)` (`z`, default
+    `0`, along the frame's tangent: a pinion carried `z` ahead of the carriage's reference
+    station meshes it exactly); its teeth point along the profile-plane direction `(dx, dy)` and
+    its face `width` runs across it (the in-plane perpendicular). A tooth is centred at `s0`,
+    the next ones at `rolling_stations(path, (x, y, z), π · module, s0, s1)` — spaced by how far
+    a pinion carried in the moving frame ROLLS, so a `rack_drive` pinion stays in phase over
+    the whole path — each tooth and gap set in the moving frame at its station. Built ROBUSTLY: one band (from `backing` behind the root line to the
     tip line, default `1.25 · module + 2mm`) swept along the `sub_path` the rack covers — from
     the middle of the gap before the first tooth to the middle of the gap after the last (an open
     path's end cuts it short; that end gap is carried straight on) — and every tooth GAP cut
@@ -2183,6 +2196,8 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `screw(hole, thread [, turning(…)])` | 2–3 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order), optional `Turning` | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF; the optional `turning(hole)` / `turning(hole, thread)` names the part that turns (§9.5) |
 | `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub turns on the axle's `+Z` — a joint COORDINATE (§9.5) |
 | `slide(guide, carriage, lo, hi [, at])` / `rail(…)` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z`; a `slide` is round (spin free), a `rail` keyed (§9.5) |
+| `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it (§9.5) |
+| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (holding one `rack_along` / one `spur_gear`) | the pinion's free `pivot` is turned by the `rail_along` on the rack's path so it ROLLS on the rack (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
 | `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite` (§9.6) |
@@ -3313,8 +3328,43 @@ for another part's retention (a claim only it would hold FAILs beside `E0786`, i
 beside `W0786` or when that claim could not be measured everywhere). A hub on a pin of such a part
 is still held on that pin.
 
+**`rail_along(track, carriage, path, lo, hi [, at])`** — a KEYED carriage that travels ALONG A
+PATH (a carriage on a ramp that climbs and turns at once). `track` is the solid the path is drawn
+in (the track part, or a feature of it — the path's points are its coordinates, as for `ride`);
+`carriage` is the carriage's LOCATED interface, whose frame at its modeled pose lies ON the path
+frame (§ *Path frames*: origin on the spine, `+Z` along it, `+Y` its up — place the locator with
+`on_path(marker, path, s)`; off the path is `E0525`, naming how far and the nearest `s`). That
+`s` is the HOME: the modeled pose. The joint's coordinate is the ARC LENGTH `s` (absolute along
+the path; reports show it as `s`): at `s` the carriage's frame is the path frame there — it
+climbs, turns and banks with the path, exactly where `sweep` puts a section, so a carriage on
+`on_path` fits a channel swept along the same path at every `s`. `lo < hi` (on an open path
+inside it, `E0525`), the home inside the range unless `at` gives the pose (`E0773`); `at` makes
+it a DRIVER like a slide's. It removes all but the travel (keyed: no spin). Past an open path's
+end the frame runs straight on along the end tangent (the carriage leaving its guide). Loops
+through it are solved like any joint's (the frame is smooth along the spine).
+
+**`rack_drive(rack, pinion)`** — a pinion on the carriage DRIVEN by the travel: the pinion's
+`pivot` (free: no `at`; written before the `rack_drive`) turns so that it ROLLS on the rack. `rack`
+holds exactly one `rack_along` rack (the rack itself, or the part it is fused into), `pinion`
+exactly one `spur_gear` (the gear, or the pinion part) with the rack's module and pressure angle;
+the `rail_along` is the one on the rack's path. As the carriage goes from its home `s_h` to `s`,
+the pivot turns by `±(λ(s) − λ(s_h)) / r` — `λ` the ROLLING ADVANCE of the rack's pitch point
+(`rolling_stations`: the pitch point's velocity projected on the frame's tangent, how far a
+pinion carried in the frame rolls without slip on the rack standing still; the rack's teeth are
+spaced by it), `r = module · teeth / 2` — in the sense that rolls it (read from the assembled
+pose). Proven on the assembled pose (`datum check`): the gear's axis lies along the rack's face
+width, on its pivot's axis, its centre at the pitch point's `s` and `r` (plus at most half a
+module of backlash offset) from the pitch line along the teeth's direction, its face over the
+rack's (`E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
+within the backlash the centre offset leaves, else `E0527` (a tooth on a tooth), naming the turn
+that fixes it. Model the pinion at the carriage's home with a gap facing the rack at a tooth
+station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1)[k]` and turn the
+`spur_gear` (tooth 0 on its `+X`) half a tooth so a gap points at the rack. In the motion sweep the
+pinion turns with the travel, so its real teeth are checked against the rack's at every sample.
+
 - **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
-  travel, a rest's in-plane `x, y, turn`); 0 is the modeled pose. `at` fixes a coordinate — a
+  travel, a `rail_along`'s arc length, a rest's in-plane `x, y, turn`); 0 is the modeled pose
+  (a `rail_along`: its home `s`, and its range, pose and reports are absolute `s`). `at` fixes a coordinate — a
   DRIVER: write the machine as a function of its pose (`fn maschine(hub: Length)` with
   `slide(guide, bush, 0mm, travel, hub)`) and emit each pose you want checked. A range must
   hold the pose: `lo < hi`, `at` inside, the modeled pose inside when there is no `at`; a pivot
@@ -3339,12 +3389,30 @@ is still held on that pin.
   capture is certified in measured sections only, so its length is a LOWER bound: a stop within it
   holds the carriage; a stop met beyond it, before the carriage is clear of its guide, is
   INDETERMINATE; nothing in the way at all is still a slide-off. A part that can slide off
-  is LOOSE (`E0366`).
+  is LOOSE (`E0366`). A `rail_along` carriage must be stopped before it RUNS OFF either end of
+  its path: driven on from the end of its range along the path (and past its end, straight on),
+  it must run into its track's rigid body while its frame is still on the path (a stop met only
+  past the end is INDETERMINATE, none is `E0366`); a closed path has no end. And it must be
+  CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
+  same certificate a `rail`'s groove gets, in the path frame's section every 25 mm of its range
+  and on to each stop; a section without it leaves the claim INDETERMINATE.
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),
   every ranged joint checked against its range. Independent motions are each swept with the
-  others at their pose.
+  others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
+  frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
+  rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its
+  contacts and samples are reported as `s`.
+- **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
+  groove) cannot come out along any straight axis: when the straight search is stuck, a
+  carriage whose only connector left is its `rail_along` (what it carries is out first) is
+  THREADED out along its path — from its pose to the nearer open end of the path and on, straight
+  along the end tangent, until it is clear of the track — certified against every part still in
+  like a motion sweep (refined samples, every interval certified). The instructions read
+  "Thread `carriage` onto its guide on `track` …, in at the start of its path (s = 0mm) and along
+  the path to its seat at s = …": an end stop that closes that end goes in after it. A closed path
+  has no end: its carriage is never threaded.
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing

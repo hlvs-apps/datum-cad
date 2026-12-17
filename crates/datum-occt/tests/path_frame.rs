@@ -396,13 +396,15 @@ fn a_rack_along_the_climbing_s_builds_as_one_solid_with_one_tooth_per_pitch() {
         pressure_angle: 20f64.to_radians(),
         width: 5.0,
         pitch_point: (-20.75, 34.0),
+        pitch_z: 0.0,
         dir: (1.0, 0.0),
         s0,
         s1,
         backing: 1.25 + 2.0,
     };
     let layout = rack_layout(&rail, &rack).expect("layout");
-    let locus = rail.locus([-20.75, 34.0, 0.0], s0, s1).unwrap().length();
+    // The teeth are spaced by the pitch line's ROLLING advance (what a carried pinion rolls).
+    let locus = rail.rolling([-20.75, 34.0, 0.0], s0, s1).unwrap().length();
     let want = locus / PI;
     let teeth = layout.teeth.len() as f64;
     eprintln!(

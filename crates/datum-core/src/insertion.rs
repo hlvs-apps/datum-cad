@@ -182,6 +182,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod advanced;
 mod fastener_path;
 mod rigid_path;
+pub mod threading;
 pub use fastener_path::{FastenerPath, FastenerPose};
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 
@@ -403,6 +404,10 @@ pub struct InsertionOrder {
     /// emitted at, and the motion from there ([`crate::mounting_pose`]): the directions and
     /// paths above are those of that pose. `None`: the emitted pose.
     pub mounting_pose: Option<crate::mounting_pose::MountingPose>,
+    /// THREADINGS of the located search, by member: a `rail_along` carriage that leaves
+    /// (goes in) only along its path, from an open end ([`threading::Threading`]). Empty
+    /// when none was needed.
+    pub threadings: BTreeMap<usize, threading::Threading>,
 }
 
 /// One carry of the mounting order (see [`InsertionOrder::carries`]): `closer` goes in to
@@ -629,6 +634,7 @@ fn fold_untraced(
         subassemblies: Vec::new(),
         carries: Vec::new(),
         mounting_pose: None,
+        threadings: BTreeMap::new(),
     }
 }
 
@@ -660,6 +666,7 @@ fn solve_order_legacy(
             subassemblies: Vec::new(),
             carries: Vec::new(),
             mounting_pose: None,
+            threadings: BTreeMap::new(),
         };
     }
 
@@ -704,6 +711,7 @@ fn solve_order_legacy(
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
                 mounting_pose: None,
+                threadings: BTreeMap::new(),
             };
         }
     };
@@ -742,6 +750,7 @@ fn solve_order_legacy(
                     subassemblies: Vec::new(),
                     carries: Vec::new(),
                     mounting_pose: None,
+                    threadings: BTreeMap::new(),
                 };
             }
         }
@@ -776,6 +785,7 @@ fn solve_order_legacy(
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
                 mounting_pose: None,
+                threadings: BTreeMap::new(),
             };
         }
     };
@@ -843,6 +853,7 @@ fn solve_order_legacy(
                 subassemblies: Vec::new(),
                 carries: Vec::new(),
                 mounting_pose: None,
+                threadings: BTreeMap::new(),
             };
         }
 
@@ -918,6 +929,7 @@ fn solve_order_legacy(
             subassemblies: Vec::new(),
             carries: Vec::new(),
             mounting_pose: None,
+            threadings: BTreeMap::new(),
         };
     }
 }
@@ -1001,6 +1013,7 @@ fn solve_order_located_on(
         subassemblies: Vec::new(),
         carries: Vec::new(),
         mounting_pose: None,
+        threadings: BTreeMap::new(),
     };
     let hinges = crate::part_plan::hinge_prints(design, graph);
     if !hinges.is_empty() {
@@ -1454,6 +1467,8 @@ fn solve_order_located_on(
     let mut chosen_pre: Vec<Option<([f64; 3], f64)>> = vec![None; n];
     let mut maneuvers: Vec<Maneuver> = Vec::new();
     let mut rigid_paths = BTreeMap::new();
+    let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
+    let mut thread_unsure: Option<String> = None;
     let mut subassemblies = Vec::new();
     let clusters = crate::retention::rigid_clusters(design, graph);
     // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
@@ -1544,6 +1559,7 @@ fn solve_order_located_on(
                 subassemblies,
                 carries: Vec::new(),
                 mounting_pose: None,
+                threadings,
             };
         }
         // The first clear LEAF in member order, else the first clear member.
@@ -1596,6 +1612,32 @@ fn solve_order_located_on(
                 }
             }
             continue;
+        }
+        // Stuck along every straight way: a `rail_along` carriage threaded out along its
+        // path, from an open end (it goes in there when mounting).
+        if chain.is_empty() && !design.path_rails.is_empty() {
+            let t_th = std::time::Instant::now();
+            let found = threading::thread_out(design, graph, solved, backend, &present);
+            crate::ride_assembly::note("  structure: threading along a path", t_th);
+            match found {
+                threading::Thread::Out(m, th) => {
+                    threadings.insert(m, th);
+                    chosen[m] = None;
+                    chosen_pre[m] = None;
+                    present[m] = false;
+                    removed_order.push(m);
+                    for p in parent_touch(graph, &parents, m).into_iter().flatten() {
+                        if let Some(d) = dependents.get_mut(p) {
+                            *d = d.saturating_sub(1);
+                        }
+                    }
+                    continue;
+                }
+                threading::Thread::Unsure(why) => {
+                    thread_unsure.get_or_insert(why);
+                }
+                threading::Thread::No => {}
+            }
         }
         // (Debug) why is each remaining member stuck: its blocking parts per candidate.
         if insertion_debug() {
@@ -1756,6 +1798,15 @@ fn solve_order_located_on(
                     member_list(&remaining)
                 ),
             )
+        } else if let Some(why) = thread_unsure {
+            (
+                OrderOutcome::Indeterminate,
+                format!(
+                    "insertion order is indeterminate: parts {} could not be confidently \
+                     withdrawn: {why}; not silently reported as assemblable",
+                    member_list(&remaining)
+                ),
+            )
         } else if any_indeterminate {
             (
                 OrderOutcome::Indeterminate,
@@ -1823,6 +1874,7 @@ fn solve_order_located_on(
             subassemblies: Vec::new(),
             carries: Vec::new(),
             mounting_pose: None,
+            threadings: BTreeMap::new(),
         };
     }
 }

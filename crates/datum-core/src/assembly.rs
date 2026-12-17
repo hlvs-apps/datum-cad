@@ -1025,6 +1025,7 @@ pub(crate) fn relative_transform(
         | ConnectorKind::Flexure { .. }
         | ConnectorKind::Slide { .. }
         | ConnectorKind::Rail { .. }
+        | ConnectorKind::PathRail { .. }
         | ConnectorKind::Rest { .. }
         | ConnectorKind::Attach
         // A dovetail's two features are always located (eval builds both frames).
@@ -1740,6 +1741,11 @@ pub(crate) fn connector_frame_diagnostics(
         }
     }
     diags.extend(crate::mechanism::range_diagnostics(design, graph, solved));
+    if !design.rack_drives.is_empty() {
+        diags.extend(crate::mechanism::rack_drive_diagnostics(
+            design, graph, solved,
+        ));
+    }
     diags
 }
 
@@ -1765,6 +1771,16 @@ fn mechanism_closure_diagnostic(
             .and_then(|j| j.at)
             .unwrap_or(measured);
         crate::mechanism::joint_motion(design, joint, &[angle])
+    } else if let ConnectorKind::PathRail { joint } = conn.kind {
+        // The travel its frames show (or its driver): only the rest is a closure error.
+        let spec = design.mech_joints.get(joint)?;
+        let crate::ir::MechKind::PathRail { rail } = spec.kind else {
+            return None;
+        };
+        let path = design.path_rails.get(rail)?;
+        let e = wa.inverse().compose(&wb);
+        let u = path.coordinate(&e, spec.at.unwrap_or(e.trans[2]));
+        crate::mechanism::joint_motion(design, joint, &[u])
     } else {
         located_twist(design, conn, &solved.coords)
     };
@@ -1825,6 +1841,40 @@ fn driver_conflict_diagnostic(
             format!("{:.3}°", v.to_degrees())
         }),
         MechKind::Slide | MechKind::Rail => (e.trans[2], |v| format!("{v:.4}mm")),
+        // `want` holds the travel at `at` already: what is left is the travel past it.
+        MechKind::PathRail { rail } => {
+            let r = design.path_rails.get(rail)?;
+            let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
+            let u = r.coordinate(&wa.inverse().compose(wb), at);
+            let err = u - at;
+            let _ = &e;
+            let shown = r.shown(at);
+            if !err.is_finite() || err.abs() <= 1e-3 {
+                return None;
+            }
+            let name = |i: usize| {
+                design
+                    .interfaces
+                    .get(i)
+                    .map(|x| x.face.name.clone())
+                    .unwrap_or_default()
+            };
+            return Some(
+                Diagnostic::error(
+                    format!(
+                        "the pose (`at` s = {shown:.4}mm) of this rail_along `{}` / `{}` \
+                         conflicts with its loop: the loop closes only with the carriage at s = \
+                         {:.4}mm — a build at that pose would violate this driver. Give the \
+                         drivers of one loop poses that agree, or drop one `at`",
+                        name(conn.a),
+                        name(conn.b),
+                        shown + err
+                    ),
+                    conn.span,
+                )
+                .with_code("E0776"),
+            );
+        }
         // A rest's pose is not a driver.
         MechKind::Rest => return None,
     };
@@ -1986,6 +2036,11 @@ pub enum ClaimKind {
     /// a `slide` / `rail` carriage must be stopped in BOTH directions by constrained
     /// members (the pin's own part may stop it — a shoulder screw's head does).
     Axial,
+    /// Running OFF THE END of its path: a `rail_along` carriage travelling past its range
+    /// (`axis` the world tangent at its pose, the sense of travel: `+` toward `hi`) must
+    /// be stopped by its track's body before it leaves the path, and held in its guide
+    /// (captured across the path) on the way ([`crate::retention`]).
+    Travel,
 }
 
 /// One retention obligation a `nest` leaves on a member: the motion that must be
@@ -2452,6 +2507,20 @@ fn located_dof_held(
                 .iter()
                 .any(|e| e.connector == *ci)
         };
+        // A carriage on a path: it must be stopped before it runs off either end of the
+        // path (and stay captured in its guide on the way).
+        if matches!(conn.kind, ConnectorKind::PathRail { .. }) && *member_is_b {
+            let z = w.z_axis();
+            for axis in [z, [-z[0], -z[1], -z[2]]] {
+                mandatory.push(RetentionClaim {
+                    connector: *ci,
+                    kind: ClaimKind::Travel,
+                    axis,
+                    point: w.trans,
+                    partner: *partner,
+                });
+            }
+        }
         if matches!(
             conn.kind,
             ConnectorKind::Pivot { .. } | ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
@@ -2643,6 +2712,7 @@ fn located_dof_held(
             ClaimKind::Lift => "lifting out of its nest",
             ClaimKind::Spin => "spinning in its nest",
             ClaimKind::Axial => "sliding off its pin / guide",
+            ClaimKind::Travel => "running off the end of its path",
         })
         .collect();
     if !mandatory.is_empty() {
