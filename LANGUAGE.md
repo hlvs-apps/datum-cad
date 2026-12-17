@@ -3395,8 +3395,10 @@ pinion turns with the travel, so its real teeth are checked against the rack's a
   is still on the path (the run certified like the motion sweep; a stop met only past the end
   is INDETERMINATE, none is `E0366`); a closed path has no end. And it must be
   CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
-  same certificate a `rail`'s groove gets, in the path frame's section every 25 mm of its range
-  and on to each stop; a section without it leaves the claim INDETERMINATE.
+  same certificate a `rail`'s groove gets, at stations every 25 mm of its range and on to each
+  stop, each in the path frame's section and in the sections through the carriage's material on
+  the frame's `+Z` line (short pins either side of the frame); a station none of them captures
+  leaves the claim INDETERMINATE.
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),

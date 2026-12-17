@@ -38,7 +38,16 @@ use crate::ir::{Design, MechKind};
 pub(super) const STATION_MM: f64 = 25.0;
 /// The most capture stations per claim.
 pub(super) const MAX_STATIONS: usize = 24;
-/// Candidate centres tried per station.
+/// The widest gap (mm) between the carriage and its guide a second fan of candidate centres
+/// starts in, and how many such gaps per section.
+const GAP_MM: f64 = 2.0;
+const GAP_SEEDS: usize = 8;
+/// How far apart (mm) those gap seeds lie at least.
+const GAP_SPREAD_MM: f64 = 2.5;
+/// Section planes tried per station (the frame's own and the middles of the carriage's
+/// stretches along its +Z, nearest first).
+const SECTIONS_PER_STATION: usize = 4;
+/// Candidate centres tried per section.
 const STATION_CANDIDATES: usize = 24;
 
 /// What the run-off proofs of one assembly share: each connector's capture verdicts by
@@ -395,6 +404,7 @@ fn capture_stations(
         return none;
     };
     let mark = backend.arena_mark();
+    let t0 = std::time::Instant::now();
     let out = capture_batched(
         design,
         graph,
@@ -405,10 +415,20 @@ fn capture_stations(
         stations,
     );
     let _ = backend.arena_truncate(mark);
+    if crate::ride_assembly::profiling() {
+        eprintln!(
+            "[assembly-profile]       capture of {} station(s): {:?} in {:.3} s",
+            stations.len(),
+            out.as_ref()
+                .map(|v| v.iter().filter(|x| **x == Some(true)).count()),
+            t0.elapsed().as_secs_f64()
+        );
+    }
     out.unwrap_or(none)
 }
 
 /// One station of [`capture_stations`]: the carriage placed there and the section's frame.
+#[derive(Clone, Copy)]
 struct Section {
     carriage: Handle,
     o: [f64; 3],
@@ -450,34 +470,107 @@ fn capture_batched(
             [c, s]
         })
         .collect();
-    // Every station's carriage and section frame.
-    let mut secs: Vec<Option<Section>> = Vec::with_capacity(stations.len());
-    for &u in stations {
+    // Every station's carriage and its sections: the plane through its frame's origin, and
+    // the planes through the middles of the stretches of carriage an exact ray along the
+    // frame's +Z through the origin crosses (a tenon of short pins on the guide's line, the
+    // frame between them), nearest first, at most [`SECTIONS_PER_STATION`].
+    let mut secs: Vec<Option<Section>> = Vec::new();
+    let mut owner: Vec<usize> = Vec::new();
+    for (k, &u) in stations.iter().enumerate() {
         let sol = crate::mechanism::solve_pose(design, graph, &[(j, 0, u)]);
         let (placed, _) = crate::assembly::walk_with(design, graph, &sol.coords);
-        let sec = (|| {
+        let placed_carriage = (|| {
             let t = placed.placement(edge.b)?.compose(&base.inverse());
             let wb =
                 crate::assembly::world_interface_frame(design, graph, &placed, conn.b, edge.b)?;
             let (axis, angle) = t.axis_angle()?;
             let carriage = backend.locate(carriage0, axis, angle, t.trans).ok()?;
-            Some(Section {
+            Some((carriage, wb))
+        })();
+        let Some((carriage, wb)) = placed_carriage else {
+            secs.push(None);
+            owner.push(k);
+            continue;
+        };
+        let z = wb.z_axis();
+        let reach = 1000.0;
+        let from: [f64; 3] = std::array::from_fn(|i| wb.trans[i] - z[i] * reach);
+        let along = backend
+            .ray_hits(carriage, &[[from[0], from[1], from[2], z[0], z[1], z[2]]])
+            .ok()?;
+        let mut offsets = vec![0.0_f64];
+        if let Some(hits) = along.first() {
+            let t = crossings(hits);
+            if t.len().is_multiple_of(2) {
+                let mut mids: Vec<f64> = t
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|iv| 0.5 * (iv[0] + iv[1]) - reach)
+                    .collect();
+                mids.sort_by(|a, b| a.abs().total_cmp(&b.abs()).then(a.total_cmp(b)));
+                for m in mids {
+                    if offsets.len() < SECTIONS_PER_STATION
+                        && offsets.iter().all(|o| (o - m).abs() > 0.25)
+                    {
+                        offsets.push(m);
+                    }
+                }
+            }
+        }
+        for dz in offsets {
+            secs.push(Some(Section {
                 carriage,
-                o: wb.trans,
+                o: std::array::from_fn(|i| wb.trans[i] + z[i] * dz),
                 x: wb.apply_dir([1.0, 0.0, 0.0]),
                 y: wb.apply_dir([0.0, 1.0, 0.0]),
-            })
-        })();
-        secs.push(sec);
+            }));
+            owner.push(k);
+        }
     }
+    // Round by round, the stations' next section — only where no earlier one captured.
+    let mut per_station: Vec<Vec<usize>> = vec![Vec::new(); stations.len()];
+    for (n, &k) in owner.iter().enumerate() {
+        per_station[k].push(n);
+    }
+    let mut by_station: Vec<Option<bool>> = vec![Some(false); stations.len()];
+    for round in 0..SECTIONS_PER_STATION {
+        let picked: Vec<(usize, usize)> = (0..stations.len())
+            .filter(|&k| by_station[k] == Some(false))
+            .filter_map(|k| per_station[k].get(round).map(|&n| (k, n)))
+            .collect();
+        if picked.is_empty() {
+            break;
+        }
+        let these: Vec<Option<Section>> = picked.iter().map(|&(_, n)| secs[n]).collect();
+        let got = capture_sections(backend, guide, &these, &dirs)?;
+        for ((k, _), v) in picked.into_iter().zip(got) {
+            by_station[k] = match v {
+                Some(true) => Some(true),
+                Some(false) => Some(false),
+                None => None,
+            };
+        }
+    }
+    Some(by_station)
+}
+
+/// The plane capture certificate of each section ([`capture_stations`]): its candidate
+/// centres from the seeds, their fans, the chain. `None`: the kernel could not answer.
+fn capture_sections(
+    backend: &mut impl GeometryBackend,
+    guide: Handle,
+    secs: &[Option<Section>],
+    dirs: &[[f64; 2]],
+) -> Option<Vec<Option<bool>>> {
     // The seeds: rays from each frame's origin, the carriage's per station, the guide's in
     // one batch.
     let mut carriage_seeds: Vec<Option<Vec<Vec<f64>>>> = Vec::with_capacity(secs.len());
-    for sec in &secs {
+    for sec in secs {
         carriage_seeds.push(match sec {
             Some(sec) => Some(
                 backend
-                    .ray_hits(sec.carriage, &sec.fan([0.0, 0.0], &dirs))
+                    .ray_hits(sec.carriage, &sec.fan([0.0, 0.0], dirs))
                     .ok()?,
             ),
             None => None,
@@ -486,7 +579,7 @@ fn capture_batched(
     let seed_rays: Vec<[f64; 6]> = secs
         .iter()
         .flatten()
-        .flat_map(|sec| sec.fan([0.0, 0.0], &dirs))
+        .flat_map(|sec| sec.fan([0.0, 0.0], dirs))
         .collect();
     let guide_seed_hits = backend.ray_hits(guide, &seed_rays).ok()?;
     if guide_seed_hits.len() != seed_rays.len() {
@@ -505,6 +598,10 @@ fn capture_batched(
             return None;
         }
         let (mut deep, mut clear, mut touching) = (Vec::new(), vec![[0.0, 0.0]], Vec::new());
+        // The gaps between the carriage and the guide (a tenon in its groove): their middles,
+        // narrowest first — a second fan from there finds the tenon's inside wherever it is
+        // in the section, not only on the frame's origin.
+        let mut gaps: Vec<(f64, usize, [f64; 2])> = Vec::new();
         for k in 0..GROOVE_RAYS {
             let c = crossings(&ch[k]);
             let g = crossings(&gh[k]);
@@ -520,6 +617,9 @@ fn capture_batched(
                     continue;
                 };
                 deep.push((next - b, k, scale2(dirs[k], 0.5 * (a + b))));
+                if next - b > 1e-3 && next - b <= GAP_MM {
+                    gaps.push((next - b, k, scale2(dirs[k], 0.5 * (b + next))));
+                }
                 let p = scale2(dirs[k], b - GROOVE_CENTRE_DEPTH_MM.min(0.5 * (b - a)));
                 if next - b > 1e-6 {
                     clear.push(p);
@@ -528,9 +628,54 @@ fn capture_batched(
                 }
             }
         }
+        gaps.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        let mut from: Vec<[f64; 2]> = Vec::new();
+        for (_, _, g) in gaps {
+            // (Spread out: every tenon of the section gets its seeds, not the first one alone.)
+            if from.len() < GAP_SEEDS
+                && from
+                    .iter()
+                    .all(|c| (c[0] - g[0]).hypot(c[1] - g[1]) >= GAP_SPREAD_MM)
+            {
+                from.push(g);
+            }
+        }
+        // From each gap: the middle of the first stretch of carriage every ray crosses, the
+        // longest chords first (the deepest points of the tenon).
+        let mut chords: Vec<(f64, [f64; 2])> = Vec::new();
+        if let (Some(sec), false) = (sec, from.is_empty()) {
+            let rays: Vec<[f64; 6]> = from.iter().flat_map(|&g| sec.fan(g, dirs)).collect();
+            let hits = backend.ray_hits(sec.carriage, &rays).ok()?;
+            for (n, h) in hits.chunks(GROOVE_RAYS).enumerate() {
+                for (k, hk) in h.iter().enumerate() {
+                    let c = crossings(hk);
+                    if c.len() >= 2 && c.len().is_multiple_of(2) {
+                        let mid = 0.5 * (c[0] + c[1]);
+                        let p = [from[n][0] + dirs[k][0] * mid, from[n][1] + dirs[k][1] * mid];
+                        chords.push((c[1] - c[0], p));
+                    }
+                }
+            }
+        }
+        chords.sort_by(|x, y| y.0.total_cmp(&x.0));
+        let mut spread: Vec<[f64; 2]> = Vec::new();
+        for (_, p) in chords {
+            if spread.len() < STATION_CANDIDATES / 2
+                && spread
+                    .iter()
+                    .all(|c| (c[0] - p[0]).hypot(c[1] - p[1]) >= 0.5)
+            {
+                spread.push(p);
+            }
+        }
         deep.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         let mut mine: Vec<[f64; 2]> = Vec::new();
-        for p in deep.into_iter().map(|d| d.2).chain(clear).chain(touching) {
+        for p in spread
+            .into_iter()
+            .chain(deep.into_iter().map(|d| d.2))
+            .chain(clear)
+            .chain(touching)
+        {
             if !mine.iter().any(|c| (c[0] - p[0]).hypot(c[1] - p[1]) < 0.25) {
                 mine.push(p);
             }
@@ -543,11 +688,7 @@ fn capture_batched(
         .iter()
         .zip(&cands)
         .filter_map(|(sec, c)| sec.as_ref().map(|sec| (sec, c)))
-        .flat_map(|(sec, c)| {
-            c.iter()
-                .flat_map(|&p| sec.fan(p, &dirs))
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|(sec, c)| c.iter().flat_map(|&p| sec.fan(p, dirs)).collect::<Vec<_>>())
         .collect();
     let guide_hits = if fan_rays.is_empty() {
         Vec::new()
@@ -558,13 +699,14 @@ fn capture_batched(
         return None;
     }
     let mut guide_fans = guide_hits.chunks(GROOVE_RAYS);
+    let debug = std::env::var("DATUM_CAPTURE_DEBUG").is_ok_and(|v| v == "1");
     let mut out = Vec::with_capacity(secs.len());
     for (sec, c) in secs.iter().zip(&cands) {
         let Some(sec) = sec else {
             out.push(None);
             continue;
         };
-        let rays: Vec<[f64; 6]> = c.iter().flat_map(|&p| sec.fan(p, &dirs)).collect();
+        let rays: Vec<[f64; 6]> = c.iter().flat_map(|&p| sec.fan(p, dirs)).collect();
         let carriage_hits = if rays.is_empty() {
             Vec::new()
         } else {
@@ -608,9 +750,122 @@ fn capture_batched(
                 };
                 spokes.push((dirs[k], l));
             }
-            captured = groove::capture(&spokes, &walls).is_some();
+            captured = groove::capture(&spokes, &walls).is_some() || {
+                // A far wall seen through the groove's neck (the channel's other side) makes a
+                // chain the neck itself would close impossible to keep turning; the walls near
+                // the centre alone (fewer walls only ever prove less, never more).
+                let mut d: Vec<f64> = walls.iter().map(|w| w[0].hypot(w[1])).collect();
+                d.sort_by(f64::total_cmp);
+                let cap = 4.0 * d.get(d.len() / 2).copied().unwrap_or(0.0);
+                let near: Vec<[f64; 2]> = walls
+                    .iter()
+                    .copied()
+                    .filter(|w| w[0].hypot(w[1]) <= cap)
+                    .collect();
+                near.len() < walls.len() && groove::capture(&spokes, &near).is_some()
+            };
+            if debug && !captured {
+                let odd: Vec<usize> = gh
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, h)| crossings(h).len() % 2 == 1)
+                    .map(|(k, _)| k)
+                    .collect();
+                let none: Vec<usize> = gh
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, h)| crossings(h).is_empty())
+                    .map(|(k, _)| k)
+                    .collect();
+                eprintln!(
+                    "[capture-debug]   section {:?}: centre ok, {} walls; rays odd on the guide {:?}, without guide {:?}; spokes {:?}",
+                    sec.o,
+                    walls.len(),
+                    odd,
+                    none,
+                    spokes.iter().map(|s| (s.1 * 100.0).round() / 100.0).collect::<Vec<_>>()
+                );
+            }
+        }
+        if debug && !captured {
+            eprintln!(
+                "[capture-debug] section at {:?}: {} candidate centre(s), none captures",
+                sec.o,
+                c.len()
+            );
         }
         out.push(Some(captured));
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A round pin head (r 1.82–1.85) with its neck block out along +x, in a Ø4.5 groove whose
+    /// 3.4 neck opens toward +x, across a channel whose far wall (45 mm off) a ray through the
+    /// neck still sees — measured on the real ramp's low groove.
+    type Spokes = Vec<([f64; 2], f64)>;
+
+    fn pin_in_keyhole(far_wall: bool) -> (Spokes, Vec<[f64; 2]>) {
+        let spoke_len = [
+            0.0, 9.04, 6.66, 4.48, 3.4, 2.76, 2.34, 2.05, 1.85, 1.82, 1.81, 1.82, 1.85, 1.82, 1.81,
+            1.82, 1.85, 1.82, 1.81, 1.82, 1.85, 1.82, 1.81, 1.82, 1.85, 1.82, 1.81, 1.82, 1.85,
+            1.82, 1.81, 1.82, 1.85, 1.82, 1.81, 1.82, 1.85, 1.82, 1.81, 1.82, 1.85, 1.82, 1.81,
+            1.82, 1.85, 1.82, 1.81, 1.82, 1.85, 1.82, 1.81, 1.82, 1.85, 1.82, 1.81, 1.82, 1.85,
+            2.05, 2.34, 2.76, 3.4, 4.48, 6.66, 40.81,
+        ];
+        let dir = |k: usize| {
+            let (s, c) = (std::f64::consts::TAU * k as f64 / 64.0).sin_cos();
+            [c, s]
+        };
+        let spokes = (0..64).map(|k| (dir(k), spoke_len[k])).collect();
+        let mut walls = Vec::new();
+        for k in 0..64 {
+            let d = dir(k);
+            let open = (1..=5).contains(&k) || (59..=63).contains(&k) || k == 0;
+            if k == 0 {
+                if far_wall {
+                    walls.push(scale2(d, 45.0));
+                }
+                continue;
+            }
+            if open {
+                continue;
+            }
+            // The neck's walls (y = ±1.7 out to x 6) where the ray meets them first, else
+            // the round.
+            let r = if d[0] > 0.0 && d[1].abs() > 1e-9 && (1.7 / d[1].abs()) * d[0] <= 6.0 {
+                (1.7 / d[1].abs()).max(2.25)
+            } else {
+                2.25
+            };
+            walls.push(scale2(d, r + GROOVE_MARGIN_MM));
+        }
+        (spokes, walls)
+    }
+
+    #[test]
+    fn a_far_wall_through_the_neck_does_not_hide_the_capture() {
+        let (spokes, walls) = pin_in_keyhole(false);
+        assert!(
+            groove::capture(&spokes, &walls).is_some(),
+            "the plain keyhole captures"
+        );
+        let (spokes, walls) = pin_in_keyhole(true);
+        // With the far wall the chain cannot keep turning across the neck.
+        assert!(groove::capture(&spokes, &walls).is_none());
+        // The near walls alone (as `capture_batched` retries): captured.
+        let mut d: Vec<f64> = walls.iter().map(|w| w[0].hypot(w[1])).collect();
+        d.sort_by(f64::total_cmp);
+        let cap = 4.0 * d[d.len() / 2];
+        let near: Vec<[f64; 2]> = walls
+            .iter()
+            .copied()
+            .filter(|w| w[0].hypot(w[1]) <= cap)
+            .collect();
+        assert!(near.len() < walls.len());
+        assert!(groove::capture(&spokes, &near).is_some());
+    }
 }

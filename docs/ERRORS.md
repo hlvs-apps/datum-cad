@@ -867,8 +867,9 @@ way; a stop met while its frame is still on the path holds it, one met
 only past the path's end is `INDETERMINATE`, none at all is this error (``part #1 can run off the
 end of its path: its `rail_along` on part #0 leaves it free to travel on along …``; the `LOOSE:` line
 reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path
-(exact rays in the path frame's section, every 25 mm of the range and on to the stop): a station
-without that certificate leaves the claim `INDETERMINATE`. A closed path has no end. **Fix:** an
+(exact rays in the path frame's sections — through the frame and through the carriage's material
+on the frame's +Z line — every 25 mm of the range and on to the stop): a station without that
+certificate leaves the claim `INDETERMINATE`. A closed path has no end. **Fix:** an
 end wall or a stop on the track, mounted after the carriage is threaded in.
 
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in

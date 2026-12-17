@@ -1876,17 +1876,28 @@ fn check_pairs(
     let mut touching: Vec<(usize, PairMotion, Vec<[Pt; 3]>)> = Vec::new();
     for (k, ((t, j), m)) in tasks.iter().zip(judged).zip(&meshes).enumerate() {
         let t_pair = std::time::Instant::now();
+        let probes0 = KERNEL_PROBES.load(std::sync::atomic::Ordering::Relaxed);
+        let micros0 = KERNEL_PROBE_MICROS.load(std::sync::atomic::Ordering::Relaxed);
         let r = resolve_pair(backend, t, m.as_ref(), j, &ctx, pose_at);
         if t_pair.elapsed().as_secs_f64() > 1.0 {
             crate::ride_assembly::note(
                 &format!(
-                    "    motion pair #{} / #{} ({})",
+                    "    motion pair #{} / #{} ({}; meshes {}; {} kernel probes, {:.1} s)",
                     t.i,
                     t.j,
                     match &r {
                         Resolved::Done(p) => format!("{:?}", p.status),
                         Resolved::Contacts(..) => "contacts".into(),
-                    }
+                    },
+                    match m {
+                        None => "none",
+                        Some(m) if m.within.is_some() => "solids only",
+                        Some(_) => "both",
+                    },
+                    KERNEL_PROBES.load(std::sync::atomic::Ordering::Relaxed) - probes0,
+                    (KERNEL_PROBE_MICROS.load(std::sync::atomic::Ordering::Relaxed) - micros0)
+                        as f64
+                        * 1e-6
                 ),
                 t_pair,
             );
@@ -2652,6 +2663,63 @@ struct KernelSide {
     /// The clip is still to be cut (at the first kernel probe).
     pending: bool,
     col: BBox,
+    /// A LONG sweep (its swept box too large to clip the still body to, `clip_box`): the
+    /// still body clipped per WINDOW of consecutive samples instead ([`sweep_windows`]),
+    /// each cut at its first kernel probe; a pose whose moving box lies inside a window's
+    /// box is probed against that window's clip.
+    windows: Vec<Window>,
+}
+
+/// One window of a long sweep's kernel side ([`KernelSide::windows`]).
+struct Window {
+    col: BBox,
+    /// `None`: not cut yet; `Some(None)`: could not be cut (the whole body is measured);
+    /// `Some(Some((clip, empty)))`.
+    clip: Option<Option<(Handle, bool)>>,
+}
+
+/// The windows of a long sweep ([`KernelSide::windows`]): consecutive samples of `t` grouped
+/// while their moving boxes stay within twice the moving body's own extent (plus the margin
+/// `m` all round), each window's box their union grown by `m`. Empty when that does not
+/// make the windows small against the still body.
+fn sweep_windows(t: &PairTask, m: f64) -> Vec<Window> {
+    let extent = |b: &BBox| (0..3).map(|k| b.max[k] - b.min[k]).fold(0.0, f64::max);
+    let limit = 2.0 * extent(&t.mbox) + 2.0 * m;
+    let vol = |b: &BBox| {
+        (0..3)
+            .map(|k| (b.max[k] - b.min[k]).max(0.0))
+            .product::<f64>()
+    };
+    let grow = |b: BBox| BBox {
+        min: b.min.map(|v| v - m),
+        max: b.max.map(|v| v + m),
+    };
+    let mut out: Vec<Window> = Vec::new();
+    let mut cur: Option<BBox> = None;
+    for r in t.rel.iter().flatten() {
+        let b = moved_box(&t.mbox, r);
+        cur = Some(match cur {
+            Some(u) if extent(&union_box(&u, &b)) <= limit => union_box(&u, &b),
+            Some(u) => {
+                out.push(Window {
+                    col: grow(u),
+                    clip: None,
+                });
+                b
+            }
+            None => b,
+        });
+    }
+    if let Some(u) = cur {
+        out.push(Window {
+            col: grow(u),
+            clip: None,
+        });
+    }
+    if out.len() < 2 || out.iter().any(|w| 2.0 * vol(&w.col) >= vol(&t.sbox)) {
+        return Vec::new();
+    }
+    out
 }
 
 impl KernelSide {
@@ -2673,7 +2741,58 @@ impl KernelSide {
                 self.clip = Some((c, self.col));
             }
         }
-        still_probes(backend, t, self.clip, rs, until_collision)
+        if self.windows.is_empty() {
+            return still_probes(backend, t, self.clip, rs, until_collision);
+        }
+        // A long sweep: each pose against the clip of the window its moving box lies inside
+        // (cut once); a window with nothing of the still body in it leaves the pose apart by
+        // its reach; a pose inside no window against the whole body.
+        let mut out: Vec<Option<Probe>> = vec![None; rs.len()];
+        type Group = (Option<(Handle, BBox)>, Vec<usize>);
+        let mut groups: Vec<Group> = Vec::new();
+        for (i, r) in rs.iter().enumerate() {
+            let mb = moved_box(&t.mbox, r);
+            let w = self
+                .windows
+                .iter()
+                .position(|w| clip_reach(&mb, &w.col) > 0.0);
+            let clip = match w {
+                None => None,
+                Some(w) => {
+                    let win = &mut self.windows[w];
+                    let col = win.col;
+                    match *win
+                        .clip
+                        .get_or_insert_with(|| clip_still(backend, t.s, &col))
+                    {
+                        Some((_, true)) => {
+                            let reach = clip_reach(&mb, &col);
+                            out[i] = Some(Probe::apart(reach, None));
+                            continue;
+                        }
+                        Some((c, false)) => Some((c, col)),
+                        None => None,
+                    }
+                }
+            };
+            match groups.iter_mut().find(|(c, _)| *c == clip) {
+                Some((_, v)) => v.push(i),
+                None => groups.push((clip, vec![i])),
+            }
+        }
+        for (clip, idx) in groups {
+            let poses: Vec<Transform> = idx.iter().map(|&i| rs[i]).collect();
+            // (Read in order by the caller: a group stops at its own first collision only
+            // when the caller reads that far, so each group is measured in full.)
+            for (i, p) in idx
+                .into_iter()
+                .zip(still_probes(backend, t, clip, &poses, false))
+            {
+                out[i] = p;
+            }
+        }
+        let _ = until_collision;
+        out
     }
 }
 
@@ -2810,6 +2929,11 @@ fn resolve_pair<B: GeometryBackend>(
         clip: None,
         pending: worth && judged.is_some() && !solids_only,
         col,
+        windows: if worth || solids_only {
+            Vec::new()
+        } else {
+            sweep_windows(t, 1.0 + t.slack.min(10.0))
+        },
     };
     if worth && (judged.is_none() || solids_only) {
         match clip_still(backend, t.s, &col) {
