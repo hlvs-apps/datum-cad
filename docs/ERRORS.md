@@ -4185,6 +4185,56 @@ Each UV interval of `trim_surface` needs increasing dimensionless bounds between
 and 1, inclusive. For nested trims, express the bounds as fractions of the current
 face's domain. A kernel failure to construct the bounded face also reports E0515.
 
+### Path frames — `E0520`–`E0524` (`path_length`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rack_along`; LANGUAGE.md *Path frames*)
+
+All of these fire at the call, in plain `datum check` (the frames are computed without the
+kernel), with the span on the call or the offending argument.
+
+### E0520 — a path range or station is unusable
+
+An arc length `s` off an open path (`on_path` needs `0 <= s <= path_length(path)`; only a
+closed path wraps), a range `[s0, s1]` that does not lie on the path (`0 <= s0 <= s1 <= length`;
+on a closed path `s1` at most one lap past `s0`), `trace_path` with `s1 <= s0` or a frame-fixed
+point that moves less than 0.001 mm, a non-positive `path_stations` pitch, a `sub_path` shorter
+than 0.001 mm, a `sub_path` / `rack_along` of an `arc_path` / `helix_path` (only a point path has
+stretches: build the arc with the angle you need), `sweep_sections` along a `sub_path`, or a
+`rack_along` tooth range longer than its closed loop. **Fix:** keep the arc lengths inside
+`[0, path_length(path)]`, give `s1 > s0` and a positive pitch, or use a point path.
+
+### E0521 — the path frame is undefined
+
+A path query needs the upright frame at every arc length it reads, and the frame is undefined
+where the path runs (within 1°) along the `up` in force, where a per-point `up` blend collapses,
+or at a cusp — the same conditions that make the sweep `E0495` / `E0496` at build time, found
+here at `datum check`. Also a `sub_path` sweep whose base path has such a defect (lowering).
+**Fix:** give `up` one direction per point that turns with the path (see `E0495`), or remove the
+cusp.
+
+### E0522 — a traced line stalls or needs too much
+
+`trace_path` / `path_stations` / `rack_along` follow the line of a frame-fixed point; it STALLS
+where the point sits on the axis the frame turns about (its speed drops below 1/1000 of the
+spine's: no spacing along it is defined), `path_stations` would return more than 10000 stations,
+a `trace_path` cannot follow the line within 0.001 mm with at most 10000 points, or the line's
+arc-length table needs more than 2 000 000 pieces. **Fix:** trace a point off that axis, use a
+larger pitch or a shorter range.
+
+### E0523 — a `rack_along` tooth parameter is unusable
+
+A non-positive module or face width, a negative backing, a pressure angle outside `(0°,
+32.14°)` (steeper flanks of the ISO 53 rack meet before the root: `π/4 − 1.25·tan α` must stay
+positive), a non-finite pitch point, or a zero tooth direction `(dx, dy)`. **Fix:** the
+`spur_gear` values the rack meshes with (e.g. `1.0mm, 20deg`), a positive width, a non-zero
+direction in the profile plane.
+
+### E0524 — the path is too tight for the rack
+
+`rack_along` sets each tooth gap in the moving frame at its station; in a bend too tight for the
+tooth form two neighbouring gaps leave less than `0.1 · module` of tooth between them (or
+overlap), or the band's section reaches past the centre of a bend (it would fold). The message
+names the arc length `s` and both gap stations. **Fix:** widen the bend there, use a smaller
+module, or put the pitch line (and the teeth) on the outside of the bend.
+
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
 
 | code | meaning | exit |

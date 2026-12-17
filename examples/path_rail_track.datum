@@ -1,0 +1,74 @@
+// path_rail_track.datum — a carriage on a curved, climbing track.
+//
+// The track's centre line is ONE `point_path`: 140 mm along +X, an S of 40 mm sideways and a
+// 30 mm climb at the same time. Everything that has to fit is built in the PATH FRAME of that
+// one path, so it fits by construction:
+//
+// - the channel and the guide groove in its floor are `sweep`s of their sections along it;
+// - the rack on the channel's left wall is `rack_along`: one band swept along the stretch it
+//   covers, its tooth gaps cut in one boolean, a tooth every π·module ALONG ITS OWN PITCH LINE
+//   (on the inside of a bend that line is shorter than the centre line), meshing with a
+//   `spur_gear(1.0mm, …, 20deg, …)` pinion;
+// - the carriage is modelled once, as if the path ran along +Z through the origin with +Y up and
+//   +X to the left of travel — the frame its sections are drawn in — and `on_path` sets it at
+//   any arc length `s` exactly where the swept channel is.
+//
+// `carriage_poses` shows the carriage at three stations (a picture of where it rides, not a
+// machine: a machine is an `assembly` of parts and connectors).
+
+fn main() {
+    process fdm;
+    emit track();
+    emit carriage_poses();
+}
+
+/// The smooth step 0 → 1 (zero slope and curvature at both ends).
+fn smooth(t: Dimensionless) -> Dimensionless {
+    return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+}
+
+/// The track's centre line: on the floor's top face, `up` kept vertical.
+fn rail_path() -> Path {
+    let n = 56;
+    return point_path([(140.0mm * i / n, 40.0mm * smooth(i / n), 30.0mm * smooth(i / n)) for i in 0..n + 1], (0, 0, 1));
+}
+
+/// The channel: a 4 mm floor 40 mm wide and two 6 mm walls 20 mm high (x to the left of travel,
+/// y up).
+fn channel() -> Profile {
+    return polygon_profile([
+        (-20.0mm, -4.0mm), (20.0mm, -4.0mm), (20.0mm, 20.0mm), (14.0mm, 20.0mm),
+        (14.0mm, 0.0mm), (-14.0mm, 0.0mm), (-14.0mm, 20.0mm), (-20.0mm, 20.0mm),
+    ]);
+}
+
+/// The guide groove in the floor (its top reaches above the floor: no shared face).
+fn groove() -> Profile {
+    return polygon_profile([(-2.0mm, -2.0mm), (2.0mm, -2.0mm), (2.0mm, 0.5mm), (-2.0mm, 0.5mm)]);
+}
+
+fn track() -> Solid {
+    let path = rail_path();
+    let channel = cut(sweep(channel(), path), sweep(groove(), path));
+    // The rack on the left wall (inner face x = 14): teeth pointing into the channel (-x), 6 mm
+    // face width centred 14 mm up the wall, the root line 1 mm in front of the wall face (x = 13,
+    // pitch line 1.25 mm further in). Its band reaches 3.25 mm behind the root, into the wall, so
+    // `fuse` welds it in. Keep the root line OFF the wall face: on it, the gaps' root faces would
+    // lie on the wall's swept face and the weld turns fragile.
+    let rack = rack_along(path, 1.0mm, 20deg, 6.0mm, (11.75mm, 14.0mm), (-1, 0), 8.0mm, path_length(path) - 8.0mm);
+    return fuse(channel, rack);
+}
+
+/// The carriage in the path frame: a block on the floor, clear of the rack's tips (x 10.75), and
+/// a tongue down into the groove.
+fn carriage() -> Solid {
+    let block = move(box(21.0mm, 9.0mm, 20.0mm), -12.0mm, 1.0mm, -10.0mm);
+    let tongue = move(box(3.0mm, 3.0mm, 10.0mm), -1.5mm, -1.5mm, -5.0mm);
+    return fuse(block, tongue);
+}
+
+fn carriage_poses() -> Solid {
+    let path = rail_path();
+    let poses = [on_path(carriage(), path, s) for s in [15.0mm, path_length(path) / 2.0, path_length(path) - 15.0mm]];
+    return union(..poses);
+}

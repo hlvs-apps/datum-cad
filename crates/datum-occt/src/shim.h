@@ -546,8 +546,11 @@ struct OcctCtx {
   // Multiple profiles spaced evenly in angle. A zero pitch denotes a circular arc.
   std::size_t analytic_sweep_sections(rust::Slice<const std::size_t> profiles,
                                       double radius, double angle, double pitch);
+  // `u_from` / `u_to`: sweep only that stretch of the spine parameter (NaN, NaN: the whole
+  // path) — the same curve and `up` field, an open tube capped at both ends.
   std::size_t sweep_point_path(rust::Slice<const std::size_t> profiles, rust::Slice<const double> path_pts,
-                               bool closed, rust::Slice<const double> up_dirs);
+                               bool closed, rust::Slice<const double> up_dirs, double u_from,
+                               double u_to);
 
   // SAMPLE the spine sweep_point_path fits for these points (W6 cross-check of the pure-Rust
   // route): [x, y, z, dx/du, dy/du, dz/du] at each spine parameter in `params` (chord length,

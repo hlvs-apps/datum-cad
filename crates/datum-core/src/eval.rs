@@ -55,6 +55,9 @@ mod outline;
 /// The default step budget for evaluation.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
 
+/// Frames a path query ([`crate::path_frame::Rail`]) may evaluate per step of fuel.
+const RAIL_WORK_PER_STEP: u64 = 32;
+
 /// The most elements one list comprehension may produce (`E0497` past it, checked
 /// BEFORE any element is built — a `[x for i in 0..10^12]` never allocates). Well
 /// below the fuel budget (each element costs at least one step), and 10× a point
@@ -1240,6 +1243,9 @@ struct Evaluator<'a> {
     uncalibrated_warned: std::collections::BTreeSet<(Option<usize>, u8, u64, u64)>,
     /// Emit W0486 once per polygon call site, even inside a loop of loft sections.
     polygon_warned: std::collections::BTreeSet<Span>,
+    /// The frames of every path a path query (`path_length`, `on_path`, …) read, built once
+    /// per path (its fuel paid once, per point) — [`crate::path_frame::Rail`].
+    rails: BTreeMap<PathId, std::sync::Arc<crate::path_frame::Rail>>,
 }
 
 /// What a printed thread without a clearance argument is built for (LANGUAGE.md §11.4): the
@@ -1347,6 +1353,7 @@ impl<'a> Evaluator<'a> {
             thread_rerun: None,
             uncalibrated_warned: std::collections::BTreeSet::new(),
             polygon_warned: std::collections::BTreeSet::new(),
+            rails: BTreeMap::new(),
         }
     }
 
@@ -6025,6 +6032,133 @@ impl<'a> Evaluator<'a> {
                 let id = geom_stub::sweep(&mut self.design, profile, path, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // --- Path frames (`crate::path_frame`) --------------------------------------
+            // The frame `sweep(profile, path)` seats a profile in at an arc length, read
+            // without the kernel: the path's length, a part placed in that frame, the line a
+            // frame-fixed point traces, stations spaced along that line, a sub-path, a rack.
+            "path_length" => {
+                let path = self.arg_path(name, argv, 0, span)?;
+                let rail = self.path_rail(name, path, argv[0].1)?;
+                self.spend(span)?;
+                Ok(Some(Value::Number(
+                    Quantity::new(rail.length(), crate::units::Dimension::Length),
+                    Sym::Untracked,
+                )))
+            }
+            "sub_path" => self.eval_sub_path(name, argv, span).map(Some),
+            "on_path" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let path = self.arg_path(name, argv, 1, span)?;
+                let s = self.arg_number(name, argv, 2, span)?.value;
+                let rail = self.path_rail(name, path, argv[1].1)?;
+                self.spend_n(2, span)?;
+                if !rail.accepts(s) {
+                    self.fatal(
+                        format!(
+                            "`on_path`: s = {s} mm lies outside the path (its arc length runs \
+                             from 0 to {:.4} mm; only a closed path wraps)",
+                            rail.length()
+                        ),
+                        argv[2].1,
+                        "E0520",
+                    );
+                    return Err(Abort);
+                }
+                let frame = match rail.frame(s) {
+                    Ok(f) => f,
+                    Err(e) => return Err(self.rail_fail(name, e, span)),
+                };
+                let mark = self.ir_mark();
+                let id = self.place_in_frame(solid, &frame, span);
+                self.bind_since(mark, Sym::Untracked, span);
+                Ok(Some(Value::Shape(id)))
+            }
+            "trace_path" => {
+                let path = self.arg_path(name, argv, 0, span)?;
+                let p = self.arg_length3(name, argv, 1, span)?;
+                let s0 = self.arg_number(name, argv, 2, span)?.value;
+                let s1 = self.arg_number(name, argv, 3, span)?.value;
+                let rail = self.path_rail(name, path, argv[0].1)?;
+                let (a, b) = self.path_range(name, &rail, s0, s1, argv[2].1.merge(argv[3].1))?;
+                if b <= a {
+                    self.fatal(
+                        format!("`trace_path` needs s1 > s0 (got [{s0}, {s1}] mm)"),
+                        argv[3].1,
+                        "E0520",
+                    );
+                    return Err(Abort);
+                }
+                let before = rail.work();
+                let traced = rail.trace(p, a, b);
+                self.charge_rail_work(&rail, before, span)?;
+                let spec = match traced {
+                    Ok(spec) => spec,
+                    Err(e) => return Err(self.rail_fail(name, e, span)),
+                };
+                // Every stored point and per-point `up` is paid for, as by `point_path`.
+                self.spend_n(1 + 2 * spec.points.len() as u64, span)?;
+                let mark = self.ir_mark();
+                let len = |v: f64| Quantity::new(v, crate::units::Dimension::Length);
+                let one = |v: f64| Quantity::new(v, crate::units::Dimension::Dimensionless);
+                let points = spec
+                    .points
+                    .iter()
+                    .map(|&(x, y, z)| (len(x), len(y), len(z)))
+                    .collect();
+                let ups = match &spec.up {
+                    crate::geom::PathUp::PerPoint(v) => v
+                        .iter()
+                        .map(|&(x, y, z)| (one(x), one(y), one(z)))
+                        .collect(),
+                    crate::geom::PathUp::Fixed((x, y, z)) => vec![(one(*x), one(*y), one(*z))],
+                };
+                let id = self.design.add_path(crate::ir::Path::Points {
+                    points,
+                    closed: false,
+                    up: crate::ir::PointPathUp::PerPoint(ups),
+                });
+                self.bind_since(mark, Sym::Untracked, span);
+                Ok(Some(Value::Path(id)))
+            }
+            "path_stations" => {
+                let path = self.arg_path(name, argv, 0, span)?;
+                let p = self.arg_length3(name, argv, 1, span)?;
+                let pitch = self.arg_number(name, argv, 2, span)?.value;
+                let s0 = self.arg_number(name, argv, 3, span)?.value;
+                let s1 = self.arg_number(name, argv, 4, span)?.value;
+                if !(pitch.is_finite() && pitch > 0.0) {
+                    self.fatal(
+                        format!("`path_stations` needs a positive pitch (got {pitch} mm)"),
+                        argv[2].1,
+                        "E0520",
+                    );
+                    return Err(Abort);
+                }
+                let rail = self.path_rail(name, path, argv[0].1)?;
+                let (a, b) = self.path_range(name, &rail, s0, s1, argv[3].1.merge(argv[4].1))?;
+                let before = rail.work();
+                let found = rail.stations(p, pitch, a, b);
+                self.charge_rail_work(&rail, before, span)?;
+                let stations = match found {
+                    Ok(v) => v,
+                    Err(e) => return Err(self.rail_fail(name, e, span)),
+                };
+                self.spend_n(1 + stations.len() as u64, span)?;
+                // In the caller's own coordinate: a loop's wrapped start shifted back.
+                let shift = s0 - a;
+                Ok(Some(Value::List(
+                    stations
+                        .into_iter()
+                        .map(|st| {
+                            Value::Number(
+                                Quantity::new(st + shift, crate::units::Dimension::Length),
+                                Sym::Untracked,
+                            )
+                        })
+                        .collect(),
+                )))
+            }
+            "rack_along" => self.eval_rack_along(name, argv, span).map(Some),
             "stitch" => {
                 let Some((Value::List(items), aspan)) = argv.first() else {
                     return self.bad_arg(
@@ -12148,6 +12282,365 @@ impl<'a> Evaluator<'a> {
             .position(|i| i.face.shape == shape && pred(&i.signature))
     }
 
+    // -- path frames ----------------------------------------------------------
+
+    /// The frames of `path` ([`crate::path_frame::Rail`]), built once per path: the first
+    /// query pays one step of fuel per stored point (and per-point `up`) of the spine it
+    /// reproduces; later ones are free. A path whose frames cannot exist is its E-code at
+    /// `span`.
+    fn path_rail(
+        &mut self,
+        fname: &str,
+        path: PathId,
+        span: Span,
+    ) -> EvalOut<std::sync::Arc<crate::path_frame::Rail>> {
+        if let Some(r) = self.rails.get(&path) {
+            return Ok(r.clone());
+        }
+        let cost = match self.design.paths.get(path.0) {
+            Some(crate::ir::Path::Points { points, up, .. }) => {
+                1 + points.len() as u64
+                    + match up {
+                        crate::ir::PointPathUp::Fixed(_) => 0,
+                        crate::ir::PointPathUp::PerPoint(v) => v.len() as u64,
+                    }
+            }
+            _ => 1,
+        };
+        self.spend_n(cost, span)?;
+        match crate::path_frame::Rail::from_design(&self.design, path) {
+            Ok(r) => {
+                let r = std::sync::Arc::new(r);
+                self.rails.insert(path, r.clone());
+                Ok(r)
+            }
+            Err(e) => Err(self.rail_fail(fname, e, span)),
+        }
+    }
+
+    /// Charge the work a path query did on `rail` since `before` ([`crate::path_frame::Rail::work`]):
+    /// one step of fuel per [`RAIL_WORK_PER_STEP`] frames, so many queries over a long path end
+    /// in `E0300`, never in an unbounded compile. (Each query's own work is capped by the
+    /// path-frame limits.)
+    fn charge_rail_work(
+        &mut self,
+        rail: &crate::path_frame::Rail,
+        before: u64,
+        span: Span,
+    ) -> EvalOut<()> {
+        self.spend_n(
+            rail.work().saturating_sub(before) / RAIL_WORK_PER_STEP,
+            span,
+        )
+    }
+
+    /// Report a [`crate::path_frame::RailError`] of builtin `fname` at `span`.
+    fn rail_fail(&mut self, fname: &str, e: crate::path_frame::RailError, span: Span) -> Abort {
+        use crate::path_frame::RailError as E;
+        let code = match &e {
+            E::Invalid { code, .. } => *code,
+            E::Frame { .. } => "E0521",
+            E::Stall { .. } | E::TooMany { .. } | E::TraceInaccurate { .. } => "E0522",
+        };
+        let hint = match &e {
+            E::Frame { .. } => {
+                " — the path's upright frame is undefined there: give `up` one direction per \
+                 point that turns with the path so the path never runs along it"
+            }
+            E::Stall { .. } => {
+                " — trace a point off the axis the frame turns about (another (x, y, z))"
+            }
+            E::TooMany { .. } => " — use a larger pitch or a shorter range",
+            _ => "",
+        };
+        self.fatal(format!("`{fname}`: {e}{hint}"), span, code);
+        Abort
+    }
+
+    /// The canonical arc-length range `[s0, s1]` of a path query on `rail` (see
+    /// [`crate::path_frame::Rail::normalize_range`]), or `E0520` at `span`.
+    fn path_range(
+        &mut self,
+        fname: &str,
+        rail: &crate::path_frame::Rail,
+        s0: f64,
+        s1: f64,
+        span: Span,
+    ) -> EvalOut<(f64, f64)> {
+        match rail.normalize_range(s0, s1) {
+            Some(r) => Ok(r),
+            None => {
+                let why = if rail.is_closed() {
+                    "on a closed path s1 must lie between s0 and s0 + one lap"
+                } else {
+                    "it must satisfy 0 <= s0 <= s1 <= the path's length"
+                };
+                self.fatal(
+                    format!(
+                        "`{fname}`: the range [{s0}, {s1}] mm does not lie on the path (arc \
+                         length {:.4} mm): {why}",
+                        rail.length()
+                    ),
+                    span,
+                    "E0520",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    /// `solid` rigidly placed in `frame` (its local frame onto the path frame): a `rotate`
+    /// then a `move` — ordinary IR.
+    fn place_in_frame(
+        &mut self,
+        solid: ShapeId,
+        frame: &crate::path_frame::PathFrame,
+        span: Span,
+    ) -> ShapeId {
+        use crate::units::Dimension as D;
+        let (axis, angle) = crate::path_frame::axis_angle(&frame.matrix());
+        let one = |v: f64| Quantity::new(v, D::Dimensionless);
+        let len = |v: f64| Quantity::new(v, D::Length);
+        let r = geom_stub::rotate_shape(
+            &mut self.design,
+            solid,
+            one(axis[0]),
+            one(axis[1]),
+            one(axis[2]),
+            Quantity::new(angle, D::Angle),
+            span,
+        );
+        let o = frame.origin;
+        geom_stub::translate_shape(&mut self.design, r, len(o[0]), len(o[1]), len(o[2]), span)
+    }
+
+    /// Argument `i` as a `(Length, Length, Length)` point, in mm.
+    fn arg_length3(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<[f64; 3]> {
+        let want = "a point (Length, Length, Length)";
+        match argv.get(i) {
+            Some((v, aspan)) => match triple(v) {
+                Some((x, y, z))
+                    if [x, y, z]
+                        .iter()
+                        .all(|q| q.dim == crate::units::Dimension::Length) =>
+                {
+                    Ok([x.value, y.value, z.value])
+                }
+                _ => {
+                    let found = v.kind_name();
+                    self.bad_arg(fname, i, want, found, *aspan)
+                }
+            },
+            None => self.bad_arg(fname, i, want, "nothing", span),
+        }
+    }
+
+    /// Argument `i` as a pair of numbers (`(Length, Length)` when `lengths`, else unit-less).
+    fn arg_pair(
+        &mut self,
+        fname: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        lengths: bool,
+        span: Span,
+    ) -> EvalOut<(f64, f64)> {
+        let want = if lengths {
+            "a point (Length, Length)"
+        } else {
+            "a direction (x, y) of plain numbers"
+        };
+        let ok = |q: &Quantity| {
+            if lengths {
+                q.dim == crate::units::Dimension::Length
+            } else {
+                q.dim.is_scalar_like()
+            }
+        };
+        match argv.get(i) {
+            Some((Value::Tuple(xs), aspan)) => match xs.as_slice() {
+                [Value::Number(x, _), Value::Number(y, _)] if ok(x) && ok(y) => {
+                    Ok((x.value, y.value))
+                }
+                _ => self.bad_arg(fname, i, want, "another tuple", *aspan),
+            },
+            Some((v, aspan)) => {
+                let found = v.kind_name();
+                self.bad_arg(fname, i, want, found, *aspan)
+            }
+            None => self.bad_arg(fname, i, want, "nothing", span),
+        }
+    }
+
+    /// `sub_path(path, from, to)`: the stretch of a point path's own spine — a
+    /// [`crate::ir::Path::Sub`] of the underlying point path (a sub-path of a sub-path
+    /// composes).
+    fn eval_sub_path(&mut self, name: &str, argv: &[(Value, Span)], span: Span) -> EvalOut<Value> {
+        let path = self.arg_path(name, argv, 0, span)?;
+        let from = self.arg_number(name, argv, 1, span)?.value;
+        let to = self.arg_number(name, argv, 2, span)?.value;
+        let (base, offset) = match self.design.paths.get(path.0) {
+            Some(crate::ir::Path::Points { .. }) => (path, 0.0),
+            Some(crate::ir::Path::Sub { base, from, .. }) => (*base, from.value),
+            _ => {
+                self.fatal(
+                    "`sub_path` takes a point path (`point_path` / `closed_point_path`, or a \
+                     sub_path of one): an arc or helix has no stretch of its own — build it \
+                     with the angle or turns you need",
+                    argv[0].1,
+                    "E0520",
+                );
+                return Err(Abort);
+            }
+        };
+        let rail = self.path_rail(name, path, argv[0].1)?;
+        let (a, b) = self.path_range(name, &rail, from, to, argv[1].1.merge(argv[2].1))?;
+        if b - a <= 1e-3 {
+            self.fatal(
+                format!("`sub_path` needs a stretch longer than 0.001 mm (got [{from}, {to}] mm)"),
+                argv[2].1,
+                "E0520",
+            );
+            return Err(Abort);
+        }
+        self.spend(span)?;
+        let len = |v: f64| Quantity::new(v, crate::units::Dimension::Length);
+        let mark = self.ir_mark();
+        let id = self.design.add_path(crate::ir::Path::Sub {
+            base,
+            from: len(offset + a),
+            to: len(offset + b),
+        });
+        self.bind_since(mark, Sym::Untracked, span);
+        Ok(Value::Path(id))
+    }
+
+    /// `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1
+    /// [, backing])`: one swept band with every tooth GAP cut from it in a single boolean
+    /// ([`crate::path_frame::rack_layout`]) — ordinary IR (a `sub_path` sweep, a gap prism
+    /// placed per gap, their `union`, one `cut`).
+    fn eval_rack_along(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        use crate::path_frame::{rack_layout, RackError, RackSpec};
+        use crate::units::Dimension as D;
+        let path = self.arg_path(name, argv, 0, span)?;
+        let module = self.arg_number(name, argv, 1, span)?.value;
+        let pressure_angle = self.arg_number(name, argv, 2, span)?.value;
+        let width = self.arg_number(name, argv, 3, span)?.value;
+        let pitch_point = self.arg_pair(name, argv, 4, true, span)?;
+        let dir = self.arg_pair(name, argv, 5, false, span)?;
+        let s0 = self.arg_number(name, argv, 6, span)?.value;
+        let s1 = self.arg_number(name, argv, 7, span)?.value;
+        let backing = if argv.len() > 8 {
+            self.arg_number(name, argv, 8, span)?.value
+        } else {
+            1.25 * module + 2.0
+        };
+        let (base, offset) = match self.design.paths.get(path.0) {
+            Some(crate::ir::Path::Points { .. }) => (path, 0.0),
+            Some(crate::ir::Path::Sub { base, from, .. }) => (*base, from.value),
+            _ => {
+                self.fatal(
+                    "`rack_along` needs a point path (`point_path` / `closed_point_path`, or a \
+                     sub_path of one): its band is swept along a stretch of the path",
+                    argv[0].1,
+                    "E0520",
+                );
+                return Err(Abort);
+            }
+        };
+        let rail = self.path_rail(name, path, argv[0].1)?;
+        let spec = RackSpec {
+            module,
+            pressure_angle,
+            width,
+            pitch_point,
+            dir,
+            s0,
+            s1,
+            backing,
+        };
+        let before = rail.work();
+        let laid = rack_layout(&rail, &spec);
+        self.charge_rail_work(&rail, before, span)?;
+        let layout = match laid {
+            Ok(l) => l,
+            Err(RackError::Spec(m)) => {
+                self.fatal(format!("`rack_along`: {m}"), span, "E0523");
+                return Err(Abort);
+            }
+            Err(RackError::Range(m)) => {
+                self.fatal(
+                    format!("`rack_along`: {m}"),
+                    argv[6].1.merge(argv[7].1),
+                    "E0520",
+                );
+                return Err(Abort);
+            }
+            Err(RackError::Rail(e)) => return Err(self.rail_fail(name, e, span)),
+            Err(RackError::TooTight { s, why }) => {
+                self.fatal(
+                    format!(
+                        "`rack_along`: the path is too tight for the tooth form at s = {s:.4} mm: \
+                         {why} — widen the bend there, use a smaller module, or move the pitch \
+                         line to the outside of the bend"
+                    ),
+                    span,
+                    "E0524",
+                );
+                return Err(Abort);
+            }
+        };
+        // A few steps per gap (its placement and the union cell), one per tooth.
+        self.spend_n(
+            8 + 3 * layout.gaps.len() as u64 + layout.teeth.len() as u64,
+            span,
+        )?;
+        let mark = self.ir_mark();
+        let len = |v: f64| Quantity::new(v, D::Length);
+        let band_profile = geom_stub::polygon_profile(
+            &mut self.design,
+            layout.band.iter().map(|&(x, y)| (len(x), len(y))).collect(),
+        );
+        let band_path = self.design.add_path(crate::ir::Path::Sub {
+            base,
+            from: len(offset + layout.band_from),
+            to: len(offset + layout.band_to),
+        });
+        let band = geom_stub::sweep(&mut self.design, band_profile, band_path, span);
+        let gap_profile = geom_stub::polygon_profile(
+            &mut self.design,
+            layout
+                .gap_outline
+                .iter()
+                .map(|&(x, y)| (len(x), len(y)))
+                .collect(),
+        );
+        let axis = geom_stub::datum_z(&mut self.design, span);
+        let (z0, z1) = layout.gap_z;
+        let prism = geom_stub::extrude(&mut self.design, gap_profile, len(z1 - z0), axis, span);
+        let prism =
+            geom_stub::translate_shape(&mut self.design, prism, len(0.0), len(0.0), len(z0), span);
+        let gaps: Vec<ShapeId> = layout
+            .gaps
+            .iter()
+            .map(|f| self.place_in_frame(prism, f, span))
+            .collect();
+        let tool = geom_stub::union(&mut self.design, &gaps, span);
+        let id = geom_stub::cut(&mut self.design, band, tool, span);
+        self.bind_since(mark, Sym::Untracked, span);
+        Ok(Value::Shape(id))
+    }
+
     fn arg_number(
         &mut self,
         fname: &str,
@@ -14122,6 +14615,12 @@ fn is_builtin(name: &str) -> bool {
             | "sphere"
             | "sweep"
             | "sweep_sections"
+            | "path_length"
+            | "sub_path"
+            | "on_path"
+            | "trace_path"
+            | "path_stations"
+            | "rack_along"
             | "loft"
             | "stitch"
             | "thicken"

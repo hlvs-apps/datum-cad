@@ -426,6 +426,8 @@ mod ffi {
             path_pts: &[f64],
             closed: bool,
             up_dirs: &[f64],
+            u_from: f64,
+            u_to: f64,
         ) -> Result<usize>;
         // The spine sweep_point_path fits (W6 cross-check): [x, y, z, dx, dy, dz] per param.
         fn sample_point_path_spine(
@@ -1554,6 +1556,18 @@ impl OcctBackend {
     }
 
     fn point_sweep(&mut self, profiles: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
+        self.point_sweep_range(profiles, path, f64::NAN, f64::NAN)
+    }
+
+    /// [`Self::point_sweep`] over the spine-parameter stretch `[u_from, u_to]` (NaN, NaN:
+    /// the whole path).
+    fn point_sweep_range(
+        &mut self,
+        profiles: &[Handle],
+        path: &PointPathSpec,
+        u_from: f64,
+        u_to: f64,
+    ) -> GeometryResult<Handle> {
         validate_point_path(path)
             .map_err(|d| GeometryError::new(format!("sweep_point_path: {d}")))?;
         let mut flat = Vec::with_capacity(path.points.len() * 3);
@@ -1568,7 +1582,7 @@ impl OcctBackend {
         let ids: Vec<_> = profiles.iter().map(|h| h.0).collect();
         self.ctx
             .pin_mut()
-            .sweep_point_path(&ids, &flat, path.closed, &ups)
+            .sweep_point_path(&ids, &flat, path.closed, &ups, u_from, u_to)
             .map(Handle)
             .map_err(err)
     }
@@ -3525,6 +3539,21 @@ impl GeometryBackend for OcctBackend {
         path: &PointPathSpec,
     ) -> GeometryResult<Handle> {
         self.point_sweep(&[profile], path)
+    }
+
+    fn sweep_point_path_range(
+        &mut self,
+        profile: Handle,
+        path: &PointPathSpec,
+        u_from: f64,
+        u_to: f64,
+    ) -> GeometryResult<Handle> {
+        if !(u_from.is_finite() && u_to.is_finite() && u_to > u_from) {
+            return Err(GeometryError::new(
+                "sweep_point_path: the stretch to sweep is empty or not finite",
+            ));
+        }
+        self.point_sweep_range(&[profile], path, u_from, u_to)
     }
 
     fn analytic_sweep_sections(

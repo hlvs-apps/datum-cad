@@ -4115,6 +4115,38 @@ fn builtin(name: &str) -> Option<Builtin> {
         // (E0440), or a kernel build failure — a self-intersecting sweep — (E0443) is
         // rejected at geometry lowering.
         "sweep" => b(vec![Type::Profile, Type::Path], Type::Solid),
+        // --- Path frames (`path_frame.rs`): the frame `sweep` seats a profile in at arc
+        // length `s`. Ranges off the path / a bad pitch are the evaluator's E0520, an
+        // undefined frame E0521, a stalling locus or a cap E0522, rack parameters E0523, a
+        // curve too tight for the rack E0524.
+        "path_length" => b(vec![Type::Path], Type::length()),
+        "sub_path" => b(vec![Type::Path, length(), length()], Type::Path),
+        "on_path" => b(vec![Type::Solid, Type::Path, length()], Type::Solid),
+        "trace_path" => b(
+            vec![Type::Path, point3_type(), length(), length()],
+            Type::Path,
+        ),
+        "path_stations" => b(
+            vec![Type::Path, point3_type(), length(), length(), length()],
+            Type::List(Box::new(length())),
+        ),
+        "rack_along" => Builtin {
+            required: Some(8),
+            ..b(
+                vec![
+                    Type::Path,
+                    length(),
+                    Type::angle(),
+                    length(),
+                    Type::Tuple(vec![length(), length()]),
+                    Type::Tuple(vec![Type::dimensionless(), Type::dimensionless()]),
+                    length(),
+                    length(),
+                    length(),
+                ],
+                Type::Solid,
+            )
+        },
         "sweep_sections" => b(
             vec![Type::List(Box::new(Type::Profile)), Type::Path],
             Type::Solid,
@@ -4364,6 +4396,11 @@ fn builtin(name: &str) -> Option<Builtin> {
         "standard_gravity" => b(vec![], Type::Scalar(crate::units::ACCELERATION)),
         _ => return None,
     })
+}
+
+/// `(Length, Length, Length)` — one point (a frame-local point of a path query).
+fn point3_type() -> Type {
+    Type::Tuple(vec![Type::length(), Type::length(), Type::length()])
 }
 
 /// `[(Length, Length, Length)]` — a point path's spine points.

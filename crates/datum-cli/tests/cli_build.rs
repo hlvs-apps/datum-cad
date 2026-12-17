@@ -1171,6 +1171,34 @@ fn build_sweep_pipe_to_step_exits_zero_and_writes_valid_header() {
 }
 
 #[test]
+fn export_path_rail_track_writes_the_track_and_the_carriage_poses() {
+    // The path-frame builtins end to end: a channel and groove swept along a climbing S, a
+    // `rack_along` welded into its wall, the carriage set with `on_path` at three stations.
+    let dir = unique_tmp("datum_cli_path_rail_track", "d");
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([
+            "export",
+            &example("path_rail_track.datum"),
+            "-o",
+            dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run datum export");
+    assert!(
+        out.status.success(),
+        "datum export of path_rail_track should exit 0:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let step = std::fs::read_to_string(dir.join("track.step")).expect("track.step written");
+    assert!(step.contains("ISO-10303-21"));
+    for f in ["track.stl", "poses_1.step", "poses_2.step", "poses_3.step"] {
+        assert!(dir.join(f).is_file(), "{f} written");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn build_loft_transition_to_step_exits_zero_and_writes_valid_header() {
     // The `loft` builder, end to end through the CLI: the square-to-round transition
     // example must export a valid ISO-10303-21 STEP and exit 0.

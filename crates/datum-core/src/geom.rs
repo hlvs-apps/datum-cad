@@ -2059,6 +2059,27 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// [`sweep_point_path`](Self::sweep_point_path) over only the stretch `[u_from, u_to]`
+    /// of the spine PARAMETER (the chord-length parameter of [`PointPathSpec`]'s spine; on a
+    /// closed loop `u_from` in `[0, U)` and `u_to` up to one lap past it, crossing the seam).
+    /// The SAME spine and `up` field as the whole sweep — the stretch of the very curve, not
+    /// a re-fitted one — so every section sits in exactly the frame the whole sweep gives it
+    /// there; the stretch is an OPEN tube capped at both ends. The `sub_path` sweep (and
+    /// `rack_along`'s band). Errors as [`sweep_point_path`](Self::sweep_point_path), plus a
+    /// range outside the spine or `u_to <= u_from`. The default errors.
+    fn sweep_point_path_range(
+        &mut self,
+        _profile: Handle,
+        _path: &PointPathSpec,
+        _u_from: f64,
+        _u_to: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not sweep along point-path stretches (sweep_point_path_range \
+             unimplemented)",
+        ))
+    }
+
     /// Sweep sections at equally spaced angles on an analytic arc or helix.
     fn analytic_sweep_sections(
         &mut self,
@@ -3759,6 +3780,30 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
+    fn sweep_point_path_range(
+        &mut self,
+        profile: Handle,
+        path: &PointPathSpec,
+        u_from: f64,
+        u_to: f64,
+    ) -> GeometryResult<Handle> {
+        self.require(profile)?;
+        validate_point_path(path).map_err(|d| {
+            GeometryError::new(format!("stub backend: sweep_point_path_range: {d}"))
+        })?;
+        if !(u_from.is_finite() && u_to.is_finite() && u_to > u_from) {
+            return Err(GeometryError::new(
+                "stub backend: sweep_point_path_range: an empty or non-finite range",
+            ));
+        }
+        // A stretch is an open tube whatever the base.
+        Ok(self.push(StubNode::PointPathSweep {
+            inner: profile,
+            path_points: path.points.len(),
+            closed: false,
+        }))
+    }
+
     fn stitch(&mut self, faces: &[Handle]) -> GeometryResult<Handle> {
         for &face in faces {
             self.require(face)?;
@@ -5184,6 +5229,12 @@ fn path_wire(path: &crate::ir::Path, span: Span) -> Result<PathSpec, Diagnostic>
             span,
         )
         .with_code("E0440")),
+        Path::Sub { .. } => Err(Diagnostic::error(
+            "a sub_path can only be swept with `sweep` (one profile along it), not with \
+             `sweep_sections`",
+            span,
+        )
+        .with_code("E0520")),
         Path::Helix {
             radius,
             pitch,
@@ -8289,6 +8340,33 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             // A W3 POINT path is swept upright along its authored spine by the
             // backend's `sweep_point_path` (validation E0494, kernel failures
             // E0495/E0496/E0443 — see `crate::modeling`).
+            // A `sub_path`: the stretch of its base point path's own spine between two arc
+            // lengths, mapped to spine parameters by the kernel-exact route.
+            if let crate::ir::Path::Sub { base, from, to } = path {
+                let Some(crate::ir::Path::Points { points, closed, up }) = design.paths.get(base.0)
+                else {
+                    return Err(Diagnostic::error(
+                        "internal error: a sub_path whose base is not a point path",
+                        span,
+                    )
+                    .with_code("E0440"));
+                };
+                let spec = crate::modeling::point_path_spec(points, *closed, up);
+                crate::modeling::check_point_path("sub_path", &spec, span)?;
+                let route = crate::route::Route::from_point_path(&spec).map_err(|e| {
+                    Diagnostic::error(
+                        format!("cannot sweep the profile along the sub_path: {e}"),
+                        span,
+                    )
+                    .with_code("E0521")
+                })?;
+                let (u0, u1) = (route.param_at_arc(from.value), route.param_at_arc(to.value));
+                let face = self.profile_face(profile_id, span, "the sweep profile face")?;
+                return self
+                    .backend
+                    .sweep_point_path_range(face, &spec, u0, u1)
+                    .map_err(|e| crate::modeling::point_path_kernel_error(e, span));
+            }
             if let crate::ir::Path::Points { points, closed, up } = path {
                 let builder = if *closed {
                     "closed_point_path"

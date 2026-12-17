@@ -459,6 +459,12 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `sweep(profile: Profile, path: Path)` | `Solid` | `sweep(circle_profile(10.0mm), arc_path(30.0mm, 90deg))` — **drag** a 2D `profile` along a curved `path` (a pipe/elbow/spring). A degenerate profile → `E0439`; a degenerate path → `E0440`; a self-intersecting sweep (the path bends tighter than the section) → `E0443` |
 | `trim_surface(s: Surface, u_min, u_max, v_min, v_max)` | `Surface` | `trim_surface(s, 0.25, 0.75, 0, 1)` keeps the middle half in U over the full V range. Bounds are dimensionless fractions of the input surface's UV domain. Each interval must satisfy `0 <= min < max <= 1` (E0515). |
 | `sweep_sections(profiles: [Profile], path: Path)` | `Solid` | `sweep_sections([circle_profile(6mm), circle_profile(12mm)], arc_path(30mm,90deg))` builds a widening elbow. Give one profile per point of a point path, or 2–256 at equal angular intervals on an arc/helix. Closed paths wrap back to the first section. |
+| `path_length(path: Path)` | `Length` | the spine's arc length `L`; every path query below measures `s` along it, `0` at the start |
+| `sub_path(path: Path, from: Length, to: Length)` | `Path` | the stretch `from..to` of a POINT path — the same spine and `up` (not a re-fit), so `sweep` along it is exactly that stretch of the whole sweep. Arc/helix or a range off the path → `E0520` |
+| `on_path(solid: Solid, path: Path, s: Length)` | `Solid` | `solid` (modelled as if the path ran along `+Z` through the origin, `+Y` up, `+X` left) set EXACTLY into the frame `sweep` gives a profile at `s` — it fits what is swept along the path. Off an open path → `E0520`; no upright frame → `E0521` |
+| `trace_path(path: Path, (x, y, z), s0: Length, s1: Length)` | `Path` | the line the frame-fixed point traces (within 0.001 mm), per-point `up` = the frame's `+Y`: sweep a rail or groove beside the track along it |
+| `path_stations(path: Path, (x, y, z), pitch: Length, s0: Length, s1: Length)` | `[Length]` | the `s` at which that point has moved `k · pitch` along ITS OWN line (inside of a bend: shorter than the spine) — spacing cleats, sleepers, teeth |
+| `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1[, backing])` | `Solid` | a rack meshing with `spur_gear(module, …, pressure_angle, …)`: pitch line = the line of `(x, y, 0)`, teeth along `(dx, dy)`, a tooth centred at `s0` and one per `π·module` of pitch line to `s1`; ONE swept band with all gaps cut in one boolean. Too tight a bend → `E0524` at that `s` |
 | `loft(profiles: [Profile], height: Length, axis: Axis)` | `Solid` | `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())` — **blend** between 2+ `profiles` placed evenly along `axis` (`+Z`) over `height` (a square-to-round transition). Fewer than 2 (or more than 256) profiles → `E0442`; height **positive** else `E0441`; incompatible sections → `E0443` |
 | `stitch(patches: [Surface])` | `Solid` | Sew 2–256 patch faces into one closed solid. Share the boundary curves along a seam. A missing side, duplicate patch, or disconnected shell fails with `E0513`. |
 | `thicken(patch: Surface, distance: Length)` | `Solid` | Offset one patch along its normal and close the sides. A negative length offsets the opposite way. A zero distance or failed solid is `E0514`. |
@@ -1309,6 +1315,49 @@ Use `datum simulate --motion` to inspect the certified clearance between the lin
 fixed structure. A bound below 0.0002 mm gives `W0750` and exit 3. To write geometry
 with an indeterminate verdict, pass `--allow-indeterminate`. The command still exits 3.
 
+### 6.12a A carriage on a curved track — sweep the guide, place the carriage with `on_path`, `rack_along` for the rack
+
+When a carriage rides a 3D path (it climbs and turns at once), build EVERYTHING in the path's own
+frame from ONE `point_path`, never by hand (no finite-difference frames, no arc-length searches, no
+teeth fused one by one): sweep the channel / guide along the path, model the carriage once as if
+the path ran along `+Z` through the origin (`+Y` up, `+X` to the left of travel — the frame its
+sections are drawn in) and set it at any `s` with `on_path`; it sits exactly where the sweep is.
+The rack is `rack_along`: one band swept along the stretch it covers with every tooth gap cut in a
+single boolean, a tooth every `π·module` along its OWN pitch line. Keep its root line off the wall
+face (let the band stand a little proud and reach back into the wall), then `fuse` it in. The full
+program is `examples/path_rail_track.datum`:
+
+```datum
+fn main() {
+    process fdm;
+    emit track();
+}
+
+fn smooth(t: Dimensionless) -> Dimensionless {
+    return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+}
+
+fn track() -> Solid {
+    // 140 mm along +X, an S of 40 mm sideways and a 30 mm climb at once; `up` kept vertical
+    let n = 56;
+    let path = point_path([(140.0mm * i / n, 40.0mm * smooth(i / n), 30.0mm * smooth(i / n)) for i in 0..n + 1], (0, 0, 1));
+    let channel = polygon_profile([
+        (-20.0mm, -4.0mm), (20.0mm, -4.0mm), (20.0mm, 20.0mm), (14.0mm, 20.0mm),
+        (14.0mm, 0.0mm), (-14.0mm, 0.0mm), (-14.0mm, 20.0mm), (-20.0mm, 20.0mm),
+    ]);
+    // the rack on the left wall (face x = 14): root 1 mm in front of it, teeth toward -x
+    let rack = rack_along(path, 1.0mm, 20deg, 6.0mm, (11.75mm, 14.0mm), (-1, 0), 8.0mm, path_length(path) - 8.0mm);
+    // a stop block every 25 mm along the right wall's top edge line
+    let stops = [on_path(move(box(4.0mm, 3.0mm, 2.0mm), -18.0mm, 20.0mm, -1.0mm), path, s) for s in path_stations(path, (-16.0mm, 20.0mm, 0.0mm), 25.0mm, 10.0mm, 130.0mm)];
+    return union(fuse(sweep(channel, path), rack), ..stops);
+}
+```
+
+`trace_path(path, (x, y, z), s0, s1)` gives the line a carriage point runs along (to sweep a rail
+or groove for a pin that sits off the centre line), `sub_path` a stretch of the path to sweep a
+guide over part of it. A part placed with `on_path` at several `s` is still ONE part's geometry:
+a carriage that MOVES is its own part in an `assembly` (§6.13).
+
 ### 6.13 A machine is an ASSEMBLY — never solids moved into place and `union`ed
 
 A machine (a mechanism, a frame with screwed parts, anything that is MOUNTED) is written as
@@ -1807,7 +1856,11 @@ warning `W0491` (never fatal) a `cut_opt` whose tool missed the base. W3 modelin
 `E0492` a non-positive `sphere` diameter, `E0493` a `revolve(profile, …)` whose profile
 crosses its axis, `E0494` a degenerate `point_path`, `E0495` a point-path sweep running
 along `up` (give one `up` per point), `E0496` a point-path sweep that folds or
-self-intersects, `E0497` a list comprehension past 100000 elements. Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+self-intersects, `E0497` a list comprehension past 100000 elements. Path frames (§6.12a, all at
+`datum check`): `E0520` an arc length / range off the path (or a `sub_path` / `rack_along` of an
+arc or helix), `E0521` no upright frame there, `E0522` a traced line that stalls or needs too
+many points / stations, `E0523` a bad `rack_along` tooth parameter, `E0524` a curve too tight for
+the rack (names the `s`). Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
 
 Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/pattern),
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame

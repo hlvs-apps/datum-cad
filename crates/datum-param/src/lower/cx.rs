@@ -995,8 +995,14 @@ pub fn subtree_objects(design: &Design, root: ShapeId) -> BTreeSet<IrObject> {
             profiles.push(*base);
         }
     }
-    for p in paths {
-        out.insert(IrObject::Path(p));
+    while let Some(p) = paths.pop() {
+        if !out.insert(IrObject::Path(p)) {
+            continue;
+        }
+        // A `sub_path` reads its base path's numbers too.
+        if let Some(datum_core::ir::Path::Sub { base, .. }) = design.paths.get(p.0) {
+            paths.push(*base);
+        }
     }
     out
 }

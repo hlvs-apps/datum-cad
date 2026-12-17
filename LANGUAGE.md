@@ -1410,6 +1410,12 @@ All take **positional arguments only**.
 | `closed_point_path(points, up)` | `([(Length, Length, Length)], (n, n, n) \| [(n, n, n)])` | `Path` |
 | `sweep(profile, path)` | `(Profile, Path)` | `Solid` |
 | `sweep_sections(profiles, path)` | `([Profile], Path)` | `Solid` |
+| `path_length(path)` | `(Path)` | `Length` |
+| `sub_path(path, from, to)` | `(Path, Length, Length)` | `Path` |
+| `on_path(solid, path, s)` | `(Solid, Path, Length)` | `Solid` |
+| `trace_path(path, (x, y, z), s0, s1)` | `(Path, (Length, Length, Length), Length, Length)` | `Path` |
+| `path_stations(path, (x, y, z), pitch, s0, s1)` | `(Path, (Length, Length, Length), Length, Length, Length)` | `[Length]` |
+| `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1[, backing])` | `(Path, Length, Angle, Length, (Length, Length), (n, n), Length, Length[, Length])` | `Solid` |
 | `loft_sections(sections)` | `([(Profile, (Length, Length, Length), (Angle, Angle, Angle))])` | `Solid` |
 | `loft(profiles, height, axis)` | `([Profile], Length, Axis)` | `Solid` |
 | `linear_pattern(solid, count, spacing, axis)` | `(Solid, Count, Length, Axis)` | `Solid` |
@@ -1757,6 +1763,72 @@ holds); see the tag catalog in §8.3.
         let pts = [(60.0mm * cos(i * 360deg / n), 30.0mm * sin(i * 360deg / n), 0.0mm) for i in 0..n];
         return sweep(rounded_rect_profile(8.0mm, 4.0mm, 1.0mm), closed_point_path(pts, (0, 0, 1)));
     }
+    ```
+- **Path frames** — placing parts ALONG a path so they fit what is swept along it. The **path
+  frame** at arc length `s` (mm along the spine, `0` at its start) is EXACTLY the frame `sweep`
+  seats a profile in there: on a point path its origin is on the spine, local `+Z` along the
+  tangent, local `+Y` along the `up` in force there (minus its along-path part), local `+X =
+  Y × Z`; on an `arc_path` the same (the section turns about the arc's `+Y` axis); on a
+  `helix_path` the helix's axial section (local `+X` radially out, `+Y` along the axis). A part
+  placed in it coincides with a sweep of the same section at that `s` (measured: the swept wall
+  lies within the kernel's 1e-4 mm sweep tolerance of the frame-placed section,
+  `datum-occt/tests/path_frame.rs`), so a carriage placed with `on_path` fits the guide swept
+  along the same path by construction. Computed WITHOUT the kernel (the same spine and `up`
+  blend as the sweep), so these work in `datum check`. A query outside the path is `E0520`, a
+  path whose upright frame is undefined there `E0521`.
+  - `path_length(path) -> Length` — the spine's arc length (point paths: within 1e-7 mm).
+  - `sub_path(path, from, to) -> Path` — the stretch `from ≤ s ≤ to` of a POINT path: the SAME
+    spine and `up` field (not a re-fitted curve), so `sweep(profile, sub_path(p, a, b))` is
+    exactly that stretch of `sweep(profile, p)` (capped at both ends) and its frames are the
+    base's (its own `s` starts at `0` at `from`). On a closed path `from` wraps and `to` may run
+    up to one lap past it, across the seam. An arc / helix (build the angle or turns you need),
+    a range off the path or shorter than 0.001 mm is `E0520`. Sweep it with `sweep` only
+    (`sweep_sections` along it is `E0520`).
+  - `on_path(solid, path, s) -> Solid` — `solid` rigidly placed with ITS OWN frame (origin, `X`,
+    `Y`, `Z`) onto the path frame at `s`: build the part as if the path ran along `+Z` through the
+    origin with `+Y` up, and `on_path` puts it there (a `rotate` + `move`). An open path needs `0
+    ≤ s ≤ path_length(path)` (`E0520`); a closed one wraps any `s`.
+  - `trace_path(path, (x, y, z), s0, s1) -> Path` — the line the frame-fixed point `(x, y, z)`
+    (`x`, `y` in the profile plane, `z` along the tangent) traces as the frame runs from `s0` to
+    `s1`, as an open point path through points ON that line, dense enough (at most 10000 points)
+    that its spline stays within 0.001 mm of the true line. Its per-point `up` is the moving
+    frame's `+Y`, so a profile swept along it stays upright the same way (a rail, a groove or a
+    cable run beside the track). A point the frame turns about (its line stalls) or a line that
+    needs more than 10000 points is `E0522`.
+  - `path_stations(path, (x, y, z), pitch, s0, s1) -> [Length]` — the spine arc lengths `s_k`,
+    from `s_0 = s0` up to `s1`, at which the frame-fixed point has advanced EXACTLY `k · pitch`
+    along its own line (its true arc length — not the chord, not the spine length): on a curve a
+    point on the inside of the bend runs shorter than the spine, on the outside longer. Space
+    teeth, cleats or sleepers by what actually meshes: `[on_path(cleat, p, s) for s in
+    path_stations(p, (0mm, 12mm, 0mm), 25mm, 0mm, path_length(p))]`. A non-positive pitch is
+    `E0520`; more than 10000 stations or a stalling line `E0522`. FUEL: one step per station (per
+    stored point of a `trace_path`), plus one per 32 frames a query evaluates (about one more per
+    station); the first query of a path pays one step per point of it (its frames are built
+    once per path). A `rack_along` costs about ten steps per tooth, an `on_path` a few.
+  - `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1[, backing]) ->
+    Solid` — a toothed rack along the path that meshes with `spur_gear(module, teeth,
+    pressure_angle, width)` (the same ISO 53 basic rack: addendum `module`, dedendum `1.25 ·
+    module`, tooth thickness `π · module / 2` on the pitch line, flanks at the pressure angle,
+    no backlash). Its PITCH LINE is the line of the frame-fixed point `(x, y, 0)`; its teeth point
+    along the profile-plane direction `(dx, dy)` and its face `width` runs across it (the
+    in-plane perpendicular). A tooth is centred at `s0`, the next ones at
+    `path_stations(path, (x, y, 0mm), π · module, s0, s1)`, each tooth and gap set in the moving
+    frame at its station. Built ROBUSTLY: one band (from `backing` behind the root line to the
+    tip line, default `1.25 · module + 2mm`) swept along the `sub_path` the rack covers — from
+    the middle of the gap before the first tooth to the middle of the gap after the last (an open
+    path's end cuts it short; that end gap is carried straight on) — and every tooth GAP cut
+    from it in ONE boolean (disjoint gap prisms reaching past the tip line and both width faces,
+    so no face is coplanar). Fuse the band into a wall it sits in. A point path (or a `sub_path`
+    of one) only (`E0520`); a bad module, pressure angle (`0° … 32.1°`), width, direction or
+    backing is `E0523`; a curve too tight for the tooth form — two gaps leaving less than
+    `0.1 · module` of tooth between them, or the band reaching past a bend's centre — is
+    `E0524` naming the `s` where it happens.
+
+    ```datum
+    // the carriage rides the channel swept along `path`; the rack on its left wall
+    let wall = sweep(channel_section(), path);
+    let rack = rack_along(path, 1.0mm, 20deg, 5.0mm, (-20.75mm, 34.0mm), (1, 0), 5.0mm, 280.0mm);
+    let carriage = on_path(carriage_block(), path, 120.0mm);
     ```
 - `loft(profiles, height, axis)` **blends** between 2+ `Profile`s placed evenly along `axis` (`+Z`)
   over `height` — a square-to-round transition. Fewer than 2 (or more than the **256**-section cap,

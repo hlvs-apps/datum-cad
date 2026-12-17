@@ -186,6 +186,21 @@ pub enum Path {
         /// The `up` control.
         up: PointPathUp,
     },
+    /// `sub_path(path, from, to)` — the stretch of a POINT path's spine (`base`, always a
+    /// [`Path::Points`]) between the arc lengths `from` and `to` (Lengths along the base,
+    /// `from < to`; on a closed base `from` in `[0, L)` and `to` up to one lap past it).
+    /// The SAME curve and `up` field as the base — not a re-fitted spline — so a sweep
+    /// along it is exactly the base sweep's stretch and its frames are the base's
+    /// ([`crate::path_frame::Rail`]); its own arc length starts at `0` at `from`. Swept by
+    /// [`crate::geom::GeometryBackend::sweep_point_path_range`].
+    Sub {
+        /// The point path it is a stretch of.
+        base: PathId,
+        /// The start, as an arc length along `base`.
+        from: Quantity,
+        /// The end, as an arc length along `base`.
+        to: Quantity,
+    },
 }
 
 /// The `up` control of a [`Path::Points`]: which way a swept profile's local `+Y`

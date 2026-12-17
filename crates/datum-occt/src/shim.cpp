@@ -6438,7 +6438,8 @@ static bool sub_stretches_meet(const TopoDS_Shape& a, const TopoDS_Shape& b, gp_
 }
 
 std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, rust::Slice<const double> path_pts,
-                                      bool closed, rust::Slice<const double> up_dirs) {
+                                      bool closed, rust::Slice<const double> up_dirs, double u_from,
+                                      double u_to) {
   try {
     // ---- inputs (re-guarded: datum-core validates the same rules first) ------------
     if ((path_pts.size() % 3) != 0) {
@@ -6531,6 +6532,49 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     if (curve.IsNull()) {
       throw std::runtime_error("could not fit a smooth spine through the points");
     }
+    // ---- a stretch: the SAME curve segmented to [u_from, u_to] (exact knot insertion;
+    // parameters kept, so a loop's stretch may run past its period across the seam) ------
+    const bool ranged = !(std::isnan(u_from) && std::isnan(u_to));
+    // A stretch is an OPEN tube whatever its base: the loop-only logic below keys on this.
+    const bool closed_sweep = closed && !ranged;
+    double period = 0.0;
+    if (ranged) {
+      if (varying) {
+        throw std::runtime_error("a varying sweep cannot be cut to a stretch");
+      }
+      const double c0 = curve->FirstParameter();
+      const double c1 = curve->LastParameter();
+      period = c1 - c0;
+      const double eps = 1e-9 * std::max(1.0, period);
+      const bool ok = std::isfinite(u_from) && std::isfinite(u_to) && u_to > u_from &&
+                      u_from >= c0 - eps &&
+                      (closed ? (u_from < c1 && u_to - u_from <= period + eps) : u_to <= c1 + eps);
+      if (!ok) {
+        throw std::runtime_error("the stretch to sweep lies outside the spine");
+      }
+      const double a = std::max(u_from, c0);
+      const double b = closed ? std::min(u_to, a + period) : std::min(u_to, c1);
+      Handle(Geom_BSplineCurve) seg = Handle(Geom_BSplineCurve)::DownCast(curve->Copy());
+      seg->Segment(a, b);
+      if (seg->IsPeriodic()) {
+        seg->SetNotPeriodic();
+      }
+      if (std::fabs(seg->FirstParameter() - a) > eps || std::fabs(seg->LastParameter() - b) > eps) {
+        throw std::runtime_error("the spine stretch lost its parameters");
+      }
+      curve = seg;
+    }
+    // The `up` field is defined on the loop's own period: a stretch past the seam reads it
+    // wrapped (a whole path never needs it, and keeps its exact parameters).
+    const double field_u0 = params.front();
+    auto upw = [&](double u) -> gp_Vec {
+      if (ranged && closed && period > 0.0) {
+        double w = std::fmod(u - field_u0, period);
+        if (w < 0.0) w += period;
+        return field.at(field_u0 + w);
+      }
+      return field.at(u);
+    };
     const double u0 = curve->FirstParameter();
     const double u1 = curve->LastParameter();
     if (!(u1 > u0)) {
@@ -6551,7 +6595,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
         throw std::runtime_error("the spine has a cusp (zero tangent) near " + pp_point(s.p));
       }
       s.T = gp_Dir(s.d1);
-      gp_Vec up = field.at(s.u);
+      gp_Vec up = upw(s.u);
       const double um = up.Magnitude();
       if (!(um > 0.5)) {
         throw std::runtime_error("the `up` directions turn too fast near " + pp_point(s.p));
@@ -6567,9 +6611,24 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
       s.X = s.U.Crossed(s.T);
       return s;
     };
+    // A loop's stretch that runs across its SEAM: the periodic spine is only C1 there (its
+    // curvature jumps), and one swept surface across the jump rings (a measured 2e-3 mm dip
+    // 16 mm before it). A station is put exactly on the seam and the stretch is cut there.
+    int k_seam = -1;
+    const double u_seam = field_u0 + period;
+    if (ranged && closed && u_seam > u0 && u_seam < u1) {
+      k_seam = static_cast<int>(std::lround(ns * (u_seam - u0) / (u1 - u0)));
+      k_seam = std::min(std::max(k_seam, 1), ns - 1);
+    }
+    auto station_u = [&](int k) -> double {
+      if (k == ns) return u1;
+      if (k_seam < 0) return u0 + (u1 - u0) * static_cast<double>(k) / ns;
+      if (k <= k_seam) return k == k_seam ? u_seam : u0 + (u_seam - u0) * static_cast<double>(k) / k_seam;
+      return u_seam + (u1 - u_seam) * static_cast<double>(k - k_seam) / (ns - k_seam);
+    };
     for (int k = 0; k <= ns; ++k) {
       SpineStation& s = st[static_cast<std::size_t>(k)];
-      s = station_at(k == ns ? u1 : u0 + (u1 - u0) * static_cast<double>(k) / ns);
+      s = station_at(station_u(k));
       const double m = s.d1.Magnitude();
       kappa_max = std::max(kappa_max, s.d1.Crossed(s.d2).Magnitude() / (m * m * m));
     }
@@ -6625,7 +6684,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     std::vector<gp_Pnt> gpts;
     std::vector<double> gparams;
     for (int k = 0; k <= ng; ++k) {
-      if (closed && k == ng) {
+      if (closed_sweep && k == ng) {
         gparams.push_back(u1);  // the closure parameter of the first guide point
         break;
       }
@@ -6634,12 +6693,12 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
       gp_Vec d1;
       curve->D1(u, p, d1);
       const gp_Vec t = d1.Normalized();
-      gp_Vec up = field.at(u).Normalized();
+      gp_Vec up = upw(u).Normalized();
       const gp_Dir U(up - t * up.Dot(t));
       gpts.push_back(p.Translated(gp_Vec(U) * lift));
       gparams.push_back(u);
     }
-    Handle(Geom_BSplineCurve) guide = interpolate_through(gpts, gparams, closed);
+    Handle(Geom_BSplineCurve) guide = interpolate_through(gpts, gparams, closed_sweep);
     if (guide.IsNull()) {
       throw std::runtime_error("could not build the auxiliary spine");
     }
@@ -6668,7 +6727,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     }
     const double total_work = cum.back() + 1.0 / PP_PIECE_SPANS;
     std::size_t np = static_cast<std::size_t>(std::ceil(total_work - 1e-9));
-    np = std::max<std::size_t>(np, closed ? 4 : 1);
+    np = std::max<std::size_t>(np, closed_sweep ? 4 : 1);
     std::vector<std::size_t> cuts;
     cuts.push_back(0);
     for (std::size_t j = 1; j < np; ++j) {
@@ -6679,9 +6738,16 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
       cuts.push_back(k);
     }
     cuts.push_back(st.size() - 1);
+    if (k_seam > 0) {
+      const std::size_t ks = static_cast<std::size_t>(k_seam);
+      if (std::find(cuts.begin(), cuts.end(), ks) == cuts.end()) {
+        cuts.insert(std::upper_bound(cuts.begin(), cuts.end(), ks), ks);
+        np = cuts.size() - 1;
+      }
+    }
     // The loop's last station IS its first (periodic spine): reuse it bit-for-bit so the
     // closing stretch meets the first one exactly.
-    if (closed) {
+    if (closed_sweep) {
       const double ulast = st.back().u;
       st.back() = st.front();
       st.back().u = ulast;
@@ -6694,7 +6760,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     auto guide_range = [&](double ua, double ub, double& ga, double& gb) {
       ga = ua - margin;
       gb = ub + margin;
-      if (!closed) {
+      if (!closed_sweep) {
         ga = std::max(ga, u0);
         gb = std::min(gb, u1);
       }
@@ -6731,7 +6797,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     // The sweep itself is built stretch by stretch whenever there is more than one: one
     // long pipe over many turns (a coil of 10+ turns) makes OCCT's guide law fail.
     std::vector<PipePiece> pieces;
-    if (closed || np > 1) {
+    if (closed_sweep || np > 1) {
       for (std::size_t i = 0; i < np; ++i) {
         double ga = 0.0, gb = 0.0;
         guide_range(st[cuts[i]].u, st[cuts[i + 1]].u, ga, gb);
@@ -6766,7 +6832,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     }
     for (std::size_t i = 0; i < np; ++i) {
       for (std::size_t j = i + 2; j < np; ++j) {
-        if (closed && i == 0 && j == np - 1) {
+        if (closed_sweep && i == 0 && j == np - 1) {
           continue;  // the loop's last stretch shares the seam section with the first
         }
         if (sboxes[i].IsOut(sboxes[j])) {
@@ -6831,7 +6897,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
 
     // ---- the sweep ---------------------------------------------------------------------
     TopoDS_Shape solid;
-    if (closed) {
+    if (closed_sweep) {
       solid = sew_stretches(pieces, {});
     } else if (np == 1) {
       solid = pipe_piece(curve, st.front(), st.back(), /*seat_end=*/false, face, guide, u0, u1)

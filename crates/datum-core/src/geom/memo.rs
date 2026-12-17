@@ -907,6 +907,11 @@ fn path_atoms(design: &Design, id: PathId, k: &mut Vec<Atom>) -> Option<()> {
                 }
             }
         }
+        Path::Sub { base, from, to } => {
+            k.push(Atom::Tag("path.sub"));
+            quantities(k, &[from, to]);
+            path_atoms(design, *base, k)?;
+        }
     }
     Some(())
 }

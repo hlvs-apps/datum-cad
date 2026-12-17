@@ -117,6 +117,15 @@ impl GeometryBackend for Describing {
     ) -> GeometryResult<Handle> {
         self.0.sweep_point_path(h, spec)
     }
+    fn sweep_point_path_range(
+        &mut self,
+        h: Handle,
+        spec: &datum_core::geom::PointPathSpec,
+        u_from: f64,
+        u_to: f64,
+    ) -> GeometryResult<Handle> {
+        self.0.sweep_point_path_range(h, spec, u_from, u_to)
+    }
     fn describe_brep(&mut self, _h: Handle) -> GeometryResult<BrepDesc> {
         Ok(BrepDesc::default())
     }

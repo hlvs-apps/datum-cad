@@ -161,8 +161,17 @@ pub enum PathField {
     Angle,
     Pitch,
     Turns,
-    Point { index: usize, coord: Coord },
-    Up { index: Option<usize>, coord: Coord },
+    Point {
+        index: usize,
+        coord: Coord,
+    },
+    Up {
+        index: Option<usize>,
+        coord: Coord,
+    },
+    /// A `sub_path`'s start / end arc length.
+    From,
+    To,
 }
 
 /// A number of an interface: its signature's (`Bore` / `Shaft` `Diameter`; `GearMesh`
@@ -659,6 +668,10 @@ fn visit_path(p: &mut Path, f: &mut dyn FnMut(PathField, &mut Quantity)) {
                     }
                 }
             }
+        }
+        Path::Sub { from, to, .. } => {
+            f(F::From, from);
+            f(F::To, to);
         }
     }
 }

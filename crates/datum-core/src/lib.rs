@@ -137,15 +137,15 @@ pub mod typeck;
 // Milestone 8: involute gear tooth-profile generation. Pure f64 math (no kernel) —
 // the 2D cross-section polygon of a standard full-depth involute gear, which the
 // geometry backend extrudes (straight for a spur gear, twisted for a helical gear).
+/// Printer calibration: a printer's measured thread fit (per size, piece and print
+/// orientation), its file and the test coupon that measures it.
+pub mod calibration;
 pub mod gear;
 /// `datum inspect`: body survey, section curves, ray probes and thread / screw-pair fits of a
 /// geometry file or a design's built deliverables (the analysis, kernel-free).
 pub mod inspect;
 /// Printed (FDM) metric threads with tested clearances (`printed_thread`, `printed_thread_hole`).
 pub mod printed_thread;
-/// Printer calibration: a printer's measured thread fit (per size, piece and print
-/// orientation), its file and the test coupon that measures it.
-pub mod calibration;
 
 // Milestone 2: the obligation discharge engine (detail checkers). Kernel-agnostic
 // — generic over a `geom::GeometryBackend` — so it builds and tests with no OCCT.
@@ -250,6 +250,12 @@ pub mod robot_plan;
 // certified Lipschitz-split bound between samples. No kernel, no I/O; the assembly walk
 // owns placements and calls in here.
 pub mod route;
+
+// PATH FRAMES: the frame `sweep(profile, path)` seats a profile in at an arc length (the
+// same spine + `up` field as the kernel), the locus of a frame-fixed point, its true arc
+// length, stations spaced along it and a dense trace of it (`on_path`, `path_stations`,
+// `trace_path`, `rack_along`). Pure Rust: the mechanism solver can call it kernel-free.
+pub mod path_frame;
 
 // W6b RIDES: the `ride(track, path, links, phase [, tensioner])` connector in the assembly
 // walk — resolve the chain against the graph (link frames derived from the joints, one
