@@ -3581,7 +3581,11 @@ impl Scope {
 pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
-        "screw"
+        "line_to"
+            | "arc_through"
+            | "outline_profile"
+            | "sector_profile"
+            | "screw"
             | "turning"
             | "pivot"
             | "slide"
@@ -4057,6 +4061,21 @@ fn builtin(name: &str) -> Option<Builtin> {
         "regular_profile" => b(vec![Type::count(), Type::length()], Type::Profile),
         "rounded_rect_profile" => b(
             vec![Type::length(), Type::length(), Type::length()],
+            Type::Profile,
+        ),
+        // A segment is [end] or [through, end]. Lists allow mixing both
+        // kinds and computing a loop with an ordinary comprehension.
+        "line_to" | "arc_through" | "outline_profile" => {
+            let point = Type::Tuple(vec![Type::length(); 2]);
+            let segment = Type::List(Box::new(point.clone()));
+            match name {
+                "line_to" => b(vec![point], segment),
+                "arc_through" => b(vec![point.clone(), point], segment),
+                _ => b(vec![Type::List(Box::new(segment))], Type::Profile),
+            }
+        }
+        "sector_profile" => b(
+            vec![Type::length(), Type::length(), Type::angle(), Type::angle()],
             Type::Profile,
         ),
         // `polygon_profile([(x, y), …])` -> an arbitrary simple polygon through

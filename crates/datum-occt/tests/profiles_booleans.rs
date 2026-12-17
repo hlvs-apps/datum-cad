@@ -1060,3 +1060,80 @@ fn varying_helix_pins_the_middle_meridian_section() {
         "E0443",
     );
 }
+
+#[test]
+fn outline_profile_keyhole_has_one_round_face_through_the_bend() {
+    use datum_occt::SurfaceType;
+    // The neck meets the r=5 circle at (+/-3, 4). Remove its small
+    // circular cap, then add the 6 x 4 neck.
+    let p = "outline_profile([line_to((-3mm,8mm)), line_to((-3mm,4mm)),
+        arc_through((0mm,-5mm),(3mm,4mm)), line_to((3mm,8mm))])";
+    let area = 25.0 * (PI - 0.8_f64.acos()) + 12.0 + 24.0;
+    for (op, length, round) in [
+        ("extrude(p, 10mm, datum_z())", 10., SurfaceType::Cylinder),
+        (
+            "sweep(p, arc_path(30mm,90deg))",
+            15. * PI,
+            SurfaceType::Torus,
+        ),
+    ] {
+        let (mut b, h) = build(&format!("let p = {p}; return {op};")).unwrap();
+        let faces = b.face_surface_types(h).unwrap();
+        assert_eq!(faces.len(), 6, "{op}: {faces:?}");
+        assert_eq!(
+            faces.iter().filter(|&&f| f == round).count(),
+            1,
+            "{op}: {faces:?}"
+        );
+        close(b.volume(h).unwrap(), area * length, 1e-9, op);
+    }
+}
+
+#[test]
+fn outline_profile_closing_arc_and_annular_sector_are_exact() {
+    // The first segment closes the loop with a clockwise semicircle.
+    let p = "outline_profile([arc_through((4mm,0mm),(0mm,-4mm)), line_to((0mm,4mm))])";
+    close(
+        volume_of(&format!("return revolve({p},360deg);")),
+        4. * PI * 64. / 3.,
+        1e-9,
+        "sphere",
+    );
+    for (op, length) in [
+        ("loft([p,p],10mm,datum_z())", 10.),
+        ("sweep_sections([p,p],arc_path(30mm,90deg))", 15. * PI),
+    ] {
+        // Symmetric about x=0, so the centroid travels on the spine.
+        let body = format!("let p = outline_profile([arc_through((0mm,4mm),(4mm,0mm)),line_to((-4mm,0mm))]); return {op};");
+        close(volume_of(&body), 8. * PI * length, 1e-5, op);
+    }
+    let body = "return extrude(sector_profile(5mm,10mm,15deg,285deg),3mm,datum_z());";
+    close(
+        volume_of(body),
+        0.75 * PI * 75. * 3.,
+        1e-9,
+        "270 degree annular sector",
+    );
+}
+
+#[test]
+fn thin_sector_arcs_use_matching_samples_at_whole_chord_counts() {
+    // The independently recovered sweeps are on opposite sides of eight
+    // chords by roundoff. Unequal counts make the validation polygons cross.
+    let p = "sector_profile(199.8mm, 200mm, 120deg, 165deg)";
+    close(
+        volume_of(&format!("return extrude({p}, 2mm, datum_z());")),
+        PI / 4. * (200_f64.powi(2) - 199.8_f64.powi(2)),
+        1e-9,
+        "thin sector",
+    );
+}
+
+#[test]
+fn sector_profile_can_fillet_its_sharp_corners() {
+    let v = volume_of(
+        "return extrude(fillet_profile(sector_profile(5mm,10mm,0deg,90deg),0.5mm),1mm,datum_z());",
+    );
+    let sharp = 75. * PI / 4.;
+    assert!(v < sharp && v > sharp - 1., "filleted volume {v}");
+}

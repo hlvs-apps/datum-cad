@@ -50,6 +50,8 @@ use crate::spring::{
 use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
+mod outline;
+
 /// The default step budget for evaluation.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
 
@@ -1236,6 +1238,8 @@ struct Evaluator<'a> {
     /// The (printer, piece, size) triples already warned about as not calibrated (`W0711`,
     /// once each).
     uncalibrated_warned: std::collections::BTreeSet<(Option<usize>, u8, u64, u64)>,
+    /// Emit W0486 once per polygon call site, even inside a loop of loft sections.
+    polygon_warned: std::collections::BTreeSet<Span>,
 }
 
 /// What a printed thread without a clearance argument is built for (LANGUAGE.md §11.4): the
@@ -1342,6 +1346,7 @@ impl<'a> Evaluator<'a> {
             thread_uses: Vec::new(),
             thread_rerun: None,
             uncalibrated_warned: std::collections::BTreeSet::new(),
+            polygon_warned: std::collections::BTreeSet::new(),
         }
     }
 
@@ -5870,6 +5875,16 @@ impl<'a> Evaluator<'a> {
                 self.bind_args(IrObject::Profile(id), argv, &[0, 1, 2], span);
                 Ok(Some(Value::Profile(id)))
             }
+            "line_to" | "arc_through" => {
+                self.spend_n(argv.len() as u64, span)?;
+                let mut points = Vec::with_capacity(argv.len());
+                for (v, at) in argv {
+                    self.charge_copy(v, *at)?;
+                    points.push(v.clone());
+                }
+                Ok(Some(Value::List(points)))
+            }
+            "outline_profile" | "sector_profile" => self.eval_outline(name, argv, span).map(Some),
             // `polygon_profile([(x, y), …])` — an arbitrary simple polygon through
             // SECTION-LOCAL points. Validated HERE (so `datum check` reports E0486 at the
             // call) by the same pure `geom::polygon_points` lowering re-runs. The O(n²)
@@ -5893,6 +5908,12 @@ impl<'a> Evaluator<'a> {
                     self.design
                         .add_profile(crate::ir::Profile::Spline { points })
                 } else {
+                    if !self.polygon_warned.contains(&span) {
+                        if let Some(warning) = outline::circle_warning(&raw, span) {
+                            self.polygon_warned.insert(span);
+                            self.diagnostics.push(warning);
+                        }
+                    }
                     geom_stub::polygon_profile(&mut self.design, points)
                 };
                 self.bind_args(IrObject::Profile(id), argv, &[0], span);
@@ -14082,6 +14103,10 @@ fn is_builtin(name: &str) -> bool {
             | "circle_profile"
             | "regular_profile"
             | "rounded_rect_profile"
+            | "line_to"
+            | "arc_through"
+            | "outline_profile"
+            | "sector_profile"
             | "polygon_profile"
             | "trim_surface"
             | "mirror"

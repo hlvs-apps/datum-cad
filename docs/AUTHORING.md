@@ -446,6 +446,9 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `surface_patch(rows: [[(Length, Length, Length)]])` | `Surface` | Draw a 2×2 through 64×64 rectangular control net in the modeling frame. Columns run along u and rows along v. Each interior pole influences its local knot spans. A 2×2 net produces a bilinear face, a 4×4 net a bicubic Bézier face. Convert the face to a solid to emit it. |
 | `ellipse_profile(width: Length, height: Length)` | `Profile` | `ellipse_profile(38mm, 22mm)` — an exact ellipse centered at the origin, full diameters along X and Y. Both positive (`E0439`). Fusion keeps both diameters editable in extrusions, revolutions, arc sweeps and ordinary lofts. Re-export if the major axis changes or the diameters become equal. |
 | `spline_profile(points: [(Length, Length)])` | `Profile` | `spline_profile([(6mm,0mm),(2mm,4mm),(-5mm,2mm),(-4mm,-2mm),(0mm,-3mm)])` — smooth closed outline through 3–1024 ordered landmarks. Omit the repeated endpoint. A degenerate or crossed landmark polygon gives `E0486`, a self-crossing interpolant gives `E0443` on build. |
+| `line_to(end)` / `arc_through(through, end)` | `[(Length, Length)]` | Each point is an `(x, y)` pair of lengths. The arc passes through the first point on its way to the second. |
+| `outline_profile(segments)` | `Profile` | A closed loop of lines and circular arcs. The last endpoint connects to the first via the first segment. See [Round is round](#round-is-round). |
+| `sector_profile(r0, r1, a0, a1)` | `Profile` | An annular sector between radii `0mm < r0 < r1`, counterclockwise from `a0` to `a1` through less than one turn. |
 | `polygon_profile(points: [(Length, Length)])` | `Profile` | `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])` — an **arbitrary** closed outline through section-local points (either winding; do **not** repeat the first point). Vertices may be computed (`(w - h * tan(lean), h)`). < 3 / > 1024 points, a repeated point, zero area or a self-intersection → `E0486` at `datum check` |
 | `offset_profile(p: Profile, d: Length)` | `Profile` | `offset_profile(outline, 0.4mm)` — grow `p` outward by `d` (round convex corners), shrink when `d < 0`. An inward offset that collapses/splits the outline → `E0487` |
 | `fillet_profile(p: Profile, r: Length \| [Length])` | `Profile` | `fillet_profile(rect_profile(40.0mm, 20.0mm), 3.0mm)` rounds every sharp corner; `fillet_profile(poly, [0.0mm, 2.0mm, 2.0mm, 0.0mm])` one radius **per corner** in order (polygon: authored order; rect: CCW from lower-left; `0mm` = sharp). A radius that does not fit, a wrong count, or a round base → `E0488` |
@@ -1063,6 +1066,41 @@ pub fn wedge_cleat(len: Length = 40.0mm, h: Length = 20.0mm, lean: Angle = 15deg
     return extrude(section, 12.0mm, datum_z());
 }
 ```
+
+#### Round is round
+
+Use `circle_profile(diameter)` for a circle, including the round end of a loft.
+For a mix of straight and curved edges, use `outline_profile`. Each segment starts at
+the previous endpoint. A leading `line_to` closes the loop with a straight edge.
+Write each endpoint once. The middle point of an arc chooses which way around to go.
+
+This rail has a 6 mm neck opening into a 10 mm round groove. The points `(±3, 4)`
+lie on the 5 mm circle. Going through `(0, -5)` keeps the long arc around the groove.
+The slot uses two semicircles. The annular sector runs from 350° through zero to 20°.
+
+```datum
+fn main() {
+    process fdm;
+    let wall = outline_profile([
+        line_to((-8mm, -8mm)), line_to((8mm, -8mm)),
+        line_to((8mm, 8mm)), line_to((3mm, 8mm)), line_to((3mm, 4mm)),
+        arc_through((0mm, -5mm), (-3mm, 4mm)),
+        line_to((-3mm, 8mm)), line_to((-8mm, 8mm))
+    ]);
+    let slot = outline_profile([
+        line_to((6mm, -2mm)), arc_through((8mm, 0mm), (6mm, 2mm)),
+        line_to((-6mm, 2mm)), arc_through((-8mm, 0mm), (-6mm, -2mm))
+    ]);
+    let band = sector_profile(15mm, 20mm, 350deg, 380deg);
+    emit sweep(wall, arc_path(30mm, 90deg));
+    emit extrude(slot, 3mm, datum_z());
+    emit extrude(band, 3mm, datum_z());
+}
+```
+
+For a centred slot you can also use `rounded_rect_profile(16mm, 4mm, 2mm)`.
+`W0486` flags a run of polygon chords that looks circular. Keep the polygon if
+you want flat faces. The warning leaves the geometry unchanged.
 
 ### 6.10 A load case gated by a safety factor (FEM)
 
@@ -1761,8 +1799,8 @@ no GearMesh, `E0312`/`E0313` accessor misuse (`E0313` = clearance/interference o
 face, `E0343` standard-part outside the modeled subset, `E0390` no `fn main`, `E0391`
 `main` emits nothing, `E0394` non-integer `for` range bound, `E0403` an `ensure` that
 does not hold, `E0485` a math-function domain error (`tan(90deg)`, `sqrt` of a negative,
-`atan2(0mm, 0mm)`), `E0486` an invalid `polygon_profile` (self-intersecting, < 3
-points, a repeated point), `E0488` a `fillet_profile` radius that does not fit / is
+`atan2(0mm, 0mm)`), `E0486` an invalid polygon, spline landmark loop, line/arc
+outline or sector, `E0488` a `fillet_profile` radius that does not fit / is
 mis-counted. Geometry: `E0487` an `offset_profile` that collapses the outline,
 `E0489` a `mirror` with a zero normal, `E0490` an `intersect` that is empty; the
 warning `W0491` (never fatal) a `cut_opt` whose tool missed the base. W3 modeling:

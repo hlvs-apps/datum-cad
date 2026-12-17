@@ -1396,6 +1396,10 @@ All take **positional arguments only**.
 | `circle_profile(diameter)` | `(Length)` | `Profile` |
 | `regular_profile(sides, across_flats)` | `(Count, Length)` | `Profile` |
 | `rounded_rect_profile(w, h, corner_radius)` | `(Length, Length, Length)` | `Profile` |
+| `line_to(end)` | `((Length, Length))` | `[(Length, Length)]` |
+| `arc_through(through, end)` | `((Length, Length), (Length, Length))` | `[(Length, Length)]` |
+| `outline_profile(segments)` | `([[(Length, Length)]])` | `Profile` |
+| `sector_profile(r0, r1, a0, a1)` | `(Length, Length, Angle, Angle)` | `Profile` |
 | `polygon_profile(points)` | `([(Length, Length)])` | `Profile` |
 | `offset_profile(profile, distance)` | `(Profile, Length)` | `Profile` |
 | `fillet_profile(profile, radius)` | `(Profile, Length \| [Length])` | `Profile` |
@@ -1562,7 +1566,7 @@ holds).
 **Deep-modeling vocabulary (Pillar 2).** The next four operations name a *subset* of a solid's
 faces/edges (`shell`, selective fillet/chamfer) or build from a 2D **`Profile`** dragged/blended
 along an axis or **`Path`** (`extrude`, `sweep`, `loft`). A `Profile`/`Path` is **opaque and
-inherently closed**. The only authored coordinates are a `polygon_profile`'s **section-local**
+inherently closed**. Polygon, spline and line/arc profiles use **section-local**
 outline points — a 2D sketch in the profile's own plane, placed later by `extrude`/`sweep`/`loft`
 along a datum — never a part's position in space (the absolute-coordinate ban on *part placement*
 holds); see the tag catalog in §8.3.
@@ -1645,6 +1649,19 @@ holds); see the tag catalog in §8.3.
   A curve that crosses itself between landmarks fails when built (`E0443`). For example,
   `spline_profile([(6mm, 0mm), (2mm, 4mm), (-5mm, 2mm), (-4mm, -2mm), (0mm, -3mm)])`.
   In Fusion export a closed spline uses the frozen-body fallback.
+- `outline_profile(segments)` builds one closed loop of at least two segments in either
+  winding. `line_to(end)` returns `[end]` and `arc_through(through, end)` returns
+  `[through, end]`. Both use section-local `(Length, Length)` points. Each segment starts
+  at the previous endpoint, including the first segment which starts at the last endpoint.
+  For example, `outline_profile([line_to((0mm, -4mm)), arc_through((4mm, 0mm), (0mm, 4mm))])`
+  is a half disc. A through point on the longer arc selects that arc. The three points
+  must be distinct and noncollinear. The static loop check (`E0486`) samples each arc
+  at 64 chords per turn, rounded up to at least two, with a limit of 1024 points for
+  the whole check. The kernel builds exact circular edges. Fusion sketches use native
+  three-point arcs with expressions for the endpoints and through points.
+- `sector_profile(r0, r1, a0, a1)` builds an annular sector about the origin. Angles run
+  counterclockwise from +X. Use `0mm < r0 < r1` and `0deg < a1 - a0 < 360deg` (`E0486`).
+  For a sector spanning zero use e.g. `sector_profile(5mm, 10mm, 330deg, 390deg)`.
 - `polygon_profile([(x, y), …])` builds an **arbitrary simple polygon** through section-local
   `(Length, Length)` points in authored order (either winding — it is normalized to CCW keeping
   point 0 first). The first point is **not** repeated at the end. Vertices may be computed
@@ -1652,6 +1669,8 @@ holds); see the tag catalog in §8.3.
   for: fewer than 3 or more than **1024** points, two consecutive points that coincide (incl. a
   repeated closing point), zero area (collinear points), or a **self-intersection** (two edges
   that cross or touch, or a zero-width fold-back spike). The O(n²) check is charged to fuel.
+  `W0486` suggests an exact builder for four or more consecutive points tracing a
+  circular arc with short chords. This advisory leaves all vertices unchanged.
   Example: `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])`.
 - `offset_profile(profile, distance)` grows a profile **outward** by `distance` (inward when
   negative) with **round joins** at convex corners (an exact arc of radius `distance`); an inward
@@ -1673,6 +1692,8 @@ holds); see the tag catalog in §8.3.
   deeper than its radius made them sharp), a per-corner list on an `offset_profile` /
   `fillet_profile` result (not corner-addressable — give one radius), or such a result with no
   sharp vertex left. Example: `fillet_profile(rect_profile(40.0mm, 20.0mm), [3.0mm, 3.0mm, 0.0mm, 0.0mm])`.
+  For `outline_profile` and `sector_profile`, give a single radius. The kernel checks
+  the fit at each sharp corner when building the profile.
   Profile ops compose: `fillet_profile(offset_profile(outline, 1.0mm), 0.5mm)`.
 - `extrude(profile, height, axis)` drags a `Profile` straight along `axis` (`+Z`) for `height`
   (a prism) — the degenerate, path-free sweep. height **positive** (`E0441`); a kernel build
@@ -2060,7 +2081,8 @@ Results are plain `f64` std-library math (deterministic). A wrong dimension or a
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
 The exception is the forms added after user programs existed — `screw`, `turning`, `pivot`, `slide`,
-`rail`, `rest`, `attach`, `reference`: a user function of one of those names takes precedence
+`rail`, `rest`, `attach`, `reference`, `line_to`, `arc_through`, `outline_profile` and
+`sector_profile`. A user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
 the builtin).
 
@@ -4262,7 +4284,7 @@ degenerate `shell` thickness / open-face set, `E0439` degenerate profile dimensi
 `fillet_in`/`chamfer_in` region that selects no edge (or whose round would propagate past it, or that
 is not a valid closed solid). (The drawing verb's `--section` plane errors are `E0484`, §14.)
 `E0485` (eval) a math-function **domain** error: `tan` at a pole, `sqrt` of a negative,
-`atan2(0mm, 0mm)` (§8.4). `E0486` (eval) an invalid `polygon_profile` outline, `E0487` an
+`atan2(0mm, 0mm)` (§8.4). `E0486` (eval) an invalid polygon, spline landmark loop, line/arc outline or sector, `E0487` an
 `offset_profile` that collapses/splits the outline, `E0488` a `fillet_profile` radius that is
 non-positive, mis-counted or does not fit (§8.1), `E0489` a `mirror` with a zero plane
 normal, `E0490` an `intersect` whose operands do not overlap (empty result). `W0491` (a
