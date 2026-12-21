@@ -207,6 +207,8 @@ pub enum GuardKind {
     ComprehensionBound,
     /// A list index `xs[i]`: which element was read.
     Index,
+    /// The local tooth clocking used by a rack drive's phase check.
+    RackPhase,
     /// A `require(...)` predicate.
     Require,
     /// An `ensure(...)` predicate.
@@ -753,7 +755,8 @@ pub struct ParametricCompile {
 /// The emitted call a parametric compile exports ([`ParametricCompile::entry`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EmittedCall {
-    /// The call (the `emit`'s value) in the source.
+    /// The call in the source: the `emit`'s value, or the `let` value the emitted name traces
+    /// back to ([`crate::configure::emit_source_call`]).
     pub span: Span,
     /// The LATER top-level `emit`s of the same function in `fn main` (other deliverables
     /// of the build, with their own arguments — not exported; `--set` moves the exported
@@ -775,26 +778,43 @@ impl ParametricCompile {
     }
 }
 
-/// The span of `fn main`'s FIRST top-level `emit` whose value is a direct call of `symbol`
-/// (the call's span), and the spans of the later ones.
-fn emitted_calls(program: &Program, symbol: &str) -> Option<(Span, Vec<Span>)> {
-    use crate::ast::{Expr, Item, Stmt};
+/// Where `fn main` emits the result of a call of the exported function.
+#[derive(Clone, Copy, Debug)]
+struct EmitSite {
+    /// The call ([`crate::eval::EntrySpec::call`]).
+    call: Span,
+    /// The `emit` statement that emits its result (or a part of it).
+    emit: Span,
+}
+
+/// `fn main`'s FIRST top-level `emit` of the result of a call of `symbol` — the call
+/// written in the `emit` itself, or bound by an earlier top-level `let` the emitted name
+/// (or a field of it) traces back to ([`crate::configure::emit_source_call`]) — and the
+/// spans of the later emits' OTHER calls of it.
+fn emitted_calls(program: &Program, symbol: &str) -> Option<(EmitSite, Vec<Span>)> {
+    use crate::ast::{Expr, Item};
     let main = program.iter().find_map(|item| match item {
         Item::Fn(f) if f.name.node == "main" => Some(f),
         _ => None,
     })?;
-    let mut calls = main.body.stmts.iter().filter_map(|s| match s {
-        Stmt::Emit {
-            value: value @ Expr::Call { callee, .. },
-            ..
-        } => match callee.as_ref() {
-            Expr::Ident { name, .. } if name == symbol => Some(value.span()),
+    let stmts = &main.body.stmts;
+    let mut sites = (0..stmts.len()).filter_map(|i| {
+        let (call, _) = crate::configure::emit_source_call(stmts, i)?;
+        let Expr::Call { callee, .. } = call else {
+            return None;
+        };
+        match callee.as_ref() {
+            Expr::Ident { name, .. } if name == symbol => Some(EmitSite {
+                call: call.span(),
+                emit: stmts[i].span(),
+            }),
             _ => None,
-        },
-        _ => None,
+        }
     });
-    let first = calls.next()?;
-    Some((first, calls.collect()))
+    let first = sites.next()?;
+    // Two emits of parts of ONE call's result are one exported call.
+    let others = sites.map(|s| s.call).filter(|&c| c != first.call).collect();
+    Some((first, others))
 }
 
 /// Compile one part function PARAMETRICALLY: load `input` (a source string, or a file /
@@ -1025,7 +1045,8 @@ fn evaluate_resolved(
     }
     let spec = crate::eval::EntrySpec {
         symbol: resolved.symbol.clone(),
-        call: emitted.as_ref().map(|(span, _)| *span),
+        call: emitted.as_ref().map(|(site, _)| site.call),
+        emit: emitted.as_ref().map(|(site, _)| site.emit),
         set,
         build_process: if emitted.is_none() {
             crate::eval::main_build_process(&program, &out.calibration)
@@ -1068,7 +1089,10 @@ fn evaluate_resolved(
     } else {
         ev.root.into_iter().collect()
     };
-    out.entry = emitted.map(|(span, others)| EmittedCall { span, others });
+    out.entry = emitted.map(|(site, others)| EmittedCall {
+        span: site.call,
+        others,
+    });
     out.spec = Some(spec);
     out.target = Some(resolved);
     out.model = Some(model);
@@ -1105,7 +1129,7 @@ pub fn reference_build(
     let program = &compile.program;
     // Whether the function is `main`'s emitted deliverable is read from the program here,
     // not from how the compile ran it.
-    let Some((call, _)) = emitted_calls(program, &spec.symbol) else {
+    let Some((site, _)) = emitted_calls(program, &spec.symbol) else {
         let ev = crate::eval::evaluate_entry_point(program, spec, false);
         let e = errors(ev.diagnostics);
         return if e.is_empty() {
@@ -1117,7 +1141,7 @@ pub fn reference_build(
     let r = if compile.set.is_empty() {
         crate::eval::evaluate_entry_calibrated(program, &BTreeMap::new(), &spec.calibration)
     } else {
-        crate::eval::evaluate_call_overrides(program, &compile.set, call, &spec.calibration)
+        crate::eval::evaluate_call_overrides(program, &compile.set, site.call, &spec.calibration)
     };
     let e = errors(r.diagnostics);
     if !e.is_empty() {
@@ -1126,7 +1150,7 @@ pub fn reference_build(
     let root = r
         .emits
         .iter()
-        .find(|em| em.span.start <= call.start && call.end <= em.span.end)
+        .find(|em| em.span == site.emit)
         .and_then(|em| em.shape);
     Ok((r.design, root))
 }

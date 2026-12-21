@@ -426,6 +426,8 @@ mod ffi {
             path_pts: &[f64],
             closed: bool,
             up_dirs: &[f64],
+            u_from: f64,
+            u_to: f64,
         ) -> Result<usize>;
         // The spine sweep_point_path fits (W6 cross-check): [x, y, z, dx, dy, dz] per param.
         fn sample_point_path_spine(
@@ -634,6 +636,12 @@ mod ffi {
         ) -> Result<Vec<f64>>;
         /// READS the context only (measurement batches).
         fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
+        fn sweep_exchange_measures(
+            self: &OcctCtx,
+            h: usize,
+            volume: &mut f64,
+            area: &mut f64,
+        ) -> Result<()>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
@@ -764,6 +772,9 @@ mod ffi {
             out_faces: &mut Vec<f64>,
             out_tri_faces: &mut Vec<u32>,
         ) -> Result<f64>;
+        // Per face: 10 values (`OcctBackend::collision_face_bounds`; for the tests of the
+        // collision mesh's bounds).
+        fn collision_face_bounds(self: &OcctCtx, h: usize, deflection: f64) -> Result<Vec<f64>>;
         // The NON-SOLID geometry of shape `h` (faces outside its solids, edges outside its
         // faces, vertices outside its edges) into `out`: [1 any / 0, 1 every atom of it has a
         // PROVEN box / 0, the union of those boxes, each grown by its tolerance (xmin, ymin,
@@ -1152,6 +1163,26 @@ pub struct OcctBackend {
 }
 
 impl OcctBackend {
+    /// Per face of `h` meshed for collision at `deflection`: `[kind (0 no proven bound, 1
+    /// planar, 2 curved), BRepMesh's figure, the own sampled measure (surface against the
+    /// triangle's plane), the proven bound (-1: none), the dense-sampled same-parameter
+    /// distance, the largest node's distance from the surface, the dense value of the
+    /// triangles' interiors only, the surface type (OCCT's `GeomAbs_SurfaceType`), the
+    /// sampled real distances surface → the face's triangles and triangles → surface (-1 on a
+    /// face of more than 3000 triangles)]` — what the tests of the collision mesh's bounds
+    /// check (the real distances never above a face's proven bound).
+    pub fn collision_face_bounds(
+        &self,
+        h: Handle,
+        deflection: f64,
+    ) -> GeometryResult<Vec<[f64; 10]>> {
+        let v = self
+            .ctx
+            .collision_face_bounds(h.0, deflection)
+            .map_err(err)?;
+        Ok(v.as_chunks::<10>().0.to_vec())
+    }
+
     /// [`GeometryBackend::exact_pairs`] on up to `threads` threads (the same results on any
     /// number of them).
     ///
@@ -1554,6 +1585,18 @@ impl OcctBackend {
     }
 
     fn point_sweep(&mut self, profiles: &[Handle], path: &PointPathSpec) -> GeometryResult<Handle> {
+        self.point_sweep_range(profiles, path, f64::NAN, f64::NAN)
+    }
+
+    /// [`Self::point_sweep`] over the spine-parameter stretch `[u_from, u_to]` (NaN, NaN:
+    /// the whole path).
+    fn point_sweep_range(
+        &mut self,
+        profiles: &[Handle],
+        path: &PointPathSpec,
+        u_from: f64,
+        u_to: f64,
+    ) -> GeometryResult<Handle> {
         validate_point_path(path)
             .map_err(|d| GeometryError::new(format!("sweep_point_path: {d}")))?;
         let mut flat = Vec::with_capacity(path.points.len() * 3);
@@ -1568,7 +1611,7 @@ impl OcctBackend {
         let ids: Vec<_> = profiles.iter().map(|h| h.0).collect();
         self.ctx
             .pin_mut()
-            .sweep_point_path(&ids, &flat, path.closed, &ups)
+            .sweep_point_path(&ids, &flat, path.closed, &ups, u_from, u_to)
             .map(Handle)
             .map_err(err)
     }
@@ -3527,6 +3570,21 @@ impl GeometryBackend for OcctBackend {
         self.point_sweep(&[profile], path)
     }
 
+    fn sweep_point_path_range(
+        &mut self,
+        profile: Handle,
+        path: &PointPathSpec,
+        u_from: f64,
+        u_to: f64,
+    ) -> GeometryResult<Handle> {
+        if !(u_from.is_finite() && u_to.is_finite() && u_to > u_from) {
+            return Err(GeometryError::new(
+                "sweep_point_path: the stretch to sweep is empty or not finite",
+            ));
+        }
+        self.point_sweep_range(&[profile], path, u_from, u_to)
+    }
+
     fn analytic_sweep_sections(
         &mut self,
         faces: &[Handle],
@@ -4094,6 +4152,14 @@ impl GeometryBackend for OcctBackend {
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.volume(h.0).map_err(err)
+    }
+
+    fn sweep_exchange_measures(&mut self, h: Handle) -> GeometryResult<(f64, f64)> {
+        let (mut volume, mut area) = (0.0, 0.0);
+        self.ctx
+            .sweep_exchange_measures(h.0, &mut volume, &mut area)
+            .map_err(err)?;
+        Ok((volume, area))
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {

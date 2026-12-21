@@ -99,6 +99,8 @@ fn main() { let (a) = foo(); emit a; }
 The source nests deeper than the parser accepts (`parser::MAX_PARSE_NESTING` = 1024, four times
 the type checker's expression-depth limit), measured conservatively on the token stream: the
 token counts of a run between `,` / `;` and of every bracket level enclosing it are summed.
+The count starts over after a top-level closing brace. Adding independent functions or structs
+does not increase the depth of an existing declaration.
 Thousands of nested terms (`1mm + 1mm + …`, `-(-(-…))`, `((((…))))`, deeply nested `if` blocks)
 are refused here, before any AST is built — a clean rejection (exit 1), never a stack overflow.
 Message: `` source nested too deeply: about N levels of nesting here (the limit is 1024) … ``.
@@ -860,6 +862,21 @@ its pin / guide: its `pivot` with part #1 leaves it free to slide along (0.000, 
 nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line reads `free to slide
 off its pin / guide`).
 
+A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
+its range it — with what is rigidly fixed to it — is driven on along the path (and past its end,
+straight on; certified like the motion sweep) until something of its track's rigid body is in the
+way; a stop met while its frame is still on the path holds it, one met
+only past the path's end is `INDETERMINATE`, none at all is this error (``part #1 can run off the
+end of its path: its `rail_along` on part #0 leaves it free to travel on along …``; the `LOOSE:` line
+reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path
+(exact rays in the path frame's sections — through the frame and through the carriage's material
+on the frame's +Z line — every 25 mm of the range and on to the stop): a station without that
+certificate leaves the claim `INDETERMINATE` (between two stations of one guide part the capture is
+not measured). A closed path has no end, so it needs no stop, but nothing stops it at its range's
+ends either, so its capture is shown over one whole lap of the loop. A track that travels over a carriage holding without it
+is not proven (`INDETERMINATE`): ground the track and let the carriage travel. **Fix:** an
+end wall or a stop on the track, mounted after the carriage is threaded in.
+
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
 measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
 beyond it, before the carriage is clear of its guide, is `INDETERMINATE` (unproven, never a
@@ -1504,7 +1521,7 @@ pattern, a mirror) keeps `min(length, depth)`. **Fix:** a longer screw thread or
 part thick enough around it.
 
 #### E0773 — bad mechanism-joint range or pose (eval)
-`pivot` / `slide` / `rail` / `rest` / `flexure_joint` got the wrong arity, a range with `lo ≥ hi`, a pivot range
+`pivot` / `slide` / `rail` / `rail_along` / `rest` / `flexure_joint` got the wrong arity (a `rail_along` with the wrong arity is `E0525`), a range with `lo ≥ hi`, a pivot range
 over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
 does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
 around the pose, or the pose as `at`.
@@ -2719,8 +2736,9 @@ when it moves``. **Fix:** none needed; check the moved mechanism with `--motion 
 #### W0941 — a connector's freedom has no joint kind (warning)
 The connector leaves a motion free on purpose (`Connector::intended_free`) that no joint kind of the
 model expresses — rigid, revolute, slider, cylindrical, planar, ball — e.g. two translations
-without the turn, or a turn and a travel about different axes. The connector is exported as a
-RIGID joint at its pose. Message: ``the `connect` connector between `a` and `b` leaves a motion
+without the turn, or a turn and a travel about different axes, or a `rail_along`'s travel along its
+path (no target joint follows a path). The connector is exported as a RIGID joint at its
+pose. Message: ``the `connect` connector between `a` and `b` leaves a motion
 free that no joint kind expresses (free: Tx Ty): it is exported as a RIGID joint at its pose``.
 **Fix:** none needed to export; declare freedoms one joint kind holds (a turn, a travel, both about
 one axis, a plane's two travels and its turn, three turns).
@@ -3938,7 +3956,7 @@ disambiguation.
 - **`E0473`/`E0474`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479`/`E0491` (configure): usage errors of `datum configure` (exit `2`, only `E0476` exit `1`).** These
   are CLI-side invocation errors (like the `draw` extension guard), reported before the viewer starts — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
-  determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` names a user function (local or `alias::name`). **`E0475`**:
+  determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` emits a user function's result (local or `alias::name`): `emit f(…)`, `emit x` after `let x = f(…)`, or a field of such a result (`let k = f(…); emit k.part;` / `emit k.part`), each name traced to its LAST earlier top-level `let` (a name bound by `let (a, b) = …` is not traced; an `emit` that traces to no call is skipped). **`E0475`**:
   the chosen function has a parameter that is not a number of a **named dimension** (`Length`, `Angle`,
   `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
   `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the parameter panel
@@ -4184,6 +4202,122 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
 Each UV interval of `trim_surface` needs increasing dimensionless bounds between 0
 and 1, inclusive. For nested trims, express the bounds as fractions of the current
 face's domain. A kernel failure to construct the bounded face also reports E0515.
+
+### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
+
+All of these fire in plain `datum check` (the frames are computed without the kernel), with the
+span on the call or the offending argument; `E0525` / `E0526`'s operand checks at the call,
+`E0526`'s geometry and `E0527` on the assembled pose of every deliverable that holds the drive.
+
+### E0520 — a path range or station is unusable
+
+An arc length `s` off an open path (`on_path` needs `0 <= s <= path_length(path)`; only a
+closed path wraps), a range `[s0, s1]` that does not lie on the path (`0 <= s0 <= s1 <= length`;
+on a closed path `s1` at most one lap past `s0`), `trace_path` with `s1 <= s0` or a frame-fixed
+point that moves less than 0.001 mm, a non-positive `path_stations` pitch, a `sub_path` shorter
+than 0.001 mm, a `sub_path` / `rack_along` of an `arc_path` / `helix_path` (only a point path has
+stretches: build the arc with the angle you need), `sweep_sections` along a `sub_path` (lowering), or a
+`rack_along` tooth range longer than its closed loop. **Fix:** keep the arc lengths inside
+`[0, path_length(path)]`, give `s1 > s0` and a positive pitch, or use a point path.
+
+### E0521 — the path frame is undefined
+
+A path query needs the upright frame at every arc length it reads, and the frame is undefined
+where the path runs (within 1°) along the `up` in force, where a per-point `up` blend collapses,
+or at a cusp — the same conditions that make the sweep `E0495` / `E0496` at build time, found
+here at `datum check`. Also a `sub_path` sweep whose base path has such a defect (lowering).
+**Fix:** give `up` one direction per point that turns with the path (see `E0495`), or remove the
+cusp.
+
+### E0522 — a traced line stalls or needs too much
+
+`trace_path` / `path_stations` / `rack_along` follow the line of a frame-fixed point; it STALLS
+where the point sits on the axis the frame turns about (its speed drops below 1/1000 of the
+spine's: no spacing along it is defined), `path_stations` (also `rolling_stations` / `rack_along`, however small the pitch) would return more than 10000 stations,
+a `trace_path` cannot follow the line within 0.001 mm with at most 10000 points, or the line's
+arc-length table needs more than 2 000 000 pieces. **Fix:** trace a point off that axis, use a
+larger pitch or a shorter range.
+
+### E0523 — a `rack_along` tooth parameter is unusable
+
+A non-positive module or face width, a negative backing, a `backlash` outside `0 … π · module / 4`
+(half the tooth's thickness), a pressure angle outside `(0°,
+32.14°)` (steeper flanks of the ISO 53 rack meet before the root: `π/4 − 1.25·tan α` must stay
+positive), a non-finite pitch point, or a zero tooth direction `(dx, dy)`. **Fix:** the
+`spur_gear` values the rack meshes with (e.g. `1.0mm, 20deg`), a positive width, a `backlash` of
+at most `π · module / 4`, a non-zero direction in the profile plane.
+
+### E0524 — the path is too tight for the rack
+
+`rack_along` sets each tooth gap in the moving frame at its station; in a bend too tight for the
+tooth form two neighbouring gaps leave less than `0.1 · module` of tooth between them (or
+overlap), or the band's section reaches past the centre of a bend (it would fold). The message
+names the arc length `s` and both gap stations. **Fix:** widen the bend there, use a smaller
+module, or put the pitch line (and the teeth) on the outside of the bend.
+
+With a pitch point OFF the profile plane (`(x, y, z)`, `z ≠ 0`) the band is the profile-plane
+band swept `z` further along; where the path's frame turns over `z` (a curve, a climbing turn
+with a fixed `up`) that band stands off the gaps set in the frame at their stations — a gap off
+it along the teeth or across the face width, or turned from it, by more than three quarters of
+what the gaps reach past it would cut a shallow pocket or nothing. The message names the `s`
+and how far off it is. **Fix:** keep `z = 0` (put the carriage's reference station at the
+pinion's pitch point), or keep the offset rack to straight stretches.
+
+### E0525 — a `rail_along` carriage is not on its path, or its range leaves the path
+
+`rail_along(track, carriage, path, lo, hi [, at])` takes the track SOLID the path is drawn in,
+the carriage's LOCATED interface, the path and arc lengths along it (5 or 6 arguments). At its
+modeled pose the carriage's located frame must coincide with the path frame at some arc length
+— its origin within 0.001 mm of the spine point, its axes within 0.0057° of the path frame's
+(`+Z` along the path, `+Y` its up), compared in the coordinates the track's path is drawn in. The
+message gives how far off it is and the nearest `s` (e.g. `its origin is 2.0000mm from the path
+frame at the nearest arc length s = 77.6092mm`). On an open path the range `lo .. hi` must lie
+on it (`0 <= lo < hi <= path_length(path)`). **Fix:** place the carriage's locator with
+`on_path(marker, path, s)` (and model the carriage in the same frame, e.g. with `on_path` too);
+keep the range on the path. (A range with `lo >= hi`, an `at` outside it, or a modeled `s`
+outside it without `at` is `E0773`.)
+
+### E0526 — a `rack_drive` that does not resolve, or a pinion not on the rack's pitch line
+
+`rack_drive(rack, pinion)`: the rack must hold exactly one `rack_along` rack, the pinion exactly
+one `spur_gear` (a helical gear is refused) with the rack's module and pressure angle; exactly
+one `rail_along` must travel along the rack's path (the same path value), and exactly one
+`pivot` written BEFORE the `rack_drive` must have the gear's part on one side — a free pivot
+(no `at`) that no other `rack_drive` drives. On the assembled pose: the rack is part of the
+track's part and moved with the `rail_along`'s track solid (it is laid along the path the
+carriage travels); the gear's axis lies along the rack's face width (within 0.057°), on its
+pivot's axis (within 0.057° and 0.01 mm), its centre at the pitch point's `s` (within 0.01 mm
+along the path) and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
+within ± half a module (an outward offset is backlash); its face overlaps the rack's. Over the
+`rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
+stays on the rack's teeth, within half a tooth pitch (π·m/2) of its first and last tooth, measured
+by the rolling advance; a rack all round a loop holds any range. The drive's `rail_along` and
+`pivot` must be in one emitted assembly: a deliverable holding only one of them is refused unless
+another assembly holds both. **Fix:** what the message names — extend `rack_along`'s `s0 .. s1`
+or shorten the `rail_along` range; emit the track, the carriage and the pinion in one
+`assembly(..)`; for a misplaced pinion, place it with `on_path` at the carriage's `s`, its centre at
+`(x, y) + (r + offset)·(dx, dy)` of the rack's pitch point, its axis across the rack.
+
+### E0527 — the pinion meshes the rack out of phase (a tooth on a tooth)
+
+On the assembled pose the rack tooth nearest the pitch point sits further off the middle of the
+pinion's gap than half the backlash (`2 · offset · tan α` from the centre offset plus
+`rack_along`'s own `backlash`, shared by both flanks): the teeth would collide, at worst tooth
+on tooth. The rack's teeth are spaced by the pitch line's rolling advance from `s0`, the
+pinion's by its pitch; the message gives the error along the pitch line, as a fraction of a tooth pitch, and the turn of the pinion about its own axis (or
+the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by the stated angle
+(a half-tooth turn is `180° / teeth`), or put the carriage's home at a tooth station
+(`rolling_stations(path, (x, y, z), π·module, s0, s1)`) with a gap of the pinion facing the rack.
+
+### E0528 — invalid segment path
+
+Give `segment_path` a finite heading and at least one segment. Segment indices start at zero.
+Use a positive length for `path_line` and a positive radius with a nonzero signed angle up to
+360° for `path_turn` and `path_bend`. The optional transition length may range from zero to
+the radius times the absolute angle in radians. A turn must be level. Use `path_bend` to bring
+the grade back to zero before turning, keeping it strictly between −89° and 89° throughout.
+Shorten the segment list if it would generate over 10,000 points. The resulting spline is
+also checked as a point path (`E0494`).
 
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
 

@@ -842,6 +842,61 @@ fn the_emitted_call_s_arguments_and_main_s_settings_are_the_export_s() {
     check_against_build(&r).expect("datum's build");
 }
 
+const EMITTED_BY_LET: &str = r#"
+struct Kit { plate: Solid, peg: Solid }
+fn main() {
+    process fdm;
+    let kit = parts(70mm, 1);
+    let plate = kit.plate;
+    plate.material = petg;
+    emit plate;
+}
+fn parts(w: Length = 60mm, n: Count = 2) -> Kit {
+    return Kit { plate: box(w, w / 2, 5mm * n), peg: box(3mm, 3mm, 10mm) };
+}
+"#;
+
+// Value: protects=a design whose `fn main` binds the builder's result with `let` and emits
+// it (or a part of a returned struct, `let kit = parts(…); let plate = kit.plate;`), after a
+// field assignment, exports like `emit parts(…)` — the call's arguments, the emitted part as
+// the root, datum's build; fails_when=only `emit f(…)` written in the `emit` is found (E0473
+// "no configurable function `main`"), or the root is the call's struct (no root) or the
+// reference build finds no emit; why_new=the Zentrifuge (`let z = lib::zentrifuge_t(1);
+// let zentrifuge = z.zentrifuge; … emit zentrifuge;`) could not be exported to Fusion;
+// seam=compile_parametric + check_against_build; no_claim=the Fusion scripts
+#[test]
+fn an_emitted_let_binding_or_a_field_of_it_is_the_exported_call() {
+    let r = compile_parametric(CompileInput::Source(EMITTED_BY_LET), None, &BTreeMap::new());
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    let entry = r.entry.as_ref().expect("the emitted call");
+    assert_eq!(
+        &EMITTED_BY_LET[entry.span.start..entry.span.end],
+        "parts(70mm, 1)"
+    );
+    assert!(entry.others.is_empty());
+    let rec = r.record().unwrap();
+    assert_eq!(
+        rec.param("w").unwrap().origin,
+        ParamOrigin::Emitted { computed: None }
+    );
+    // The root is the emitted part of the struct, at the call's arguments.
+    let (dx, dy, dz) = root_box(&r);
+    assert!(same(dx, Quantity::mm(70.0)) && same(dy, Quantity::mm(35.0)));
+    assert!(same(dz, Quantity::mm(5.0)), "{dz:?}");
+    assert_eq!(r.deliverables, vec![r.root.unwrap()]);
+    check_against_build(&r).expect("datum's build");
+    // `--set` moves the bound call like an emitted one.
+    let r = compile_parametric(
+        CompileInput::Source(EMITTED_BY_LET),
+        None,
+        &pins(&[("w", Quantity::mm(90.0))]),
+    );
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    let (dx, _, _) = root_box(&r);
+    assert!(same(dx, Quantity::mm(90.0)));
+    check_against_build(&r).expect("datum's build at w = 90mm");
+}
+
 // Value: protects=`--set` still overrides the emitted argument, and the result is datum's
 // build with that value (the build check's override reference); a function `main` does not
 // emit sees the build's settings block; fails_when=a pin is ignored for a passed argument,
@@ -1230,5 +1285,28 @@ fn a_struct_without_a_constructor_default_is_e0474_and_a_non_number_field_e0491(
             .any(|d| d.code.as_deref() == Some("E0491")),
         "{:#?}",
         r.diagnostics
+    );
+}
+
+#[test]
+fn rack_mesh_keeps_the_checked_pinion_phase_when_parameters_move() {
+    let source = include_str!("../../../../examples/path_rail_drive.datum");
+    let r = compile_parametric(CompileInput::Source(source), None, &BTreeMap::new());
+    let rec = r.record().expect("parametric drive");
+    let cond = rec
+        .guards
+        .iter()
+        .find(|g| g.kind == GuardKind::RackPhase)
+        .and_then(|g| g.cond)
+        .expect("pinion angle is guarded");
+    let mut point = rec.point();
+    assert_eq!(
+        cond.evaluate(&mut ExprEval::new(&rec.arena, &point)),
+        Ok(true)
+    );
+    point.get_mut("phase").unwrap().value *= 1.25;
+    assert_eq!(
+        cond.evaluate(&mut ExprEval::new(&rec.arena, &point)),
+        Ok(false)
     );
 }

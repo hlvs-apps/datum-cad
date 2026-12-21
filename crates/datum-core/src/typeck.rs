@@ -2343,6 +2343,10 @@ impl Checker {
                 );
                 continue;
             }
+            // `rack_along`'s pitch point is `(x, y)` or `(x, y, z)` (z: along the tangent).
+            if name == "rack_along" && i == 4 && *at == point3_type() {
+                continue;
+            }
             // `sqrt` accepts ANY dimension with a square root (`Area`, `mm⁴`, a
             // scalar), not just the table's `Dimensionless`.
             if name == "sqrt" {
@@ -2675,6 +2679,90 @@ impl Checker {
                             ),
                             *s,
                             "E0773",
+                        );
+                    }
+                }
+            }
+            "rail_along" => {
+                // `rail_along(track, carriage, path, lo, hi [, at])`: the track solid the
+                // path is drawn in, the carriage's LOCATED interface (checked at eval), the
+                // path, and arc lengths along it.
+                if !matches!(arg_types.len(), 5 | 6) {
+                    self.error_code(
+                        format!(
+                            "`rail_along` takes 5 or 6 arguments (track, carriage, path, lo, \
+                             hi[, at]), found {}",
+                            arg_types.len()
+                        ),
+                        span,
+                        "E0525",
+                    );
+                }
+                if let Some((t, s)) = arg_types.first() {
+                    if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "the first argument of `rail_along` is the track solid the path \
+                                 is drawn in, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0525",
+                        );
+                    }
+                }
+                if let Some((t, s)) = arg_types.get(1) {
+                    if !matches!(t, Type::Face | Type::Error) {
+                        self.error(
+                            format!(
+                                "the carriage of `rail_along` must be a provided interface, \
+                                 found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                        );
+                    }
+                }
+                if let Some((t, s)) = arg_types.get(2) {
+                    if !matches!(t, Type::Path | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "the third argument of `rail_along` is the path the carriage \
+                                 travels along, found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0525",
+                        );
+                    }
+                }
+                for (t, s) in arg_types.iter().skip(3) {
+                    if !(matches!(t, Type::Error) || *t == Type::Scalar(Dimension::Length)) {
+                        self.error_code(
+                            format!(
+                                "the range and pose of `rail_along` are arc lengths along the \
+                                 path (a length each), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0773",
+                        );
+                    }
+                }
+            }
+            "rack_drive" => {
+                // `rack_drive(rack, pinion)`: two solids (resolved at eval).
+                self.expect_arity(name, 2, &arg_types, span);
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "`rack_drive(rack, pinion)` takes two solids (the rack, the \
+                                 pinion), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0526",
                         );
                     }
                 }
@@ -3582,6 +3670,11 @@ pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
         "line_to"
+            | "path_line"
+            | "path_turn"
+            | "path_bend"
+            | "segment_path"
+            | "path_point"
             | "arc_through"
             | "outline_profile"
             | "sector_profile"
@@ -3590,6 +3683,8 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "pivot"
             | "slide"
             | "rail"
+            | "rail_along"
+            | "rack_drive"
             | "rest"
             | "attach"
             | "reference"
@@ -3647,6 +3742,8 @@ fn is_reserved_callee(name: &str) -> bool {
             | "pivot"
             | "slide"
             | "rail"
+            | "rail_along"
+            | "rack_drive"
             | "rest"
             | "attach"
     )
@@ -4105,6 +4202,22 @@ fn builtin(name: &str) -> Option<Builtin> {
         // pitch/turns) is rejected at geometry lowering (E0440), mirroring the
         // revolve (E0427/E0428) positivity guards. The dimension checks are the
         // EXISTING dimensioned-type checker.
+        // A segment carries a length (or radius), heading change, grade
+        // change and the length of each curvature transition.
+        "path_line" | "path_turn" | "path_bend" | "segment_path" => {
+            let segment = Type::Tuple(vec![length(), Type::angle(), Type::angle(), length()]);
+            match name {
+                "path_line" => b(vec![length()], segment),
+                "path_turn" | "path_bend" => Builtin {
+                    required: Some(2),
+                    ..b(vec![length(), Type::angle(), length()], segment)
+                },
+                _ => b(
+                    vec![point3_type(), Type::angle(), Type::List(Box::new(segment))],
+                    Type::Path,
+                ),
+            }
+        }
         "arc_path" => b(vec![Type::length(), Type::angle()], Type::Path),
         "helix_path" => b(
             vec![Type::length(), Type::length(), Type::count()],
@@ -4115,6 +4228,49 @@ fn builtin(name: &str) -> Option<Builtin> {
         // (E0440), or a kernel build failure — a self-intersecting sweep — (E0443) is
         // rejected at geometry lowering.
         "sweep" => b(vec![Type::Profile, Type::Path], Type::Solid),
+        // --- Path frames (`path_frame.rs`): the frame `sweep` seats a profile in at arc
+        // length `s`. Ranges off the path / a bad pitch are the evaluator's E0520, an
+        // undefined frame E0521, a stalling locus or a cap E0522, rack parameters E0523, a
+        // curve too tight for the rack E0524.
+        "path_point" => Builtin {
+            required: Some(2),
+            ..b(vec![Type::Path, length(), point3_type()], point3_type())
+        },
+        "path_length" => b(vec![Type::Path], Type::length()),
+        "sub_path" => b(vec![Type::Path, length(), length()], Type::Path),
+        "on_path" => b(vec![Type::Solid, Type::Path, length()], Type::Solid),
+        "trace_path" => b(
+            vec![Type::Path, point3_type(), length(), length()],
+            Type::Path,
+        ),
+        "path_stations" => b(
+            vec![Type::Path, point3_type(), length(), length(), length()],
+            Type::List(Box::new(length())),
+        ),
+        // `rolling_stations(path, (x, y, z), pitch, s0, s1)`: the same, by the ROLLING
+        // advance (the stations `rack_along` sets its teeth at).
+        "rolling_stations" => b(
+            vec![Type::Path, point3_type(), length(), length(), length()],
+            Type::List(Box::new(length())),
+        ),
+        "rack_along" => Builtin {
+            required: Some(8),
+            ..b(
+                vec![
+                    Type::Path,
+                    length(),
+                    Type::angle(),
+                    length(),
+                    Type::Tuple(vec![length(), length()]),
+                    Type::Tuple(vec![Type::dimensionless(), Type::dimensionless()]),
+                    length(),
+                    length(),
+                    length(),
+                    length(),
+                ],
+                Type::Solid,
+            )
+        },
         "sweep_sections" => b(
             vec![Type::List(Box::new(Type::Profile)), Type::Path],
             Type::Solid,
@@ -4364,6 +4520,11 @@ fn builtin(name: &str) -> Option<Builtin> {
         "standard_gravity" => b(vec![], Type::Scalar(crate::units::ACCELERATION)),
         _ => return None,
     })
+}
+
+/// `(Length, Length, Length)` — one point (a frame-local point of a path query).
+fn point3_type() -> Type {
+    Type::Tuple(vec![Type::length(), Type::length(), Type::length()])
 }
 
 /// `[(Length, Length, Length)]` — a point path's spine points.

@@ -117,6 +117,15 @@ impl GeometryBackend for Describing {
     ) -> GeometryResult<Handle> {
         self.0.sweep_point_path(h, spec)
     }
+    fn sweep_point_path_range(
+        &mut self,
+        h: Handle,
+        spec: &datum_core::geom::PointPathSpec,
+        u_from: f64,
+        u_to: f64,
+    ) -> GeometryResult<Handle> {
+        self.0.sweep_point_path_range(h, spec, u_from, u_to)
+    }
     fn describe_brep(&mut self, _h: Handle) -> GeometryResult<BrepDesc> {
         Ok(BrepDesc::default())
     }
@@ -597,6 +606,50 @@ fn transforms_are_moves_and_a_slanted_mirror_is_frozen() {
     assert_eq!(m.arena.display(angle), "a");
     // The slanted mirror follows no parameter: nothing lost, nothing said.
     assert!(d.is_empty(), "{d:?}");
+}
+
+// Value: protects=a loft of polygon sections whose vertices sit at different fractions of
+// their outlines is frozen (Fusion's loft skins by arc length, datum's vertex to vertex);
+// a scaled outline stays a parametric loft; fails_when=the funnel's 96-gon-to-square slope
+// is lowered as a Fusion loft and its part misses datum's volume by 2.3 % (the push's
+// `checkPart` refuses it, 2026-12-17); seam=lower_part; no_claim=Fusion's own surface
+#[test]
+fn a_polygon_loft_fusion_would_skin_otherwise_is_frozen() {
+    // Why the loft of the design `b` (the second section) freezes, if it does.
+    let why = |b: &str| {
+        let src = format!(
+            "fn main() {{ process fdm; emit p(); }}\nfn p() -> Solid {{\n    \
+             let a = polygon_profile([(-10mm, -10mm), (10mm, -10mm), (10mm, 10mm), (-10mm, 10mm)]);\n    \
+             let b = polygon_profile({b});\n    return loft([a, b], 8mm, datum_z());\n}}\n"
+        );
+        let (c, _) = compiled(&src);
+        let d = c.design.as_ref().expect("design");
+        let Some(datum_core::ir::ShapeKind::Loft { profiles, .. }) =
+            c.root.map(|r| &d.shapes[r.0].kind)
+        else {
+            panic!("no loft")
+        };
+        super::part::loft_skin_differs(d, profiles)
+    };
+    // A 40 x 10 outline on a square: its corners at 0.4, 0.5, 0.9 of the way round, the
+    // square's at 0.25, 0.5, 0.75.
+    let w = why("[(-20mm, -5mm), (20mm, -5mm), (20mm, 5mm), (-20mm, 5mm)]").expect("frozen");
+    assert!(
+        w.contains("vertex 3: 0.9000 of section 1's length, 0.7500"),
+        "{w}"
+    );
+    // A scaled square, the same written clockwise (datum turns it, vertex 0 first): Fusion's
+    // skin is datum's.
+    assert_eq!(
+        why("[(-5mm, -5mm), (5mm, -5mm), (5mm, 5mm), (-5mm, 5mm)]"),
+        None
+    );
+    assert_eq!(
+        why("[(-5mm, -5mm), (-5mm, 5mm), (5mm, 5mm), (5mm, -5mm)]"),
+        None
+    );
+    // Other vertex counts: no evidence, left as a loft.
+    assert_eq!(why("[(-5mm, -5mm), (5mm, -5mm), (0mm, 5mm)]"), None);
 }
 
 #[test]

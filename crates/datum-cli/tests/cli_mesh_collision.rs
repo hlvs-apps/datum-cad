@@ -18,7 +18,15 @@ fn workspace() -> PathBuf {
 }
 
 /// Every example program: each `.datum` file (recursively) and each module directory,
-/// skipping the `vendor/` asset folder (as the golden snapshot's case list).
+/// skipping the `vendor/` asset folder (as the golden snapshot's case list) and the examples
+/// [`KERNEL_ONLY_TOO_HEAVY`] names.
+/// Examples whose kernel-only run (`DATUM_MESH_COLLISION=off`) is too heavy for this test:
+/// `path_rail_drive` sweeps a carriage, a pinion and their run-off past a swept track with a
+/// rack of a few dozen teeth — about 11 000 CPU seconds without the meshes (650 s wall on 16
+/// cores, release), 25 s with them. The meshes' verdicts on it are pinned by
+/// `cli_path_rail.rs` instead.
+const KERNEL_ONLY_TOO_HEAVY: [&str; 1] = ["path_rail_drive.datum"];
+
 fn example_programs() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -28,7 +36,7 @@ fn example_programs() -> Vec<PathBuf> {
         entries.sort();
         for p in entries {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.starts_with("_p5p3_probe_") {
+            if name.starts_with("_p5p3_probe_") || KERNEL_ONLY_TOO_HEAVY.contains(&name) {
                 continue;
             }
             if p.is_dir() {

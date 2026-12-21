@@ -4,6 +4,52 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.31.0.0] - 2026-12-21
+
+### Added
+
+- **Build a carriage that travels along any path.** `rail_along(track, carriage, path, lo, hi)`
+  makes a part ride a curved, climbing or closed path between two arc lengths, and
+  `rack_drive(rack, pinion)` turns a pinion on the carriage as it rolls along a `rack_along`.
+  `datum assembly` sweeps the motion over the whole travel, proves the carriage is stopped
+  before it runs off either end of its path and stays captured in its guide on the way (on a
+  closed path too), checks the pinion is on the rack's pitch line, in phase and on the rack's teeth over the
+  whole travel (`E0526`, `E0527`), and threads the carriage onto its guide in the mounting
+  order.
+- **Place and measure things along a path.** `on_path(solid, path, s)` seats a part in the
+  path's frame at arc length `s`; `path_length`, `sub_path`, `path_stations`, `trace_path` and
+  `path_point` read lengths, stretches, evenly spaced stations and points along it.
+  `rack_along` cuts ISO 53 rack teeth along a path, with an optional backlash allowance.
+- **Write a track as lines, turns and climbs.** `segment_path(start, heading, [...])` joins
+  `path_line`, level `path_turn` and grade-changing `path_bend` segments tangentially, with
+  optional clothoid transitions so a climb out of a turn has no curvature jump (`E0528`).
+- **Print a guide in sections.** A `rail_along` guide made of rigidly joined pieces is proven
+  at every transfer: datum looks for a pose where both pieces capture the carriage. A pinion on
+  a motor's separate shaft (`attach`ed reference) is proven seated in its bearing.
+- **Dovetails on tilted prints.** The dovetail bed proof measures a part printed at any
+  `print_up`, and a small tail on a long swept part is measured locally instead of left
+  undecided.
+
+### Changed
+
+- **Faster checks on long swept parts.** Collision meshes of swept walls refine only the
+  triangles their deviation proof rejects (one ramp section: about 381 000 triangles at the
+  first attempt instead of 1.37 million on retry), cones are meshed to their bound, and motion
+  checks along long paths clip the still parts per window.
+
+### Fixed
+
+- A module of many small functions no longer hits the nesting limit (`E0005`), while a deeply
+  chained top-level `context` default is still refused.
+- `fusion-push` measures parts swept along point paths with adaptive integration, so banked
+  sweeps pass Fusion's part check; a parametric export keeps a rack-driven pinion's checked
+  tooth phase.
+- A design whose `main` binds the builder's result with `let` (or takes a part of a returned
+  struct) before emitting it exports to Fusion.
+- A polygon loft that Fusion would skin differently is frozen with its reason; a resumed
+  rebuild that keeps nothing builds the part in its own document; a tree push never moves
+  another export's retired document out of the retired folder.
+
 ## [0.30.0.0] - 2026-12-17
 
 ### Added

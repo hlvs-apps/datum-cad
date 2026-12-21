@@ -1732,11 +1732,14 @@ impl PartMeasures {
         design: &Design,
         backend: &mut impl GeometryBackend,
         shape: ShapeId,
+        up: [f64; 3],
     ) -> Option<BBox> {
         let mut measure = || {
-            crate::geom::lower_shape_to(design, backend, shape)
-                .ok()
-                .and_then(|(h, _)| backend.measure_bbox_tight(h).ok())
+            let (mut h, _) = crate::geom::lower_shape_to(design, backend, shape).ok()?;
+            if let Some((axis, angle)) = crate::process::print_rotation(up) {
+                h = backend.rotate(h, axis[0], axis[1], axis[2], angle).ok()?;
+            }
+            backend.measure_bbox_tight(h).ok()
         };
         if !self.keep {
             return measure();
@@ -1912,6 +1915,43 @@ fn tail_attached(
         // is then the tail alone, which only the volumes may say.
         let measured =
             measured.unwrap_or_else(|| crate::geom::cut_measure_serial(backend, part, tail));
+        // A small tail removed from a large swept part can lose more than
+        // the volume budget to quadrature on distant curved faces. Clip the
+        // part around the whole tail and repeat the same checks locally.
+        // The clip faces are disjoint from the tail and cancel from the
+        // area difference. Always count pieces on the complete part.
+        let (region, vp, measured) = match measured {
+            Err(_) if vp - inside > CLEAR_MM3 => {
+                let b = backend.measure_bbox(tail).map_err(e)?;
+                let [x, y, z] = b.min;
+                let [a, b, c] = b.max;
+                let block = backend
+                    .box3(a - x + 2.0, b - y + 2.0, c - z + 2.0)
+                    .map_err(e)?;
+                let clip = backend
+                    .translate(block, x - 1.0, y - 1.0, z - 1.0)
+                    .map_err(e)?;
+                let region = backend.intersect(part, clip).map_err(e)?;
+                let local = backend.common_volume(region, tail).map_err(e)?;
+                if !local.is_finite() || (local - inside).abs() > CLEAR_MM3 {
+                    return Err(format!(
+                        "the local cut of `{who}` did not preserve the tail"
+                    ));
+                }
+                let volume = backend.volume(region).map_err(e)?;
+                if !(volume > inside + CLEAR_MM3 && volume <= vp + CLEAR_MM3) {
+                    return Err(format!(
+                        "the neighbourhood of the tail in `{who}` is inconsistent"
+                    ));
+                }
+                (
+                    region,
+                    volume,
+                    crate::geom::cut_measure_serial(backend, region, tail),
+                )
+            }
+            other => (part, vp, other),
+        };
         let rest = match measured {
             Ok(VolumeArea { volume, area }) => {
                 let vr = volume.map_err(e)?;
@@ -1927,9 +1967,14 @@ fn tail_attached(
                         num(vp)
                     ));
                 }
+                if region != part && vr <= CLEAR_MM3 {
+                    return Err(format!(
+                        "the cut around the tail of `{who}` left no material"
+                    ));
+                }
                 (vr > CLEAR_MM3).then_some(area)
             }
-            Err(_) if vp - inside <= CLEAR_MM3 => None,
+            Err(_) if region == part && vp - inside <= CLEAR_MM3 => None,
             Err(x) => return Err(x.to_string()),
         };
         let Some(rest_area) = rest else {
@@ -1947,7 +1992,12 @@ fn tail_attached(
         };
         let af = parts.area(backend, tail).map_err(e)?;
         let ar = rest_area.map_err(e)?;
-        let ap = parts.area(backend, part).map_err(e)?;
+        let ap = if region == part {
+            parts.area(backend, part).map_err(e)?
+        } else {
+            // Temporary handles are truncated below and must never enter the memo.
+            backend.surface_area(region).map_err(e)?
+        };
         let contact = (af + ar - ap) / 2.0;
         // Round-off of three exact face areas; a contact outside [0, min(A_tail, A_rest)] is an
         // inconsistent measurement (slivers), never a number to trust.
@@ -2377,14 +2427,8 @@ fn bed_proof(
         if claims.is_empty() || overhang_limit(mfg).is_none() {
             continue;
         }
-        // The part's own (unplaced) build, measured along its print_up — an axis.
-        let axis = (0..3).find(|&k| (up[k].abs() - 1.0).abs() < 1e-9);
-        let Some(axis) = axis else {
-            return ProofLine::indeterminate(
-                format!("`{who}`'s print_up is not a coordinate axis: its bed is not measured"),
-                String::new(),
-            );
-        };
+        // Measure the actual unplaced print after the same rotation used for STL.
+        // Projecting an axis-aligned box would place the bed below a tilted part.
         let Some(shape) = graph.parts.get(member).map(|p| p.shape) else {
             continue;
         };
@@ -2392,21 +2436,17 @@ fn bed_proof(
         // (`measure_bbox`) boxes B-spline control poles, so a printed thread cut from the
         // bed face (a leg screwed in from below) put the "bed" below the part and every
         // flush tail "above the bed".
-        let bb = parts.bed_box(design, backend, shape);
+        let bb = parts.bed_box(design, backend, shape, up);
         let Some(bb) = bb else {
             return ProofLine::indeterminate(
                 format!("`{who}` could not be measured"),
                 String::new(),
             );
         };
-        let lowest = if up[axis] > 0.0 {
-            bb.min[axis]
-        } else {
-            -bb.max[axis]
-        };
+        let lowest = bb.min[2];
         for (z, what) in claims {
             let p = frame.apply([0.0, 0.0, z]);
-            let level = p[axis] * up[axis].signum();
+            let level = dot(p, up);
             if level > lowest + 0.01 {
                 if spec.supported {
                     shown.push(format!(

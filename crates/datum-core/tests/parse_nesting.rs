@@ -83,3 +83,56 @@ fn the_bound_covers_brackets_chains_and_resets_at_separators() {
     assert!(bound(&format!("{}1{}", "(".repeat(600), ")".repeat(600))) >= 600);
     assert!(bound(&vec!["1"; 600].join(" + ")) >= 600);
 }
+
+#[test]
+fn a_brace_inside_a_top_level_expression_is_no_item_boundary() {
+    // Value: protects=E0005 bounds a top-level `context` default whose chain closes struct
+    // literals between its terms; fails_when=a top-level `}` restarts the root count, so the
+    // chain's depth is never counted and a deep enough one overflows the stack;
+    // why_new=the sibling-item reset only had positive cases; seam=none
+    let terms = vec!["S { a: 1mm }.a"; 600].join(" + ");
+    let chain = format!("struct S {{ a: Length }}\ncontext k: Length = {terms};\n");
+    let (bound, _) = nesting_bound(&datum_core::lexer::lex(&chain).tokens);
+    assert!(bound >= 600, "a 600-term chain bounds at {bound}");
+    let items = (0..1000)
+        .map(|i| format!("context c{i}: Length = S {{ a: 1mm }}.a;\n"))
+        .collect::<String>();
+    let (bound, _) = nesting_bound(&datum_core::lexer::lex(&items).tokens);
+    assert!(bound < 32, "1000 sibling contexts bound at {bound}");
+}
+
+#[test]
+fn a_deep_context_default_of_struct_literals_compiles_to_e0005_in_process() {
+    let dir = std::env::temp_dir().join(format!("datum_parse_ctx_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mk dir");
+    let file = dir.join("deep_ctx.datum");
+    let terms = vec!["S { a: 1mm }.a"; 5000].join(" + ");
+    std::fs::write(
+        &file,
+        format!(
+            "struct S {{ a: Length }}\ncontext k: Length = {terms};\n\
+             fn main() {{ emit cylinder(1mm, 1mm, datum_z()); }}\n"
+        ),
+    )
+    .expect("write");
+    let result = datum_core::pipeline::compile_path(&file);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!result.accepted());
+    let codes: Vec<&str> = result
+        .diagnostics
+        .iter()
+        .filter_map(|d| d.code.as_deref())
+        .collect();
+    assert_eq!(codes, ["E0005"], "{:?}", result.diagnostics);
+}
+
+#[test]
+fn sibling_declarations_do_not_deepen_a_module() {
+    let source = (0..1000)
+        .map(|i| format!("pub fn f{i}(x: Length) -> Length {{ return x + 1mm; }}\n"))
+        .collect::<String>();
+    let (bound, _) = nesting_bound(&datum_core::lexer::lex(&source).tokens);
+    assert!(bound < 32);
+    let parsed = datum_core::parser::parse_source(&source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+}

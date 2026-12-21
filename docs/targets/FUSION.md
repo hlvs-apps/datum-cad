@@ -43,9 +43,9 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `extrude(profile, h, z)` | sketch + `extrudeFeatures` | **works** |
 | `revolve(profile, angle[, offset])` / `revolve(w, h, angle, axis)` | sketch on XZ + `revolveFeatures` about `zConstructionAxis` | **works** |
 | `sweep(profile, arc_path)` | path sketch + profile on `setByDistanceOnPath` plane + `sweepFeatures` | **works** |
-| `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** (spline through the points; not expression-driven) |
+| `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** in the spike (spline through the points; not expression-driven); the writer **freezes** every point-path sweep (also along a `segment_path` or a `sub_path`, e.g. `rack_along`'s band): the fitted spline is another curve than datum's (§13.1) |
 | `sweep(…, helix_path)` | the profile on XZ (the helix's axial section) swept along the helix as fixed NURBS curves (one per half turn, degree-9 Bézier pieces of the exact helix) with a GUIDE RAIL (a helix through the profile's box centre), `PerpendicularOrientationType` | **works for a printed thread's groove** (a 10-turn M6 groove 113.40553877 mm³ vs Pappus 113.40553869, area to 1e-11); every other helix sweep **freezes**: a large, steep section comes out WRONG (the funnel ramp, 11.6 × 21 mm at 76 mm pitch: 9120 vs 13469 mm³; measured 2026-12-02). A rail through a profile vertex fails (`ASM_SWEEP_INTERNAL_ERROR`); `coilFeatures.createInput` makes circle / square / triangle sections only. The helix is fixed at export (its radius, pitch and turns do not follow) |
-| `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works** |
+| `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works**; polygon sections whose vertices lie at different fractions of their outlines **freeze** (Fusion lofts by arc length, datum vertex to vertex, §13.1) |
 | `ellipse_profile(w,h)` | pinned center, axis-aligned major-axis construction line, two driving radius dimensions; equal diameters give a circle | live revolve and parameter update verified on Fusion 2707.1.7; extrude, revolve, arc sweep and ordinary loft verified by kernel replay |
 | `rect/circle/polygon_profile` | sketch lines/circles pinned by dimensions | **works** (pinning recipe §4.2 — with the perturbation caveat) |
 | `regular_profile(n, af)` | `addScribedPolygon` + construction circle Ø `af` | **works**, `n` fixed at export (not a parameter) |
@@ -695,7 +695,10 @@ combine that takes the copies).
 **The datum check.** The export records, per part, datum's OWN build of it from its exact
 B-rep (`PartExpect`, measured by the OCCT backend when the model is lowered): the number of
 solids, the volume, the area, the tight bounding box and the surface's TURNING (below), in the
-part's own frame. Each build script, after the recompute, the health check and the guards,
+part's own frame (a part whose subtree holds a point path, a `sub_path` included, has its volume
+and area integrated adaptively, `GeometryBackend::sweep_exchange_measures`: OCCT's default rule
+missed spans of a banked ramp's trimmed B-spline faces, 23.27 mm³ off Fusion against a 9.54 mm³
+bound). Each build script, after the recompute, the health check and the guards,
 compares every component's bodies with it in Fusion's frame (`checkPart`, a row of 11 numbers
 per part) to a SURFACE TOLERANCE `ε = 1e-4 mm` (`model::SURFACE_TOL_MM`; 0.1 µm — far below
 anything that can be fabricated, and above the ~1e-5 mm Fusion's own booleans on helical faces
@@ -810,8 +813,13 @@ What stays frozen:
   right only for a small section (§1); the funnel's ramps came out 32 % short — a real shape
   error, not a tolerance. Only the sweeps inside a printed thread's subtree are built
   (`lower::part`). In the Verschalung: the four ramps of `trichter`.
-- **Point-path sweeps** (`point_path`): Fusion's fitted spline is another curve than datum's
-  (`trichter`).
+- **Point-path sweeps** (`point_path`, `segment_path`, a `sub_path` stretch — `rack_along`'s
+  band): Fusion's fitted spline is another curve than datum's (`trichter`).
+- **Lofts of polygon sections whose vertices lie at different fractions of their outlines**:
+  Fusion's loft joins the sections by arc length, datum's vertex to vertex — another skin
+  (measured 2026-12-17, the Zentrifuge funnel, a 96-gon lofted to a square of 96 points on the
+  same rays: datum 568938 mm³, Fusion 572830 mm³). A scaled outline stays a loft
+  (`lower::part` `loft_skin_differs`).
 - Gears, imports, `pocket_to_fit`, insertion bevels / channels, `fillet_in`, joint geometry (§1).
 - **Springs and flexible printed parts** (LANGUAGE.md §9.6): every installed spring — compression,
   extension, torsion, disc, wave spring, O-ring, a separate printed coil, a living hinge's web — is
@@ -1405,7 +1413,9 @@ call) and finds each document by its datum IDENTITY wherever it lies (§14.1) �
   two or shrunk to one, an edited rule — is MOVED (`DataFile.move`), never copied or made again;
 - a datum document of the tree that another export made (`datum` / `scope` = that export's root
   identity, stamped by every tree push with `datum` / `folder` = its rule's folder) is never
-  matched, updated or reported — it counts for the collapse at its rule's folder and moves with it;
+  matched, updated or reported — it counts for the collapse at its rule's folder and moves with it,
+  except one in the retired folder (its own export retired it there; a move makes no new version,
+  so its stamped rule folder is still the old one): it stays there;
   a new part named like one of them is refused (`E0929`: a named part belongs to one export);
 - a datum document WITHOUT a scope (a flat `--folder` / `--into` push, an older export — e.g. in
   another folder of the project a `--tree /` reads) is this export's only when its export stamp

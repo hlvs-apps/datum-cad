@@ -55,6 +55,7 @@ use crate::ir::Design;
 use crate::span::Span;
 
 mod groove;
+mod travel;
 
 /// The lift-off before the first sample (mm): moves the part off its pocket floor so
 /// the seat contact itself is never read as a block.
@@ -141,6 +142,9 @@ struct Probe {
     /// Why the claim is not proven although something is in the way (it is then tainted):
     /// the detail line of its INDETERMINATE verdict.
     unproven: Option<String>,
+    /// A run-off claim's own detail when it holds (the stop, where, the capture), or why it
+    /// holds outright (a closed path).
+    held: Option<String>,
 }
 
 /// PROVE (or disprove) every [`LooseReason::PendingRetention`] claim in `loose`
@@ -266,8 +270,8 @@ pub fn prove_retention(
     // Ground reachability with each claimant removed (a blocker must not depend on it).
     let reach_without: Vec<Vec<bool>> = (0..n).map(|m| reach_avoiding(graph, m)).collect();
     let qualifies_at_its_angle = |probe: &Probe, b: usize, retained: &[bool]| {
-        // An axial claim's hits are its partner's cluster by construction.
-        if probe.claim.kind == ClaimKind::Axial {
+        // An axial (travel) claim's hits are its partner's cluster by construction.
+        if matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) {
             return b != probe.member;
         }
         b != probe.member
@@ -281,8 +285,9 @@ pub fn prove_retention(
     // nothing, and the fixpoint never admits it. An axial claim is the exception: it asks
     // whether a hub leaves its partner's pin, which holds wherever that partner stands.
     let unrested_member = |m: usize| unrested.get(m).copied().unwrap_or(false);
-    let unrested_stop =
-        |probe: &Probe, b: usize| probe.claim.kind != ClaimKind::Axial && unrested_member(b);
+    let unrested_stop = |probe: &Probe, b: usize| {
+        !matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) && unrested_member(b)
+    };
     let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
         !untraced_member(b)
             && !untraced_member(probe.member)
@@ -306,15 +311,19 @@ pub fn prove_retention(
                 .copied()
                 .filter(|&b| qualifies(p, b, &retained))
                 .collect();
-            let (status, detail) = if p.symmetric {
+            let (status, detail) = if let (true, Some(why)) = (p.symmetric, &p.held) {
+                (Status::Pass, why.clone())
+            } else if p.symmetric {
                 (
                     Status::Pass,
                     "axisymmetric about the nest axis — turning it changes nothing".to_string(),
                 )
+            } else if let (Some(_), Some(why)) = (holding.first(), &p.held) {
+                (Status::Pass, why.clone())
             } else if let Some(&b) = holding.first() {
                 let what = match p.claim.kind {
                     ClaimKind::Lift => "retained by",
-                    ClaimKind::Axial => "stopped by",
+                    ClaimKind::Axial | ClaimKind::Travel => "stopped by",
                     ClaimKind::Spin => "form-locked against spin by",
                 };
                 (Status::Pass, format!("{what} part #{b}"))
@@ -379,6 +388,9 @@ pub fn prove_retention(
                          of it",
                         list(&p.hits)
                     ),
+                    ClaimKind::Travel => p.unproven.clone().unwrap_or_else(|| {
+                        "nothing stops it from running off the end of its path this way".into()
+                    }),
                 };
                 (Status::Fail, why)
             };
@@ -600,6 +612,7 @@ fn measure<B: GeometryBackend>(
     confirm_rest_gaps(design, graph, backend, &mut rests);
     let cluster = rigid_clusters(design, graph);
     let mut shared = AxialShared::default();
+    let mut travel_shared = travel::TravelShared::default();
     let t_claims = std::time::Instant::now();
     let mut probes: Vec<Probe> = Vec::new();
     for &(member, ref claim) in claims {
@@ -624,6 +637,7 @@ fn measure<B: GeometryBackend>(
                     &bboxes,
                     member,
                     claim,
+                    &untraced,
                 );
                 if crate::ride_assembly::profiling() {
                     eprintln!(
@@ -645,6 +659,25 @@ fn measure<B: GeometryBackend>(
                 )
             }
             ClaimKind::Spin => probe_spin(backend, &handles, member, claim),
+            ClaimKind::Travel => {
+                let theirs: Vec<usize> = (0..n)
+                    .filter(|&m| {
+                        cluster[m] == cluster[claim.partner] && cluster[m] != cluster[member]
+                    })
+                    .collect();
+                let own: Vec<usize> = (0..n).filter(|&m| cluster[m] == cluster[member]).collect();
+                travel::probe_travel(
+                    design,
+                    graph,
+                    _solved,
+                    backend,
+                    (&handles, &bboxes),
+                    (member, claim),
+                    (&own, &theirs),
+                    &mut travel_shared,
+                    &untraced,
+                )
+            }
         };
         if t_claim.elapsed().as_secs_f64() > 1.0 {
             use std::sync::atomic::Ordering::Relaxed;
@@ -741,7 +774,7 @@ pub fn apply_retention(loose: &mut LooseReport, report: &RetentionReport) {
             return true;
         }
         if let Some(fail) = mine.iter().find(|r| r.status == Status::Fail) {
-            lp.reason = if fail.claim.kind == ClaimKind::Axial {
+            lp.reason = if matches!(fail.claim.kind, ClaimKind::Axial | ClaimKind::Travel) {
                 LooseReason::SlidesOff
             } else {
                 LooseReason::Unretained
@@ -845,6 +878,13 @@ pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<D
                     conn.map(|c| c.kind.name()).unwrap_or("joint"),
                     r.claim.partner,
                     r.detail
+                ),
+                ClaimKind::Travel => format!(
+                    "part #{} can run off the end of its path: its `rail_along` on part #{} leaves \
+                     it free to travel on along ({x:.3}, {y:.3}, {z:.3}) — {}. Stop it on that \
+                     side before its frame leaves the path: an end wall or a stop on the track \
+                     (mounted after the carriage is threaded in), or keep the path closed",
+                    r.member, r.claim.partner, r.detail
                 ),
                 ClaimKind::Lift if crate::assembly::claim_is_dovetail(design, &r.claim) => format!(
                     "part #{} is not held in its dovetail: it slides back out along \
@@ -1160,6 +1200,7 @@ fn axial_limit(
     bboxes: &[Option<BBox>],
     member: usize,
     claim: &RetentionClaim,
+    untraced: &[crate::mechanism::UntracedTurn],
 ) -> AxialLimit {
     let Some(conn) = design.connectors.get(claim.connector) else {
         return AxialLimit::Unknown;
@@ -1199,6 +1240,7 @@ fn axial_limit(
             handles,
             bboxes,
             claim.connector,
+            untraced,
         )
         .map(|r| (r, false))
         .or_else(|| {
@@ -1281,8 +1323,17 @@ pub(crate) fn finished_guide_engagement(
     (handles, bounds): (&[Option<Handle>], &[Option<BBox>]),
     connector: usize,
 ) -> Option<(f64, f64)> {
-    rod_engagement(design, graph, solved, backend, handles, bounds, connector)
-        .or_else(|| groove_engagement(design, graph, solved, backend, handles, bounds, connector))
+    rod_engagement(
+        design,
+        graph,
+        solved,
+        backend,
+        handles,
+        bounds,
+        connector,
+        &[],
+    )
+    .or_else(|| groove_engagement(design, graph, solved, backend, handles, bounds, connector))
 }
 
 /// The ENGAGEMENT of mechanism connector `ci`'s hub / carriage (its second operand) on its
@@ -1308,6 +1359,7 @@ pub(crate) fn finished_guide_engagement(
 /// material on the axis —, or the hub not on the pin at the solved pose). Every ray misses
 /// material between the samples, so the engagement can only be under-read — a stop beyond it
 /// is not counted (the safe direction).
+#[allow(clippy::too_many_arguments)]
 fn rod_engagement(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1316,6 +1368,7 @@ fn rod_engagement(
     handles: &[Option<Handle>],
     bboxes: &[Option<BBox>],
     ci: usize,
+    untraced: &[crate::mechanism::UntracedTurn],
 ) -> Option<(f64, f64)> {
     let conn = design.connectors.get(ci)?;
     let e = graph.edges.iter().find(|e| e.connector == ci)?;
@@ -1380,6 +1433,29 @@ fn rod_engagement(
     let mut pin_set = Vec::new();
     for h in backend.ray_hits(pin, &pin_rays).ok()? {
         pin_set.extend(stretches(&h).unwrap_or_default());
+    }
+    // A pinion can carry the pivot locator while its motor's shaft is a separate
+    // reference, attached to it. Only a direct attachment to the pin side counts.
+    // Read each solid separately: combining raw ray crossings at a shared face
+    // would lose parity. As for the wheel itself, only measured material within
+    // the pin diameter can extend engagement, never the attachment locator.
+    if matches!(conn.kind, crate::ir::ConnectorKind::Pivot { .. }) {
+        for edge in &graph.edges {
+            if edge.a != e.a
+                || !matches!(
+                    design.connectors.get(edge.connector)?.kind,
+                    crate::ir::ConnectorKind::Attach
+                )
+                || untraced.iter().any(|u| u.member == edge.b)
+            {
+                continue;
+            }
+            bboxes.get(edge.b).copied().flatten()?;
+            let shaft = handles.get(edge.b).copied().flatten()?;
+            for h in backend.ray_hits(shaft, &pin_rays).ok()? {
+                pin_set.extend(stretches(&h).unwrap_or_default());
+            }
+        }
     }
     let pin_set = merge_spans(pin_set);
     let mut ring: Option<Vec<(f64, f64)>> = None;
@@ -1890,6 +1966,7 @@ fn probe_axial(
         hits: Vec::new(),
         tainted: false,
         unproven: None,
+        held: None,
     };
     // A groove's lower bound: how far the part is clear of its guide (`Some(None)`: unknown).
     let held = match limit {
@@ -2117,6 +2194,7 @@ fn probe_lift(
         hits: Vec::new(),
         tainted: false,
         unproven: None,
+        held: None,
     };
     let (Some(h), Some(bb)) = (
         handles.get(member).copied().flatten(),
@@ -2647,6 +2725,7 @@ fn probe_spin(
         hits: Vec::new(),
         tainted: false,
         unproven: None,
+        held: None,
     };
     let Some(h) = handles.get(member).copied().flatten() else {
         probe.tainted = true;
@@ -2951,6 +3030,7 @@ mod tests {
             hits: vec![1],
             tainted: false,
             unproven: None,
+            held: None,
         }];
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
@@ -2966,6 +3046,7 @@ mod tests {
             hits: Vec::new(),
             tainted: false,
             unproven: None,
+            held: None,
         });
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {

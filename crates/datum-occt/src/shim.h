@@ -546,8 +546,11 @@ struct OcctCtx {
   // Multiple profiles spaced evenly in angle. A zero pitch denotes a circular arc.
   std::size_t analytic_sweep_sections(rust::Slice<const std::size_t> profiles,
                                       double radius, double angle, double pitch);
+  // `u_from` / `u_to`: sweep only that stretch of the spine parameter (NaN, NaN: the whole
+  // path) — the same curve and `up` field, an open tube capped at both ends.
   std::size_t sweep_point_path(rust::Slice<const std::size_t> profiles, rust::Slice<const double> path_pts,
-                               bool closed, rust::Slice<const double> up_dirs);
+                               bool closed, rust::Slice<const double> up_dirs, double u_from,
+                               double u_to);
 
   // SAMPLE the spine sweep_point_path fits for these points (W6 cross-check of the pure-Rust
   // route): [x, y, z, dx/du, dy/du, dz/du] at each spine parameter in `params` (chord length,
@@ -704,6 +707,7 @@ struct OcctCtx {
   // Volume of a single solid (M5 mass objective). Finite and non-negative. `const`
   // (measurement batches): reads the arena and the shape only.
   double volume(std::size_t h) const;
+  void sweep_exchange_measures(std::size_t h, double& volume, double& area) const;
   // Total face area of shape `h` (mm^2; BRepGProp::SurfaceProperties on the exact
   // geometry — no triangulation, so the shape is not touched). Finite and
   // non-negative; the FEM automatic mesh size uses volume / area (W4b).
@@ -770,6 +774,13 @@ struct OcctCtx {
                         rust::Vec<double>& out_pose,
                         rust::Vec<double>& out_faces,
                         rust::Vec<std::uint32_t>& out_tri_faces) const;
+  // Per face of shape `h` meshed for collision at `deflection` (as `collision_mesh` meshes
+  // it), 10 values: kind (0 no proven bound, 1 planar, 2 curved), BRepMesh's figure, the own
+  // sampled measure, the proven bound (or -1), the dense same-parameter distance, the nodes'
+  // distance from the surface, the dense interior value, the surface type, and the sampled
+  // real distances surface -> triangles and triangles -> surface (-1 past 3000 triangles) —
+  // for the tests of the bounds (the real distances must never exceed the bound).
+  rust::Vec<double> collision_face_bounds(std::size_t h, double deflection) const;
   // The faces of every handle of `hs` (0 for a stale one): a meshing batch's cost estimate.
   rust::Vec<std::size_t> face_counts(rust::Slice<const std::size_t> hs) const;
   // The CONTENT KEY of every handle's collision mesh (src/shared_meshes.rs), on up to

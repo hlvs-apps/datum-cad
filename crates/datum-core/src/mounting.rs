@@ -527,6 +527,16 @@ pub fn instructions(
             (Some(d), None, _) => format!(", moving {d}"),
             _ => String::new(),
         };
+        // A carriage threaded in along its path from an open end.
+        let moving = match order.threadings.get(&m) {
+            Some(th) => format!(
+                ", in at the {} of its path (s = {}mm) and along the path to its seat at s = {}mm",
+                if th.entry <= 0.0 { "start" } else { "end" },
+                fmt(th.entry),
+                fmt(th.seat)
+            ),
+            None => moving,
+        };
         // The primary action: the strongest connector to a placed part.
         now.sort_by_key(|&(c, o)| (rank(design, c), c, o));
         let is_dovetail = |c: usize| {
@@ -1035,6 +1045,7 @@ fn rank(design: &Design, c: usize) -> u8 {
         Some(
             ConnectorKind::Slide { .. }
             | ConnectorKind::Rail { .. }
+            | ConnectorKind::PathRail { .. }
             | ConnectorKind::Dovetail { .. },
         ) => 1,
         Some(ConnectorKind::Pivot { .. }) => 2,
@@ -1076,6 +1087,14 @@ fn also(
         }
         Some(ConnectorKind::Slide { joint } | ConnectorKind::Rail { joint }) => format!(
             "`{who}` is also the guide of `{onto}` ({})",
+            range_words(design, joint)
+        ),
+        Some(ConnectorKind::PathRail { joint }) if m_is_second => format!(
+            "`{who}` now also travels along its path on `{onto}` ({})",
+            range_words(design, joint)
+        ),
+        Some(ConnectorKind::PathRail { joint }) => format!(
+            "`{who}` is also the track of `{onto}` ({})",
             range_words(design, joint)
         ),
         // `rest(support, part)`: the second operand is the one that rests.
@@ -1151,6 +1170,14 @@ fn action(
                 format!("Slide `{who}` onto its guide on `{onto}` ({range})")
             } else {
                 format!("Push `{who}` into `{onto}` as its guide ({range})")
+            }
+        }
+        ConnectorKind::PathRail { joint } => {
+            let range = range_words(design, joint);
+            if m_is_second {
+                format!("Thread `{who}` onto its guide on `{onto}` ({range})")
+            } else {
+                format!("Lay `{who}` under `{onto}` as its track ({range})")
             }
         }
         ConnectorKind::Rest { .. } => {
@@ -1262,6 +1289,14 @@ fn range_words(design: &Design, joint: usize) -> String {
             fmt(lo.to_degrees()),
             fmt(hi.to_degrees())
         ),
+        (MechKind::PathRail { rail }, Some((lo, hi))) => {
+            let at = |v: f64| design.path_rails.get(rail).map_or(v, |r| r.shown(v));
+            format!(
+                "it travels along its path from s = {}mm to s = {}mm",
+                fmt(at(lo)),
+                fmt(at(hi))
+            )
+        }
         (_, Some((lo, hi))) => format!("it travels from {}mm to {}mm", fmt(lo), fmt(hi)),
         (_, None) => "free".into(),
     }

@@ -413,6 +413,9 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 "independently placed loft sections need general sketch frames".to_string(),
             )),
             ShapeKind::Loft { profiles, .. } => {
+                if let Some(why) = loft_skin_differs(self.cx.design(), profiles) {
+                    return Err(Fail::Freeze(why));
+                }
                 let height = self.s(id, F::Height)?;
                 let n = profiles.len();
                 if n < 2 {
@@ -2334,4 +2337,57 @@ fn vertex(index: usize, coord: Coord) -> ProfileField {
 
 fn through(index: usize, coord: Coord) -> ProfileField {
     ProfileField::ArcThrough { index, coord }
+}
+
+/// Why Fusion's loft through these sections is not datum's, if it is not: datum's kernel
+/// joins two POLYGON sections of as many vertices vertex to vertex (each side face ruled
+/// between edge `i` of one and edge `i` of the next), Fusion's loft by ARC LENGTH along
+/// each outline. They agree only when every vertex lies at the same fraction of its
+/// outline's length in every section (similar outlines, a scaled one). Measured
+/// 2026-12-17 (the Zentrifuge's funnel: a 96-gon on r 100 lofted 13 mm up to a square of
+/// 96 points on the same rays): datum 568938 mm³, Fusion 572830 mm³ — its arc-length
+/// skin, 572837 mm³; rails through every vertex pair still missed by 148 mm³.
+/// `None` for every other loft (other profile kinds, unequal vertex counts: no evidence).
+pub(super) fn loft_skin_differs(
+    design: &datum_core::ir::Design,
+    profiles: &[ProfileId],
+) -> Option<String> {
+    let mut fractions: Vec<Vec<f64>> = Vec::with_capacity(profiles.len());
+    for pid in profiles {
+        let Some(Profile::Polygon { points }) = design.profiles.get(pid.0) else {
+            return None;
+        };
+        let raw: Vec<(f64, f64)> = points.iter().map(|(x, y)| (x.value, y.value)).collect();
+        let pts = geom::polygon_points(&raw).ok()?;
+        let n = pts.len();
+        let edge = |i: usize| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            (b.0 - a.0).hypot(b.1 - a.1)
+        };
+        let total: f64 = (0..n).map(edge).sum();
+        let mut at = 0.0;
+        let mut f = Vec::with_capacity(n);
+        for i in 0..n {
+            f.push(at / total);
+            at += edge(i);
+        }
+        fractions.push(f);
+    }
+    let first = fractions.first()?;
+    for (k, f) in fractions.iter().enumerate().skip(1) {
+        if f.len() != first.len() {
+            return None;
+        }
+        let worst = (0..f.len())
+            .max_by(|&a, &b| (f[a] - first[a]).abs().total_cmp(&(f[b] - first[b]).abs()))?;
+        if (f[worst] - first[worst]).abs() > 1e-9 {
+            return Some(format!(
+                "a loft of polygon sections whose vertices lie at different fractions of their \
+                 outlines (vertex {worst}: {:.4} of section {k}'s length, {:.4} of section 0's): \
+                 Fusion's loft joins sections by arc length, datum's vertex to vertex — another skin",
+                f[worst], first[worst]
+            ));
+        }
+    }
+    None
 }

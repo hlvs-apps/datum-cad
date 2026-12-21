@@ -2473,20 +2473,7 @@ fn resume_part(
             ))
         })
         .collect();
-    let mut from = 0usize;
-    while from < hashes.len()
-        && marks
-            .get(from)
-            .is_some_and(|(g, h, _)| *g == from as u64 && *h == hashes[from])
-    {
-        from += 1;
-    }
-    // A mark's hash is the build BEFORE it: the last equal mark is where the build resumes.
-    if from == 0 {
-        return Ok(None);
-    }
-    let from = from - 1;
-    let Some(&(_, _, pos)) = marks.get(from) else {
+    let Some((from, pos)) = resume_point(&hashes, &marks) else {
         return Ok(None);
     };
     let max = std::env::var("DATUM_FUSION_CALL_BYTES")
@@ -2541,6 +2528,29 @@ fn resume_part(
         paths.push(p);
     }
     Ok(Some(paths))
+}
+
+/// Where a resumed rebuild starts ([`resume_part`]): the group `from` whose mark is the last
+/// equal one of the build's group hashes `hashes` and the document's `marks` (group, hash,
+/// timeline position) — a mark's hash is the build BEFORE it — and its timeline position.
+/// `None` when nothing is kept: no mark equal, or only the FIRST group's (its stage is the
+/// build's start, which makes a new document — the part is rebuilt whole in its own
+/// document instead, measured 2026-12-17: the Zentrifuge's lid resumed at mark 0 built a
+/// second, unsaved document and its save failed `document must be saved with saveAs first`).
+fn resume_point(hashes: &[String], marks: &[(u64, String, u64)]) -> Option<(usize, u64)> {
+    let mut from = 0usize;
+    while from < hashes.len()
+        && marks
+            .get(from)
+            .is_some_and(|(g, h, _)| *g == from as u64 && *h == hashes[from])
+    {
+        from += 1;
+    }
+    if from < 2 {
+        return None;
+    }
+    let from = from - 1;
+    marks.get(from).map(|&(_, _, pos)| (from, pos))
 }
 
 /// Close every open scratch build stamped `token` (unsaved).
@@ -4146,6 +4156,26 @@ fn report_failed(failed: &[String], versions: &[String]) -> Result<(), PushError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Value: protects=a resumed rebuild that keeps nothing (only the first group's mark
+    // equal) rebuilds the part whole in its own document; fails_when=it resumes at mark 0,
+    // whose stage makes a NEW document, and the save of the part fails (`document must be
+    // saved with saveAs first`, the Zentrifuge's lid, 2026-12-17); seam=resume_point
+    #[test]
+    fn a_resume_that_keeps_nothing_is_a_whole_rebuild() {
+        let h = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let m = |v: &[(&str, u64)]| {
+            v.iter()
+                .enumerate()
+                .map(|(g, (s, p))| (g as u64, s.to_string(), *p))
+                .collect::<Vec<_>>()
+        };
+        let marks = m(&[("a", 0), ("b", 30), ("c", 32)]);
+        assert_eq!(resume_point(&h(&["x", "b", "c"]), &marks), None);
+        assert_eq!(resume_point(&h(&["a", "x", "c"]), &marks), None);
+        assert_eq!(resume_point(&h(&["a", "b", "x"]), &marks), Some((1, 30)));
+        assert_eq!(resume_point(&h(&["a", "b", "c"]), &marks), Some((2, 32)));
+    }
 
     #[test]
     fn the_run_order_is_the_header_list_then_the_main_script() {

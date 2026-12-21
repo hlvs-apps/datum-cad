@@ -149,7 +149,9 @@ it follows: [`FUSION.md`](FUSION.md).
 **Which run is exported** (`datum_core::param::compile_parametric`). The export builds what
 `datum build` builds:
 
-- The part function is `fn main`'s EMITTED deliverable (a top-level `emit f(…)`; `--fn f` or
+- The part function is `fn main`'s EMITTED deliverable (a top-level `emit f(…)`, or an emitted
+  name or field an earlier top-level `let` binds to `f(…)` — `let z = f(…); emit z.part;`, the
+  part of the returned struct then the root, `configure::emit_source_call`; `--fn f` or
   the first emit): `main` itself runs, exactly as the ordinary compile runs it — its `process …
   { … }` settings block, its other statements and emits — and the emitted call binds each
   parameter to its `--set` value (replacing the argument, as an optimizer override does), else
@@ -188,7 +190,7 @@ The lowering of the part function's returned solid / part (`export::lower_design
 | a printed host with an integral leaf spring | a made component holding the host with its leaf deflected to the working pose, ONE frozen body (`W0910`), guarded like a spring |
 | a `flexure_joint` (living hinge) between two members | a rigid `Joint` at the solved relative pose (`W0920`) |
 | a connector between two members | a `Connector`: the kind, the two member occurrences, their mate frames in each member's frame (the located interfaces' frame slots — tracked through their locator's `move` / `rotate` — composed into the member's frame as expressions; an un-located connector has origin frames and says so in its note), the intended freedoms, a note (the fastener, the lock angle, the panel thickness) |
-| the connector that placed a member in `assembly::solve_with_parents` | a `Joint` (`lower::joints`, JOINTS.md §2): its kind from the intended freedoms, its frames as expressions, its motion read off the solved poses, a mechanism joint's range as its limits |
+| the connector that placed a member in `assembly::solve_with_parents` | a `Joint` (`lower::joints`, JOINTS.md §2): its kind from the intended freedoms, its frames as expressions, its motion read off the solved poses, a mechanism joint's range as its limits; freedoms no joint kind holds, and a `rail_along`'s travel along a path, a RIGID joint at its pose (`W0941`; a `rail_along` loop joint is rigid too) |
 | a bolted fastener / a panel nut | a rigid `Joint` on the member its head bears on / on the panel (the stack height, the hole frame moved by the panel thickness) |
 | a connector that closes a loop that moves (`W0940`) | a LOOP joint (`ParamModel::loop_joints`, JOINTS.md §1, §6) |
 | every joint frame | an `Anchor` on the part's own B-rep where one matches (a rim on the axis, a face through the origin; `lower::anchor`, JOINTS.md §5) |
@@ -342,7 +344,8 @@ larger one moves its frozen bodies' exact data into DATA scripts `<stem>.data-NN
 opens the document; each stores slices as design attributes, `brep::frozen_data_scripts`;
 the main script's header lists them by name, in run order) and the parametric script reads
 them back (`brep::frozen_body_reader`) in that active document; a file still over the limit is
-`W0923`. The model's guards (datum's `require` / `ensure` / `if` decisions and ranges) are a
+`W0923`. The model's guards (datum's `require` / `ensure` / `if` decisions and ranges; a
+`rack_drive` pinion's spin about its own Z held at its checked value, `rack drive tooth phase`) are a
 table of Fusion expressions over the live Fusion parameters (a derived one named as itself) every
 script checks after its recompute — the parameters script also BEFORE it assigns, with all the
 new values substituted together (`subst`: every parameter of the export as its expression, the
@@ -482,10 +485,10 @@ features is one frozen body.
 | `revolve(w, h, a)` | rectangle (0, 0, w, h) on XZ, `Revolve` about Z | parametric |
 | `revolve(profile, a, off)` | the profile on XZ at u = x + off (turned half a turn when it lies on the −X side, like the kernel), `Revolve` about Z | parametric |
 | `extrude` | profile on XY, `Extrude` +height | parametric |
-| `loft` | section k on XY offset by `height · k / (n − 1)`, `Loft` | parametric; the loft surface is the target's (below) |
+| `loft` | section k on XY offset by `height · k / (n − 1)`, `Loft` | parametric; the loft surface is the target's (below); polygon sections whose vertices lie at different fractions of their outlines → frozen (`loft_skin_differs`: Fusion lofts by arc length, datum vertex to vertex, FUSION.md §13.1) |
 | `sweep(profile, arc_path(r, a))` | profile on XY + the exact arc (0, 0) → (r(1 − cos a/2), r sin a/2) → (r(1 − cos a), r sin a) on XZ, `Sweep` | parametric |
 | `sweep` along a helix — a printed thread's groove | sweep along the helix (fixed NURBS pieces) with a guide rail (FUSION.md §1) | the helix fixed at export |
-| `sweep` along a point path / any other helix | — | frozen |
+| `sweep` along a point path (`point_path`, `segment_path`, a `sub_path` stretch — `rack_along`'s band) / any other helix | — | frozen |
 | `move` / `rotate` | `Move` translate / rotate (a zero constant motion is dropped) | parametric (Fusion: the rotation axis is fixed at export) |
 | `mirror` across an origin plane | `Mirror` | parametric (normal fixed) |
 | `mirror` with another normal | — | frozen |
