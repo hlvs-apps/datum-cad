@@ -83,3 +83,14 @@ fn the_bound_covers_brackets_chains_and_resets_at_separators() {
     assert!(bound(&format!("{}1{}", "(".repeat(600), ")".repeat(600))) >= 600);
     assert!(bound(&vec!["1"; 600].join(" + ")) >= 600);
 }
+
+#[test]
+fn sibling_declarations_do_not_deepen_a_module() {
+    let source = (0..1000)
+        .map(|i| format!("pub fn f{i}(x: Length) -> Length {{ return x + 1mm; }}\n"))
+        .collect::<String>();
+    let (bound, _) = nesting_bound(&datum_core::lexer::lex(&source).tokens);
+    assert!(bound < 32);
+    let parsed = datum_core::parser::parse_source(&source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+}
