@@ -53,6 +53,8 @@ pose(placed) = pose(base) ∘ F_base ∘ K ∘ F_placed⁻¹        K = T(offset
 | gear `mesh` | revolute about `+Z` (the driven gear spins; the ratio is not coupled) | `T(cd, 0, 0)` with `cd = (m_a z_a + m_b z_b) / 2` (the interfaces' slots) or the explicit centre distance, identity | `angle` = the tooth phase (constant) |
 | `pivot(axle, hub [, lo, hi [, at]])` | revolute about `+Z` | located frames | `angle` = the pose coordinate; `limits` = `lo, hi` |
 | `slide(…)` / `rail(…)` | slider along `+Z` (a rail's spin is held; a round slide's spin is held by datum's other connectors) | located frames | `offset` = the pose; `limits` = `lo, hi` |
+| `rail_along(track, carriage, path, lo, hi [, at])` | rigid at its pose: no joint kind follows a path (`W0941`; also as a loop joint) | the path frame at the carriage's home `s`, the carriage's located frame | — |
+| `rack_drive(rack, pinion)` | no joint of its own: the pinion's `pivot` is the revolute above, its turn not coupled to the travel | — | a spin of the `spur_gear` about its own `+Z` (its checked tooth phase) is held at its value by a guard (`rack drive tooth phase`) |
 | `rest(support, part)` | planar about `+Z` | located frames (the in-plane pose folded into `F_base`) | `angle` = the pose turn |
 | retained `ball_joint` / `hinge_joint` | ball / revolute about `+X` | located frames (the joint builder's) | — |
 | ride link (`ride(…)`) | rigid at the solved chain's relative pose (constant frames) | — | — |
@@ -212,6 +214,7 @@ named `JointOrigin`s that each PART document carries on its own B-rep:
 | `pivot` | revolute (z) | the rim of the hole / the end of the shoulder on the pivot axis |
 | `slide` | slider (z), limits `lo … hi` relative to the exported pose | the rim of the guide / bushing on the slide axis |
 | `rail` | slider (z) with its limits | a rim on the rail axis, else the face |
+| `rail_along` | rigid (`W0941`) | a rim on the frame's axis, else a face through its origin, else the frame's numbers |
 | `rest` | planar (z) | the contact face through the marker (in the plane: the marker's expressions) |
 | `screw` (printed thread) | rigid | the thread hole's / thread's rim on its axis |
 | `panel_mount`, `attach`, located `bolt` / `glue` / `nest` | rigid | the hole's rim on the axis, else the contact face (in the plane: the marker's expressions) |

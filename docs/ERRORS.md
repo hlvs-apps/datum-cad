@@ -1521,7 +1521,7 @@ pattern, a mirror) keeps `min(length, depth)`. **Fix:** a longer screw thread or
 part thick enough around it.
 
 #### E0773 — bad mechanism-joint range or pose (eval)
-`pivot` / `slide` / `rail` / `rail_along` / `rest` / `flexure_joint` got the wrong arity, a range with `lo ≥ hi`, a pivot range
+`pivot` / `slide` / `rail` / `rail_along` / `rest` / `flexure_joint` got the wrong arity (a `rail_along` with the wrong arity is `E0525`), a range with `lo ≥ hi`, a pivot range
 over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
 does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
 around the pose, or the pose as `at`.
@@ -2736,8 +2736,8 @@ when it moves``. **Fix:** none needed; check the moved mechanism with `--motion 
 #### W0941 — a connector's freedom has no joint kind (warning)
 The connector leaves a motion free on purpose (`Connector::intended_free`) that no joint kind of the
 model expresses — rigid, revolute, slider, cylindrical, planar, ball — e.g. two translations
-without the turn, or a turn and a travel about different axes, or a `rail_along`'s travel along a
-curved path (no target joint follows a path). The connector is exported as a RIGID joint at its
+without the turn, or a turn and a travel about different axes, or a `rail_along`'s travel along its
+path (no target joint follows a path). The connector is exported as a RIGID joint at its
 pose. Message: ``the `connect` connector between `a` and `b` leaves a motion
 free that no joint kind expresses (free: Tx Ty): it is exported as a RIGID joint at its pose``.
 **Fix:** none needed to export; declare freedoms one joint kind holds (a turn, a travel, both about
@@ -3956,7 +3956,7 @@ disambiguation.
 - **`E0473`/`E0474`/`E0475`/`E0476`/`E0477`/`E0478`/`E0479`/`E0491` (configure): usage errors of `datum configure` (exit `2`, only `E0476` exit `1`).** These
   are CLI-side invocation errors (like the `draw` extension guard), reported before the viewer starts — the
   evaluator never sees a malformed `configure` call. **`E0473`**: the part function could not be
-  determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` names a user function (local or `alias::name`). **`E0475`**:
+  determined — pass `--fn <name>` (`--fn <alias>::<name>` for a `pub fn` of an imported module; a private or unknown one is `E0473` too), or ensure the **first** `emit` in `fn main` emits a user function's result (local or `alias::name`): `emit f(…)`, `emit x` after `let x = f(…)`, or a field of such a result (`let k = f(…); emit k.part;` / `emit k.part`), each name traced to its LAST earlier top-level `let` (a name bound by `let (a, b) = …` is not traced; an `emit` that traces to no call is skipped). **`E0475`**:
   the chosen function has a parameter that is not a number of a **named dimension** (`Length`, `Angle`,
   `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
   `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the parameter panel
@@ -4216,7 +4216,7 @@ closed path wraps), a range `[s0, s1]` that does not lie on the path (`0 <= s0 <
 on a closed path `s1` at most one lap past `s0`), `trace_path` with `s1 <= s0` or a frame-fixed
 point that moves less than 0.001 mm, a non-positive `path_stations` pitch, a `sub_path` shorter
 than 0.001 mm, a `sub_path` / `rack_along` of an `arc_path` / `helix_path` (only a point path has
-stretches: build the arc with the angle you need), `sweep_sections` along a `sub_path`, or a
+stretches: build the arc with the angle you need), `sweep_sections` along a `sub_path` (lowering), or a
 `rack_along` tooth range longer than its closed loop. **Fix:** keep the arc lengths inside
 `[0, path_length(path)]`, give `s1 > s0` and a positive pitch, or use a point path.
 
@@ -4240,11 +4240,12 @@ larger pitch or a shorter range.
 
 ### E0523 — a `rack_along` tooth parameter is unusable
 
-A non-positive module or face width, a negative backing, a pressure angle outside `(0°,
+A non-positive module or face width, a negative backing, a `backlash` outside `0 … π · module / 4`
+(half the tooth's thickness), a pressure angle outside `(0°,
 32.14°)` (steeper flanks of the ISO 53 rack meet before the root: `π/4 − 1.25·tan α` must stay
 positive), a non-finite pitch point, or a zero tooth direction `(dx, dy)`. **Fix:** the
-`spur_gear` values the rack meshes with (e.g. `1.0mm, 20deg`), a positive width, a non-zero
-direction in the profile plane.
+`spur_gear` values the rack meshes with (e.g. `1.0mm, 20deg`), a positive width, a `backlash` of
+at most `π · module / 4`, a non-zero direction in the profile plane.
 
 ### E0524 — the path is too tight for the rack
 
@@ -4287,7 +4288,7 @@ track's part and moved with the `rail_along`'s track solid (it is laid along the
 carriage travels); the gear's axis lies along the rack's face width (within 0.057°), on its
 pivot's axis (within 0.057° and 0.01 mm), its centre at the pitch point's `s` (within 0.01 mm
 along the path) and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
-plus at most half a module of backlash offset; its face overlaps the rack's. Over the
+within ± half a module (an outward offset is backlash); its face overlaps the rack's. Over the
 `rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
 stays on the rack's teeth, within half a tooth pitch (π·m/2) of its first and last tooth, measured
 by the rolling advance; a rack all round a loop holds any range. The drive's `rail_along` and
@@ -4300,10 +4301,10 @@ or shorten the `rail_along` range; emit the track, the carriage and the pinion i
 ### E0527 — the pinion meshes the rack out of phase (a tooth on a tooth)
 
 On the assembled pose the rack tooth nearest the pitch point sits further off the middle of the
-pinion's gap than the backlash the centre offset leaves (`2 · offset · tan α`, both flanks): the
-teeth would collide, at worst tooth on tooth. The rack's teeth are spaced by the pitch line's
-rolling advance from `s0`, the pinion's by its pitch; the message gives the error along the
-pitch line, as a fraction of a tooth pitch, and the turn of the pinion about its own axis (or
+pinion's gap than half the backlash (`2 · offset · tan α` from the centre offset plus
+`rack_along`'s own `backlash`, shared by both flanks): the teeth would collide, at worst tooth
+on tooth. The rack's teeth are spaced by the pitch line's rolling advance from `s0`, the
+pinion's by its pitch; the message gives the error along the pitch line, as a fraction of a tooth pitch, and the turn of the pinion about its own axis (or
 the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by the stated angle
 (a half-tooth turn is `180° / teeth`), or put the carriage's home at a tooth station
 (`rolling_stations(path, (x, y, z), π·module, s0, s1)`) with a gap of the pinion facing the rack.

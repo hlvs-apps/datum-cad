@@ -467,7 +467,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `trace_path(path: Path, (x, y, z), s0: Length, s1: Length)` | `Path` | the line the frame-fixed point traces (within 0.001 mm), per-point `up` = the frame's `+Y`: sweep a rail or groove beside the track along it |
 | `path_stations(path: Path, (x, y, z), pitch: Length, s0: Length, s1: Length)` | `[Length]` | the `s` at which that point has moved `k · pitch` along ITS OWN line (inside of a bend: shorter than the spine) — spacing cleats, sleepers, teeth |
 | `rolling_stations(path: Path, (x, y, z), pitch: Length, s0: Length, s1: Length)` | `[Length]` | the `s` at which a pinion carried in the frame with its pitch point there has ROLLED `k · pitch` (the point's motion along the frame's tangent — on a climbing turn shorter than its true line): the tooth stations of `rack_along`, where to put a carriage that carries a pinion |
-| `rack_along(path, module, pressure_angle, width, (x, y[, z]), (dx, dy), s0, s1[, backing])` | `Solid` | a rack meshing with `spur_gear(module, …, pressure_angle, …)`: pitch line = the line of `(x, y, z)` (`z` along the tangent, default 0), teeth along `(dx, dy)`, a tooth centred at `s0` and one per `π·module` of ROLLING advance (`rolling_stations`) to `s1`; ONE swept band with all gaps cut in one boolean. Too tight a bend → `E0524` at that `s` |
+| `rack_along(path, module, pressure_angle, width, (x, y[, z]), (dx, dy), s0, s1[, backing[, backlash]])` | `Solid` | a rack meshing with `spur_gear(module, …, pressure_angle, …)`: pitch line = the line of `(x, y, z)` (`z` along the tangent, default 0), teeth along `(dx, dy)`, a tooth centred at `s0` and one per `π·module` of ROLLING advance (`rolling_stations`) to `s1`; ONE swept band with all gaps cut in one boolean. `backlash` (default `0`, at most `π·module/4`, else `E0523`) widens every gap at the pitch line and thins the teeth as much; `rack_drive`'s phase check allows for it. Too tight a bend → `E0524` at that `s` |
 | `loft(profiles: [Profile], height: Length, axis: Axis)` | `Solid` | `loft([rect_profile(40.0mm, 20.0mm), circle_profile(15.0mm)], 30.0mm, datum_z())` — **blend** between 2+ `profiles` placed evenly along `axis` (`+Z`) over `height` (a square-to-round transition). Fewer than 2 (or more than 256) profiles → `E0442`; height **positive** else `E0441`; incompatible sections → `E0443` |
 | `stitch(patches: [Surface])` | `Solid` | Sew 2–256 patch faces into one closed solid. Share the boundary curves along a seam. A missing side, duplicate patch, or disconnected shell fails with `E0513`. |
 | `thicken(patch: Surface, distance: Length)` | `Solid` | Offset one patch along its normal and close the sides. A negative length offsets the opposite way. A zero distance or failed solid is `E0514`. |
@@ -1327,8 +1327,9 @@ the path ran along `+Z` through the origin (`+Y` up, `+X` to the left of travel 
 sections are drawn in) and set it at any `s` with `on_path`; it sits exactly where the sweep is.
 The rack is `rack_along`: one band swept along the stretch it covers with every tooth gap cut in a
 single boolean, a tooth every `π·module` of how far a pinion carried along it ROLLS. Keep its root line off the wall
-face (let the band stand a little proud and reach back into the wall), then `fuse` it in. The full
-program is `examples/path_rail_track.datum`:
+face (let the band stand a little proud and reach back into the wall), then `fuse` it in. A complete
+program along these lines is `examples/path_rail_track.datum` (it sweeps a guide groove into the
+floor instead of the stop blocks and shows the carriage at three stations):
 
 ```datum
 fn main() {
@@ -1903,7 +1904,10 @@ arc or helix), `E0521` no upright frame there, `E0522` a traced line that stalls
 many points / stations, `E0523` a bad `rack_along` tooth parameter, `E0524` a curve too tight for
 the rack (names the `s`), `E0525` a `rail_along` carriage off its path (how far, the nearest `s`)
 or a range off the path, `E0526` a `rack_drive` that does not resolve or a pinion not on the
-rack's pitch line, `E0527` a pinion meshing the rack out of phase (the turn that fixes it). Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+rack's pitch line, `E0527` a pinion meshing the rack out of phase (the turn that fixes it), `E0528` an invalid
+`segment_path` (no segment or a non-finite heading, a non-positive length / radius, a zero or
+over-360° angle, a transition longer than its arc, a `path_turn` off level ground, a grade
+reaching ±89°, over 10000 points). Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
 
 Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/pattern),
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame
