@@ -51,6 +51,7 @@ use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
 mod outline;
+mod segments;
 
 /// The default step budget for evaluation.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
@@ -5991,6 +5992,10 @@ impl<'a> Evaluator<'a> {
             // as a `Value::Path`. Degeneracy (radius ≤ 0, angle outside (0, 2π],
             // non-positive pitch/turns) is rejected at geometry lowering (E0440),
             // mirroring the revolve (E0427/E0428) positivity guards.
+            "path_line" | "path_turn" | "path_bend" => {
+                self.eval_segment(name, argv, span).map(Some)
+            }
+            "segment_path" => self.eval_segment_path(argv, span).map(Some),
             "arc_path" => {
                 let radius = self.arg_number(name, argv, 0, span)?;
                 let angle = self.arg_number(name, argv, 1, span)?;
@@ -6061,20 +6066,20 @@ impl<'a> Evaluator<'a> {
                 )))
             }
             "sub_path" => self.eval_sub_path(name, argv, span).map(Some),
-            "on_path" => {
-                let solid = self.arg_shape(name, argv, 0, span)?;
-                let path = self.arg_path(name, argv, 1, span)?;
-                let s = self.arg_number(name, argv, 2, span)?.value;
-                let rail = self.path_rail(name, path, argv[1].1)?;
-                self.spend_n(2, span)?;
+            "on_path" | "path_point" => {
+                let i = usize::from(name == "on_path");
+                let path = self.arg_path(name, argv, i, span)?;
+                let s = self.arg_number(name, argv, i + 1, span)?.value;
+                let rail = self.path_rail(name, path, argv[i].1)?;
+                self.spend_n(if name == "on_path" { 2 } else { 3 }, span)?;
                 if !rail.accepts(s) {
                     self.fatal(
                         format!(
-                            "`on_path`: s = {s} mm lies outside the path (its arc length runs \
+                            "`{name}`: s = {s} mm lies outside the path (its arc length runs \
                              from 0 to {:.4} mm; only a closed path wraps)",
                             rail.length()
                         ),
-                        argv[2].1,
+                        argv[i + 1].1,
                         "E0520",
                     );
                     return Err(Abort);
@@ -6083,6 +6088,24 @@ impl<'a> Evaluator<'a> {
                     Ok(f) => f,
                     Err(e) => return Err(self.rail_fail(name, e, span)),
                 };
+                if name == "path_point" {
+                    let p = if argv.len() > 2 {
+                        frame.point(self.arg_length3(name, argv, 2, span)?)
+                    } else {
+                        frame.origin
+                    };
+                    let values = p
+                        .into_iter()
+                        .map(|n| {
+                            Value::Number(
+                                Quantity::new(n, crate::units::Dimension::Length),
+                                Sym::Untracked,
+                            )
+                        })
+                        .collect();
+                    return Ok(Some(Value::Tuple(values)));
+                }
+                let solid = self.arg_shape(name, argv, 0, span)?;
                 let mark = self.ir_mark();
                 let id = self.place_in_frame(solid, &frame, span);
                 self.bind_since(mark, Sym::Untracked, span);
@@ -12645,29 +12668,6 @@ impl<'a> Evaluator<'a> {
                 span,
             );
         }
-        // The pitch line's locus over the whole path, once.
-        let rail = self.design.path_rails[rail_k].frames.0.clone();
-        let p = [spec.pitch_point.0, spec.pitch_point.1, spec.pitch_z];
-        let before = rail.work();
-        let table = rail.rolling(p, 0.0, rail.length());
-        self.charge_rail_work(&rail, before, span)?;
-        let table = match table {
-            Ok(t) => t,
-            Err(e) => return Err(self.rail_fail("rack_drive", e, argv[0].1)),
-        };
-        let dn = spec.dir.0.hypot(spec.dir.1).max(1e-300);
-        self.design.rack_drives.push(crate::path_rail::RackDrive {
-            rail_joint,
-            pivot_joint,
-            pivot_connector,
-            pinion_is_hub,
-            rack,
-            gear,
-            module: spec.module,
-            pressure_angle: spec.pressure_angle,
-            rack_width: spec.width,
-            pitch_point: spec.pitch_point,
-            pitch_z: spec.pitch_z,
         // A spin about a spur gear's own Z sets tooth phase. The neutral
         // model cannot re-solve rack engagement when a user changes that
         // angle. Guard it at the checked value, leaving rotations of other
@@ -12692,6 +12692,29 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
+        // The pitch line's locus over the whole path, once.
+        let rail = self.design.path_rails[rail_k].frames.0.clone();
+        let p = [spec.pitch_point.0, spec.pitch_point.1, spec.pitch_z];
+        let before = rail.work();
+        let table = rail.rolling(p, 0.0, rail.length());
+        self.charge_rail_work(&rail, before, span)?;
+        let table = match table {
+            Ok(t) => t,
+            Err(e) => return Err(self.rail_fail("rack_drive", e, argv[0].1)),
+        };
+        let dn = spec.dir.0.hypot(spec.dir.1).max(1e-300);
+        self.design.rack_drives.push(crate::path_rail::RackDrive {
+            rail_joint,
+            pivot_joint,
+            pivot_connector,
+            pinion_is_hub,
+            rack,
+            gear,
+            module: spec.module,
+            pressure_angle: spec.pressure_angle,
+            rack_width: spec.width,
+            pitch_point: spec.pitch_point,
+            pitch_z: spec.pitch_z,
             dir: (spec.dir.0 / dn, spec.dir.1 / dn),
             rack_s0: spec.s0,
             rack_backlash: spec.backlash,
@@ -15289,6 +15312,10 @@ fn is_builtin(name: &str) -> bool {
             | "offset_profile"
             | "fillet_profile"
             | "extrude"
+            | "path_line"
+            | "path_turn"
+            | "path_bend"
+            | "segment_path"
             | "arc_path"
             | "helix_path"
             | "point_path"
@@ -15297,6 +15324,7 @@ fn is_builtin(name: &str) -> bool {
             | "sweep"
             | "sweep_sections"
             | "path_length"
+            | "path_point"
             | "sub_path"
             | "on_path"
             | "trace_path"

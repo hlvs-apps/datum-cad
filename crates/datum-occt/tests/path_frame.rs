@@ -546,3 +546,52 @@ fn a_rack_on_a_loop_may_start_at_its_seam() {
     );
     assert!(b.volume(h).unwrap() > 0.0);
 }
+
+#[test]
+fn segment_path_wall_follows_track_at_the_transitions() {
+    let source = r#"
+        fn main() {
+            process fdm;
+            let p = segment_path((10mm, 20mm, 30mm), -90deg, [
+                path_line(25mm), path_turn(100mm, 90deg, 20mm), path_line(25mm),
+                path_bend(120mm, 30deg, 15mm), path_line(200mm),
+                path_bend(120mm, -30deg, 15mm), path_line(25mm)
+            ]);
+            emit sweep(polygon_profile([(-30mm, 0mm), (-22mm, 0mm), (-22mm, 36mm), (-30mm, 36mm)]), p);
+        }
+    "#;
+    let result = compile(source);
+    assert!(result.accepted(), "{:#?}", result.diagnostics);
+    let design = result.design.unwrap();
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    let wall = lower(&design, &mut b).unwrap();
+    let rail = Rail::from_design(&design, datum_core::ir::PathId(0)).unwrap();
+    let s = 70.0 + 100.0 * std::f64::consts::FRAC_PI_2;
+    let stations = [
+        25.0,
+        45.0,
+        s - 45.0,
+        s - 25.0,
+        s,
+        s + 15.0,
+        rail.length() - 25.0,
+    ];
+    let worst = worst_offset(&mut b, wall, &rail, &wall_section(), &stations);
+    assert!(worst <= WALL_TOL, "segment_path offset {worst:.3e} mm");
+}
+
+/// Integrating across a section centred on the spine cancels the curvature
+/// terms, even as the bank changes. Its volume is area times spine length.
+#[test]
+fn exchange_volume_tracks_banked_spine_length() {
+    let mut b = OcctBackend::new();
+    let spec = banked_ramp();
+    let section = [(-12., -8.), (12., -8.), (12., 8.), (-12., 8.)];
+    let face = b.profile(&section).unwrap();
+    let sweep = b.sweep_point_path(face, &spec).unwrap();
+    let expected = 24.0 * 16.0 * Rail::points(&spec).unwrap().length();
+    let (volume, area) = b.sweep_exchange_measures(sweep).unwrap();
+    assert!(area > 0.0);
+    assert!((volume - expected).abs() < area * 1.0e-5);
+}

@@ -3670,6 +3670,11 @@ pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
         "line_to"
+            | "path_line"
+            | "path_turn"
+            | "path_bend"
+            | "segment_path"
+            | "path_point"
             | "arc_through"
             | "outline_profile"
             | "sector_profile"
@@ -4197,6 +4202,22 @@ fn builtin(name: &str) -> Option<Builtin> {
         // pitch/turns) is rejected at geometry lowering (E0440), mirroring the
         // revolve (E0427/E0428) positivity guards. The dimension checks are the
         // EXISTING dimensioned-type checker.
+        // A segment carries a length (or radius), heading change, grade
+        // change and the length of each curvature transition.
+        "path_line" | "path_turn" | "path_bend" | "segment_path" => {
+            let segment = Type::Tuple(vec![length(), Type::angle(), Type::angle(), length()]);
+            match name {
+                "path_line" => b(vec![length()], segment),
+                "path_turn" | "path_bend" => Builtin {
+                    required: Some(2),
+                    ..b(vec![length(), Type::angle(), length()], segment)
+                },
+                _ => b(
+                    vec![point3_type(), Type::angle(), Type::List(Box::new(segment))],
+                    Type::Path,
+                ),
+            }
+        }
         "arc_path" => b(vec![Type::length(), Type::angle()], Type::Path),
         "helix_path" => b(
             vec![Type::length(), Type::length(), Type::count()],
@@ -4211,6 +4232,10 @@ fn builtin(name: &str) -> Option<Builtin> {
         // length `s`. Ranges off the path / a bad pitch are the evaluator's E0520, an
         // undefined frame E0521, a stalling locus or a cap E0522, rack parameters E0523, a
         // curve too tight for the rack E0524.
+        "path_point" => Builtin {
+            required: Some(2),
+            ..b(vec![Type::Path, length(), point3_type()], point3_type())
+        },
         "path_length" => b(vec![Type::Path], Type::length()),
         "sub_path" => b(vec![Type::Path, length(), length()], Type::Path),
         "on_path" => b(vec![Type::Solid, Type::Path, length()], Type::Solid),

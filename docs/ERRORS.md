@@ -4198,7 +4198,7 @@ Each UV interval of `trim_surface` needs increasing dimensionless bounds between
 and 1, inclusive. For nested trims, express the bounds as fractions of the current
 face's domain. A kernel failure to construct the bounded face also reports E0515.
 
-### Path frames — `E0520`–`E0527` (`path_length`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
+### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
 
 All of these fire in plain `datum check` (the frames are computed without the kernel), with the
 span on the call or the offending argument; `E0525` / `E0526`'s operand checks at the call,
@@ -4298,6 +4298,16 @@ the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by t
 (`rolling_stations(path, (x, y, z), π·module, s0, s1)`) with a gap of the pinion facing the rack.
 
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
+
+### E0528 — invalid segment path
+
+Give `segment_path` a finite heading and at least one segment. Segment indices start at zero.
+Use a positive length for `path_line` and a positive radius with a nonzero signed angle up to
+360° for `path_turn` and `path_bend`. The optional transition length may range from zero to
+the radius times the absolute angle in radians. A turn must be level. Use `path_bend` to bring
+the grade back to zero before turning, keeping it strictly between −89° and 89° throughout.
+Shorten the segment list if it would generate over 10,000 points. The resulting spline is
+also checked as a point path (`E0494`).
 
 | code | meaning | exit |
 |---|---|---|

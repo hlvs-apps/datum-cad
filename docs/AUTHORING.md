@@ -455,10 +455,12 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `extrude(profile: Profile, height: Length, axis: Axis)` | `Solid` | `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — drag a 2D `profile` straight along `axis` (`+Z`) for `height` (a prism). height **positive** else `E0441`; a kernel build failure → `E0443` |
 | `arc_path(radius: Length, angle: Angle)` | `Path` | `arc_path(30.0mm, 90deg)` — a **circular-arc** sweep path of `radius` through `angle` (an elbow/bend). radius **positive**, angle in `(0, 2π]`, else `E0440` |
 | `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440`. `sweep` takes the profile as the helix's **axial section** (local `+X` radially outward, `+Y` along the axis, origin on the helix; the axis runs through `(-radius, 0, 0)`, a right-hand helix) — a V profile on a core is a screw thread; taller than `pitch` or reaching the axis → `E0443` |
+| `segment_path(start, heading, segments)` | `Path` | `segment_path((0mm, 0mm, 0mm), 0deg, [path_turn(120mm, 90deg, 20mm), path_line(10mm), path_bend(100mm, 30deg, 15mm), path_line(200mm), path_bend(100mm, -30deg, 15mm)])` gives one upright spline. Turn left (+) or right (−) on level ground. Bend up (+) or down (−) in a vertical plane. The optional third argument blends each end with a transition of that length. Use `path_length` to get the final station. See LANGUAGE.md §8.1 and `E0528`. |
 | `point_path(points: [(Length, Length, Length)], up)` / `closed_point_path(points, up)` | `Path` | `closed_point_path([(30mm * cos(i * 15deg), 20mm * sin(i * 15deg), 0mm) for i in 0..24], (0, 0, 1))` — a **smooth 3D spine through the points** (open, or a closed loop — do not repeat the first point). `up` keeps a swept profile upright: one unit-less direction `(x, y, z)`, or a `[(x, y, z)]` with **one per point** (for a path that climbs vertically or banks). < 2 (closed: 3) or > 10000 points, a repeated point, a collinear loop, a zero `up`, a wrong `up` count, or `up`s > 90° apart → `E0494` |
 | `sweep(profile: Profile, path: Path)` | `Solid` | `sweep(circle_profile(10.0mm), arc_path(30.0mm, 90deg))` — **drag** a 2D `profile` along a curved `path` (a pipe/elbow/spring). A degenerate profile → `E0439`; a degenerate path → `E0440`; a self-intersecting sweep (the path bends tighter than the section) → `E0443` |
 | `trim_surface(s: Surface, u_min, u_max, v_min, v_max)` | `Surface` | `trim_surface(s, 0.25, 0.75, 0, 1)` keeps the middle half in U over the full V range. Bounds are dimensionless fractions of the input surface's UV domain. Each interval must satisfy `0 <= min < max <= 1` (E0515). |
 | `sweep_sections(profiles: [Profile], path: Path)` | `Solid` | `sweep_sections([circle_profile(6mm), circle_profile(12mm)], arc_path(30mm,90deg))` builds a widening elbow. Give one profile per point of a point path, or 2–256 at equal angular intervals on an arc/helix. Closed paths wrap back to the first section. |
+| `path_point(path, s[, offset])` | `(Length, Length, Length)` | `let (x, y, z) = path_point(p, path_length(p));` reads the end point. Include an optional offset in the moving frame to follow a feature. |
 | `path_length(path: Path)` | `Length` | the spine's arc length `L`; every path query below measures `s` along it, `0` at the start |
 | `sub_path(path: Path, from: Length, to: Length)` | `Path` | the stretch `from..to` of a POINT path — the same spine and `up` (not a re-fit), so `sweep` along it is exactly that stretch of the whole sweep. Arc/helix or a range off the path → `E0520` |
 | `on_path(solid: Solid, path: Path, s: Length)` | `Solid` | `solid` (modelled as if the path ran along `+Z` through the origin, `+Y` up, `+X` left) set EXACTLY into the frame `sweep` gives a profile at `s` — it fits what is swept along the path. Off an open path → `E0520`; no upright frame → `E0521` |
@@ -1389,8 +1391,6 @@ pivot(provide(carriage.post, Seat { d: 3mm }, axle), provide(pinion.bore, Seat {
 rack_drive(t.rack, pinion);
 ```
 
-### 6.13 A machine is an ASSEMBLY — never solids moved into place and `union`ed
-
 **Printing a guide in sections.** Use one path for the full travel and give `rail_along` the
 part carrying the start of the guide. Clamp the guide sections together with rigid connectors
 such as `panel_mount`. Give the carriage two short pins spaced along the path so one still
@@ -1398,6 +1398,8 @@ rides the first groove when the other enters the next. At each transfer, look fo
 `captured by both` in the assembly report. For a motor with a separate rotating shaft, fix
 its solid to the pinion with `attach` and place the pivot between the pinion and the motor
 bearing. The reference shaft must model real material inside the bearing.
+
+### 6.13 A machine is an ASSEMBLY — never solids moved into place and `union`ed
 
 A machine (a mechanism, a frame with screwed parts, anything that is MOUNTED) is written as
 parts in their OWN frames joined by connectors and composed with `assembly(...)`. Datum then

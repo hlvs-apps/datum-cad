@@ -253,7 +253,7 @@ type := Ident                              ; a named type
 | EdgeSet | *(not writable as an annotation)* | a `.edge_<tag>` access (`b.edge_vertical`) or `edge_between(...)` — a deterministic set of edges |
 | Surface | `Surface` | a 3D patch built by `surface_patch` or `trim_surface`, finished with `stitch` or `thicken` |
 | Profile | `Profile` | a `*_profile(...)` builtin (`rect_profile`, `circle_profile`, …) — an opaque closed 2D section |
-| Path | `Path` | a `*_path(...)` builtin (`arc_path`, `helix_path`, `point_path`, `closed_point_path`) — an opaque sweep path |
+| Path | `Path` | a `*_path(...)` builtin (`arc_path`, `helix_path`, `segment_path`, `point_path`, `closed_point_path`) — an opaque sweep path |
 | FitClass | `FitClass` | a fit symbol ident (`H7`, `g6`) |
 | Struct(Name) | the struct's name (e.g. `Bore`), or `alias::Name` for an imported module's `pub struct` | a struct literal |
 | Target | *(not writable as an annotation)* | a process ident (`fdm`, `cnc_mill`, …) |
@@ -1406,10 +1406,14 @@ All take **positional arguments only**.
 | `extrude(profile, height, axis)` | `(Profile, Length, Axis)` | `Solid` |
 | `arc_path(radius, angle)` | `(Length, Angle)` | `Path` |
 | `helix_path(radius, pitch, turns)` | `(Length, Length, Count)` | `Path` |
+| `path_line(length)` | `(Length)` | `(Length, Angle, Angle, Length)` |
+| `path_turn(radius, angle[, transition])` / `path_bend(radius, angle[, transition])` | `(Length, Angle[, Length])` | `(Length, Angle, Angle, Length)` |
+| `segment_path(start, heading, segments)` | `((Length, Length, Length), Angle, [(Length, Angle, Angle, Length)])` | `Path` |
 | `point_path(points, up)` | `([(Length, Length, Length)], (n, n, n) \| [(n, n, n)])` | `Path` |
 | `closed_point_path(points, up)` | `([(Length, Length, Length)], (n, n, n) \| [(n, n, n)])` | `Path` |
 | `sweep(profile, path)` | `(Profile, Path)` | `Solid` |
 | `sweep_sections(profiles, path)` | `([Profile], Path)` | `Solid` |
+| `path_point(path, s[, offset])` | `(Path, Length[, (Length, Length, Length)])` | `(Length, Length, Length)` |
 | `path_length(path)` | `(Path)` | `Length` |
 | `sub_path(path, from, to)` | `(Path, Length, Length)` | `Path` |
 | `on_path(solid, path, s)` | `(Solid, Path, Length)` | `Solid` |
@@ -1714,6 +1718,35 @@ holds); see the tag catalog in §8.3.
 - `arc_path(radius, angle)` / `helix_path(radius, pitch, turns)` build a **`Path`**: a circular
   arc (an elbow/bend) or a helix (a spring/thread, axial rise `pitch` per turn). radius **positive**
   and the arc angle in `(0, 2π]` (else `E0440`); a runaway helix turn count is also `E0440`.
+- `segment_path(start, heading, segments)` builds an open upright path with tangent joins.
+  Start at a point in the part's own frame, heading in the XY plane (0° along +X, 90° along +Y).
+  Supply at least one segment. Each picks up the direction left by the preceding segment.
+  - `path_line(length)` follows the current direction for a positive distance measured **along**
+    the slope.
+  - `path_turn(radius, angle[, transition])` turns left for a positive angle, right for a negative
+    one. Turns are allowed only at zero grade.
+  - `path_bend(radius, angle[, transition])` increases the grade by the signed angle, keeping the
+    heading. Grades must stay strictly between −89° and 89°. A bend up by 30° followed by a line
+    and a bend down by 30° leaves the track level again.
+  - Both curves take a positive radius R and a nonzero angle of at most 360° in magnitude. For
+    an absolute angle a in radians, the default is a circular arc of length R·a. Giving a
+    transition length t (0 ≤ t ≤ R·a) adds a clothoid at **each** end. Curvature grows linearly
+    from zero to 1/R over the first t and falls to zero over the last t. The intervening arc
+    has length R·a − t, for an overall length R·a + t and the same final direction. The end
+    point moves when t changes.
+  - The segment tuples contain length or radius, turn angle, bend angle and transition length.
+    Invalid combinations are `E0528`. The builder samples the ideal segments and interpolates
+    one `point_path` with +Z up (limits and errors below). The C2 spline approximates the
+    arcs and transitions between samples. Use `path_length` for its actual length and reuse
+    the same path for the sweep, rack and travel checks.
+
+  ```datum
+  let p = segment_path((10mm, 20mm, 30mm), -90deg, [
+      path_line(25mm), path_turn(100mm, 90deg, 20mm), path_line(25mm),
+      path_bend(120mm, 30deg, 15mm), path_line(200mm),
+      path_bend(120mm, -30deg, 15mm), path_line(25mm)
+  ]);
+  ```
 - `point_path(points, up)` / `closed_point_path(points, up)` build a **free 3D `Path`** — a smooth
   spine (a C2 cubic B-spline) that passes **exactly through** each authored `(x, y, z)` point, in
   order: open, or a closed loop whose last point joins the first smoothly (do **not** repeat the
@@ -1777,6 +1810,10 @@ holds); see the tag catalog in §8.3.
   along the same path by construction. Computed WITHOUT the kernel (the same spine and `up`
   blend as the sweep), so these work in `datum check`. A query outside the path is `E0520`, a
   path whose upright frame is undefined there `E0521`.
+  - `path_point(path, s[, offset])` returns the spine point at arc length `s` as three lengths.
+    An optional local `(x, y, z)` offset follows the same frame as `on_path`. For example,
+    `let (x, y, rise) = path_point(p, path_length(p));` gives the end position and total rise
+    of a path that starts at z = 0.
   - `path_length(path) -> Length` — the spine's arc length (point paths: within 1e-7 mm).
   - `sub_path(path, from, to) -> Path` — the stretch `from ≤ s ≤ to` of a POINT path: the SAME
     spine and `up` field (not a re-fitted curve), so `sweep(profile, sub_path(p, a, b))` is
@@ -3365,6 +3402,8 @@ that fixes it. Model the pinion at the carriage's home with a gap facing the rac
 station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1)[k]` and turn the
 `spur_gear` (tooth 0 on its `+X`) half a tooth so a gap points at the rack. In the motion sweep the
 pinion turns with the travel, so its real teeth are checked against the rack's at every sample.
+In parametric exports, an angle used to spin the spur gear directly about its local Z axis
+is held at its checked value. Re-export after changing tooth phase so datum checks engagement again.
 
 - **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
   travel, a `rail_along`'s arc length, a rest's in-plane `x, y, turn`); 0 is the modeled pose
@@ -3402,8 +3441,6 @@ pinion turns with the travel, so its real teeth are checked against the rack's a
   is INDETERMINATE, none is `E0366`); a closed path has no end. And it must be
   CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
   same certificate a `rail`'s groove gets, at stations every 25 mm of its range and on to each
-In parametric exports, an angle used to spin the spur gear directly about its local Z axis
-is held at its checked value. Re-export after changing tooth phase so datum checks engagement again.
   stop, each in the path frame's section and in the sections through the carriage's material on
   the frame's `+Z` line (short pins either side of the frame). On a split guide the members
   must be rigidly joined. At each change of member between stations, datum also searches for a

@@ -282,3 +282,95 @@ fn path_queries_are_deterministic() {
     let b = format!("{:?}", accepted(&body));
     assert_eq!(a, b);
 }
+
+fn segment_rail(segments: &str) -> datum_core::path_frame::Rail {
+    let d = accepted(&format!(
+        "let p = segment_path((10mm, 20mm, 30mm), -90deg, [{segments}]);\nreturn sweep(circle_profile(1.0mm), p);"
+    ));
+    datum_core::path_frame::Rail::from_design(&d, datum_core::ir::PathId(0)).unwrap()
+}
+
+#[test]
+fn segment_path_tangent_join_positions_and_grade() {
+    // South, turn left into +X, then climb at 30 deg.
+    let p = segment_rail(
+        "path_line(60mm), path_turn(100mm, 90deg), path_line(10mm),
+        path_bend(120mm, 30deg), path_line(200mm), path_bend(120mm, -30deg),
+        path_line(20mm), path_turn(90mm, -90deg), path_line(10mm)",
+    );
+    let a = std::f64::consts::FRAC_PI_6;
+    let s = 60. + 300. * a;
+    assert!((p.length() - (300. + (300. + 240. + 270.) * a)).abs() < 1e-4);
+    let mid = p.frame(s + 10. + 120. * a + 100.).unwrap();
+    let end = p.frame(p.length()).unwrap();
+    assert!((mid.z[2] - 0.5).abs() < 1e-6);
+    assert!((end.origin[0] - (10. + 100. + 10. + 120. + 200. * a.cos() + 20. + 90.)).abs() < 1e-9);
+    assert!((end.origin[1] - (20. - 60. - 100. - 90. - 10.)).abs() < 1e-9);
+    assert!((end.origin[2] - (30. + 240. * (1. - a.cos()) + 100.)).abs() < 1e-9);
+    for i in 0..=1000 {
+        let f = p.frame(60. + (s - 60.) * i as f64 / 1000.).unwrap();
+        let r = (f.origin[0] - 110.).hypot(f.origin[1] + 40.);
+        assert!((r - 100.).abs() < 0.001, "radius {r}");
+        assert!((f.origin[2] - 30.).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn segment_path_clothoid_transition_lengths_and_symmetry() {
+    let p = segment_rail("path_line(25mm), path_turn(100mm, 90deg, 20mm), path_line(25mm),
+        path_bend(120mm, 30deg, 15mm), path_line(200mm), path_bend(120mm, -30deg, 15mm), path_line(25mm)");
+    let s = 70. + 100. * std::f64::consts::FRAC_PI_2;
+    let length = s + 120. * std::f64::consts::FRAC_PI_3 + 30. + 225.;
+    assert!((p.length() - length).abs() < 1e-4);
+    // End of first clothoid. Reference Fresnel integral of tangent
+    // (sin(s²/4000), -cos(s²/4000)) from station 0 to 20 mm.
+    let f = p.frame(45.).unwrap();
+    assert!((f.origin[0] - 10.666190627679).abs() < 1e-5);
+    assert!((f.origin[1] + 24.980009257123).abs() < 1e-5);
+    let corner = p.frame(s).unwrap();
+    assert!((corner.origin[0] - 10. + corner.origin[1] - 20.).abs() < 1e-5);
+    for i in 0..=1000 {
+        let f = p.frame(s + (p.length() - s) * i as f64 / 1000.).unwrap();
+        assert!((f.origin[1] - corner.origin[1]).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn malformed_segments_fail_at_check() {
+    for (segments, why) in [
+        ("path_line(-1mm)", "positive"),
+        ("path_bend(20mm, 90deg)", "grade"),
+        ("path_turn(20mm, 45deg, 30mm)", "transition"),
+        ("path_bend(20mm, 20deg), path_turn(20mm, 40deg)", "level"),
+        ("path_turn(20mm, 0deg)", "nonzero"),
+        ("path_turn(10mm, 361deg)", "360"),
+    ] {
+        let src = format!("let p = segment_path((0mm, 0mm, 0mm), 0deg, [{segments}]); return sweep(circle_profile(2mm), p);");
+        let d = rejected(
+            &src,
+            "E0528",
+            if why == "nonzero" { "0deg" } else { segments },
+        );
+        assert!(d.message.contains(why), "{}", d.message);
+    }
+}
+
+#[test]
+fn path_point_reads_the_rise_and_the_moving_frame() {
+    accepted(
+        "let p = segment_path((0mm, 0mm, 0mm), 0deg, [path_bend(78mm, 36deg, 12mm), path_bend(66mm, -36deg, 12mm)]);
+         let (x, y, rise) = path_point(p, path_length(p));
+         require(rise > 34.585353mm);
+         require(rise < 34.585354mm);
+         let (u, v, w) = path_point(p, path_length(p), (7mm, 3mm, 0mm));
+         require(v > 6.99999mm);
+         require(v < 7.00001mm);
+         require(w - rise > 2.99999mm);
+         return box(x, v, rise);",
+    );
+    rejected(
+        &format!("let p = {LINE}; let (x,y,z) = path_point(p, -1mm); return box(x,y,z);"),
+        "E0520",
+        "-1mm",
+    );
+}
