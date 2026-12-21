@@ -12668,6 +12668,30 @@ impl<'a> Evaluator<'a> {
             rack_width: spec.width,
             pitch_point: spec.pitch_point,
             pitch_z: spec.pitch_z,
+        // A spin about a spur gear's own Z sets tooth phase. The neutral
+        // model cannot re-solve rack engagement when a user changes that
+        // angle. Guard it at the checked value, leaving rotations of other
+        // features (a bore or a handle, for example) independent.
+        if self.param_live {
+            let spins = self.history_picks(pinion_v, argv[1].1, |me, id| {
+                let shape = &me.design.shapes[id.0];
+                shape.inputs.first() == Some(&gear)
+                    && matches!(&shape.kind, crate::ir::ShapeKind::Rotate { ax, ay, .. }
+                        if ax.value == 0.0 && ay.value == 0.0)
+            })?;
+            for id in spins {
+                let slot = crate::param::Slot::Shape {
+                    shape: id,
+                    field: crate::param::slots::ShapeField::Angle,
+                };
+                if let Some(sym) = self.param.as_ref().and_then(|st| st.sym_of(&slot)) {
+                    let shape = &self.design.shapes[id.0];
+                    if let crate::ir::ShapeKind::Rotate { angle, .. } = shape.kind {
+                        self.pin(GuardKind::RackPhase, angle, sym, span)?;
+                    }
+                }
+            }
+        }
             dir: (spec.dir.0 / dn, spec.dir.1 / dn),
             rack_s0: spec.s0,
             rack_backlash: spec.backlash,

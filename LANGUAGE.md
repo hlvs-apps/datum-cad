@@ -3402,6 +3402,8 @@ pinion turns with the travel, so its real teeth are checked against the rack's a
   is INDETERMINATE, none is `E0366`); a closed path has no end. And it must be
   CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
   same certificate a `rail`'s groove gets, at stations every 25 mm of its range and on to each
+In parametric exports, an angle used to spin the spur gear directly about its local Z axis
+is held at its checked value. Re-export after changing tooth phase so datum checks engagement again.
   stop, each in the path frame's section and in the sections through the carriage's material on
   the frame's `+Z` line (short pins either side of the frame). On a split guide the members
   must be rigidly joined. At each change of member between stations, datum also searches for a

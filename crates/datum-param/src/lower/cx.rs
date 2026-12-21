@@ -124,6 +124,7 @@ fn guard_kind_name(k: GuardKind) -> &'static str {
         GuardKind::LoopBound => "for range bound",
         GuardKind::ComprehensionBound => "comprehension range bound",
         GuardKind::Index => "list index",
+        GuardKind::RackPhase => "rack drive tooth phase",
         GuardKind::Require => "require",
         GuardKind::Ensure => "ensure",
     }

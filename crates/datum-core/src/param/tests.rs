@@ -1287,3 +1287,26 @@ fn a_struct_without_a_constructor_default_is_e0474_and_a_non_number_field_e0491(
         r.diagnostics
     );
 }
+
+#[test]
+fn rack_mesh_keeps_the_checked_pinion_phase_when_parameters_move() {
+    let source = include_str!("../../../../examples/path_rail_drive.datum");
+    let r = compile_parametric(CompileInput::Source(source), None, &BTreeMap::new());
+    let rec = r.record().expect("parametric drive");
+    let cond = rec
+        .guards
+        .iter()
+        .find(|g| g.kind == GuardKind::RackPhase)
+        .and_then(|g| g.cond)
+        .expect("pinion angle is guarded");
+    let mut point = rec.point();
+    assert_eq!(
+        cond.evaluate(&mut ExprEval::new(&rec.arena, &point)),
+        Ok(true)
+    );
+    point.get_mut("phase").unwrap().value *= 1.25;
+    assert_eq!(
+        cond.evaluate(&mut ExprEval::new(&rec.arena, &point)),
+        Ok(false)
+    );
+}

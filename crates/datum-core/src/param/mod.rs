@@ -207,6 +207,8 @@ pub enum GuardKind {
     ComprehensionBound,
     /// A list index `xs[i]`: which element was read.
     Index,
+    /// The local tooth clocking used by a rack drive's phase check.
+    RackPhase,
     /// A `require(...)` predicate.
     Require,
     /// An `ensure(...)` predicate.
