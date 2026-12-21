@@ -506,3 +506,43 @@ fn the_batched_report_is_the_serial_one_bit_for_bit() {
         }
     }
 }
+
+#[test]
+fn tilted_lap_measures_the_actual_rotated_print_bed() {
+    // Rotate both parts and their print directions together. One half is
+    // still flush, and the other still needs support 5 mm above the bed.
+    let mut tilted = lap_without_screws();
+    for half in ["lower_half", "upper_half"] {
+        let start = format!("let {half} = ");
+        let i = tilted.find(&start).unwrap() + start.len();
+        let j = i + tilted[i..].find(';').unwrap();
+        let solid = &tilted[i..j];
+        tilted.replace_range(
+            i..j,
+            &format!(
+            "rotate({solid}, 0, 1, 0, 36deg);\n    {half}.print_up = (sin(36deg), 0, cos(36deg))"
+        ),
+        );
+    }
+    for supported in [true, false] {
+        let src = if supported {
+            tilted.clone()
+        } else {
+            tilted.replace("60N, supported)", "60N)")
+        };
+        let r = report(&design(&src));
+        let table = r.render_table();
+        assert_eq!(r.rows.len(), 2);
+        for row in &r.rows {
+            if supported {
+                assert_eq!(row.kernel.bed.status, Status::Pass, "{table}");
+                assert!(
+                    row.kernel.bed.detail.contains("5mm above the bed"),
+                    "{table}"
+                );
+            } else {
+                assert_eq!(row.kernel.bed.code, "E0798", "{table}");
+            }
+        }
+    }
+}
