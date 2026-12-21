@@ -14292,12 +14292,95 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
   }
 }
 
+// Split only interior edges. Each marked edge has one new node and both incident
+// triangles use it. Boundary polygons (including UV seams) keep all their original
+// nodes so the other face of a shared edge still mates vertex-for-vertex.
+static bool refine_interior(const Handle(Poly_Triangulation)& tri, const gp_Trsf& trsf,
+                            const Handle(Geom_Surface)& surf, const gp_Trsf& strsf,
+                            const std::vector<int>& bad) {
+  using Edge = std::pair<int, int>;
+  auto edge = [](int a, int b) -> Edge { return std::minmax(a, b); };
+  std::map<Edge, int> mid;
+  for (int i : bad) {
+    int a, b, c;
+    tri->Triangle(i).Get(a, b, c);
+    mid[edge(a, b)] = mid[edge(b, c)] = mid[edge(c, a)] = 0;
+  }
+  for (int i = 1; i <= tri->NbTriangles(); ++i) {
+    int v[3];
+    tri->Triangle(i).Get(v[0], v[1], v[2]);
+    for (int k = 0; k < 3; ++k) {
+      auto it = mid.find(edge(v[k], v[(k + 1) % 3]));
+      if (it != mid.end()) ++it->second;
+    }
+  }
+  int n = tri->NbNodes();
+  for (auto& m : mid) m.second = m.second == 2 ? ++n : 0;
+  if (n == tri->NbNodes()) return false;
+  if (std::getenv("DATUM_MESH_DEBUG")) {
+    std::fprintf(stderr, "[mesh-debug]   split %d interior edges of %zu triangles in a strip of %d\n",
+                 n - tri->NbNodes(), bad.size(), tri->NbTriangles());
+  }
+  const gp_Trsf inv = trsf.Inverted();
+  if (tri->HasNormals()) tri->RemoveNormals();
+  tri->ResizeNodes(n, Standard_True);
+  for (const auto& [e, idx] : mid) {
+    if (!idx) continue;
+    const auto uv = (tri->UVNode(e.first).XY() + tri->UVNode(e.second).XY()) * 0.5;
+    tri->SetUVNode(idx, gp_Pnt2d(uv));
+    tri->SetNode(idx, surf->Value(uv.X(), uv.Y()).Transformed(strsf).Transformed(inv));
+  }
+  std::vector<Poly_Triangle> out;
+  for (int i = 1; i <= tri->NbTriangles(); ++i) {
+    int v[3], m[3] = {0, 0, 0}, count = 0;
+    tri->Triangle(i).Get(v[0], v[1], v[2]);
+    for (int k = 0; k < 3; ++k) {
+      const auto it = mid.find(edge(v[k], v[(k + 1) % 3]));
+      if (it != mid.end() && it->second) {
+        m[k] = it->second;
+        ++count;
+      }
+    }
+    if (count == 0) {
+      out.push_back(tri->Triangle(i));
+    } else if (count == 3) {
+      for (int k = 0; k < 3; ++k)
+        out.emplace_back(v[k], m[k], m[(k + 2) % 3]);
+      out.emplace_back(m[0], m[1], m[2]);
+    } else {
+      // Rotate so the first edge is split, the last one whole.
+      int k = 0;
+      while (!m[k] || m[(k + 2) % 3]) ++k;
+      int j = (k + 1) % 3, l = (k + 2) % 3;
+      out.emplace_back(v[k], m[k], v[l]);
+      if (count == 1) {
+        out.emplace_back(m[k], v[j], v[l]);
+      } else {
+        out.emplace_back(m[k], v[j], m[j]);
+        out.emplace_back(m[k], m[j], v[l]);
+      }
+    }
+  }
+  tri->ResizeTriangles(static_cast<int>(out.size()), Standard_False);
+  int i = 0;
+  for (const auto& t : out) tri->SetTriangle(++i, t);
+  tri->UpdateCachedMinMax();
+  return true;
+}
+
+// OCCT sweeps generate high-degree B-spline patches, including single-span
+// ones on short sections. Keep the existing retry for low-degree surfaces.
+static bool sweep_strip(const Handle(Geom_Surface)& surf) {
+  const auto bs = Handle(Geom_BSplineSurface)::DownCast(surf);
+  return !bs.IsNull() && std::max(bs->UDegree(), bs->VDegree()) >= 4;
+}
+
 // How far (mm) the triangulation of `shape`'s faces lies from their exact surfaces, MEASURED:
 // on every triangle, the surface at its parametric centre and at its three edge midpoints
 // against the triangle's plane (the samples datum's collision meshes are judged by). A face
 // without a triangulation, parameters or surface contributes nothing (0 for a bare shape).
-static double export_mesh_deviation(const TopoDS_Shape& shape) {
-  double deviation = 0.0;
+static double export_mesh_deviation(const TopoDS_Shape& shape, double limit) {
+  double total = 0.0;
   for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
     const TopoDS_Face face = TopoDS::Face(ex.Current());
     TopLoc_Location loc;
@@ -14307,37 +14390,53 @@ static double export_mesh_deviation(const TopoDS_Shape& shape) {
     if (tri.IsNull() || !tri->HasUVNodes() || surf.IsNull()) {
       continue;
     }
-    const gp_Trsf& trsf = loc.Transformation();
-    const gp_Trsf& strsf = sloc.Transformation();
-    for (int i = 1; i <= tri->NbTriangles(); ++i) {
-      int n1 = 0, n2 = 0, n3 = 0;
-      tri->Triangle(i).Get(n1, n2, n3);
-      const gp_Pnt a = tri->Node(n1).Transformed(trsf);
-      const gp_Pnt b = tri->Node(n2).Transformed(trsf);
-      const gp_Pnt c = tri->Node(n3).Transformed(trsf);
-      const gp_Vec nrm = gp_Vec(a, b).Crossed(gp_Vec(a, c));
-      const double len = nrm.Magnitude();
-      if (!(len > 1e-300)) {
-        continue;  // a degenerate triangle has no plane (and no area to stray)
-      }
-      const gp_Pnt2d u1 = tri->UVNode(n1), u2 = tri->UVNode(n2), u3 = tri->UVNode(n3);
-      const double uv[4][2] = {
-          {(u1.X() + u2.X() + u3.X()) / 3.0, (u1.Y() + u2.Y() + u3.Y()) / 3.0},
-          {0.5 * (u1.X() + u2.X()), 0.5 * (u1.Y() + u2.Y())},
-          {0.5 * (u2.X() + u3.X()), 0.5 * (u2.Y() + u3.Y())},
-          {0.5 * (u3.X() + u1.X()), 0.5 * (u3.Y() + u1.Y())},
-      };
-      for (const auto& q : uv) {
-        const gp_Pnt sp = surf->Value(q[0], q[1]).Transformed(strsf);
-        const double d = std::fabs(gp_Vec(a, sp).Dot(nrm) / len);
-        if (!std::isfinite(d)) {
-          throw std::runtime_error("mesh: non-finite surface sample");
+    for (int pass = 0; ; ++pass) {
+      std::vector<int> bad;
+      double deviation = 0.0;
+      const gp_Trsf& trsf = loc.Transformation();
+      const gp_Trsf& strsf = sloc.Transformation();
+      for (int i = 1; i <= tri->NbTriangles(); ++i) {
+        int n1 = 0, n2 = 0, n3 = 0;
+        tri->Triangle(i).Get(n1, n2, n3);
+        const gp_Pnt a = tri->Node(n1).Transformed(trsf);
+        const gp_Pnt b = tri->Node(n2).Transformed(trsf);
+        const gp_Pnt c = tri->Node(n3).Transformed(trsf);
+        const gp_Vec nrm = gp_Vec(a, b).Crossed(gp_Vec(a, c));
+        const double len = nrm.Magnitude();
+        if (!(len > 1e-300)) {
+          continue;  // a degenerate triangle has no plane (and no area to stray)
         }
-        deviation = std::max(deviation, d);
+        const gp_Pnt2d u1 = tri->UVNode(n1), u2 = tri->UVNode(n2), u3 = tri->UVNode(n3);
+        const double uv[4][2] = {
+            {(u1.X() + u2.X() + u3.X()) / 3.0, (u1.Y() + u2.Y() + u3.Y()) / 3.0},
+            {0.5 * (u1.X() + u2.X()), 0.5 * (u1.Y() + u2.Y())},
+            {0.5 * (u2.X() + u3.X()), 0.5 * (u2.Y() + u3.Y())},
+            {0.5 * (u3.X() + u1.X()), 0.5 * (u3.Y() + u1.Y())},
+        };
+        double worst = 0.0;
+        for (const auto& q : uv) {
+          const gp_Pnt sp = surf->Value(q[0], q[1]).Transformed(strsf);
+          const double d = std::fabs(gp_Vec(a, sp).Dot(nrm) / len);
+          if (!std::isfinite(d)) {
+            throw std::runtime_error("mesh: non-finite surface sample");
+          }
+          worst = std::max(worst, d);
+        }
+        deviation = std::max(deviation, worst);
+        if (worst > limit) bad.push_back(i);
+      }
+      if (bad.empty() || pass >= 6 || tri->NbTriangles() > 1500000 ||
+          !sweep_strip(surf) || !refine_interior(tri, trsf, surf, strsf, bad)) {
+        if (deviation > limit && std::getenv("DATUM_MESH_DEBUG")) {
+          std::fprintf(stderr, "[mesh-debug]   export residual %.6f at %d, type %s, %d triangles\n",
+                       deviation, pass, surf->DynamicType()->Name(), tri->NbTriangles());
+        }
+        total = std::max(total, deviation);
+        break;
       }
     }
   }
-  return deviation;
+  return total;
 }
 
 // Mesh `shape` IN PLACE for an exported mesh (STL, 3MF): every face's triangulation within
@@ -14366,7 +14465,7 @@ double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parall
   double deviation = 0.0;
   for (int round = 0; round < 8; ++round) {
     BRepMesh_IncrementalMesh mesher(shape, params);
-    deviation = export_mesh_deviation(shape);
+    deviation = export_mesh_deviation(shape, deflection);
     if (deviation <= deflection) {
       return deviation;
     }
@@ -15283,6 +15382,56 @@ struct SecondDerivatives {
   }
 };
 
+// A second, local proof for a triangle with a loose derivative bound (e.g.
+// spanning a long straight and part of a turn). Divide both the parameter
+// triangle and the flat triangle into four, using UV edge midpoints on one
+// and their closest points on the corresponding chords on the other. The
+// four smaller triangles cover each parent exactly, even when the matched
+// points aren't at half chord. The same Taylor bound as below on each pair
+// proves the two-sided distance. These are proof subdivisions only, without
+// moving or adding a mesh vertex. Failure falls back to actual refinement.
+struct PatchVertex {
+  gp_Pnt2d uv;
+  gp_Pnt p;
+  double error;
+};
+
+static bool certify_patch(const SecondDerivatives& sd, const Handle(Geom_Surface)& surf,
+                          const gp_Trsf& trsf, const PatchVertex& a, const PatchVertex& b,
+                          const PatchVertex& c, double limit, int depth, int& work,
+                          double& worst) {
+  if (--work < 0) return false;
+  const double u0 = std::min({a.uv.X(), b.uv.X(), c.uv.X()});
+  const double u1 = std::max({a.uv.X(), b.uv.X(), c.uv.X()});
+  const double v0 = std::min({a.uv.Y(), b.uv.Y(), c.uv.Y()});
+  const double v1 = std::max({a.uv.Y(), b.uv.Y(), c.uv.Y()});
+  double uu, uv, vv;
+  if (!sd.bounds(u0, u1, v0, v1, uu, uv, vv)) return false;
+  const double du = u1 - u0, dv = v1 - v0;
+  const double bound = std::max({a.error, b.error, c.error}) +
+                       0.125 * (uu * du * du + 2.0 * uv * du * dv + vv * dv * dv);
+  if (bound <= limit) {
+    worst = std::max(worst, bound);
+    return true;
+  }
+  if (depth == 0) return false;
+  auto midpoint = [&](const PatchVertex& x, const PatchVertex& y) {
+    const gp_Pnt2d w((x.uv.XY() + y.uv.XY()) * 0.5);
+    const gp_Pnt sp = surf->Value(w.X(), w.Y()).Transformed(trsf);
+    const gp_Vec chord(x.p, y.p);
+    const double d2 = chord.SquareMagnitude();
+    const double t = d2 > 0 ? std::clamp(chord.Dot(gp_Vec(x.p, sp)) / d2, 0.0, 1.0) : 0.5;
+    const auto p = x.p.Translated(chord * t);
+    return PatchVertex{w, p, p.Distance(sp)};
+  };
+  const auto ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
+  if (!(ab.error <= limit && bc.error <= limit && ca.error <= limit)) return false;
+  return certify_patch(sd, surf, trsf, a, ab, ca, limit, depth - 1, work, worst) &&
+         certify_patch(sd, surf, trsf, b, bc, ab, limit, depth - 1, work, worst) &&
+         certify_patch(sd, surf, trsf, c, ca, bc, limit, depth - 1, work, worst) &&
+         certify_patch(sd, surf, trsf, ab, bc, ca, limit, depth - 1, work, worst);
+}
+
 // A PROVEN bound on how far a CURVED face's real surface and its triangulation lie from each
 // other — in place of BRepMesh's own figure, which on a skewed parametrization (a sweep's
 // ruled B-spline wall, degree 1 across and long along the path) measures the parametric
@@ -15321,7 +15470,8 @@ struct SecondDerivatives {
 static bool curved_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface)& surf,
                               const gp_Trsf& strsf, const Handle(Poly_Triangulation)& tri,
                               const TopLoc_Location& loc, const std::vector<gp_Pnt>& nodes,
-                              double& out) {
+                              double& out, std::vector<int>* bad = nullptr, double limit = 0.0,
+                              SecondDerivatives* cached = nullptr) {
   if (surf.IsNull() || tri.IsNull() || !tri->HasUVNodes()) {
     return false;
   }
@@ -15329,29 +15479,35 @@ static bool curved_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface
   if (static_cast<int>(nodes.size()) != nb_nodes + 1) {
     return false;
   }
-  // The cells' size: the triangles' median parameter extents (a cell much larger than the
-  // triangles over it bounds them loosely; the cell count is capped in `make`).
-  std::vector<double> eu, ev;
-  for (int i = 1; i <= tri->NbTriangles(); ++i) {
-    int n1 = 0, n2 = 0, n3 = 0;
-    tri->Triangle(i).Get(n1, n2, n3);
-    if (n1 < 1 || n2 < 1 || n3 < 1 || n1 > nb_nodes || n2 > nb_nodes || n3 > nb_nodes) {
+  // The proof grid depends only on the surface. Keep it across refinement
+  // passes, so exact knot insertions are paid for only once.
+  SecondDerivatives local;
+  auto& sd = cached ? *cached : local;
+  if (sd.kind == SecondDerivatives::kNone) {
+    // The cells' size: the triangles' median parameter extents (a cell much larger than the
+    // triangles over it bounds them loosely; the cell count is capped in `make`).
+    std::vector<double> eu, ev;
+    for (int i = 1; i <= tri->NbTriangles(); ++i) {
+      int n1 = 0, n2 = 0, n3 = 0;
+      tri->Triangle(i).Get(n1, n2, n3);
+      if (n1 < 1 || n2 < 1 || n3 < 1 || n1 > nb_nodes || n2 > nb_nodes || n3 > nb_nodes) {
+        return false;
+      }
+      const gp_Pnt2d w1 = tri->UVNode(n1), w2 = tri->UVNode(n2), w3 = tri->UVNode(n3);
+      eu.push_back(std::max({w1.X(), w2.X(), w3.X()}) - std::min({w1.X(), w2.X(), w3.X()}));
+      ev.push_back(std::max({w1.Y(), w2.Y(), w3.Y()}) - std::min({w1.Y(), w2.Y(), w3.Y()}));
+    }
+    if (eu.empty()) {
       return false;
     }
-    const gp_Pnt2d w1 = tri->UVNode(n1), w2 = tri->UVNode(n2), w3 = tri->UVNode(n3);
-    eu.push_back(std::max({w1.X(), w2.X(), w3.X()}) - std::min({w1.X(), w2.X(), w3.X()}));
-    ev.push_back(std::max({w1.Y(), w2.Y(), w3.Y()}) - std::min({w1.Y(), w2.Y(), w3.Y()}));
+    const auto median = [](std::vector<double>& e) {
+      const auto mid = e.begin() + static_cast<std::ptrdiff_t>(e.size() / 2);
+      std::nth_element(e.begin(), mid, e.end());
+      return *mid;
+    };
+    const double tdu = median(eu), tdv = median(ev);
+    sd = SecondDerivatives::make(surf, tdu, tdv, strsf);
   }
-  if (eu.empty()) {
-    return false;
-  }
-  const auto median = [](std::vector<double>& e) {
-    const auto mid = e.begin() + static_cast<std::ptrdiff_t>(e.size() / 2);
-    std::nth_element(e.begin(), mid, e.end());
-    return *mid;
-  };
-  const double tdu = median(eu), tdv = median(ev);
-  const SecondDerivatives sd = SecondDerivatives::make(surf, tdu, tdv, strsf);
   if (sd.kind == SecondDerivatives::kNone) {
     return false;
   }
@@ -15376,6 +15532,10 @@ static bool curved_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface
     return std::isfinite(su.X()) && std::isfinite(su.Y()) && std::isfinite(su.Z()) &&
            std::isfinite(sv.X()) && std::isfinite(sv.Y()) && std::isfinite(sv.Z());
   };
+  double edge_off = 0.0;
+  if (!proven_edge_offset(face, tri, loc, nodes, edge_off)) return false;
+  const double margin = edge_off + BRep_Tool::Tolerance(face);
+  if (bad && margin + node_err >= limit) return false;
   double interior = 0.0;
   for (int i = 1; i <= tri->NbTriangles(); ++i) {
     int nn[3] = {0, 0, 0};
@@ -15406,7 +15566,7 @@ static bool curved_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface
     gp_Vec nrm = e01.Crossed(e02);
     const double area2 = nrm.Magnitude();
     const double longest = std::max({e01.Magnitude(), e02.Magnitude(), P[1]->Distance(*P[2])});
-    if (param > 0.0 && area2 > 1e-12 * longest * longest && area2 > 1e-300) {
+    if (param + margin > limit && param > 0.0 && area2 > 1e-12 * longest * longest && area2 > 1e-300) {
       nrm /= area2;
       gp_Vec dir[3];
       double len[3];
@@ -15479,18 +15639,62 @@ static bool curved_face_bound(const TopoDS_Face& face, const Handle(Geom_Surface
         }
       }
     }
+    if (bad && tri_bound + margin > limit) {
+      int work = 4096;
+      double refined = 0.0;
+      if (certify_patch(sd, surf, strsf, {w[0], *P[0], node_err}, {w[1], *P[1], node_err},
+                        {w[2], *P[2], node_err}, limit - margin, 7, work, refined) &&
+          refined + margin <= limit) {
+        tri_bound = refined;
+      } else {
+        bad->push_back(i);
+      }
+    }
     interior = std::max(interior, tri_bound);
   }
-  double edge_off = 0.0;
-  if (!proven_edge_offset(face, tri, loc, nodes, edge_off)) {
-    return false;
-  }
-  out = interior + edge_off + BRep_Tool::Tolerance(face);
+  out = interior + margin;
   return std::isfinite(out);
 }
 
+// The collision mesh's acceptance bound: datum_core::collide::MAX_MESH_DEVIATION_MM.
+constexpr double kMaxCollisionDeviation = 0.0125;
+
+// The interior of a swept wall can miss the acceptance bound even after the
+// finer retry. Split just the triangles the proof finds over the limit.
+// Recompute the proof over the WHOLE new face (including neighbours with
+// new edges). Only a passing proof can replace a rejecting figure. Unknown
+// surfaces, wide boundary chords or an exhausted budget still go to the
+// kernel. The independent centroid and edge checks run as usual.
+static void refine_collision_strip(const TopoDS_Face& face) {
+  TopLoc_Location loc, sl;
+  const auto tri = BRep_Tool::Triangulation(face, loc);
+  if (!tri->HasUVNodes()) return;
+  const auto surf = BRep_Tool::Surface(face, sl);
+  SecondDerivatives grid;
+  for (int pass = 0; ; ++pass) {
+    std::vector<gp_Pnt> nodes(tri->NbNodes() + 1);
+    for (int i = 1; i <= tri->NbNodes(); ++i) {
+      nodes[i] = tri->Node(i).Transformed(loc.Transformation());
+    }
+    double bound = 0.0;
+    std::vector<int> bad;
+    if (!curved_face_bound(face, surf, sl.Transformation(), tri, loc, nodes, bound,
+                           &bad, kMaxCollisionDeviation, &grid)) {
+      return;
+    }
+    if (bound <= kMaxCollisionDeviation) {
+      tri->Deflection(bound);
+      return;
+    }
+    if (pass >= 8 || tri->NbTriangles() > 1500000 ||
+        !refine_interior(tri, loc.Transformation(), surf, sl.Transformation(), bad)) {
+      return;
+    }
+  }
+}
+
 // Mesh `shape` for collision at `deflection` (linear, absolute; 0.5 rad angular). The finer
-// retries (below 0.004 mm) also hold the ANALYTIC faces' interiors to the deflection
+// retries (below 0.004 mm) and sweeps also hold ANALYTIC face interiors to the deflection
 // (`EnableControlSurfaceDeflectionAllSurfaces`): BRepMesh otherwise splits a cone's or a
 // cylinder's interior by its own rule and leaves a cone a few hundredths off its facets
 // however fine the deflection asked for.
@@ -15501,11 +15705,59 @@ static void mesh_for_collision(const TopoDS_Shape& shape, double deflection) {
   params.Relative = Standard_False;
   params.InParallel = Standard_True;
   params.EnableControlSurfaceDeflectionAllSurfaces = deflection < 0.004;
+  // A trimmed sweep can have a shared edge whose tolerance is larger
+  // than the collision budget. The surface proof includes that tolerance,
+  // so it cannot rescue a coarse OCCT mesh here. Ask OCCT to honour the
+  // requested interior deflection even on these faces and sample the edges
+  // more finely. Mesh the whole shape together to keep shared polygons
+  // identical. The acceptance checks and the B-rep tolerances stay intact.
+  if (deflection <= 0.005) {
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+      const auto face = TopoDS::Face(ex.Current());
+      TopLoc_Location loc;
+      if (!sweep_strip(BRep_Tool::Surface(face, loc))) continue;
+      // An under-resolved cone at a swept channel's mouth would force
+      // the entire sweep through the finer retry.
+      params.EnableControlSurfaceDeflectionAllSurfaces = Standard_True;
+      for (TopExp_Explorer ee(face, TopAbs_EDGE); ee.More(); ee.Next()) {
+        if (BRep_Tool::Tolerance(TopoDS::Edge(ee.Current())) >= kMaxCollisionDeviation) {
+          params.ForceFaceDeflection = Standard_True;
+          params.DeflectionInterior = deflection;
+          params.Deflection = deflection * 0.5;
+          break;
+        }
+      }
+      if (params.ForceFaceDeflection) break;
+    }
+  }
   BRepMesh_IncrementalMesh mesher(shape, params);
+  if (deflection <= 0.005) {
+    // Distinct triangulations can be refined independently. Adjacent faces
+    // retain their boundary polygons. Copies of a face share a triangulation.
+    std::set<const Poly_Triangulation*> seen;
+    std::vector<TopoDS_Face> strips;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopoDS_Face f = TopoDS::Face(ex.Current());
+      TopLoc_Location loc;
+      const auto tri = BRep_Tool::Triangulation(f, loc);
+      if (!tri.IsNull() && tri->Deflection() > kMaxCollisionDeviation &&
+          seen.insert(tri.get()).second && sweep_strip(BRep_Tool::Surface(f, loc))) {
+        strips.push_back(f);
+      }
+    }
+    if (strips.empty()) return;
+    // Each proof can hold thousands of derivative control nets.
+    const int workers = static_cast<int>(std::min<std::size_t>(4, strips.size()));
+    std::atomic<std::size_t> next{0};
+    OSD_Parallel::For(0, workers, [&](int) {
+      for (;;) {
+        const auto i = next.fetch_add(1);
+        if (i >= strips.size()) break;
+        refine_collision_strip(strips[i]);
+      }
+    });
+  }
 }
-
-// The collision mesh's acceptance bound: datum_core::collide::MAX_MESH_DEVIATION_MM.
-constexpr double kMaxCollisionDeviation = 0.0125;
 
 // The largest B-rep tolerance of `face`: its own, its edges' and its vertices' (the face
 // band's `tol`, `datum_core::collide::FaceBand`).
@@ -15634,7 +15886,7 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
       // (`curved_face_bound`); every face within it keeps BRepMesh's figure, as before.
       double curved = -1.0;  // -1: not computed or no bound
       const double kept =
-          (!proven && figure > kMaxCollisionDeviation &&
+          (!proven && figure > kMaxCollisionDeviation && deviation <= kMaxCollisionDeviation &&
            curved_face_bound(face, surf, strsf, tri, loc, nodes, curved))
               ? std::min(figure, std::max(curved, face_measured))
               : figure;

@@ -123,6 +123,22 @@ fn a_cone_is_bounded_in_closed_form_and_held_to_the_limit_by_the_finer_mesh() {
 }
 
 #[test]
+fn a_cone_on_a_swept_wall_passes_the_first_mesh() {
+    // OCCT 7.9.2 leaves the cone at 0.01846 mm without interior control.
+    // Retrying the whole wall then takes 23,058 triangles instead of 6,056.
+    let (b, h) = build(
+        "let p = point_path([(0mm, 0mm, 0mm), (20mm, 0mm, 0mm),
+            (30mm, 5mm, 1mm), (40mm, 10mm, 2mm)], (0,0,1));
+         let wall = sweep(polygon_profile([(-2mm,-3mm), (2mm,-3mm),
+            (2mm,3mm), (-2mm,3mm)]), p);
+         return fuse(wall, move(cone(28mm,16mm,6mm,datum_z()),10mm,0mm,-8mm));",
+    );
+    let faces = report(&b, h, 0.005);
+    let cone = faces.iter().find(|f| f[7] == CONE).expect("cone");
+    assert!(cone[1].max(cone[2]) <= LIMIT, "{cone:?}");
+}
+
+#[test]
 fn a_surface_the_bound_cannot_take_keeps_brepmesh_figure() {
     // An elliptic wall is a surface of linear extrusion: no proven bound, so the collision
     // mesh keeps BRepMesh's own figure (and with it the refusal above the limit).
@@ -132,4 +148,47 @@ fn a_surface_the_bound_cannot_take_keeps_brepmesh_figure() {
     assert_eq!(walls.len(), 1, "{r:?}");
     assert_eq!(walls[0][0], KIND_NONE, "{:?}", walls[0]);
     assert_eq!(walls[0][3], -1.0, "{:?}", walls[0]);
+}
+
+#[test]
+fn transition_to_a_level_turn_keeps_the_collision_mesh() {
+    use datum_core::geom::GeometryBackend;
+    // At 0.00125 mm OCCT leaves a handful of long diagonals above the
+    // collision limit. The finer mesh must work without changing the limit.
+    let (mut b, h) = build(
+        "let p = segment_path((0mm, 0mm, 0mm), 0deg, [
+            path_line(105mm), path_turn(79mm, -77deg, 10mm), path_line(6mm)]);
+        return sweep(polygon_profile([(-5mm,-23mm), (52mm,-23mm),
+            (52mm,22mm), (-5mm,22mm)]), p);",
+    );
+    let m = b.collision_mesh(h).expect("a bounded swept wall");
+    assert!(m.mesh.deviation <= LIMIT, "{}", m.mesh.deviation);
+}
+
+#[test]
+fn locally_refined_sweep_is_closed_and_wound_consistently() {
+    use datum_core::geom::GeometryBackend;
+    use std::collections::BTreeMap;
+    // On OCCT 7.9.2 the first meshing leaves >60 bad triangles on a wall,
+    // requiring three rounds of local splits to reach 0.01 mm.
+    let (mut b, h) = build(
+        "let p = point_path([(0mm, 0mm, 0mm), (100mm, 0mm, 0mm),
+            (180mm, 35mm, 60mm), (240mm, 115mm, 130mm),
+            (300mm, 140mm, 130mm), (400mm, 140mm, 130mm)], (0,0,1));
+         return sweep(polygon_profile([(-5mm,-23mm), (52mm,-23mm),
+            (52mm,-20mm), (-5mm,-20mm)]), p);",
+    );
+    let mesh = b.triangulate(h, 0.01).expect("default print deflection");
+    // Match the exact node positions across face boundaries. Every edge
+    // must have exactly two incident triangles, one in each direction.
+    let mut edges = BTreeMap::new();
+    for tri in &mesh.tris {
+        let v = tri.map(|i| mesh.positions[i as usize].map(f64::to_bits));
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (x, y) = (v[a], v[b]);
+            edges.entry((x.min(y), x.max(y))).or_insert([0, 0])[usize::from(x < y)] += 1;
+        }
+    }
+    assert!(!edges.is_empty());
+    assert!(edges.values().all(|e| *e == [1, 1]));
 }
