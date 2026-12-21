@@ -1391,6 +1391,14 @@ rack_drive(t.rack, pinion);
 
 ### 6.13 A machine is an ASSEMBLY — never solids moved into place and `union`ed
 
+**Printing a guide in sections.** Use one path for the full travel and give `rail_along` the
+part carrying the start of the guide. Clamp the guide sections together with rigid connectors
+such as `panel_mount`. Give the carriage two short pins spaced along the path so one still
+rides the first groove when the other enters the next. At each transfer, look for
+`captured by both` in the assembly report. For a motor with a separate rotating shaft, fix
+its solid to the pinion with `attach` and place the pivot between the pinion and the motor
+bearing. The reference shaft must model real material inside the bearing.
+
 A machine (a mechanism, a frame with screwed parts, anything that is MOUNTED) is written as
 parts in their OWN frames joined by connectors and composed with `assembly(...)`. Datum then
 places every part, proves it is held, proves the mechanism moves over its ranges, finds a

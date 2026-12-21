@@ -3388,7 +3388,9 @@ pinion turns with the travel, so its real teeth are checked against the rack's a
   cylinder of that length), bounded by the finished geometry: a pin inside the hub's bore, a rod
   inside the carriage's bore, or the carriage's tenon held in a groove (a rail: measured in the
   section across the axis wherever the frame sits, not from the interfaces' `d` — the tenon must
-  span the groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). A stop that lies
+  span the groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). On a pivot
+  the pin can include a separate shaft modelled as a reference and directly joined to the pin
+  member by `attach`. Its solid must reach into the bearing at the declared axis. A stop that lies
   inside the locators' length where that guide cannot be measured is INDETERMINATE. A groove
   capture is certified in measured sections only, so its length is a LOWER bound: a stop within it
   holds the carriage; a stop met beyond it, before the carriage is clear of its guide, is
@@ -3401,8 +3403,11 @@ pinion turns with the travel, so its real teeth are checked against the rack's a
   CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
   same certificate a `rail`'s groove gets, at stations every 25 mm of its range and on to each
   stop, each in the path frame's section and in the sections through the carriage's material on
-  the frame's `+Z` line (short pins either side of the frame); a station none of them captures
-  leaves the claim INDETERMINATE.
+  the frame's `+Z` line (short pins either side of the frame). On a split guide the members
+  must be rigidly joined. At each change of member between stations, datum also searches for a
+  pose where **both** members independently capture the carriage. A missing capture, a transfer
+  without such a pose, or a range or overrun requiring more than 128 stations leaves the claim
+  INDETERMINATE. These are section tests at measured stations.
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),

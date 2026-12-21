@@ -60,8 +60,8 @@ fn the_example_travels_rolls_is_held_and_threads_in() {
     assert_eq!(code, Some(0), "{out}");
     for want in [
         "PASS: motion of rail_along #0 from 30.000mm to 80.000mm",
-        "RETAINED: part #1 along its path run-off — stopped by part #0 at s = 108.5",
-        "RETAINED: part #1 along its path run-off — stopped by part #4 at s = 17.2",
+        "RETAINED: part #1 along its path run-off — stopped by part #0 at s = 108.47",
+        "RETAINED: part #1 along its path run-off — stopped by part #4 at s = 17.22",
         "captured in its guide on the way",
         "Thread `carriage` onto its guide on `part-0` (it travels along its path from s = 30mm to \
          s = 80mm), in at the start of its path (s = 0mm) and along the path to its seat at s = \

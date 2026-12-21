@@ -18,8 +18,10 @@
 //!   stop (at most [`STATION_MM`] apart, at most [`MAX_STATIONS`]), the carriage's tenon
 //!   must be CAPTURED in its guide: exact kernel rays in the section, chained into the plane
 //!   certificate of [`super::groove`] (the carriage cannot translate out of the guide in
-//!   that plane). A station without that certificate leaves the claim INDETERMINATE: a stop
-//!   proves nothing for a carriage that may lift out of its guide before it gets there.
+//!   that plane). A rigidly joined guide can change members only at a pose where
+//!   each independently captures the carriage. A station without that certificate leaves
+//!   the claim INDETERMINATE: a stop proves nothing for a carriage that may lift out
+//!   of its guide before it gets there.
 //!
 //! Deterministic (fixed sample order, `Vec`s / `BTreeMap`), bounded (sample and station
 //! caps), and a measurement that cannot be made taints the claim — never a pass.
@@ -36,8 +38,8 @@ use crate::ir::{Design, MechKind};
 
 /// The largest spacing (mm of travel) of the capture stations.
 pub(super) const STATION_MM: f64 = 25.0;
-/// The most capture stations per claim.
-pub(super) const MAX_STATIONS: usize = 24;
+/// The most regular stations on the range and on each overrun.
+pub(super) const MAX_STATIONS: usize = 128;
 /// The widest gap (mm) between the carriage and its guide a second fan of candidate centres
 /// starts in, and how many such gaps per section.
 const GAP_MM: f64 = 2.0;
@@ -45,16 +47,16 @@ const GAP_SEEDS: usize = 8;
 /// How far apart (mm) those gap seeds lie at least.
 const GAP_SPREAD_MM: f64 = 2.5;
 /// Section planes tried per station (the frame's own and the middles of the carriage's
-/// stretches along its +Z, nearest first).
+/// stretches along its +Z, nearest first, or beside a single centre).
 const SECTIONS_PER_STATION: usize = 4;
 /// Candidate centres tried per section.
 const STATION_CANDIDATES: usize = 24;
 
 /// What the run-off proofs of one assembly share: each connector's capture verdicts by
-/// station (`Some(true)` captured, `Some(false)` not shown, `None` unmeasurable).
+/// guide member and station (`Some(true)` captured, `Some(false)` not shown, `None` unmeasurable).
 #[derive(Default)]
 pub(super) struct TravelShared {
-    capture: BTreeMap<(usize, u64), Option<bool>>,
+    capture: BTreeMap<(usize, usize, u64), Option<bool>>,
 }
 
 /// A box moved rigidly by `t` (the box of its eight moved corners).
@@ -100,6 +102,7 @@ pub(super) fn probe_travel(
     (member, claim): (usize, &RetentionClaim),
     (own, theirs): (&[usize], &[usize]),
     shared: &mut TravelShared,
+    untraced: &[crate::mechanism::UntracedTurn],
 ) -> Probe {
     let mut probe = Probe {
         member,
@@ -211,33 +214,48 @@ pub(super) fn probe_travel(
     let present: Vec<bool> = (0..graph.parts.len())
         .map(|m| mover(m) || still(m))
         .collect();
-    let run = crate::motion_check::travel_clearance(
-        design,
-        graph,
-        backend,
-        j,
-        (u_start, u_far),
-        &present,
-        &|a, b| (mover(a) && still(b)) || (mover(b) && still(a)),
-    );
-    let n = run.samples;
+    // A real end stop usually lies just beyond the operating range. First
+    // certify only the approach to the path end. A collision there already
+    // prevents run-off, so poses a whole carriage length beyond the track
+    // are unreachable. Without a stop, retry the full interval (including
+    // its original start, so an overlap there can never become a stop).
+    let mut n = 0;
     let mut hit: Option<(f64, usize)> = None;
-    for p in &run.pairs {
-        match (p.status, p.at) {
-            (Status::Fail, Some(at)) => {
-                let u = at - rail.home;
-                let c = if still(p.a) { p.a } else { p.b };
-                // A pair already overlapping at the range's end is no stop (and may hide one).
-                if (u - u_start).abs() <= 1e-9 {
-                    probe.tainted = true;
-                    continue;
+    for to in [u_end, u_far] {
+        if to == u_end && (u_end - u_start).abs() <= 1e-9 {
+            continue;
+        }
+        let run = crate::motion_check::travel_clearance(
+            design,
+            graph,
+            backend,
+            j,
+            (u_start, to),
+            &present,
+            &|a, b| (mover(a) && still(b)) || (mover(b) && still(a)),
+        );
+        n += run.samples;
+        let mut uncertain = run.status == Status::Indeterminate;
+        for p in &run.pairs {
+            match (p.status, p.at) {
+                (Status::Fail, Some(at)) => {
+                    let u = at - rail.home;
+                    let c = if still(p.a) { p.a } else { p.b };
+                    if (u - u_start).abs() <= 1e-9 {
+                        uncertain = true;
+                        continue;
+                    }
+                    if hit.is_none_or(|(h, _)| dir * u < dir * h) {
+                        hit = Some((u, c));
+                    }
                 }
-                if hit.is_none_or(|(h, _)| dir * u < dir * h) {
-                    hit = Some((u, c));
-                }
+                (Status::Pass, _) => {}
+                _ => uncertain = true,
             }
-            (Status::Pass, _) => {}
-            _ => probe.tainted = true,
+        }
+        if hit.is_some() || to == u_far {
+            probe.tainted |= uncertain;
+            break;
         }
     }
     if crate::ride_assembly::profiling() {
@@ -285,13 +303,20 @@ pub(super) fn probe_travel(
     }
     // Captured in its guide over the range (one grid of stations, shared by both claims)
     // and on to the stop.
+    if (hi - lo).max((u_hit - u_start).abs()) > STATION_MM * (MAX_STATIONS - 1) as f64 {
+        taint(&mut probe, format!(
+            "capture would require more than {MAX_STATIONS} stations at {STATION_MM}mm spacing; not reported retained"
+        ));
+        return probe;
+    }
     let grid = |a: f64, b: f64| -> Vec<f64> {
-        let count = (((b - a) / STATION_MM).ceil() as usize + 1).clamp(2, MAX_STATIONS);
+        let count = (((b - a) / STATION_MM).ceil() as usize + 1).max(2);
         (0..count)
             .map(|k| a + (b - a) * k as f64 / (count - 1) as f64)
             .collect()
     };
     let mut stations = grid(lo, hi);
+    let spacing = (hi - lo) / (stations.len() - 1) as f64;
     let over = if dir > 0.0 {
         grid(hi, u_hit)
     } else {
@@ -301,37 +326,64 @@ pub(super) fn probe_travel(
         over.into_iter()
             .filter(|u| (u - hi).abs() > 1e-9 && (u - lo).abs() > 1e-9),
     );
-    let spacing = (hi - lo) / (grid(lo, hi).len() - 1) as f64;
     let t_capture = std::time::Instant::now();
-    let todo: Vec<f64> = stations
+    stations.sort_by(f64::total_cmp);
+    // Keep the original track first. Try the other members of its rigid
+    // body only for stations where the track did not prove capture. Never
+    // merge crossings or walls of different solids into a single fan.
+    let guides = theirs
         .iter()
         .copied()
-        .filter(|u| !shared.capture.contains_key(&(claim.connector, u.to_bits())))
-        .collect();
-    if !todo.is_empty() {
-        let got = capture_stations(
-            design,
-            graph,
-            solved,
-            backend,
-            handles,
-            (conn, edge),
-            j,
-            &todo,
-        );
-        for (u, v) in todo.iter().zip(got) {
-            shared.capture.insert((claim.connector, u.to_bits()), v);
+        .filter(|&m| m == edge.a)
+        .chain(theirs.iter().copied().filter(|&m| m != edge.a))
+        .filter(|m| !untraced.iter().any(|u| u.member == *m));
+    let mut measure = |guide: usize, us: &[f64]| -> Vec<Option<bool>> {
+        let key = |u: f64| (claim.connector, guide, u.to_bits());
+        let todo: Vec<f64> = us
+            .iter()
+            .copied()
+            .filter(|&u| !shared.capture.contains_key(&key(u)))
+            .collect();
+        if !todo.is_empty() {
+            let got = capture_stations(
+                design,
+                graph,
+                solved,
+                backend,
+                (handles, bboxes),
+                (conn, edge),
+                j,
+                guide,
+                &todo,
+            );
+            for (u, v) in todo.into_iter().zip(got) {
+                shared.capture.insert(key(u), v);
+            }
+        }
+        us.iter().map(|&u| shared.capture[&key(u)]).collect()
+    };
+    let mut witnesses = vec![None; stations.len()];
+    let mut failed = vec![false; stations.len()];
+    for guide in guides {
+        let indices: Vec<_> = (0..stations.len())
+            .filter(|&i| witnesses[i].is_none())
+            .collect();
+        if indices.is_empty() {
+            break;
+        }
+        let us: Vec<_> = indices.iter().map(|&i| stations[i]).collect();
+        for (i, result) in indices.into_iter().zip(measure(guide, &us)) {
+            match result {
+                Some(true) => witnesses[i] = Some(guide),
+                Some(false) => {}
+                None => failed[i] = true,
+            }
         }
     }
-    for u in stations {
-        let got = shared
-            .capture
-            .get(&(claim.connector, u.to_bits()))
-            .copied()
-            .flatten();
-        match got {
-            Some(true) => {}
-            Some(false) => {
+    for (i, &u) in stations.iter().enumerate() {
+        match (witnesses[i], failed[i]) {
+            (Some(_), _) => {}
+            (None, false) => {
                 taint(
                     &mut probe,
                     format!(
@@ -344,7 +396,7 @@ pub(super) fn probe_travel(
                 );
                 return probe;
             }
-            None => {
+            (None, true) => {
                 taint(
                     &mut probe,
                     format!(
@@ -355,6 +407,49 @@ pub(super) fn probe_travel(
                 );
                 return probe;
             }
+        }
+    }
+    // A gap can lie wholly between stations. At a change of guide require an
+    // actual transfer pose: e.g. one pin in each half. Bisect only to find a
+    // witness. No shared pose found (even if both endpoints pass separately)
+    // is inconclusive, never evidence of a safe transfer.
+    let mut transfers = String::new();
+    for (us, pair) in stations.windows(2).zip(witnesses.windows(2)) {
+        let [Some(a), Some(b)] = *pair else {
+            unreachable!()
+        };
+        if a == b {
+            continue;
+        }
+        let (mut lo, mut hi) = (us[0], us[1]);
+        let mut transferred = false;
+        for _ in 0..10 {
+            let mid = 0.5 * (lo + hi);
+            match (measure(a, &[mid])[0], measure(b, &[mid])[0]) {
+                (Some(true), Some(true)) => {
+                    transferred = true;
+                    transfers.push_str(&format!(
+                        ", captured by both #{a} and #{b} at s = {:.4}mm",
+                        rail.shown(mid)
+                    ));
+                    break;
+                }
+                (Some(true), Some(false)) => lo = mid,
+                (Some(false), Some(true)) => hi = mid,
+                _ => break,
+            }
+        }
+        if !transferred {
+            taint(
+                &mut probe,
+                format!(
+                    "no pose is shown captured by both guide parts #{a} and #{b} at the transfer \
+                 between s = {:.4}mm and {:.4}mm; not reported retained",
+                    rail.shown(lo),
+                    rail.shown(hi)
+                ),
+            );
+            return probe;
         }
     }
     if crate::ride_assembly::profiling() {
@@ -368,7 +463,7 @@ pub(super) fn probe_travel(
     probe.held = Some(format!(
         "stopped by part #{stop} at s = {s_hit:.4}mm, before it leaves its path (its end s = \
          {shown_end:.4}mm), and captured in its guide on the way (sections every {spacing:.1}mm \
-         over its range and on to the stop)"
+         over its range and on to the stop){transfers}"
     ));
     probe
 }
@@ -390,14 +485,15 @@ fn capture_stations(
     graph: &AssemblyGraph,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
-    handles: &[Option<Handle>],
+    (handles, bboxes): (&[Option<Handle>], &[Option<BBox>]),
     (conn, edge): (&crate::ir::Connector, &crate::assembly::AssemblyEdge),
     j: usize,
+    guide_member: usize,
     stations: &[f64],
 ) -> Vec<Option<bool>> {
     let none = vec![None; stations.len()];
     let (Some(guide), Some(carriage0), Some(base)) = (
-        handles.get(edge.a).copied().flatten(),
+        handles.get(guide_member).copied().flatten(),
         handles.get(edge.b).copied().flatten(),
         solved.placement(edge.b),
     ) else {
@@ -410,6 +506,7 @@ fn capture_stations(
         graph,
         backend,
         (guide, carriage0, base),
+        bboxes[guide_member].zip(bboxes[edge.b]),
         (conn, edge),
         j,
         stations,
@@ -460,6 +557,7 @@ fn capture_batched(
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
     (guide, carriage0, base): (Handle, Handle, Transform),
+    bounds: Option<(BBox, BBox)>,
     (conn, edge): (&crate::ir::Connector, &crate::assembly::AssemblyEdge),
     j: usize,
     stations: &[f64],
@@ -478,7 +576,17 @@ fn capture_batched(
     let mut owner: Vec<usize> = Vec::new();
     for (k, &u) in stations.iter().enumerate() {
         let sol = crate::mechanism::solve_pose(design, graph, &[(j, 0, u)]);
+        if !sol.converged {
+            return None;
+        }
         let (placed, _) = crate::assembly::walk_with(design, graph, &sol.coords);
+        if let (Some((g, c)), Some(w)) = (bounds, placed.placement(edge.b)) {
+            let moved = moved_box(&c, &w.compose(&base.inverse()));
+            if (0..3).any(|i| g.max[i] < moved.min[i] || moved.max[i] < g.min[i]) {
+                // A disjoint box cannot enclose a tenon of the carriage.
+                continue;
+            }
+        }
         let placed_carriage = (|| {
             let t = placed.placement(edge.b)?.compose(&base.inverse());
             let wb =
@@ -518,6 +626,14 @@ fn capture_batched(
                 }
             }
         }
+        // The middle of a pin is usually its own capture centre. Try
+        // these sections before the frame in the empty gap between pins.
+        offsets.rotate_left(1);
+        // A single continuous tenon also spans two members at a seam.
+        // Look on both sides of its middle (including off-axis tenons).
+        if offsets.len() == 1 {
+            offsets.extend([-1.0, 1.0]);
+        }
         for dz in offsets {
             secs.push(Some(Section {
                 carriage,
@@ -545,11 +661,7 @@ fn capture_batched(
         let these: Vec<Option<Section>> = picked.iter().map(|&(_, n)| secs[n]).collect();
         let got = capture_sections(backend, guide, &these, &dirs)?;
         for ((k, _), v) in picked.into_iter().zip(got) {
-            by_station[k] = match v {
-                Some(true) => Some(true),
-                Some(false) => Some(false),
-                None => None,
-            };
+            by_station[k] = v;
         }
     }
     Some(by_station)
@@ -588,14 +700,22 @@ fn capture_sections(
     let mut guide_seeds = guide_seed_hits.chunks(GROOVE_RAYS);
     // The candidate centres per station.
     let mut cands: Vec<Vec<[f64; 2]>> = Vec::with_capacity(secs.len());
-    for (sec, ch) in secs.iter().zip(&carriage_seeds) {
-        let (Some(_), Some(ch)) = (sec, ch) else {
+    let mut at_origin = vec![false; secs.len()];
+    for (i, (sec, ch)) in secs.iter().zip(&carriage_seeds).enumerate() {
+        let (Some(sec), Some(ch)) = (sec, ch) else {
             cands.push(Vec::new());
             continue;
         };
         let gh = guide_seeds.next()?;
         if ch.len() != GROOVE_RAYS || gh.len() != GROOVE_RAYS {
             return None;
+        }
+        // Test the seed itself first. On a centred pin this avoids up to
+        // STATION_CANDIDATES more fans of exact rays on a swept guide.
+        if captured_at(sec, ch, gh, dirs, false) {
+            at_origin[i] = true;
+            cands.push(Vec::new());
+            continue;
         }
         let (mut deep, mut clear, mut touching) = (Vec::new(), vec![[0.0, 0.0]], Vec::new());
         // The gaps between the carriage and the guide (a tenon in its groove): their middles,
@@ -643,7 +763,7 @@ fn capture_sections(
         // From each gap: the middle of the first stretch of carriage every ray crosses, the
         // longest chords first (the deepest points of the tenon).
         let mut chords: Vec<(f64, [f64; 2])> = Vec::new();
-        if let (Some(sec), false) = (sec, from.is_empty()) {
+        if !from.is_empty() {
             let rays: Vec<[f64; 6]> = from.iter().flat_map(|&g| sec.fan(g, dirs)).collect();
             let hits = backend.ray_hits(sec.carriage, &rays).ok()?;
             for (n, h) in hits.chunks(GROOVE_RAYS).enumerate() {
@@ -701,7 +821,11 @@ fn capture_sections(
     let mut guide_fans = guide_hits.chunks(GROOVE_RAYS);
     let debug = std::env::var("DATUM_CAPTURE_DEBUG").is_ok_and(|v| v == "1");
     let mut out = Vec::with_capacity(secs.len());
-    for (sec, c) in secs.iter().zip(&cands) {
+    for (i, (sec, c)) in secs.iter().zip(&cands).enumerate() {
+        if at_origin[i] {
+            out.push(Some(true));
+            continue;
+        }
         let Some(sec) = sec else {
             out.push(None);
             continue;
@@ -721,71 +845,7 @@ fn capture_sections(
             if captured {
                 continue;
             }
-            // The centre must lie in the carriage and outside the guide: read from the exact
-            // rays' parity — at least 7/8 of the fan crosses the carriage an odd number of
-            // times and the guide an even number (a ray grazing an edge may count a touch).
-            let quorum = GROOVE_RAYS * 7 / 8;
-            let inside = chh.iter().filter(|h| crossings(h).len() % 2 == 1).count() >= quorum;
-            let outside = gh
-                .iter()
-                .filter(|h| crossings(h).len().is_multiple_of(2))
-                .count()
-                >= quorum;
-            if !(inside && outside) {
-                continue;
-            }
-            let mut walls = Vec::new();
-            let mut spokes = Vec::with_capacity(GROOVE_RAYS);
-            for (k, (g, cr)) in gh.iter().zip(chh).enumerate() {
-                let g = crossings(g);
-                if g.len().is_multiple_of(2) && g.len() >= 2 && g[1] - g[0] > 2.0 * GROOVE_MARGIN_MM
-                {
-                    walls.push(scale2(dirs[k], g[0] + GROOVE_MARGIN_MM));
-                }
-                let cr = crossings(cr);
-                let l = if cr.len() % 2 == 1 {
-                    (cr[0] - GROOVE_MARGIN_MM).max(0.0)
-                } else {
-                    0.0
-                };
-                spokes.push((dirs[k], l));
-            }
-            captured = groove::capture(&spokes, &walls).is_some() || {
-                // A far wall seen through the groove's neck (the channel's other side) makes a
-                // chain the neck itself would close impossible to keep turning; the walls near
-                // the centre alone (fewer walls only ever prove less, never more).
-                let mut d: Vec<f64> = walls.iter().map(|w| w[0].hypot(w[1])).collect();
-                d.sort_by(f64::total_cmp);
-                let cap = 4.0 * d.get(d.len() / 2).copied().unwrap_or(0.0);
-                let near: Vec<[f64; 2]> = walls
-                    .iter()
-                    .copied()
-                    .filter(|w| w[0].hypot(w[1]) <= cap)
-                    .collect();
-                near.len() < walls.len() && groove::capture(&spokes, &near).is_some()
-            };
-            if debug && !captured {
-                let odd: Vec<usize> = gh
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, h)| crossings(h).len() % 2 == 1)
-                    .map(|(k, _)| k)
-                    .collect();
-                let none: Vec<usize> = gh
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, h)| crossings(h).is_empty())
-                    .map(|(k, _)| k)
-                    .collect();
-                eprintln!(
-                    "[capture-debug]   section {:?}: centre ok, {} walls; rays odd on the guide {:?}, without guide {:?}; spokes {:?}",
-                    sec.o,
-                    walls.len(),
-                    odd,
-                    none,
-                    spokes.iter().map(|s| (s.1 * 100.0).round() / 100.0).collect::<Vec<_>>()
-                );
-            }
+            captured = captured_at(sec, chh, gh, dirs, debug);
         }
         if debug && !captured {
             eprintln!(
@@ -797,6 +857,82 @@ fn capture_sections(
         out.push(Some(captured));
     }
     Some(out)
+}
+
+/// A positive certificate needs both the carriage and the guide rays
+/// from the same centre. This is also the fast path for a pin on axis.
+fn captured_at(
+    sec: &Section,
+    chh: &[Vec<f64>],
+    gh: &[Vec<f64>],
+    dirs: &[[f64; 2]],
+    debug: bool,
+) -> bool {
+    // The centre must lie in the carriage and outside the guide: read from the exact
+    // rays' parity — at least 7/8 of the fan crosses the carriage an odd number of
+    // times and the guide an even number (a ray grazing an edge may count a touch).
+    let quorum = GROOVE_RAYS * 7 / 8;
+    let inside = chh.iter().filter(|h| crossings(h).len() % 2 == 1).count() >= quorum;
+    let outside = gh
+        .iter()
+        .filter(|h| crossings(h).len().is_multiple_of(2))
+        .count()
+        >= quorum;
+    if !(inside && outside) {
+        return false;
+    }
+    let mut walls = Vec::new();
+    let mut spokes = Vec::with_capacity(GROOVE_RAYS);
+    for (k, (g, cr)) in gh.iter().zip(chh).enumerate() {
+        let g = crossings(g);
+        if g.len().is_multiple_of(2) && g.len() >= 2 && g[1] - g[0] > 2.0 * GROOVE_MARGIN_MM {
+            walls.push(scale2(dirs[k], g[0] + GROOVE_MARGIN_MM));
+        }
+        let cr = crossings(cr);
+        let l = if cr.len() % 2 == 1 {
+            (cr[0] - GROOVE_MARGIN_MM).max(0.0)
+        } else {
+            0.0
+        };
+        spokes.push((dirs[k], l));
+    }
+    let captured = groove::capture(&spokes, &walls).is_some() || {
+        // A far wall seen through the groove's neck (the channel's other side) makes a
+        // chain the neck itself would close impossible to keep turning; the walls near
+        // the centre alone (fewer walls only ever prove less, never more).
+        let mut d: Vec<f64> = walls.iter().map(|w| w[0].hypot(w[1])).collect();
+        d.sort_by(f64::total_cmp);
+        let cap = 4.0 * d.get(d.len() / 2).copied().unwrap_or(0.0);
+        let near: Vec<[f64; 2]> = walls
+            .iter()
+            .copied()
+            .filter(|w| w[0].hypot(w[1]) <= cap)
+            .collect();
+        near.len() < walls.len() && groove::capture(&spokes, &near).is_some()
+    };
+    if debug && !captured {
+        let odd: Vec<usize> = gh
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| crossings(h).len() % 2 == 1)
+            .map(|(k, _)| k)
+            .collect();
+        let none: Vec<usize> = gh
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| crossings(h).is_empty())
+            .map(|(k, _)| k)
+            .collect();
+        eprintln!(
+            "[capture-debug]   section {:?}: centre ok, {} walls; rays odd on the guide {:?}, without guide {:?}; spokes {:?}",
+            sec.o,
+            walls.len(),
+            odd,
+            none,
+            spokes.iter().map(|s| (s.1 * 100.0).round() / 100.0).collect::<Vec<_>>()
+        );
+    }
+    captured
 }
 
 #[cfg(test)]

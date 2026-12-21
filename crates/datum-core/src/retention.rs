@@ -637,6 +637,7 @@ fn measure<B: GeometryBackend>(
                     &bboxes,
                     member,
                     claim,
+                    &untraced,
                 );
                 if crate::ride_assembly::profiling() {
                     eprintln!(
@@ -674,6 +675,7 @@ fn measure<B: GeometryBackend>(
                     (member, claim),
                     (&own, &theirs),
                     &mut travel_shared,
+                    &untraced,
                 )
             }
         };
@@ -1198,6 +1200,7 @@ fn axial_limit(
     bboxes: &[Option<BBox>],
     member: usize,
     claim: &RetentionClaim,
+    untraced: &[crate::mechanism::UntracedTurn],
 ) -> AxialLimit {
     let Some(conn) = design.connectors.get(claim.connector) else {
         return AxialLimit::Unknown;
@@ -1237,6 +1240,7 @@ fn axial_limit(
             handles,
             bboxes,
             claim.connector,
+            untraced,
         )
         .map(|r| (r, false))
         .or_else(|| {
@@ -1319,8 +1323,17 @@ pub(crate) fn finished_guide_engagement(
     (handles, bounds): (&[Option<Handle>], &[Option<BBox>]),
     connector: usize,
 ) -> Option<(f64, f64)> {
-    rod_engagement(design, graph, solved, backend, handles, bounds, connector)
-        .or_else(|| groove_engagement(design, graph, solved, backend, handles, bounds, connector))
+    rod_engagement(
+        design,
+        graph,
+        solved,
+        backend,
+        handles,
+        bounds,
+        connector,
+        &[],
+    )
+    .or_else(|| groove_engagement(design, graph, solved, backend, handles, bounds, connector))
 }
 
 /// The ENGAGEMENT of mechanism connector `ci`'s hub / carriage (its second operand) on its
@@ -1346,6 +1359,7 @@ pub(crate) fn finished_guide_engagement(
 /// material on the axis —, or the hub not on the pin at the solved pose). Every ray misses
 /// material between the samples, so the engagement can only be under-read — a stop beyond it
 /// is not counted (the safe direction).
+#[allow(clippy::too_many_arguments)]
 fn rod_engagement(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1354,6 +1368,7 @@ fn rod_engagement(
     handles: &[Option<Handle>],
     bboxes: &[Option<BBox>],
     ci: usize,
+    untraced: &[crate::mechanism::UntracedTurn],
 ) -> Option<(f64, f64)> {
     let conn = design.connectors.get(ci)?;
     let e = graph.edges.iter().find(|e| e.connector == ci)?;
@@ -1418,6 +1433,29 @@ fn rod_engagement(
     let mut pin_set = Vec::new();
     for h in backend.ray_hits(pin, &pin_rays).ok()? {
         pin_set.extend(stretches(&h).unwrap_or_default());
+    }
+    // A pinion can carry the pivot locator while its motor's shaft is a separate
+    // reference, attached to it. Only a direct attachment to the pin side counts.
+    // Read each solid separately: combining raw ray crossings at a shared face
+    // would lose parity. As for the wheel itself, only measured material within
+    // the pin diameter can extend engagement, never the attachment locator.
+    if matches!(conn.kind, crate::ir::ConnectorKind::Pivot { .. }) {
+        for edge in &graph.edges {
+            if edge.a != e.a
+                || !matches!(
+                    design.connectors.get(edge.connector)?.kind,
+                    crate::ir::ConnectorKind::Attach
+                )
+                || untraced.iter().any(|u| u.member == edge.b)
+            {
+                continue;
+            }
+            bboxes.get(edge.b).copied().flatten()?;
+            let shaft = handles.get(edge.b).copied().flatten()?;
+            for h in backend.ray_hits(shaft, &pin_rays).ok()? {
+                pin_set.extend(stretches(&h).unwrap_or_default());
+            }
+        }
     }
     let pin_set = merge_spans(pin_set);
     let mut ring: Option<Vec<(f64, f64)>> = None;
