@@ -104,3 +104,47 @@ fn a_rigid_split_guide_requires_a_transfer_with_both_sides_capturing() {
         "{gap:#?}"
     );
 }
+
+// A carriage on a CLOSED loop (no end to run off): two pins whose 4 mm heads ride a 4.5 mm
+// bore under a 3.4 mm neck. Widening the neck to 5 mm opens the channel: nothing holds the
+// carriage in its guide across the path any more.
+const LOOP: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let pts = [(60mm * cos(i * 15deg), 60mm * sin(i * 15deg), 0mm) for i in 0..24];
+    let path = closed_point_path(pts, (0, 0, 1));
+    let body = sweep(rect_profile(14mm, 8mm), path);
+    let bore = sweep(circle_profile(4.5mm), path);
+    let half = NECK / 2.0;
+    let slot = sweep(polygon_profile([(0mm - half, 0mm), (half, 0mm), (half, 6mm), (0mm - half, 6mm)]), path);
+    let track = cut(body, fuse(bore, slot));
+    let pin = fuse(move(cylinder(4mm, 1mm, datum_z()), 0mm, 0mm, -0.5mm),
+                   move(box(2.4mm, 6mm, 1mm), -1.2mm, 0mm, -0.5mm));
+    let local = fuse(move(box(10mm, 3mm, 12mm), -5mm, 5mm, -6mm),
+                     move(pin, 0mm, 0mm, -3mm), move(pin, 0mm, 0mm, 3mm));
+    let carriage = on_path(local, path, 40mm);
+    let frame = on_path(cylinder(0.5mm, 0.5mm, datum_z()), path, 40mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, frame), path, 20mm, 200mm);
+    let demo = assembly(track, carriage);
+    emit demo;
+}
+"#;
+
+#[test]
+fn a_carriage_on_a_closed_loop_must_still_be_captured_in_its_guide() {
+    // Value: protects=a closed path skips only the stop, never the capture; fails_when=the
+    // closed-path claim passes before any station is measured (an open channel on a loop
+    // reads RETAINED); why_new=every run-off test used an open path; seam=none
+    let held = claims(&LOOP.replace("NECK", "3.4mm"), ClaimKind::Travel);
+    assert!(
+        held.iter().all(|r| r.status == Status::Pass
+            && r.detail.contains("captured in its guide over its range")),
+        "{held:#?}"
+    );
+    let open = claims(&LOOP.replace("NECK", "5mm"), ClaimKind::Travel);
+    assert!(
+        open.iter().all(|r| r.status == Status::Indeterminate),
+        "{open:#?}"
+    );
+}

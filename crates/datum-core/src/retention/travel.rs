@@ -13,7 +13,7 @@
 //!   path's end is not proven to hold it before it leaves its guide (INDETERMINATE); no
 //!   collision at all is a run-off (`E0366`), a pair left uncertified INDETERMINATE. A pair
 //!   already overlapping at the range's end is no stop. On a closed path there is no end:
-//!   the claim holds outright.
+//!   no stop is searched, but the capture below is still required over the range (one lap).
 //! - **Capture.** In the path frame's section at stations along the range and up to the
 //!   stop (at most [`STATION_MM`] apart, at most [`MAX_STATIONS`]), the carriage's tenon
 //!   must be CAPTURED in its guide: exact kernel rays in the section, chained into the plane
@@ -91,7 +91,8 @@ fn moves(t: &Transform) -> bool {
 }
 
 /// The run-off probe of `claim` (a [`ClaimKind::Travel`] of `member`, a `rail_along`'s
-/// carriage) against `theirs` (its track's rigid body). See the module docs.
+/// carriage) against `theirs` (its track's rigid body). See the module docs. A claim made
+/// on the TRACK's side (its carriage holds without it) is not driven: INDETERMINATE.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn probe_travel(
     design: &Design,
@@ -131,10 +132,60 @@ pub(super) fn probe_travel(
         taint(&mut probe, "its `rail_along` could not be read".into());
         return probe;
     };
+    // Only a carriage travelling on its track is driven here: the TRACK's side of the claim
+    // (made when the carriage holds without it and the track travels over the carriage) is
+    // not proven, never passed.
+    if member != edge.b {
+        taint(
+            &mut probe,
+            "it is the track of a `rail_along` whose carriage holds without it (the track \
+             travels over the carriage): only a carriage travelling on its track is proven \
+             against running off its path; not reported retained"
+                .into(),
+        );
+        return probe;
+    }
+    let (lo, hi) = mj.range.unwrap_or((0.0, 0.0));
+    let grid = |a: f64, b: f64| -> Vec<f64> {
+        let count = (((b - a) / STATION_MM).ceil() as usize + 1).max(2);
+        (0..count)
+            .map(|k| a + (b - a) * k as f64 / (count - 1) as f64)
+            .collect()
+    };
     if rail.closed() {
-        // Holds outright (like an axisymmetric spin): no end to run off.
-        probe.symmetric = true;
-        probe.held = Some("a closed path has no end to run off".into());
+        // No end to run off, but the carriage must still be shown captured in its guide over
+        // its range: one lap of it at most (the loop repeats).
+        let hi = hi.min(lo + rail.length());
+        if hi - lo > STATION_MM * (MAX_STATIONS - 1) as f64 {
+            taint(&mut probe, format!(
+                "capture would require more than {MAX_STATIONS} stations at {STATION_MM}mm spacing; not reported retained"
+            ));
+            return probe;
+        }
+        let stations = grid(lo, hi);
+        let spacing = (hi - lo) / (stations.len() - 1) as f64;
+        match capture_along(
+            design,
+            graph,
+            solved,
+            backend,
+            (handles, bboxes),
+            (conn, edge, j),
+            (claim, rail),
+            (theirs, untraced),
+            shared,
+            &stations,
+            None,
+        ) {
+            Ok(transfers) => {
+                probe.symmetric = true;
+                probe.held = Some(format!(
+                    "a closed path has no end to run off, and it is captured in its guide over \
+                     its range (sections every {spacing:.1}mm){transfers}"
+                ));
+            }
+            Err(why) => taint(&mut probe, why),
+        }
         return probe;
     }
     let Some(wb) = crate::assembly::world_interface_frame(design, graph, solved, conn.b, edge.b)
@@ -148,7 +199,6 @@ pub(super) fn probe_travel(
     } else {
         -1.0
     };
-    let (lo, hi) = mj.range.unwrap_or((0.0, 0.0));
     let len = rail.length();
     let u_start = if dir > 0.0 { hi } else { lo };
     let u_end = if dir > 0.0 {
@@ -309,12 +359,6 @@ pub(super) fn probe_travel(
         ));
         return probe;
     }
-    let grid = |a: f64, b: f64| -> Vec<f64> {
-        let count = (((b - a) / STATION_MM).ceil() as usize + 1).max(2);
-        (0..count)
-            .map(|k| a + (b - a) * k as f64 / (count - 1) as f64)
-            .collect()
-    };
     let mut stations = grid(lo, hi);
     let spacing = (hi - lo) / (stations.len() - 1) as f64;
     let over = if dir > 0.0 {
@@ -326,8 +370,53 @@ pub(super) fn probe_travel(
         over.into_iter()
             .filter(|u| (u - hi).abs() > 1e-9 && (u - lo).abs() > 1e-9),
     );
-    let t_capture = std::time::Instant::now();
     stations.sort_by(f64::total_cmp);
+    match capture_along(
+        design,
+        graph,
+        solved,
+        backend,
+        (handles, bboxes),
+        (conn, edge, j),
+        (claim, rail),
+        (theirs, untraced),
+        shared,
+        &stations,
+        Some((stop, s_hit)),
+    ) {
+        Ok(transfers) => {
+            probe.hits = vec![stop];
+            probe.held = Some(format!(
+                "stopped by part #{stop} at s = {s_hit:.4}mm, before it leaves its path (its end s = \
+                 {shown_end:.4}mm), and captured in its guide on the way (sections every {spacing:.1}mm \
+                 over its range and on to the stop){transfers}"
+            ));
+        }
+        Err(why) => taint(&mut probe, why),
+    }
+    probe
+}
+
+/// The carriage's CAPTURE in its guide at `stations` (sorted coordinates): each station
+/// tried on the carriage's own track first, then on the other members of the track's rigid
+/// body; at every change of member between two stations a pose where BOTH capture it. `Ok`
+/// with the transfers shown (for the claim's line), `Err` why it is not reported retained.
+/// `stop`: the part and the shown `s` that stop it (an open path), `None` on a closed path.
+#[allow(clippy::too_many_arguments)]
+fn capture_along(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+    (handles, bboxes): (&[Option<Handle>], &[Option<BBox>]),
+    (conn, edge, j): (&crate::ir::Connector, &crate::assembly::AssemblyEdge, usize),
+    (claim, rail): (&RetentionClaim, &crate::path_rail::PathRailSpec),
+    (theirs, untraced): (&[usize], &[crate::mechanism::UntracedTurn]),
+    shared: &mut TravelShared,
+    stations: &[f64],
+    stop: Option<(usize, f64)>,
+) -> Result<String, String> {
+    let t_capture = std::time::Instant::now();
     // Keep the original track first. Try the other members of its rigid
     // body only for stations where the track did not prove capture. Never
     // merge crossings or walls of different solids into a single fan.
@@ -384,28 +473,26 @@ pub(super) fn probe_travel(
         match (witnesses[i], failed[i]) {
             (Some(_), _) => {}
             (None, false) => {
-                taint(
-                    &mut probe,
-                    format!(
-                        "it is stopped by part #{stop} at s = {s_hit:.4}mm, but its capture in \
-                         its guide across the path is not shown at s = {:.4}mm (exact rays in the \
-                         path's section there find no neck it cannot pass sideways), so it may \
-                         leave its guide before the stop holds it; not reported retained",
-                        rail.shown(u)
+                let (before, after) = match stop {
+                    Some((stop, s_hit)) => (
+                        format!("it is stopped by part #{stop} at s = {s_hit:.4}mm, but "),
+                        " before the stop holds it",
                     ),
-                );
-                return probe;
+                    None => (String::new(), ""),
+                };
+                return Err(format!(
+                    "{before}its capture in its guide across the path is not shown at s = \
+                     {:.4}mm (exact rays in the path's section there find no neck it cannot pass \
+                     sideways), so it may leave its guide{after}; not reported retained",
+                    rail.shown(u)
+                ));
             }
             (None, true) => {
-                taint(
-                    &mut probe,
-                    format!(
-                        "its capture in its guide across the path could not be measured at s = \
-                         {:.4}mm; not reported retained",
-                        rail.shown(u)
-                    ),
-                );
-                return probe;
+                return Err(format!(
+                    "its capture in its guide across the path could not be measured at s = \
+                     {:.4}mm; not reported retained",
+                    rail.shown(u)
+                ));
             }
         }
     }
@@ -440,16 +527,12 @@ pub(super) fn probe_travel(
             }
         }
         if !transferred {
-            taint(
-                &mut probe,
-                format!(
-                    "no pose is shown captured by both guide parts #{a} and #{b} at the transfer \
+            return Err(format!(
+                "no pose is shown captured by both guide parts #{a} and #{b} at the transfer \
                  between s = {:.4}mm and {:.4}mm; not reported retained",
-                    rail.shown(lo),
-                    rail.shown(hi)
-                ),
-            );
-            return probe;
+                rail.shown(lo),
+                rail.shown(hi)
+            ));
         }
     }
     if crate::ride_assembly::profiling() {
@@ -459,13 +542,7 @@ pub(super) fn probe_travel(
             t_capture.elapsed().as_secs_f64()
         );
     }
-    probe.hits = vec![stop];
-    probe.held = Some(format!(
-        "stopped by part #{stop} at s = {s_hit:.4}mm, before it leaves its path (its end s = \
-         {shown_end:.4}mm), and captured in its guide on the way (sections every {spacing:.1}mm \
-         over its range and on to the stop){transfers}"
-    ));
-    probe
+    Ok(transfers)
 }
 
 /// Whether the carriage of `rail_along` joint `j` is CAPTURED in its track's guide in the

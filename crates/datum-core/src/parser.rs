@@ -116,13 +116,32 @@ pub const MAX_PARSE_NESTING: usize = 4 * crate::eval::MAX_EXPR_DEPTH;
 /// owns at least one token (an operator, keyword, name, literal or opening bracket) in
 /// the segment of the path at that level, and sibling elements / statements separated
 /// by `,` / `;` are never on one path — so the depth is at most the sum of the token
-/// counts of a segment and all its enclosing segments. A top-level closing brace
-/// ends a declaration, so the next item's header starts a new root segment.
+/// counts of a segment and all its enclosing segments. Sibling top-level items are never
+/// on one path either: an item keyword at the top level (`import`, `import_geometry`,
+/// `import_assembly`, `struct`, `fn`, `context`, with a `pub` before it) starts a new root
+/// segment. A closing brace does not: a struct literal can close inside a top-level
+/// `context` default, whose expression goes on around it.
 pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
     // (parent segment, token count, first token's span)
     let mut segs: Vec<(Option<usize>, usize, Option<Span>)> = vec![(None, 0, None)];
     let mut stack: Vec<usize> = vec![0];
+    let mut after_pub = false;
     for t in tokens {
+        let item_start = matches!(
+            t.node,
+            Token::Pub
+                | Token::Import
+                | Token::ImportGeometry
+                | Token::ImportAssembly
+                | Token::Struct
+                | Token::Fn
+                | Token::Context
+        );
+        if stack.len() == 1 && item_start && !after_pub {
+            stack[0] = segs.len();
+            segs.push((None, 0, None));
+        }
+        after_pub = t.node == Token::Pub;
         let top = *stack.last().unwrap_or(&0);
         match t.node {
             Token::LParen | Token::LBracket | Token::LBrace => {
@@ -136,10 +155,6 @@ pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
                 // An unbalanced closer is the parser's to report; never pop the root.
                 if stack.len() > 1 {
                     stack.pop();
-                    if stack.len() == 1 && t.node == Token::RBrace {
-                        stack[0] = segs.len();
-                        segs.push((None, 0, None));
-                    }
                 }
             }
             Token::Comma | Token::Semi => {

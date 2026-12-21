@@ -2508,8 +2508,12 @@ fn located_dof_held(
                 .any(|e| e.connector == *ci)
         };
         // A carriage on a path: it must be stopped before it runs off either end of the
-        // path (and stay captured in its guide on the way).
-        if matches!(conn.kind, ConnectorKind::PathRail { .. }) && *member_is_b {
+        // path (and stay captured in its guide on the way). Claimed from the side that moves,
+        // like a rail's: the carriage, or the TRACK when the carriage holds without it (a
+        // carriage fixed to the base, the track travelling over it) — never from neither.
+        if matches!(conn.kind, ConnectorKind::PathRail { .. })
+            && (*member_is_b || !bore_side_proves())
+        {
             let z = w.z_axis();
             for axis in [z, [-z[0], -z[1], -z[2]]] {
                 mandatory.push(RetentionClaim {

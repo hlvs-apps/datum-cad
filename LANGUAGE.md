@@ -3438,8 +3438,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   its path: driven on from the end of its range along the path (and past its end, straight on),
   it — with what is rigidly fixed to it — must run into its track's rigid body while its frame
   is still on the path (the run certified like the motion sweep; a stop met only past the end
-  is INDETERMINATE, none is `E0366`); a closed path has no end. And it must be
-  CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
+  is INDETERMINATE, none is `E0366`); a closed path has no end, so no stop is needed there,
+  but the capture below still is (over one lap of the range). A `rail_along` whose carriage
+  holds without its track (the track travels over a fixed carriage) is not proven against
+  running off: INDETERMINATE. And it must be CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
   same certificate a `rail`'s groove gets, at stations every 25 mm of its range and on to each
   stop, each in the path frame's section and in the sections through the carriage's material on
   the frame's `+Z` line (short pins either side of the frame). On a split guide the members

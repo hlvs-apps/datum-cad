@@ -871,7 +871,9 @@ end of its path: its `rail_along` on part #0 leaves it free to travel on along �
 reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path
 (exact rays in the path frame's sections — through the frame and through the carriage's material
 on the frame's +Z line — every 25 mm of the range and on to the stop): a station without that
-certificate leaves the claim `INDETERMINATE`. A closed path has no end. **Fix:** an
+certificate leaves the claim `INDETERMINATE`. A closed path has no end, so it needs no stop, but
+its capture is still shown over its range. A track that travels over a carriage holding without it
+is not proven (`INDETERMINATE`): ground the track and let the carriage travel. **Fix:** an
 end wall or a stop on the track, mounted after the carriage is threaded in.
 
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in

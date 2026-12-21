@@ -4,7 +4,7 @@
 //! closed through two `rail_along`s, and the E-codes (`E0525`–`E0527`, `E0773`) with their
 //! spans and numbers.
 
-use datum_core::assembly::{build_graph, solve, Transform};
+use datum_core::assembly::{build_graph, loose_parts, solve, ClaimKind, Transform};
 use datum_core::ir::MechKind;
 use datum_core::pipeline::compile;
 
@@ -215,4 +215,36 @@ fn sled() -> Part {
         let shown = datum_core::mechanism::shown_value(&d, j, v);
         assert!((shown - 40.0).abs() < 1e-6, "joint {j} at s = {shown}");
     }
+}
+
+/// The carriage fixed as the base and the TRACK travelling over it: the track still owes its
+/// run-off proof (a `Travel` claim on its own side), never counted as fully held.
+#[test]
+fn a_track_moving_over_a_fixed_carriage_still_owes_its_run_off_proof() {
+    // Value: protects=a `rail_along` is claimed from the side that moves; fails_when=only the
+    // carriage's side is ever claimed, so a track over a grounded carriage reads fully held
+    // (no E0366, no INDETERMINATE); why_new=every example grounds the track; seam=none
+    let s = src(ON, "", "18deg", "").replace(
+        "return assembly(track, carriage, pinion);",
+        "return assembly(carriage, track, pinion);",
+    );
+    let d = design(&s);
+    let g = build_graph(&d);
+    let solved = solve(&d, &g);
+    let report = loose_parts(&d, &g, &solved);
+    let travel: Vec<usize> = report
+        .loose
+        .iter()
+        .flat_map(|l| {
+            l.claims
+                .iter()
+                .filter(|c| c.kind == ClaimKind::Travel)
+                .map(move |_| l.member)
+        })
+        .collect();
+    assert_eq!(
+        travel,
+        [1, 1],
+        "the track (member 1) owes both ways: {report:#?}"
+    );
 }
