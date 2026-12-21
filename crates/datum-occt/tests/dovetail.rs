@@ -546,3 +546,142 @@ fn tilted_lap_measures_the_actual_rotated_print_bed() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// A SMALL TAIL ON A LONG SWEPT PART: its attachment measured in a clip around the tail.
+// ---------------------------------------------------------------------------------------------
+
+/// One dovetail, its tail fused onto a RAIL: 1200 mm straight along +Y behind the seam (x −6..0,
+/// z 0..10), upright for its first 40 mm (where the tail sits), then rolling ±15° about its
+/// centre line four times, so each long wall is one twisted B-spline face.
+const RAIL: &str = r"
+fn smooth(t: Dimensionless) -> Dimensionless {
+    if t < 0.0 {
+        return 0.0;
+    }
+    return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+}
+
+fn roll(i: Dimensionless) -> Angle {
+    return 15deg * sin(4.0 * 360deg * smooth((10.0mm * i - 40.0mm) / 1130.0mm));
+}
+
+fn rail() -> Path {
+    return point_path(
+        [(0mm, -30.0mm + 10.0mm * i, 0mm) for i in 0..121],
+        [(sin(roll(i)), 0.0, cos(roll(i))) for i in 0..121],
+    );
+}
+
+fn main() {
+    process fdm;
+    let d = dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N);
+    let body = sweep(polygon_profile([(0mm, 0mm), (6mm, 0mm), (6mm, 10mm), (0mm, 10mm)]), rail());
+    let tail_half = fuse(body, d.tail);
+    tail_half.material = pla;
+    let socket_half = cut(move(box(14mm, 60mm, 10mm), 0mm, -30mm, 0mm), d.socket);
+    socket_half.material = pla;
+    joint(d.socket, d.tail);
+    emit assembly(socket_half, tail_half);
+}
+";
+
+/// The rail fixture with `from` replaced by `to` (exactly once).
+fn rail_variant(from: &str, to: &str) -> String {
+    assert_eq!(RAIL.matches(from).count(), 1, "{from}");
+    RAIL.replace(from, to)
+}
+
+/// The kernel's error for removing the (only) tail from its WHOLE half — the same handles the
+/// report measures — or a panic if that cut succeeds.
+fn whole_part_cut_error(d: &datum_core::ir::Design) -> String {
+    let graph = build_graph(d);
+    let solved = solve(d, &graph);
+    let mut backend = OcctBackend::new();
+    let (_, placements) =
+        datum_core::geom::lower_with_placements(d, &mut backend).expect("lowered");
+    let sites = datum_core::dovetail::sites_over(d, std::slice::from_ref(&graph));
+    assert_eq!(sites.len(), 1);
+    let tm = sites[0].tail_member.expect("tail member");
+    let part = datum_core::geom::placement_of(&placements, graph.parts[tm].shape).expect("half");
+    let iface = d.connectors[sites[0].connector].b;
+    let tail = datum_core::joint::world_feature(d, &graph, &solved, &mut backend, tm, iface)
+        .expect("placed tail");
+    match datum_core::geom::cut_measure_serial(&mut backend, part, tail) {
+        Ok(m) => panic!(
+            "the whole-part cut succeeded ({:?} mm³): the fallback is not reached",
+            m.volume
+        ),
+        Err(e) => e.message,
+    }
+}
+
+/// The contact area an `intact` line reports (`… over [only ]Xmm² …`).
+fn contact_of(detail: &str) -> f64 {
+    let rest = &detail[detail.find(" over ").expect(detail) + 6..];
+    let rest = rest.strip_prefix("only ").unwrap_or(rest);
+    rest[..rest.find("mm²").expect(detail)]
+        .parse()
+        .expect(detail)
+}
+
+#[test]
+// Value: protects=the attachment proof of a small tail on a long swept part when removing the
+// tail from the WHOLE part fails the kernel's volume bound (the cut re-trims the long twisted
+// faces and their quadrature loses ~10 mm³ against a 0.07 mm³ budget): `tail_attached` clips the
+// part to 1 mm around the tail and measures there — the same verdict and contact as the same
+// tail on a small block, and a tail on too little material is still E0799 (neck section);
+// fails_when=the local fallback is dropped or refuses (INDETERMINATE), the clip faces do not
+// cancel from the area difference (contact off), or the clip loses part of the tail;
+// why_new=no test reached the fallback; seam=none; no_claim=a tail detached by a gap (it
+// touches no face of the part, so the whole-part cut cannot fail this way).
+fn a_small_tail_on_a_long_twisted_rail_is_measured_around_the_tail() {
+    use datum_core::dovetail::Measuring;
+    let rail_body =
+        "sweep(polygon_profile([(0mm, 0mm), (6mm, 0mm), (6mm, 10mm), (0mm, 10mm)]), rail())";
+    let intact = |src: &str| {
+        let r = report(&design(src));
+        assert_eq!(r.rows.len(), 1, "{}", r.render_table());
+        r.rows[0].kernel.intact.clone()
+    };
+
+    // Attached: the whole-part cut fails (the premise), the clip proves it, both measurings.
+    // That cut's error, with the part more than the tail, is INDETERMINATE but for the clip:
+    // any measured verdict below went through it.
+    let d = design(RAIL);
+    let err = whole_part_cut_error(&d);
+    assert!(err.contains("operands allow only"), "{err}");
+    let on_rail = intact(RAIL);
+    assert_eq!(on_rail.status, Status::Pass, "{on_rail:?}");
+    assert!(on_rail.detail.contains("fused to the rest"), "{on_rail:?}");
+    let serial = report_measured(&d, Measuring::Serial, 1);
+    assert_eq!(
+        format!("{:?}", serial.rows[0].kernel.intact),
+        format!("{on_rail:?}")
+    );
+    // The same tail on a 6 × 60 × 10 mm block: the rail's material within 1 mm of the tail.
+    let on_block = intact(&rail_variant(
+        rail_body,
+        "move(box(6mm, 60mm, 10mm), -6mm, -30mm, 0mm)",
+    ));
+    assert_eq!(on_block.status, Status::Pass, "{on_block:?}");
+    let (a, b) = (contact_of(&on_rail.detail), contact_of(&on_block.detail));
+    assert!((a - b).abs() <= 2e-3, "rail {a}mm² vs block {b}mm²");
+
+    // Hairline: the rail only 3 mm tall — the tail's root meets it over a strip below its neck
+    // section. The whole-part cut fails the same way; the clip measures the strip.
+    let hairline = rail_variant("(6mm, 10mm), (0mm, 10mm)", "(6mm, 3mm), (0mm, 3mm)");
+    let err = whole_part_cut_error(&design(&hairline));
+    assert!(err.contains("operands allow only"), "{err}");
+    let thin = intact(&hairline);
+    assert_eq!(thin.status, Status::Fail, "{thin:?}");
+    assert_eq!(thin.code, "E0799", "{thin:?}");
+    assert!(thin.detail.contains("neck section"), "{thin:?}");
+    let thin_block = intact(&rail_variant(
+        rail_body,
+        "move(box(6mm, 60mm, 3mm), -6mm, -30mm, 0mm)",
+    ));
+    assert_eq!(thin_block.code, "E0799", "{thin_block:?}");
+    let (a, b) = (contact_of(&thin.detail), contact_of(&thin_block.detail));
+    assert!((a - b).abs() <= 2e-3, "rail {a}mm² vs block {b}mm²");
+}
