@@ -99,6 +99,8 @@ fn main() { let (a) = foo(); emit a; }
 The source nests deeper than the parser accepts (`parser::MAX_PARSE_NESTING` = 1024, four times
 the type checker's expression-depth limit), measured conservatively on the token stream: the
 token counts of a run between `,` / `;` and of every bracket level enclosing it are summed.
+The count starts over after a top-level closing brace. Adding independent functions or structs
+does not increase the depth of an existing declaration.
 Thousands of nested terms (`1mm + 1mm + …`, `-(-(-…))`, `((((…))))`, deeply nested `if` blocks)
 are refused here, before any AST is built — a clean rejection (exit 1), never a stack overflow.
 Message: `` source nested too deeply: about N levels of nesting here (the limit is 1024) … ``.
@@ -4297,8 +4299,6 @@ the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by t
 (a half-tooth turn is `180° / teeth`), or put the carriage's home at a tooth station
 (`rolling_stations(path, (x, y, z), π·module, s0, s1)`) with a gap of the pinion facing the rack.
 
-### The assembled-STEP export band (`datum assembly <path> -o out.step`)
-
 ### E0528 — invalid segment path
 
 Give `segment_path` a finite heading and at least one segment. Segment indices start at zero.
@@ -4308,6 +4308,8 @@ the radius times the absolute angle in radians. A turn must be level. Use `path_
 the grade back to zero before turning, keeping it strictly between −89° and 89° throughout.
 Shorten the segment list if it would generate over 10,000 points. The resulting spline is
 also checked as a point path (`E0494`).
+
+### The assembled-STEP export band (`datum assembly <path> -o out.step`)
 
 | code | meaning | exit |
 |---|---|---|
