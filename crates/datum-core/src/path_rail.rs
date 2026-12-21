@@ -30,7 +30,9 @@
 //! the same `λ` ([`crate::path_frame::Rail::rolling_stations`]), so the two agree. The solver treats the
 //! pivot's coordinate as a dependent one ([`crate::mechanism`]); the sense is read from the
 //! assembled pose ([`drive_geometry`]), which also proves the pinion sits on the rack's
-//! pitch line and meshes it in phase (`E0526`, `E0527`).
+//! pitch line and meshes it in phase (`E0526`, `E0527`); the carriage's whole range must keep
+//! it on the rack's teeth ([`RackDrive::off_teeth`], `E0526`) — the phase alone extrapolates
+//! the tooth pattern past the rack's ends.
 //!
 //! Kernel-free, deterministic (fixed iteration counts, `Vec`s), total (every loop bounded).
 
@@ -205,6 +207,10 @@ pub struct RackDrive {
     pub dir: (f64, f64),
     /// The first tooth's centre (the path's arc length).
     pub rack_s0: f64,
+    /// The LAST tooth's centre (the path's arc length, on `rack_s0`'s lap: `≥ rack_s0`). The
+    /// rack is toothed from half a pitch before its first tooth to half a pitch past its last
+    /// (the middles of the gaps beyond them, where its band ends): [`RackDrive::off_teeth`].
+    pub rack_s1: f64,
     /// The rack's own backlash allowance (`rack_along`'s `backlash`, mm along the pitch line).
     pub rack_backlash: f64,
     /// The gear's teeth and face width.
@@ -269,6 +275,78 @@ impl RackDrive {
         }
     }
 
+    /// Whether the pinion's contact runs off the rack's teeth while the carriage travels its
+    /// whole range `[lo, hi]` (absolute arc lengths): the contact is the rack's pitch point at
+    /// the carriage's `s` (`E0526` puts the pinion's centre there), and it must stay within
+    /// half a tooth pitch `π·m/2` of the rack's first and last tooth — the middles of the gaps
+    /// beyond them, where the rack's band ends — measured, like the teeth's spacing, by the
+    /// rolling advance `λ`. On a loop a rack whose teeth go all the way round (the last tooth a
+    /// pitch or less short of the first, a lap on) holds any range; else the contact is read
+    /// modulo a lap, from half a pitch before the first tooth. `None` = it stays on.
+    /// Deterministic and bounded (a fixed-count bisection for where it leaves).
+    pub fn off_teeth(&self, rail: &PathRailSpec, lo: f64, hi: f64) -> Option<OffTeeth> {
+        let at = |s: f64| self.rolled(rail, s).ok_or(OffTeeth::Unreadable { s });
+        let read = || -> Result<Option<OffTeeth>, OffTeeth> {
+            let half = self.pitch() / 2.0;
+            let tol = 1e-6;
+            let l0 = at(self.rack_s0)?;
+            // The rolling advance from the first tooth to the last.
+            let span = at(self.rack_s1)? - l0;
+            let (mut a, mut b) = (at(lo)? - l0, at(hi)? - l0);
+            let mut shift = 0.0;
+            if rail.closed() {
+                let lap = self.locus.0.length();
+                if span + 2.0 * half >= lap - tol {
+                    return Ok(None);
+                }
+                // The lap of the range's start, read from half a pitch before the first tooth.
+                shift = ((a + half + tol) / lap).floor() * lap;
+                a -= shift;
+                b -= shift;
+            }
+            if a < -half - tol {
+                // Before the first tooth at the range's start (an open path only: on a loop the
+                // shift puts the start at or past it).
+                let edge = self.s_at(rail, l0 - half, lo, hi);
+                return Ok(Some(OffTeeth::Off {
+                    past_last: false,
+                    end: lo,
+                    by: -a,
+                    edge,
+                }));
+            }
+            if b > span + half + tol {
+                let edge = self.s_at(rail, l0 + shift + span + half, lo, hi);
+                return Ok(Some(OffTeeth::Off {
+                    past_last: true,
+                    end: hi,
+                    by: b - span,
+                    edge,
+                }));
+            }
+            Ok(None)
+        };
+        match read() {
+            Ok(v) => v,
+            Err(e) => Some(e),
+        }
+    }
+
+    /// The arc length in `[lo, hi]` where the rolling advance [`RackDrive::rolled`] reaches
+    /// `target` (an end of the range when it lies outside): bisection, 64 steps.
+    fn s_at(&self, rail: &PathRailSpec, target: f64, lo: f64, hi: f64) -> f64 {
+        let (mut a, mut b) = (lo, hi);
+        for _ in 0..64 {
+            let m = 0.5 * (a + b);
+            match self.rolled(rail, m) {
+                Some(l) if l < target => a = m,
+                Some(_) => b = m,
+                None => break,
+            }
+        }
+        0.5 * (a + b)
+    }
+
     /// The pinion's turn (rad, about its pivot's axis, as the pivot's coordinate) at the
     /// rail's coordinate `u`, with the rolling sense `sign` ([`drive_geometry`]): `sign ·
     /// (L(s_h + u) − L(s_h)) / r`.
@@ -281,6 +359,24 @@ impl RackDrive {
             _ => f64::NAN,
         }
     }
+}
+
+/// How a carriage's range takes a `rack_drive`n pinion off its rack's teeth
+/// ([`RackDrive::off_teeth`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OffTeeth {
+    /// The rack's pitch line cannot be evaluated at arc length `s`.
+    Unreadable { s: f64 },
+    /// The contact passes half a tooth pitch beyond the rack's last tooth (`past_last`) or
+    /// before its first: at the carriage's arc length `edge` (inside the range; the range's
+    /// start when it starts off the teeth), toward the range's end `end` (`hi` past the last,
+    /// `lo` before the first), where it lies `by` mm of rolling advance from that tooth's centre.
+    Off {
+        past_last: bool,
+        end: f64,
+        by: f64,
+        edge: f64,
+    },
 }
 
 /// What [`drive_geometry`] reads from a pose: the rolling sense and how the pinion sits on
@@ -558,5 +654,99 @@ mod tests {
             let got = r.coordinate(&r.motion(u), 0.0);
             assert!((got - u).abs() < 1e-6, "{u} -> {got}");
         }
+    }
+
+    /// A module-1 drive on `rail` whose rack's pitch point is the frame's origin (its rolling
+    /// advance is the arc length itself), teeth from `s0` to `s1`.
+    fn drive_on(rail: &PathRailSpec, s0: f64, s1: f64) -> RackDrive {
+        let r = &rail.frames.0;
+        RackDrive {
+            rail_joint: 0,
+            pivot_joint: 1,
+            pivot_connector: 0,
+            pinion_is_hub: true,
+            rack: ShapeId(0),
+            gear: ShapeId(1),
+            module: 1.0,
+            pressure_angle: 20f64.to_radians(),
+            rack_width: 4.0,
+            pitch_point: (0.0, 0.0),
+            pitch_z: 0.0,
+            dir: (-1.0, 0.0),
+            rack_s0: s0,
+            rack_s1: s1,
+            rack_backlash: 0.0,
+            teeth: 10,
+            gear_width: 4.0,
+            locus: LocusCache(Arc::new(r.rolling([0.0; 3], 0.0, r.length()).unwrap())),
+            span: Span::new(0, 0),
+        }
+    }
+
+    fn off(past_last: bool, edge: f64, got: Option<OffTeeth>) {
+        match got {
+            Some(OffTeeth::Off {
+                past_last: p,
+                edge: e,
+                ..
+            }) if p == past_last && (e - edge).abs() < 1e-6 => {}
+            other => panic!(
+                "expected off the teeth (past the last: {past_last}) at {edge}, got {other:?}"
+            ),
+        }
+    }
+
+    #[test]
+    fn the_carriage_range_must_keep_the_pinion_on_the_racks_teeth() {
+        let pi = std::f64::consts::PI;
+        let rail = straight_rail(100.0);
+        // Eleven teeth, 10 .. 10 + 10π: the contact may run half a pitch (π/2) past either.
+        let (s0, s1) = (10.0, 10.0 + 10.0 * pi);
+        let d = drive_on(&rail, s0, s1);
+        assert_eq!(d.off_teeth(&rail, s0 - 1.5, s1 + 1.5), None);
+        off(false, s0 - pi / 2.0, d.off_teeth(&rail, s0 - 1.6, 30.0));
+        off(true, s1 + pi / 2.0, d.off_teeth(&rail, 20.0, s1 + 1.6));
+        // A range wholly past the rack leaves it at its start.
+        off(true, 60.0, d.off_teeth(&rail, 60.0, 90.0));
+    }
+
+    #[test]
+    fn on_a_loop_the_teeth_are_read_per_lap_and_a_rack_all_round_holds_any_range() {
+        let pi = std::f64::consts::PI;
+        let n = 64;
+        let spec = crate::geom::PointPathSpec {
+            points: (0..n)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * i as f64 / n as f64;
+                    (100.0 * a.cos(), 100.0 * a.sin(), 0.0)
+                })
+                .collect(),
+            closed: true,
+            up: crate::geom::PathUp::Fixed((0.0, 0.0, 1.0)),
+        };
+        let r = Arc::new(Rail::points(&spec).expect("rail"));
+        let len = r.length();
+        let rail = PathRailSpec {
+            path: PathId(0),
+            track: ShapeId(0),
+            carriage: 0,
+            home: 0.0,
+            home_frame: frame_transform(&r.frame(0.0).expect("frame")),
+            frames: RailFrames(r),
+            span: Span::new(0, 0),
+        };
+        // Teeth all the way round (the last one a pitch short of the first, a lap on): any
+        // range, even laps of it.
+        let all = drive_on(&rail, 0.0, len - pi);
+        assert_eq!(all.off_teeth(&rail, -50.0, 2.5 * len), None);
+        // Teeth over 0 .. 100 only.
+        let d = drive_on(&rail, 0.0, 100.0);
+        // Across the seam, from just before the first tooth a lap on: on the teeth.
+        assert_eq!(d.off_teeth(&rail, len - 1.0, len + 50.0), None);
+        // Starting in the untoothed stretch: off from the start.
+        off(true, len - 3.0, d.off_teeth(&rail, len - 3.0, len + 50.0));
+        // Past the last tooth, and on round the loop through the stretch without teeth.
+        off(true, 100.0 + pi / 2.0, d.off_teeth(&rail, 20.0, 120.0));
+        off(true, 100.0 + pi / 2.0, d.off_teeth(&rail, 20.0, len + 10.0));
     }
 }

@@ -137,14 +137,35 @@ fn a_carriage_on_a_closed_loop_must_still_be_captured_in_its_guide() {
     // closed-path claim passes before any station is measured (an open channel on a loop
     // reads RETAINED); why_new=every run-off test used an open path; seam=none
     let held = claims(&LOOP.replace("NECK", "3.4mm"), ClaimKind::Travel);
+    assert!(held.iter().all(|r| r.status == Status::Pass), "{held:#?}");
+    // Value: protects=nothing stops a carriage on a closed path at its range's ends, so the
+    // capture is shown over one WHOLE lap; fails_when=the stations cover only the declared
+    // range (20..200 mm) and an opening in the guide elsewhere on the loop (all above the
+    // bore cut away over ~60 mm round s = 290 mm) reads RETAINED; why_new=the closed-loop
+    // case had one uniform guide only; seam=none
+    let gap = claims(
+        &LOOP.replace("NECK", "3.4mm").replace(
+            "let track = cut(body, fuse(bore, slot));",
+            "let opening = on_path(move(box(30mm, 10mm, 60mm), -15mm, 0mm, -30mm), path, 290mm);\n    \
+             let track = cut(body, fuse(bore, slot, opening));",
+        ),
+        ClaimKind::Travel,
+    );
     assert!(
-        held.iter().all(|r| r.status == Status::Pass
-            && r.detail.contains("captured in its guide over its range")),
-        "{held:#?}"
+        gap.iter().all(|r| r.status == Status::Indeterminate
+            && r.detail
+                .contains("its capture in its guide across the path is not shown")),
+        "{gap:#?}"
     );
     let open = claims(&LOOP.replace("NECK", "5mm"), ClaimKind::Travel);
     assert!(
         open.iter().all(|r| r.status == Status::Indeterminate),
         "{open:#?}"
+    );
+    assert!(
+        held.iter().all(|r| r
+            .detail
+            .contains("captured in its guide over the whole loop")),
+        "{held:#?}"
     );
 }

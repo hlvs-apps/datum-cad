@@ -1257,8 +1257,9 @@ struct Evaluator<'a> {
     /// per path (its fuel paid once, per point) — [`crate::path_frame::Rail`].
     rails: BTreeMap<PathId, std::sync::Arc<crate::path_frame::Rail>>,
     /// Every rack `rack_along` built (`rack_drive` traces its operand to one): the shape,
-    /// its path and its tooth form, in build order.
-    racks: Vec<(ShapeId, PathId, crate::path_frame::RackSpec)>,
+    /// its path, its tooth form and how far its last tooth's centre lies past its first's
+    /// (mm of the path's arc length), in build order.
+    racks: Vec<(ShapeId, PathId, crate::path_frame::RackSpec, f64)>,
 }
 
 /// What a printed thread without a clearance argument is built for (LANGUAGE.md §11.4): the
@@ -12478,7 +12479,8 @@ impl<'a> Evaluator<'a> {
                     )
                 }
             };
-        let Some((_, rack_path, spec)) = self.racks.iter().find(|r| r.0 == rack).cloned() else {
+        let Some((_, rack_path, spec, toothed)) = self.racks.iter().find(|r| r.0 == rack).cloned()
+        else {
             return Err(Abort);
         };
         // The gear: exactly one involute gear in the pinion's history.
@@ -12717,6 +12719,7 @@ impl<'a> Evaluator<'a> {
             pitch_z: spec.pitch_z,
             dir: (spec.dir.0 / dn, spec.dir.1 / dn),
             rack_s0: spec.s0,
+            rack_s1: spec.s0 + toothed,
             rack_backlash: spec.backlash,
             teeth,
             gear_width: width.value,
@@ -12975,8 +12978,10 @@ impl<'a> Evaluator<'a> {
 
     /// The frames of `path` ([`crate::path_frame::Rail`]), built once per path: the first
     /// query pays one step of fuel per stored point (and per-point `up`) of the spine it
-    /// reproduces; later ones are free. A path whose frames cannot exist is its E-code at
-    /// `span`.
+    /// reproduces; later ones are free. A `sub_path` is a WINDOW of its base path's frames
+    /// (built and paid for once, through this same cache) for one step: it shares the base's
+    /// spine, so neither its work nor what it keeps grows with the base's points. A path
+    /// whose frames cannot exist is its E-code at `span`.
     fn path_rail(
         &mut self,
         fname: &str,
@@ -12986,18 +12991,31 @@ impl<'a> Evaluator<'a> {
         if let Some(r) = self.rails.get(&path) {
             return Ok(r.clone());
         }
-        let cost = match self.design.paths.get(path.0) {
-            Some(crate::ir::Path::Points { points, up, .. }) => {
-                1 + points.len() as u64
-                    + match up {
-                        crate::ir::PointPathUp::Fixed(_) => 0,
-                        crate::ir::PointPathUp::PerPoint(v) => v.len() as u64,
-                    }
-            }
-            _ => 1,
+        let sub = match self.design.paths.get(path.0) {
+            Some(crate::ir::Path::Sub { base, from, to }) => Some((*base, from.value, to.value)),
+            _ => None,
         };
-        self.spend_n(cost, span)?;
-        match crate::path_frame::Rail::from_design(&self.design, path) {
+        let built = if let Some((base, from, to)) = sub {
+            // The evaluator lays every sub-path on its point path (a sub-path of a sub-path
+            // composes), so this goes one level down.
+            let whole = self.path_rail(fname, base, span)?;
+            self.spend(span)?;
+            whole.window(from, to)
+        } else {
+            let cost = match self.design.paths.get(path.0) {
+                Some(crate::ir::Path::Points { points, up, .. }) => {
+                    1 + points.len() as u64
+                        + match up {
+                            crate::ir::PointPathUp::Fixed(_) => 0,
+                            crate::ir::PointPathUp::PerPoint(v) => v.len() as u64,
+                        }
+                }
+                _ => 1,
+            };
+            self.spend_n(cost, span)?;
+            crate::path_frame::Rail::from_design(&self.design, path)
+        };
+        match built {
             Ok(r) => {
                 let r = std::sync::Arc::new(r);
                 self.rails.insert(path, r.clone());
@@ -13341,7 +13359,11 @@ impl<'a> Evaluator<'a> {
         let tool = geom_stub::union(&mut self.design, &gaps, span);
         let id = geom_stub::cut(&mut self.design, band, tool, span);
         self.bind_since(mark, Sym::Untracked, span);
-        self.racks.push((id, path, spec));
+        let toothed = match (layout.teeth.first(), layout.teeth.last()) {
+            (Some(a), Some(b)) => b - a,
+            _ => 0.0,
+        };
+        self.racks.push((id, path, spec, toothed));
         Ok(Value::Shape(id))
     }
 

@@ -5419,6 +5419,7 @@ design: Design {
                 0.0,
             ),
             rack_s0: 20.0,
+            rack_s1: 105.00329977649382,
             rack_backlash: 0.0,
             teeth: 12,
             gear_width: 4.0,

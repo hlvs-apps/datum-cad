@@ -13,9 +13,12 @@
 //!   path's end is not proven to hold it before it leaves its guide (INDETERMINATE); no
 //!   collision at all is a run-off (`E0366`), a pair left uncertified INDETERMINATE. A pair
 //!   already overlapping at the range's end is no stop. On a closed path there is no end:
-//!   no stop is searched, but the capture below is still required over the range (one lap).
+//!   no stop is searched — so nothing holds the carriage at its range's ends, it may travel
+//!   the whole loop — and the capture below is required over one WHOLE lap (from the range's
+//!   start), whatever the range.
 //! - **Capture.** In the path frame's section at stations along the range and up to the
-//!   stop (at most [`STATION_MM`] apart, at most [`MAX_STATIONS`]), the carriage's tenon
+//!   stop, or over the whole lap of a closed path (at most [`STATION_MM`] apart, at most
+//!   [`MAX_STATIONS`]), the carriage's tenon
 //!   must be CAPTURED in its guide: exact kernel rays in the section, chained into the plane
 //!   certificate of [`super::groove`] (the carriage cannot translate out of the guide in
 //!   that plane). A rigidly joined guide can change members only at a pose where
@@ -153,9 +156,11 @@ pub(super) fn probe_travel(
             .collect()
     };
     if rail.closed() {
-        // No end to run off, but the carriage must still be shown captured in its guide over
-        // its range: one lap of it at most (the loop repeats).
-        let hi = hi.min(lo + rail.length());
+        // No end to run off, but the carriage must still be shown captured in its guide. No
+        // stop is searched, so nothing is shown to hold it at its range's ends: it may travel
+        // the whole loop, and the capture is required over one WHOLE lap from `lo` (the loop
+        // repeats), whatever the range.
+        let hi = lo + rail.length();
         if hi - lo > STATION_MM * (MAX_STATIONS - 1) as f64 {
             taint(&mut probe, format!(
                 "capture would require more than {MAX_STATIONS} stations at {STATION_MM}mm spacing; not reported retained"
@@ -181,7 +186,8 @@ pub(super) fn probe_travel(
                 probe.symmetric = true;
                 probe.held = Some(format!(
                     "a closed path has no end to run off, and it is captured in its guide over \
-                     its range (sections every {spacing:.1}mm){transfers}"
+                     the whole loop (nothing stops it at its range's ends; sections every \
+                     {spacing:.1}mm){transfers}"
                 ));
             }
             Err(why) => taint(&mut probe, why),

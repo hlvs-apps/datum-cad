@@ -1821,7 +1821,8 @@ holds); see the tag catalog in §8.3.
     base's (its own `s` starts at `0` at `from`). On a closed path `from` wraps and `to` may run
     up to one lap past it, across the seam. An arc / helix (build the angle or turns you need),
     a range off the path or shorter than 0.001 mm is `E0520`. Sweep it with `sweep` only
-    (`sweep_sections` along it is `E0520`).
+    (`sweep_sections` along it is `E0520`). Its frames are the base's, built once: a `sub_path`
+    costs one step of fuel however many points its base has.
   - `on_path(solid, path, s) -> Solid` — `solid` rigidly placed with ITS OWN frame (origin, `X`,
     `Y`, `Z`) onto the path frame at `s`: build the part as if the path ran along `+Z` through the
     origin with `+Y` up, and `on_path` puts it there (a `rotate` + `move`). An open path needs `0
@@ -3396,7 +3397,9 @@ spaced by it), `r = module · teeth / 2` — in the sense that rolls it (read fr
 pose). Proven on the assembled pose (`datum check`): the gear's axis lies along the rack's face
 width, on its pivot's axis, its centre at the pitch point's `s` and `r` (plus at most half a
 module of backlash offset) from the pitch line along the teeth's direction, its face over the
-rack's (`E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
+rack's (`E0526`); over the `rail_along`'s whole range the pinion stays on the rack's teeth, at
+most half a tooth pitch past its first and last tooth (a rack all round a loop holds any range),
+and the `rail_along` and the `pivot` are in one emitted assembly (both `E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
 within the backlash the centre offset and the rack's own `backlash` leave, else `E0527` (a tooth on a tooth), naming the turn
 that fixes it. Model the pinion at the carriage's home with a gap facing the rack at a tooth
 station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1)[k]` and turn the
@@ -3439,7 +3442,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   it — with what is rigidly fixed to it — must run into its track's rigid body while its frame
   is still on the path (the run certified like the motion sweep; a stop met only past the end
   is INDETERMINATE, none is `E0366`); a closed path has no end, so no stop is needed there,
-  but the capture below still is (over one lap of the range). A `rail_along` whose carriage
+  but nothing stops the carriage at its range's ends either: it may travel the whole loop, so
+  the capture below is required over one whole lap (from the range's start). A `rail_along` whose carriage
   holds without its track (the track travels over a fixed carriage) is not proven against
   running off: INDETERMINATE. And it must be CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
   same certificate a `rail`'s groove gets, at stations every 25 mm of its range and on to each
@@ -3448,7 +3452,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   must be rigidly joined. At each change of member between stations, datum also searches for a
   pose where **both** members independently capture the carriage. A missing capture, a transfer
   without such a pose, or a range or overrun requiring more than 128 stations leaves the claim
-  INDETERMINATE. These are section tests at measured stations.
+  INDETERMINATE. These are section tests at measured stations: between two stations of one guide
+  part the capture is not measured, so an opening in the guide shorter than the station spacing is
+  not seen (collisions there are still certified by the motion sweep below).
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),
@@ -3456,12 +3462,16 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
   rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its
-  contacts and samples are reported as `s`.
+  contacts and samples are reported as `s`. Along a closed path the samples start at most 1/16 of
+  a lap apart (positions whole laps apart are the same pose); a range too many laps long for that
+  within 400 samples is INDETERMINATE.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
   carriage whose only connector left is its `rail_along` (what it carries is out first) is
   THREADED out along its path — from its pose to the nearer open end of the path and on, straight
-  along the end tangent, until it is clear of the track — certified against every part still in
+  along the end tangent, until it is free — its box clear of every other part still in (a guide
+  that runs on past the path's end holds it until then); a run whose free end cannot be shown is
+  INDETERMINATE, never threaded — certified against every part still in
   like a motion sweep (refined samples, every interval certified). The instructions read
   "Thread `carriage` onto its guide on `track` …, in at the start of its path (s = 0mm) and along
   the path to its seat at s = …": an end stop that closes that end goes in after it. A closed path

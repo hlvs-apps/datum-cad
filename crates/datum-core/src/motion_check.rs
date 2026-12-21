@@ -19,7 +19,10 @@
 //!
 //! The samples start evenly spaced and are refined until no part moves more than
 //! [`MOTION_STEP_MM`] between two neighbours (measured on the corners of its box), at most
-//! [`MAX_SAMPLES`] of them. At every sample every ranged joint is checked against its range
+//! [`MAX_SAMPLES`] of them. Along a CLOSED path they start at most 1/16 of a lap apart:
+//! coordinates whole laps apart are one pose, and samples spaced by whole laps would see
+//! nothing move (a range too many laps long for that within the cap is INDETERMINATE,
+//! never a pass). At every sample every ranged joint is checked against its range
 //! (`E0777`). A long motion can reach the cap with steps still above [`MOTION_STEP_MM`]: such
 //! an interval is COARSE for a pair one of whose members moves more than the step across it.
 //!
@@ -203,9 +206,92 @@ fn placements_at(
     (ok.then(|| solved.placements.clone()), solved)
 }
 
+/// The fewest starting samples a sweep along a CLOSED path takes per lap
+/// ([`initial_samples`]).
+const LAP_SAMPLES: usize = 16;
+
+/// The evenly spaced samples a sweep of joint `j` over `[lo, hi]` starts from: 17 — and along
+/// a CLOSED path (a `rail_along` on a loop) at most a [`LAP_SAMPLES`]th of a lap apart.
+/// Coordinates a whole number of laps apart are the SAME pose: 17 samples a whole number of
+/// laps apart (a range of exactly 16 laps) would see nothing move between any two, the
+/// samples would never be refined and every pair would be skipped as never moving. With the
+/// why when that spacing needs more than [`MAX_SAMPLES`] samples: the samples are then
+/// [`MAX_SAMPLES`] even ones and the sweep cannot be certified on them (the caller leaves it
+/// INDETERMINATE, never a pass).
+fn initial_samples(design: &Design, j: usize, (lo, hi): (f64, f64)) -> (Vec<f64>, Option<String>) {
+    let even = |intervals: usize| -> Vec<f64> {
+        (0..=intervals)
+            .map(|i| lo + (hi - lo) * i as f64 / intervals as f64)
+            .collect()
+    };
+    let lap = match design.mech_joints.get(j).map(|m| m.kind) {
+        Some(MechKind::PathRail { rail }) => design
+            .path_rails
+            .get(rail)
+            .filter(|r| r.closed())
+            .map(|r| r.length()),
+        _ => None,
+    };
+    let Some(lap) = lap.filter(|l| l.is_finite() && *l > 0.0) else {
+        return (even(16), None);
+    };
+    let need = ((hi - lo).abs() * LAP_SAMPLES as f64 / lap - 1e-9).ceil();
+    if !need.is_finite() || need >= MAX_SAMPLES as f64 {
+        let shown = |v: f64| crate::mechanism::shown_value(design, j, v);
+        return (
+            even(MAX_SAMPLES - 1),
+            Some(format!(
+                "the travel from s = {:.4}mm to {:.4}mm runs {:.2} laps of its closed path \
+                 ({lap:.4}mm a lap): samples at most 1/{LAP_SAMPLES} of a lap apart would \
+                 take more than {MAX_SAMPLES}, and poses whole laps apart look alike, so the \
+                 motion between the samples is not resolved; left indeterminate, not \
+                 reported clear",
+                shown(lo),
+                shown(hi),
+                (hi - lo).abs() / lap
+            )),
+        );
+    }
+    (even(16.max(need as usize)), None)
+}
+
+/// A sweep whose samples cannot resolve its motion ([`initial_samples`]' why): every passing
+/// pair is left INDETERMINATE, and so is the driving joint's own pair when no pair of the
+/// sweep was measured (samples a lap apart may see it never move).
+fn undersampled_sweep(design: &Design, graph: &AssemblyGraph, sweep: &mut Sweep, why: &str) {
+    for p in sweep.pairs.iter_mut().filter(|p| p.status == Status::Pass) {
+        p.status = Status::Indeterminate;
+        p.certified = false;
+        p.detail = format!("{}; but {why}", p.detail);
+    }
+    if !sweep.pairs.is_empty() {
+        return;
+    }
+    let (a, b) = graph
+        .edges
+        .iter()
+        .find(|e| {
+            design
+                .connectors
+                .get(e.connector)
+                .and_then(|c| c.kind.mech_joint())
+                == Some(sweep.joint)
+        })
+        .map_or((0, 0), |e| (e.a.min(e.b), e.a.max(e.b)));
+    sweep.pairs.push(PairMotion {
+        a,
+        b,
+        status: Status::Indeterminate,
+        certified: false,
+        min_separation: None,
+        at: None,
+        detail: why.to_string(),
+    });
+}
+
 /// The world box of a member's local box `lb` placed at `tf ∘ base⁻¹` (`base` the
 /// placement the handle was built at).
-fn moved_box(lb: &BBox, m: &Transform) -> BBox {
+pub(crate) fn moved_box(lb: &BBox, m: &Transform) -> BBox {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for &x in &[lb.min[0], lb.max[0]] {
@@ -330,7 +416,10 @@ pub(crate) fn travel_clearance(
         })
         .collect();
     let at = |v: f64| placements_at(design, graph, &[(j, 0, v)]);
-    let mut qs: Vec<f64> = (0..=16).map(|i| u0 + (u1 - u0) * i as f64 / 16.0).collect();
+    let (mut qs, undersampled) = initial_samples(design, j, (u0, u1));
+    if let Some(why) = undersampled {
+        return indeterminate(why);
+    }
     let mut poses: Vec<(Option<Vec<Option<Transform>>>, crate::assembly::SolveResult)> = {
         use rayon::prelude::*;
         qs.par_iter().map(|&v| at(v)).collect()
@@ -771,7 +860,8 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 settled_pose(design, actual, graph, base_solved, finished, overrides)
             };
             let t_sub = crate::profile::Stamp::now();
-            let mut qs: Vec<f64> = (0..=16).map(|i| lo + (hi - lo) * i as f64 / 16.0).collect();
+            // (Along a closed path at most 1/16 of a lap apart: whole laps are one pose.)
+            let (mut qs, undersampled) = initial_samples(design, j, (lo, hi));
             let initial_poses: Vec<_> = {
                 use rayon::prelude::*;
                 qs.par_iter().map(|&v| poses_at(&[(j, 0, v)])).collect()
@@ -991,6 +1081,11 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     crate::mechanism::shown_value(design, j, 0.0),
                     &|_, _| true,
                 );
+            }
+            // Samples too far apart along a closed path to resolve its laps: no pair passes on
+            // them, and the joint's own pair is never left out as unmoving.
+            if let Some(why) = &undersampled {
+                undersampled_sweep(design, graph, &mut sweep, why);
             }
             note_motion(&format!("joint {j}: pairs"), t_sub);
             let springs = inline_plan.map(|mut plan| {

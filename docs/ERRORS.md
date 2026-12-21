@@ -871,8 +871,9 @@ end of its path: its `rail_along` on part #0 leaves it free to travel on along �
 reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path
 (exact rays in the path frame's sections — through the frame and through the carriage's material
 on the frame's +Z line — every 25 mm of the range and on to the stop): a station without that
-certificate leaves the claim `INDETERMINATE`. A closed path has no end, so it needs no stop, but
-its capture is still shown over its range. A track that travels over a carriage holding without it
+certificate leaves the claim `INDETERMINATE` (between two stations of one guide part the capture is
+not measured). A closed path has no end, so it needs no stop, but nothing stops it at its range's
+ends either, so its capture is shown over one whole lap of the loop. A track that travels over a carriage holding without it
 is not proven (`INDETERMINATE`): ground the track and let the carriage travel. **Fix:** an
 end wall or a stop on the track, mounted after the carriage is threaded in.
 
@@ -4232,7 +4233,7 @@ cusp.
 
 `trace_path` / `path_stations` / `rack_along` follow the line of a frame-fixed point; it STALLS
 where the point sits on the axis the frame turns about (its speed drops below 1/1000 of the
-spine's: no spacing along it is defined), `path_stations` would return more than 10000 stations,
+spine's: no spacing along it is defined), `path_stations` (also `rolling_stations` / `rack_along`, however small the pitch) would return more than 10000 stations,
 a `trace_path` cannot follow the line within 0.001 mm with at most 10000 points, or the line's
 arc-length table needs more than 2 000 000 pieces. **Fix:** trace a point off that axis, use a
 larger pitch or a shorter range.
@@ -4286,8 +4287,14 @@ track's part and moved with the `rail_along`'s track solid (it is laid along the
 carriage travels); the gear's axis lies along the rack's face width (within 0.057°), on its
 pivot's axis (within 0.057° and 0.01 mm), its centre at the pitch point's `s` (within 0.01 mm
 along the path) and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
-plus at most half a module of backlash offset; its face overlaps the rack's. **Fix:** what the
-message names — usually place the pinion with `on_path` at the carriage's `s`, its centre at
+plus at most half a module of backlash offset; its face overlaps the rack's. Over the
+`rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
+stays on the rack's teeth, within half a tooth pitch (π·m/2) of its first and last tooth, measured
+by the rolling advance; a rack all round a loop holds any range. The drive's `rail_along` and
+`pivot` must be in one emitted assembly: a deliverable holding only one of them is refused unless
+another assembly holds both. **Fix:** what the message names — extend `rack_along`'s `s0 .. s1`
+or shorten the `rail_along` range; emit the track, the carriage and the pinion in one
+`assembly(..)`; for a misplaced pinion, place it with `on_path` at the carriage's `s`, its centre at
 `(x, y) + (r + offset)·(dx, dy)` of the rack's pitch point, its axis across the rack.
 
 ### E0527 — the pinion meshes the rack out of phase (a tooth on a tooth)

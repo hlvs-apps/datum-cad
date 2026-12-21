@@ -281,8 +281,9 @@ fn route_error(e: RouteError) -> RailError {
 /// The spine a [`Rail`] follows.
 #[derive(Clone, Debug)]
 enum Spine {
-    /// A point path: the kernel's spine and `up` field. The parameter is the route's.
-    Points(Route),
+    /// A point path: the kernel's spine and `up` field. The parameter is the route's. SHARED:
+    /// a window ([`Rail::window`], a `sub_path`) reads its base's route, it does not copy it.
+    Points(std::sync::Arc<Route>),
     /// An arc of `radius` through `angle` (rad). The parameter is the arc length.
     Arc { radius: f64, angle: f64 },
     /// A helix. The parameter is the arc length.
@@ -309,7 +310,9 @@ pub struct Rail {
 const FD_REL: f64 = 1e-5;
 
 impl Rail {
-    /// The rail of path `id` of `design`.
+    /// The rail of path `id` of `design`. A `sub_path` builds its base's whole spine here:
+    /// a caller with many windows of one base builds the base once and takes each with
+    /// [`Rail::window`] (the evaluator does, so a window's fuel is the base's, paid once).
     pub fn from_design(design: &Design, id: PathId) -> Result<Rail, RailError> {
         match design.paths.get(id.0) {
             None => Err(RailError::Invalid {
@@ -339,7 +342,7 @@ impl Rail {
         let len = route.length();
         Ok(Rail {
             closed: route.is_closed(),
-            spine: Spine::Points(route),
+            spine: Spine::Points(std::sync::Arc::new(route)),
             from: 0.0,
             len,
             work: Default::default(),
@@ -393,7 +396,8 @@ impl Rail {
     /// The window `[from, to]` (this rail's arc lengths) of a POINT-path rail as a rail of
     /// its own. An untrimmed closed loop accepts any `from` (wrapped) and `to` up to one lap
     /// past it; anything else must lie inside `[0, length]`. Arc and helix rails have no
-    /// windows (`E0440` here; the evaluator reports its own code first).
+    /// windows (`E0440` here; the evaluator reports its own code first). The window SHARES
+    /// this rail's spine: it costs O(1) to build and to keep, whatever the base's points.
     pub fn window(&self, from: f64, to: f64) -> Result<Rail, RailError> {
         if !matches!(self.spine, Spine::Points(_)) {
             return Err(RailError::Invalid {
@@ -527,8 +531,10 @@ impl Rail {
             let knots = r.point_params();
             let period = r.param_length();
             if r.is_closed() {
-                let lap0 = (ua / period).floor() as i64 - 1;
-                let lap1 = (ub / period).ceil() as i64 + 1;
+                // Saturating: the casts saturate far from the origin, a `± 1` must not
+                // overflow there (callers pass at most a lap or two of range).
+                let lap0 = ((ua / period).floor() as i64).saturating_sub(1);
+                let lap1 = ((ub / period).ceil() as i64).saturating_add(1);
                 for lap in lap0..=lap1 {
                     for &k in &knots[..knots.len() - 1] {
                         let u = k + lap as f64 * period;
@@ -681,13 +687,16 @@ impl Rail {
     /// The stations `k · pitch` apart along `table` (built from `s0`).
     fn stations_on(&self, table: &LocusTable, pitch: f64, s0: f64) -> Result<Vec<f64>, RailError> {
         let total = table.length();
-        let count = ((total + 1e-9 * total.max(1.0)) / pitch).floor() as usize + 1;
-        if count > MAX_STATIONS {
+        // Counted in `f64` and bounded BEFORE the cast: a tiny pitch gives a count past
+        // `usize::MAX` (the cast would saturate and the `+ 1` overflow), a NaN none at all.
+        let count = ((total + 1e-9 * total.max(1.0)) / pitch).floor() + 1.0;
+        if count.is_nan() || count > MAX_STATIONS as f64 {
             return Err(RailError::TooMany {
                 what: "stations",
                 max: MAX_STATIONS,
             });
         }
+        let count = count as usize;
         let mut out = Vec::with_capacity(count);
         for k in 0..count {
             let target = (k as f64 * pitch).min(total);
@@ -1562,6 +1571,27 @@ mod tests {
             closed: true,
             up: PathUp::Fixed((0.0, 0.0, 1.0)),
         }
+    }
+
+    #[test]
+    fn a_window_shares_its_base_spine_and_reads_the_same_frames() {
+        // A sub-path's rail is a window of its base's: the spine (the fitted route, as big as
+        // the base's points) is shared, not copied, so a window costs O(1) to build and keep.
+        let whole = Rail::points(&ring_spec(64, 100.0)).unwrap();
+        let part = whole.window(30.0, 130.0).unwrap();
+        let route = |r: &Rail| -> *const Route {
+            match &r.spine {
+                Spine::Points(route) => {
+                    let route: &Route = route;
+                    route
+                }
+                _ => panic!("a point rail"),
+            }
+        };
+        assert!(std::ptr::eq(route(&whole), route(&part)));
+        assert!((part.length() - 100.0).abs() < 1e-12);
+        let (a, b) = (whole.frame(55.0).unwrap(), part.frame(25.0).unwrap());
+        assert!(close(a.origin, b.origin, 1e-12) && close(a.z, b.z, 1e-12));
     }
 
     #[test]

@@ -1489,12 +1489,47 @@ pub fn range_diagnostics(
     out
 }
 
+/// Whether some TOP-LEVEL assembly of `design` — an `assembly(..)` (`union`) no other shape
+/// takes as an input: every emitted one, each with its nested sub-assemblies flattened into
+/// its graph ([`crate::assembly::build_graph_for`]) — joins the parts of both mechanism
+/// joints `a` and `b`. Deterministic (shape order); one graph per top-level assembly.
+fn some_assembly_holds_both(design: &Design, a: usize, b: usize) -> bool {
+    let mut consumed = vec![false; design.shapes.len()];
+    for shape in &design.shapes {
+        for input in &shape.inputs {
+            if let Some(slot) = consumed.get_mut(input.0) {
+                *slot = true;
+            }
+        }
+    }
+    design.shapes.iter().enumerate().any(|(k, shape)| {
+        if consumed[k] || !matches!(shape.kind, crate::ir::ShapeKind::Union) {
+            return false;
+        }
+        let g = crate::assembly::build_graph_for(design, crate::ir::ShapeId(k));
+        let holds = |joint: usize| {
+            g.edges.iter().any(|e| {
+                design
+                    .connectors
+                    .get(e.connector)
+                    .and_then(|c| c.kind.mech_joint())
+                    == Some(joint)
+            })
+        };
+        holds(a) && holds(b)
+    })
+}
+
 /// The check of every `rack_drive` whose rail and pivot are in `graph`, in the placed pose
 /// `solved` ([`crate::path_rail::drive_geometry`]): `E0526` when the pinion is not on the
 /// rack's pitch line (its axis across the rack, on its pivot's axis, its centre at the pitch
 /// point's `s` and the pitch radius (± half a module) from the pitch line, its face over
-/// the rack's), `E0527` when its teeth do not mesh the rack's in phase (a tooth further
-/// off the middle of its gap than the backlash its centre offset leaves).
+/// the rack's) or the carriage's range takes it off the rack's teeth
+/// ([`crate::path_rail::RackDrive::off_teeth`]), `E0527` when its teeth do not mesh the
+/// rack's in phase (a tooth further off the middle of its gap than the backlash its centre
+/// offset leaves). A drive with only ONE of its rail and pivot in `graph` (a part the other
+/// joins is another deliverable's, or left out) is `E0526` too unless another assembly of
+/// the design holds both ([`some_assembly_holds_both`]): else it is coupled nowhere.
 pub fn rack_drive_diagnostics(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
@@ -1511,12 +1546,47 @@ pub fn rack_drive_diagnostics(
                     == Some(joint)
             })
         };
-        if !present(d.rail_joint) || !present(d.pivot_joint) {
-            continue;
-        }
         let bad = |msg: String| {
             Diagnostic::error(format!("`rack_drive`: {msg}"), d.span).with_code("E0526")
         };
+        match (present(d.rail_joint), present(d.pivot_joint)) {
+            (false, false) => continue,
+            (true, true) => {}
+            // Only one of them: the drive cannot couple in this graph. That is a partial view
+            // (a deliverable that reuses some of the machine's parts, or a sub-assembly
+            // exported on its own: nothing here travels AND turns the pinion) when another
+            // assembly of the design holds both; else the drive is coupled nowhere and the
+            // pinion would turn freely as the carriage travels — never skipped silently.
+            (rail_in, _) => {
+                if some_assembly_holds_both(design, d.rail_joint, d.pivot_joint) {
+                    continue;
+                }
+                let (held, missing) = if rail_in {
+                    ("its `rail_along`", "the pinion's `pivot`")
+                } else {
+                    ("the pinion's `pivot`", "its `rail_along`")
+                };
+                let span_of = |j: usize| design.mech_joints.get(j).map(|m| m.span);
+                let mut diag = bad(format!(
+                    "this assembly holds {held} but not {missing} (a part it joins is emitted \
+                     as another deliverable, or left out of this one), and no assembly of the \
+                     design holds both, so the carriage's travel turns the pinion nowhere: the \
+                     `rail_along` and the `pivot` of a `rack_drive` must be in the same \
+                     assembly — emit the track, the carriage and the pinion in one \
+                     `assembly(..)`"
+                ));
+                for (j, what) in [
+                    (d.rail_joint, "the `rail_along`"),
+                    (d.pivot_joint, "the `pivot`"),
+                ] {
+                    if let Some(s) = span_of(j) {
+                        diag = diag.with_label(Label::new(s, what));
+                    }
+                }
+                out.push(diag);
+                continue;
+            }
+        }
         let (rail, pose) = match drive_pose(design, graph, solved, d) {
             Ok(x) => x,
             Err(why) => {
@@ -1581,6 +1651,65 @@ pub fn rack_drive_diagnostics(
                 -g.face_overlap
             )));
             continue;
+        }
+        // The pinion must stay on the rack's teeth over the carriage's whole range (the phase
+        // below extrapolates the tooth pattern past the rack's ends).
+        let rail_joint = design.mech_joints.get(d.rail_joint);
+        if let Some((lo, hi)) = rail_joint
+            .and_then(|m| m.range)
+            .map(|(a, b)| (rail.shown(a), rail.shown(b)))
+        {
+            let half = d.pitch() / 2.0;
+            let off = match d.off_teeth(rail, lo, hi) {
+                None => None,
+                Some(crate::path_rail::OffTeeth::Unreadable { s }) => Some(format!(
+                    "the rack's pitch line cannot be evaluated at s = {s:.4}mm"
+                )),
+                Some(crate::path_rail::OffTeeth::Off {
+                    past_last: true,
+                    edge,
+                    ..
+                }) => Some(format!(
+                    "the carriage's range s = {lo:.4}mm .. {hi:.4}mm takes the pinion past the \
+                     rack's last tooth (at s = {:.4}mm): {} its contact passes the middle of the \
+                     gap after that tooth, where the rack ends (half a tooth pitch, {half:.4}mm, \
+                     past it), and the range runs on to s = {hi:.4}mm — lay the rack's teeth \
+                     over the whole travel (`rack_along`'s s0 .. s1) or end the `rail_along`'s \
+                     range by s = {edge:.4}mm",
+                    d.rack_s1,
+                    if edge <= lo + 1e-9 {
+                        format!("from the range's start s = {lo:.4}mm")
+                    } else {
+                        format!("at s = {edge:.4}mm")
+                    },
+                )),
+                Some(crate::path_rail::OffTeeth::Off {
+                    past_last: false,
+                    by,
+                    edge,
+                    ..
+                }) => Some(format!(
+                    "the carriage's range s = {lo:.4}mm .. {hi:.4}mm takes the pinion before the \
+                     rack's first tooth (at s = {:.4}mm): at the range's start its contact lies \
+                     {by:.4}mm of rolling before that tooth, more than half a tooth pitch \
+                     ({half:.4}mm, the middle of the gap before it, where the rack ends), and {} \
+                     — lay the rack's teeth over the whole travel (`rack_along`'s s0 .. s1) or \
+                     start the `rail_along`'s range at s = {edge:.4}mm",
+                    d.rack_s0,
+                    if edge >= hi - 1e-9 {
+                        "never reaches the rack inside the range".to_string()
+                    } else {
+                        format!("reaches the rack only at s = {edge:.4}mm")
+                    },
+                )),
+            };
+            if let Some(msg) = off {
+                let mut diag = bad(msg);
+                if let Some(m) = rail_joint {
+                    diag = diag.with_label(Label::new(m.span, "the carriage's range"));
+                }
+                out.push(diag);
+            }
         }
         let allowed = 0.5 * g.backlash + 1e-3;
         if g.phase.abs() > allowed {
