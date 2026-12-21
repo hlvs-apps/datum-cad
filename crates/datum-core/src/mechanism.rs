@@ -1489,26 +1489,22 @@ pub fn range_diagnostics(
     out
 }
 
-/// Whether some TOP-LEVEL assembly of `design` — an `assembly(..)` (`union`) no other shape
-/// takes as an input: every emitted one, each with its nested sub-assemblies flattened into
-/// its graph ([`crate::assembly::build_graph_for`]) — joins the parts of both mechanism
-/// joints `a` and `b`. Deterministic (shape order); one graph per top-level assembly.
-fn some_assembly_holds_both(design: &Design, a: usize, b: usize) -> bool {
-    let mut consumed = vec![false; design.shapes.len()];
-    for shape in &design.shapes {
-        for input in &shape.inputs {
-            if let Some(slot) = consumed.get_mut(input.0) {
-                *slot = true;
-            }
-        }
-    }
-    design.shapes.iter().enumerate().any(|(k, shape)| {
-        if consumed[k] || !matches!(shape.kind, crate::ir::ShapeKind::Union) {
-            return false;
-        }
-        let g = crate::assembly::build_graph_for(design, crate::ir::ShapeId(k));
-        let holds = |joint: usize| {
-            g.edges.iter().any(|e| {
+/// The `rack_drive`s that no EMITTED deliverable couples (pipeline, beside
+/// [`crate::ride::emitted_diagnostics`]): a drive whose `rail_along` and `pivot` an emitted
+/// assembly holds only one of (a part the other joins is another deliverable's, or left
+/// out), while no emitted assembly holds both, is `E0526` — the carriage's travel would turn
+/// the pinion nowhere. Another deliverable that reuses some of the machine's parts beside the
+/// whole machine is a partial view, not a split; an assembly that is built but never emitted
+/// couples nothing. `graphs`: one per emitted root, nested sub-assemblies flattened.
+/// Deterministic (drive order, then graph order).
+pub(crate) fn split_drive_diagnostics(
+    design: &Design,
+    graphs: &[crate::assembly::AssemblyGraph],
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for d in &design.rack_drives {
+        let holds = |graph: &crate::assembly::AssemblyGraph, joint: usize| {
+            graph.edges.iter().any(|e| {
                 design
                     .connectors
                     .get(e.connector)
@@ -1516,8 +1512,51 @@ fn some_assembly_holds_both(design: &Design, a: usize, b: usize) -> bool {
                     == Some(joint)
             })
         };
-        holds(a) && holds(b)
-    })
+        if graphs
+            .iter()
+            .any(|g| holds(g, d.rail_joint) && holds(g, d.pivot_joint))
+        {
+            continue;
+        }
+        let Some(rail_in) =
+            graphs.iter().find_map(
+                |g| match (holds(g, d.rail_joint), holds(g, d.pivot_joint)) {
+                    (true, false) => Some(true),
+                    (false, true) => Some(false),
+                    _ => None,
+                },
+            )
+        else {
+            continue;
+        };
+        let (held, missing) = if rail_in {
+            ("its `rail_along`", "the pinion's `pivot`")
+        } else {
+            ("the pinion's `pivot`", "its `rail_along`")
+        };
+        let span_of = |j: usize| design.mech_joints.get(j).map(|m| m.span);
+        let mut diag = Diagnostic::error(
+            format!(
+                "`rack_drive`: this assembly holds {held} but not {missing} (a part it joins is \
+                 emitted as another deliverable, or left out of this one), and no emitted \
+                 assembly holds both, so the carriage's travel turns the pinion nowhere: the \
+                 `rail_along` and the `pivot` of a `rack_drive` must be in the same assembly — \
+                 emit the track, the carriage and the pinion in one `assembly(..)`"
+            ),
+            d.span,
+        )
+        .with_code("E0526");
+        for (j, what) in [
+            (d.rail_joint, "the `rail_along`"),
+            (d.pivot_joint, "the `pivot`"),
+        ] {
+            if let Some(s) = span_of(j) {
+                diag = diag.with_label(Label::new(s, what));
+            }
+        }
+        out.push(diag);
+    }
+    out
 }
 
 /// The check of every `rack_drive` whose rail and pivot are in `graph`, in the placed pose
@@ -1527,9 +1566,9 @@ fn some_assembly_holds_both(design: &Design, a: usize, b: usize) -> bool {
 /// the rack's) or the carriage's range takes it off the rack's teeth
 /// ([`crate::path_rail::RackDrive::off_teeth`]), `E0527` when its teeth do not mesh the
 /// rack's in phase (a tooth further off the middle of its gap than the backlash its centre
-/// offset leaves). A drive with only ONE of its rail and pivot in `graph` (a part the other
-/// joins is another deliverable's, or left out) is `E0526` too unless another assembly of
-/// the design holds both ([`some_assembly_holds_both`]): else it is coupled nowhere.
+/// offset leaves). A drive with only ONE of its rail and pivot in `graph` is left to the
+/// pipeline's check over every emitted deliverable ([`split_drive_diagnostics`]: `E0526`
+/// when no emitted assembly holds both).
 pub fn rack_drive_diagnostics(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
@@ -1552,40 +1591,10 @@ pub fn rack_drive_diagnostics(
         match (present(d.rail_joint), present(d.pivot_joint)) {
             (false, false) => continue,
             (true, true) => {}
-            // Only one of them: the drive cannot couple in this graph. That is a partial view
-            // (a deliverable that reuses some of the machine's parts, or a sub-assembly
-            // exported on its own: nothing here travels AND turns the pinion) when another
-            // assembly of the design holds both; else the drive is coupled nowhere and the
-            // pinion would turn freely as the carriage travels — never skipped silently.
-            (rail_in, _) => {
-                if some_assembly_holds_both(design, d.rail_joint, d.pivot_joint) {
-                    continue;
-                }
-                let (held, missing) = if rail_in {
-                    ("its `rail_along`", "the pinion's `pivot`")
-                } else {
-                    ("the pinion's `pivot`", "its `rail_along`")
-                };
-                let span_of = |j: usize| design.mech_joints.get(j).map(|m| m.span);
-                let mut diag = bad(format!(
-                    "this assembly holds {held} but not {missing} (a part it joins is emitted \
-                     as another deliverable, or left out of this one), and no assembly of the \
-                     design holds both, so the carriage's travel turns the pinion nowhere: the \
-                     `rail_along` and the `pivot` of a `rack_drive` must be in the same \
-                     assembly — emit the track, the carriage and the pinion in one \
-                     `assembly(..)`"
-                ));
-                for (j, what) in [
-                    (d.rail_joint, "the `rail_along`"),
-                    (d.pivot_joint, "the `pivot`"),
-                ] {
-                    if let Some(s) = span_of(j) {
-                        diag = diag.with_label(Label::new(s, what));
-                    }
-                }
-                out.push(diag);
-                continue;
-            }
+            // Only one of them: the drive cannot couple in this graph — a partial view, or a
+            // drive coupled nowhere. Which one depends on EVERY emitted deliverable, so the
+            // pipeline decides it ([`split_drive_diagnostics`]): never skipped silently.
+            (_, _) => continue,
         }
         let (rail, pose) = match drive_pose(design, graph, solved, d) {
             Ok(x) => x,

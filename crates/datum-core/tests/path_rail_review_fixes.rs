@@ -72,28 +72,18 @@ fn many_sub_paths(k: usize) -> String {
 
 #[test]
 fn many_sub_paths_of_a_long_point_path_window_its_frames_instead_of_refitting_them() {
-    // Value: protects=the fuel bound on a sub-path's frames; fails_when=each sub-path rebuilds
-    // its base's whole spine (spline fit + arc-length table) for one step of fuel, so a loop of
-    // sub-paths of a 10 000-point path does a 10 000-point fit per step and keeps every copy;
-    // why_new=sub_path frames were built by Rail::from_design per sub-path; seam=none
-    let time = |k: usize| {
-        let src = many_sub_paths(k);
-        let start = std::time::Instant::now();
-        let r = compile(&src);
-        let took = start.elapsed();
+    // Value: protects=many sub-paths of a long point path compile within the default fuel and
+    // agree with one; fails_when=a sub-path's frames stop windowing its base and the loop runs
+    // out of fuel or diverges; why_new=sub_path frames were built by Rail::from_design per
+    // sub-path; seam=none; no_claim=the spine sharing itself (the path_frame unit test)
+    // A hundred and one windows of a 10 000-point path compile within the default fuel and
+    // read the same length as one (the spine they share is the unit test
+    // `path_frame::tests::a_window_shares_its_base_spine_and_reads_the_same_frames`; this
+    // asserts no wall-clock time, which load would make flaky).
+    for k in [1, 101] {
+        let r = compile(&many_sub_paths(k));
         assert!(r.accepted(), "{k} sub-paths: {:#?}", r.diagnostics);
-        took
-    };
-    // One sub-path: the base's points, its one spline fit and one window.
-    let one = time(1);
-    // A hundred more windows must cost next to nothing beside that (rebuilding the base for
-    // each made this a hundred fits: ~50x the single run).
-    let many = time(101);
-    eprintln!("[sub-path] one sub-path: {one:?}; 101 sub-paths: {many:?}");
-    assert!(
-        many < one * 4 + std::time::Duration::from_millis(500),
-        "101 sub-paths took {many:?}, one took {one:?}: every sub-path refits its base"
-    );
+    }
 }
 
 /// A carriage on a climbing S (100 mm along +X, 20 mm sideways, 10 mm up) with a pinion that
@@ -248,6 +238,17 @@ fn a_drive_split_across_assemblies_is_e0526_not_skipped() {
     );
     // The carriage and the pinion one deliverable, the track another: the `pivot` without the
     // `rail_along`.
+    // An assembly that holds both but is never emitted couples nothing: still E0526.
+    let with_preview = two_deliverables("(Part, Solid)", "(assembly(track, carriage), pinion)")
+        .replace(
+            "    return (assembly(track, carriage), pinion);",
+            "    let preview = assembly(track, carriage, pinion);\n    return (assembly(track, carriage), pinion);",
+        );
+    assert!(
+        with_preview.contains("let preview"),
+        "the fixture's return line moved"
+    );
+    rejected_at(&with_preview, "E0526", "rack_drive(rack, pinion)");
     let d = rejected_at(
         &two_deliverables("(Part, Solid)", "(assembly(carriage, pinion), track)"),
         "E0526",

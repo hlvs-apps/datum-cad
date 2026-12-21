@@ -293,6 +293,13 @@ fn run_semantic_phases(
                 result.diagnostics.push(d);
             }
         }
+        // A `rack_drive` no emitted deliverable couples (its `rail_along` and `pivot` in no
+        // one emitted assembly together) is E0526, never skipped.
+        for d in crate::mechanism::split_drive_diagnostics(&eval.design, emitted_graphs) {
+            if !result.diagnostics.contains(&d) {
+                result.diagnostics.push(d);
+            }
+        }
         // Retained joints (W5): the ANALYTIC proofs (assembleable / retained / free,
         // worst-case tolerances, Lipschitz-certified) are geometry-free, so `check`
         // rejects a joint that can fall apart (E0725–E0733) and warns about a keyed
