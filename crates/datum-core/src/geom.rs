@@ -2522,6 +2522,13 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Volume and area for the exchange check on long point-path sweeps.
+    /// A backend with fixed-order quadrature can override this to integrate
+    /// adaptively over trimmed spline surfaces.
+    fn sweep_exchange_measures(&mut self, h: Handle) -> GeometryResult<(f64, f64)> {
+        Ok((self.volume(h)?, self.surface_area(h)?))
+    }
+
     /// The number of separate PIECES of material in `h`: solids that overlap or share a
     /// face count as one (they are fused first), a solid counts once per outer shell (an
     /// enclosed void is no piece), a free shell / face counts as a piece; solids touching

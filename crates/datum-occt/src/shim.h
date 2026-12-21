@@ -707,6 +707,7 @@ struct OcctCtx {
   // Volume of a single solid (M5 mass objective). Finite and non-negative. `const`
   // (measurement batches): reads the arena and the shape only.
   double volume(std::size_t h) const;
+  void sweep_exchange_measures(std::size_t h, double& volume, double& area) const;
   // Total face area of shape `h` (mm^2; BRepGProp::SurfaceProperties on the exact
   // geometry — no triangulation, so the shape is not touched). Finite and
   // non-negative; the FEM automatic mesh size uses volume / area (W4b).

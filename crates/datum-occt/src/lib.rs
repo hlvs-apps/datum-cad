@@ -636,6 +636,12 @@ mod ffi {
         ) -> Result<Vec<f64>>;
         /// READS the context only (measurement batches).
         fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
+        fn sweep_exchange_measures(
+            self: &OcctCtx,
+            h: usize,
+            volume: &mut f64,
+            area: &mut f64,
+        ) -> Result<()>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
@@ -4146,6 +4152,14 @@ impl GeometryBackend for OcctBackend {
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.volume(h.0).map_err(err)
+    }
+
+    fn sweep_exchange_measures(&mut self, h: Handle) -> GeometryResult<(f64, f64)> {
+        let (mut volume, mut area) = (0.0, 0.0);
+        self.ctx
+            .sweep_exchange_measures(h.0, &mut volume, &mut area)
+            .map_err(err)?;
+        Ok((volume, area))
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {

@@ -10728,6 +10728,26 @@ double OcctCtx::volume(std::size_t h) const {
   }
 }
 
+// The ordinary fixed-order rule can miss entire spans on a trimmed
+// B-spline face. On a banked ramp even a reflection changed the volume
+// by 17 mm^3. Use adaptive integration for exchange measurements only.
+void OcctCtx::sweep_exchange_measures(std::size_t h, double& volume, double& area) const {
+  try {
+    const auto& shape = at(h);
+    GProp_GProps v, a;
+    constexpr double eps = 1e-9;
+    BRepGProp::VolumeProperties(shape, v, eps);
+    BRepGProp::SurfaceProperties(shape, a, eps);
+    volume = v.Mass();
+    area = a.Mass();
+    if (!std::isfinite(volume) || !std::isfinite(area) || volume < 0 || area < 0) {
+      throw std::runtime_error("invalid adaptive sweep measurements");
+    }
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT sweep measurements: ") + e.GetMessageString());
+  }
+}
+
 double OcctCtx::bound_volume(std::size_t h) const {
   // The shape it was moved from, as long as that is still there.
   while (true) {

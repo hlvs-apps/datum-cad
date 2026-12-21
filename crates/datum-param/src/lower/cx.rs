@@ -750,7 +750,11 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             }
         }
         let h = self.build_shape(root).ok()?;
-        let expect = self.measure_handle(h)?;
+        let swept = subtree_objects(self.design, root).iter().any(|obj| {
+            matches!(obj, IrObject::Path(id) if matches!(self.design.paths.get(id.0),
+                Some(datum_core::ir::Path::Points { .. })))
+        });
+        let expect = self.measure_part(h, swept)?;
         if let (Some(key), Some(access)) = (digest, &mut self.measurement_memo) {
             access.memo.insert(key, expect.clone());
         }
@@ -759,9 +763,16 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
 
     /// A built shape measured as a [`PartExpect`] (`None`: the backend cannot measure it).
     pub fn measure_handle(&mut self, h: datum_core::geom::Handle) -> Option<PartExpect> {
+        self.measure_part(h, false)
+    }
+
+    fn measure_part(&mut self, h: datum_core::geom::Handle, swept: bool) -> Option<PartExpect> {
         let b = &mut *self.backend;
-        let volume = b.volume(h).ok()?;
-        let area = b.surface_area(h).ok()?;
+        let (volume, area) = if swept {
+            b.sweep_exchange_measures(h).ok()?
+        } else {
+            (b.volume(h).ok()?, b.surface_area(h).ok()?)
+        };
         let bbox = b.measure_bbox_tight(h).ok()?;
         let solids = b.solids_of(h).ok()?.len();
         let finite = bbox
