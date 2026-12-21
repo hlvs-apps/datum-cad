@@ -1150,8 +1150,8 @@ fn band_holds_gaps(
     let reach = (std::f64::consts::PI * m / 4.0
         + spec.backlash / 2.0
         + 2.25 * m * spec.pressure_angle.tan())
-        .hypot(spec.width / 2.0)
-        .hypot(2.25 * m);
+    .hypot(spec.width / 2.0)
+    .hypot(2.25 * m);
     for &(s, g) in gaps {
         let at = s + pz;
         if !rail.is_closed() && !(0.0..=rail.length()).contains(&at) {
@@ -1659,7 +1659,10 @@ mod tests {
             rack_layout(&rail, &spec(std::f64::consts::PI / 4.0 + 0.01)),
             Err(RackError::Spec(_))
         ));
-        assert!(matches!(rack_layout(&rail, &spec(-0.1)), Err(RackError::Spec(_))));
+        assert!(matches!(
+            rack_layout(&rail, &spec(-0.1)),
+            Err(RackError::Spec(_))
+        ));
     }
 
     /// A pitch point `z` along the frame (a pinion ahead of the carriage's station): on a

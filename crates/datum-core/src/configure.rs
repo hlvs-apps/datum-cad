@@ -467,15 +467,22 @@ pub fn emit_source_call(stmts: &[Stmt], at: usize) -> Option<(&Expr, bool)> {
                 expr = base;
             }
             Expr::Ident { name, .. } => {
-                let (i, value) = stmts[..before].iter().enumerate().rev().find_map(
-                    |(i, s)| match s {
-                        Stmt::Let { name: n, value, .. } if n.node == *name => Some((i, Some(value))),
-                        Stmt::LetTuple { names, .. } if names.iter().any(|n| n.node == *name) => {
-                            Some((i, None))
-                        }
-                        _ => None,
-                    },
-                )?;
+                let (i, value) =
+                    stmts[..before]
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(i, s)| match s {
+                            Stmt::Let { name: n, value, .. } if n.node == *name => {
+                                Some((i, Some(value)))
+                            }
+                            Stmt::LetTuple { names, .. }
+                                if names.iter().any(|n| n.node == *name) =>
+                            {
+                                Some((i, None))
+                            }
+                            _ => None,
+                        })?;
                 expr = value?;
                 before = i;
             }
@@ -1422,7 +1429,10 @@ mod tests {
         let kit = "struct K { a: Solid }\nfn mk() -> K { return K { a: box(1mm, 1mm, 1mm) }; }\n\
                    fn other() -> K { return K { a: box(2mm, 1mm, 1mm) }; }\n";
         assert_eq!(
-            target(&format!("{kit}fn main() {{ let k = mk(); let a = k.a; emit a; }}")).as_deref(),
+            target(&format!(
+                "{kit}fn main() {{ let k = mk(); let a = k.a; emit a; }}"
+            ))
+            .as_deref(),
             Some("mk")
         );
         assert_eq!(
@@ -1431,8 +1441,10 @@ mod tests {
         );
         // The last binding before the `emit` is the one emitted.
         assert_eq!(
-            target(&format!("{kit}fn main() {{ let k = mk(); let k = other(); emit k.a; }}"))
-                .as_deref(),
+            target(&format!(
+                "{kit}fn main() {{ let k = mk(); let k = other(); emit k.a; }}"
+            ))
+            .as_deref(),
             Some("other")
         );
         // A tuple binding is not traced.

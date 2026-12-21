@@ -2348,7 +2348,10 @@ fn through(index: usize, coord: Coord) -> ProfileField {
 /// 96 points on the same rays): datum 568938 mm³, Fusion 572830 mm³ — its arc-length
 /// skin, 572837 mm³; rails through every vertex pair still missed by 148 mm³.
 /// `None` for every other loft (other profile kinds, unequal vertex counts: no evidence).
-pub(super) fn loft_skin_differs(design: &datum_core::ir::Design, profiles: &[ProfileId]) -> Option<String> {
+pub(super) fn loft_skin_differs(
+    design: &datum_core::ir::Design,
+    profiles: &[ProfileId],
+) -> Option<String> {
     let mut fractions: Vec<Vec<f64>> = Vec::with_capacity(profiles.len());
     for pid in profiles {
         let Some(Profile::Polygon { points }) = design.profiles.get(pid.0) else {

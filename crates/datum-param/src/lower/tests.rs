@@ -634,11 +634,20 @@ fn a_polygon_loft_fusion_would_skin_otherwise_is_frozen() {
     // A 40 x 10 outline on a square: its corners at 0.4, 0.5, 0.9 of the way round, the
     // square's at 0.25, 0.5, 0.75.
     let w = why("[(-20mm, -5mm), (20mm, -5mm), (20mm, 5mm), (-20mm, 5mm)]").expect("frozen");
-    assert!(w.contains("vertex 3: 0.9000 of section 1's length, 0.7500"), "{w}");
+    assert!(
+        w.contains("vertex 3: 0.9000 of section 1's length, 0.7500"),
+        "{w}"
+    );
     // A scaled square, the same written clockwise (datum turns it, vertex 0 first): Fusion's
     // skin is datum's.
-    assert_eq!(why("[(-5mm, -5mm), (5mm, -5mm), (5mm, 5mm), (-5mm, 5mm)]"), None);
-    assert_eq!(why("[(-5mm, -5mm), (-5mm, 5mm), (5mm, 5mm), (5mm, -5mm)]"), None);
+    assert_eq!(
+        why("[(-5mm, -5mm), (5mm, -5mm), (5mm, 5mm), (-5mm, 5mm)]"),
+        None
+    );
+    assert_eq!(
+        why("[(-5mm, -5mm), (-5mm, 5mm), (5mm, 5mm), (5mm, -5mm)]"),
+        None
+    );
     // Other vertex counts: no evidence, left as a loft.
     assert_eq!(why("[(-5mm, -5mm), (5mm, -5mm), (0mm, 5mm)]"), None);
 }
