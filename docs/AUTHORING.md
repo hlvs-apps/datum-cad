@@ -1395,7 +1395,10 @@ rack_drive(t.rack, pinion);
 **Printing a guide in sections.** Use one path for the full travel and give `rail_along` the
 part carrying the start of the guide. Clamp the guide sections together with rigid connectors
 such as `panel_mount`. Give the carriage two short pins spaced along the path so one still
-rides the first groove when the other enters the next. At each transfer, look for
+rides the first groove when the other enters the next. The guide must hold the carriage at every
+`s` it travels: an opening in the groove's walls that both pins fit into at once leaves the run-off
+claim INDETERMINATE and the report names an `s` inside it; a hole that one pin is always past does
+no harm. At each transfer, look for
 `captured by both` in the assembly report. For a motor with a separate rotating shaft, fix
 its solid to the pinion with `attach` and place the pivot between the pinion and the motor
 bearing. The reference shaft must model real material inside the bearing.

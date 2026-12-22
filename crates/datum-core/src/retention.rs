@@ -65,6 +65,7 @@ use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::Design;
 use crate::span::Span;
 
+mod follow;
 mod groove;
 mod travel;
 
