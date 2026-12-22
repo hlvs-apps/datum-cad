@@ -868,9 +868,15 @@ insertion check measures OCCT's boolean common. A common holding at least half o
 smaller operand is VERIFIED against the point classifier (interior points of the result
 must lie in both operands): OCCT's exact boolean can return a whole operand as "inside"
 when B-spline faces meet in a hard configuration (a post's pegs entering a swept track).
+Every common of solids with curved faces, an empty one too, is held against its operands
+along 24 lines per axis through both (`contradicts_lines`): OCCT can lose the line in which two
+curved faces cross and return nothing, or a part. One that it closed only by a tolerance of a
+millimetre is none either (`open_in_tolerances`). The proof that two solids are apart
+(`apart_by`, `separation`) asks the same lines, because the extrema find no gap of 0 between
+faces that cross in a ring within both.
 An inconsistent common is recomputed with a fuzzy value of 1e-5 / 1e-4 mm and verified
 again; still inconsistent is an error (INDETERMINATE), never a confident collision.
-Regression: `datum-occt/tests/boolean_consistency.rs`.
+Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs`.
 
 **Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with
 its own `OcctBackend`, so every OCCT entry point that touches process-global kernel

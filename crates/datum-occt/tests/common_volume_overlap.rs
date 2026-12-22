@@ -9,7 +9,7 @@
 //! measure the volume such a mesh bounds, and refuse (an error, INDETERMINATE upstream) a
 //! mesh that bounds none where it meets another body — never skip it as if it were empty.
 
-use datum_core::geom::{GeometryBackend, GeometryError, Handle};
+use datum_core::geom::{GeometryBackend, GeometryError, Handle, ProfileAxis};
 use datum_occt::OcctBackend;
 
 fn block(b: &mut OcctBackend, at: [f64; 3], size: [f64; 3]) -> Handle {
@@ -347,4 +347,138 @@ fn a_sliver_between_two_solids_may_be_nothing() {
         assert_eq!(error == volume, sliver, "{pairs:?}");
         assert!(sliver || error < 1e-6 * volume, "{pairs:?}");
     }
+}
+
+/// Two solids by name, and the volume they share (mm³), known without the kernel.
+fn crossing_pairs(b: &mut OcctBackend) -> Vec<(&'static str, Handle, Handle, f64)> {
+    let turn = |b: &mut OcctBackend, h: Handle, axis: [f64; 3], degrees: f64, by: [f64; 3]| {
+        b.locate(h, axis, degrees.to_radians(), by).expect("placed")
+    };
+    let ring = {
+        let circle = datum_core::geom::circle_outline((8.0, 0.0), 3.0).to_vec();
+        let face = b.profile_outline(&circle).expect("circle");
+        b.revolve_profile(face, ProfileAxis::Y, std::f64::consts::TAU)
+            .expect("ring")
+    };
+    // (Turned by a degree they share a little more than upright: 311.4.)
+    let above = turn(b, ring, [1.0, 0.0, 0.0], 1.0, [0.0, 0.0, 4.0]);
+    let rod = b.cylinder(8.0, 14.0).expect("cylinder");
+    let leaning = turn(b, rod, [1.0, 0.0, 0.0], 0.1, [0.0, 0.5, 0.0]);
+    let beside = turn(b, rod, [0.0; 3], 0.0, [0.01, 0.0, 0.0]);
+    let ball = b.sphere(8.0).expect("sphere");
+    let post = b.cylinder(10.0, 10.0).expect("cylinder");
+    let post = turn(b, post, [0.0; 3], 0.0, [0.1, 5.0, -5.0]);
+    let globe = b.sphere(30.0).expect("sphere");
+    let turned = turn(b, globe, [0.0, 1.0, 0.0], 90.0, [0.0, 0.5, 0.0]);
+    vec![
+        ("rings", ring, above, 312.0),
+        ("rods", leaning, beside, 650.0),
+        ("ball on a post", ball, post, 113.5),
+        ("globes", globe, turned, 13783.8),
+    ]
+}
+
+// Value: protects=two curved solids that cross are never said to share nothing, by any of the
+// questions asked of them; fails_when=the kernel loses the line in which they cross and an empty
+// common is believed (two rings: 0 of 312 mm³, so `interference <= 0` and a volume of both passed),
+// or the nearest points it finds pass for a gap (two spheres 0.5 mm off centre: 8 µm); why_new=the
+// checks of a common asked only what it holds, never what it lacks; seam=contradicts_lines in
+// checked_common, apart_by and separation_of; no_claim=that such a common can be measured (most are
+// an error, INDETERMINATE upstream)
+#[test]
+fn curved_solids_that_cross_are_never_apart() {
+    let mut b = OcctBackend::new();
+    for (name, x, y, shared) in crossing_pairs(&mut b) {
+        let near = |v: f64| (v - shared).abs() < 0.01 * shared;
+        for (x, y) in [(x, y), (y, x)] {
+            if let Ok(v) = b.common_volume(x, y) {
+                assert!(near(v), "{name}: {v} (want {shared})");
+            }
+            let both = b.compound(&[x, y]).expect("compound");
+            for pairs in [b.interference_within(both), b.volume_overlaps(both)] {
+                if let Ok(pairs) = pairs {
+                    let v: f64 = pairs.iter().map(|p| p.volume).sum();
+                    assert!(near(v), "{name}: {pairs:?} (want {shared})");
+                }
+            }
+            let gap = b.separation(x, y).expect("separation");
+            assert!(gap < 1e-7, "{name}: {gap}");
+            assert!(!b.separation_exceeds(x, y, 1e-6).expect("asked"), "{name}");
+        }
+    }
+}
+
+// Value: protects=a common that lacks a part of what two solids share, or has too much, is not
+// believed; fails_when=the kernel splits only some of the faces (a ball with a hollow, in a cone:
+// the hollow's part of it counts as material), or gives a corner a tolerance of 1 mm instead of an
+// end to a wall (two rods side by side: 30.5 of 34.1 mm³), and only half an operand's volume is asked
+// about; why_new=the pairs above lose all they share; seam=contradicts_lines and open_in_tolerances
+// in checked_common; no_claim=a part much smaller than the box the two reach into
+#[test]
+fn a_common_with_a_part_wrong_is_not_believed() {
+    let mut b = OcctBackend::new();
+    let outside = b.sphere(8.0).expect("sphere");
+    let inside = b.sphere(4.0).expect("sphere");
+    let hollow = b.cut(outside, inside).expect("hollow");
+    let cone = b.cone(20.0, 24.0, 14.0).expect("cone");
+    let cone = b
+        .locate(
+            cone,
+            [0.0, 0.0, 1.0],
+            10f64.to_radians(),
+            [2.563725593150714, -12.0, -5.0],
+        )
+        .expect("placed");
+    let rod = b.cylinder(6.0, 6.0).expect("cylinder");
+    let leaning = b
+        .rotate(rod, 1.0, 0.0, 0.0, 0.003f64.to_radians())
+        .expect("turned");
+    let beside = b
+        .translate(leaning, -0.009457136825325594, 4.0, 0.5)
+        .expect("moved");
+    for (name, x, y, shared) in [
+        ("hollow", hollow, cone, 53.195),
+        ("rods", rod, beside, 34.076),
+    ] {
+        if let Ok(v) = b.common_volume(x, y) {
+            assert!((v - shared).abs() < 0.05, "{name}: {v} (want {shared})");
+        }
+    }
+}
+
+// Value: protects=the check of a common leaves tight fits as they were decided; fails_when=walls in
+// one place, a line contact or a clearance of a hundredth reads as a contradiction; why_new=the
+// check asks near the faces, where these differ least; seam=contradicts_lines; no_claim=threads
+// (printed_thread.rs)
+#[test]
+fn tight_curved_fits_stay_decided() {
+    let mut b = OcctBackend::new();
+    let block = block(&mut b, [-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
+    let bore = b.cylinder(10.0, 10.0).expect("cylinder");
+    let plate = b.cut(block, bore).expect("bored");
+    let ball = b.sphere(10.0).expect("sphere");
+    let mut pin = |d: f64, at: [f64; 3]| {
+        let h = b.cylinder(d, 10.0).expect("cylinder");
+        b.locate(h, [0.0, 0.0, 1.0], 0.3, at).expect("placed")
+    };
+    let ring = |r: f64| std::f64::consts::PI * 10.0 * (r * r - 25.0);
+    let (press, fit, loose) = (
+        pin(10.02, [0.0; 3]),
+        pin(10.0, [0.0; 3]),
+        pin(9.98, [0.0; 3]),
+    );
+    let beside = pin(10.0, [10.0, 0.0, -5.0]);
+    for (name, x, y, want) in [
+        ("press fit", plate, press, ring(5.01)),
+        ("the same wall", plate, fit, 0.0),
+        ("clearance", plate, loose, 0.0),
+        ("a point", ball, beside, 0.0),
+    ] {
+        for (x, y) in [(x, y), (y, x)] {
+            let v = b.common_volume(x, y).expect(name);
+            assert!((v - want).abs() < 1e-3, "{name}: {v} (want {want})");
+        }
+    }
+    let gap = b.separation(plate, loose).expect("separation");
+    assert!((gap - 0.01).abs() < 1e-6, "{gap}");
 }

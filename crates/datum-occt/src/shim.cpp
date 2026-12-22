@@ -2097,10 +2097,7 @@ struct BooleanOperand {
     return s.classifier->State();
   }
 
-  static TopAbs_State side(Solid& s, const gp_Pnt& p) {
-    if (s.box.IsOut(p)) {
-      return TopAbs_OUT;
-    }
+  static std::vector<Wall>& walls_of(Solid& s) {
     if (s.walls.empty()) {
       for (TopExp_Explorer ex(s.shape, TopAbs_FACE); ex.More(); ex.Next()) {
         Wall w{TopoDS::Face(ex.Current()), Bnd_Box(), 1.0, nullptr};
@@ -2109,6 +2106,58 @@ struct BooleanOperand {
         w.cost = type == GeomAbs_Plane ? 1.0 : type <= GeomAbs_Torus ? 4.0 : 400.0;
         s.walls.push_back(std::move(w));
       }
+    }
+    return s.walls;
+  }
+
+  static IntCurvesFace_Intersector& crossing_of(Wall& w) {
+    if (!w.crossing) {
+      w.crossing = std::make_unique<IntCurvesFace_Intersector>(w.face, Precision::Confusion());
+    }
+    return *w.crossing;
+  }
+
+  // Where a line runs inside the solids: from one parameter to another.
+  using Stretches = std::vector<std::pair<double, double>>;
+
+  // The stretches of `line`, which starts outside, inside the solids. False when a crossing says
+  // nothing: the line meets an edge or runs along a face.
+  bool along(const gp_Lin& line, Stretches& out) {
+    for (Solid& s : solids) {
+      if (s.box.IsOut(line)) {
+        continue;
+      }
+      std::vector<double> at;
+      for (Wall& w : walls_of(s)) {
+        if (w.box.IsOut(line)) {
+          continue;
+        }
+        IntCurvesFace_Intersector& crossing = crossing_of(w);
+        crossing.Perform(line, 0.0, RealLast());
+        if (!crossing.IsDone() || crossing.IsParallel()) {
+          return false;
+        }
+        for (int i = 1; i <= crossing.NbPnt(); ++i) {
+          if (crossing.State(i) != TopAbs_IN || crossing.Transition(i) == IntCurveSurface_Tangent) {
+            return false;
+          }
+          at.push_back(crossing.WParameter(i));
+        }
+      }
+      if (at.size() % 2 != 0) {
+        return false;
+      }
+      std::sort(at.begin(), at.end());
+      for (std::size_t i = 0; i < at.size(); i += 2) {
+        out.emplace_back(at[i], at[i + 1]);
+      }
+    }
+    return true;
+  }
+
+  static TopAbs_State side(Solid& s, const gp_Pnt& p) {
+    if (s.box.IsOut(p)) {
+      return TopAbs_OUT;
     }
     // The axes, each turned a little off so that no ray runs along a wall of a square part.
     static const double DIRECTIONS[6][3] = {{1, 0.0137, 0.0071},  {-1, 0.0113, -0.0059},
@@ -2122,7 +2171,7 @@ struct BooleanOperand {
     std::array<Ray, 6> rays;
     for (int k = 0; k < 6; ++k) {
       rays[k].line = gp_Lin(p, gp_Dir(DIRECTIONS[k][0], DIRECTIONS[k][1], DIRECTIONS[k][2]));
-      for (Wall& w : s.walls) {
+      for (Wall& w : walls_of(s)) {
         if (!w.box.IsOut(rays[k].line) && ahead(w.box, rays[k].line)) {
           rays[k].walls.push_back(&w);
           rays[k].cost += w.cost;
@@ -2138,17 +2187,15 @@ struct BooleanOperand {
       int crossings = 0;
       bool clean = true;
       for (Wall* w : ray.walls) {
-        if (!w->crossing) {
-          w->crossing = std::make_unique<IntCurvesFace_Intersector>(w->face, Precision::Confusion());
-        }
-        w->crossing->Perform(ray.line, 0.0, RealLast());
-        clean = w->crossing->IsDone() && !w->crossing->IsParallel();
-        for (int i = 1; clean && i <= w->crossing->NbPnt(); ++i) {
-          if (w->crossing->WParameter(i) <= BOOLEAN_SIDE_TOL) {
+        IntCurvesFace_Intersector& crossing = crossing_of(*w);
+        crossing.Perform(ray.line, 0.0, RealLast());
+        clean = crossing.IsDone() && !crossing.IsParallel();
+        for (int i = 1; clean && i <= crossing.NbPnt(); ++i) {
+          if (crossing.WParameter(i) <= BOOLEAN_SIDE_TOL) {
             return TopAbs_ON;
           }
-          clean = w->crossing->State(i) == TopAbs_IN &&
-                  w->crossing->Transition(i) != IntCurveSurface_Tangent;
+          clean = crossing.State(i) == TopAbs_IN &&
+                  crossing.Transition(i) != IntCurveSurface_Tangent;
           ++crossings;
         }
         if (!clean) {
@@ -2364,6 +2411,122 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
       }
     }
   }
+}
+
+// Whether a face of `s` that is no plane reaches into `region`.
+static bool curved_in(const TopoDS_Shape& s, const Bnd_Box& region) {
+  for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(ex.Current());
+    if (BRepAdaptor_Surface(face, Standard_False).GetType() != GeomAbs_Plane) {
+      Bnd_Box box;
+      BRepBndLib::Add(face, box);
+      if (!box.IsOut(region)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Whether `common` (null: nothing) is certainly not what the solids of `a` and of `b` share.
+//
+// The kernel finds a common by intersecting every face of one solid with every face of the other.
+// Where it loses the line in which two curved faces cross (two rings one above the other, two
+// cylinders nearly in one place), it splits neither of them, and all or a part of what the solids
+// share is missing, or too much. No error says so, and `require_faces` asks for one point of a
+// face, which may lie on the side that fits. The nearest points of two solids have the same gap:
+// faces that cross in a ring within both have none there.
+//
+// A straight line needs none of that. It enters and leaves a solid where it meets its faces, one
+// by one, and what lies inside both operands has to be what lies inside the common. LOOK_LINES
+// lines along each axis, spread evenly, run through the box that both operands reach into: those
+// across its shortest side find a difference about as wide as a fifth of the box, those along it a
+// thin wall that runs round it. The middle of the longest stretch that differs is the point to ask
+// about, and it counts only when it is `certain`. Flat faces cross in straight lines, which the
+// kernel does not lose: without a curved face there is nothing to look for.
+static bool contradicts_lines(const TopoDS_Shape& a, const TopoDS_Shape& b,
+                              const TopoDS_Shape& common) {
+  constexpr int LOOK_LINES = 24;
+  // Asking costs a hundred lines: a solid that leaves this many points open has no answer.
+  constexpr int LOOK_POINTS = 16;
+  Bnd_Box box_a, box_b;
+  BRepBndLib::Add(a, box_a);
+  BRepBndLib::Add(b, box_b);
+  if (box_a.IsVoid() || box_b.IsVoid() || box_a.IsOut(box_b)) {
+    return false;
+  }
+  std::array<double, 3> lo, hi, lo_b, hi_b;
+  box_a.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+  box_b.Get(lo_b[0], lo_b[1], lo_b[2], hi_b[0], hi_b[1], hi_b[2]);
+  for (int k = 0; k < 3; ++k) {
+    lo[k] = std::max(lo[k], lo_b[k]);
+    hi[k] = std::max(lo[k], std::min(hi[k], hi_b[k]));
+  }
+  Bnd_Box region;
+  region.Update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+  if (!curved_in(a, region) && !curved_in(b, region)) {
+    return false;
+  }
+  Bnd_Box both = box_a;
+  both.Add(box_b);
+  const double back = std::sqrt(both.SquareExtent()) + 1.0;  // from there both lie ahead
+  std::array<BooleanOperand, 3> solids{
+      BooleanOperand(a), BooleanOperand(b),
+      BooleanOperand(common.IsNull() ? TopoDS_Shape(TopoDS_Compound()) : common)};
+  int asked = 0;
+  for (int k = 0; k < 3 * LOOK_LINES && asked < LOOK_POINTS; ++k) {
+    const int w = k % 3, u = (w + 1) % 3, v = (w + 2) % 3;
+    // The R2 sequence: evenly spread, and in no step with a pattern of the part.
+    const double fu = std::fmod(0.5 + 0.7548776662466927 * (k / 3 + 1), 1.0);
+    const double fv = std::fmod(0.5 + 0.5698402909980532 * (k / 3 + 1), 1.0);
+    gp_XYZ through, turned;
+    through.SetCoord(w + 1, 0.5 * (lo[w] + hi[w]));
+    through.SetCoord(u + 1, lo[u] + fu * (hi[u] - lo[u]));
+    through.SetCoord(v + 1, lo[v] + fv * (hi[v] - lo[v]));
+    // Turned a little off the axis, so that no line runs along a wall of a square part.
+    turned.SetCoord(w + 1, 1.0);
+    turned.SetCoord(u + 1, 0.0137);
+    turned.SetCoord(v + 1, 0.0071);
+    const gp_Dir along(turned);
+    const gp_Lin line(gp_Pnt(through - along.XYZ() * back), along);
+    std::array<BooleanOperand::Stretches, 3> inside;
+    if (!solids[0].along(line, inside[0]) || !solids[1].along(line, inside[1]) ||
+        !solids[2].along(line, inside[2])) {
+      continue;
+    }
+    std::vector<double> ends;
+    for (const BooleanOperand::Stretches& s : inside) {
+      for (const auto& [from, to] : s) {
+        ends.insert(ends.end(), {from, to});
+      }
+    }
+    std::sort(ends.begin(), ends.end());
+    const auto held = [&](int solid, double at) {
+      return std::any_of(inside[solid].begin(), inside[solid].end(),
+                         [&](const auto& s) { return at > s.first && at < s.second; });
+    };
+    // A shorter stretch has no point that is certain.
+    double longest = 2.0 * BOOLEAN_SIDE_TOL, at = 0.0;
+    for (std::size_t i = 1; i < ends.size(); ++i) {
+      const double mid = 0.5 * (ends[i - 1] + ends[i]);
+      if (ends[i] - ends[i - 1] > longest &&
+          (held(0, mid) && held(1, mid)) != held(2, mid)) {
+        longest = ends[i] - ends[i - 1];
+        at = mid;
+      }
+    }
+    if (at == 0.0) {
+      continue;
+    }
+    ++asked;
+    const gp_Pnt p(line.Location().XYZ() + along.XYZ() * at);
+    const auto state = [](bool in) { return in ? TopAbs_IN : TopAbs_OUT; };
+    if (solids[0].certain(p, state(held(0, at))) && solids[1].certain(p, state(held(1, at))) &&
+        !solids[2].certain(p, state(held(0, at) && held(1, at)))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Whether the faces of `faces` bound a volume (defined with `edge_balance`).
@@ -9070,10 +9233,6 @@ static bool boundaries_apart(const TopoDS_Shape& a, const BoundaryIndex& ia,
   return boundary_gap(a, b) > eps;
 }
 
-static bool boundaries_apart(const TopoDS_Shape& a, const TopoDS_Shape& b, double eps) {
-  return boundaries_apart(a, *boundary_index(a), b, *boundary_index(b), eps);
-}
-
 double OcctCtx::distance(std::size_t a, std::size_t b) {
   try {
     const TopoDS_Shape& sa = at(a);
@@ -9107,26 +9266,31 @@ std::string kernel_error(const char* op) {
 // `separation`: the gap between the BOUNDARIES (`boundary_gap`: BRepExtrema without its
 // per-vertex inner solution), then 0 when one shape lies wholly inside the other — a solid
 // in a COMPOUND (every boolean result, a clipped body) as much as a bare solid. A separation
-// is 0 for NESTED solids too — the proof that two bodies share no volume.
+// is 0 for NESTED solids too — the proof that two bodies share no volume. The extrema find no
+// gap of 0 where two faces cross in a ring within both: a line through both bodies does
+// (`contradicts_lines`).
 static double separation_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   const double v = boundary_gap(a, b);
-  if (v > 1.0e-7 && (holds_inside(a, b) || holds_inside(b, a))) {
+  if (v > 1.0e-7 &&
+      (holds_inside(a, b) || holds_inside(b, a) || contradicts_lines(a, b, TopoDS_Shape()))) {
     return 0.0;
   }
   return v;
 }
 
-// `separation_of(a, b) > eps`: for `eps >= 1e-7` (above the 1e-7 at which `separation_of`
-// looks for a nested body), the boundary gap above `eps` (`boundaries_apart`) and neither
-// body inside the other.
+// `separation_of(a, b) > eps` for `eps >= 1e-7` (above the 1e-7 at which `separation_of` looks
+// for a body inside the other), decided on the boundary indexes of the two.
+static bool apart_by(const TopoDS_Shape& a, const BoundaryIndex& ia, const TopoDS_Shape& b,
+                     const BoundaryIndex& ib, double eps) {
+  return boundaries_apart(a, ia, b, ib, eps) && !holds_inside(a, b, &ia) &&
+         !holds_inside(b, a, &ib) && !contradicts_lines(a, b, TopoDS_Shape());
+}
+
 static bool separation_exceeds_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb, double eps) {
   if (!(eps >= 1.0e-7)) {
     return separation_of(sa, sb) > eps;
   }
-  const std::shared_ptr<BoundaryIndex> ia = boundary_index(sa);
-  const std::shared_ptr<BoundaryIndex> ib = boundary_index(sb);
-  return boundaries_apart(sa, *ia, sb, *ib, eps) && !holds_inside(sa, sb, ia.get()) &&
-         !holds_inside(sb, sa, ib.get());
+  return apart_by(sa, *boundary_index(sa), sb, *boundary_index(sb), eps);
 }
 
 // The boundary index (`boundary_index`) of ONE operand of a batch, built once — by whichever
@@ -9175,8 +9339,7 @@ static bool separation_exceeds_shared(const TopoDS_Shape& sa, SharedIndex& slot_
   }
   const std::shared_ptr<BoundaryIndex> ia = shared_index(slot_a, sa);
   const std::shared_ptr<BoundaryIndex> ib = shared_index(slot_b, sb);
-  return boundaries_apart(sa, *ia, sb, *ib, eps) && !holds_inside(sa, sb, ia.get()) &&
-         !holds_inside(sb, sa, ib.get());
+  return apart_by(sa, *ia, sb, *ib, eps);
 }
 
 double OcctCtx::separation(std::size_t a, std::size_t b) {
@@ -9461,8 +9624,38 @@ struct CommonAt {
   double error = 0.0;
 };
 
+// How much material (mm³) is open in `common` because the kernel could not close it: around an
+// edge or a corner whose tolerance it raised above `own`, the largest its operands have, the faces
+// may end anywhere within that tolerance. (Two cylinders nearly in one place leave corners good to
+// 1 mm and a tenth of the volume missing, and the faces that are left bound a volume as if they
+// were closed.)
+static double open_in_tolerances(const TopoDS_Shape& common, double own) {
+  double open = 0.0;
+  TopTools_IndexedMapOfShape edges, corners;
+  TopExp::MapShapes(common, TopAbs_EDGE, edges);
+  TopExp::MapShapes(common, TopAbs_VERTEX, corners);
+  for (int i = 1; i <= edges.Extent(); ++i) {
+    const TopoDS_Edge& edge = TopoDS::Edge(edges(i));
+    const double t = BRep_Tool::Tolerance(edge);
+    if (t > own && !BRep_Tool::Degenerated(edge)) {
+      GProp_GProps line;
+      BRepGProp::LinearProperties(edge, line);
+      open += M_PI * t * t * line.Mass();
+    }
+  }
+  for (int i = 1; i <= corners.Extent(); ++i) {
+    const double t = BRep_Tool::Tolerance(TopoDS::Vertex(corners(i)));
+    if (t > own) {
+      open += 4.0 / 3.0 * M_PI * t * t * t;
+    }
+  }
+  return open;
+}
+
 // The volume of the common of `sa` and `sb`, VERIFIED (B16): the faces are compared with the operands
-// (`require_faces`), and a common holding at least
+// (`require_faces`), so is what lies along lines through both (`contradicts_lines`: also a common
+// of nothing), one with a hundredth of its volume open (`open_in_tolerances`) is none, and a common
+// holding at least
 // half of the smaller operand — the whole-operand misclassification an exact boolean can
 // produce on touching B-spline faces — is checked against the point classifier before it
 // is believed. An inconsistent result is recomputed with a small fuzzy value (1e-5, then
@@ -9472,24 +9665,34 @@ struct CommonAt {
 // (when given): the operand facts that hold `sa` / `sb` (see `SolidFacts`).
 static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, CommonAt* about,
                              const SolidFacts* facts_a, const SolidFacts* facts_b) {
+  double own = 0.0;
+  for (const TopoDS_Shape& s : {sa, sb}) {
+    for (const TopAbs_ShapeEnum kind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) {
+      own = std::max(own, BRep_Tool::MaxTolerance(s, kind));
+    }
+  }
+  const auto fits = [&](const TopoDS_Shape& r, double volume) {
+    return open_in_tolerances(r, own) <= 0.01 * volume + 1e-6 && !contradicts_lines(sa, sb, r);
+  };
   // A fuzzy boolean may move the walls of its result by the fuzzy value. A result thinner than a
   // shape may deviate from its own surface may be nothing at all: faces that coincide leave such
   // slivers.
   auto describe = [&](const TopoDS_Shape& r, double volume, double fuzzy) {
-    if (about != nullptr && !r.IsNull()) {
-      GProp_GProps g;
-      BRepGProp::VolumeProperties(r, g);
-      about->centre = g.CentreOfMass();
-      const double area = area_integral(r).value;
-      about->error = volume <= 0.5 * area * BOOLEAN_SIDE_TOL
-                         ? volume
-                         : volume_integral(r).error + fuzzy * area;
+    if (about == nullptr || r.IsNull()) {
+      return;
     }
+    GProp_GProps g;
+    BRepGProp::VolumeProperties(r, g);
+    about->centre = g.CentreOfMass();
+    const double area = area_integral(r).value;
+    about->error = volume <= 0.5 * area * BOOLEAN_SIDE_TOL
+                       ? volume
+                       : volume_integral(r).error + fuzzy * area + open_in_tolerances(r, own);
   };
   TopoDS_Shape result;
   bool wrong = false;
   const double vol = common_of(sa, sb, 0.0, result, wrong, facts_a, facts_b);
-  if (!wrong) {
+  if (!wrong && fits(result, vol)) {
     if (!(vol > 1e-6)) {
       if (about != nullptr) {
         about->error = vol;
@@ -9507,14 +9710,14 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, Com
   for (double fuzzy : {1e-5, 1e-4}) {
     TopoDS_Shape retry;
     const double v = common_of(sa, sb, fuzzy, retry, wrong, facts_a, facts_b);
-    if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb))) {
+    if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(retry, v)) {
       describe(retry, v, fuzzy);
       return v;
     }
   }
   throw std::runtime_error(
-      "common_volume: the boolean intersection is inconsistent with the point classifier "
-      "(it contradicts its operands) even with a fuzzy tolerance");
+      "common_volume: the boolean intersection contradicts its operands (the points that both "
+      "hold are not those it holds) even with a fuzzy tolerance");
 }
 
 // The solids the faces of non-solid shapes bound (an STL mesh), and the closed surfaces they
@@ -9699,7 +9902,7 @@ static bool meshes_hold(const TopoDS_Shape& outer, const std::vector<gp_Pnt>& ne
 // such as the yoke against every small part near it). A touching or nested pair is never
 // "apart", so its common is measured.
 static bool provably_apart(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-  return boundaries_apart(a, b, 1.0e-6) && !holds_inside(a, b) && !holds_inside(b, a);
+  return apart_by(a, *boundary_index(a), b, *boundary_index(b), 1.0e-6);
 }
 
 // `provably_apart` with the boundary indexes of the two solids kept in `slot_a` / `slot_b`
@@ -9712,8 +9915,7 @@ static bool provably_apart(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>
   if (!slot_b) {
     slot_b = boundary_index(b);
   }
-  return boundaries_apart(a, *slot_a, b, *slot_b, 1.0e-6) && !holds_inside(a, b, slot_a.get()) &&
-         !holds_inside(b, a, slot_b.get());
+  return apart_by(a, *slot_a, b, *slot_b, 1.0e-6);
 }
 
 // The operand facts (`SolidFacts`) that hold piece `p` of an operand whose own solids are held
@@ -9837,8 +10039,13 @@ static std::vector<PathSolid> fuse_groups(const std::vector<PathSolid>& side,
     for (const std::size_t i : g) {
       operands.push_back(side[i].solid);
     }
-    const TopoDS_Shape merged =
-        boolean_of(BooleanKind::Fuse, "common_volume: an operand's overlapping solids", operands);
+    const char* name = "common_volume: an operand's overlapping solids";
+    const TopoDS_Shape merged = boolean_of(BooleanKind::Fuse, name, operands);
+    std::vector<Integral> volumes;
+    for (const TopoDS_Shape& s : operands) {
+      volumes.push_back(volume_of(s));
+    }
+    require_volume(BooleanKind::Fuse, name, volumes, volume_of(merged));
     for (TopExp_Explorer ex(merged, TopAbs_SOLID); ex.More(); ex.Next()) {
       PathSolid p;
       p.path = side[g[0]].path;
