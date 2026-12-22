@@ -20,10 +20,12 @@
 // The faces of a solid meet at their edges only to within a tolerance, and the flux through a
 // surface with gaps depends on the point it is taken about: by 0.15 mm^3 on a rail along a curved
 // path, as soon as that point was the middle of the rail and a part beside it. So the gap between
-// the boundary of each face and the edge itself is integrated too (`gap`), and the jumps where one
-// boundary curve ends and the next begins (`joins`). Both faces of an edge reach the same edge, so
-// the surface is closed and its volume the same about every point. What still is open (the corners,
-// a shell with a face missing) shows in the integral of the normal, which is 0 over a closed
+// the boundary of each face and the edge itself is integrated too (`gap`), and at each corner the
+// jump from where one boundary curve ends to where the next begins, with what is open between the
+// two, the ends of their edges and the vertex (`corners`): a wall that only just touches a bend
+// leaves vertices good to 0.03 mm. Both faces of an edge reach the same edge and the same
+// vertices, so the surface is closed and its volume the same about every point. What still is open
+// (a shell with a face missing) shows in the integral of the normal, which is 0 over a closed
 // surface; it counts as error.
 
 #include "src/measure.h"
@@ -42,7 +44,9 @@
 #include <GProp_GProps.hxx>
 #include <Geom2dAdaptor_Curve.hxx>
 #include <Geom2d_Curve.hxx>
-#include <NCollection_DataMap.hxx>
+#include <Geom2d_Line.hxx>
+#include <Geom_Surface.hxx>
+#include <NCollection_IndexedDataMap.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TopExp.hxx>
@@ -55,6 +59,7 @@
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Dir2d.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
@@ -146,8 +151,7 @@ class FaceIntegral {
       return all;
     }
     Sum out;
-    Starts starts;
-    std::vector<End> stops;
+    Corners corners;
     for (; edges.More(); edges.Next()) {
       const TopoDS_Edge& edge = TopoDS::Edge(edges.Current());
       if (edge.Orientation() != TopAbs_FORWARD && edge.Orientation() != TopAbs_REVERSED) {
@@ -162,28 +166,45 @@ class FaceIntegral {
       const Geom2dAdaptor_Curve curve(on_face, first, last);
       const std::vector<double> ends = breaks(curve);
       out.add(along(curve, ends), sign * turn());
-      if (about_ != nullptr && !BRep_Tool::Degenerated(edge)) {
-        out.add(gap(curve, ends, edge), sign);
-      }
       const TopoDS_Vertex from = TopExp::FirstVertex(edge, Standard_True);
-      if (!starts.IsBound(from)) {
-        starts.Bind(from, {});
+      const TopoDS_Vertex to = TopExp::LastVertex(edge, Standard_True);
+      const gp_Pnt2d start = curve.Value(sign > 0.0 ? first : last);
+      const gp_Pnt2d stop = curve.Value(sign > 0.0 ? last : first);
+      if (about_ != nullptr && !from.IsNull() && !to.IsNull()) {
+        if (BRep_Tool::Degenerated(edge)) {
+          out.add(fan(curve, ends, BRep_Tool::Pnt(from)), sign);
+        } else {
+          const BRepAdaptor_Curve line(edge);
+          const gp_Pnt begin = line.Value(line.FirstParameter()), end = line.Value(line.LastParameter());
+          out.add(gap(curve, ends, line), sign);
+          out.add(triangle(on_surface(start), BRep_Tool::Pnt(from), sign > 0.0 ? begin : end));
+          out.add(triangle(on_surface(stop), sign > 0.0 ? end : begin, BRep_Tool::Pnt(to)));
+        }
       }
-      starts.ChangeFind(from).push_back(curve.Value(sign > 0.0 ? first : last));
-      stops.push_back({TopExp::LastVertex(edge, Standard_True),
-                       curve.Value(sign > 0.0 ? last : first)});
+      for (const TopoDS_Vertex& v : {from, to}) {
+        if (!v.IsNull() && !corners.Contains(v)) {
+          corners.Add(v, {});
+        }
+      }
+      if (!from.IsNull() && !to.IsNull()) {
+        corners.ChangeFromKey(from).starts.push_back(start);
+        corners.ChangeFromKey(to).stops.push_back(stop);
+      }
     }
-    out.add(joins(starts, stops), turn());
+    for (Standard_Integer i = 1; i <= corners.Extent(); ++i) {
+      out.add(jumps(BRep_Tool::Pnt(TopoDS::Vertex(corners.FindKey(i))),
+                    corners.ChangeFromIndex(i)));
+    }
     return out;
   }
 
  private:
-  // Where a boundary curve stops, and where the ones from a vertex start.
-  struct End {
-    TopoDS_Vertex vertex;
-    gp_Pnt2d at;
+  // Where the boundary curves that end at a vertex stop, and those from it start.
+  struct Corner {
+    std::vector<gp_Pnt2d> starts, stops;
   };
-  using Starts = NCollection_DataMap<TopoDS_Shape, std::vector<gp_Pnt2d>, TopTools_ShapeMapHasher>;
+  // (Its order reaches the sum as rounding only, and is the order of the edges.)
+  using Corners = NCollection_IndexedDataMap<TopoDS_Shape, Corner, TopTools_ShapeMapHasher>;
 
   BRepAdaptor_Surface surface_;
   const About* about_;
@@ -346,8 +367,8 @@ class FaceIntegral {
 
   // The flux through the gap between a boundary curve and the curve of its edge: the straight
   // lines from each point p of the one to the point q of the other at the same parameter.
-  Sum gap(const Geom2dAdaptor_Curve& curve, std::vector<double> ends, const TopoDS_Edge& edge) {
-    const BRepAdaptor_Curve line(edge);
+  Sum gap(const Geom2dAdaptor_Curve& curve, std::vector<double> ends,
+          const BRepAdaptor_Curve& line) {
     const double first = curve.FirstParameter(), last = curve.LastParameter();
     const double start = line.FirstParameter();
     const double rate = (line.LastParameter() - start) / (last - first);
@@ -376,36 +397,93 @@ class FaceIntegral {
     });
   }
 
-  // The jumps from where one boundary curve stops to where the next one starts, which the boundary
-  // needs to be closed. Only a small one is a jump: a boundary once round a cylinder stops a whole
-  // turn from its start.
-  Sum joins(Starts& starts, const std::vector<End>& stops) {
-    const double small_inner = 1e-3 * (inner_.back() - inner_.front());
-    const double small_outer = 1e-3 * (outer_.back() - outer_.front());
-    Sum out;
-    for (const End& stop : stops) {
-      std::vector<gp_Pnt2d>* const here = starts.ChangeSeek(stop.vertex);
-      if (here == nullptr) {
-        continue;
-      }
-      auto next = here->end();
-      double least = 1.0;
-      for (auto start = here->begin(); start != here->end(); ++start) {
-        const double far = std::max(std::fabs(inner_of(*start) - inner_of(stop.at)) / small_inner,
-                                    std::fabs(outer_of(*start) - outer_of(stop.at)) / small_outer);
-        if (far < least) {
-          least = far;
-          next = start;
+  gp_Pnt on_surface(const gp_Pnt2d& uv) const { return surface_.Value(uv.X(), uv.Y()); }
+
+  // The flux through the triangle p, q, r.
+  Sum triangle(const gp_Pnt& p, const gp_Pnt& q, const gp_Pnt& r) const {
+    const gp_Vec normal = 0.5 * gp_Vec(p, q).Crossed(gp_Vec(q, r));
+    return {gp_Vec(about_->point, p).Dot(normal) / 3.0, 0.0, 0.0, normal.XYZ()};
+  }
+
+  // The flux through the straight lines from a curve on the surface to the point `q`.
+  Sum fan(const Geom2dAdaptor_Curve& curve, const std::vector<double>& ends, const gp_Pnt& q) {
+    return over_all(ends, [&](double t) {
+      gp_Pnt2d uv;
+      gp_Vec2d d;
+      curve.D1(t, uv, d);
+      gp_Pnt p;
+      gp_Vec du, dv;
+      surface_.D1(uv.X(), uv.Y(), p, du, dv);
+      const gp_Vec dp = d.X() * du + d.Y() * dv;
+      const gp_Vec normal = gp_Vec(p, q).Crossed(0.5 * dp);
+      const gp_Vec arm(about_->point, p);
+      const double size = 1e-2 * p.XYZ().Modulus() * arm.Magnitude() * dp.Magnitude() / 3.0;
+      return Sum{arm.Dot(normal) / 3.0, 0.0, size, normal.XYZ()};
+    });
+  }
+
+  // How far apart two points of the boundary at one vertex are, in parts of the surface's
+  // parameters; infinite where they are a turn of a closed surface apart: a boundary once round a
+  // cylinder stops there from its start, and that is no jump.
+  double apart(const gp_Pnt2d& a, const gp_Pnt2d& b) {
+    double far = 0.0;
+    for (const bool u : {true, false}) {
+      const std::vector<double>& range = u != v_inside_ ? inner_ : outer_;
+      const double jump = std::fabs(u ? a.X() - b.X() : a.Y() - b.Y());
+      const double part = jump / (range.back() - range.front());
+      if (part > 0.25) {
+        double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+        const Handle(Geom_Surface) all = BRep_Tool::Surface(surface_.Face());
+        all->Bounds(u0, u1, v0, v1);
+        const bool closed = u ? all->IsUClosed() || all->IsUPeriodic()
+                              : all->IsVClosed() || all->IsVPeriodic();
+        if (closed && jump > 0.5 * (u ? u1 - u0 : v1 - v0)) {
+          return std::numeric_limits<double>::infinity();
         }
       }
-      if (next == here->end()) {
+      far = std::max(far, part);
+    }
+    return far;
+  }
+
+  // The jumps at the vertex `v` from where one boundary curve stops to where the next one starts,
+  // the nearest two first: straight on the surface, which the boundary needs to be closed, and what
+  // is open between that and the vertex.
+  Sum jumps(const gp_Pnt& v, Corner& at) {
+    Sum out;
+    while (!at.starts.empty() && !at.stops.empty()) {
+      double least = std::numeric_limits<double>::infinity();
+      std::size_t from = 0, to = 0;
+      for (std::size_t i = 0; i < at.stops.size(); ++i) {
+        for (std::size_t j = 0; j < at.starts.size(); ++j) {
+          const double far = apart(at.stops[i], at.starts[j]);
+          if (far < least) {
+            least = far;
+            from = i;
+            to = j;
+          }
+        }
+      }
+      if (!std::isfinite(least)) {
+        break;
+      }
+      const gp_Pnt2d p = at.stops[from], q = at.starts[to];
+      at.stops.erase(at.stops.begin() + from);
+      at.starts.erase(at.starts.begin() + to);
+      const double length = p.Distance(q);
+      if (least <= 1e-9) {  // rounding
+        const double jump = outer_of(q) - outer_of(p);
+        if (jump != 0.0) {
+          const gp_Pnt2d middle(0.5 * (p.XY() + q.XY()));
+          out.add(up_to(inner_of(middle), outer_of(middle)).times(jump), turn());
+        }
         continue;
       }
-      const gp_Pnt2d middle(0.5 * (stop.at.XY() + next->XY()));
-      const double jump = outer_of(*next) - outer_of(stop.at);
-      here->erase(next);
-      if (jump != 0.0) {
-        out.add(up_to(inner_of(middle), outer_of(middle)).times(jump));
+      const Geom2dAdaptor_Curve line(new Geom2d_Line(p, gp_Dir2d(q.XY() - p.XY())), 0.0, length);
+      const std::vector<double> ends = breaks(line);
+      out.add(along(line, ends), turn());
+      if (about_ != nullptr) {
+        out.add(fan(line, ends, v));
       }
     }
     return out;
