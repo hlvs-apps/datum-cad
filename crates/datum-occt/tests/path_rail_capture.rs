@@ -377,3 +377,28 @@ fn a_carriage_of_two_solids_is_held_by_its_tenon_not_by_its_plate() {
         }
     }
 }
+
+#[test]
+fn thin_rods_of_their_own_hold_a_carriage_too() {
+    // Value: protects=a guide of thin rods that are solids of their own is seen even where a single
+    // ray meets each; fails_when=what no neighbouring ray confirms is dropped unasked (a carriage
+    // held all round reads INDETERMINATE); why_new=review of issue #43; seam=none; no_claim=none
+    const RODS: &str = r#"
+struct Seat { d: Length }
+fn wall(x: Length) -> Solid { return move(box(2mm, 20mm, 20mm), x, -10mm, -10mm); }
+fn rod(y: Length, z: Length) -> Solid { return move(box(98.5mm, 0.4mm, 0.4mm), 0.75mm, y - 0.2mm, z - 0.2mm); }
+fn main() {
+    process fdm;
+    let path = point_path([(0mm,0mm,0mm),(100mm,0mm,0mm)],(0,0,1));
+    let track = move(union(wall(0mm), wall(98mm), rod(5.3mm, 0mm), rod(-5.3mm, 0mm), rod(0mm, 5.3mm), rod(0mm, -5.3mm)), 0mm, 0mm, 0mm);
+    let carriage = move(rotate(cylinder(10mm, 6mm, datum_z()), 0, 1, 0, 90deg), 17mm, 0mm, 0mm);
+    let frame = on_path(cylinder(1mm, 1mm, datum_z()), path, 20mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, frame), path, 20mm, 80mm);
+    let demo = assembly(track, carriage);
+    emit demo;
+}
+"#;
+    for (status, detail) in claims(RODS) {
+        assert_eq!(status, Pass, "{detail}");
+    }
+}
