@@ -19,10 +19,11 @@
 //!
 //! The samples start evenly spaced and are refined until no part moves more than
 //! [`MOTION_STEP_MM`] between two neighbours (measured on the corners of its box), at most
-//! [`MAX_SAMPLES`] of them. Along a CLOSED path they start at most 1/16 of a lap apart:
-//! coordinates whole laps apart are one pose, and samples spaced by whole laps would see
-//! nothing move (a range too many laps long for that within the cap is INDETERMINATE,
-//! never a pass). At every sample every ranged joint is checked against its range
+//! [`MAX_SAMPLES`] of them. Along a PATH they start at most 45° of its turning apart
+//! ([`initial_samples`]): a path that turns further can bring the carriage back to where it was
+//! (whole laps of a loop, an open path that traces one circle again and again), and samples a
+//! lap apart would see nothing move (a range that turns too often for that within the cap is
+//! INDETERMINATE, never a pass). At every sample every ranged joint is checked against its range
 //! (`E0777`). A long motion can reach the cap with steps still above [`MOTION_STEP_MM`]: such
 //! an interval is COARSE for a pair one of whose members moves more than the step across it.
 //!
@@ -206,59 +207,106 @@ fn placements_at(
     (ok.then(|| solved.placements.clone()), solved)
 }
 
-/// The fewest starting samples a sweep along a CLOSED path takes per lap
-/// ([`initial_samples`]).
-const LAP_SAMPLES: usize = 16;
+/// The most the frame of a PATH may turn (rad) between two starting samples of a sweep along it
+/// ([`initial_samples`]): an eighth of a whole turn.
+const SAMPLE_TURN: f64 = std::f64::consts::FRAC_PI_4;
 
-/// The evenly spaced samples a sweep of joint `j` over `[lo, hi]` starts from: 17 — and along
-/// a CLOSED path (a `rail_along` on a loop) at most a [`LAP_SAMPLES`]th of a lap apart.
-/// Coordinates a whole number of laps apart are the SAME pose: 17 samples a whole number of
-/// laps apart (a range of exactly 16 laps) would see nothing move between any two, the
-/// samples would never be refined and every pair would be skipped as never moving. With the
-/// why when that spacing needs more than [`MAX_SAMPLES`] samples: the samples are then
+/// The samples a sweep of joint `j` over `[lo, hi]` (in either order) starts from: 17 evenly
+/// spaced — and along a path (a `rail_along`) as many more, spread by its turning, as it takes
+/// for its frame to TURN THROUGH at most [`SAMPLE_TURN`] between two ([`Rail::turning`]: every
+/// bend and bank on the way, whether or not the frame comes back).
+///
+/// A path can bring its carriage back to where it was: whole laps of a loop, an open path that
+/// traces one circle again and again. Samples one such stretch apart would see nothing move,
+/// would never be refined and every pair would be skipped as never moving. To come back it must
+/// turn: over a stretch that turns less than `SAMPLE_TURN` the tangent stays within that angle
+/// of its start, so the frame gets at least `cos` of it of the way along (0.7 of the coordinate's
+/// travel) — two such samples always show the motion between them. Every other joint moves
+/// evenly with its coordinate (a pivot's range is at most one turn: 16 samples a turn).
+///
+/// With the why when that needs more than [`MAX_SAMPLES`] samples: the samples are then
 /// [`MAX_SAMPLES`] even ones and the sweep cannot be certified on them (the caller leaves it
 /// INDETERMINATE, never a pass).
+///
+/// [`Rail::turning`]: crate::path_frame::Rail::turning
 fn initial_samples(design: &Design, j: usize, (lo, hi): (f64, f64)) -> (Vec<f64>, Option<String>) {
     let even = |intervals: usize| -> Vec<f64> {
         (0..=intervals)
             .map(|i| lo + (hi - lo) * i as f64 / intervals as f64)
             .collect()
     };
-    let lap = match design.mech_joints.get(j).map(|m| m.kind) {
-        Some(MechKind::PathRail { rail }) => design
-            .path_rails
-            .get(rail)
-            .filter(|r| r.closed())
-            .map(|r| r.length()),
+    let start = even(16);
+    let spec = match design.mech_joints.get(j).map(|m| m.kind) {
+        Some(MechKind::PathRail { rail }) => design.path_rails.get(rail),
         _ => None,
     };
-    let Some(lap) = lap.filter(|l| l.is_finite() && *l > 0.0) else {
-        return (even(16), None);
+    let Some(spec) = spec else {
+        return (start, None);
     };
-    let need = ((hi - lo).abs() * LAP_SAMPLES as f64 / lap - 1e-9).ceil();
+    let turning = |a: f64, b: f64| {
+        spec.frames
+            .0
+            .turning(spec.shown(a), spec.shown(b))
+            .unwrap_or(f64::INFINITY)
+    };
+    // How many pieces each starting interval is cut into.
+    let pieces: Vec<f64> = start
+        .windows(2)
+        .map(|w| (turning(w[0], w[1]) / SAMPLE_TURN - 1e-9).ceil().max(1.0))
+        .collect();
+    let need = pieces.iter().sum::<f64>();
     if !need.is_finite() || need >= MAX_SAMPLES as f64 {
-        let shown = |v: f64| crate::mechanism::shown_value(design, j, v);
         return (
             even(MAX_SAMPLES - 1),
             Some(format!(
-                "the travel from s = {:.4}mm to {:.4}mm runs {:.2} laps of its closed path \
-                 ({lap:.4}mm a lap): samples at most 1/{LAP_SAMPLES} of a lap apart would \
-                 take more than {MAX_SAMPLES}, and poses whole laps apart look alike, so the \
-                 motion between the samples is not resolved; left indeterminate, not \
-                 reported clear",
-                shown(lo),
-                shown(hi),
-                (hi - lo).abs() / lap
+                "the path from s = {:.4}mm to {:.4}mm turns through {:.2} whole turns: samples at \
+                 most {:.0}° of its turning apart would take more than {MAX_SAMPLES}, and a path \
+                 that turns further can come back to one pose between two samples, so the motion \
+                 between the samples is not resolved; left indeterminate, not reported clear",
+                spec.shown(lo),
+                spec.shown(hi),
+                turning(lo, hi) / std::f64::consts::TAU,
+                SAMPLE_TURN.to_degrees(),
             )),
         );
     }
-    (even(16.max(need as usize)), None)
+    let mut out = vec![lo];
+    for (w, n) in start.windows(2).zip(&pieces) {
+        let whole = turning(w[0], w[1]);
+        for k in 1..*n as usize {
+            // Where the frame has turned through `k / n` of the interval's turning.
+            let want = whole * k as f64 / n;
+            let (mut a, mut b) = (w[0], w[1]);
+            for _ in 0..60 {
+                let m = 0.5 * (a + b);
+                if turning(w[0], m) < want {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+            out.push(b);
+        }
+        out.push(w[1]);
+    }
+    (out, None)
 }
 
 /// A sweep whose samples cannot resolve its motion ([`initial_samples`]' why): every passing
 /// pair is left INDETERMINATE, and so is the driving joint's own pair when no pair of the
-/// sweep was measured (samples a lap apart may see it never move).
+/// sweep was measured (samples that see one pose may see it never move). Only where the
+/// assembly HOLDS the joint: in another one (the joint of a second emitted assembly) driving it
+/// moves nothing.
 fn undersampled_sweep(design: &Design, graph: &AssemblyGraph, sweep: &mut Sweep, why: &str) {
+    let Some(edge) = graph.edges.iter().find(|e| {
+        design
+            .connectors
+            .get(e.connector)
+            .and_then(|c| c.kind.mech_joint())
+            == Some(sweep.joint)
+    }) else {
+        return;
+    };
     for p in sweep.pairs.iter_mut().filter(|p| p.status == Status::Pass) {
         p.status = Status::Indeterminate;
         p.certified = false;
@@ -267,20 +315,9 @@ fn undersampled_sweep(design: &Design, graph: &AssemblyGraph, sweep: &mut Sweep,
     if !sweep.pairs.is_empty() {
         return;
     }
-    let (a, b) = graph
-        .edges
-        .iter()
-        .find(|e| {
-            design
-                .connectors
-                .get(e.connector)
-                .and_then(|c| c.kind.mech_joint())
-                == Some(sweep.joint)
-        })
-        .map_or((0, 0), |e| (e.a.min(e.b), e.a.max(e.b)));
     sweep.pairs.push(PairMotion {
-        a,
-        b,
+        a: edge.a.min(edge.b),
+        b: edge.a.max(edge.b),
         status: Status::Indeterminate,
         certified: false,
         min_separation: None,
@@ -860,7 +897,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 settled_pose(design, actual, graph, base_solved, finished, overrides)
             };
             let t_sub = crate::profile::Stamp::now();
-            // (Along a closed path at most 1/16 of a lap apart: whole laps are one pose.)
+            // (Along a path as many more as its turning asks for: whole laps are one pose.)
             let (mut qs, undersampled) = initial_samples(design, j, (lo, hi));
             let initial_poses: Vec<_> = {
                 use rayon::prelude::*;
@@ -1082,8 +1119,8 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     &|_, _| true,
                 );
             }
-            // Samples too far apart along a closed path to resolve its laps: no pair passes on
-            // them, and the joint's own pair is never left out as unmoving.
+            // Samples too far apart along a path to resolve its turns: no pair passes on them,
+            // and the joint's own pair is never left out as unmoving.
             if let Some(why) = &undersampled {
                 undersampled_sweep(design, graph, &mut sweep, why);
             }
@@ -4567,6 +4604,79 @@ fn main() {
         let mut poses: Vec<f64> = qs.clone();
         refine(&mut qs, &mut poses, &|q| q, &|a, b| (b - a).abs() * 10.0);
         assert_eq!(qs.len(), 65, "1/16 of 10 mm halved twice: 0.625 → 0.156 mm");
+    }
+
+    /// A pin on a path (`PATH`), its range `RANGE` (`lo, hi, at`).
+    const ON_A_PATH: &str = r#"
+struct Seat { d: Length }
+fn turn(i: Count) -> (Length, Length, Length) {
+    return (60mm * cos(i * 3.75deg), 60mm * sin(i * 3.75deg), 0mm);
+}
+fn main() {
+    process fdm;
+    let ring = closed_point_path([turn(i) for i in 0..96], (0, 0, 1));
+    let lap = path_length(ring);
+    let path = PATH;
+    let track = box(10mm, 10mm, 10mm);
+    let pin = on_path(cylinder(4mm, 1mm, datum_z()), path, 0.25 * lap);
+    let frame = on_path(cylinder(0.5mm, 0.5mm, datum_z()), path, 0.25 * lap);
+    rail_along(track, provide(pin.rail, Seat { d: 4mm }, frame), path, RANGE);
+    let demo = assembly(track, pin);
+    emit demo;
+}
+"#;
+
+    // Value: protects=two neighbouring starting samples of a sweep along a path always show the
+    // motion between them: the frame gets at least cos 45 deg of the coordinate's travel along,
+    // whatever makes the path come back to where it was; fails_when=they are spread by the range
+    // alone or by whole laps of a CLOSED path only (an open path tracing one circle again and
+    // again puts them on one pose), a straight path or one lap takes more than the 17 it always
+    // took, or a range that turns too often for the cap is not said to be unresolved;
+    // why_new=the spacing asked whether the path is closed; seam=initial_samples;
+    // no_claim=what the sweep then measures
+    #[test]
+    fn the_starting_samples_along_a_path_never_land_on_one_pose() {
+        const OPEN: &str = "point_path([turn(i) for i in 0..5953], (0, 0, 1))";
+        const LINE: &str =
+            "point_path([(0mm, 0mm, 0mm), (50mm, 0mm, 0mm), (400mm, 0mm, 0mm)], (0, 0, 1))";
+        for (path, range, count) in [
+            // 16 laps of an open path that traces the circle 62 times (128 eighths of a turn).
+            (OPEN, "1.25 * lap, 17.25 * lap, 1.25 * lap", Some(129)),
+            // ... a stretch inside one lap, and too many laps for the cap.
+            (OPEN, "1.25 * lap, 2.0 * lap, 1.25 * lap", Some(17)),
+            (OPEN, "1.25 * lap, 61.25 * lap, 1.25 * lap", None),
+            ("ring", "0mm, lap, 0mm", Some(17)),
+            ("ring", "0mm, 16.0 * lap, 0mm", Some(129)),
+            ("ring", "0mm, 100000000000000000000mm, 0mm", None),
+            (LINE, "0mm, 400mm, 0mm", Some(17)),
+        ] {
+            let d = design_of(&ON_A_PATH.replace("PATH", path).replace("RANGE", range));
+            let (lo, hi) = d.mech_joints[0].range.expect("a range");
+            for (a, b) in [(lo, hi), (hi, lo)] {
+                let (qs, why) = initial_samples(&d, 0, (a, b));
+                assert!(qs.len() <= MAX_SAMPLES);
+                let Some(count) = count else {
+                    let why = why.expect("not resolved");
+                    assert!(why.contains("the motion between the samples is not resolved"));
+                    continue;
+                };
+                assert!(why.is_none(), "{range}: {why:?}");
+                assert_eq!(qs.len(), count, "{range}");
+                assert!((qs[0] - a).abs() < 1e-9 && (qs[count - 1] - b).abs() < 1e-9);
+                let rail = &d.path_rails[0];
+                for w in qs.windows(2) {
+                    let (p, q) = (rail.motion(w[0]).trans, rail.motion(w[1]).trans);
+                    let chord = (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
+                    assert!((w[1] - w[0]) * (b - a) > 0.0);
+                    assert!(
+                        chord >= 0.7 * (w[1] - w[0]).abs(),
+                        "{range}: {} .. {} moves only {chord}",
+                        w[0],
+                        w[1]
+                    );
+                }
+            }
+        }
     }
 
     // Value: protects=only the free pivots no sweep turns are listed as unchecked; fails_when=unswept_free lists every unranged pivot, including the loop's pivots the swept crank drives; why_new=no test read unswept_free; seam=none; no_claim=does not check the CLI note text

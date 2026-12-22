@@ -3462,9 +3462,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
   rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its
-  contacts and samples are reported as `s`. Along a closed path the samples start at most 1/16 of
-  a lap apart (positions whole laps apart are the same pose); a range too many laps long for that
-  within 400 samples is INDETERMINATE.
+  contacts and samples are reported as `s`. The samples start at most 45° of the path's turning
+  apart (every bend and bank on the way added up): a path that turns further can bring the
+  carriage back to one pose between two samples — whole laps of a loop, or an open path that
+  traces one circle again and again. A range that turns too often for that within 400 samples is
+  INDETERMINATE.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
   carriage whose only connector left is its `rail_along` (what it carries is out first) is

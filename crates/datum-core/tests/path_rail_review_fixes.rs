@@ -11,6 +11,7 @@
 //!   `E0526` at the `rack_drive`, never skipped silently.
 
 use datum_core::diag::Diagnostic;
+use datum_core::discharge::Status;
 use datum_core::pipeline::compile;
 
 fn program(body: &str) -> String {
@@ -261,4 +262,94 @@ fn a_drive_split_across_assemblies_is_e0526_not_skipped() {
         "{}",
         d.message
     );
+}
+
+/// A carriage (a pin) on a ring (r 60 mm), its path `PATH` traced through 96 points a lap, its
+/// range `LO` .. `HI`; `lap` is one lap of the ring. What `main` emits: `EMIT`.
+const RING: &str = r#"
+struct Seat { d: Length }
+fn turn(i: Count) -> (Length, Length, Length) {
+    return (60mm * cos(i * 3.75deg), 60mm * sin(i * 3.75deg), 0mm);
+}
+fn main() {
+    process fdm;
+    let ring = closed_point_path([turn(i) for i in 0..96], (0, 0, 1));
+    let lap = path_length(ring);
+    let path = PATH;
+    let track = sweep(rect_profile(14mm, 8mm), ring);
+    let carriage = on_path(move(cylinder(4mm, 1mm, datum_z()), 0mm, 8mm, 0mm), path, LO);
+    let frame = on_path(cylinder(0.5mm, 0.5mm, datum_z()), path, LO);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, frame), path, LO, HI, LO);
+    let lid = move(box(10mm, 10mm, 2mm), 0mm, 0mm, 40mm);
+    EMIT
+}
+"#;
+
+/// The program's design for each `emit`, in order.
+fn ring(path: &str, lo: &str, hi: &str, emit: &str) -> Vec<datum_core::ir::Design> {
+    let src = RING
+        .replace("PATH", path)
+        .replace("LO", lo)
+        .replace("HI", hi)
+        .replace("EMIT", emit);
+    let r = compile(&src);
+    assert!(r.accepted(), "{:#?}", r.diagnostics);
+    let d = r.design.expect("design");
+    r.emits
+        .iter()
+        .map(|e| d.scoped_to(e.shape.expect("a shape")))
+        .collect()
+}
+
+/// The motion check of an assembly without the kernel: the stub boxes nothing, so a pair seen
+/// to move reads INDETERMINATE and one taken for still is left out.
+fn motion(d: &datum_core::ir::Design) -> datum_core::motion_check::MotionReport {
+    let graph = datum_core::assembly::build_graph(d);
+    datum_core::motion_check::check_motion(d, &graph, &mut datum_core::geom::StubBackend::new())
+}
+
+#[test]
+fn an_open_path_that_repeats_its_own_geometry_is_still_seen_to_move() {
+    // Value: protects=a carriage that runs whole laps over one stretch of space between two
+    // samples is never taken for one that stands still, whatever makes the path come back to
+    // where it was; fails_when=the starting samples are spread by the range alone (or only by
+    // whole laps of a CLOSED path): on an open path tracing one circle 18 times, a range of 16
+    // laps puts all 17 on one pose, the pair is skipped as never moving and the sweep reads
+    // PASS with nothing measured; why_new=the sample spacing asked whether the path is closed;
+    // seam=none (the stub boxes nothing, so a pair seen to move reads INDETERMINATE);
+    // no_claim=the collision such a sweep finds (datum-occt's path_rail_fixes)
+    let open = |laps: usize| {
+        format!(
+            "point_path([turn(i) for i in 0..{}], (0, 0, 1))",
+            96 * laps + 1
+        )
+    };
+    let emit = "let demo = assembly(track, carriage); emit demo;";
+    let report = motion(&ring(&open(18), "1.25 * lap", "17.25 * lap", emit)[0]);
+    assert_eq!(report.sweeps.len(), 1);
+    assert_eq!(report.sweeps[0].pairs.len(), 1, "{report:#?}");
+    assert_eq!(report.status(), Status::Indeterminate, "{report:#?}");
+    // One lap of the closed ring starts from the 17 samples it always did.
+    let report = motion(&ring("ring", "0mm", "lap", emit)[0]);
+    assert_eq!(report.sweeps[0].samples, 17, "{report:#?}");
+}
+
+#[test]
+fn only_an_assembly_that_holds_the_joint_is_told_its_sweep_is_not_resolved() {
+    // Value: protects=an emitted assembly is judged on its own joints; fails_when=a range too
+    // many laps long for the sweep's samples puts an INDETERMINATE pair (#0 / #0) on every
+    // emitted assembly, one without the joint too, and that one cannot pass; why_new=the
+    // undersampled sweep fell back to members 0 and 0 when no edge held the joint; seam=none
+    let d = ring(
+        "ring",
+        "0mm",
+        "5000.0 * lap",
+        "nest(provide(track.top, Seat { d: 4mm }, move(cylinder(4mm, 1mm, datum_z()), 0mm, 0mm, 4mm)), \
+         provide(lid.foot, Seat { d: 4mm }, move(cylinder(4mm, 1mm, datum_z()), 0mm, 0mm, 40mm)));\n    \
+         emit assembly(track, carriage); emit assembly(track, lid);",
+    );
+    let whole = motion(&d[0]);
+    assert_eq!(whole.status(), Status::Indeterminate, "{whole:#?}");
+    let other = motion(&d[1]);
+    assert_eq!(other.status(), Status::Pass, "{other:#?}");
 }
