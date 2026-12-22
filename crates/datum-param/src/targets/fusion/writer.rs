@@ -64,7 +64,7 @@ pub fn capabilities() -> Capabilities {
             row(C::Sketch, Partial("base / offset / angled planes and the plane normal to a path start; lines, three-point arcs, circles, ellipses (major-axis order checked), rectangles, polygons fully dimensioned; a spline path runs through FIXED points"), true),
             row(C::Extrude, Parametric, true),
             row(C::Revolve, Parametric, true),
-            row(C::Sweep, Partial("along a line / arc chain (parametric) or a spline (fixed points)"), true),
+            row(C::Sweep, Partial("along a line or an arc (parametric), a chain of several (parametric; checked by kernel replay, not yet run in Fusion) or a spline (fixed points)"), true),
             row(C::Loft, Parametric, true),
             row(C::Primitive, Parametric, true),
             row(C::Fillet, Partial("edges picked by key once, on the default geometry; Fusion's topology naming carries them"), true),
@@ -746,9 +746,12 @@ impl<'m> Writer<'m> {
                         self.line(&format!(
                             "const k{ci}_{fi} = chain({fv}, {st}, {sg}, false);"
                         ));
-                        self.line(&format!(
-                            "const pa{ci}_{fi} = {cv}.features.createPath(k{ci}_{fi}[0]);"
-                        ));
+                        // Several curves: exactly these, in order (no chain Fusion looks for).
+                        self.line(&if segments.len() > 1 {
+                            format!("const pa{ci}_{fi} = pathOf({cv}, k{ci}_{fi});")
+                        } else {
+                            format!("const pa{ci}_{fi} = {cv}.features.createPath(k{ci}_{fi}[0]);")
+                        });
                         let p = f3.point(self.val(start.u), self.val(start.v));
                         self.path_start.insert((ci, fi), p);
                     }
