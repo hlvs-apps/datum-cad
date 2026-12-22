@@ -3005,6 +3005,19 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// Every pair of closed bodies in `h` that share volume, which [`Self::volume`] of `h`
+    /// therefore counts more than once: as [`Self::interference_within`], but however little
+    /// they share, and with the closed surfaces of one mesh as bodies of their own. An error
+    /// where that volume is no sum over bodies (a mesh whose surface faces inwards and is no
+    /// cavity). The default errors: a backend that cannot tell must not pass for one whose
+    /// solids are apart.
+    fn volume_overlaps(&mut self, _h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        Err(GeometryError::new(
+            "this backend does not measure what the solids of a shape share (volume_overlaps \
+             unimplemented)",
+        ))
+    }
+
     /// Export shape `h` to an STL file at `path`, meshing with the given linear
     /// deflection (mm) — smaller is finer. Returns the number of triangles
     /// written when the backend can cheaply report it, else `0`.
@@ -6588,11 +6601,14 @@ fn positive_geom(value: f64, what: &str) -> GeometryResult<()> {
     }
 }
 
-/// One overlapping pair of solids found by [`GeometryBackend::interference_within`].
+/// One overlapping pair of solids found by [`GeometryBackend::interference_within`] or
+/// [`GeometryBackend::volume_overlaps`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SolidOverlap {
     /// The common's volume (mm³).
     pub volume: f64,
+    /// How far that volume may be off (mm³).
+    pub error: f64,
     /// The common's centre of mass (mm).
     pub at: [f64; 3],
     /// The first solid's compound path (child indices from the measured shape).

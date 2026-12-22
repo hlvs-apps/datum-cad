@@ -523,6 +523,7 @@ mod ffi {
         ) -> Result<Vec<usize>>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn interference_within(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
+        fn volume_overlaps(self: &OcctCtx, h: usize) -> Result<Vec<f64>>;
         fn compound_children(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
         fn write_step_named(
             self: Pin<&mut OcctCtx>,
@@ -2474,6 +2475,39 @@ fn decode_cones(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::ConicalSp
         .collect()
 }
 
+/// The shim's flat `interference_within` / `volume_overlaps` list as pairs.
+fn decode_overlaps(flat: &[f64]) -> GeometryResult<Vec<SolidOverlap>> {
+    let bad = || GeometryError::new("interference: malformed pair list from the kernel");
+    let mut out = Vec::new();
+    let mut i = 0;
+    let next = |i: &mut usize| -> GeometryResult<f64> {
+        let v = *flat.get(*i).ok_or_else(bad)?;
+        *i += 1;
+        Ok(v)
+    };
+    while i < flat.len() {
+        let volume = next(&mut i)?;
+        let error = next(&mut i)?;
+        let at = [next(&mut i)?, next(&mut i)?, next(&mut i)?];
+        let mut paths: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        for p in &mut paths {
+            let n = next(&mut i)? as usize;
+            for _ in 0..n {
+                p.push(next(&mut i)? as u32);
+            }
+        }
+        let [a, b] = paths;
+        out.push(SolidOverlap {
+            volume,
+            error,
+            at,
+            a,
+            b,
+        });
+    }
+    Ok(out)
+}
+
 /// Map a `measure_mate` shim exception to a [`GeometryError`], extracting the E-code the
 /// shim encoded as a leading `E0450:` / `E0451:` / `E0448:` tag (zero-match / ambiguous /
 /// STL-no-analytic-feature). The lowerer surfaces the carried code as the localized
@@ -4004,28 +4038,11 @@ impl GeometryBackend for OcctBackend {
 
     fn interference_within(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
         let flat = self.ctx.pin_mut().interference_within(h.0).map_err(err)?;
-        let bad = || GeometryError::new("interference: malformed pair list from the kernel");
-        let mut out = Vec::new();
-        let mut i = 0;
-        let next = |i: &mut usize| -> GeometryResult<f64> {
-            let v = *flat.get(*i).ok_or_else(bad)?;
-            *i += 1;
-            Ok(v)
-        };
-        while i < flat.len() {
-            let volume = next(&mut i)?;
-            let at = [next(&mut i)?, next(&mut i)?, next(&mut i)?];
-            let mut paths: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
-            for p in &mut paths {
-                let n = next(&mut i)? as usize;
-                for _ in 0..n {
-                    p.push(next(&mut i)? as u32);
-                }
-            }
-            let [a, b] = paths;
-            out.push(SolidOverlap { volume, at, a, b });
-        }
-        Ok(out)
+        decode_overlaps(&flat)
+    }
+
+    fn volume_overlaps(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        decode_overlaps(&self.ctx.volume_overlaps(h.0).map_err(err)?)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {

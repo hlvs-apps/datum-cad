@@ -49,9 +49,9 @@ use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
     lower_with_placements, lower_with_placements_with_warnings, placement_of, FemBound,
     FemIndeterminate, FemInvalid, FemOutcome, FemRegionKind, FemReport, FemStressMode,
-    GeometryBackend, Handle, Placements,
+    GeometryBackend, Handle, Placements, SolidOverlap,
 };
-use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate};
+use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate, ShapeId};
 use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
@@ -340,7 +340,7 @@ pub fn discharge_with(
         std::collections::BTreeMap::new();
     let fem_names = crate::fem_run::fem_run_names(design, &[]);
     let resolver = design.manufacturing_resolver();
-    let mut volumes = VolumeMemo::new();
+    let mut volumes = VolumeMemo::new(design, &opts.roots);
     let mut results = Vec::with_capacity(design.obligations.len());
     for (i, obligation) in design.obligations.iter().enumerate() {
         if is_spring_metric(obligation) {
@@ -2704,7 +2704,7 @@ fn measured_obligation(
     }
 }
 
-/// How many overlapping pairs a failing `interference(x)` report lists.
+/// How many overlapping pairs a report lists.
 const WITHIN_PAIRS_LISTED: usize = 5;
 
 /// Discharge `interference(x) <op> threshold`: the volume the solids of `x` share pair by
@@ -2746,47 +2746,7 @@ fn within_result(
     let mut status = evaluate_predicate(measured, pred);
     let mut detail = verdict_detail(status, measured, pred);
     if !pairs.is_empty() {
-        let name = |path: &[u32]| match tree {
-            Some(t) => t.path_name(path),
-            None => format!(
-                "solid {}",
-                path.iter()
-                    .map(|i| (i + 1).to_string())
-                    .collect::<Vec<_>>()
-                    .join(".")
-            ),
-        };
-        let mut order: Vec<usize> = (0..pairs.len()).collect();
-        // Largest first; ties keep the kernel's (deterministic) pair order.
-        order.sort_by(|&i, &j| pairs[j].volume.total_cmp(&pairs[i].volume).then(i.cmp(&j)));
-        let listed: Vec<String> = order
-            .iter()
-            .take(WITHIN_PAIRS_LISTED)
-            .map(|&i| {
-                let p = &pairs[i];
-                format!(
-                    "{} <-> {}: {}mm³ at ({}, {}, {})",
-                    name(&p.a),
-                    name(&p.b),
-                    trim(p.volume),
-                    trim(p.at[0]),
-                    trim(p.at[1]),
-                    trim(p.at[2])
-                )
-            })
-            .collect();
-        let more = pairs.len().saturating_sub(WITHIN_PAIRS_LISTED);
-        detail = format!(
-            "{detail}; {} overlapping pair{}: {}{}",
-            pairs.len(),
-            if pairs.len() == 1 { "" } else { "s" },
-            listed.join("; "),
-            if more > 0 {
-                format!("; and {more} more")
-            } else {
-                String::new()
-            }
-        );
+        detail = format!("{detail}; {}", pairs_text(pairs, tree));
     }
     if let (Status::Pass, Some(why)) = (status, unproven) {
         status = Status::Indeterminate;
@@ -2803,6 +2763,52 @@ fn within_result(
         span: pred.span,
         code: None,
     }
+}
+
+/// The overlapping `pairs` in words, the largest ones by name (`tree`, or numbered without it)
+/// and place.
+fn pairs_text(pairs: &[SolidOverlap], tree: Option<&crate::step_names::NamedNode>) -> String {
+    let name = |path: &[u32]| match tree {
+        Some(t) => t.path_name(path),
+        None => format!(
+            "solid {}",
+            path.iter()
+                .map(|i| (i + 1).to_string())
+                .collect::<Vec<_>>()
+                .join(".")
+        ),
+    };
+    let mut order: Vec<usize> = (0..pairs.len()).collect();
+    // Largest first; ties keep the kernel's (deterministic) pair order.
+    order.sort_by(|&i, &j| pairs[j].volume.total_cmp(&pairs[i].volume).then(i.cmp(&j)));
+    let listed: Vec<String> = order
+        .iter()
+        .take(WITHIN_PAIRS_LISTED)
+        .map(|&i| {
+            let p = &pairs[i];
+            format!(
+                "{} <-> {}: {}mm³ at ({}, {}, {})",
+                name(&p.a),
+                name(&p.b),
+                trim(p.volume),
+                trim(p.at[0]),
+                trim(p.at[1]),
+                trim(p.at[2])
+            )
+        })
+        .collect();
+    let more = pairs.len().saturating_sub(WITHIN_PAIRS_LISTED);
+    format!(
+        "{} overlapping pair{}: {}{}",
+        pairs.len(),
+        if pairs.len() == 1 { "" } else { "s" },
+        listed.join("; "),
+        if more > 0 {
+            format!("; and {more} more")
+        } else {
+            String::new()
+        }
+    )
 }
 
 /// Run the metric's backend measurement, mapping a [`crate::geom::GeometryError`]
@@ -2848,73 +2854,291 @@ fn measure(
 /// in tonnes is far below the absolute [`NEAR_BOUNDARY_EPSILON`].
 pub const PHYSICAL_RELATIVE_EPSILON: f64 = 1e-6;
 
-/// The kernel volumes already measured in one discharge, by CANONICAL shape
-/// ([`crate::joint::Canon`]): structurally identical parts (80 identical chain links)
-/// are lowered and measured once. Deterministic (a `BTreeMap`).
+/// The volume of one leaf member as the kernel adds it up, solid by solid, and what those
+/// solids share with each other (it counts that once per solid).
+#[derive(Clone)]
+struct LeafVolume {
+    sum: f64,
+    error: f64,
+    shared: Vec<SolidOverlap>,
+}
+
+/// What one discharge has measured for its physical properties, each once. Deterministic
+/// (`BTreeMap`s).
 struct VolumeMemo {
-    canon: Option<crate::joint::Canon>,
-    by_canon: std::collections::BTreeMap<usize, Result<f64, String>>,
+    /// The emitted deliverables: where they place the members of a `union`, they are measured.
+    roots: Vec<ShapeId>,
+    /// The content of every shape: structurally identical leaves (80 identical chain links)
+    /// are measured once. `None` for one that holds members a connector may have moved, which
+    /// is measured by itself.
+    digests: Option<Vec<Option<crate::geom::memo::GeomDigest>>>,
+    leaves: std::collections::BTreeMap<
+        Result<crate::geom::memo::GeomDigest, ShapeId>,
+        Result<LeafVolume, String>,
+    >,
+    /// What the members of its `union`s share, by the part measured, in each arrangement.
+    between: std::collections::BTreeMap<ShapeId, Result<Vec<Vec<SolidOverlap>>, String>>,
 }
 
 impl VolumeMemo {
-    fn new() -> Self {
+    fn new(design: &Design, roots: &[ShapeId]) -> Self {
         VolumeMemo {
-            canon: None,
-            by_canon: std::collections::BTreeMap::new(),
+            roots: if roots.is_empty() {
+                crate::history::assembly_root(design).into_iter().collect()
+            } else {
+                roots.to_vec()
+            },
+            digests: None,
+            leaves: std::collections::BTreeMap::new(),
+            between: std::collections::BTreeMap::new(),
         }
     }
 
-    /// The exact kernel volume (mm³) of `shape`, lowered on its own (a volume does not
-    /// depend on the placement). An open surface has none.
-    fn volume(
+    /// The exact kernel volume (mm³) of the leaf member `shape`, lowered on its own (a volume
+    /// does not depend on the placement). An open surface has none.
+    fn leaf(
         &mut self,
         design: &Design,
         backend: &mut impl GeometryBackend,
-        shape: crate::ir::ShapeId,
-    ) -> Result<f64, String> {
-        let canon = self
-            .canon
-            .get_or_insert_with(|| crate::joint::Canon::new(design));
-        let key = canon.id(shape);
-        if let Some(hit) = key.and_then(|k| self.by_canon.get(&k)) {
+        shape: ShapeId,
+    ) -> Result<LeafVolume, String> {
+        let digests = self
+            .digests
+            .get_or_insert_with(|| crate::geom::part_measurement_digests(design));
+        let key = digests.get(shape.0).copied().flatten().ok_or(shape);
+        if let Some(hit) = self.leaves.get(&key) {
             return hit.clone();
         }
-        let measured = match crate::geom::lower_shape_to(design, backend, shape) {
-            Ok((h, _)) => match backend.has_open_surface(h) {
-                Ok(false) => match (backend.volume(h), backend.volume_error(h)) {
-                    (Ok(v), Ok(off)) if off <= PHYSICAL_RELATIVE_EPSILON * v => Ok(v),
-                    (Ok(_), Ok(_)) => Err("it could not be measured closely enough".to_string()),
-                    (Err(e), _) | (_, Err(e)) => Err(e.message),
-                },
-                Ok(true) => Err(
-                    "it has an open surface (a sheet, or a mesh with a hole), which \
-                                 encloses no volume"
-                        .to_string(),
-                ),
-                Err(e) => Err(e.message),
-            },
-            Err(diags) => Err(diags
-                .first()
-                .map(|d| d.message.clone())
-                .unwrap_or_else(|| "the part could not be built".to_string())),
-        };
-        let measured = match measured {
-            Ok(v) if v.is_finite() && v >= 0.0 => Ok(v),
-            Ok(v) => Err(format!("the kernel reported a volume of {v}")),
-            Err(e) => Err(e),
-        };
-        if let Some(k) = key {
-            self.by_canon.insert(k, measured.clone());
-        }
+        let measured = measure_leaf(design, backend, shape);
+        self.leaves.insert(key, measured.clone());
         measured
     }
+
+    /// What the `leaves` ([`crate::assembly::leaf_members`]) of `part` share with each other
+    /// where they are members of one `union`: such a union is ONE part. The members of an
+    /// `assembly` are parts of their own: each keeps its whole volume, and whether they collide
+    /// is what `interference` and the collision check answer. The pairs' paths start with the
+    /// index of the leaf. One list, or one for each way in which the emitted deliverables place
+    /// those members to each other.
+    fn between_leaves(
+        &mut self,
+        design: &Design,
+        backend: &mut impl GeometryBackend,
+        part: ShapeId,
+        leaves: &[ShapeId],
+    ) -> Result<Vec<Vec<SolidOverlap>>, String> {
+        if let Some(hit) = self.between.get(&part) {
+            return hit.clone();
+        }
+        let measured = measure_between_leaves(design, backend, &self.roots, part, leaves);
+        self.between.insert(part, measured.clone());
+        measured
+    }
+}
+
+fn measure_leaf(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    shape: ShapeId,
+) -> Result<LeafVolume, String> {
+    let (h, _) = crate::geom::lower_shape_to(design, backend, shape).map_err(first_message)?;
+    let kernel = |e: crate::geom::GeometryError| e.message;
+    if backend.has_open_surface(h).map_err(kernel)? {
+        return Err(
+            "it has an open surface (a sheet, or a mesh with a hole), which encloses no volume"
+                .to_string(),
+        );
+    }
+    let sum = backend.volume(h).map_err(kernel)?;
+    let error = backend.volume_error(h).map_err(kernel)?;
+    if !(sum.is_finite() && sum >= 0.0) {
+        return Err(format!("the kernel reported a volume of {sum}"));
+    }
+    if error.is_nan() || error > PHYSICAL_RELATIVE_EPSILON * sum {
+        return Err("it could not be measured closely enough".to_string());
+    }
+    let shared = backend.volume_overlaps(h).map_err(kernel)?;
+    Ok(LeafVolume { sum, error, shared })
+}
+
+fn measure_between_leaves(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    roots: &[ShapeId],
+    part: ShapeId,
+    leaves: &[ShapeId],
+) -> Result<Vec<Vec<SolidOverlap>>, String> {
+    use crate::assembly::{leaf_members, Transform};
+    // The unions below the part's assemblies, each as the indices of its leaves.
+    let mut unions: Vec<Vec<usize>> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut open = vec![part];
+    while let Some(id) = open.pop() {
+        let Some(shape) = design.shapes.get(id.0).filter(|_| seen.insert(id)) else {
+            continue;
+        };
+        if !matches!(shape.kind, crate::ir::ShapeKind::Union) {
+            continue;
+        }
+        if design.manufacturing.assemblies.contains(&id) {
+            open.extend(&shape.inputs);
+            continue;
+        }
+        let members = leaf_members(design, id);
+        if members.len() > 1 {
+            unions.push(
+                members
+                    .iter()
+                    .filter_map(|m| leaves.iter().position(|l| l == m))
+                    .collect(),
+            );
+        }
+    }
+    if unions.is_empty() {
+        return Ok(vec![Vec::new()]);
+    }
+    // Connectors may place the members (a `union` of the screws of a machine): they stand to
+    // each other as in the deliverables that hold them, and as the part itself places them when
+    // it is a deliverable or in none.
+    let mut places: Vec<ShapeId> = roots
+        .iter()
+        .copied()
+        .filter(|&r| leaf_members(design, r).iter().any(|m| leaves.contains(m)))
+        .collect();
+    if places.is_empty() || places.contains(&part) {
+        places = vec![part];
+    }
+    let mut arrangements: Vec<Vec<Vec<Transform>>> = Vec::new();
+    let mut out = Vec::new();
+    for root in places {
+        let poses = crate::geom::MemberTransforms::new(design, Some(root), true);
+        let arrangement: Vec<Vec<Transform>> = unions
+            .iter()
+            .map(|members| {
+                let at: Vec<Transform> = members.iter().map(|&i| poses.get(leaves[i])).collect();
+                if at.iter().all(|t| *t == at[0]) {
+                    vec![Transform::IDENTITY; at.len()] // moved as one
+                } else {
+                    at
+                }
+            })
+            .collect();
+        if arrangements.contains(&arrangement) {
+            continue;
+        }
+        arrangements.push(arrangement);
+        out.push(measure_unions(design, backend, root, &unions, leaves)?);
+    }
+    Ok(out)
+}
+
+/// What the members of each of `unions` (indices of `leaves`) share where `root` places them.
+fn measure_unions(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    root: ShapeId,
+    unions: &[Vec<usize>],
+    leaves: &[ShapeId],
+) -> Result<Vec<SolidOverlap>, String> {
+    let lower = |backend: &mut _, shape| {
+        crate::geom::lower_shape_to(design, backend, shape).map_err(first_message)
+    };
+    let (_, placed) = lower(backend, root)?;
+    // (By their paths: two unions may hold the same two members.)
+    let mut out = std::collections::BTreeMap::new();
+    for members in unions {
+        let mut handles = Vec::with_capacity(members.len());
+        for &i in members {
+            handles.push(match placement_of(&placed, leaves[i]) {
+                Some(h) => h,
+                None => lower(backend, leaves[i])?.0, // not in `root`: as built
+            });
+        }
+        let pairs = backend
+            .compound(&handles)
+            .and_then(|c| backend.volume_overlaps(c))
+            .map_err(|e| e.message)?;
+        for mut p in pairs {
+            for path in [&mut p.a, &mut p.b] {
+                let member = path.first_mut().ok_or("the kernel named no member")?;
+                *member = *members
+                    .get(*member as usize)
+                    .ok_or("the kernel named a member that is none")?
+                    as u32;
+            }
+            if p.b < p.a {
+                std::mem::swap(&mut p.a, &mut p.b);
+            }
+            // (What the solids of one leaf share is measured with the leaf.)
+            if p.a[0] != p.b[0] {
+                out.insert((p.a.clone(), p.b.clone()), p);
+            }
+        }
+    }
+    Ok(out.into_values().collect())
+}
+
+/// The first message of a failed lowering.
+fn first_message(diags: Vec<crate::diag::Diagnostic>) -> String {
+    diags
+        .first()
+        .map(|d| d.message.clone())
+        .unwrap_or_else(|| "the part could not be built".to_string())
+}
+
+/// The least and the most that solids can come to when each place in them counts once. `sum`
+/// adds them up one by one, each its volume times its density, and is off by at most `error`;
+/// `pairs` is what they share two by two, `density` that of the solid at a path.
+///
+/// Inclusion and exclusion: taking off what each two share takes off too much only where three
+/// or more solids overlap in one place, and that is no more than the least that two of the
+/// three share. So the two ends are one number unless there are three solids each of which
+/// overlaps the other two. A place that solids of different density share is made of one of
+/// them: at least the lightest, at most the heaviest.
+fn counted_once(
+    sum: f64,
+    error: f64,
+    pairs: &[SolidOverlap],
+    density: impl Fn(&[u32]) -> f64,
+) -> (f64, f64) {
+    if pairs.is_empty() {
+        return (sum, sum);
+    }
+    // Each solid's partners that come after it, and the most it shares with them.
+    let mut after: std::collections::BTreeMap<&[u32], std::collections::BTreeMap<&[u32], f64>> =
+        std::collections::BTreeMap::new();
+    let (mut least, mut most) = (sum - error, sum + error);
+    for p in pairs {
+        let (a, b) = (density(&p.a), density(&p.b));
+        least -= a.max(b) * (p.volume + p.error);
+        most -= a.min(b) * (p.volume - p.error);
+        let (x, y) = if p.a < p.b {
+            (&p.a, &p.b)
+        } else {
+            (&p.b, &p.a)
+        };
+        after.entry(x).or_default().insert(y, p.volume + p.error);
+    }
+    for (x, partners) in &after {
+        for (y, xy) in partners {
+            for (z, yz) in after.get(y).into_iter().flatten() {
+                if let Some(xz) = partners.get(z) {
+                    let lightest = density(x).min(density(y)).min(density(z));
+                    most += lightest * xy.min(*yz).min(*xz);
+                }
+            }
+        }
+    }
+    (least.max(0.0), most.min(sum + error))
 }
 
 /// Discharge a `volume` / `mass` / `weight` obligation (B14): every leaf member of the
 /// part (an assembly sums its members; a plain part is its own only member) is lowered
 /// on its own and measured with the kernel's exact volume; a mass multiplies each by its
-/// RESOLVED material's density, a weight by standard gravity too. A measurement the
-/// backend cannot make (the no-kernel stub) is INDETERMINATE, never a number.
+/// RESOLVED material's density, a weight by standard gravity too. Solids of ONE part that
+/// overlap — the members of a `union`, the solids of an import — hold what they share once
+/// ([`counted_once`]). A measurement the backend cannot make (the no-kernel stub) is
+/// INDETERMINATE, never a number.
 ///
 /// The mass is the SOLID mass (density × volume): an UPPER bound for an FDM part printed
 /// with sparse infill, so on such a part only `<=` / `<` can be proven — a `>=`, `>` or
@@ -2927,6 +3151,7 @@ fn discharge_physical(
     backend: &mut impl GeometryBackend,
     memo: &mut VolumeMemo,
 ) -> ObligationResult {
+    let metric = pred.metric.name();
     let indeterminate = |detail: String| ObligationResult {
         status: Status::Indeterminate,
         description: obligation.description.clone(),
@@ -2938,32 +3163,35 @@ fn discharge_physical(
         span: pred.span,
         code: None,
     };
-    let mut volume = 0.0;
-    let mut mass = 0.0;
+    let unmeasured = |message: String| {
+        indeterminate(format!(
+            "could not measure the {metric} (the part's volume): {message}; left indeterminate, \
+             not silently passed"
+        ))
+    };
+    let leaves = crate::assembly::leaf_members(design, pred.a);
+    let alone = leaves.len() == 1;
+    let (mut sum, mut error) = (0.0, 0.0);
+    // Of each leaf; 1 where only the volume is asked for.
+    let mut densities: Vec<f64> = Vec::with_capacity(leaves.len());
+    let mut pairs: Vec<SolidOverlap> = Vec::new();
     let mut sparse: Option<f64> = None;
-    for leaf in crate::assembly::leaf_members(design, pred.a) {
-        let v = match memo.volume(design, backend, leaf) {
+    for (i, &leaf) in leaves.iter().enumerate() {
+        let measured = match memo.leaf(design, backend, leaf) {
             Ok(v) => v,
-            Err(message) => {
-                return indeterminate(format!(
-                    "could not measure the {} (the part's volume): {message}; left \
-                     indeterminate, not silently passed",
-                    pred.metric.name()
-                ))
-            }
+            Err(message) => return unmeasured(message),
         };
-        volume += v;
+        let mut density = 1.0;
         if pred.metric != Metric::Volume {
             let pm = resolver.part(leaf);
             let Some(material) = pm.material else {
                 // `check` rejects this (E0709); defensive, never an assumed density.
                 return indeterminate(format!(
-                    "a measured part has no material, and a {} is never computed from an \
-                     assumed one (E0709)",
-                    pred.metric.name()
+                    "a measured part has no material, and a {metric} is never computed from an \
+                     assumed one (E0709)"
                 ));
             };
-            mass += material.density().value * v;
+            density = material.density().value;
             if let Some(fdm) = pm.fdm {
                 let infill = fdm.infill.value;
                 if infill < 1.0 {
@@ -2971,35 +3199,88 @@ fn discharge_physical(
                 }
             }
         }
+        sum += density * measured.sum;
+        error += density * measured.error;
+        densities.push(density);
+        for mut p in measured.shared {
+            if !alone {
+                p.a.insert(0, i as u32);
+                p.b.insert(0, i as u32);
+            }
+            pairs.push(p);
+        }
     }
-    let measured = match pred.metric {
-        Metric::Volume => volume,
-        Metric::Mass => mass,
-        _ => mass * crate::units::STANDARD_GRAVITY,
+    let arrangements = match memo.between_leaves(design, backend, pred.a, &leaves) {
+        Ok(between) => between,
+        Err(message) => return unmeasured(message),
+    };
+    let density = |path: &[u32]| densities[if alone { 0 } else { path[0] as usize }];
+    let within = pairs;
+    let (mut low, mut high, mut pairs) = (f64::INFINITY, 0.0_f64, Vec::new());
+    for between in arrangements {
+        let shared = [&within[..], &between[..]].concat();
+        let (least, most) = counted_once(sum, error, &shared, density);
+        (low, high) = (low.min(least), high.max(most));
+        if shared.len() > pairs.len() {
+            pairs = shared; // the ones to show
+        }
+    }
+    if pred.metric == Metric::Weight {
+        low *= crate::units::STANDARD_GRAVITY;
+        high *= crate::units::STANDARD_GRAVITY;
+    }
+    let threshold = pred.threshold.value;
+    let nearer = if (low - threshold).abs() <= (high - threshold).abs() {
+        low
+    } else {
+        high
+    };
+    let show = |v: f64| physical_display(pred.metric, v);
+    let one_number = show(low) == show(high);
+    let m = if one_number {
+        show(low)
+    } else {
+        format!("between {} and {}", show(low), show(high))
+    };
+    let t = show(threshold);
+    let unit = physical_unit(pred.metric);
+    let op = pred.op.symbol();
+    // (Less is what a touching contact leaves.)
+    pairs.retain(|p| p.volume > 1e-6);
+    let overlaps = if pairs.is_empty() {
+        String::new()
+    } else {
+        let tree = if alone {
+            crate::step_names::named_tree(design, leaves[0], "member")
+        } else {
+            Some(crate::step_names::flat_tree(design, pred.a, "member"))
+        };
+        format!(
+            "; what its solids share counts once, {}",
+            pairs_text(&pairs, tree.as_ref())
+        )
     };
     if let Some(infill) = sparse {
         if !matches!(pred.op, CompareOp::Le | CompareOp::Lt) {
             return ObligationResult {
-                measured: Some(measured),
+                measured: Some(nearer),
                 ..indeterminate(format!(
-                    "the {} is of the SOLID part ({}{}); printed with {} % infill it is lower, \
-                     so only an upper bound (`<=` / `<`) can be proven — `{}` is left \
-                     indeterminate",
-                    pred.metric.name(),
-                    physical_display(pred.metric, measured),
-                    physical_unit(pred.metric),
+                    "the {metric} is of the SOLID part ({m}{unit}); printed with {} % infill it \
+                     is lower, so only an upper bound (`<=` / `<`) can be proven — `{op}` is left \
+                     indeterminate{overlaps}",
                     trim(infill * 100.0),
-                    pred.op.symbol()
                 ))
             };
         }
     }
-    let status = evaluate_physical(measured, pred);
-    let m = physical_display(pred.metric, measured);
-    let t = physical_display(pred.metric, pred.threshold.value);
-    let unit = physical_unit(pred.metric);
-    let metric = pred.metric.name();
-    let op = pred.op.symbol();
+    // Decided where both ends agree. (Two ends that miss an `==` on either side do not.)
+    let ends = (evaluate_physical(low, pred), evaluate_physical(high, pred));
+    let status =
+        if ends.0 != ends.1 || (ends.0 == Status::Fail && low < threshold && threshold < high) {
+            Status::Indeterminate
+        } else {
+            ends.0
+        };
     let solid = if sparse.is_some() {
         " (solid part: an upper bound of the printed one)"
     } else {
@@ -3012,19 +3293,26 @@ fn discharge_physical(
         Status::Fail => {
             format!("measured {metric} {m}{unit}{solid} violates required {op} {t}{unit}")
         }
-        Status::Indeterminate => format!(
+        Status::Indeterminate if one_number => format!(
             "measured {metric} {m}{unit} is within the determinism band of the required {op} \
              {t}{unit} threshold; cannot confidently decide (indeterminate)"
+        ),
+        Status::Indeterminate => format!(
+            "measured {metric} {m}{unit} does not decide the required {op} {t}{unit}: what its \
+             solids hold together is known no closer where three or more of them, or two of \
+             different materials, share one place, where two overlap by less than a micrometre, or \
+             where the deliverables place them differently; `fuse` them into one solid to measure \
+             it (indeterminate)"
         ),
     };
     ObligationResult {
         status,
         description: obligation.description.clone(),
         target: obligation.target.clone(),
-        measured: Some(measured),
-        threshold: Some(pred.threshold.value),
+        measured: (one_number || status != Status::Indeterminate).then_some(nearer),
+        threshold: Some(threshold),
         metric: Some(pred.metric),
-        detail,
+        detail: format!("{detail}{overlaps}"),
         span: pred.span,
         code: None,
     }
@@ -3283,6 +3571,9 @@ mod tests {
         volume_calls: usize,
         /// How far that volume may be off.
         volume_error: f64,
+        /// The compounds built, and what the members of each one share (`None`: cannot say).
+        compounds: Vec<Handle>,
+        overlaps: Option<Vec<SolidOverlap>>,
     }
 
     impl FakeBackend {
@@ -3294,6 +3585,8 @@ mod tests {
                 volume: None,
                 volume_calls: 0,
                 volume_error: 0.0,
+                compounds: Vec::new(),
+                overlaps: Some(Vec::new()),
             }
         }
         fn with_common_volume(volume: f64) -> Self {
@@ -3304,6 +3597,8 @@ mod tests {
                 volume: None,
                 volume_calls: 0,
                 volume_error: 0.0,
+                compounds: Vec::new(),
+                overlaps: Some(Vec::new()),
             }
         }
         fn with_volume(volume: f64) -> Self {
@@ -3314,6 +3609,8 @@ mod tests {
                 volume: Some(volume),
                 volume_calls: 0,
                 volume_error: 0.0,
+                compounds: Vec::new(),
+                overlaps: Some(Vec::new()),
             }
         }
     }
@@ -3338,7 +3635,16 @@ mod tests {
             self.inner.translate(h, dx, dy, dz)
         }
         fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
-            self.inner.compound(parts)
+            let h = self.inner.compound(parts)?;
+            self.compounds.push(h);
+            Ok(h)
+        }
+        fn volume_overlaps(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+            match &self.overlaps {
+                Some(pairs) if self.compounds.contains(&h) => Ok(pairs.clone()),
+                Some(_) => Ok(Vec::new()),
+                None => Err(GeometryError::new("fake backend: overlaps not measured")),
+            }
         }
         fn distance(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
             self.distance
@@ -3774,6 +4080,201 @@ mod tests {
                 assert!(r.detail.contains("closely enough"), "{}", r.detail);
             }
         }
+    }
+
+    /// Members `a` and `b` of a compound share `volume` mm³.
+    fn shares(a: u32, b: u32, volume: f64) -> SolidOverlap {
+        SolidOverlap {
+            volume,
+            error: 0.0,
+            at: [0.0; 3],
+            a: vec![a],
+            b: vec![b],
+        }
+    }
+
+    // Value: protects=what the members of one `union` share counts once in its volume and mass,
+    // while the parts of an `assembly` keep theirs, also a union that is one of them;
+    // fails_when=the members' volumes are added up (2000 mm³ where 1500 are: `>= 1900` passed),
+    // the assembly's parts are taken for one part, or a union inside it is not looked at;
+    // why_new=every other test measures parts that share nothing; seam=GeometryBackend::
+    // volume_overlaps; no_claim=what the kernel finds shared (datum-occt discharge.rs)
+    #[test]
+    fn what_the_members_of_a_union_share_counts_once() {
+        let mm3 = "* 1mm * 1mm * 1mm, fdm);";
+        let d = design_of(&mass_program(
+            "1.0",
+            &format!(
+                "let u = union(b, move(c, 5mm, 0mm, 0mm));
+                 u.material = pla;
+                 let both = assembly(u, box(10mm, 10mm, 10mm));
+                 both.material = pla;
+                 obligation(volume(u) >= 1900 {mm3}
+                 obligation(volume(u) >= 1499 {mm3}
+                 obligation(volume(u) <= 1501 {mm3}
+                 obligation(volume(u) == 1500 {mm3}
+                 obligation(volume(both) == 2500 {mm3}
+                 obligation(volume(pair) == 2000 {mm3}
+                 obligation(mass(u) <= hold / standard_gravity(), fdm);"
+            ),
+        ));
+        let mut b = FakeBackend::with_volume(1000.0);
+        b.overlaps = Some(vec![shares(0, 1, 500.0)]);
+        let r = discharge(&d, &mut b).results;
+        let status: Vec<Status> = r.iter().map(|r| r.status).collect();
+        use Status::{Fail, Pass};
+        assert_eq!(status, [Fail, Pass, Pass, Pass, Pass, Pass, Pass], "{r:#?}");
+        assert_eq!(r[0].measured, Some(1500.0));
+        assert!(
+            r[0].detail.contains("1 overlapping pair: b <-> c: 500mm³"),
+            "{}",
+            r[0].detail
+        );
+        assert!((r[6].measured.unwrap() - 1.86e-6).abs() < 1e-18, "{r:?}");
+    }
+
+    // Value: protects=a volume that the shared volumes leave open is decided only outside what
+    // they leave open; fails_when=one end of it stands for the volume, or two ends that miss an
+    // `==` on either side make a FAIL; why_new=two solids always give one number; seam=
+    // counted_once; no_claim=the bounds themselves (the test below)
+    #[test]
+    fn three_solids_in_one_place_are_decided_outside_what_they_leave_open() {
+        // 3000 - 1250 = 1750 at least, and 250 more at most.
+        let program = |op: &str| {
+            mass_program(
+                "1.0",
+                &format!(
+                    "let u = union(b, move(c, 5mm, 0mm, 0mm), move(c, 0mm, 5mm, 0mm));
+                     obligation(volume(u) {op} * 1mm * 1mm * 1mm, fdm);"
+                ),
+            )
+        };
+        let verdict = |op: &str| {
+            let mut b = FakeBackend::with_volume(1000.0);
+            b.overlaps = Some(vec![
+                shares(0, 1, 500.0),
+                shares(0, 2, 500.0),
+                shares(1, 2, 250.0),
+            ]);
+            discharge(&design_of(&program(op)), &mut b)
+                .results
+                .remove(0)
+        };
+        for (op, status, measured) in [
+            (">= 1700", Status::Pass, Some(1750.0)),
+            (">= 2100", Status::Fail, Some(2000.0)),
+            ("<= 2100", Status::Pass, Some(2000.0)),
+            ("<= 1700", Status::Fail, Some(1750.0)),
+            (">= 1900", Status::Indeterminate, None),
+            ("<= 1900", Status::Indeterminate, None),
+            ("== 1900", Status::Indeterminate, None),
+            ("== 2100", Status::Fail, Some(2000.0)),
+        ] {
+            let r = verdict(op);
+            assert_eq!((r.status, r.measured), (status, measured), "{op}: {r:?}");
+            assert!(r.detail.contains("between 1750 and 2000mm³"), "{r:?}");
+            assert_eq!(r.detail.contains("`fuse`"), measured.is_none(), "{r:?}");
+        }
+    }
+
+    // Value: protects=a backend that cannot say whether solids overlap decides no volume;
+    // fails_when=its error counts as "they share nothing"; why_new=the stub fails on the volume
+    // itself, before that; seam=the default of GeometryBackend::volume_overlaps errs too;
+    // no_claim=parts whose volume fails
+    #[test]
+    fn a_volume_is_not_decided_without_knowing_what_solids_share() {
+        let d = design_of(&mass_program(
+            "1.0",
+            "obligation(volume(b) >= 1mm * 1mm * 1mm, fdm);
+             obligation(volume(b) <= 2000 * 1mm * 1mm * 1mm, fdm);",
+        ));
+        let mut b = FakeBackend::with_volume(1000.0);
+        b.overlaps = None;
+        for r in discharge(&d, &mut b).results {
+            assert_eq!(r.status, Status::Indeterminate, "{r:?}");
+            assert!(r.detail.contains("overlaps not measured"), "{}", r.detail);
+        }
+        let h = StubBackend::new().box3(1.0, 1.0, 1.0).expect("box");
+        assert!(StubBackend::new().volume_overlaps(h).is_err());
+    }
+
+    // Value: protects=the two ends `counted_once` gives hold what solids weigh together;
+    // fails_when=a shared place is taken off too often or not often enough (three solids in one
+    // place), a denser solid's share is taken off at the lighter one's density, or solids that
+    // overlap only two by two give no single number; why_new=the obligations above script a few
+    // pairs; seam=none; no_claim=how far apart the ends are where many solids meet
+    #[test]
+    fn counting_shared_places_once_holds_the_true_weight() {
+        let mut state = 1u64;
+        let mut roll = move |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let mut single = 0;
+        for case in 0..4000 {
+            // Solids of cells of 1 mm³ in a row of 24, each with a density.
+            let n = 2 + roll(5) as usize;
+            let solids: Vec<(u32, f64)> = (0..n)
+                .map(|_| {
+                    let (from, len) = (roll(20), 1 + roll(12));
+                    let cells = (((1u64 << len) - 1) << from) as u32 & 0xff_ffff;
+                    (
+                        cells,
+                        if case % 2 == 0 {
+                            1.0
+                        } else {
+                            1.0 + roll(3) as f64
+                        },
+                    )
+                })
+                .collect();
+            let sum: f64 = solids
+                .iter()
+                .map(|(c, d)| d * f64::from(c.count_ones()))
+                .sum();
+            let mut pairs = Vec::new();
+            let mut in_three = false;
+            for i in 0..n {
+                for j in i + 1..n {
+                    let both = solids[i].0 & solids[j].0;
+                    if both != 0 {
+                        // (In either order, as two kernel calls may name them.)
+                        let (a, b) = if roll(2) == 0 { (i, j) } else { (j, i) };
+                        pairs.push(shares(a as u32, b as u32, f64::from(both.count_ones())));
+                    }
+                    in_three |= (j + 1..n).any(|k| {
+                        both != 0
+                            && solids[i].0 & solids[k].0 != 0
+                            && solids[j].0 & solids[k].0 != 0
+                    });
+                }
+            }
+            let (least, most) = counted_once(sum, 0.0, &pairs, |p| solids[p[0] as usize].1);
+            // A shared cell is made of one of the solids there.
+            let (mut lightest, mut heaviest) = (0.0, 0.0);
+            for cell in 0..24 {
+                let there = || {
+                    solids
+                        .iter()
+                        .filter(|(c, _)| c >> cell & 1 == 1)
+                        .map(|s| s.1)
+                };
+                lightest += there().reduce(f64::min).unwrap_or(0.0);
+                heaviest += there().reduce(f64::max).unwrap_or(0.0);
+            }
+            assert!(
+                least <= lightest + 1e-9 && heaviest <= most + 1e-9,
+                "{solids:?}: {least} to {most}, holds {lightest} to {heaviest}"
+            );
+            if !in_three {
+                single += 1;
+                assert!((least - lightest).abs() < 1e-9, "{solids:?}: {least}");
+                assert!((most - heaviest).abs() < 1e-9, "{solids:?}: {most}");
+            }
+        }
+        assert!(single > 500, "{single}");
     }
 
     // Value: protects=the rule of which obligations a mechanism may measure on its superset

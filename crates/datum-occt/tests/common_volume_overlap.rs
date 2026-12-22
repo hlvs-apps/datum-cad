@@ -216,3 +216,135 @@ fn a_hollow_stl_is_never_measured_with_its_cavity_as_material() {
     let in_cavity = block(&mut b, [8.0, 8.0, 8.0], [4.0, 4.0, 4.0]);
     refused(b.common_volume(hollow, in_cavity), "a cavity");
 }
+
+/// Boxes (corner, size, whether they face inwards) as one STL, read back.
+fn mesh_of(b: &mut OcctBackend, name: &str, boxes: &[([f64; 3], [f64; 3], bool)]) -> Handle {
+    let mut text = String::from("solid s\n");
+    for (at, size, inwards) in boxes {
+        let corner = |k: usize| [0, 1, 2].map(|c| at[c] + size[c] * f64::from(k as u8 >> c & 1));
+        for quad in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            for mut t in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
+                if *inwards {
+                    t.swap(1, 2);
+                }
+                text += "facet normal 0 0 0\nouter loop\n";
+                for [x, y, z] in t.map(corner) {
+                    text += &format!("vertex {x} {y} {z}\n");
+                }
+                text += "endloop\nendfacet\n";
+            }
+        }
+    }
+    text += "endsolid s\n";
+    let any = block(b, [0.0; 3], [1.0; 3]);
+    as_stl(b, name, any, |_| text)
+}
+
+// Value: protects=what the volume of a mesh counts twice is found among its own surfaces, and a mesh
+// whose volume adds up from no bodies is an error; fails_when=a mesh is taken for one body (two that
+// cross read their sum), the test for a surface inside another looks at one vertex only (a cross:
+// none of either lies in the other), a cavity counts as a body that overlaps, or a surface that faces
+// inwards outside any material lowers the volume unseen; why_new=`interference_within` names no pair
+// inside a mesh; seam=mesh_surfaces, cavities_in_material; no_claim=bodies of one mesh that share
+// edges (refused: how they join is not known)
+#[test]
+fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
+    let mut b = OcctBackend::new();
+    let cube = ([0.0; 3], [10.0; 3], false);
+    let shared = |b: &mut OcctBackend, name: &str, boxes: &[([f64; 3], [f64; 3], bool)]| {
+        let h = mesh_of(b, name, boxes);
+        assert_eq!(b.interference_within(h).expect("one body"), []);
+        b.volume_overlaps(h).map(|pairs| {
+            assert!(
+                pairs.iter().all(|p| p.a != p.b),
+                "one name for two: {pairs:?}"
+            );
+            pairs.iter().map(|p| p.volume).sum::<f64>()
+        })
+    };
+    let hollow = [([0.0; 3], [20.0; 3], false), ([5.0; 3], [10.0; 3], true)];
+    for (name, boxes, want) in [
+        ("single", vec![cube], 0.0),
+        (
+            "apart",
+            vec![cube, ([20.0, 0.0, 0.0], [10.0; 3], false)],
+            0.0,
+        ),
+        (
+            "touch",
+            vec![cube, ([10.0, 2.0, 2.0], [5.0; 3], false)],
+            0.0,
+        ),
+        (
+            "half",
+            vec![cube, ([5.0, 1.0, 1.0], [10.0; 3], false)],
+            405.0,
+        ),
+        (
+            "cross",
+            vec![cube, ([3.0, -5.0, 2.0], [4.0, 20.0, 5.0], false)],
+            200.0,
+        ),
+        ("inside", vec![cube, ([3.0; 3], [4.0; 3], false)], 64.0),
+        ("cavity", hollow.to_vec(), 0.0),
+        (
+            "held",
+            [&hollow[..], &[([8.0; 3], [4.0; 3], false)]].concat(),
+            0.0,
+        ),
+    ] {
+        let v = shared(&mut b, name, &boxes).expect("measured");
+        assert!((v - want).abs() < 1e-6, "{name}: {v} (want {want})");
+    }
+    for (name, boxes, why) in [
+        (
+            "out",
+            vec![cube, ([20.0, 0.0, 0.0], [5.0; 3], true)],
+            "faces inwards",
+        ),
+        (
+            "through",
+            vec![cube, ([5.0, 1.0, 1.0], [8.0; 3], true)],
+            "faces inwards",
+        ),
+        (
+            "edge",
+            vec![cube, ([0.0; 3], [10.0, 5.0, 10.0], false)],
+            "non-manifold",
+        ),
+    ] {
+        refused(shared(&mut b, name, &boxes), why);
+    }
+    // What a mesh with a cavity shares with another body is not known.
+    let hollow = mesh_of(&mut b, "beside", &hollow);
+    let near = block(&mut b, [15.0, 0.0, 0.0], [10.0; 3]);
+    let both = b.compound(&[hollow, near]).expect("compound");
+    refused(b.volume_overlaps(both), "a cavity");
+}
+
+// Value: protects=how far a shared volume may be off says when two solids may as well only touch;
+// fails_when=a sliver thinner than a shape may deviate from its own surface counts as material twice
+// for certain, or a real overlap as none; why_new=the volume of a common came without its error;
+// seam=checked_common; no_claim=fuzzy commons
+#[test]
+fn a_sliver_between_two_solids_may_be_nothing() {
+    let mut b = OcctBackend::new();
+    let left = block(&mut b, [0.0; 3], [10.0; 3]);
+    for (depth, sliver) in [(0.0005, true), (0.01, false)] {
+        let right = block(&mut b, [10.0 - depth, 0.0, 0.0], [10.0; 3]);
+        let both = b.compound(&[left, right]).expect("compound");
+        let pairs = b.volume_overlaps(both).expect("measured");
+        assert_eq!(pairs.len(), 1, "{pairs:?}");
+        let (volume, error) = (pairs[0].volume, pairs[0].error);
+        assert!((volume - 100.0 * depth).abs() < 1e-6, "{pairs:?}");
+        assert_eq!(error == volume, sliver, "{pairs:?}");
+        assert!(sliver || error < 1e-6 * volume, "{pairs:?}");
+    }
+}

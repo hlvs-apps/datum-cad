@@ -10,7 +10,7 @@
 //! TOLERANCE BAND, never bit-exact equality — OCCT geometry is not guaranteed
 //! bit-reproducible across platforms.
 
-use datum_core::discharge::{discharge, Status};
+use datum_core::discharge::{discharge, discharge_with, DischargeOptions, Status};
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
 use std::path::PathBuf;
@@ -272,6 +272,252 @@ fn a_volume_obligation_on_an_open_surface_is_not_decided() {
         "600mm * 1mm * 1mm",
     );
     assert_eq!(solid.status, Status::Pass, "{solid:?}");
+}
+
+// Value: protects=the volume of a part whose solids overlap is what they hold together, and that of
+// solids which only touch, or whose boxes alone meet, stays their sum; fails_when=the solids are
+// added up (two 10 mm boxes that overlap by half read 2000 mm^3 and `>= 1900` passed), a contact
+// counts as an overlap, or the members of a union inside a part or an assembly are not looked at;
+// why_new=no other test measures a part whose solids share material; seam=GeometryBackend::
+// volume_overlaps, counted_once; no_claim=imports and meshes (below)
+#[test]
+fn the_volume_of_a_part_counts_what_its_solids_share_once() {
+    let cube = "box(10mm, 10mm, 10mm)";
+    let hollow = format!("cut(box(20mm, 20mm, 20mm), move({cube}, 5mm, 5mm, 5mm))");
+    let cylinder = "cylinder(20mm, 10mm, datum_z())";
+    let tall = std::f64::consts::PI * 1000.0;
+    let cases = [
+        (
+            format!("union({cube}, move({cube}, 5mm, 0mm, 0mm))"),
+            1500.0,
+        ),
+        (format!("fuse({cube}, move({cube}, 5mm, 0mm, 0mm))"), 1500.0),
+        // A face, an edge, a corner, a part of a face, a line along two cylinders.
+        (
+            format!("union({cube}, move({cube}, 10mm, 0mm, 0mm))"),
+            2000.0,
+        ),
+        (
+            format!("union({cube}, move({cube}, 10mm, 10mm, 0mm))"),
+            2000.0,
+        ),
+        (
+            format!("union({cube}, move({cube}, 10mm, 10mm, 10mm))"),
+            2000.0,
+        ),
+        (
+            format!("union({cube}, move({cube}, 10mm, 3mm, 4mm))"),
+            2000.0,
+        ),
+        (
+            format!("union({cylinder}, move({cylinder}, 20mm, 0mm, 0mm))"),
+            2.0 * tall,
+        ),
+        // Only their boxes meet.
+        (
+            format!("union({cylinder}, move({cylinder}, 15mm, 15mm, 0mm))"),
+            2.0 * tall,
+        ),
+        // One inside the other, in the hollow of the other, filling that hollow.
+        (
+            format!("union({cube}, move(box(4mm, 4mm, 4mm), 3mm, 3mm, 3mm))"),
+            1000.0,
+        ),
+        (
+            format!("union({hollow}, move(box(4mm, 4mm, 4mm), 8mm, 8mm, 8mm))"),
+            7064.0,
+        ),
+        (
+            format!("union({hollow}, move({cube}, 5mm, 5mm, 5mm))"),
+            8000.0,
+        ),
+        // Twice in one place: two solids, and one named twice.
+        (format!("union({cube}, {cube})"), 1000.0),
+        ("union(b, b)".to_string(), 1000.0),
+        // A ring: every solid overlaps two others, no three meet.
+        (
+            "union(box(50mm, 10mm, 10mm), box(10mm, 50mm, 10mm), \
+             move(box(50mm, 10mm, 10mm), 0mm, 40mm, 0mm), \
+             move(box(10mm, 50mm, 10mm), 40mm, 0mm, 0mm))"
+                .to_string(),
+            16000.0,
+        ),
+        // Below a move, below another union, in an assembly, in a pattern.
+        (
+            format!("move(union({cube}, move({cube}, 5mm, 0mm, 0mm)), 7mm, 0mm, 0mm)"),
+            1500.0,
+        ),
+        (
+            format!(
+                "union(union({cube}, move({cube}, 5mm, 0mm, 0mm)), move({cube}, 40mm, 0mm, 0mm))"
+            ),
+            2500.0,
+        ),
+        (
+            format!("assembly(union(b, move({cube}, 5mm, 0mm, 0mm)), move({cube}, 2mm, 0mm, 0mm))"),
+            2500.0,
+        ),
+        (format!("assembly(b, move({cube}, 5mm, 0mm, 0mm))"), 2000.0),
+        (format!("linear_pattern({cube}, 5, 5mm, datum_z())"), 3000.0),
+    ];
+    let mut src = format!(
+        "fn main() {{ process fdm {{ infill: 1.0 }}; let mm3 = 1mm * 1mm * 1mm; let b = {cube};\n"
+    );
+    for (i, (part, volume)) in cases.iter().enumerate() {
+        src += &format!(
+            "let p{i} = {part};
+             obligation(volume(p{i}) == {volume} * mm3, fdm);
+             obligation(volume(p{i}) >= {} * mm3, fdm);
+             obligation(volume(p{i}) <= {} * mm3, fdm);\n",
+            volume * 1.00001,
+            volume * 0.99999,
+        );
+    }
+    src += "emit b; }";
+    let report = discharge(&design_of_src(&src), &mut OcctBackend::new());
+    assert_eq!(report.results.len(), 3 * cases.len());
+    for (r, (part, volume)) in report.results.chunks(3).zip(&cases) {
+        let status = [r[0].status, r[1].status, r[2].status];
+        let want = [Status::Pass, Status::Fail, Status::Fail];
+        assert_eq!(status, want, "{part} holds {volume}: {}", r[0].detail);
+    }
+}
+
+/// Blanks that connectors can set apart, and `body` with obligations on them.
+fn gears(body: &str) -> datum_core::ir::Design {
+    design_of_src(&format!(
+        "struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+        fn gear(teeth: Count) -> Solid {{
+            let blank = cylinder(2mm * teeth, 6mm, datum_z());
+            provide(blank.axis, GearMesh {{ module: 2mm, pa: 20deg, teeth: teeth }});
+            return blank;
+        }}
+        fn main() {{
+            process fdm {{ infill: 1.0 }};
+            let mm3 = 1mm * 1mm * 1mm;
+            {body}
+        }}"
+    ))
+}
+
+// Value: protects=two parts written alike are measured once only where nothing moves their members;
+// fails_when=a part whose members a connector sets apart lends its volume to its twin, whose
+// members lie in one another (18114 mm^3 read 23562: `>= 23000` passed); why_new=identical parts
+// were told by how they are written alone; seam=geom::part_measurement_digests; no_claim=how often
+// identical parts are measured
+#[test]
+fn a_part_with_moved_members_does_not_lend_its_volume_to_its_twin() {
+    let d = gears(
+        "let g1 = gear(17);
+        let g2 = gear(31);
+        connect(mesh(g1), mesh(g2), 60mm);
+        let h1 = gear(17);
+        let h2 = gear(31);
+        let welded = fuse(g1, g2);
+        let welded_twin = fuse(h1, h2);
+        let kept = move(union(g1, g2), 0mm, 0mm, 50mm);
+        let kept_twin = move(union(h1, h2), 0mm, 0mm, 100mm);
+        obligation(volume(welded) >= 23000 * mm3, fdm);
+        obligation(volume(welded_twin) >= 23000 * mm3, fdm);
+        obligation(volume(kept) >= 23000 * mm3, fdm);
+        obligation(volume(kept_twin) >= 23000 * mm3, fdm);
+        emit assembly(g1, g2, kept, kept_twin);",
+    );
+    let r = discharge(&d, &mut OcctBackend::new()).results;
+    let status: Vec<Status> = r.iter().map(|r| r.status).collect();
+    use Status::{Fail, Pass};
+    assert_eq!(status, [Pass, Fail, Pass, Fail], "{r:#?}");
+}
+
+// Value: protects=a union of parts that connectors place is measured where the emitted deliverables
+// place them; fails_when=it is measured with its members as built, all in one place (two blanks of
+// 5448 mm^3 read as one: `<= 6000` passed), or one of two deliverables that place them differently
+// answers for both; why_new=in every other test the members stand where they were built;
+// seam=measure_between_leaves; no_claim=joints with several poses
+#[test]
+fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
+    let d = gears(
+        "let g1 = gear(17);
+        let g2 = gear(31);
+        let g3 = gear(17);
+        connect(mesh(g1), mesh(g2), 60mm);
+        connect(mesh(g2), mesh(g3), 60mm);
+        let outer = union(g1, g3);
+        obligation(volume(outer) <= 6000 * mm3, fdm);
+        obligation(volume(outer) >= 5000 * mm3, fdm);
+        obligation(volume(outer) <= 11000 * mm3, fdm);
+        let apart = assembly(g1, g2, g3);
+        let as_built = assembly(g1, g3);
+        emit apart;
+        emit as_built;",
+    );
+    let emitted: Vec<_> = d.manufacturing.assemblies.iter().copied().collect();
+    assert_eq!(emitted.len(), 2);
+    let status = |roots: &[datum_core::ir::ShapeId]| {
+        let opts = DischargeOptions {
+            roots: roots.to_vec(),
+            ..DischargeOptions::default()
+        };
+        let r = discharge_with(&d, &mut OcctBackend::new(), &opts).results;
+        r.iter().map(|r| r.status).collect::<Vec<_>>()
+    };
+    use Status::{Fail, Indeterminate, Pass};
+    assert_eq!(status(&emitted[..1]), [Fail, Pass, Pass]);
+    assert_eq!(status(&emitted[1..]), [Pass, Pass, Pass]);
+    assert_eq!(status(&emitted), [Indeterminate, Pass, Pass]);
+}
+
+/// `volume(part) >= 1` of the file `write` makes in a folder of its own.
+fn volume_of_import(
+    file: &str,
+    write: impl FnOnce(&mut OcctBackend, &std::path::Path),
+) -> datum_core::discharge::ObligationResult {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join(".git")).expect("mkdir");
+    write(&mut OcctBackend::new(), &dir.path().join(file));
+    let main = dir.path().join("main.datum");
+    let src = format!(
+        "import_geometry part \"{file}\";
+        fn main() {{
+            process fdm {{ infill: 1.0 }};
+            obligation(volume(part) >= 1mm * 1mm * 1mm, fdm);
+            emit part;
+        }}"
+    );
+    std::fs::write(&main, src).expect("write");
+    let d = compile_path(&main).design.expect("design");
+    discharge(&d, &mut OcctBackend::new()).results.remove(0)
+}
+
+// Value: protects=the volume of an import whose bodies overlap is what they hold together, whether
+// they are solids (STEP) or closed surfaces of one mesh (STL); fails_when=the bodies are added up
+// (2000 mm^3), or a mesh passes for one body because its faces lie outside every solid;
+// why_new=the parts above are built, and `interference` takes a mesh for one body; seam=
+// add_mesh_pieces; no_claim=which meshes are refused (common_volume_overlap.rs)
+#[test]
+fn the_volume_of_an_import_counts_what_its_bodies_share_once() {
+    use datum_core::geom::GeometryBackend;
+    let two = |b: &mut OcctBackend, dx: f64| {
+        let left = b.box3(10.0, 10.0, 10.0).expect("box");
+        let right = b.translate(left, dx, 1.0, 1.0).expect("move");
+        b.compound(&[left, right]).expect("compound")
+    };
+    for (dx, volume) in [(5.0, 1595.0), (20.0, 2000.0), (10.0, 2000.0)] {
+        let step = volume_of_import("part.step", |b, path| {
+            let h = two(b, dx);
+            b.write_step(h, path).expect("write");
+        });
+        let stl = volume_of_import("part.stl", |b, path| {
+            let h = two(b, dx);
+            b.write_stl(h, path, 0.1).expect("write");
+        });
+        for r in [step, stl] {
+            assert_eq!(r.status, Status::Pass, "{r:?}");
+            let measured = r.measured.expect("measured");
+            assert!((measured - volume).abs() < 1e-3, "{dx}: {r:?}");
+            assert_eq!(r.detail.contains("overlapping pair"), dx == 5.0, "{r:?}");
+        }
+    }
 }
 
 /// A body wholly INSIDE another has NO clearance: the `clearance` obligation measures the
