@@ -2143,7 +2143,8 @@ obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 
 ```
 
 A sum of separate parts is one `assembly(...)` / `union(...)` of them. Without the kernel (the
-dependency-free stub) every such obligation is INDETERMINATE (exit `3`), never a number. The
+dependency-free stub) every such obligation is INDETERMINATE (exit `3`), never a number; so is one
+on an import with an open surface (a sheet, a mesh with a hole), which encloses no volume. The
 determinism band is RELATIVE (one part in a million of the threshold). The mass is that of the
 SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only an
 upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in

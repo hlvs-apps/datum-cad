@@ -650,6 +650,7 @@ mod ffi {
         /// READS the context only (measurement batches).
         fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
         fn volume_error(self: &OcctCtx, h: usize) -> Result<f64>;
+        fn open_surface(self: &OcctCtx, h: usize) -> Result<bool>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
@@ -4167,6 +4168,10 @@ impl GeometryBackend for OcctBackend {
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.volume(h.0).map_err(err)
+    }
+
+    fn has_open_surface(&mut self, h: Handle) -> GeometryResult<bool> {
+        self.ctx.open_surface(h.0).map_err(err)
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {

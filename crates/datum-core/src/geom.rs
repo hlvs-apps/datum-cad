@@ -2511,6 +2511,14 @@ pub trait GeometryBackend {
     /// number. The returned value is guaranteed finite and non-negative.
     fn volume(&mut self, h: Handle) -> GeometryResult<f64>;
 
+    /// Whether `h` has an OPEN surface beside its solids or instead of one: a sheet that an import
+    /// brought along, a mesh with a hole. It encloses nothing, and what
+    /// [`GeometryBackend::volume`] reads for it depends on where that volume is taken about. The
+    /// default is for backends whose shapes are solids.
+    fn has_open_surface(&mut self, _h: Handle) -> GeometryResult<bool> {
+        Ok(false)
+    }
+
     /// The total face area (mm²) of shape `h`, over the exact faces (as
     /// [`GeometryBackend::volume`]), no meshing. The retained-joint ATTACHMENT proof reads the
     /// contact area of a feature with the rest of its part from it (`(A(f) + A(rest) −

@@ -10757,6 +10757,14 @@ double OcctCtx::volume(std::size_t h) const { return measured_volume(h).value; }
 
 double OcctCtx::volume_error(std::size_t h) const { return measured_volume(h).error; }
 
+bool OcctCtx::open_surface(std::size_t h) const {
+  try {
+    return has_open_surface(at(h));
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT open_surface: ") + e.GetMessageString());
+  }
+}
+
 Integral OcctCtx::measured_volume(std::size_t h) const {
   try {
     const TopoDS_Shape& shape = at(h);

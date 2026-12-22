@@ -243,6 +243,37 @@ fn volume_mass_and_weight_are_measured_on_the_exact_kernel_volume() {
     assert_eq!(m, r.iter().map(|x| x.measured).collect::<Vec<_>>());
 }
 
+// Value: protects=a volume, mass or weight obligation on an import with an open surface is INDETERMINATE; fails_when=the flux through a sheet or an open mesh, which changes with the point it is taken about, decides the obligation (8000 mm^3 and a sheet read 10998 or 12712: `>= 9000` passed); why_new=the test above measures solids; seam=none; no_claim=`volume` itself, which still returns that number.
+#[test]
+fn a_volume_obligation_on_an_open_surface_is_not_decided() {
+    let verdict = |file: &str, at_least: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join(".git")).expect("mkdir");
+        let from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(file);
+        std::fs::copy(from, dir.path().join("part.step")).expect("copy");
+        let main = dir.path().join("main.datum");
+        let src = format!(
+            "import_geometry part \"part.step\";
+            fn main() {{
+                process fdm {{ infill: 1.0 }};
+                obligation(volume(part) >= {at_least}, fdm);
+                emit part;
+            }}"
+        );
+        std::fs::write(&main, src).expect("write");
+        let d = compile_path(&main).design.expect("design");
+        discharge(&d, &mut OcctBackend::new()).results.remove(0)
+    };
+    let sheet = verdict("tests/fixtures/solid_and_sheet.step", "9mm * 10mm * 100mm");
+    assert_eq!(sheet.status, Status::Indeterminate, "{sheet:?}");
+    assert!(sheet.detail.contains("open surface"), "{sheet:?}");
+    let solid = verdict(
+        "tests/fixtures/periodic_bspline_cylinder.step",
+        "600mm * 1mm * 1mm",
+    );
+    assert_eq!(solid.status, Status::Pass, "{solid:?}");
+}
+
 /// A body wholly INSIDE another has NO clearance: the `clearance` obligation measures the
 /// kernel SEPARATION (0 for nested solids), never the boundary gap (here 4 mm — a pin
 /// buried in a block's material would otherwise PASS `clearance >= 1mm`). The control,
