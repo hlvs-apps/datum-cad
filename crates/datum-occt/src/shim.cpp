@@ -1545,6 +1545,18 @@ static TopoDS_Shape require_valid_positive_solid(TopoDS_Shape solid) {
   if (!(vol > 1e-9)) {
     throw std::runtime_error("the result encloses no volume");
   }
+  if (solid.ShapeType() == TopAbs_SOLID && solid.Orientation() == TopAbs_REVERSED) {
+    // An inside-out SHELL is turned, not the solid around it: a boolean that finds a solid
+    // flagged reversed inside a compound takes it for its complement (a pattern of helix sweeps
+    // fused with a body lost their overlap).
+    BRep_Builder builder;
+    TopoDS_Solid turned;
+    builder.MakeSolid(turned);
+    for (TopoDS_Iterator shell(solid); shell.More(); shell.Next()) {
+      builder.Add(turned, shell.Value());
+    }
+    return turned;
+  }
   return solid;
 }
 

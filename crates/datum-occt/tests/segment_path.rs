@@ -199,6 +199,35 @@ fn a_hair_of_a_tight_bend_still_carries_a_far_section_round() {
 }
 
 #[test]
+fn patterns_of_sewn_sweeps_fuse_with_the_body_they_enter() {
+    // Value: protects=a sweep as a member of a union or pattern in a boolean; fails_when=a
+    // sewn solid is only flagged reversed, which a boolean ignores inside a compound (E0417 on
+    // a sound design, helix sweeps had it before segment paths did); why_new=every other test
+    // sweeps one solid; seam=none
+    let line =
+        "sweep(rect_profile(4mm, 6mm), segment_path((-5mm, 40mm, 20mm), 0deg, [path_line(20mm)]))";
+    let coil = "move(sweep(rect_profile(2mm, 2mm), helix_path(10mm, 5mm, 3)), 20mm, 20mm, 15mm)";
+    for (sweep, pitch) in [(line, 40), (coil, 60)] {
+        let measure = |body: &str| {
+            let result = compile(&format!("fn main() {{ process fdm; emit {body}; }}"));
+            assert!(result.accepted(), "{:#?}", result.diagnostics);
+            let (mut b, solid) = swept(&result.design.unwrap());
+            b.volume(solid).unwrap()
+        };
+        let block = "box(160mm, 160mm, 20mm)";
+        let two = format!("linear_pattern({sweep}, 2, {pitch}mm, datum_z())");
+        let sum = measure(block) + 2.0 * measure(sweep);
+        let common = measure(&format!("intersect({block}, {sweep})"));
+        let got = measure(&format!("fuse({block}, {two})"));
+        assert!(common > 1.0, "{sweep}: enters the block");
+        assert!(
+            (got - (sum - common)).abs() < 1e-6 * sum,
+            "{sweep}: {got} mm³"
+        );
+    }
+}
+
+#[test]
 fn a_path_that_folds_or_meets_itself_is_refused() {
     // Value: protects=no self-intersecting solid is ever returned; fails_when=the exact walls
     // are sewn without the checks a point path's sweep has
