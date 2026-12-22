@@ -1177,8 +1177,18 @@ fn a_chain_of_several_curves_is_one_path_through_all_of_them() {
         "return sweep(circle_profile(2mm), \
          segment_path((0mm, 0mm, 0mm), 0deg, [path_turn(9mm, a)]));",
     );
+    // (A script lets two sides within 1e-6 of each other pass: its bounds lie before the limits.)
     let guards = line_of(&ts, "const GUARDS: any[][] = ");
-    assert!(guards.contains("['{a}', '>', '0 deg',") && guards.contains("['{a}', '<', '360 deg',"));
+    for bound in ["'>', '0.001 deg',", "'<', '359.999 deg',"] {
+        assert!(guards.contains(&format!("['{{a}}', {bound}")), "{guards}");
+    }
+    // The side of its axis a point is pinned to is the side it is drawn on, also where rounding
+    // leaves a zero just below 0 (a U-turn that comes back flush: a later change of its length
+    // went the other way).
+    assert!(ts.contains("Math.abs(c) < 1e-9 ? 0.01 * k"));
+    for axis in ["xn > -1e-9 ? X(xe", "yn > -1e-9 ? X(ye"] {
+        assert!(ts.contains(axis), "{axis}");
+    }
 }
 
 /// Part `p` as a DOCUMENTS export writes it (its free parameters read from a parameters

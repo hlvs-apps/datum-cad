@@ -63,6 +63,18 @@ const ARC_RADIUS: bool = false;
 /// run's sketch as ONE statement of a script (Fusion: 30 KB per call with the helpers).
 const MAX_RUN_TEXT: usize = 10_000;
 
+/// The bound a guard holds `value` (as it is at export) to, so that it never reaches `limit`: a
+/// script takes two sides within 1e-6 of each other for a tie and lets them pass, so the bound
+/// lies `margin` before the limit (unless the export is nearer than that already).
+fn clear_of(value: f64, limit: f64, margin: f64) -> f64 {
+    let room = value - limit;
+    if room.abs() > margin {
+        limit + margin.copysign(room)
+    } else {
+        limit
+    }
+}
+
 /// Why a shape was not lowered.
 enum Fail {
     /// The shape (with its subtree) has no exact parametric form: freeze it.
@@ -1321,7 +1333,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         span: Span,
     ) -> R<Vec<PathRun>> {
         let name = self.name_for(id);
-        let (none, level) = (self.mm(0.0)?, self.c(Quantity::rad(0.0))?);
+        let level = self.c(Quantity::rad(0.0))?;
         let mut run = PathRun {
             plane: None,
             start: [
@@ -1338,8 +1350,10 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         for (index, s) in segments.iter().enumerate() {
             let size = self.pathf(path, PathField::SegmentSize { index })?;
             let site = format!("segment {index} of its path");
+            let least = clear_of(self.val(size), 0.0, 1e-4);
+            let least = self.mm(least)?;
             self.hold(
-                (size, CmpOp::Gt, none),
+                (size, CmpOp::Gt, least),
                 format!("{name}: {site} has a positive size"),
                 span,
             );
@@ -1354,9 +1368,9 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     run.segments.push(Segment::Line { to });
                     continue;
                 }
-                SegmentShape::Turn { .. } => (BasePlane::XY, TAU),
+                SegmentShape::Turn { .. } => (BasePlane::XY, 360.0),
                 // (`SegmentPath` refuses a grade of 89°.)
-                SegmentShape::Bend { .. } => (BasePlane::XZ, 89f64.to_radians()),
+                SegmentShape::Bend { .. } => (BasePlane::XZ, 89.0),
             };
             let transition = self.pathf(path, PathField::SegmentTransition { index })?;
             if !self.is_zero_const(transition) {
@@ -1403,16 +1417,19 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             } else {
                 (CmpOp::Lt, CmpOp::Gt)
             };
+            let least = clear_of(self.val(angle).to_degrees(), 0.0, 1e-3);
+            let least = self.c(Quantity::rad(least.to_radians()))?;
             self.hold(
-                (angle, keeps, level),
+                (angle, keeps, least),
                 format!("{name}: {site} keeps the sense it has at export"),
                 span,
             );
-            let limit = self.c(Quantity::rad(sign * limit))?;
             let (what, note) = match plane {
                 BasePlane::XY => (angle, "turns less than a full circle"),
                 _ => (end, "stays below a grade of 89 degrees"),
             };
+            let limit = clear_of(self.val(what).to_degrees(), sign * limit, 1e-3);
+            let limit = self.c(Quantity::rad(limit.to_radians()))?;
             self.hold(
                 (what, within, limit),
                 format!("{name}: {site} {note}"),
@@ -1509,11 +1526,14 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         Ok(p)
     }
 
-    /// Direction `dir` turned by `angle`. A turn back by the very same expression is exactly
-    /// zero, as is what rounding leaves of a constant sum (datum's own 1e-12).
+    /// Direction `dir` turned by `angle`. A turn back by the very same expression, either way
+    /// round, is exactly zero, as is what rounding leaves of a constant sum (datum's own 1e-12).
     fn turned(&mut self, dir: ExprId, angle: ExprId) -> R<ExprId> {
         let sum = self.add(dir, angle)?;
-        if self.neg(dir)? == angle || self.konst(sum).is_some_and(|q| q.value.abs() < 1e-12) {
+        if self.neg(dir)? == angle
+            || self.neg(angle)? == dir
+            || self.konst(sum).is_some_and(|q| q.value.abs() < 1e-12)
+        {
             return self.c(Quantity::rad(0.0));
         }
         Ok(sum)

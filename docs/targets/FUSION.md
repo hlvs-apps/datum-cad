@@ -817,9 +817,8 @@ What stays frozen:
   fitted spline is another curve than datum's (`trichter`).
 - **`segment_path` sweeps with a transition**: a clothoid is no sketch curve, and a fitted spline
   is another curve. A transition that is 0 at export but follows a parameter freezes too: moving
-  the parameter would add curves. So does a full 360° turn (a closed circle, which no three-point
-  arc can carry), a `sub_path` of a segment path (which lines and arcs it holds changes with the
-  parameters), and a path whose coordinates print more than 10 000 characters in one sketch: the
+  the parameter would add curves. So does a `sub_path` of a segment path (which lines and arcs it
+  holds changes with the parameters), and a path whose coordinates print more than 10 000 characters in one sketch: the
   script would not fit one call. Every other `segment_path` sweep is native (§1).
 - **Lofts of polygon sections whose vertices lie at different fractions of their outlines**:
   Fusion's loft joins the sections by arc length, datum's vertex to vertex — another skin
