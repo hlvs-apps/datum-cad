@@ -269,6 +269,9 @@ const ZOOM_PER_POINT: f64 = if cfg!(target_arch = "wasm32") {
     1.0 / 220.0
 };
 
+/// For so many seconds after a pinch a tap is the first one: longer than egui waits for a second.
+const AFTER_PINCH: f64 = 0.4;
+
 /// The 3D view: keeps the camera, the GPU buffers and the pick structure of one scene.
 pub struct Viewport {
     gpu: Option<Gpu>,
@@ -290,6 +293,8 @@ pub struct Viewport {
     drag: Option<Drag>,
     /// Two fingers were on the touch screen since the first one came down.
     several: bool,
+    /// When that was so last, seconds.
+    pinched: f64,
     /// The left button is, or was last, held as the right one: pressed with Ctrl on a Mac.
     ctrl_press: bool,
     /// What the user says they scroll with.
@@ -410,6 +415,7 @@ impl Viewport {
             place: None,
             drag: None,
             several: false,
+            pinched: f64::NEG_INFINITY,
             ctrl_press: false,
             scrolling: Scrolling::Auto,
             gestures: Gestures::default(),
@@ -451,6 +457,9 @@ impl Viewport {
             self.trouble = gpu.renderer.set_model(&model).err();
         }
         self.scene_count += 1;
+        // The next build is where the last one was. Another model may be somewhere else, and must
+        // not swing around a point outside of it.
+        self.middle = self.middle.filter(|m| model.bounds.holds(m.deep));
         self.seen = None;
         self.hover = None;
         self.aimed = None;
@@ -572,6 +581,11 @@ impl Viewport {
         });
         let several = several || self.several;
         self.several = several && touching;
+        if several {
+            self.pinched = now;
+        }
+        // egui counts what the resting finger did as a click, the first of two.
+        let double = response.double_clicked() && now - self.pinched > AFTER_PINCH;
         let held = response.long_touched() && look.pointing.is_none();
         let click = (response.clicked_by(PointerButton::Primary) || held) && !several;
         if click && !self.ctrl_press && !on_arrow {
@@ -590,7 +604,7 @@ impl Viewport {
                 alt: modifiers.alt,
                 shift: modifiers.shift || held,
                 command: modifiers.command,
-                double: response.double_clicked(),
+                double,
             });
             // What the click changes is drawn in the next frame.
             ui.ctx().request_repaint();

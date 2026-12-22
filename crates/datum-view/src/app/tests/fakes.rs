@@ -304,6 +304,8 @@ pub struct Seen {
     pub outgrown: Option<u64>,
     /// Real pointer clicks that reached the view.
     pub clicks: u32,
+    /// Where the picture was that the last one met.
+    pub met: Option<egui::Rect>,
     pub scrolling: Scrolling,
     /// How often it heard Esc, which puts a cut back that is being dragged.
     pub escapes: usize,
@@ -381,6 +383,7 @@ impl View3d for FakeView {
         let mut v = self.0.get();
         v.look = look.clone();
         v.clicks += u32::from(r.clicked());
+        v.met = r.clicked().then_some(rect).or(v.met);
         v.escapes += usize::from(ui.input(|i| i.key_pressed(egui::Key::Escape)));
         if let (Some(s), Some(c)) = (&v.scene, &v.camera) {
             picture(ui, rect, s, c, look);

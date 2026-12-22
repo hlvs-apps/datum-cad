@@ -107,7 +107,7 @@ middle of what was framed. It stays the same point while you only turn. Once you
 zoomed, it is what lies in the middle of the picture then.
 
 **On a phone or a tablet** (open the same link; `--bind`, see [AGENTS.md → Viewer](AGENTS.md#viewer))
-everything one can touch is as large as a fingertip, and nothing needs a keyboard:
+everything one can touch is as large as a fingertip:
 
 | To | Fingers |
 | --- | --- |
@@ -122,6 +122,9 @@ On a phone held upright the parts and the details lie under the model, one at a 
 edge to make them larger, or down to close them. What does not fit into the bar is behind **⋮**.
 Held sideways, or while the keyboard is out, the conversation is folded away behind the arrow before
 the message box, which counts the answers you did not read.
+
+Some finer points of measuring still need a keyboard: keeping a direction or an axis, going straight
+up from the grid, and switching the snaps off for a moment.
 
 **Measuring** (M) works as `Distance` does in Rhino: click a point, then another one. The line and
 its length follow the pointer, and between the two clicks you can turn, move and zoom.

@@ -436,7 +436,7 @@ crates/datum-view/    the viewer itself, an egui + wgpu app (wasm in the browser
   src/scroll.rs              what scrolling does: tells two fingers on a touchpad from a mouse wheel, per gesture, and what browsers send for each
   src/buttons.rs             the releases of buttons that a browser does not report
   src/app/                   everything around it: tree, inspector, messages, parameter panel, connection; measure/: the measuring tool (points.rs from point to point, things.rs between whole faces and parts, board.rs which construction plane, card.rs its panel); model_only.rs + panels.rs: the same things over the model instead of beside it; screen.rs: full screen and the keys that go one step back; unsent.rs: what the page keeps of a message when it has to start anew
-  src/web.rs                 the browser's entry, compiled only for wasm32; web/touch.rs: fingers or a mouse, and the keyboard of a phone
+  src/web.rs                 the browser's entry, compiled only for wasm32; web/touch.rs + keyboard.rs: fingers or a mouse, and the keyboard of a phone
   tests/, examples/viewport/ the view drawn without a window; `cargo run -p datum-view --example viewport` opens one with a made-up scene
 crates/datum-view-proto/  what the server and the page say to each other: scene, picks, messages, queries (src/codec.rs: the binary scene frame)
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)

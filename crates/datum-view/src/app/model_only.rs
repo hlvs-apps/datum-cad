@@ -26,6 +26,11 @@ use super::{inspector, Action, ViewerApp};
 /// the pointer rests too.
 const AFTER_GESTURE: f64 = 0.3;
 
+/// So much of the model stays free between two panels, or one of them goes; and so much where the
+/// tools between them are as large as a finger.
+const LEAST: f32 = 120.0;
+const TOOLS: f32 = 240.0;
+
 /// The tools are drawn clearly for so long at first: one has to see once what there is, and how
 /// to get back.
 const INTRODUCTION: f64 = 2.5;
@@ -73,6 +78,14 @@ impl ViewerApp {
         let view = ui.available_rect_before_wrap();
         let most = panels::most(view.width());
         self.slide_panels(ui, view);
+        // On a phone there is never room for both, and what is left beside a pinned one is too
+        // little for the tools: they stay where they are, under it.
+        let least = match (self.slim, self.fingers) {
+            (true, _) => f32::INFINITY,
+            (false, true) => TOOLS,
+            (false, false) => LEAST,
+        };
+        panels::one_at_a_time([&mut self.left, &mut self.right], view.width(), least);
         let left = self.only.since + INTRODUCTION - self.now;
         // Nobody's pointer comes near a tool on a touch screen, to make it clear.
         self.only.quiet = left <= 0.0 && !theme::fingers(ui.ctx());
@@ -84,8 +97,10 @@ impl ViewerApp {
         panels::over(ui, view, At::Right, |ui| {
             self.side(At::Right, ui, most, out)
         });
-        self.look.covered.left = self.left.taken(most);
-        self.look.covered.right = self.right.taken(most);
+        if !self.slim {
+            self.look.covered.left = self.left.taken(most);
+            self.look.covered.right = self.right.taken(most);
+        }
         let mut room = Rect::from_x_y_ranges(
             view.left() + self.look.covered.left..=view.right() - self.look.covered.right,
             view.y_range(),

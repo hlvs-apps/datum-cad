@@ -38,7 +38,8 @@ impl ViewerApp {
                 &self.title
             };
             let line = if self.brief { 0.0 } else { 6.0 + gap };
-            let room = ui.available_width() - end - build - line - 2.0 * gap;
+            // A point to spare, or rounding would cut the end off what stands beside it.
+            let room = ui.available_width() - end - build - line - 2.0 * gap - 1.0;
             if room > 24.0 {
                 let title = RichText::new(title).color(tokens(ui).strong);
                 ui.scope(|ui| {
@@ -52,16 +53,14 @@ impl ViewerApp {
             // Beside the badge there is no room for more than how the build stands.
             let brief = self.brief || self.overridden() && ui.ctx().content_rect().width() < 900.0;
             let most = (ui.available_width() - end - gap).max(40.0);
-            let build = ui
-                .scope(|ui| {
-                    if self.brief {
-                        ui.set_max_width(most);
-                    }
-                    self.build_chip(ui, brief, out);
-                })
-                .response
-                .rect
-                .width();
+            let build = ui.scope(|ui| {
+                if self.brief {
+                    ui.set_max_width(most);
+                }
+                self.build_chip(ui, brief, out)
+            });
+            // As wide as it wants to be: next time the title makes room for that.
+            let build = build.response.rect.width() + build.inner;
 
             let right = egui::Layout::right_to_left(egui::Align::Center);
             let end = ui.with_layout(right, |ui| {
@@ -280,8 +279,8 @@ impl ViewerApp {
         }
     }
 
-    /// How the build stands. `brief`: only that, there is little room.
-    fn build_chip(&self, ui: &mut Ui, brief: bool, out: &mut Vec<Action>) {
+    /// How the build stands. `brief`: only that, there is little room. How much of it was cut off.
+    fn build_chip(&self, ui: &mut Ui, brief: bool, out: &mut Vec<Action>) -> f32 {
         let t = tokens(ui);
         let Some(build) = &self.build else {
             let text = match self.link.state {
@@ -290,22 +289,24 @@ impl ViewerApp {
                 LinkState::Waiting { .. } | LinkState::Outdated => "Not connected",
             };
             ui.weak(text);
-            return;
+            return 0.0;
         };
+        let mut cut = 0.0;
         let showing = match build.shown {
             Some(n) if n != build.generation && !brief => format!(", showing build {n}"),
             _ => String::new(),
         };
-        let problem = |ui: &mut Ui, color: Color32, text: String, out: &mut Vec<Action>| {
+        let mut problem = |ui: &mut Ui, color: Color32, text: String, out: &mut Vec<Action>| {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let words = (ui.painter()).layout_no_wrap(text.clone(), font, color);
+            let wide = words.size().x + 2.0 * ui.spacing().button_padding.x;
             let mut b = egui::Button::selectable(self.problems, RichText::new(text).color(color));
             if brief {
                 b = b.truncate();
             }
-            if ui
-                .add(b)
-                .on_hover_text("Show or hide the details")
-                .clicked()
-            {
+            let r = ui.add(b);
+            cut += (wide - r.rect.width()).max(0.0);
+            if r.on_hover_text("Show or hide the details").clicked() {
                 out.push(Action::ShowProblems(!self.problems));
             }
         };
@@ -383,6 +384,7 @@ impl ViewerApp {
                 problem(ui, t.error, format!("Source file is gone{showing}"), out);
             }
         }
+        cut
     }
 
     fn agent_chip(&self, ui: &mut Ui, words_fit: bool) {

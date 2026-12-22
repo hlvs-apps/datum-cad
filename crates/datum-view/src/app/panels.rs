@@ -30,6 +30,10 @@ pub struct Side {
     pub pinned: bool,
     /// Over the model: it is there for now.
     out: bool,
+    /// Over the model: it is away as long as the other panel is there, see [`one_at_a_time`].
+    yields: bool,
+    /// Which of the two came last: the one with the larger number.
+    came: u64,
     /// The pointer was on it since it came.
     visited: bool,
     /// Since when the pointer rests at the edge, or is gone from the panel.
@@ -62,21 +66,26 @@ const GRIP: f32 = 14.0;
 /// Draw `add` under the model, over the whole width: a panel beside it would leave neither
 /// enough room. It goes when it is pulled shut, and `open` says so. `height` is what the user
 /// pulled it to: there may be less room while the keyboard is out, and more again afterwards.
+/// `fill`: it gets all there is.
 pub fn sheet<R>(
     ui: &mut Ui,
     open: &mut bool,
+    fill: bool,
     height: &mut Option<f32>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    let least = 130.0;
-    let most = (ui.available_height() * 0.7).max(least + 20.0);
+    // What is in it needs that much, or egui would put its upper edge too low.
+    let least = if fingers(ui.ctx()) { 170.0 } else { 130.0 };
+    let all = ui.available_height();
+    let most = if fill { all } else { all * 0.7 }.max(least + 20.0);
     let first = ui.ctx().content_rect().height() * 0.42;
     // As with the panels at the sides: egui's own memory of it would keep the smaller one.
     let id = ui.scope_id().with_salt(IdSalt::new("sheet"));
     let edge = ui.read_response(id.with("__resize"));
     let pulled = edge.is_some_and(|r| r.dragged() || r.drag_stopped());
     if !pulled {
-        let size = [100.0, height.unwrap_or(first).clamp(least, most)];
+        let high = if fill { most } else { height.unwrap_or(first) };
+        let size = [100.0, high.clamp(least, most)];
         let outer_rect = Rect::from_min_size(ui.min_rect().min, size.into());
         ui.data_mut(|d| d.insert_persisted(id, PanelState { outer_rect }));
     }
@@ -123,6 +132,8 @@ impl Side {
             width,
             pinned: false,
             out: false,
+            yields: false,
+            came: 0,
             visited: false,
             since: None,
         }
@@ -130,7 +141,7 @@ impl Side {
 
     /// It is there, over the model.
     pub fn is_out(&self) -> bool {
-        self.out || self.pinned
+        (self.out || self.pinned) && !self.yields
     }
 
     /// How wide it is where it may have so much at `most`.
@@ -140,7 +151,7 @@ impl Side {
 
     /// How much of the window it takes for good when it lies over the model.
     pub fn taken(&self, most: f32) -> f32 {
-        if self.pinned {
+        if self.pinned && self.is_out() {
             self.drawn(most)
         } else {
             0.0
@@ -150,6 +161,7 @@ impl Side {
     /// Show it over the model, or take it away.
     pub fn slide(&mut self, out: bool) {
         self.out = out;
+        self.yields = false;
         self.pinned &= out;
         self.visited = false;
         self.since = None;
@@ -201,7 +213,7 @@ impl Side {
             At::Left => at.x - view.left(),
             At::Right => view.right() - at.x,
         };
-        if self.out && !self.pinned && from_edge > self.drawn(most(view.width())) + 12.0 {
+        if self.is_out() && !self.pinned && from_edge > self.drawn(most(view.width())) + 12.0 {
             self.slide(false);
         }
     }
@@ -259,6 +271,35 @@ impl Side {
             self.width = response.rect.width();
         }
         Some(inner)
+    }
+}
+
+/// Where less than `least` of the model would be free between both panels, the one that comes takes
+/// the place of the other. That one comes back when it goes, if it is pinned.
+pub fn one_at_a_time(sides: [&mut Side; 2], window: f32, least: f32) {
+    let most = most(window);
+    let [a, b] = sides;
+    // One that is there alone was there first, whenever the other one comes.
+    if a.is_out() != b.is_out() {
+        let (there, away) = if a.is_out() {
+            (&mut *a, &mut *b)
+        } else {
+            (&mut *b, &mut *a)
+        };
+        (there.came, away.came) = (0, 1);
+    }
+    let both = (a.out || a.pinned) && (b.out || b.pinned);
+    if !both || window - a.drawn(most) - b.drawn(most) >= least {
+        (a.yields, b.yields) = (false, false);
+        return;
+    }
+    if a.yields == b.yields {
+        // Both are there: the one that came last stays, and of two that were there from the
+        // beginning the left one.
+        let (gone, stays) = if a.came < b.came { (a, b) } else { (b, a) };
+        gone.yields = true;
+        gone.out = false;
+        stays.yields = false;
     }
 }
 

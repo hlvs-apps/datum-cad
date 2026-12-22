@@ -596,3 +596,34 @@ fn nothing_lies_over_anything_else_in_a_small_window() {
     let top = rig.app().look.covered.top;
     assert!(rects[2].bottom() <= rig.app().view_rect.top() + top + 2.0);
 }
+
+/// Where there is no room for both, a pinned panel makes way for the other one and comes back.
+#[test]
+fn a_pin_outlives_the_other_panel_and_a_small_window() {
+    let pins = |rig: &Rig| rig.app().habits()[1].rsplit('-').next().unwrap().to_owned();
+    for (width, both) in [(760.0, true), (640.0, false)] {
+        let server = FakeServer::with(demo::scene(12));
+        let mut rig = Rig::sized(server, [width, 700.0], egui::Theme::Dark);
+        rig.key(Key::O);
+        rig.key(Key::P);
+        rig.click("Keep the parts here");
+        rig.rest(rig.right_edge());
+        assert!(rig.details());
+        assert_eq!(rig.parts(), both, "{width}");
+        rig.rest(rig.middle() - vec2(if both { 0.0 } else { 200.0 }, 0.0));
+        assert!(rig.parts() && !rig.details(), "{width}");
+        assert_eq!(pins(&rig), "l");
+    }
+
+    let mut rig = Rig::model();
+    rig.key(Key::P);
+    rig.click("Keep the parts here");
+    rig.key(Key::D);
+    rig.click("Keep the details here");
+    for size in [[640.0, 700.0], [1280.0, 800.0]] {
+        rig.h.set_size(size.into());
+        rig.settle();
+        assert_eq!(pins(&rig), "lr");
+    }
+    assert!(rig.parts() && rig.details());
+}

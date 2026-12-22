@@ -413,6 +413,26 @@ fn perspective_changes_nothing_about_what_is_turned_around() {
     }
 }
 
+/// The next build of the same thing goes on turning around the same point; another model that is
+/// somewhere else does not swing around where the old one was.
+#[test]
+fn a_model_somewhere_else_is_turned_around_what_one_sees_of_it() {
+    let mut w = Window::with_cube();
+    w.view.set_scene(Arc::new(cube(44.0)));
+    w.settle();
+    w.drag(PointerButton::Secondary, MIDDLE, vec2(225.0, 0.0));
+    assert!(length(w.camera().target) < 1e-6);
+
+    let mut w = Window::with_cube();
+    let mut b = demo::Builder::default();
+    b.block("far", [-20.0, 180.0, -20.0], [20.0, 220.0, 20.0]);
+    w.view.set_scene(Arc::new(b.finish("far.datum")));
+    w.settle();
+    w.drag(PointerButton::Secondary, MIDDLE, vec2(225.0, 0.0));
+    let out = w.frame(vec![Event::PointerMoved(MIDDLE)]);
+    assert!(out.hover.is_some(), "it is still in the middle");
+}
+
 /// The same as two fingers on a touchpad with Shift: as in Fusion.
 #[test]
 fn shift_and_a_right_drag_turn_around_the_grabbed_point() {
@@ -1077,7 +1097,7 @@ fn a_finger_that_rests_during_a_pinch_selects_nothing() {
             assert_eq!(w.frame(events).click, None);
         }
         assert!(w.camera().height < before);
-        // The next tap is one.
+        // The next tap is one, and the first of two, not the second.
         w.frame(vec![
             press(MIDDLE, PointerButton::Primary, true),
             touch(2, egui::TouchPhase::Start, MIDDLE),
@@ -1087,7 +1107,7 @@ fn a_finger_that_rests_during_a_pinch_selects_nothing() {
             Event::PointerGone,
             touch(2, egui::TouchPhase::End, MIDDLE),
         ]);
-        assert!(out.click.is_some());
+        assert!(!out.click.expect("a tap").double);
     }
 }
 

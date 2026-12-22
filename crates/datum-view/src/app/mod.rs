@@ -170,6 +170,8 @@ pub struct ViewerApp {
     /// Which of the two was under the model last, and how high the user pulled it.
     sheet: At,
     sheet_height: Option<f32>,
+    /// The keyboard of a phone is out for a field in that panel: it has all the room there is.
+    filling: bool,
     only: ModelOnly,
     /// Where cards may lie over the 3D view: all of it, or what is between the panels over it.
     room: Rect,
@@ -195,6 +197,8 @@ pub struct ViewerApp {
     readout: String,
     /// Whether the last frame had a text field or a menu that keys belong to.
     keys_taken: bool,
+    /// The message box had the cursor in the last frame.
+    writing: bool,
     /// When the message box last had the cursor.
     wrote: f64,
     /// The [`Self::habits`] that were last put away.
@@ -353,6 +357,7 @@ impl ViewerApp {
             right: Side::new(At::Right),
             sheet: At::Left,
             sheet_height: None,
+            filling: false,
             only: ModelOnly::default(),
             room: Rect::NOTHING,
             read: BTreeMap::new(),
@@ -369,6 +374,7 @@ impl ViewerApp {
             view_rect: Rect::NOTHING,
             readout: String::new(),
             keys_taken: false,
+            writing: false,
             wrote: f64::NEG_INFINITY,
             remembered: Default::default(),
             told_back: false,
@@ -817,6 +823,8 @@ impl ViewerApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(t.well))
                 .show(ui, |ui| self.center(ui, hovered, &mut out));
+        } else if self.filling {
+            // Nothing is left for the model. Not drawn at all it is as it was when it comes back.
         } else if let (Some(p), None) = (&trouble, &self.scene) {
             // Without a model the list is all there is.
             egui::CentralPanel::default()
@@ -840,7 +848,11 @@ impl ViewerApp {
                 .show(ui, |ui| self.center(ui, hovered, &mut out));
         }
         let (only, room) = (self.only.on, self.room);
-        let room = if only { room } else { middle };
+        let room = match only {
+            true => room,
+            false if self.filling => ui.ctx().content_rect(),
+            false => middle,
+        };
         if let Some(done) = self.toasts.show(ui, room, self.now, only) {
             self.note_done(done);
         }
@@ -874,7 +886,11 @@ impl ViewerApp {
             )
             .show(ui, |ui| self.status_bar(ui, out));
         self.banner(ui);
-        if !self.alone {
+        if self.filling && !self.alone {
+            // It keeps its place in egui's count, or the field would be another one and lose the
+            // cursor.
+            ui.skip_ahead_auto_ids(1);
+        } else if !self.alone {
             Panel::bottom("messages")
                 .frame(
                     egui::Frame::new()
@@ -902,11 +918,17 @@ impl ViewerApp {
             }
         }
         self.look.covered = Default::default();
+        self.filling &= self.slim;
         if self.slim {
             // With the keyboard of a phone out there is room for the model or for the panel, and
             // who writes about something wants to see it.
             let writing = ui.memory(|m| m.has_focus(messages::box_id()));
-            if self.low && writing {
+            // One frame longer: the tap that ends it is meant for the picture as it was.
+            let wrote = std::mem::replace(&mut self.writing, writing);
+            if self.low && (writing || wrote) {
+                if !writing {
+                    ui.ctx().request_repaint();
+                }
                 // egui counts what is drawn, a panel that is away too. If one were missing, the
                 // view would be another one in the frame that ends the writing, and the very tap
                 // that ends it would be lost.
@@ -935,13 +957,28 @@ impl ViewerApp {
         // While it goes away it still shows what it did.
         let at = self.sheet;
         let mut height = self.sheet_height;
-        let hovered = panels::sheet(ui, &mut open, &mut height, |ui| self.panel(at, ui, out));
+        let fill = self.filling;
+        let hovered = panels::sheet(ui, &mut open, fill, &mut height, |ui| {
+            let hovered = self.panel(at, ui, out);
+            (hovered, ui.clip_rect())
+        });
         self.sheet_height = height;
         if !open {
             self.left.open = false;
             self.right.open = false;
         }
-        hovered.flatten()
+        // From the next frame on, so that a tap meets what it was meant for.
+        let field = ui
+            .memory(|m| m.focused())
+            .filter(|_| ui.ctx().text_edit_focused());
+        let field = field.and_then(|id| ui.ctx().read_response(id));
+        let inside = |(_, panel): &(_, Rect)| field.is_some_and(|f| panel.intersects(f.rect));
+        let filling = self.low && open && hovered.as_ref().is_some_and(inside);
+        if filling != self.filling {
+            self.filling = filling;
+            ui.ctx().request_repaint();
+        }
+        hovered.and_then(|(hovered, _)| hovered)
     }
 
     /// Say which builds the server must keep, when they are others than before.
@@ -1170,12 +1207,7 @@ impl ViewerApp {
         self.look.section = self.section.plane();
         self.look.arrow = self.section.arrow();
         self.look.covered.top = overlay::covered(ui, self.room.width(), &self.section);
-        self.look.cube_down = match overlay::under_the_cube(ui, self.room, &self.section) {
-            true => self.look.covered.top,
-            false => 0.0,
-        };
-        let card = self.measure.on && !self.in_sight(At::Right);
-        self.look.no_cube = card && overlay::on_the_cube(ui, self.room, self.look.cube_down);
+        (self.look.cube_down, self.look.no_cube) = self.cube(ui);
         self.look.quiet = self.only.on && self.only.quiet;
         self.look_measured();
         if self.scene.as_ref().is_some_and(|s| !s.faces.is_empty()) {
@@ -1197,6 +1229,10 @@ impl ViewerApp {
                 ui.ctx().request_repaint();
             }
             self.floating(ui, self.room, out);
+            // The tools may be elsewhere now, and the cube was put where they were.
+            if self.cube(ui) != (self.look.cube_down, self.look.no_cube) {
+                ui.ctx().request_repaint();
+            }
             if self.only.on {
                 self.floating_alone(ui, out);
             }
@@ -1207,6 +1243,16 @@ impl ViewerApp {
             }
         }
         self.notice(ui, rect);
+    }
+
+    /// How far down the view cube is, to be clear of the tools, and whether there is no room for it.
+    fn cube(&self, ui: &Ui) -> (f32, bool) {
+        let down = match overlay::under_the_cube(ui, self.room, &self.section) {
+            true => self.look.covered.top,
+            false => 0.0,
+        };
+        let card = self.measure.on && !self.in_sight(At::Right);
+        (down, card && overlay::on_the_cube(ui, self.room, down))
     }
 
     /// What of measuring is in the view: the results, also when the tool is closed, the grid, and
@@ -1510,8 +1556,11 @@ impl ViewerApp {
         } else if self.only.on {
             // What lies over the model, but for what is pinned there.
             self.write_to_agent(false);
-            self.left.slide(self.left.pinned);
-            self.right.slide(self.right.pinned);
+            for side in [&mut self.left, &mut self.right] {
+                if !side.pinned {
+                    side.slide(false);
+                }
+            }
         }
     }
 

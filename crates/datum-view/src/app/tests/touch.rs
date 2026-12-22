@@ -23,6 +23,14 @@ impl Rig {
         Rig::touched(busy(), size, Theme::Dark)
     }
 
+    /// The number of a parameter; while one writes in it, it is a text.
+    fn field<'a>(&'a self, name: &'a str) -> egui_kittest::Node<'a> {
+        let is_it = |role: Role| self.h.query_by_role_and_label(role, name);
+        is_it(Role::SpinButton)
+            .or_else(|| is_it(Role::TextInput))
+            .expect("a field")
+    }
+
     fn rect(&self, label: &str) -> Rect {
         self.h.get_by_label(label).rect()
     }
@@ -58,31 +66,40 @@ impl Rig {
         out
     }
 
-    /// A finger comes down there and stays for so many seconds.
-    fn hold(&mut self, at: Pos2, seconds: f64) {
-        let touch = |phase| Event::Touch {
+    /// A finger comes down there or is lifted, as eframe says it.
+    fn touch(&mut self, at: Pos2, down: bool) {
+        self.h.event(Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: down,
+            modifiers: Default::default(),
+        });
+        if !down {
+            self.h.event(Event::PointerGone);
+        }
+        let phase = if down {
+            TouchPhase::Start
+        } else {
+            TouchPhase::End
+        };
+        self.h.event(Event::Touch {
             device_id: egui::TouchDeviceId(0),
             id: egui::TouchId(0),
             phase,
             pos: at,
             force: None,
-        };
-        let button = |pressed| Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        self.h.event(button(true));
-        self.h.event(touch(TouchPhase::Start));
+        });
+    }
+
+    /// A finger comes down there and stays for so many seconds.
+    fn hold(&mut self, at: Pos2, seconds: f64) {
+        self.touch(at, true);
         self.h.step();
         let until = self.app().now + seconds;
         while self.app().now < until {
             self.h.step();
         }
-        self.h.event(button(false));
-        self.h.event(Event::PointerGone);
-        self.h.event(touch(TouchPhase::End));
+        self.touch(at, false);
         self.settle();
     }
 }
@@ -448,8 +465,12 @@ fn the_first_tap_after_writing_counts() {
         rig.settle();
         let before = rig.view.get().clicks;
         let view = rig.app().view_rect;
-        rig.hold(pos2(view.min.x + 60.0, view.max.y - 30.0), 0.05);
+        let at = pos2(view.min.x + 60.0, view.max.y - 30.0);
+        rig.hold(at, 0.05);
         assert_eq!(rig.view.get().clicks, before + 1, "{size:?} {panel}");
+        // It met the picture that was there, not one a panel had just come back beside.
+        assert_eq!(rig.view.get().met, Some(view), "{size:?} {panel}");
+        assert_eq!(rig.says("2101_kopf, part"), panel);
         assert!(!rig.h.ctx.text_edit_focused());
     }
 }
@@ -544,4 +565,168 @@ fn a_mouse_finds_everything_as_it_was_before_the_fingers() {
     assert!([Theme::Dark, Theme::Light].map(state) != before);
     style::set_fingers(&ctx, false);
     assert!([Theme::Dark, Theme::Light].map(state) == before);
+}
+
+/// What is wrong is said in full, and the title gets what that leaves.
+#[test]
+fn the_title_gives_way_to_what_is_wrong() {
+    let slow = BuildState::TimedOut { seconds: 60.0 };
+    for (state, says) in [
+        (slow, "Build took too long"),
+        (states::crashed(), "Build crashed"),
+    ] {
+        let wide = |width: f32| {
+            let server = FakeServer::state(state.clone(), None);
+            let rig = Rig::touched(server, [width, 760.0], Theme::Dark);
+            rig.rect(says).width()
+        };
+        let whole = wide(1280.0);
+        for width in [360.0, 390.0, 598.0, 700.0] {
+            assert!((wide(width) - whole).abs() < 1.0, "{says} at {width}");
+        }
+    }
+}
+
+/// Pinned or not: on a phone there is no room for the model between two panels.
+#[test]
+fn over_a_narrow_model_there_is_one_panel_at_a_time() {
+    for size in [[360.0, 640.0], UPRIGHT, [700.0, 800.0]] {
+        let mut rig = Rig::phone(size);
+        rig.key(Key::O);
+        rig.click("Show the parts");
+        rig.click("Keep the parts here");
+        // The key does not need the handle, which the panel may cover.
+        rig.key(Key::D);
+        rig.click("Keep the details here");
+        assert!(!rig.says("2101_kopf, part"), "{size:?}");
+        rig.must_say("Nothing selected");
+        rig.click("Message");
+        let room = rig.app().room;
+        assert!(room.width() > 200.0, "{size:?}: {room}");
+        // A step back changes nothing about what is pinned.
+        rig.key(Key::Escape);
+        rig.key(Key::Escape);
+        rig.must_say("Nothing selected");
+        rig.key(Key::P);
+        rig.must_say("2101_kopf, part");
+        assert!(!rig.says("Nothing selected"));
+    }
+}
+
+#[test]
+fn a_long_message_stays_in_its_box() {
+    for size in [[360.0, 640.0], [390.0, 420.0], SIDEWAYS, [1280.0, 800.0]] {
+        let mut rig = Rig::phone(size);
+        rig.app_mut().draft.text = "Make the plate thicker. ".repeat(160);
+        rig.settle();
+        rig.settle();
+        let window = rig.h.ctx.content_rect();
+        let send = rig.rect("Send");
+        assert!(window.contains_rect(send), "{size:?}: {send}");
+        let view = rig.app().view_rect;
+        assert!(view.height() > 0.3 * size[1], "{size:?}: {view}");
+    }
+}
+
+/// Or the battery is empty before the message is written.
+#[test]
+fn a_phone_that_waits_for_the_next_letter_draws_nothing() {
+    let mut rig = Rig::phone([390.0, 420.0]);
+    rig.type_message("thicker");
+    let mut drawn = 0;
+    for _ in 0..40 {
+        rig.h.step();
+        let now = |v: &egui::ViewportOutput| v.repaint_delay.is_zero();
+        drawn += usize::from(rig.h.output().viewport_output.values().any(now));
+    }
+    assert!(drawn < 4, "{drawn} of 40 frames asked for another one");
+}
+
+/// With the keyboard out a field in the panel gets the room of the model and of the message.
+#[test]
+fn what_is_written_in_a_panel_is_in_sight() {
+    for size in [[375.0, 337.0], [390.0, 410.0], [360.0, 314.0]] {
+        let upright = [size[0], size[1] + 320.0];
+        let mut rig = Rig::phone(upright);
+        let before = rig.app().view_rect;
+        rig.click("Show the parts");
+        rig.click("Parameters (1 set)");
+        let view = rig.app().view_rect;
+        assert!(view.height() < before.height());
+        for name in ["width", "bores"] {
+            rig.field(name).focus();
+            rig.settle();
+            // The keyboard comes out, and for a while nothing happens.
+            rig.h.set_size(size.into());
+            (0..4).for_each(|_| rig.settle());
+            assert!(
+                rig.h.ctx.text_edit_focused(),
+                "{size:?}: the field lost the cursor"
+            );
+            let window = rig.h.ctx.content_rect();
+            let field = rig.field(name).rect();
+            assert!(window.contains_rect(field), "{size:?}: {name} {field}");
+            let tab = rig.rect("Parameters (1 set)");
+            assert!(
+                tab.max.y <= field.min.y && window.contains_rect(tab),
+                "{tab} {field}"
+            );
+            rig.key(Key::Enter);
+            rig.h.set_size(upright.into());
+            (0..4).for_each(|_| rig.settle());
+            assert_eq!(rig.app().view_rect, view, "{size:?}: all is as before");
+        }
+
+        rig.click("Parts");
+        rig.h.get_by_label("Find a part, a step or a line").focus();
+        rig.settle();
+        rig.h.set_size(size.into());
+        rig.settle();
+        rig.h
+            .get_by_label("Find a part, a step or a line")
+            .type_text("leg");
+        (0..4).for_each(|_| rig.settle());
+        let window = rig.h.ctx.content_rect();
+        for row in rig.h.get_all_by_label("2102_leg, part") {
+            assert!(window.contains_rect(row.rect()), "{size:?}: {}", row.rect());
+        }
+    }
+}
+
+/// A finger on another field, or on a button of the panel, meets what it was meant for.
+#[test]
+fn a_tap_in_a_panel_that_is_written_in_is_not_lost() {
+    let mut rig = Rig::phone([390.0, 410.0]);
+    rig.click("Show the parts");
+    rig.click("Parameters (1 set)");
+    rig.field("width").focus();
+    (0..3).for_each(|_| rig.settle());
+    rig.hold(rig.rect("Parts").center(), 0.05);
+    rig.must_say("2101_kopf, part");
+}
+
+#[test]
+fn the_view_cube_finds_its_place_when_the_window_changes() {
+    for (from, to) in [
+        ([1280.0, 800.0], SIDEWAYS),
+        (UPRIGHT, [640.0, 700.0]),
+        (SIDEWAYS, UPRIGHT),
+    ] {
+        for tool in ["Section", "Measure"] {
+            let mut rig = Rig::phone(from);
+            rig.key(Key::O);
+            rig.click(tool);
+            rig.settle();
+            rig.h.set_size(to.into());
+            // As many frames as are asked for, and no more.
+            let _ = rig.h.try_run();
+            let place = |rig: &Rig| {
+                let look = &rig.view.get().look;
+                (look.cube_down, look.no_cube)
+            };
+            let now = place(&rig);
+            rig.settle();
+            assert_eq!(now, place(&rig), "{from:?} {to:?} {tool}");
+        }
+    }
 }

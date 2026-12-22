@@ -507,23 +507,40 @@ fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, beside: Beside, out: &
         };
         let hint = words::keys(ui, hint);
         let rows = draft.text.lines().count().clamp(1, 6);
+        // A long text is scrolled in its box, or it would push the model and itself out of a small
+        // window.
+        let margin = if high > 30.0 { 10 } else { 6 };
+        let most = (ui.ctx().content_rect().height() * 0.3).max(2.0 * high);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let text = ui
+            .painter()
+            .layout(draft.text.clone(), font, t.text, width - 16.0);
+        let high_text = text.size().y + 2.0 * f32::from(margin);
         let edit = egui::TextEdit::multiline(&mut draft.text)
             .id(id)
             .hint_text(hint)
             .desired_rows(rows)
             .desired_width(width)
-            .margin(egui::Margin::symmetric(8, if high > 30.0 { 10 } else { 6 }))
+            .margin(egui::Margin::symmetric(8, margin))
             .return_key(egui::KeyboardShortcut::new(
                 egui::Modifiers::SHIFT,
                 Key::Enter,
             ));
-        let r = ui
-            .scope(|ui| {
-                ui.visuals_mut().selection.stroke.color = t.accent;
-                ui.add_enabled(!ended, edit)
+        let field = |ui: &mut Ui| {
+            ui.visuals_mut().selection.stroke.color = t.accent;
+            ui.add_enabled(!ended, edit)
+        };
+        let r = if high_text > most {
+            let row = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(egui::vec2(width, most), row, |ui| {
+                let area = egui::ScrollArea::vertical().id_salt("the message");
+                area.max_height(most).show(ui, field).inner
             })
             .inner
-            .accessible_name("Message to the agent");
+        } else {
+            ui.scope(field).inner
+        };
+        let r = r.accessible_name("Message to the agent");
         if std::mem::take(&mut draft.focus) {
             r.request_focus();
         }
