@@ -65,7 +65,7 @@ use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 6;
+pub const CACHE_FORMAT_VERSION: u32 = 7;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -282,10 +282,10 @@ struct OrderRec {
 struct ThreadingRec {
     member: usize,
     connector: usize,
-    track: usize,
     entry: u64,
     seat: u64,
     samples: usize,
+    with: Vec<usize>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -591,10 +591,10 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                     .map(|(&member, t)| ThreadingRec {
                         member,
                         connector: t.connector,
-                        track: t.track,
                         entry: t.entry.to_bits(),
                         seat: t.seat.to_bits(),
                         samples: t.samples,
+                        with: t.with.clone(),
                     })
                     .collect(),
                 mounting_pose: o.mounting_pose.as_ref().map(|p| MountingPoseRec {
@@ -805,10 +805,10 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                             t.member,
                             datum_core::insertion::threading::Threading {
                                 connector: t.connector,
-                                track: t.track,
                                 entry: f64::from_bits(t.entry),
                                 seat: f64::from_bits(t.seat),
                                 samples: t.samples,
+                                with: t.with,
                             },
                         )
                     })
@@ -1337,10 +1337,10 @@ mod tests {
                         1, // (the base of the group above: threaded in as one unit)
                         datum_core::insertion::threading::Threading {
                             connector: 2,
-                            track: 0,
                             entry: 0.0,
                             seat: tight,
                             samples: 400,
+                            with: vec![5],
                         },
                     )]),
                     rigid_paths: std::collections::BTreeMap::from([(

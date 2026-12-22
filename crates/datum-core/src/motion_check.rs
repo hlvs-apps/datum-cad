@@ -95,6 +95,7 @@ use crate::discharge::Status;
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle,
 };
+use crate::insertion::Hardware;
 use crate::ir::{Design, MechKind};
 
 /// The largest displacement (mm) of any part between two neighbouring samples.
@@ -439,14 +440,7 @@ pub(crate) struct Leaving<'a> {
     /// The point (world, where `now` has it) a member turns about on the run, if it does.
     pub(crate) turning: &'a [Option<[f64; 3]>],
     /// The bolts, washers and nuts that are in, each on a member it moves with.
-    pub(crate) hardware: &'a [Fastener],
-}
-
-/// A piece of hardware that rides on the member `owner`, at the solved pose.
-pub(crate) struct Fastener {
-    pub(crate) name: String,
-    pub(crate) owner: usize,
-    pub(crate) handle: Handle,
+    pub(crate) hardware: &'a [Hardware],
 }
 
 impl RunView<'_> {
@@ -486,7 +480,7 @@ impl RunView<'_> {
     }
 
     /// The hardware that rides along ([`Leaving::hardware`]).
-    pub(crate) fn hardware(&self) -> &[Fastener] {
+    pub(crate) fn hardware(&self) -> &[Hardware] {
         match self {
             RunView::Mechanism(_) => &[],
             RunView::Leaving(run) => run.hardware,
@@ -596,7 +590,7 @@ pub(crate) fn travel_clearance(
         .parts
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
-        .chain(hardware.iter().map(|h| Some(h.handle)))
+        .chain(hardware.iter().map(|h| Some(h.solid.0)))
         .collect();
     let base = view.base(design, graph);
     let base_pl = with_hardware(base.placements);

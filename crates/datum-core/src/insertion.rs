@@ -190,6 +190,7 @@ mod advanced;
 mod fastener_path;
 mod rigid_path;
 pub mod threading;
+pub(crate) use advanced::Hardware;
 pub use fastener_path::{FastenerPath, FastenerPose};
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 
@@ -1424,6 +1425,7 @@ fn solve_order_located_on(
         design,
         graph,
         sboxes: boxes.iter().map(trusted_box).collect(),
+        moved: vec![false; n],
         handles,
         boxes,
         cands,
@@ -1574,8 +1576,9 @@ fn solve_order_located_on(
         // The first clear LEAF in member order, else the first clear member.
         let t_pick = std::time::Instant::now();
         let mut tried = 0usize;
-        // A part that has a straight way out, but not shown with what hangs on it.
-        let mut on_its_run: Option<usize> = None;
+        // The ways of parts with environment geometry beside them, and why one has none.
+        let mut beside: BTreeMap<usize, Withdrawal> = BTreeMap::new();
+        let beside_unsure: std::cell::RefCell<Option<String>> = Default::default();
         let (pick, any_indeterminate) = pick_candidate(
             &remaining,
             |m| match search {
@@ -1595,13 +1598,17 @@ fn solve_order_located_on(
                 if t_c.elapsed().as_secs_f64() > 2.0 {
                     crate::ride_assembly::note(&format!("    candidate #{m} ({:?})", st), t_c);
                 }
-                // (A ride's structure is never threaded.)
-                if st == Status::Pass
-                    && chain.is_empty()
-                    && threading::only_on_its_run(design, graph, &present, m)
-                {
-                    on_its_run.get_or_insert(m);
-                    return Status::Indeterminate;
+                if st == Status::Pass {
+                    match threading::straight_out(&geom, solved, backend, &present, m) {
+                        Some(Ok(way)) => {
+                            beside.insert(m, way);
+                        }
+                        Some(Err(why)) => {
+                            beside_unsure.borrow_mut().get_or_insert(why);
+                            return Status::Indeterminate;
+                        }
+                        None => {}
+                    }
                 }
                 st
             },
@@ -1615,12 +1622,12 @@ fn solve_order_located_on(
             t_pick,
         );
         if let Some(m) = pick {
-            let w = match pruned.as_mut() {
+            let w = beside.remove(&m).or_else(|| match pruned.as_mut() {
                 None => geom.first_clear_exhaustive(backend, m, &present),
                 Some((memos, movers, pending)) => {
                     geom.first_clear_pruned(backend, memos, movers, pending, m, &present)
                 }
-            };
+            });
             chosen[m] = w.map(|(a, _)| a);
             chosen_pre[m] = w.and_then(|(_, p)| p);
             present[m] = false;
@@ -1647,14 +1654,7 @@ fn solve_order_located_on(
             match found {
                 threading::Thread::Out(r) => removal = Some(r),
                 threading::Thread::Unsure(why) => thread_unsure = Some(why),
-                threading::Thread::No => {
-                    thread_unsure = on_its_run.map(|m| {
-                        format!(
-                            "#{m} has a straight way out, but the environment geometry on it is \
-                             swept only along its path, and it is not threaded along that"
-                        )
-                    });
-                }
+                threading::Thread::No => {}
             }
         }
         // (Debug) why is each remaining member stuck: its blocking parts per candidate.
@@ -1687,7 +1687,17 @@ fn solve_order_located_on(
                 .filter(|_| seed_trials)
                 .map(|(memos, _, _)| memos.as_slice());
             let found = find_maneuver(
-                design, graph, solved, backend, &geom, known, &present, &clusters, &maneuvers, hint,
+                design,
+                graph,
+                solved,
+                backend,
+                &geom,
+                known,
+                &present,
+                &clusters,
+                &maneuvers,
+                hint,
+                &beside_unsure,
             );
             crate::ride_assembly::note("  structure: maneuver search", t_mv);
             let found = match found {
@@ -1756,14 +1766,10 @@ fn solve_order_located_on(
         let mut no_path = advanced::NoPath::NotSearched;
         if removal.is_none() && chain.is_empty() && unapplied.is_none() {
             let mark = backend.arena_mark();
-            let moved: Vec<bool> = (0..n)
-                .map(|m| maneuvers.iter().any(|mv| mv.members.contains(&m)))
-                .collect();
             let found = advanced::RigidAssembly {
                 geom: &geom,
                 solved,
                 present: &present,
-                moved: &moved,
             }
             .withdraw(backend)
             .map_err(|why| no_path = why);
@@ -1821,7 +1827,7 @@ fn solve_order_located_on(
                     member_list(&remaining)
                 ),
             )
-        } else if let Some(why) = thread_unsure {
+        } else if let Some(why) = thread_unsure.or(beside_unsure.into_inner()) {
             (
                 OrderOutcome::Indeterminate,
                 format!(
@@ -6811,6 +6817,8 @@ struct LocatedGeom<'a> {
     graph: &'a AssemblyGraph,
     /// Each member's seated handle.
     handles: Vec<Handle>,
+    /// The members maneuvers moved off their seated poses ([`apply_move`]).
+    moved: Vec<bool>,
     /// Each member's measured box (the retraction is derived from it).
     boxes: Vec<BBox>,
     /// The same boxes where they can be trusted as enclosures (`None` gates nothing).
@@ -7477,6 +7485,7 @@ fn apply_move(
         }
     };
     for (m, h) in handles {
+        geom.moved[m] = true;
         geom.handles[m] = h;
         shift(&mut geom.boxes[m]);
         geom.sboxes[m] = trusted_box(&geom.boxes[m]);
@@ -7573,6 +7582,7 @@ fn some_withdrawable(
     known: Option<(&LocatedGeom<'_>, &std::cell::RefCell<Vec<PairMemo>>)>,
     present: &[bool],
     test: &[usize],
+    (solved, unsure): (&SolveResult, &std::cell::RefCell<Option<String>>),
 ) -> bool {
     let n = present.len();
     let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(1);
@@ -7606,9 +7616,15 @@ fn some_withdrawable(
     let mut pending = PendingPairs::new(n);
     let frees = test.iter().any(|&m| {
         present[m]
-            && !threading::only_on_its_run(geom.design, geom.graph, present, m)
             && geom.status_pruned(backend, &mut memos, &mut movers, &mut pending, m, present)
                 == Status::Pass
+            && match threading::straight_out(geom, solved, backend, present, m) {
+                Some(Err(why)) => {
+                    unsure.borrow_mut().get_or_insert(why);
+                    false
+                }
+                _ => true,
+            }
     });
     if let Some((_, known)) = known {
         carry(&memos, &mut known.borrow_mut());
@@ -7702,6 +7718,7 @@ fn find_maneuver(
     clusters: &[usize],
     applied: &[Maneuver],
     hint: Option<([f64; 3], f64)>,
+    beside_unsure: &std::cell::RefCell<Option<String>>,
 ) -> Result<Option<Vec<Maneuver>>, String> {
     // The verdicts known at the stall — the search's, then the trials' (see
     // [`some_withdrawable`]); a copy: the trials never write to the search's memos.
@@ -7756,6 +7773,7 @@ fn find_maneuver(
                     known,
                     present,
                     &maneuver_tests(geom, &trial, present, members),
+                    (solved, beside_unsure),
                 )
             {
                 return Ok(Some(vec![mv]));
@@ -7791,6 +7809,7 @@ fn find_maneuver(
                         known,
                         present,
                         &maneuver_tests(geom, &trial, present, members),
+                        (solved, beside_unsure),
                     )
             };
             let frees = unlocks(backend, reach);
@@ -13034,6 +13053,7 @@ mod tests {
             design,
             graph,
             sboxes: boxes.iter().map(trusted_box).collect(),
+            moved: vec![false; n],
             handles,
             boxes,
             cands: vec![
@@ -13055,6 +13075,79 @@ mod tests {
             plans: PlanMemo::default(),
             resolves: ResolveMemo::default(),
             corner_meshes: CornerMeshes::default(),
+        }
+    }
+
+    // Value: protects=a part that is not simply drawn off (a snap that has to be pressed, a part a
+    // lock collar holds) is not put onto a unit on the bench by a straight step; fails_when=its
+    // drawn solid is clear on the way and the step is ordered without the press or the lock; why_new=no
+    // unit held such a joint; seam=advanced::way_out, on boxes; no_claim=ordering such a unit
+    #[test]
+    fn a_part_with_a_motion_of_its_own_has_no_plain_way_out() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let mut backend = crate::spring_mount::Boxes::default();
+        let a = backend.box3(10.0, 10.0, 10.0).expect("a box");
+        let b = backend.translate(a, 0.0, 0.0, 11.0).expect("a box");
+        let boxes = [a, b].map(|h| backend.measure_bbox(h).expect("its box"));
+        let geom = bare_geom(&d, &g, vec![a, b], boxes.to_vec());
+        let mut out = |geom: &LocatedGeom| {
+            advanced::way_out(geom, &mut backend, 1, &[true; 2], (&[], &[]), (&[], true))
+        };
+        assert_eq!(out(&geom), Some(([0.0, 0.0, 1.0], None)));
+        let mut snap = geom.clone();
+        snap.motions[1] = JointMotion::Snap {
+            partner: 0,
+            carved_partner: Some(a),
+            carved_self: None,
+        };
+        assert_eq!(out(&snap), None);
+        let mut locked = geom.clone();
+        locked.extra[1].locked_by.push(0);
+        assert_eq!(out(&locked), None);
+    }
+
+    // Value: protects=a part drawn off straight, and the environment geometry that goes along, are
+    // both clear of what stands: environment geometry on another part, a bolt; fails_when=one of
+    // the four pairs is left out and a way through a bought part or a bolt is certified; why_new=the
+    // kernel tests meet the parts only; seam=advanced::way_out, on boxes
+    #[test]
+    fn what_goes_along_a_straight_way_is_clear_of_all_that_stands() {
+        let d = design_of(
+            &crate::motion_check::MACHINE.replace("ORDER", "track, carriage, pinion, flag"),
+        );
+        let g = build_graph(&d);
+        let mut backend = crate::spring_mount::Boxes::default();
+        let mut block = |x: f64, z: f64| {
+            let h = backend.box3(4.0, 4.0, 2.0).expect("a box");
+            let h = backend.translate(h, x, 0.0, z).expect("a box");
+            (h, backend.measure_bbox(h).expect("its box"))
+        };
+        // (Part #1 leaves the ground #0 up, #2 on it 6 mm beside it; #3 and a bolt stand higher up.)
+        let (ground, part, on_it) = (block(0.0, 0.0), block(0.0, 5.0), block(6.0, 5.0));
+        let [over_part, over_it, aside] = [0.0, 6.0, 20.0].map(|x| block(x, 15.0));
+        let mut out = |stands: (Handle, BBox), solid: (Handle, BBox)| {
+            let (handles, boxes) = [ground, part, on_it, stands].into_iter().unzip();
+            let bolt = Hardware {
+                name: "bolt".into(),
+                owner: 0,
+                members: [0; 2],
+                solid,
+            };
+            let geom = bare_geom(&d, &g, handles, boxes);
+            let present = [true, true, false, false];
+            let sets = [[false, false, true, false], [false, false, false, true]];
+            let sets = (&sets[0][..], &sets[1][..]);
+            advanced::way_out(&geom, &mut backend, 1, &present, sets, (&[bolt], false)).is_some()
+        };
+        assert!(out(aside, aside));
+        for (stands, bolt) in [
+            (over_part, aside),
+            (over_it, aside),
+            (aside, over_part),
+            (aside, over_it),
+        ] {
+            assert!(!out(stands, bolt), "{stands:?} {bolt:?}");
         }
     }
 

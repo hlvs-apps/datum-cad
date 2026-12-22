@@ -1041,9 +1041,9 @@ fn threading_line(
         )
     };
     // What only lies, turns or slides on the others stays where it is by hand, also where a part
-    // that goes in later fastens it.
+    // that goes in later fastens it (environment geometry on them may).
     let here: Vec<bool> = (0..graph.parts.len())
-        .map(|k| members.contains(&k))
+        .map(|k| members.contains(&k) || th.with.contains(&k))
         .collect();
     let fixed = crate::retention::rigid_clusters_present(design, graph, &here);
     let loose: Vec<String> = members
@@ -1057,6 +1057,19 @@ fn threading_line(
             " Keep {} in place on the way: nothing fastens {} to the others.",
             and_list(&loose),
             if loose.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    if !th.with.is_empty() {
+        let with: Vec<String> = th.with.iter().map(|&k| format!("`{}`", name(k))).collect();
+        let (it, goes) = if with.len() == 1 {
+            ("it", "it goes")
+        } else {
+            ("them", "they go")
+        };
+        line.push_str(&format!(
+            " The way in was checked with {} in place: put {it} there first (whether {goes} in \
+             afterwards is not checked).",
+            and_list(&with)
         ));
     }
     Some(line)
@@ -1555,7 +1568,7 @@ fn main() {
         let g = build_graph(&d);
         let solved = crate::assembly::solve(&d, &g);
         let up = Some([0.0, 0.0, 1.0]);
-        let order = InsertionOrder {
+        let mut order = InsertionOrder {
             order: vec![0, 1, 2, 3],
             withdrawals: vec![None, None, up, up],
             withdrawal_pre: vec![None; 4],
@@ -1567,10 +1580,10 @@ fn main() {
                 1,
                 crate::insertion::threading::Threading {
                     connector: 0,
-                    track: 0,
                     entry: 0.0,
                     seat: 30.0,
                     samples: 2,
+                    with: Vec::new(),
                 },
             )]),
             ..Default::default()
@@ -1582,6 +1595,17 @@ fn main() {
                 && lines[3].ends_with(
                     " Keep `plate` in place on the way: nothing fastens it to the others."
                 ),
+            "{text}"
+        );
+        // The clamp a bought part that was on it: it does fasten the plate, and has to be there.
+        order.threadings.values_mut().for_each(|t| t.with = vec![3]);
+        let text = instructions(&d, &g, &solved, &order).render();
+        let line = text.lines().nth(3).expect("the threading step");
+        assert!(
+            line.ends_with(
+                "to its seat at s = 30mm. The way in was checked with `clamp` in place: put it \
+                 there first (whether it goes in afterwards is not checked)."
+            ),
             "{text}"
         );
     }
