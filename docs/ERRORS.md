@@ -3575,7 +3575,7 @@ disambiguation.
 | E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
 | E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
 | E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
-| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) |
+| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
@@ -3610,7 +3610,7 @@ disambiguation.
 | E0493 | — | (geom) `cannot revolve the profile: the profile crosses the revolve axis …` — a `revolve(profile, angle[, axis_offset])` whose profile reaches **both sides** of its axis (it would sweep through itself); also a non-finite `axis_offset` |
 | E0494 | — | (eval) `invalid point_path: …` / `invalid closed_point_path: …` — a **degenerate point path**: too few points (open 2, closed 3) or more than 10000, two consecutive points coincide (incl. a loop repeating its first point), a closed loop whose points are all collinear, a zero/non-finite `up`, a per-point `up` list whose length ≠ the point count, or two consecutive `up`s more than 90° apart |
 | E0495 | — | (geom) `cannot sweep the profile along the point path: the path runs parallel to `up` near (x, y, z) …` / `… the `up` directions turn too fast near …` — the sweep frame degenerates where the path runs along `up` |
-| E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
+| E0496 | — | (geom) `cannot sweep the profile along the point path` (or `segment path`)`: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
 | E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
 | E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` / `… a clearance of … mm is more than a quarter of the … mm pitch …` / `… (clearance … mm) … does not engage … with the tested clearances it engages by … mm: give the … a clearance of at most … mm` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, a clearance (4th argument) past a quarter pitch, or a printed pair that does not engage |
@@ -3710,7 +3710,8 @@ disambiguation.
 - **`E0442` (geom): too few or too many loft profiles.** A `loft(profiles, …)` or `loft_sections(sections)` with fewer than 2 profiles
   (nothing to blend between) or more than 256 (the runaway guard — the section list is an untrusted input
   that drives a non-fuel-limited lowering loop). For `sweep_sections`, the section count must also match the number of authored points on
-  a point path. **Fix:** pass 2 to 256 profiles and use one per point for a point-path sweep.
+  a point path; a `segment_path` has no points to put sections at. **Fix:** pass 2 to 256 profiles and use one per point for a point-path
+  sweep; in place of a `segment_path`, a `point_path` through the stations you want (`path_point(p, s)`).
 - **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
   lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
   bends tighter than the section, a `helix_path` sweep whose profile reaches the helix axis or is taller
@@ -4140,7 +4141,7 @@ disambiguation.
   that collapses between two points. Fires at `build`/`verify`/`export`. **Fix:** give `up` one direction
   PER POINT that turns with the path — e.g. on a climb at angle φ in the X-Z plane use
   `(-sin(φ), 0, cos(φ))`, so `up` stays perpendicular to the travel — and add points where it turns.
-- **`E0496` (geom): the point-path sweep would self-intersect.** `the sweep folds on itself near
+- **`E0496` (geom): the sweep along a point path or `segment_path` would self-intersect.** `the sweep folds on itself near
   (x, y, z): the path bends at radius R mm there but the profile reaches E mm toward the bend` (a bend
   tighter than the section), `the swept solid intersects itself near …` (two non-adjacent stretches of
   the sweep touch or overlap — a figure-eight, a coil whose turns are closer than the section), or `the
@@ -4233,8 +4234,8 @@ An arc length `s` off an open path (`on_path` needs `0 <= s <= path_length(path)
 closed path wraps), a range `[s0, s1]` that does not lie on the path (`0 <= s0 <= s1 <= length`;
 on a closed path `s1` at most one lap past `s0`), `trace_path` with `s1 <= s0` or a frame-fixed
 point that moves less than 0.001 mm, a non-positive `path_stations` pitch, a `sub_path` shorter
-than 0.001 mm, a `sub_path` / `rack_along` of an `arc_path` / `helix_path` (only a point path has
-stretches: build the arc with the angle you need), `sweep_sections` along a `sub_path` (lowering), or a
+than 0.001 mm, a `sub_path` / `rack_along` of an `arc_path` / `helix_path` (only a point path or a
+`segment_path` has stretches: build the arc with the angle you need), `sweep_sections` along a `sub_path` (lowering), or a
 `rack_along` tooth range longer than its closed loop. **Fix:** keep the arc lengths inside
 `[0, path_length(path)]`, give `s1 > s0` and a positive pitch, or use a point path.
 
@@ -4346,8 +4347,9 @@ Use a positive length for `path_line` and a positive radius with a nonzero signe
 360° for `path_turn` and `path_bend`. The optional transition length may range from zero to
 the radius times the absolute angle in radians. A turn must be level. Use `path_bend` to bring
 the grade back to zero before turning, keeping it strictly between −89° and 89° throughout.
-Shorten the segment list if it would generate over 10,000 points. The resulting spline is
-also checked as a point path (`E0494`).
+No line, arc or transition may be shorter than 0.0001 mm; where the transitions leave a shorter
+arc between them, make them take up the whole curve. Shorten the segment list if it has over
+2,500 lines, arcs and transitions, or transitions of over 10,000 points in all.
 
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
 

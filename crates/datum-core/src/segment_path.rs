@@ -370,13 +370,14 @@ impl Builder {
         if angle.abs() > std::f64::consts::TAU || !arc.is_finite() {
             return Err("use a finite arc of at most 360 degrees".into());
         }
-        if t < 0.0 || t > arc {
+        if t < 0.0 || t > arc + NO_ARC {
             return Err(
                 "transition length must lie between 0 and radius times the absolute angle in \
                  radians"
                     .into(),
             );
         }
+        let t = t.min(arc);
         let radius = size * angle.signum();
         let level = turn != 0.0;
         // A symmetric pair of clothoids adds `t` to the run and takes the place of `t` of the
@@ -522,4 +523,187 @@ fn integrate(a: f64, b: f64, direction: &impl Fn(f64) -> V3) -> V3 {
         }
     }
     sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::path_frame::Rail;
+    use crate::units::Dimension as D;
+    use std::f64::consts::FRAC_PI_2;
+
+    fn mm(v: f64) -> Quantity {
+        Quantity::mm(v)
+    }
+
+    fn angle(v: f64) -> Quantity {
+        Quantity::new(v, D::Angle)
+    }
+
+    fn line(length: f64) -> PathSegment {
+        PathSegment {
+            size: mm(length),
+            shape: SegmentShape::Line,
+        }
+    }
+
+    fn turn(radius: f64, by: f64, transition: f64) -> PathSegment {
+        PathSegment {
+            size: mm(radius),
+            shape: SegmentShape::Turn {
+                angle: angle(by),
+                transition: mm(transition),
+            },
+        }
+    }
+
+    fn bend(radius: f64, by: f64, transition: f64) -> PathSegment {
+        PathSegment {
+            size: mm(radius),
+            shape: SegmentShape::Bend {
+                angle: angle(by),
+                transition: mm(transition),
+            },
+        }
+    }
+
+    fn path(segments: &[PathSegment]) -> SegmentPath {
+        SegmentPath::new(&(mm(0.0), mm(0.0), mm(0.0)), &angle(0.0), segments).unwrap()
+    }
+
+    fn dist(a: V3, b: V3) -> f64 {
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+    }
+
+    #[test]
+    fn a_plain_curve_is_its_circle_everywhere() {
+        // Value: protects=round is round: no sampling error on an arc, however long the path;
+        // fails_when=an arc is interpolated; seam=none
+        let p = path(&[
+            line(20.0),
+            turn(50.0, -FRAC_PI_2, 0.0),
+            bend(80.0, 0.6, 0.0),
+        ]);
+        let quarter = 50.0 * FRAC_PI_2;
+        assert!((p.length() - (20.0 + quarter + 48.0)).abs() < 1e-12);
+        for i in 0..=100 {
+            let f = f64::from(i) / 100.0;
+            let at = p.frame_at_param(20.0 + quarter * f);
+            assert!((dist(at.origin, [20.0, -50.0, 0.0]) - 50.0).abs() < 1e-12);
+            // The climb starts at (70, -50), heading -Y.
+            let at = p.frame_at_param(20.0 + quarter + 48.0 * f);
+            assert!((dist(at.origin, [70.0, -50.0, 80.0]) - 80.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_transition_follows_the_true_clothoid() {
+        // Value: protects=LANGUAGE.md's 2e-7 of the radius; fails_when=the spline loses its end
+        // tangents or its samples thin out; seam=none
+        let (r, t) = (100.0, 100.0);
+        let p = path(&[turn(r, 1.0, t)]);
+        let direction = |s: f64| {
+            let a = s * s / (2.0 * t * r);
+            [a.cos(), a.sin(), 0.0]
+        };
+        let (mut at, mut worst, mut uneven) = ([0.0; 3], 0.0_f64, 0.0_f64);
+        for i in 0..2000 {
+            let (a, b) = (t * f64::from(i) / 2000.0, t * f64::from(i + 1) / 2000.0);
+            at = along(at, integrate(a, b, &direction), 1.0);
+            worst = worst.max(dist(p.frame_at_param(b).origin, at));
+            uneven = uneven.max((p.arc_at_param(b) - b).abs());
+        }
+        assert!(worst < 2.5e-7 * r, "{worst:.2e} mm off the clothoid");
+        assert!(
+            uneven < 2.5e-7 * r,
+            "the parameter is {uneven:.2e} mm off the arc length"
+        );
+    }
+
+    #[test]
+    fn a_point_beside_the_path_runs_its_own_length_across_the_joints() {
+        // Value: protects=rack teeth and stations beside a path whose curvature jumps;
+        // fails_when=a derivative straddles a joint; seam=none
+        let p = path(&[
+            line(20.0),
+            turn(50.0, FRAC_PI_2, 0.0),
+            line(7.0),
+            bend(80.0, 0.5, 0.0),
+        ]);
+        let rail = Rail::segments(std::sync::Arc::new(p));
+        // 12 to the left (inside the turn) and 5 up (inside the climb).
+        let own = 20.0 + (50.0 - 12.0) * FRAC_PI_2 + 7.0 + (80.0 - 5.0) * 0.5;
+        let got = rail.locus([12.0, 5.0, 0.0], 0.0, rail.length()).unwrap();
+        assert!((got.length() - own).abs() < 1e-9, "{}", got.length());
+        let turned = rail.turning(0.0, rail.length()).unwrap();
+        assert!((turned - FRAC_PI_2 - 0.5).abs() < 1e-9, "{turned}");
+    }
+
+    #[test]
+    fn the_rates_of_the_frame_are_its_differences() {
+        // Value: protects=the motion checks' and rack's derivatives; fails_when=a turning
+        // rate has the wrong sign or axis; seam=none
+        let p = path(&[
+            turn(60.0, 0.8, 15.0),
+            turn(50.0, -0.7, 0.0),
+            bend(90.0, 0.5, 20.0),
+            line(10.0),
+            bend(70.0, -0.5, 0.0),
+        ]);
+        let (h, q) = (1e-4, [7.0, -4.0, 2.0]);
+        for i in 1..200 {
+            let u = p.param_length() * f64::from(i) / 200.0;
+            if !p.breaks(u - h, u + h).is_empty() {
+                continue;
+            }
+            let (f, velocity, spin) = p.motion_at_param(u);
+            let arm: V3 = std::array::from_fn(|k| f.point(q)[k] - f.origin[k]);
+            let (a, b) = (p.frame_at_param(u - h), p.frame_at_param(u + h));
+            for k in 0..3 {
+                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+                let want = velocity[k] + spin[i] * arm[j] - spin[j] * arm[i];
+                let got = (b.point(q)[k] - a.point(q)[k]) / (2.0 * h);
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "u = {u}, axis {k}: {got} for {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stretch_drops_only_slivers_beside_its_ends() {
+        // Value: protects=the kernel from a face thinner than its tolerance; fails_when=a
+        // stretch cut a hair off a joint keeps that hair as a piece; seam=none
+        let p = path(&[line(20.0), turn(50.0, 1.0, 0.0), line(20.0)]);
+        let count = |from: f64, to: f64| p.sweep_spec(from, to).pieces.len();
+        assert_eq!(count(0.0, 90.0), 3);
+        assert_eq!(count(20.0 - 1e-6, 70.0 + 1e-6), 1);
+        assert_eq!(count(20.0 - 1e-3, 70.0 + 1e-3), 3);
+        let spec = p.sweep_spec(30.0, 80.0);
+        assert_eq!(spec.defect(), None);
+        assert_eq!(spec.joints[0], p.frame_at_param(30.0));
+        assert_eq!(spec.joints[2], p.frame_at_param(80.0));
+    }
+
+    #[test]
+    fn a_transition_may_be_the_whole_curve_but_not_leave_a_scrap() {
+        // Value: protects=`transition = radius * angle` written out by the author; fails_when=
+        // rounding refuses it or leaves an arc of no length; seam=none
+        let start = (mm(0.0), mm(0.0), mm(0.0));
+        let build = |t: f64| SegmentPath::new(&start, &angle(0.0), &[turn(120.0, 0.3, t)]);
+        let all = 120.0 * 0.3;
+        for t in [all, all + 1e-12, all - 1e-12] {
+            assert_eq!(build(t).unwrap().pieces.len(), 2, "{t}");
+        }
+        assert_eq!(build(all - 1e-3).unwrap().pieces.len(), 3);
+        for (t, why) in [
+            (all + 1e-6, "between 0 and radius"),
+            (all - 1e-6, "only"),
+            (1e-5, "transition is only"),
+        ] {
+            let e = build(t).unwrap_err();
+            assert!(e.why.contains(why), "{t}: {e}");
+        }
+    }
 }

@@ -1737,10 +1737,11 @@ holds); see the tag catalog in §8.3.
     has length R·a − t, for an overall length R·a + t and the same final direction. The end
     point moves when t changes.
   - The segment tuples contain length or radius, turn angle, bend angle and transition length.
-    Invalid combinations are `E0528`. The builder samples the ideal segments and interpolates
-    one `point_path` with +Z up (limits and errors below). The C2 spline approximates the
-    arcs and transitions between samples. Use `path_length` for its actual length and reuse
-    the same path for the sweep, rack and travel checks.
+    Invalid combinations are `E0528`.
+  - Lines and arcs are **exact**: a sweep along them has true planes, cylinders and tori, in the
+    STEP file too. Only a transition is approximated, by a cubic spline through points of the
+    true clothoid (off by about 2e-7 of its radius). +Z is up all along. Reuse the same path for
+    the sweep, rack and travel checks.
 
   ```datum
   let p = segment_path((10mm, 20mm, 30mm), -90deg, [
@@ -1781,7 +1782,7 @@ holds); see the tag catalog in §8.3.
     `Z`; cut the same ridge (+ the core hole) from a part for the internal thread. A profile that
     reaches the axis (local `x ≤ -radius`) or is taller along the axis than one `pitch` (each turn
     would run into the next) → `E0443`.
-  - **Along a point path** the frame is NOT Frenet: the profile's origin rides the spine, its local
+  - **Along a point path or a `segment_path`** (its `up` is `(0, 0, 1)`) the frame is NOT Frenet: the profile's origin rides the spine, its local
     `+Z` along the tangent (each section is perpendicular to the path) and its local `+Y` along the
     `up` in force there (minus its along-path part); local `+X` is `Y × Z` (to the LEFT of travel for
     an upward `up`). It never twists or flips at inflections or on straights. A closed path gives a
@@ -1802,7 +1803,7 @@ holds); see the tag catalog in §8.3.
     ```
 - **Path frames** — placing parts ALONG a path so they fit what is swept along it. The **path
   frame** at arc length `s` (mm along the spine, `0` at its start) is EXACTLY the frame `sweep`
-  seats a profile in there: on a point path its origin is on the spine, local `+Z` along the
+  seats a profile in there: on a point path or a `segment_path` its origin is on the spine, local `+Z` along the
   tangent, local `+Y` along the `up` in force there (minus its along-path part), local `+X =
   Y × Z`; on an `arc_path` the same (the section turns about the arc's `+Y` axis); on a
   `helix_path` the helix's axial section (local `+X` radially out, `+Y` along the axis). A part
@@ -1817,7 +1818,7 @@ holds); see the tag catalog in §8.3.
     `let (x, y, rise) = path_point(p, path_length(p));` gives the end position and total rise
     of a path that starts at z = 0.
   - `path_length(path) -> Length` — the spine's arc length (point paths: within 1e-7 mm).
-  - `sub_path(path, from, to) -> Path` — the stretch `from ≤ s ≤ to` of a POINT path: the SAME
+  - `sub_path(path, from, to) -> Path` — the stretch `from ≤ s ≤ to` of a point path or a `segment_path`: the SAME
     spine and `up` field (not a re-fitted curve), so `sweep(profile, sub_path(p, a, b))` is
     exactly that stretch of `sweep(profile, p)` (capped at both ends) and its frames are the
     base's (its own `s` starts at `0` at `from`). On a closed path `from` wraps and `to` may run
@@ -1845,7 +1846,8 @@ holds); see the tag catalog in §8.3.
     `E0520`; more than 10000 stations or a stalling line `E0522`. FUEL: one step per station (per
     stored point of a `trace_path`), plus one per 32 frames a query evaluates (about one more per
     station); the first query of a path pays one step per point of it (its frames are built
-    once per path). A `rack_along` costs about ten steps per tooth, an `on_path` a few.
+    once per path; a `segment_path` pays for its own at the call, one step per line and arc and
+    one per point of a transition). A `rack_along` costs about ten steps per tooth, an `on_path` a few.
   - `rolling_stations(path, (x, y, z), pitch, s0, s1) -> [Length]` — the same, spaced by the
     point's ROLLING ADVANCE `λ(s) = ∫ (dq/ds · z(s)) ds`: its velocity projected on the frame's
     own `+Z` (the frame-fixed tangential direction there). That is how far a gear CARRIED in the
@@ -1915,7 +1917,7 @@ holds); see the tag catalog in §8.3.
   [(0mm,8mm,0mm), (10mm,8mm,0mm)]]), 2mm)` makes a 10 × 8 × 2 mm slab above XY.
   Fusion export emits a native one-sided Thicken feature with a signed thickness expression.
 - `sweep_sections(profiles: [Profile], path: Path) -> Solid` sweeps between successive
-  sections along the spine. Supply 2–256 compatible closed profiles. On a point path, profile
+  sections along the spine (not along a `segment_path`, which has no points: `E0442`). Supply 2–256 compatible closed profiles. On a point path, profile
   `i` lies at point `i` in its tangent/up frame, including a per-point bank. On an arc or
   helix the stations are equally spaced in angle. A partial arc and a helix include both
   endpoints. A full-turn arc with `n` sections puts them at `360deg * i / n`. Closed paths
