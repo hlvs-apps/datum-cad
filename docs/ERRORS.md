@@ -852,6 +852,9 @@ member that is ground or anchored to ground WITHOUT the part (never the pocket's
 must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
 The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
 is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
+A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end)
+holds nothing, but does not leave the nested part loose either: that claim is `INDETERMINATE`,
+naming the part, until the other one is decided.
 
 Likewise a `pivot` / `slide` / `rail` does not hold its parts along the axis: each part on it — the
 hub / carriage, and equally a part that carries the PIN turning in a bore of the base or of a part
@@ -864,18 +867,23 @@ off its pin / guide`).
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
 its range it — with what is rigidly fixed to it — is driven on along the path (and past its end,
-straight on; certified like the motion sweep) until something of its track's rigid body is in the
-way; a stop met while its frame is still on the path holds it, one met
-only past the path's end is `INDETERMINATE`, none at all is this error (``part #1 can run off the
-end of its path: its `rail_along` on part #0 leaves it free to travel on along …``; the `LOOSE:` line
+straight on, until its box is clear of its track's rigid body; certified like the motion sweep)
+until something of that body is in the way; a stop met while its frame is still on the path holds
+it, one met only past the path's end (a guide that carries on past the path to a wall further
+out) is `INDETERMINATE`, none at all is this error (``part #1 can run off the
+end of its path: its `rail_along` with part #0 leaves it free to travel on along …``; the `LOOSE:` line
 reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path
 (exact rays in the path frame's sections — through the frame and through the carriage's material
 on the frame's +Z line — every 25 mm of the range and on to the stop): a station without that
 certificate leaves the claim `INDETERMINATE` (between two stations of one guide part the capture is
 not measured). A closed path has no end, so it needs no stop, but nothing stops it at its range's
-ends either, so its capture is shown over one whole lap of the loop. A track that travels over a carriage holding without it
-is not proven (`INDETERMINATE`): ground the track and let the carriage travel. **Fix:** an
-end wall or a stop on the track, mounted after the carriage is threaded in.
+ends either, so its capture is shown over one whole lap of the loop. A TRACK that travels over a
+carriage holding without it (fixed to the base) owes the same: it runs off its carriage where nothing
+of the carriage's rigid body — the base it is fixed to included — is in its way before the
+carriage's frame leaves the path (``nothing stops it from running off its carriage this way …``, the
+direction the track's own). It is retained only where that carriage is: stopped and captured on one
+that is not proven held itself, it is `INDETERMINATE`. **Fix:** an end wall or a stop on the track,
+mounted after the two are threaded together.
 
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
 measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
@@ -1522,9 +1530,11 @@ part thick enough around it.
 
 #### E0773 — bad mechanism-joint range or pose (eval)
 `pivot` / `slide` / `rail` / `rail_along` / `rest` / `flexure_joint` got the wrong arity (a `rail_along` with the wrong arity is `E0525`), a range with `lo ≥ hi`, a pivot range
-over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
-does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
-around the pose, or the pose as `at`.
+over one turn, a pose `at` outside its range, a number of the wrong dimension, a range that
+does not hold the modeled pose (coordinate 0) while no `at` is given, or a `rail_along` pose so
+many laps round its closed path that the rounded arc length puts the carriage more than 0.001 mm
+from where it is modeled. **Fix:** give `lo < hi` around the pose, or the pose as `at`; count a
+loop's range from a lap near the path's start.
 
 #### E0774 — a bore is not larger than its pin / guide (eval)
 The hub / carriage interface's diameter (its signature's `d`, else its locator cylinder) is not
@@ -4147,17 +4157,25 @@ disambiguation.
 - **`E0417` (geom): the geometry kernel returned a wrong solid.** A `cut`, `fuse` or `intersect` ran without
   reporting a failure, and its result contradicts its operands. Every boolean is compared with them:
   - **Volume.** `cut(a, b)`: between a − b and a. `fuse`: between the largest operand and the sum.
-    `intersect`: at most the smallest operand. Allowed error: 1e-6 of the operands' volumes together.
+    `intersect`: at most the smallest operand. Allowed error: 1e-6 of the operands' volumes together, and
+    whatever the measured volumes may be off by (normally less than 1e-9 of them, on a banked sweep
+    too). A result whose volumes are not known closely enough to tell is an error without a code:
+    `the result cannot be compared with its operands: …`. An operand with an open surface beside its solids
+    (a sheet in an imported STEP file) has no volume to compare; the faces of its solids are still checked.
   - **Faces.** The kernel splits the operands' faces where they meet and keeps or drops each piece. A piece
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
     so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
     their surface.
 
-  The message names the boolean and the volume, or the operand and a point on the face. It has two causes:
+  A result that is an open surface is no solid either, unless an operand was one.
+
+  The message names the boolean and the volume, or the operand and a point on the face. It has three causes:
   - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
     each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
     group returned without it. The message then says so and names the operand. **Fix:** weld the group with
     `fuse` first. A group of separate solids is fine.
+  - **An operand is an STL mesh.** It is a surface without a solid. The kernel removes the triangles inside
+    the tool and closes nothing. **Fix:** import the part as STEP.
   - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
     coincide. **Fix:** change how the operands meet, so that their walls no longer run almost into each
     other: let them overlap further, end one at the other's end face instead of a little inside it, or make
@@ -4260,7 +4278,8 @@ band swept `z` further along; where the path's frame turns over `z` (a curve, a 
 with a fixed `up`) that band stands off the gaps set in the frame at their stations — a gap off
 it along the teeth or across the face width, or turned from it, by more than three quarters of
 what the gaps reach past it would cut a shallow pocket or nothing. The message names the `s`
-and how far off it is. **Fix:** keep `z = 0` (put the carriage's reference station at the
+and how far off it is. So does a band that ends outside the rack's first or last gap (a pitch
+point far off the path as well): it would cut the end tooth short. **Fix:** keep `z = 0` (put the carriage's reference station at the
 pinion's pitch point), or keep the offset rack to straight stretches.
 
 ### E0525 — a `rail_along` carriage is not on its path, or its range leaves the path
@@ -4285,16 +4304,27 @@ one `rail_along` must travel along the rack's path (the same path value), and ex
 `pivot` written BEFORE the `rack_drive` must have the gear's part on one side — a free pivot
 (no `at`) that no other `rack_drive` drives. On the assembled pose: the rack is part of the
 track's part and moved with the `rail_along`'s track solid (it is laid along the path the
-carriage travels); the gear's axis lies along the rack's face width (within 0.057°), on its
-pivot's axis (within 0.057° and 0.01 mm), its centre at the pitch point's `s` (within 0.01 mm
-along the path) and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
-within ± half a module (an outward offset is backlash); its face overlaps the rack's. Over the
+carriage travels); the gear's axis lies along the rack's face width, on its pivot's axis, its
+centre at the pitch point's `s` along the path — each within 0.001 mm, an angle counted by how far
+it moves the gear's farthest point (the tip circle over the face width: 0.008° on a 6 mm tip
+radius, 4 mm wide) — and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
+at most half a module outward (that is backlash) or a quarter of the module inward (the room
+between tips and roots), an inward offset taking `2 · offset · tan α` of the rack's own backlash:
+`the pinion is pressed into the rack` past either; its face
+overlaps the rack's. Over the
 `rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
 stays on the rack's teeth, within half a tooth pitch (π·m/2) of its first and last tooth, measured
-by the rolling advance; a rack all round a loop holds any range. The drive's `rail_along` and
+by the rolling advance, on a loop in the rack's own lap (it may cross the path's seam). A rack
+all round a loop whose last tooth stands one pitch before its first holds any range; if it stands
+further off (`its teeth do not close`), every lap shifts the rack's teeth by the excess against the
+pinion's, and the range may cross the closure as long as they stay within half the backlash
+(`E0527`'s limit, read at the pitch line; `datum assembly`'s motion sweep checks the real teeth
+over the closure) in every lap it touches — an excess over the whole backlash, or a missing tooth,
+is the rack's end. The drive's `rail_along` and
 `pivot` must be in one emitted assembly: a deliverable holding only one of them is refused unless
 another assembly holds both. **Fix:** what the message names — extend `rack_along`'s `s0 .. s1`
-or shorten the `rail_along` range; emit the track, the carriage and the pinion in one
+or shorten the `rail_along` range; for a rack round a loop, size the loop so its pitch line rolls a
+whole number of tooth pitches a lap, or give the mesh more backlash; emit the track, the carriage and the pinion in one
 `assembly(..)`; for a misplaced pinion, place it with `on_path` at the carriage's `s`, its centre at
 `(x, y) + (r + offset)·(dx, dy)` of the rack's pitch point, its axis across the rack.
 
@@ -4303,7 +4333,7 @@ or shorten the `rail_along` range; emit the track, the carriage and the pinion i
 On the assembled pose the rack tooth nearest the pitch point sits further off the middle of the
 pinion's gap than half the backlash (`2 · offset · tan α` from the centre offset plus
 `rack_along`'s own `backlash`, shared by both flanks): the teeth would collide, at worst tooth
-on tooth. The rack's teeth are spaced by the pitch line's rolling advance from `s0`, the
+on tooth. On a loop that is the tooth of the rack's own lap, also past the path's seam. The rack's teeth are spaced by the pitch line's rolling advance from `s0`, the
 pinion's by its pitch; the message gives the error along the pitch line, as a fraction of a tooth pitch, and the turn of the pinion about its own axis (or
 the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by the stated angle
 (a half-tooth turn is `180° / teeth`), or put the carriage's home at a tooth station

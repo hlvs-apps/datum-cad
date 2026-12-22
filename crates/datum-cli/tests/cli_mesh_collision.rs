@@ -3,7 +3,8 @@
 //! collision meshes (the default) and with every sample measured by the kernel boolean
 //! (`DATUM_MESH_COLLISION=off`) — on every example, every W5 joint golden and the mechanism
 //! designs (a link on a printed shoulder screw, the same with a thread too long for its blind
-//! hole, a four-bar linkage swept over its range, free and with a post it runs into). The
+//! hole, a four-bar linkage swept over its range, free and with a post it runs into, a carriage
+//! and its pinion travelling a curved path, free and with a bar in their way). The
 //! meshes can only disagree with the kernel within their measured deviation, below any
 //! clearance these designs use, so the reports must be identical. Requires the default
 //! `occt` feature. Each `datum` run is its own process, so the runs are parallelized.
@@ -17,16 +18,16 @@ fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Every example program: each `.datum` file (recursively) and each module directory,
-/// skipping the `vendor/` asset folder (as the golden snapshot's case list) and the examples
-/// [`KERNEL_ONLY_TOO_HEAVY`] names.
 /// Examples whose kernel-only run (`DATUM_MESH_COLLISION=off`) is too heavy for this test:
 /// `path_rail_drive` sweeps a carriage, a pinion and their run-off past a swept track with a
 /// rack of a few dozen teeth — about 11 000 CPU seconds without the meshes (650 s wall on 16
-/// cores, release), 25 s with them. The meshes' verdicts on it are pinned by
-/// `cli_path_rail.rs` instead.
+/// cores, release), 25 s with them. [`PATH_RAIL`] compares the same joints on a short track; the
+/// meshes' verdicts on the example itself are pinned by `cli_path_rail.rs`.
 const KERNEL_ONLY_TOO_HEAVY: [&str; 1] = ["path_rail_drive.datum"];
 
+/// Every example program: each `.datum` file (recursively) and each module directory,
+/// skipping the `vendor/` asset folder (as the golden snapshot's case list) and the examples
+/// [`KERNEL_ONLY_TOO_HEAVY`] names.
 fn example_programs() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -131,6 +132,75 @@ fn main() {
 }
 "#;
 
+/// `path_rail_drive` in small: a carriage with a tail in a dovetail groove travels a track of
+/// 23 mm that swings 4 mm sideways and climbs 2 mm, from s = 5.6 mm to `HI`, and its pinion of 8
+/// teeth rolls on a rack of 6. The path is curved, so that the track's walls are B-spline faces;
+/// `BAR` is an extra solid fused to the track, or nothing. The sizes are chosen for what they
+/// make the checks do ([`path_rail_travel_is_judged_on_the_meshes_and_in_windows`]). Where the
+/// carriage goes a long way (off its range, out of the track, the whole range of the barred one)
+/// the space it sweeps is over half the track's box, so the track is clipped window by window and
+/// not once; the space the pinion sweeps on the free one is under half of it, which keeps the
+/// kernel's probes of its teeth cheap.
+const PATH_RAIL: &str = r#"
+struct Seat { d: Length }
+fn smooth(t: Dimensionless) -> Dimensionless { return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t); }
+fn upright(part: Solid, x: Length, y: Length) -> Solid { return move(rotate(part, 1, 0, 0, -90deg), x, y, 0mm); }
+fn rod(d: Length, from: Length, to: Length) -> Solid { return upright(cylinder(d, to - from, datum_z()), 1.75mm, from); }
+fn mark(x: Length, y: Length) -> Solid { return upright(cylinder(0.1mm, 0.1mm, datum_z()), x, y); }
+fn main() {
+    process fdm;
+    let path = point_path([(2.75mm * i, 4mm * smooth(i / 8), 2mm * smooth(i / 8)) for i in 0..9], (0, 0, 1));
+    let end = path_length(path);
+    let section = polygon_profile([
+        (-3.5mm, -3.6mm), (9mm, -3.6mm), (9mm, 4mm), (8mm, 4mm), (8mm, 0mm),
+        (1.5mm, 0mm), (3mm, -2.4mm), (-3mm, -2.4mm), (-1.5mm, 0mm), (-3.5mm, 0mm),
+    ]);
+    let rack = rack_along(path, 1mm, 20deg, 2mm, (6.25mm, 2.5mm), (-1, 0), 1.5mm, 20.5mm, 1mm, 0.4mm);
+    let wall = on_path(move(box(6mm, 1.4mm, 2mm), -3mm, -0.3mm, -1mm), path, end - 1.5mm);
+    let track = fuse(sweep(section, path), rack, wall, BAR);
+
+    let home = rolling_stations(path, (6.25mm, 2.5mm, 0mm), 3.14159265358979mm, 1.5mm, 20.5mm)[1];
+    let block = move(box(5mm, 1mm, 5mm), -2mm, 0.4mm, -2.5mm);
+    let tenon = move(extrude(polygon_profile([(-0.8mm, 0.6mm), (-2.36mm, -1.9mm), (2.36mm, -1.9mm), (0.8mm, 0.6mm)]), 4mm, datum_z()), 0mm, 0mm, -2mm);
+    let carriage = on_path(fuse(block, tenon, rod(2.5mm, 1.2mm, 3.4mm)), path, home);
+    let frame = on_path(cylinder(0.1mm, 0.1mm, datum_z()), path, home);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, frame), path, 5.6mm, HI);
+
+    let gear = upright(rotate(spur_gear(1mm, 8, 20deg, 1mm), 0, 0, 1, 22.5deg), 1.75mm, 2mm);
+    let bore = rod(3.1mm, 2mm, 3mm);
+    let pinion = on_path(cut(gear, bore), path, home);
+    let axle = on_path(fuse(mark(1.75mm, 2mm), rod(2.5mm, 1.5mm, 3.4mm)), path, home);
+    pivot(provide(carriage.post, Seat { d: 2.5mm }, axle), provide(pinion.bore, Seat { d: 3.1mm }, on_path(bore, path, home)));
+    rack_drive(rack, pinion);
+
+    let cap = on_path(rod(5mm, 3.4mm, 3.9mm), path, home);
+    let top = on_path(mark(1.75mm, 3.4mm), path, home);
+    glue(provide(carriage.top, Seat { d: 2.5mm }, top), provide(cap.seat, Seat { d: 2.5mm }, top));
+    let stop = on_path(move(box(6mm, 1.2mm, 1.5mm), -3mm, 0mm, -0.75mm), path, 1.25mm);
+    let seat = on_path(mark(0mm, 0mm), path, 1.25mm);
+    glue(provide(track.stop_seat, Seat { d: 1mm }, seat), provide(stop.seat, Seat { d: 1mm }, seat));
+    emit assembly(track, stop, cap, pinion, carriage);
+}
+"#;
+
+/// The carriage travels freely, held at both ends.
+fn path_rail_clear() -> String {
+    PATH_RAIL.replace(", BAR", "").replace("HI", "8.4mm")
+}
+
+/// A bar across the track, bowed toward the carriage: the pinion meets it, then the carriage's
+/// flat front, on the bar's curved face, at s = 8.8 mm.
+fn path_rail_barred() -> String {
+    PATH_RAIL
+        .replace(
+            "BAR",
+            "on_path(sweep(polygon_profile([(-0.5mm, -0.3mm), (0.5mm, -0.3mm), (0.5mm, 3mm), \
+             (-0.5mm, 3mm)]), point_path([(-1.5mm, 0mm, 3.44mm), (1.1mm, 0mm, 3.24mm), \
+             (4mm, 0mm, 3.44mm)], (0, 1, 0))), path, 8.5mm)",
+        )
+        .replace("HI", "15.6mm")
+}
+
 /// A process-unique scratch directory in the system temp dir.
 fn scratch() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
@@ -153,6 +223,8 @@ fn mechanism_fixtures(dir: &Path) -> Vec<PathBuf> {
             "fourbar_post",
             FOURBAR.replace("POST", "move(box(4mm, 4mm, 12mm), -27mm, 16mm, 0mm)"),
         ),
+        ("path_rail_clear", path_rail_clear()),
+        ("path_rail_barred", path_rail_barred()),
     ];
     cases
         .iter()
@@ -181,10 +253,18 @@ fn assemble(path: &Path, meshes: bool) -> (Option<i32>, String, String) {
     )
 }
 
+/// The counts of a `mesh judge:` line ([`judge_counts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+struct Judged {
+    meshes: u64,
+    triangles: u64,
+    apart: u64,
+    touch: u64,
+}
+
 /// `datum assembly <path>` with `DATUM_ASSEMBLY_PROFILE=1`: the counts of the LAST
-/// `mesh judge:` line on stderr (the process totals) as `(meshes, apart, touch)`, and the
-/// line itself.
-fn judge_counts(path: &Path, meshes: bool) -> ((u64, u64, u64), String) {
+/// `mesh judge:` line on stderr (the process totals), and the line itself.
+fn judge_counts(path: &Path, meshes: bool) -> (Judged, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
     c.arg("assembly").arg(path).current_dir(workspace());
     c.env("DATUM_GATE_CACHE", "off");
@@ -209,7 +289,13 @@ fn judge_counts(path: &Path, meshes: bool) -> ((u64, u64, u64), String) {
             })
             .unwrap_or_else(|| panic!("no `{label}` count in `{line}`"))
     };
-    ((count(" meshes"), count(" apart"), count(" touch")), line)
+    let counts = Judged {
+        meshes: count(" meshes"),
+        triangles: count(" triangles"),
+        apart: count(" apart"),
+        touch: count(" touch"),
+    };
+    (counts, line)
 }
 
 // Value: protects=the parity test compares a run that really judges on meshes; fails_when=no part is meshed (or no pose is decided on the meshes) in the default mode, so both runs measure every sample with the kernel; why_new=the parity test passes whether or not a mesh is ever built; seam=none; no_claim=does not check the verdicts' correctness (the parity test does)
@@ -221,15 +307,70 @@ fn the_mesh_judge_really_runs_in_the_default_mode() {
         .iter()
         .find(|p| p.file_stem().is_some_and(|s| s == "pivot"))
         .expect("the pivot fixture");
-    let ((meshes, apart, touch), line) = judge_counts(pivot, true);
-    assert!(meshes > 0, "no part was meshed: {line}");
+    let (judged, line) = judge_counts(pivot, true);
+    assert!(judged.meshes > 0, "no part was meshed: {line}");
     assert!(
-        apart > 0 && touch > 0,
+        judged.apart > 0 && judged.touch > 0,
         "no pose was decided on the meshes: {line}"
     );
     // Switched off, nothing is meshed: the parity test's two runs differ.
-    let ((meshes, apart, touch), line) = judge_counts(pivot, false);
-    assert_eq!((meshes, apart, touch), (0, 0, 0), "{line}");
+    let (judged, line) = judge_counts(pivot, false);
+    assert_eq!(judged, Judged::default(), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `(s, overlap mm³)` a report's `… and `<part>` collide at driver` line gives.
+fn collision_of(report: &str, part: &str) -> Option<(f64, f64)> {
+    let line = report
+        .lines()
+        .find(|l| l.contains(&format!("and `{part}` collide at driver ")))?;
+    let mut words = line.split("collide at driver ").nth(1)?.split_whitespace();
+    let s = words.next()?.parse().ok()?;
+    let overlap = words.next()?.trim_start_matches('(').strip_suffix("mm³")?;
+    Some((s, overlap.parse().ok()?))
+}
+
+// Value: protects=the two things the short path rail is in the parity test for: the track's mesh is accepted at the first deflection only by the proven bound of its curved faces, and the carriage's kernel probes run against window clips of the track, whose verdicts are the right ones; fails_when=the bound proves nothing (the track is meshed again four times finer), or a window's clip loses what the carriage meets in it (the parity test misses that: both modes probe the same clips); why_new=nothing compared either on a path rail; seam=none; no_claim=a bound that is too small (mesh_bounds.rs)
+#[test]
+fn path_rail_travel_is_judged_on_the_meshes_and_in_windows() {
+    let dir = scratch();
+    let write = |name: &str, src: String| {
+        let p = dir.join(name);
+        std::fs::write(&p, src).expect("write the fixture");
+        p
+    };
+    let in_windows =
+        |line: &str| line.contains(" window clips") && !line.contains(" 0 window clips");
+    let clear = write("clear.datum", path_rail_clear());
+    let (judged, line) = judge_counts(&clear, true);
+    // BRepMesh's own figure for the track's walls is 0.024 mm, the limit 0.0125 mm. Meshed again,
+    // the track alone has 27 000 triangles.
+    assert!(judged.triangles < 15_000, "{line}");
+    assert!(judged.apart > 300 && in_windows(&line), "{line}");
+    let (code, out, err) = assemble(&clear, true);
+    assert_eq!(code, Some(0), "{out}{err}");
+    for want in [
+        "PASS: motion of rail_along #0 from 5.600mm to 8.400mm",
+        "along its path run-off — stopped by part #0",
+        "along its path run-off — stopped by part #1",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in\n{out}");
+    }
+
+    let barred = write("barred.datum", path_rail_barred());
+    let (_, line) = judge_counts(&barred, true);
+    assert!(in_windows(&line), "{line}");
+    let (code, out, err) = assemble(&barred, true);
+    assert_eq!(code, Some(1), "{out}{err}");
+    // The front runs 2.5 mm ahead of the carriage's s, the bar's face 2.74 mm ahead of 8.5 mm.
+    for (part, s, overlap) in [("pinion", 6.46, 0.0326), ("carriage", 8.80, 0.1002)] {
+        let (at, v) = collision_of(&out, part).unwrap_or_else(|| panic!("no {part} in\n{out}"));
+        assert!((at - s).abs() < 0.1, "{part} at s = {at}\n{out}");
+        assert!(
+            (v - overlap).abs() < 0.1 * overlap,
+            "{part}: {v} mm³\n{out}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -695,10 +695,9 @@ combine that takes the copies).
 **The datum check.** The export records, per part, datum's OWN build of it from its exact
 B-rep (`PartExpect`, measured by the OCCT backend when the model is lowered): the number of
 solids, the volume, the area, the tight bounding box and the surface's TURNING (below), in the
-part's own frame (a part whose subtree holds a point path, a `sub_path` included, has its volume
-and area integrated adaptively, `GeometryBackend::sweep_exchange_measures`: OCCT's default rule
-missed spans of a banked ramp's trimmed B-spline faces, 23.27 mm³ off Fusion against a 9.54 mm³
-bound). Each build script, after the recompute, the health check and the guards,
+part's own frame (volume and area integrated from knot to knot, `datum-occt/src/measure.cpp`:
+OCCT's default rule missed spans of a banked ramp's trimmed B-spline faces, 23.27 mm³ off Fusion
+against a 9.54 mm³ bound). Each build script, after the recompute, the health check and the guards,
 compares every component's bodies with it in Fusion's frame (`checkPart`, a row of 11 numbers
 per part) to a SURFACE TOLERANCE `ε = 1e-4 mm` (`model::SURFACE_TOL_MM`; 0.1 µm — far below
 anything that can be fabricated, and above the ~1e-5 mm Fusion's own booleans on helical faces

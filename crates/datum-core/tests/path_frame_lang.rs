@@ -133,6 +133,84 @@ fn a_sub_path_is_a_stretch_of_its_base_and_composes() {
     assert!((from.value - 15.0).abs() < 1e-9 && (to.value - 35.0).abs() < 1e-9);
 }
 
+/// The stretch the last sweep of `body`'s design is laid along.
+fn swept_stretch(body: &str) -> (f64, f64) {
+    let d = accepted(body);
+    let sweep = d.shapes.iter().rev().find_map(|s| match s.kind {
+        ShapeKind::Sweep { path, .. } => Some(path),
+        _ => None,
+    });
+    match &d.paths[sweep.expect("a sweep").0] {
+        Path::Sub { from, to, .. } => (from.value, to.value),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_stretch_that_starts_past_a_loops_seam_is_laid_from_inside_its_first_lap() {
+    // Value: protects=every stretch of a loop is stored as the kernel takes it (`from` in
+    // [0, L)); fails_when=a sub-path of a sub-path across the seam, a rack on one, or a rack whose
+    // band is pushed past the seam keeps a start past L, and the build refuses it as `outside the
+    // spine`; why_new=only a start before the seam was wrapped; seam=none; no_claim=the sweep
+    // itself (datum-occt's path_frame.rs)
+    // A ring of 200π = 628.3 mm (its spline's length to 1e-3).
+    let lap = 200.0 * std::f64::consts::PI;
+    let across = format!(
+        "let p = {};\nlet a = sub_path(p, 500.0mm, 1100.0mm);\n",
+        ring(100.0, 64)
+    );
+    let near = |got: (f64, f64), from: f64, to: f64| {
+        assert!(
+            (got.0 - from).abs() < 2e-3 && (got.1 - to).abs() < 2e-3,
+            "{got:?}, want {from} .. {to}"
+        );
+    };
+    let sweep = |path: &str| {
+        swept_stretch(&format!(
+            "{across}return sweep(rect_profile(2.0mm, 2.0mm), {path});"
+        ))
+    };
+    near(sweep("a"), 500.0, 1100.0);
+    near(
+        sweep("sub_path(a, 200.0mm, 300.0mm)"),
+        700.0 - lap,
+        800.0 - lap,
+    );
+    // Right at the seam: from its start, not from its end.
+    near(
+        sweep("sub_path(a, path_length(p) - 500.0mm, 300.0mm)"),
+        0.0,
+        800.0 - lap,
+    );
+    // A module 0.5 rack on the ring's own line (its teeth on the outside), its pitch point `z`
+    // ahead along the frame: the band runs from half a pitch before its first tooth to half a
+    // pitch past its last, `z` further on.
+    let pitch = 0.5 * std::f64::consts::PI;
+    let rack = |path: &str, z: f64, s0: &str, s1: &str| {
+        swept_stretch(&format!(
+            "{across}return rack_along({path}, 0.5mm, 20deg, 4.0mm, (0.0mm, 0.0mm, {z}mm), (-1, 0), {s0}, {s1});"
+        ))
+    };
+    let band = |first: f64, range: f64, z: f64| {
+        let last = first + pitch * (range / pitch).floor();
+        (first + z - pitch / 2.0, last + z + pitch / 2.0)
+    };
+    let (from, to) = band(700.0 - lap, 60.0, 0.0);
+    near(rack("a", 0.0, "200.0mm", "260.0mm"), from, to);
+    let (from, to) = band(-0.2, 60.0, 1.5);
+    assert!(from > 0.5, "the band starts past the seam");
+    let got = rack(
+        "p",
+        1.5,
+        "path_length(p) - 0.2mm",
+        "path_length(p) + 59.8mm",
+    );
+    near(got, from, to);
+    // Before the seam, as ever.
+    let (from, to) = band(lap, 60.0, 0.0);
+    near(rack("p", 0.0, "0.0mm", "60.0mm"), from, to);
+}
+
 #[test]
 fn a_rack_is_one_band_one_union_of_gaps_and_one_cut() {
     let d = accepted(&format!(

@@ -22,6 +22,7 @@
 use crate::assembly::Transform;
 use crate::diag::{Diagnostic, Label};
 use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
+use crate::path_rail::ON_RACK_MM;
 
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
@@ -435,6 +436,24 @@ fn drive_signs(
             Some((k, g.sign))
         })
         .collect()
+}
+
+/// The rolling sense of every `rack_drive` of `design` whose geometry can be read, as `(drive,
+/// sign)`: what [`crate::path_rail::RackDrive::turn`] takes to say how far its pinion turns.
+pub(crate) fn rack_signs(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+) -> Vec<(usize, f64)> {
+    if design.rack_drives.is_empty() {
+        return Vec::new();
+    }
+    let zero: Vec<Vec<f64>> = design
+        .mech_joints
+        .iter()
+        .map(|m| vec![0.0; coordinate_count(m.kind)])
+        .collect();
+    let (modeled, _) = crate::assembly::walk_with(design, graph, &zero);
+    drive_signs(design, graph, &modeled)
 }
 
 /// The world frames a `rack_drive`'s geometry is read from in a placed pose (see
@@ -1562,7 +1581,8 @@ pub(crate) fn split_drive_diagnostics(
 /// The check of every `rack_drive` whose rail and pivot are in `graph`, in the placed pose
 /// `solved` ([`crate::path_rail::drive_geometry`]): `E0526` when the pinion is not on the
 /// rack's pitch line (its axis across the rack, on its pivot's axis, its centre at the pitch
-/// point's `s` and the pitch radius (± half a module) from the pitch line, its face over
+/// point's `s`, each within [`ON_RACK_MM`] at the pinion's size; its centre the pitch radius
+/// (+ half a module at most, − a quarter, its flanks clear of the rack's) from the pitch line, its face over
 /// the rack's) or the carriage's range takes it off the rack's teeth
 /// ([`crate::path_rail::RackDrive::off_teeth`]), `E0527` when its teeth do not mesh the
 /// rack's in phase (a tooth further off the middle of its gap than the backlash its centre
@@ -1612,26 +1632,29 @@ pub fn rack_drive_diagnostics(
         };
         let m = d.module;
         let r = d.pitch_radius();
-        if g.axis_tilt > 1e-3 {
+        // An angle counts by how far it moves the gear's farthest point.
+        let (axis_mm, pivot_mm) = (g.axis_tilt * d.reach(), g.pivot_tilt * d.reach());
+        if axis_mm > ON_RACK_MM {
             out.push(bad(format!(
                 "the pinion's axis is {:.4}° off the rack's face-width direction (across the \
-                 rack, perpendicular to its pitch line and to its teeth): its teeth would not \
-                 run along the rack's — turn the pinion so its axis lies along the rack's face \
-                 width",
+                 rack, perpendicular to its pitch line and to its teeth), {axis_mm:.4}mm at its \
+                 teeth: they would not run along the rack's — turn the pinion so its axis lies \
+                 along the rack's face width (within {ON_RACK_MM}mm)",
                 g.axis_tilt.to_degrees()
             )));
             continue;
         }
-        if g.pivot_tilt > 1e-3 || g.pivot_off > 1e-2 {
+        if pivot_mm > ON_RACK_MM || g.pivot_off > ON_RACK_MM {
             out.push(bad(format!(
-                "the gear does not turn about its `pivot`: its axis is {:.4}° and {:.4}mm off \
-                 the pivot's — the pivot's frames must sit on the gear's axis",
+                "the gear does not turn about its `pivot`: its axis is {:.4}° ({pivot_mm:.4}mm at \
+                 its teeth) and {:.4}mm off the pivot's — the pivot's frames must sit on the \
+                 gear's axis (within {ON_RACK_MM}mm)",
                 g.pivot_tilt.to_degrees(),
                 g.pivot_off
             )));
             continue;
         }
-        if g.along.abs() > 1e-2 {
+        if g.along.abs() > ON_RACK_MM {
             out.push(bad(format!(
                 "the pinion's centre is {:.4}mm along the path from the rack's pitch point at the \
                  carriage's s = {:.4}mm: put the pinion at the same s as the pitch point (x, y, \
@@ -1644,12 +1667,35 @@ pub fn rack_drive_diagnostics(
             out.push(bad(format!(
                 "the pinion's pitch circle (radius {r:.4}mm = module · teeth / 2) is {:.4}mm \
                  {} the rack's pitch line at s = {:.4}mm: its centre must sit the pitch radius \
-                 from the pitch line along the teeth's direction (dx, dy), plus at most ±{:.4}mm \
+                 from the pitch line along the teeth's direction (dx, dy), plus at most {:.4}mm \
                  (half a module) of backlash offset",
                 g.offset.abs(),
                 if g.offset > 0.0 { "clear of" } else { "into" },
                 g.s,
                 0.5 * m
+            )));
+            continue;
+        }
+        // A tooth reaches a module past the pitch line, a gap a quarter of one further.
+        if -g.offset > 0.25 * m + ON_RACK_MM {
+            out.push(bad(format!(
+                "the pinion is pressed into the rack at s = {:.4}mm: its pitch circle reaches \
+                 {:.4}mm past the rack's pitch line, more than the {:.4}mm (a quarter of the \
+                 module) between the tips and the roots, so its teeth would cut into the rack's \
+                 root whatever the backlash — move its centre away from the rack",
+                g.s,
+                -g.offset,
+                0.25 * m
+            )));
+            continue;
+        }
+        if -g.backlash > 2.0 * ON_RACK_MM {
+            out.push(bad(format!(
+                "the pinion is pressed into the rack at s = {:.4}mm: its pitch circle reaches \
+                 {:.4}mm past the rack's pitch line, so its flanks overlap the rack teeth's by \
+                 {:.4}mm (the rack's own backlash of {:.4}mm counted) — move its centre away from \
+                 the rack, or give `rack_along` more backlash",
+                g.s, -g.offset, -g.backlash, d.rack_backlash
             )));
             continue;
         }
@@ -1669,7 +1715,7 @@ pub fn rack_drive_diagnostics(
             .map(|(a, b)| (rail.shown(a), rail.shown(b)))
         {
             let half = d.pitch() / 2.0;
-            let off = match d.off_teeth(rail, lo, hi) {
+            let off = match d.off_teeth(rail, &g, lo, hi) {
                 None => None,
                 Some(crate::path_rail::OffTeeth::Unreadable { s }) => Some(format!(
                     "the rack's pitch line cannot be evaluated at s = {s:.4}mm"
@@ -1711,6 +1757,18 @@ pub fn rack_drive_diagnostics(
                         format!("reaches the rack only at s = {edge:.4}mm")
                     },
                 )),
+                Some(crate::path_rail::OffTeeth::Shifted { excess, end, off }) => Some(format!(
+                    "the rack goes all round its loop, but its teeth do not close: its last tooth \
+                     (at s = {:.4}mm) stands {excess:.4}mm of rolling more than a tooth pitch \
+                     before its first, so each lap shifts them by that against the pinion's. Over \
+                     the carriage's range s = {lo:.4}mm .. {hi:.4}mm a rack tooth comes to sit \
+                     {off:.4}mm off the middle of the pinion's gap (toward s = {end:.4}mm), more \
+                     than the {:.4}mm the backlash leaves — size the loop so its pitch line rolls \
+                     a whole number of tooth pitches a lap, leave more backlash, or keep the range \
+                     to fewer laps",
+                    d.rack_s1,
+                    0.5 * g.backlash
+                )),
             };
             if let Some(msg) = off {
                 let mut diag = bad(msg);
@@ -1720,8 +1778,7 @@ pub fn rack_drive_diagnostics(
                 out.push(diag);
             }
         }
-        let allowed = 0.5 * g.backlash + 1e-3;
-        if g.phase.abs() > allowed {
+        if g.phase.abs() > g.play() {
             let pitch = d.pitch();
             out.push(
                 Diagnostic::error(

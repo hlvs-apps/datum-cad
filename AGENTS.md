@@ -375,9 +375,9 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     assembly.rs              connector-pair graph solver
     assembly_collision.rs    collision detection
-    retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays; retention/travel.rs: a `rail_along` carriage's run-off proof (a stop before either end of its path, its capture in the path's sections)
+    retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays; retention/travel.rs: the run-off proof of a `rail_along` carriage, or of the track over a fixed one (a stop before either end of its path, its capture in the path's sections)
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
-    insertion/threading.rs   a `rail_along` carriage threaded out along its path to an open end (certified by motion_check::travel_clearance)
+    insertion/threading.rs   a `rail_along` carriage threaded out along its path to an open end, or the track off its carriage(s); only what leaves moves, posed without the solver (certified by motion_check::travel_clearance)
     insertion/rigid_path.rs  the last resort of a stalled order: a bounded search for a path with turns, certified over every interval (work counted in mesh judgements)
     insertion/advanced.rs    that search on an assembly state: single parts, pre-assembled groups, and up to two ranged joints opened and closed again within the step
     insertion/fastener_path.rs  a printed screw tilted out after its threads are clear
@@ -412,7 +412,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     calibration/discover.rs  the only I/O: the nearest `datum-printer.toml` walking up from a design (to the repo root), the default printer from `--printer` / datum.toml `[printer] default` / the only printer (E0713), diagnostics with their own source map
     mechanism.rs             pivot / slide / rail / `rail_along` / rest joint coordinates, the loop solver (LM), closure residuals, the check / retention views, turn envelopes / cores, thread zones; a `rack_drive`'s checks on each deliverable's pose (E0526, E0527)
     motion_check.rs          the motion sweep: every ranged coordinate swept, moving pairs certified; `travel_clearance`: a `rail_along` carriage's run along its path, certified the same way (the run-off stop, threading)
-    motion_check/            springs.rs: spring certificates on the sweep's samples and subdivision frontier; statics.rs: where the settled statics is certified continuously
+    motion_check/            along.rs: what a `rail_along`'s path bounds between two samples, and where the samples leave it open; springs.rs: spring certificates on the sweep's samples and subdivision frontier; statics.rs: where the settled statics is certified continuously
     spring.rs                kernel-free spring specifications and applications (`SpringSite`: a force element between located interfaces, no connector edge of its own; a flexure shares its site with one mechanism joint) + the round-wire compression law
     spring/                  the other kinds: wire_ends.rs (EN 13906-2 / -3 extension and torsion springs and their end forms), strip.rs (disc and wave springs), seal.rs (O-ring face glands, geometry only), printed.rs (printed leaf and rectangular-wire coil), elastica.rs (the leaf's large-deflection solve with an optional rigid stem), flexure.rs + flexure/ (the integral living hinge: its one-print mounting, its continuous clearance)
     spring_pose.rs           per-deliverable spring poses on the finished seats, one shape recipe for the proofs and the exports (spring_pose/: general.rs the other kinds, printed.rs printed springs' bearings and roots)
@@ -444,6 +444,7 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
   src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_mesh.cpp `display_mesh` (triangles by face ordinal + exact face / edge facts, meshed on a private copy so an export's bytes never change), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
+  src/measure.cpp            every volume and area: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), common_volume() and the check of every boolean read it
   src/shared_meshes.rs       the process-wide collision-mesh share: each meshing built once per process, keyed by every input (exact shape bytes, deflection, acceptance bound); measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
   tests/                     discharge, export, optimize, assembly, structural (FEM), viewer (viewer.rs) and face origin (face_origins.rs) tests
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)
@@ -809,7 +810,12 @@ from reuse. This saves repeated kernel booleans during Fusion parameter checks.
 
 Kernel booleans: `fuse(a, b, c, …)` is ONE n-ary General Fuse (`GeometryBackend::fuse_many`),
 not a fold of binary fuses — folding re-intersected the growing body (every thread flank of
-every earlier operand) against each later one. No boolean result is checked or re-done: a
+every earlier operand) against each later one. The faces and the volume of every result are
+compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.cpp`), none is
+re-done. The volumes are integrated from knot to knot (`src/measure.cpp`): OCCT's fixed-order rule was
+up to 300 mm³ off on a banked rail, against the 1e-6 of the operands the check allows. They are
+those of a CLOSED surface: faces meet only to within their edges' tolerances, and the flux through the
+faces alone changed by twice that bound when a part beside a curved rail moved. A
 boolean is only as right as its operands' declared TOLERANCES, so every builder whose faces
 approximate the exact shape must declare that error. `BRepOffsetAPI_MakePipeShell` (every
 `sweep`) builds B-spline faces up to ~3e-5 mm off the exact sweep but leaves them at 1e-7;

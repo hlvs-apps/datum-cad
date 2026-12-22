@@ -1241,8 +1241,12 @@ fn a_documents_export_shares_its_parameters_and_writes_the_parameter_checks() {
     // the moved part is checked against datum's build at 4 mm (16 × 40 × 4 = 2560 mm³)
     let moved = read(&out.join("board.fusion.pcheck-01-02.ts"));
     // (box ..max 16 × 4: the board stands 4 mm high in Fusion's Y-up frame)
+    let volume = moved
+        .split("checkPart('board', d.rootComponent, [1, ")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next()?.parse::<f64>().ok());
     assert!(
-        moved.contains("checkPart('board', d.rootComponent, [1, 2559.99")
+        volume.is_some_and(|v| (v - 2560.0).abs() < 1e-9)
             && moved.contains(", 0, 0, -40, 16, 4, 0,"),
         "{moved}"
     );

@@ -1447,6 +1447,17 @@ mod tests {
             .as_deref(),
             Some("other")
         );
+        // The FIRST `emit` decides, whether its call is bound before or written in it: a bound
+        // one is not passed over for a later `emit f(…)` (as it was before it was traced).
+        let both = "fn g() -> Solid { return box(1mm, 1mm, 1mm); }\n\
+                    fn f() -> Solid { return box(2mm, 1mm, 1mm); }\n";
+        for (main, first) in [
+            ("let a = g(); emit a; emit f();", "g"),
+            ("emit f(); let a = g(); emit a;", "f"),
+        ] {
+            let got = target(&format!("{both}fn main() {{ {main} }}"));
+            assert_eq!(got.as_deref(), Some(first), "{main}");
+        }
         // A tuple binding is not traced.
         assert_eq!(
             target(&format!(

@@ -11,6 +11,13 @@
 //! * every boolean is compared with its operands, so a wrong solid is `E0417` at the
 //!   expression that asked for it. The tests switch the drawing off to get the kernel's own
 //!   wrong results.
+//!
+//! The comparison is only as good as the volumes it compares: OCCT's own were off by up to
+//! 300 mm^3 on a BANKED RAIL, a sweep along a point path that rolls about it, so a right solid was
+//! `E0417`. The rails at the end of this file measure the volumes, the check, and the wrong
+//! solids OCCT really makes of one.
+
+use std::path::Path;
 
 use datum_core::geom::{lower, BooleanOp, GeometryBackend, GeometryResult, Handle};
 use datum_core::pipeline::compile;
@@ -379,5 +386,302 @@ fn a_swept_body_that_lost_walls_is_an_error() {
             .prism_solid(body, 3.0, 2.0, 5.0)
             .expect_err("a sweep that lost walls");
         assert_eq!(e.code.as_deref(), Some("E0417"), "{}", e.message);
+    }
+}
+
+/// A 6 x 10 bar swept 1200 mm along +Y, upright for `level` mm and then rolling +-`roll` about
+/// its path `turns` times: each long wall is one twisted B-spline face of 120 spans.
+const RAIL: &str = "fn smooth(t: Dimensionless) -> Dimensionless {
+    if t < 0.0 { return 0.0; }
+    return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+}
+fn bank(i: Dimensionless, roll: Angle, level: Length, turns: Dimensionless) -> Angle {
+    return roll * sin(turns * 360deg * smooth((10.0mm * i - level) / 1130.0mm));
+}
+fn rail(roll: Angle, level: Length, turns: Dimensionless) -> Solid {
+    let path = point_path([(0mm, -30.0mm + 10.0mm * i, 0mm) for i in 0..121],
+        [(sin(bank(i, roll, level, turns)), 0.0, cos(bank(i, roll, level, turns))) for i in 0..121]);
+    return sweep(polygon_profile([(0mm, 0mm), (6mm, 0mm), (6mm, 10mm), (0mm, 10mm)]), path);
+}
+fn curved(roll: Angle, turns: Dimensionless) -> Solid {
+    let path = point_path(
+        [(300mm * smooth(i / 120.0), 10.0mm * i, 100mm * smooth(i / 120.0)) for i in 0..121],
+        [(sin(bank(i * 113.0 / 120.0, roll, 0mm, turns)), 0.0,
+          cos(bank(i * 113.0 / 120.0, roll, 0mm, turns))) for i in 0..121]);
+    return sweep(polygon_profile([(0mm, 0mm), (6mm, 0mm), (6mm, 10mm), (0mm, 10mm)]), path);
+}
+fn block() -> Solid { return move(box(10mm, 10mm, 10mm), 40mm, 0mm, 0mm); }
+fn half() -> Solid { return move(box(100mm, 600mm, 100mm), -50mm, 570mm, -50mm); }
+fn hole() -> Solid { return move(cylinder(3mm, 40mm, datum_z()), -3mm, 500mm, -20mm); }
+fn tail() -> Solid { return move(dovetail_joint(10mm, 9mm, 10mm, 14deg, 80N).tail, 0mm, 0mm, 0mm); }
+";
+
+/// Every section stands square on the straight path, so the rail holds 60 mm^2 x 1200 mm
+/// whatever its roll; the sweep itself is off by up to 0.02 mm^3.
+const RAIL_VOLUME: f64 = 72000.0;
+
+/// Rolls the fixed rule of OCCT measured wrong by up to 300 mm^3.
+const ROLLS: [&str; 4] = [
+    "rail(15deg, 40mm, 4.0)",
+    "rail(15deg, 40mm, 7.0)",
+    "rail(25deg, 40mm, 7.0)",
+    "rail(30deg, 0mm, 4.0)",
+];
+
+// Value: protects=a banked rail welds with a part that stands clear of it, in both orders; fails_when=a boolean's volumes are measured worse than the 1e-6 it is checked to, so the right solid is a spurious E0417 (OCCT's fixed-order rule was off by 0.6 to 300 mm^3 against 0.07 allowed); why_new=no boolean test had a twisted sweep; seam=none; no_claim=a rail and a part that overlap (the wrong-solid test below).
+#[test]
+fn a_banked_rail_fuses_with_a_part_beside_it() {
+    for rail in ROLLS {
+        for expr in [
+            format!("fuse({rail}, block())"),
+            format!("fuse(block(), {rail})"),
+        ] {
+            let mut b = backend();
+            let h = build(&mut b, RAIL, &expr);
+            close(
+                b.volume(h).expect("volume"),
+                RAIL_VOLUME + 1000.0,
+                1e-6,
+                &expr,
+            );
+        }
+    }
+}
+
+// Value: protects=a rail whose path curves welds with a part that stands clear of it, wherever that part stands, and its volume adds up over a cut; fails_when=the volume of a shape depends on the point it is taken about, because its faces meet at an edge only to within a tolerance (a gear pulled that point along the rail: 0.12 to 0.16 mm^3 of the 0.08 allowed, a spurious E0417), or an error leaves that out; why_new=the rails above run straight, and their walls meet exactly; seam=OcctBackend::volume_error; no_claim=the volume of such a rail against a closed form (it has none).
+#[test]
+fn a_curved_rail_fuses_with_a_part_wherever_it_stands() {
+    for (turns, teeth, at) in [
+        ("2.0", 40, "190mm, 600mm, 110mm"),
+        ("2.0", 40, "150mm, 600mm, 120mm"),
+        ("2.0", 20, "40mm, 0mm, 110mm"),
+        ("1.0", 40, "200mm, 0mm, 100mm"),
+    ] {
+        let mut b = backend();
+        let rail = build(&mut b, RAIL, &format!("curved(15deg, {turns})"));
+        let gear = format!("move(spur_gear(1mm, {teeth}, 20deg, 6mm), {at})");
+        let gear = build(&mut b, RAIL, &gear);
+        let sum = b.volume(rail).unwrap() + b.volume(gear).unwrap();
+        for (p, q) in [(rail, gear), (gear, rail)] {
+            let both = b.fuse(p, q).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            close(b.volume(both).unwrap(), sum, 1e-9, at);
+            assert!(b.volume_error(both).unwrap() < 1e-9 * sum, "{at}");
+        }
+    }
+    let mut b = backend();
+    let rail = build(&mut b, RAIL, "curved(15deg, 2.0)");
+    let half = build(&mut b, RAIL, "move(half(), 150mm, 0mm, 0mm)");
+    let left = b.cut(rail, half).expect("cut");
+    let taken = b.intersect(rail, half).expect("intersect");
+    let sum = b.volume(left).unwrap() + b.volume(taken).unwrap();
+    close(sum, b.volume(rail).unwrap(), 1e-7, "the halves");
+}
+
+// Value: protects=a wall flush with the sides of a bent track is fused to it, and weighs what the track, the wall and what they share say; fails_when=a corner of a face whose edges end apart by the vertex's own tolerance (0.034 mm here, on a face 0.029 mm wide: the wall's side only just touches the curved one) is left open, the volume is 1.3 mm^3 off, known to 4 mm^3, and a right solid is refused; why_new=every solid measured before had corners good to a micron; seam=none
+#[test]
+fn a_wall_flush_with_a_bent_track_is_fused_to_it() {
+    const TRACK: &str = "fn bend() -> Path {
+    return segment_path((0mm, 0mm, 0mm), 0deg, [path_turn(40mm, 90deg)]);
+}
+fn track() -> Solid {
+    let slot = polygon_profile([(-1.7mm, 0mm), (1.7mm, 0mm), (1.7mm, 6mm), (-1.7mm, 6mm)]);
+    return cut(sweep(rect_profile(14mm, 8mm), bend()),
+        fuse(sweep(circle_profile(4.5mm), bend()), sweep(slot, bend())));
+}
+fn wall(at: Length) -> Solid {
+    return on_path(move(box(14mm, 14mm, 2mm), -7mm, -4mm, -1mm), bend(), at);
+}";
+    for at in ["3mm", "31mm", "58mm"] {
+        let mut b = backend();
+        let [track, wall, shared] = ["track()", "wall(AT)", "intersect(track(), wall(AT))"]
+            .map(|part| build(&mut b, TRACK, &part.replace("AT", at)));
+        let want = b.volume(track).unwrap() + b.volume(wall).unwrap() - b.volume(shared).unwrap();
+        for (p, q) in [(track, wall), (wall, track)] {
+            let both = b.fuse(p, q).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            close(b.volume(both).unwrap(), want, 1e-6, at);
+            let off = b.volume_error(both).unwrap();
+            assert!(off < 1e-6 * want, "{at}: known to {off} mm^3");
+        }
+    }
+}
+
+// Value: protects=a large group (a banked rail and 60 threads) weighs the sum of its parts, with an error as small as theirs; fails_when=the points a measure may take are counted over the whole shape, so that the group is left to a rule of the kernel that is off on the rail and takes minutes on others (a fuse with 24 imported M5 threads did not end in 10 minutes); why_new=the groups measured elsewhere are small; seam=OcctBackend::volume_error; no_claim=a single face too dense to refine (its error says so).
+#[test]
+fn a_large_group_weighs_the_sum_of_its_parts() {
+    let (rail, thread) = (ROLLS[0], "printed_thread(6mm, 1mm, 20mm)");
+    let mut b = backend();
+    let [one, other] = [rail, thread].map(|part| build(&mut b, RAIL, part));
+    let all = format!(
+        "union({rail}, move(linear_pattern({thread}, 60, 30mm, datum_z()), 50mm, 0mm, 0mm))"
+    );
+    let all = build(&mut b, RAIL, &all);
+    let sum = b.volume(one).unwrap() + 60.0 * b.volume(other).unwrap();
+    close(b.volume(all).unwrap(), sum, 1e-10, "the group");
+    assert!(b.volume_error(all).unwrap() < 1e-9 * sum);
+}
+
+/// `solid_and_sheet.step`: a 20 mm cube at the origin and, 60 mm along +X, half the wall of a
+/// O30 x 20 cylinder, a face that belongs to no solid.
+// Value: protects=a boolean on an import that brought a sheet along beside its solid is not refused over the sheet; fails_when=the volume check counts the flux through an open face, which changes with the point it is taken about (the pocket moved that point: a spurious E0417); why_new=every other operand is made of solids; seam=none; no_claim=the volume of a sheet (it has none), booleans on the sheet itself.
+#[test]
+fn a_sheet_beside_a_solid_is_no_volume_to_compare() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/solid_and_sheet.step"
+    );
+    let mut b = OcctBackend::new();
+    let (part, _) = b.import_step(Path::new(file)).expect("import");
+    let tool = b.box3(10.0, 10.0, 8.5).expect("tool");
+    let tool = b.translate(tool, 5.0, 5.0, 12.0).expect("place the tool");
+    let pocket = b.cut(part, tool).expect("cut");
+    let solids = b.solids_of(pocket).expect("solids");
+    assert_eq!(solids.len(), 1);
+    close(
+        b.volume(solids[0]).unwrap(),
+        8000.0 - 800.0,
+        1e-12,
+        "pocket",
+    );
+}
+
+// Value: protects=the volume and area of a banked rail, whole and cut, are those of its geometry: every obligation, mass and verdict reads them; fails_when=a face is integrated without ending at its knots (the halves missed the whole by 0.5 to 30 mm^3), or a boundary is left out; why_new=volumes were compared to closed forms on untwisted parts only; seam=none; no_claim=centre of mass and inertia (still OCCT's rule).
+#[test]
+fn what_a_cut_takes_and_leaves_of_a_banked_rail_adds_up_to_it() {
+    for rail in [ROLLS[0], ROLLS[3]] {
+        let mut b = backend();
+        let whole = build(&mut b, RAIL, rail);
+        let (volume, area) = (b.volume(whole).unwrap(), b.surface_area(whole).unwrap());
+        close(volume, RAIL_VOLUME, 1e-6, rail);
+        for tool in ["half()", "hole()"] {
+            let tool = build(&mut b, RAIL, tool);
+            let left = b.cut(whole, tool).expect("cut");
+            let taken = b.intersect(whole, tool).expect("intersect");
+            let sum = b.volume(left).unwrap() + b.volume(taken).unwrap();
+            // The section curve is the kernel's, exact to its tolerance.
+            assert!(
+                (sum - volume).abs() < 1e-2,
+                "{rail}: {sum} of {volume} mm^3"
+            );
+            // The new faces of the two are the same section, once on each.
+            let extra = b.surface_area(left).unwrap() + b.surface_area(taken).unwrap() - area;
+            let joined = b.fuse(left, taken).expect("fuse");
+            close(b.volume(joined).unwrap(), volume, 1e-6, rail);
+            assert!(extra > 0.0, "{rail}: {extra} mm^2");
+        }
+    }
+}
+
+/// OCCT itself fails on a tail whose root lies in a wall that rolls away under it: the "union" is
+/// the rail alone, or nothing, and the common is empty, though the root reaches 1 mm in.
+// Value: protects=a wrong solid made from a twisted sweep is still E0417, and what the two share is never measured as nothing; fails_when=the volume check is loosened (or the face check dropped) to let the banked rails through; why_new=the wrong solids of this file come from two lofts; seam=none; no_claim=which pairs the kernel gets wrong (another OCCT may get them right: then the volume must be).
+#[test]
+fn a_wrong_solid_of_a_banked_rail_is_still_an_error() {
+    let mut caught = 0;
+    for rail in [
+        "rail(15deg, 40mm, 4.0)",
+        "rail(25deg, 0mm, 7.0)",
+        "rail(40deg, 0mm, 4.0)",
+        "rail(40deg, 20mm, 7.0)",
+    ] {
+        let mut b = backend();
+        let (x, y) = (build(&mut b, RAIL, rail), build(&mut b, RAIL, "tail()"));
+        let sum = b.volume(x).unwrap() + b.volume(y).unwrap();
+        for (p, q) in [(x, y), (y, x)] {
+            let shared = b.common_volume(p, q);
+            if let Ok(v) = &shared {
+                assert!(
+                    *v > 50.0,
+                    "{rail}: the root is in the rail, yet they share {v} mm^3"
+                );
+            }
+            match b.fuse(p, q) {
+                Ok(h) => {
+                    let shared = shared.expect("a right fuse has a right common");
+                    close(b.volume(h).unwrap(), sum - shared, 1e-6, rail);
+                }
+                Err(e) => {
+                    assert_eq!(e.code.as_deref(), Some("E0417"), "{rail}: {}", e.message);
+                    caught += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        caught > 0,
+        "the kernel got every one right: no wrong solid was tested"
+    );
+}
+
+// Value: protects=the three answers of the volume check: a result outside the bounds by more than the volumes may be off is E0417, one inside them is let through, and one whose volumes are not known that closely is an error that does not claim a wrong solid; fails_when=the error of a volume widens the bound without limit (a silent pass) or is left out of it (a spurious E0417); why_new=no real solid measures that badly; seam=check_boolean_volume; no_claim=how the volumes and their errors are measured (the tests above).
+#[test]
+fn a_volume_that_is_not_known_closely_enough_is_neither_passed_nor_called_wrong() {
+    let check = |kind, operands: &[(f64, f64)], result| {
+        datum_occt::check_boolean_volume(kind, operands, result).map_err(|e| e.code)
+    };
+    let wrong = Err(Some("E0417".to_string()));
+    let undecided = Err(None);
+    let (cut, fuse, common) = (0, 1, 2);
+    // The rail and the part beside it. The bound: 0.073 mm^3 beyond the sum.
+    let pair = [(72000.0, 0.0), (1000.0, 0.0)];
+    assert_eq!(check(fuse, &pair, (73000.0, 0.0)), Ok(()));
+    assert_eq!(check(fuse, &pair, (73000.07, 0.0)), Ok(()));
+    assert_eq!(check(fuse, &pair, (73000.08, 0.0)), wrong);
+    assert_eq!(check(fuse, &pair, (71999.9, 0.0)), wrong);
+    assert_eq!(check(cut, &pair, (72000.08, 0.0)), wrong);
+    assert_eq!(check(cut, &pair, (70999.9, 0.0)), wrong);
+    assert_eq!(check(common, &pair, (1000.08, 0.0)), wrong);
+    // An error counts wherever it was made, and it is no licence: far outside is wrong all the
+    // same, and what the bound cannot tell is not passed.
+    for (off, off_result) in [(0.05, 0.0), (0.0, 0.05), (0.025, 0.025)] {
+        let pair = [(72000.0, off), (1000.0, 0.0)];
+        assert_eq!(check(fuse, &pair, (73000.0, off_result)), Ok(()));
+        assert_eq!(check(fuse, &pair, (73000.1, off_result)), undecided);
+        assert_eq!(check(fuse, &pair, (73000.13, off_result)), wrong);
+    }
+    for off in [0.08, 30.0, f64::INFINITY, f64::NAN] {
+        assert_eq!(check(fuse, &pair, (73000.0, off)), undecided, "{off}");
+    }
+    assert_eq!(check(fuse, &pair, (73100.0, 30.0)), wrong);
+    assert_eq!(check(fuse, &pair, (73020.0, 30.0)), undecided);
+}
+
+// Value: protects=a boolean on a banked rail and its volume are the same bits on any number of threads, in any order, and whether or not the operands were measured before; fails_when=a measure made for the check of one boolean replaces a volume another reads; why_new=boolean_batch.rs and measure_batch.rs compare untwisted shapes; seam=none; no_claim=none.
+#[test]
+fn the_volumes_of_a_banked_rail_depend_on_no_thread_and_no_order() {
+    let run = |threads: usize, backwards: bool, measured: bool| {
+        let mut b = backend();
+        let rail = build(&mut b, RAIL, ROLLS[0]);
+        let tools = ["half()", "hole()", "block()"].map(|t| build(&mut b, RAIL, t));
+        let mut jobs = Vec::new();
+        for tool in tools {
+            jobs.extend([(BooleanOp::Cut, rail, tool), (BooleanOp::Cut, tool, rail)]);
+        }
+        if backwards {
+            jobs.reverse();
+        }
+        if measured {
+            b.volume(rail).unwrap();
+        }
+        let made = b.booleans_on(&jobs, threads);
+        let mut out: Vec<Result<[u64; 2], String>> = made
+            .into_iter()
+            .map(|h| {
+                h.map(|h| [b.volume(h).unwrap(), b.surface_area(h).unwrap()].map(f64::to_bits))
+                    .map_err(|e| e.message)
+            })
+            .collect();
+        if backwards {
+            out.reverse();
+        }
+        out.push(Ok([
+            b.volume(rail).unwrap().to_bits(),
+            b.surface_area(rail).unwrap().to_bits(),
+        ]));
+        out
+    };
+    let want = run(1, false, false);
+    assert!(want.iter().filter(|r| r.is_ok()).count() >= 5, "{want:?}");
+    for (threads, backwards, measured) in [(8, false, false), (8, true, true), (3, true, false)] {
+        assert_eq!(run(threads, backwards, measured), want, "{threads} threads");
     }
 }

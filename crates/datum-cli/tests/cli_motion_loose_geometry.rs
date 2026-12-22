@@ -197,3 +197,58 @@ fn a_still_body_with_loose_geometry_reports_what_the_kernel_reports() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A ring sliding (`rail`, 20..70 mm) on a rod of its own that stands on the imported frame
+/// (`frame_step`), 60 mm from the frame's rod and above its plate.
+const RING_BESIDE_FRAME: &str = r#"
+struct S { d: Length }
+import_geometry frame "FRAME.step";
+fn main() {
+    process fdm;
+    let rod = move(cylinder(10mm, 120mm, datum_z()), 60mm, 0mm, 0mm);
+    let foot = move(cylinder(10mm, 1mm, datum_z()), 60mm, 0mm, 0mm);
+    glue(provide(frame.top, S { d: 10mm }, foot), provide(rod.foot, S { d: 10mm }, foot));
+    let ring = move(cut(cylinder(20mm, 10mm, datum_z()), cylinder(10.8mm, 30mm, datum_z())), 60mm, 0mm, 0mm);
+    let g = provide(rod.guide, S { d: 10mm }, rod);
+    let c = provide(ring.bore, S { d: 10.8mm }, move(cylinder(10.8mm, 10mm, datum_z()), 60mm, 0mm, 0mm));
+    rail(g, c, 20mm, 70mm, 30mm);
+    let demo = assembly(frame, rod, ring);
+    emit demo;
+}
+"#;
+
+// Value: protects=a part that runs through a lone sheet of an import is not passed;
+// fails_when=the clip of the still body holds nothing but the sheet, and its volume of 0 is read
+// as "nothing is there"; why_new=the sheets above lie in a clip that holds some of the solid too;
+// seam=clip_still, holds_nothing; no_claim=whether the kernel can measure a sheet
+#[test]
+fn a_part_that_runs_through_a_lone_sheet_is_not_passed() {
+    let dir = scratch("lone");
+    // Across the ring's way, the frame's solid far outside the clip.
+    let lone = [
+        [66.0, -4.0, 55.0],
+        [90.0, -4.0, 55.0],
+        [66.0, 4.0, 55.0],
+        [90.0, 4.0, 55.0],
+    ];
+    frame_step(&dir, "lone", &[lone], &[]);
+    frame_step(&dir, "none", &[], &[]);
+    let write = |name: &str| {
+        let p = dir.join(format!("{name}.datum"));
+        std::fs::write(&p, RING_BESIDE_FRAME.replace("FRAME", name)).expect("write the design");
+        p
+    };
+    for meshes in [true, false] {
+        let (_, out, _) = assemble(&write("none"), meshes);
+        assert!(
+            out.contains("PASS: motion of rail #0"),
+            "meshes {meshes}:\n{out}"
+        );
+        let (code, out, _) = assemble(&write("lone"), meshes);
+        assert!(
+            out.contains("INDETERMINATE: motion of rail #0") && code != Some(0),
+            "meshes {meshes}: exit {code:?}\n{out}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
