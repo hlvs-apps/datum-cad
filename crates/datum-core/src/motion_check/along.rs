@@ -761,6 +761,85 @@ fn main() {
 }
 "#;
 
+    /// Boxes where the parts of [`MACHINE`] are about, the kernel's place taken.
+    pub(crate) fn machine_boxes() -> [Option<BBox>; 4] {
+        [
+            block([-10.0, -15.0, -5.0], [110.0, 35.0, 20.0]),
+            block([20.0, -5.0, 0.0], [40.0, 15.0, 8.0]),
+            block([20.0, -5.0, 4.0], [40.0, 15.0, 12.0]),
+            block([25.0, -5.0, 8.0], [45.0, 8.0, 12.0]),
+        ]
+    }
+
+    /// Asserts that no point of a member travels further past another one than `path` says, over
+    /// twelve stretches of `[lo, hi]` posed by `at`. `turns`: the members on the pinion.
+    fn holds(
+        path: &PathSweep,
+        (base, boxes): (&[Option<Transform>], &[Option<BBox>]),
+        at: &dyn Fn(f64) -> Vec<Option<Transform>>,
+        (lo, hi): (f64, f64),
+        turns: &dyn Fn(usize) -> bool,
+        what: &str,
+    ) {
+        const STEPS: usize = 60;
+        for k in 0..12 {
+            let u = |i: usize| lo + (hi - lo) * (k as f64 + i as f64 / STEPS as f64) / 12.0;
+            let poses: Vec<_> = (0..=STEPS).map(|i| at(u(i))).collect();
+            let span = path.span(u(0), u(STEPS));
+            for m in 0..4 {
+                for other in (0..4).filter(|&o| o != m) {
+                    let t = path.between(m, other, span.as_ref()).expect("bounded");
+                    let rel: Vec<Transform> = poses
+                        .iter()
+                        .map(|p| super::super::relative(base, p, other, m).expect("placed"))
+                        .collect();
+                    // Its corners, and its points that meet a corner of the other one on
+                    // the way (only these, past a pinion that turns under them).
+                    let own = boxes[m].expect("a box");
+                    let inside =
+                        |p: &[f64; 3]| (0..3).all(|k| own.min[k] <= p[k] && p[k] <= own.max[k]);
+                    let theirs = corners(&boxes[other].expect("a box"));
+                    let turns_under = turns(other) && !turns(m);
+                    let travelled = rel
+                        .iter()
+                        .step_by(6)
+                        .flat_map(|t| theirs.map(|c| t.inverse().apply(c)))
+                        .filter(inside)
+                        .chain(corners(&own).into_iter().filter(|_| !turns_under))
+                        .map(|c| {
+                            rel.windows(2)
+                                .map(|w| norm(sub(w[0].apply(c), w[1].apply(c))))
+                                .sum::<f64>()
+                        })
+                        .fold(0.0, f64::max);
+                    assert!(
+                        travelled <= t.travel + 1e-6,
+                        "{what}: #{m} past #{other}: {travelled} > {t:?}"
+                    );
+                    assert!(
+                        turns_under || t.travel <= 4.0 * travelled + 1e-6,
+                        "{what}: #{m} past #{other}: {t:?} for {travelled}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// [`holds`] of a run along the path of [`MACHINE`]'s `rail_along`.
+    pub(crate) fn a_run_is_bounded(
+        design: &Design,
+        run: &super::super::Leaving,
+        range: (f64, f64),
+        what: &str,
+    ) {
+        let boxes = machine_boxes();
+        let rail = path_rail(design, 0).expect("the path");
+        let path = PathSweep::of_run(design, rail, run.frames, &boxes, run.sides);
+        assert!(!path.loose);
+        let at = |u: f64| (run.pose)(u).expect("a pose");
+        holds(&path, (run.base, &boxes), &at, range, &|m| m >= 2, what);
+    }
+
     #[test]
     fn no_point_travels_further_than_its_path_says() {
         // Value: protects=the bound a certified interval rests on: no point of a member moves
@@ -776,62 +855,15 @@ fn main() {
             let d = design_of(&MACHINE.replace("ORDER", order));
             let g = build_graph(&d);
             let (base, coords) = posed(&d, &g, &[]);
-            // (Boxes where the parts are about, the kernel's place taken.)
-            let all = [
-                block([-10.0, -15.0, -5.0], [110.0, 35.0, 20.0]),
-                block([20.0, -5.0, 0.0], [40.0, 15.0, 8.0]),
-                block([20.0, -5.0, 4.0], [40.0, 15.0, 12.0]),
-                block([25.0, -5.0, 8.0], [45.0, 8.0, 12.0]),
-            ];
+            let all = machine_boxes();
             let boxes: Vec<Option<BBox>> = names.iter().map(|&k: &usize| all[k]).collect();
             let held = |k: usize| d.mech_joints[k].at.is_some();
             let path = PathSweep::of_mechanism(&d, &g, (&base, &boxes), &coords, 0, &held, false);
             assert!(!path.loose && path.dependents.is_empty());
             let (lo, hi) = d.mech_joints[0].range.expect("a range");
-            const STEPS: usize = 60;
-            for k in 0..12 {
-                let u = |i: usize| lo + (hi - lo) * (k as f64 + i as f64 / STEPS as f64) / 12.0;
-                let poses: Vec<_> = (0..=STEPS)
-                    .map(|i| posed(&d, &g, &[(0, 0, u(i))]).0)
-                    .collect();
-                let span = path.span(u(0), u(STEPS));
-                for m in 0..4 {
-                    for other in (0..4).filter(|&o| o != m) {
-                        let t = path.between(m, other, span.as_ref()).expect("bounded");
-                        let rel: Vec<Transform> = poses
-                            .iter()
-                            .map(|p| super::super::relative(&base, p, other, m).expect("placed"))
-                            .collect();
-                        // Its corners, and its points that meet a corner of the other one on
-                        // the way (only these, past a pinion that turns under them).
-                        let own = boxes[m].expect("a box");
-                        let inside =
-                            |p: &[f64; 3]| (0..3).all(|k| own.min[k] <= p[k] && p[k] <= own.max[k]);
-                        let theirs = corners(&boxes[other].expect("a box"));
-                        let turns_under = names[other] >= 2 && names[m] < 2;
-                        let travelled = rel
-                            .iter()
-                            .step_by(6)
-                            .flat_map(|t| theirs.map(|c| t.inverse().apply(c)))
-                            .filter(inside)
-                            .chain(corners(&own).into_iter().filter(|_| !turns_under))
-                            .map(|c| {
-                                rel.windows(2)
-                                    .map(|w| norm(sub(w[0].apply(c), w[1].apply(c))))
-                                    .sum::<f64>()
-                            })
-                            .fold(0.0, f64::max);
-                        assert!(
-                            travelled <= t.travel + 1e-6,
-                            "{order}: #{m} past #{other}: {travelled} > {t:?}"
-                        );
-                        assert!(
-                            turns_under || t.travel <= 4.0 * travelled + 1e-6,
-                            "{order}: #{m} past #{other}: {t:?} for {travelled}"
-                        );
-                    }
-                }
-            }
+            let at = |u: f64| posed(&d, &g, &[(0, 0, u)]).0;
+            let turns = |m: usize| names[m] >= 2;
+            holds(&path, (&base, &boxes), &at, (lo, hi), &turns, order);
         }
     }
 

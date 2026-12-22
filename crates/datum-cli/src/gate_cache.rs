@@ -1334,7 +1334,7 @@ mod tests {
                         redrawn: vec![5],
                     }),
                     threadings: std::collections::BTreeMap::from([(
-                        3,
+                        1, // (the base of the group above: threaded in as one unit)
                         datum_core::insertion::threading::Threading {
                             connector: 2,
                             track: 0,
