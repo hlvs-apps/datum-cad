@@ -1235,10 +1235,11 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
         if crate::ride_assembly::profiling() {
             use std::sync::atomic::Ordering;
             eprintln!(
-                "[assembly-profile] motion: {}; {} motion kernel probes, {:.1} s",
+                "[assembly-profile] motion: {}; {} motion kernel probes, {:.1} s; {} window clips",
                 crate::collide::stats::summary(),
                 KERNEL_PROBES.load(Ordering::Relaxed),
-                KERNEL_PROBE_MICROS.load(Ordering::Relaxed) as f64 * 1e-6
+                KERNEL_PROBE_MICROS.load(Ordering::Relaxed) as f64 * 1e-6,
+                WINDOW_CLIPS.load(Ordering::Relaxed)
             );
         }
         report
@@ -1655,10 +1656,12 @@ impl SideLane<'_> {
 }
 
 /// Profiling counters (`DATUM_ASSEMBLY_PROFILE=1` prints them): the motion sweep's kernel
-/// probes the kernel answered ([`kernel_probes`]) and the wall time of their batches.
+/// probes the kernel answered ([`kernel_probes`]), the wall time of their batches, and the
+/// clips cut for the windows of long sweeps ([`KernelSide::windows`]).
 /// Counters only — never read by a decision.
 static KERNEL_PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static KERNEL_PROBE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WINDOW_CLIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Refine a sweep's samples `qs` (with their `poses`, `pose_at` solving a new one) until no
 /// interval's `travel` exceeds [`MOTION_STEP_MM`] or there are [`MAX_SAMPLES`] of them,
@@ -2943,10 +2946,10 @@ impl KernelSide {
                 Some(w) => {
                     let win = &mut self.windows[w];
                     let col = win.col;
-                    match *win
-                        .clip
-                        .get_or_insert_with(|| clip_still(backend, t.s, &col))
-                    {
+                    match *win.clip.get_or_insert_with(|| {
+                        WINDOW_CLIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        clip_still(backend, t.s, &col)
+                    }) {
                         Some((_, true)) => {
                             let reach = clip_reach(&mb, &col);
                             out[i] = Some(Probe::apart(reach, None));

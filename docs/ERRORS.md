@@ -4157,7 +4157,10 @@ disambiguation.
 - **`E0417` (geom): the geometry kernel returned a wrong solid.** A `cut`, `fuse` or `intersect` ran without
   reporting a failure, and its result contradicts its operands. Every boolean is compared with them:
   - **Volume.** `cut(a, b)`: between a − b and a. `fuse`: between the largest operand and the sum.
-    `intersect`: at most the smallest operand. Allowed error: 1e-6 of the operands' volumes together.
+    `intersect`: at most the smallest operand. Allowed error: 1e-6 of the operands' volumes together, and
+    whatever the measured volumes may be off by (normally less than 1e-10 of them, on a banked sweep
+    too). A result whose volumes are not known closely enough to tell is an error without a code:
+    `the result cannot be compared with its operands: …`.
   - **Faces.** The kernel splits the operands' faces where they meet and keeps or drops each piece. A piece
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
     so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of

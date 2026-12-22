@@ -2503,16 +2503,15 @@ pub trait GeometryBackend {
     /// density`), so it can search a design param for the lightest / least-material
     /// feasible value.
     ///
-    /// The OCCT backend measures it with `BRepGProp::VolumeProperties` +
-    /// `GProp_GProps::Mass` (a finiteness-guarded, exception-safe shim call, like
-    /// [`GeometryBackend::common_volume`]). A backend that cannot measure (the
-    /// dependency-free [`StubBackend`]) returns an `Err`, which the optimizer must
+    /// The OCCT backend integrates it over the exact faces, from knot to knot (the shim's
+    /// `measure.cpp`, like [`GeometryBackend::common_volume`]). A backend that cannot measure
+    /// (the dependency-free [`StubBackend`]) returns an `Err`, which the optimizer must
     /// treat as the mass being UNAVAILABLE / indeterminate — never a fabricated
     /// number. The returned value is guaranteed finite and non-negative.
     fn volume(&mut self, h: Handle) -> GeometryResult<f64>;
 
-    /// The total face area (mm²) of shape `h` — exact (`BRepGProp::SurfaceProperties`
-    /// in the OCCT backend), no meshing. The retained-joint ATTACHMENT proof reads the
+    /// The total face area (mm²) of shape `h`, over the exact faces (as
+    /// [`GeometryBackend::volume`]), no meshing. The retained-joint ATTACHMENT proof reads the
     /// contact area of a feature with the rest of its part from it (`(A(f) + A(rest) −
     /// A(part)) / 2`). A backend that cannot measure returns an `Err` (the default; the
     /// [`StubBackend`] inherits it) — mapped to *indeterminate*, never a fabricated area.
@@ -2520,13 +2519,6 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not support area measurement (surface_area unimplemented)",
         ))
-    }
-
-    /// Volume and area for the exchange check on long point-path sweeps.
-    /// A backend with fixed-order quadrature can override this to integrate
-    /// adaptively over trimmed spline surfaces.
-    fn sweep_exchange_measures(&mut self, h: Handle) -> GeometryResult<(f64, f64)> {
-        Ok((self.volume(h)?, self.surface_area(h)?))
     }
 
     /// The number of separate PIECES of material in `h`: solids that overlap or share a

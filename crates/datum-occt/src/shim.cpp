@@ -500,16 +500,19 @@ static const std::size_t HANDLE_SLOT_MASK = 0xFFFFFFFFull;
 static_assert(sizeof(std::size_t) >= 8, "the arena handle encoding needs a 64-bit size_t");
 static const std::size_t NOT_MOVED = ~static_cast<std::size_t>(0);  // no handle
 
-// A checked boolean's result, its volume (NaN when that could not be measured) and where its
-// faces come from.
+// A volume that is not measured (yet, or at all).
+static const Integral NOT_MEASURED = {std::numeric_limits<double>::quiet_NaN(), 0.0};
+
+// A checked boolean's result, its volume (`NOT_MEASURED` when that failed) and where its faces
+// come from.
 struct CheckedBoolean {
   TopoDS_Shape shape;
-  double volume = std::numeric_limits<double>::quiet_NaN();
+  Integral volume = NOT_MEASURED;
   FaceHist hist;
 };
 
 // `volume`'s measure of a shape (defined with it).
-static double volume_of(const TopoDS_Shape& shape);
+static Integral volume_of(const TopoDS_Shape& shape);
 
 std::size_t OcctCtx::push(const TopoDS_Shape& s, FaceHist hist) {
   if (shapes.size() >= HANDLE_SLOT_MASK) {
@@ -517,7 +520,7 @@ std::size_t OcctCtx::push(const TopoDS_Shape& s, FaceHist hist) {
   }
   shapes.push_back(s);
   gens.push_back(epoch);
-  volumes.push_back(std::numeric_limits<double>::quiet_NaN());
+  volumes.push_back(NOT_MEASURED);
   moved_from.push_back(NOT_MOVED);
   hists.push_back(std::move(hist));
   return (static_cast<std::size_t>(epoch) << HANDLE_SLOT_BITS) | (shapes.size() - 1);
@@ -1517,12 +1520,8 @@ std::size_t OcctCtx::revolve(double width, double height, double angle) {
 
 // ---- W3 modeling vocabulary: sphere, general revolve ---------------------------------
 
-// The volume (mm^3) of `s` (BRepGProp volume properties; signed for an inside-out solid).
-static double signed_volume(const TopoDS_Shape& s) {
-  GProp_GProps props;
-  BRepGProp::VolumeProperties(s, props);
-  return props.Mass();
-}
+// The volume (mm^3) of `s`, signed for an inside-out solid.
+static double signed_volume(const TopoDS_Shape& s) { return volume_integral(s).value; }
 
 // Require `solid` to be a VALID solid of finite, positive volume, turning an inside-out
 // result (negative volume — the sweep/revolve direction ran against the face normal)
@@ -2081,7 +2080,7 @@ struct BooleanOperand {
         common.SetTools(tools);
         common.SetNonDestructive(Standard_True);
         common.Build();
-        if (common.IsDone() && !common.Shape().IsNull() && volume_of(common.Shape()) > 1e-6) {
+        if (common.IsDone() && !common.Shape().IsNull() && volume_of(common.Shape()).value > 1e-6) {
           return true;
         }
       }
@@ -2383,22 +2382,29 @@ static bool solids_meet(const TopoDS_Shape& s) {
   return false;
 }
 
-// Throw `WrongBoolean` when the volume `v` of a boolean's result lies outside what the volumes
-// of its operands allow: a - b <= v <= a for cut, the largest <= v <= the sum for fuse, and
-// 0 <= v <= the smallest for common. A volume that could not be measured (NaN), is not positive
-// (an inside-out operand) or counts shared material twice (`solids_meet`) bounds nothing.
-static void require_volume(BooleanKind kind, const char* name, const std::vector<double>& volumes,
-                           double v) {
+// Compare the volume `v` of a boolean's result with what the volumes of its operands allow:
+// a - b <= v <= a for cut, the largest <= v <= the sum for fuse, and 0 <= v <= the smallest for
+// common. Throws `WrongBoolean` when it lies further outside than the integrals may be off, and
+// an error of its own when they are not known closely enough to say. A volume that could not be
+// measured (NaN), is not positive (an inside-out operand) or counts shared material twice
+// (`solids_meet`) bounds nothing.
+static void require_volume(BooleanKind kind, const char* name, const std::vector<Integral>& volumes,
+                           const Integral& v) {
   double sum = 0.0, largest = 0.0, smallest = std::numeric_limits<double>::infinity();
-  for (const double m : volumes) {
-    if (!(m > 0.0)) {
+  double off = v.error;
+  for (const Integral& m : volumes) {
+    if (!(m.value > 0.0)) {
       return;
     }
-    sum += m;
-    largest = std::max(largest, m);
-    smallest = std::min(smallest, m);
+    sum += m.value;
+    largest = std::max(largest, m.value);
+    smallest = std::min(smallest, m.value);
+    off += m.error;
   }
-  const double first = volumes.front();
+  if (std::isnan(v.value)) {
+    return;
+  }
+  const double first = volumes.front().value;
   const double low = kind == BooleanKind::Cut    ? std::max(0.0, first - (sum - first))
                      : kind == BooleanKind::Fuse ? largest
                                                  : 0.0;
@@ -2406,14 +2412,41 @@ static void require_volume(BooleanKind kind, const char* name, const std::vector
                       : kind == BooleanKind::Fuse ? sum
                                                   : smallest;
   const double tol = BOOLEAN_VOLUME_REL * sum;
-  if (v < low - tol || v > high + tol) {
-    char buf[256];
+  const double outside = std::max(low - v.value, v.value - high) - tol;
+  char buf[320];
+  if (outside > off) {
     std::snprintf(buf, sizeof(buf),
                   "E0417: %s: the geometry kernel returned a wrong solid: its volume is %.6g "
                   "mm^3, and the operands allow only %.6g to %.6g mm^3",
-                  name, v, low, high);
+                  name, v.value, low, high);
     throw WrongBoolean(buf);
   }
+  if (outside > 0.0 || !(off <= tol)) {
+    std::snprintf(buf, sizeof(buf),
+                  "%s: the result cannot be compared with its operands: its volume, %.6g mm^3 of "
+                  "the %.6g to %.6g mm^3 they allow, is known only to within %.2g mm^3",
+                  name, v.value, low, high, off);
+    throw std::runtime_error(buf);
+  }
+}
+
+// TESTS: `require_volume` of a boolean (0 cut, 1 fuse, 2 common) on volumes and errors given as
+// numbers, the operands' first and the result's last.
+void check_boolean_volume(std::uint8_t kind, rust::Slice<const double> values,
+                          rust::Slice<const double> errors) {
+  std::vector<Integral> volumes;
+  for (std::size_t k = 0; k < values.size() && k < errors.size(); ++k) {
+    volumes.push_back({values[k], errors[k]});
+  }
+  if (volumes.size() < 2) {
+    throw std::runtime_error("a boolean has an operand and a result");
+  }
+  const Integral result = volumes.back();
+  volumes.pop_back();
+  require_volume(kind == 0   ? BooleanKind::Cut
+                 : kind == 1 ? BooleanKind::Fuse
+                             : BooleanKind::Common,
+                 "check", volumes, result);
 }
 
 // One boolean of solids: the first operand against the rest. Non-destructive (no tolerance of
@@ -2481,12 +2514,12 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
     try {
       return volume();
     } catch (...) {
-      return std::numeric_limits<double>::quiet_NaN();  // whoever asks for it gets the error
+      return NOT_MEASURED;  // whoever asks for it gets the error
     }
   };
   out.volume = measured([&] { return volume_of(out.shape); });
   if (std::none_of(operands.begin(), operands.end(), solids_meet)) {
-    std::vector<double> volumes;
+    std::vector<Integral> volumes;
     volumes.reserve(handles.size());
     for (const std::size_t h : handles) {
       volumes.push_back(measured([&] { return ctx.bound_volume(h); }));
@@ -3978,12 +4011,8 @@ std::size_t OcctCtx::offset_shape(std::size_t h, double dist) {
     // the kernel silently no-op'd or collapsed the solid, IsDone() is still true but
     // the volume did NOT grow. Require the output volume STRICTLY GREATER than the
     // input within tolerance; otherwise reject (never a silent wrong shape).
-    GProp_GProps in_props;
-    BRepGProp::VolumeProperties(solid, in_props);
-    GProp_GProps out_props;
-    BRepGProp::VolumeProperties(result, out_props);
-    const double in_vol = in_props.Mass();
-    const double out_vol = out_props.Mass();
+    const double in_vol = signed_volume(solid);
+    const double out_vol = signed_volume(result);
     if (!std::isfinite(out_vol)) {
       throw std::runtime_error(
           "offset_shape: the offset solid has a non-finite volume");
@@ -4104,12 +4133,8 @@ std::size_t OcctCtx::shell(std::size_t h, rust::Slice<const double> open_faces,
     // a SILENT no-op the kernel does not flag. Require the result to have STRICTLY
     // LESS volume than the input (material was removed); otherwise the wall is too
     // thick and we reject it (mapped to E0437 upstream), never a silent wrong shape.
-    GProp_GProps in_props;
-    BRepGProp::VolumeProperties(solid, in_props);
-    GProp_GProps out_props;
-    BRepGProp::VolumeProperties(result, out_props);
-    const double in_vol = in_props.Mass();
-    const double out_vol = out_props.Mass();
+    const double in_vol = signed_volume(solid);
+    const double out_vol = signed_volume(result);
     if (!(out_vol > 0.0) || out_vol >= in_vol * (1.0 - 1.0e-6)) {
       throw std::runtime_error(
           "shell: the wall is too thick — the solid could not be hollowed (the "
@@ -9151,7 +9176,7 @@ bool OcctCtx::separation_exceeds(std::size_t a, std::size_t b, double eps) {
 //    holds (each solid of an argument as TopExp_Explorer finds it: TopoDS_Iterator's composed
 //    location and orientation, as BOPDS_DS::InitShape appends them) — builds exactly the same
 //    boxes, faces and result with the check switched off.
-//  * an operand's volume (`checked_common`'s B16 test: BRepGProp::VolumeProperties).
+//  * an operand's volume (`checked_common`'s B16 test).
 //
 // `SolidFacts` keeps both per EXACT shape — its TShape, orientation and location chain (the
 // datums and powers TopLoc_Location::IsEqual compares; equal chains compose the same
@@ -9268,9 +9293,9 @@ static bool none_inverted(const SolidFacts& facts, const TopoDS_Shape& s) noexce
   }
 }
 
-// `BRepGProp::VolumeProperties(s)`'s mass, measured once per exact shape of `facts` (or anew
-// without them). A failed measurement throws, as the measurement itself, and keeps nothing:
-// the next one asking measures (and fails) again.
+// `signed_volume(s)`, measured once per exact shape of `facts` (or anew without them). A failed
+// measurement throws, as the measurement itself, and keeps nothing: the next one asking measures
+// (and fails) again.
 static double operand_mass(const SolidFacts* facts, const TopoDS_Shape& s) {
   SolidFacts::Impl::Slot* slot = nullptr;
   if (facts != nullptr) {
@@ -9281,15 +9306,11 @@ static double operand_mass(const SolidFacts* facts, const TopoDS_Shape& s) {
     }
   }
   if (slot == nullptr) {
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(s, props);
-    return props.Mass();
+    return signed_volume(s);
   }
   std::lock_guard<std::mutex> g(slot->lock);
   if (!slot->has_mass) {
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(s, props);
-    slot->mass = props.Mass();
+    slot->mass = signed_volume(s);
     slot->has_mass = true;
   }
   return slot->mass;
@@ -9338,9 +9359,7 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
   } catch (const WrongBoolean&) {
     wrong = true;
   }
-  GProp_GProps props;
-  BRepGProp::VolumeProperties(result, props);
-  const double vol = props.Mass();
+  const double vol = signed_volume(result);
   // A non-finite measurement (NaN/Inf) must NOT clamp to "zero overlap": `NaN > 0.0`
   // is false, so the clamp below would report NO interference — a caller (the channel
   // verifier, the discharge engine) would read that as a clean clear. Surface it as an
@@ -10684,38 +10703,33 @@ rust::Vec<double> OcctCtx::interference_within(std::size_t h) {
 }
 
 // `volume`'s measure of `shape` (its body): reads only the shape. Throws on a failure.
-static double volume_of(const TopoDS_Shape& shape) {
-  // Volume of a single solid via the same GProp machinery common_volume uses
-  // (BRepGProp::VolumeProperties + GProp_GProps::Mass). A null shape has no
-  // volume.
-  if (shape.IsNull()) {
-    return 0.0;
-  }
-  GProp_GProps props;
-  BRepGProp::VolumeProperties(shape, props);
-  double vol = props.Mass();
+static Integral volume_of(const TopoDS_Shape& shape) {
+  Integral v = volume_integral(shape);
   // Orientation/degeneracy can make the measure come back marginally negative;
   // clamp to a clean non-negative measure (callers expect >= 0). Guard NaN/Inf
   // BEFORE it crosses the FFI as a "successful" non-finite number: a non-finite
   // volume would corrupt the optimizer's mass objective. A non-finite measure is
   // a measurement failure, surfaced as a Rust Err.
-  if (!std::isfinite(vol)) {
+  if (!std::isfinite(v.value)) {
     throw std::runtime_error("volume: measured a non-finite value");
   }
-  return vol > 0.0 ? vol : 0.0;
+  v.value = v.value > 0.0 ? v.value : 0.0;
+  return v;
 }
 
-double OcctCtx::volume(std::size_t h) const {
+double OcctCtx::volume(std::size_t h) const { return measured_volume(h).value; }
+
+Integral OcctCtx::measured_volume(std::size_t h) const {
   try {
     const TopoDS_Shape& shape = at(h);
     const std::size_t slot = h & HANDLE_SLOT_MASK;
     {
       std::lock_guard<std::mutex> g(volumes_lock);
-      if (!std::isnan(volumes[slot])) {
+      if (!std::isnan(volumes[slot].value)) {
         return volumes[slot];
       }
     }
-    const double v = volume_of(shape);
+    const Integral v = volume_of(shape);
     std::lock_guard<std::mutex> g(volumes_lock);
     volumes[slot] = v;
     return v;
@@ -10728,27 +10742,7 @@ double OcctCtx::volume(std::size_t h) const {
   }
 }
 
-// The ordinary fixed-order rule can miss entire spans on a trimmed
-// B-spline face. On a banked ramp even a reflection changed the volume
-// by 17 mm^3. Use adaptive integration for exchange measurements only.
-void OcctCtx::sweep_exchange_measures(std::size_t h, double& volume, double& area) const {
-  try {
-    const auto& shape = at(h);
-    GProp_GProps v, a;
-    constexpr double eps = 1e-9;
-    BRepGProp::VolumeProperties(shape, v, eps);
-    BRepGProp::SurfaceProperties(shape, a, eps);
-    volume = v.Mass();
-    area = a.Mass();
-    if (!std::isfinite(volume) || !std::isfinite(area) || volume < 0 || area < 0) {
-      throw std::runtime_error("invalid adaptive sweep measurements");
-    }
-  } catch (const Standard_Failure& e) {
-    throw std::runtime_error(std::string("OCCT sweep measurements: ") + e.GetMessageString());
-  }
-}
-
-double OcctCtx::bound_volume(std::size_t h) const {
+Integral OcctCtx::bound_volume(std::size_t h) const {
   // The shape it was moved from, as long as that is still there.
   while (true) {
     at(h);
@@ -10757,12 +10751,12 @@ double OcctCtx::bound_volume(std::size_t h) const {
     const std::size_t origin = from & HANDLE_SLOT_MASK;
     {
       std::lock_guard<std::mutex> g(volumes_lock);
-      if (!std::isnan(volumes[slot])) {
+      if (!std::isnan(volumes[slot].value)) {
         return volumes[slot];
       }
     }
     if (from == NOT_MOVED || origin >= shapes.size() || gens[origin] != from >> HANDLE_SLOT_BITS) {
-      return volume(h);
+      return measured_volume(h);
     }
     h = from;
   }
@@ -10770,15 +10764,9 @@ double OcctCtx::bound_volume(std::size_t h) const {
 
 // `surface_area`'s measure of `shape` (its body): reads only the shape. Throws on a failure.
 static double surface_area_of(const TopoDS_Shape& shape) {
-  // The exact face area (the GProp machinery `volume` uses, on the faces). It never
-  // meshes the shape, so it leaves no triangulation behind (a later STEP export of
-  // the same shape is unaffected).
-  if (shape.IsNull()) {
-    return 0.0;
-  }
-  GProp_GProps props;
-  BRepGProp::SurfaceProperties(shape, props);
-  const double area = props.Mass();
+  // The exact face area. It never meshes the shape, so it leaves no triangulation behind
+  // (a later STEP export of the same shape is unaffected).
+  const double area = area_integral(shape).value;
   if (!std::isfinite(area)) {
     throw std::runtime_error("surface_area: measured a non-finite value");
   }
@@ -10812,7 +10800,7 @@ static void measure_volume_area(
     const TopoDS_Shape& shape, VolumeArea& m,
     double known = std::numeric_limits<double>::quiet_NaN()) noexcept {
   try {
-    m.v = std::isfinite(known) ? known : volume_of(shape);
+    m.v = std::isfinite(known) ? known : volume_of(shape).value;
     m.volume = 1;
   } catch (...) {
     m.volume = 3;
@@ -10884,7 +10872,7 @@ void OcctCtx::cut_measures(rust::Slice<const std::size_t> a, rust::Slice<const s
       }
       return;
     }
-    measure_volume_area(rest.shape, m.rest, rest.volume);
+    measure_volume_area(rest.shape, m.rest, rest.volume.value);
   });
   for (const Measured& m : out) {
     codes.push_back(static_cast<double>(m.cut));
@@ -11481,6 +11469,7 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
     // path below — never an origin-dependent "volume". What was left out is counted, so the
     // report can name it.
     GProp_GProps vp, sp;
+    double vol = 0.0;
     std::size_t open_shells = 0, open_loose = 0, free_edges = 0, unbalanced_edges = 0;
     for (TopExp_Explorer ex(s, TopAbs_SHELL); ex.More(); ex.Next()) {
       const EdgeBalance b = edge_balance(ex.Current());
@@ -11488,6 +11477,7 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
         GProp_GProps part;
         BRepGProp::VolumeProperties(ex.Current(), part);
         vp.Add(part);
+        vol += signed_volume(ex.Current());
       } else {
         ++open_shells;
         free_edges += b.free;
@@ -11509,6 +11499,7 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
           GProp_GProps part;
           BRepGProp::VolumeProperties(loose, part);
           vp.Add(part);
+          vol += signed_volume(loose);
         } else {
           open_loose = nloose;
           free_edges += b.free;
@@ -11517,7 +11508,6 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
       }
     }
     BRepGProp::SurfaceProperties(s, sp);
-    const double vol = vp.Mass();
     const GProp_GProps& g = std::abs(vol) > 1e-12 ? vp : sp;
     const gp_Pnt c = g.CentreOfMass();
     const GProp_PrincipalProps pp = g.PrincipalProperties();
@@ -11551,7 +11541,7 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
       kinds[(t >= 0 && t < 11) ? t : 10] += 1.0;
     }
     rust::Vec<double> out;
-    for (double v : {std::abs(vol), sp.Mass(), c.X(), c.Y(), c.Z()}) {
+    for (double v : {std::abs(vol), surface_area_of(s), c.X(), c.Y(), c.Z()}) {
       out.push_back(v);
     }
     for (int k : order) {
