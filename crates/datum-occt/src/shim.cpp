@@ -12897,8 +12897,7 @@ struct SolidKey {
 };
 
 // A strict canonical ordering by centroid (z, then y, then x), with volume as the final
-// tie-break — mirroring datum-core's §3 discipline and `measure_mate`'s `canonical_before`.
-// Returns true if `a` sorts BEFORE `b`.
+// tie-break — mirroring datum-core's §3 discipline. Returns true if `a` sorts BEFORE `b`.
 static bool solid_before(const SolidKey& a, const SolidKey& b) {
   if (a.cz != b.cz) return a.cz < b.cz;
   if (a.cy != b.cy) return a.cy < b.cy;
@@ -12909,8 +12908,8 @@ static bool solid_before(const SolidKey& a, const SolidKey& b) {
 // Whether two members share an equal canonical key WITHIN TOLERANCE (symmetric twins): the
 // centroids coincide on all three axes AND the volumes match. Absolute 1e-6 mm on each
 // centroid axis (well above STEP round-trip jitter, far below a real offset) and a relative
-// 1e-6 band on volume. Unlike `measure_mate`'s exact `==`, this tolerant test is robust to
-// the tiny FP noise a STEP re-export introduces while still catching genuine twins.
+// 1e-6 band on volume: robust to the tiny FP noise a STEP re-export introduces while still
+// catching genuine twins.
 static bool solid_key_equal(const SolidKey& a, const SolidKey& b) {
   const double ctol = 1e-6;
   const double vtol = 1e-6 * std::max(std::fabs(a.vol), std::fabs(b.vol));
@@ -13012,22 +13011,27 @@ struct MateCandidate {
   double apx, apy, apz;          // a point ON the mate axis line
 };
 
-// A strict canonical ordering of two within-ε-area candidates by centroid (z, then y,
-// then x), mirroring datum-core's §3 face tie-break. Returns true if `a` sorts BEFORE
-// `b`. Two candidates whose centroids agree on all three axes are canonically EQUAL
-// (an unbreakable tie — the E0451 ambiguity case).
-static bool canonical_before(const MateCandidate& a, const MateCandidate& b) {
-  if (a.cz != b.cz) return a.cz < b.cz;
-  if (a.cy != b.cy) return a.cy < b.cy;
-  return a.cx < b.cx;
-}
+// Two centroids no further apart than this along an axis (mm) stand level on it: a measured one is
+// off by its last digits, which differ from part to part, and an imported one by what the file was
+// rounded to.
+static constexpr double MATE_LEVEL = 1e-4;
 
-// Whether two candidates are canonically INDISTINGUISHABLE: same centroid on all three
-// axes (so neither `canonical_before(a,b)` nor `canonical_before(b,a)` holds). A pair
-// that is within the area ε-band AND canonically equal is a genuine, unbreakable
-// ambiguity (E0451) — including two identical-diameter twins at the SAME location.
-static bool canonical_equal(const MateCandidate& a, const MateCandidate& b) {
-  return a.cz == b.cz && a.cy == b.cy && a.cx == b.cx;
+// Keeps those of `tied` that come first in the canonical order of their centroids (z, then y, then
+// x), mirroring datum-core's §3 face tie-break: of the lowest ones those with the least y, of these
+// the ones with the least x. Each step keeps all that stand level with the least, so that the last
+// digits never choose. At least one is left; more than one stand at the SAME place, a genuine,
+// unbreakable ambiguity (E0451).
+static void keep_canonical_first(std::vector<MateCandidate>& tied) {
+  for (double MateCandidate::* const axis :
+       {&MateCandidate::cz, &MateCandidate::cy, &MateCandidate::cx}) {
+    double least = std::numeric_limits<double>::infinity();
+    for (const MateCandidate& c : tied) {
+      least = std::min(least, c.*axis);
+    }
+    tied.erase(std::remove_if(tied.begin(), tied.end(),
+                              [&](const MateCandidate& c) { return c.*axis > least + MATE_LEVEL; }),
+               tied.end());
+  }
 }
 
 MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
@@ -13040,8 +13044,8 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
     //   0 (outer) / 1 (bore): CYLINDRICAL faces (we tell outer from bore by orientation);
     //   2 (face):             PLANAR faces (the seating flat).
     // The DETERMINISTIC §3 rule picks the candidate of MAXIMUM AREA (the dominant
-    // feature), breaking an exact-area tie by the canonical centroid key — never TopExp
-    // order. A second candidate within ε of the max area is an AMBIGUOUS mate (E0451).
+    // feature), breaking a tie within ε of it by the canonical centroid key — never TopExp
+    // order. A second one at the same place is an AMBIGUOUS mate (E0451).
     std::vector<MateCandidate> candidates;
     for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
       const TopoDS_Face face = TopoDS::Face(ex.Current());
@@ -13125,39 +13129,29 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
       if (candidates[i].area > max_area) max_area = candidates[i].area;
     }
     const double eps = max_area * 1e-3;
-    // The winner is the candidate within ε of the max area that sorts FIRST canonically.
-    std::size_t best = 0;
-    bool best_set = false;
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-      if (std::fabs(candidates[i].area - max_area) > eps) continue; // outside the band
-      if (!best_set || canonical_before(candidates[i], candidates[best])) {
-        best = i;
-        best_set = true;
-      }
+    candidates.erase(
+        std::remove_if(candidates.begin(), candidates.end(),
+                       [&](const MateCandidate& c) { return max_area - c.area > eps; }),
+        candidates.end());
+    keep_canonical_first(candidates);
+    // AMBIGUITY (E0451): another candidate as dominant at the same place — an unbreakable tie, so
+    // we cannot deterministically name one over the other. Distinct competitors (another centroid)
+    // are resolved by the canonical tie-break above, never a silent jitter-dependent pick.
+    if (candidates.size() > 1) {
+      throw std::runtime_error(
+          "E0451: the mate feature is ambiguous — two equally-dominant features at the "
+          "same location (the part has no single distinguishable mating envelope)");
     }
-    // AMBIGUITY (E0451): another candidate is within ε of the max area AND canonically
-    // EQUAL to the winner (same centroid on all three axes) — an unbreakable tie, so we
-    // cannot deterministically name one over the other. This now also catches identical
-    // same-diameter twins that coincide; distinct competitors (different centroid) are
-    // resolved by the canonical tie-break above, never a silent jitter-dependent pick.
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-      if (i == best) continue;
-      if (std::fabs(candidates[i].area - max_area) <= eps &&
-          canonical_equal(candidates[i], candidates[best])) {
-        throw std::runtime_error(
-            "E0451: the mate feature is ambiguous — two equally-dominant features at the "
-            "same location (the part has no single distinguishable mating envelope)");
-      }
-    }
+    const MateCandidate& best = candidates.front();
     MateResult r;
-    r.diameter = candidates[best].diameter;
-    r.depth = candidates[best].depth;
-    r.axis_dir_x = candidates[best].adx;
-    r.axis_dir_y = candidates[best].ady;
-    r.axis_dir_z = candidates[best].adz;
-    r.axis_loc_x = candidates[best].apx;
-    r.axis_loc_y = candidates[best].apy;
-    r.axis_loc_z = candidates[best].apz;
+    r.diameter = best.diameter;
+    r.depth = best.depth;
+    r.axis_dir_x = best.adx;
+    r.axis_dir_y = best.ady;
+    r.axis_dir_z = best.adz;
+    r.axis_loc_x = best.apx;
+    r.axis_loc_y = best.apy;
+    r.axis_loc_z = best.apz;
     if (!std::isfinite(r.diameter) || r.diameter <= 0.0) {
       throw std::runtime_error(
           "E0450: the resolved mate feature has no positive measurable diameter");

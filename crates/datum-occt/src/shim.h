@@ -889,10 +889,11 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path);
 // the largest analytic OUTER cylinder (mate_outer), 1 = the dominant INNER cylinder
 // (mate_bore), 2 = the largest planar SEATING face (mate_face). Resolves by the
 // DETERMINISTIC §3 rule: among the candidate analytic faces, pick the one of MAXIMUM
-// area, breaking an exact-area tie by a canonical geometric key (so the SAME part always
-// names the SAME feature, never TopExp order). Returns {diameter, depth} measured off the
+// area, breaking a tie (within 0.1 %) by the centroid, lowest z, then y, then x, those within
+// 1e-4 mm standing level (so the SAME part always names the SAME feature, however it is turned
+// and never by TopExp order). Returns {diameter, depth} measured off the
 // resolved feature. A zero-match (no such feature) throws "E0450: …"; an ambiguous tie
-// (two equally-dominant features within ε) throws "E0451: …"; a part with no analytic
+// (two equally-dominant features at the same place) throws "E0451: …"; a part with no analytic
 // cylinder/plane at all (an STL mesh) throws "E0448: …". The Rust side maps each tag to
 // its localized E-code.
 MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
