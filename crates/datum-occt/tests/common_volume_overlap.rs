@@ -401,11 +401,15 @@ fn crossing_pairs(b: &mut OcctBackend) -> Vec<(&'static str, Handle, Handle, f64
     let post = turn(b, post, [0.0; 3], 0.0, [0.1, 5.0, -5.0]);
     let globe = b.sphere(30.0).expect("sphere");
     let turned = turn(b, globe, [0.0, 1.0, 0.0], 90.0, [0.0, 0.5, 0.0]);
+    // (The box they share is 81 x 81 x 0.07 mm.)
+    let wire = torus(b, 40.0, 0.5);
+    let lifted = turn(b, wire, [0.0; 3], 0.0, [0.01, -0.3176, 0.93475]);
     vec![
         ("rings", ring, above, 312.0),
         ("rods", leaning, beside, 650.0),
         ("ball on a post", ball, post, 113.5),
         ("globes", globe, turned, 13783.8),
+        ("wires", wire, lifted, 1.955),
     ]
 }
 

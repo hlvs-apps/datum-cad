@@ -2552,10 +2552,12 @@ static bool contradicts_lines(const TopoDS_Shape& a, const TopoDS_Shape& b,
     middle.SetCoord(w + 1, 0.5 * (lo[w] + hi[w]));
     middle.SetCoord(u + 1, lo[u] + fu * (hi[u] - lo[u]));
     middle.SetCoord(v + 1, lo[v] + fv * (hi[v] - lo[v]));
-    // Turned a little off the axis, so that no line runs along a wall of a square part.
+    // Turned a little off the axis, so that no line runs along a wall of a square part, and less
+    // in a flat box, so that it does not leave that.
+    const double length = std::max(hi[w] - lo[w], Precision::Confusion());
     turned.SetCoord(w + 1, 1.0);
-    turned.SetCoord(u + 1, 0.0137);
-    turned.SetCoord(v + 1, 0.0071);
+    turned.SetCoord(u + 1, 0.0137 * std::min(1.0, (hi[u] - lo[u]) / length));
+    turned.SetCoord(v + 1, 0.0071 * std::min(1.0, (hi[v] - lo[v]) / length));
     const gp_Lin line{gp_Pnt(middle), gp_Dir(turned)};
     double from = 0.0, to = 0.0;
     std::array<BooleanOperand::Stretches, 3> inside;
