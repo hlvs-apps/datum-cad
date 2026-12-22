@@ -12,7 +12,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+
+#[macro_use]
+mod in_parts;
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -384,8 +386,12 @@ fn first_difference(a: &str, b: &str) -> String {
     format!("{} vs {} lines", a.lines().count(), b.lines().count())
 }
 
-#[test]
-fn the_mesh_collision_reports_exactly_what_the_kernel_reports() {
+check_in_parts!(
+    the_mesh_collision_reports_exactly_what_the_kernel_reports,
+    meshes_match_the_kernel
+);
+
+fn meshes_match_the_kernel(part: usize, parts: usize) {
     let dir = scratch();
     let mut cases = example_programs();
     assert!(cases.len() >= 20, "the example list looks wrong: {cases:?}");
@@ -396,43 +402,20 @@ fn the_mesh_collision_reports_exactly_what_the_kernel_reports() {
     );
     cases.extend(goldens);
     cases.extend(mechanism_fixtures(&dir));
-    let next = AtomicUsize::new(0);
-    let failures = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 12);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(path) = cases.get(i) else { break };
-                let (mc, mo, me) = assemble(path, true);
-                let (kc, ko, ke) = assemble(path, false);
-                let mut f = Vec::new();
-                if mc != kc {
-                    f.push(format!("exit code {mc:?} vs {kc:?}"));
-                }
-                if mo != ko {
-                    f.push(format!("stdout differs: {}", first_difference(&mo, &ko)));
-                }
-                if me != ke {
-                    f.push(format!("stderr differs: {}", first_difference(&me, &ke)));
-                }
-                if !f.is_empty() {
-                    failures
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(format!("{}: {}", path.display(), f.join("; ")));
-                }
-            });
+    in_parts::check_part("mesh collision", &cases, part, parts, |_, path| {
+        let (mc, mo, me) = assemble(path, true);
+        let (kc, ko, ke) = assemble(path, false);
+        let mut f = Vec::new();
+        if mc != kc {
+            f.push(format!("exit code {mc:?} vs {kc:?}"));
         }
+        if mo != ko {
+            f.push(format!("stdout differs: {}", first_difference(&mo, &ko)));
+        }
+        if me != ke {
+            f.push(format!("stderr differs: {}", first_difference(&me, &ke)));
+        }
+        f
     });
     let _ = std::fs::remove_dir_all(&dir);
-    let mut failures = failures.into_inner().unwrap_or_else(|e| e.into_inner());
-    failures.sort();
-    assert!(
-        failures.is_empty(),
-        "the mesh collision diverged from the kernel:\n{}",
-        failures.join("\n")
-    );
 }

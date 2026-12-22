@@ -14,8 +14,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+
+#[macro_use]
+mod in_parts;
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -147,8 +148,12 @@ fn first_difference(a: &str, b: &str) -> String {
 // verdict, or a shared mesh is not the mesh its backend would build; why_new=the checks ran
 // only sequentially before, every backend meshed its own parts, and every lane always ran;
 // seam=none; no_claim=the speed-up itself
-#[test]
-fn the_concurrent_checks_report_exactly_what_the_sequential_checks_report() {
+check_in_parts!(
+    the_concurrent_checks_report_exactly_what_the_sequential_checks_report,
+    concurrent_matches_sequential
+);
+
+fn concurrent_matches_sequential(part: usize, parts: usize) {
     let mut cases = example_programs();
     assert!(cases.len() >= 20, "the example list looks wrong: {cases:?}");
     let fixtures = fixtures();
@@ -157,55 +162,32 @@ fn the_concurrent_checks_report_exactly_what_the_sequential_checks_report() {
         "the fixtures are missing: {fixtures:?}"
     );
     cases.extend(fixtures);
-    let next = AtomicUsize::new(0);
-    let failures = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 8);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(path) = cases.get(i) else { break };
-                let (sc, so, se) = assemble(path, Mode::Reference);
-                let mut f = Vec::new();
-                for (name, mode) in [
-                    ("all lanes", Mode::Lanes),
-                    ("two lanes", Mode::TwoLanes),
-                    ("one lane", Mode::OneLane),
-                    ("in sequence, shared meshes", Mode::Sequential),
-                ] {
-                    let (cc, co, ce) = assemble(path, mode);
-                    if cc != sc {
-                        f.push(format!("{name}: exit code {cc:?} vs {sc:?}"));
-                    }
-                    if co != so {
-                        f.push(format!(
-                            "{name}: stdout differs: {}",
-                            first_difference(&co, &so)
-                        ));
-                    }
-                    if ce != se {
-                        f.push(format!(
-                            "{name}: stderr differs: {}",
-                            first_difference(&ce, &se)
-                        ));
-                    }
-                }
-                if !f.is_empty() {
-                    failures
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(format!("{}: {}", path.display(), f.join("; ")));
-                }
-            });
+    in_parts::check_part("concurrent checks", &cases, part, parts, |_, path| {
+        let (sc, so, se) = assemble(path, Mode::Reference);
+        let mut f = Vec::new();
+        for (name, mode) in [
+            ("all lanes", Mode::Lanes),
+            ("two lanes", Mode::TwoLanes),
+            ("one lane", Mode::OneLane),
+            ("in sequence, shared meshes", Mode::Sequential),
+        ] {
+            let (cc, co, ce) = assemble(path, mode);
+            if cc != sc {
+                f.push(format!("{name}: exit code {cc:?} vs {sc:?}"));
+            }
+            if co != so {
+                f.push(format!(
+                    "{name}: stdout differs: {}",
+                    first_difference(&co, &so)
+                ));
+            }
+            if ce != se {
+                f.push(format!(
+                    "{name}: stderr differs: {}",
+                    first_difference(&ce, &se)
+                ));
+            }
         }
+        f
     });
-    let mut failures = failures.into_inner().unwrap_or_else(|e| e.into_inner());
-    failures.sort();
-    assert!(
-        failures.is_empty(),
-        "the checks diverged from the sequential reference:\n{}",
-        failures.join("\n")
-    );
 }
