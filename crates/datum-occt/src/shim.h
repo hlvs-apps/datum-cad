@@ -554,6 +554,17 @@ struct OcctCtx {
                                bool closed, rust::Slice<const double> up_dirs, double u_from,
                                double u_to);
 
+  // Sweep the z = 0 `profile` along a segment path (datum-core's SegmentSweepSpec): `joints`
+  // holds 9 numbers per section frame (origin, local +X, tangent), one more than `kinds`;
+  // `kinds` each piece between two joints, its numbers in `data` in order: 0 a line (none);
+  // 1 an arc (centre, unit axis, angle); 2 a spline (point count, its stretch from / to, the
+  // derivatives at both ends, then parameter + point each). A line's walls are a prism's and
+  // an arc's a solid of revolution's (exact), a spline's a guided pipe's, sewn on the shared
+  // sections. Throws like sweep_point_path.
+  std::size_t sweep_segment_path(std::size_t profile, rust::Slice<const double> joints,
+                                 rust::Slice<const std::size_t> kinds,
+                                 rust::Slice<const double> data);
+
   // SAMPLE the spine sweep_point_path fits for these points (W6 cross-check of the pure-Rust
   // route): [x, y, z, dx/du, dy/du, dz/du] at each spine parameter in `params` (chord length,
   // 0..U). Read-only. Throws for a malformed point list, a parameter outside the spine, or a

@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.33.0.0] - 2026-12-22
+
+### Added
+
+- **Change a track in Fusion.** A sweep along a `segment_path` without transitions is exported as
+  real, parameter-driven sweeps: change a length, a radius or an angle in Fusion and the track
+  follows. The scripts refuse a value that would make it another shape (a turn the other way, a
+  climb that does not end level). A path with transitions stays a fixed body. Checked by building
+  the exported model again in datum's own kernel, not yet run in Fusion.
+
+### Changed
+
+- **Lines and turns of a `segment_path` are exact.** A sweep along them has true planes, cylinders
+  and tori, in the STEP file too, where one fitted spline used to follow the whole path. Only a
+  transition is still a spline. A test track with a groove builds in a fraction of the time, and
+  its STEP file is an eighth of the size.
+- `sub_path` and `rack_along` along a `segment_path` cut its exact lines and arcs.
+- `sweep_sections` along a `segment_path` is an error (`E0442`): the path has no points to put
+  sections at. Sweep along a `point_path` through the stations you want instead.
+- A `segment_path` may have at most 2,500 lines, arcs and transitions, none shorter than
+  0.0001 mm (`E0528`).
+
+### Fixed
+
+- A pattern or union of helix sweeps (springs, threads) can be fused with a body it enters. It
+  was refused as a wrong solid (`E0417`).
+- A sweep whose round outline reaches a little past the centre of a bend is refused (`E0496`). It
+  could fold by a few hundredths of a millimetre without a word.
+- In a Fusion export, a point that lies on an axis only by rounding no longer jumps to the other
+  side when a parameter changes.
+
 ## [0.32.0.0] - 2026-12-22
 
 ### Added

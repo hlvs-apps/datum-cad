@@ -18,7 +18,7 @@ use datum_core::geom::{
     BrepDesc, EdgeKey, EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend,
     GeometryError, GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats, PathSpec,
     PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut,
-    Segment2D, SolidOverlap, SpineSample, TriMesh,
+    Segment2D, SegmentSweepSpec, SolidOverlap, SpineSample, SweepPiece, TriMesh,
 };
 use shared_meshes::MeshOf;
 
@@ -441,6 +441,13 @@ mod ffi {
             up_dirs: &[f64],
             u_from: f64,
             u_to: f64,
+        ) -> Result<usize>;
+        fn sweep_segment_path(
+            self: Pin<&mut OcctCtx>,
+            profile: usize,
+            joints: &[f64],
+            kinds: &[usize],
+            data: &[f64],
         ) -> Result<usize>;
         // The spine sweep_point_path fits (W6 cross-check): [x, y, z, dx, dy, dz] per param.
         fn sample_point_path_spine(
@@ -3592,6 +3599,57 @@ impl GeometryBackend for OcctBackend {
             ));
         }
         self.point_sweep_range(&[profile], path, u_from, u_to)
+    }
+
+    fn sweep_segment_path(
+        &mut self,
+        profile: Handle,
+        path: &SegmentSweepSpec,
+    ) -> GeometryResult<Handle> {
+        if let Some(why) = path.defect() {
+            return Err(GeometryError::new(format!("sweep_segment_path: {why}")));
+        }
+        let joints: Vec<f64> = path
+            .joints
+            .iter()
+            .flat_map(|f| [f.origin, f.x, f.z])
+            .flatten()
+            .collect();
+        let mut kinds = Vec::with_capacity(path.pieces.len());
+        let mut data = Vec::new();
+        for piece in &path.pieces {
+            match piece {
+                SweepPiece::Line => kinds.push(0),
+                SweepPiece::Arc {
+                    centre,
+                    axis,
+                    angle,
+                } => {
+                    kinds.push(1);
+                    data.extend(centre.iter().chain(axis).chain([angle]));
+                }
+                SweepPiece::Spline {
+                    points,
+                    params,
+                    tangents,
+                    from,
+                    to,
+                } => {
+                    kinds.push(2);
+                    data.extend([points.len() as f64, *from, *to]);
+                    data.extend(tangents.iter().flatten());
+                    for (u, p) in params.iter().zip(points) {
+                        data.push(*u);
+                        data.extend(p);
+                    }
+                }
+            }
+        }
+        self.ctx
+            .pin_mut()
+            .sweep_segment_path(profile.0, &joints, &kinds, &data)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn analytic_sweep_sections(

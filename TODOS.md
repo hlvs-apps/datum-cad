@@ -839,19 +839,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the path rails ship review (2026-12-21)
 
-### Exact lines and arcs in `segment_path`
-
-**What:** Build `segment_path`'s lines and untransitioned turns/bends as exact geometry (lines, circular arcs) and sample only the clothoid transitions, instead of interpolating the whole path as one C2 spline through samples.
-
-**Why:** Round is round: a plain `path_turn` today is a spline approximating an arc, so STEP and Fusion get a spline where the design asked for a circle.
-
-**Context:** `crates/datum-core/src/eval/segments.rs` samples every segment into one `Path::Points`. Needs a composite exact path in the IR (line / arc / clothoid pieces), a kernel wire of those edges for `sweep`, `path_frame::Rail` frames across the pieces (tangent and up continuity), and the Fusion export of the composite spine. Clothoids have no exact kernel curve, so they stay sampled. Owner decision 2026-12-21: ship the sampled version now, build this as its own feature.
-
-**Effort:** L
-**Issue:** #40
-**Priority:** P1
-**Depends on:** None
-
 ### Certify a carriage's capture between stations of one guide member
 
 **What:** Prove the capture between the 25 mm stations of one guide member, not only at them.
