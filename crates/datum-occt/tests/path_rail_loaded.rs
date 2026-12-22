@@ -233,6 +233,16 @@ fn what_hangs_on_a_threaded_part_is_in_its_way_though_it_is_never_mounted() {
         ];
         undecided(&mounted(&set).0, hit, 2);
     }
+    // Glued to the track as well it is not threaded: undecided still, for a straight guide lets it
+    // out, and only what is on it was not swept.
+    let glue = "let tie = move(m, hx - 8mm, 5mm, 1mm);
+    glue(provide(track.tie, Seat { d: 1mm }, tie), provide(carriage.tie, Seat { d: 1mm }, tie));";
+    let end = "move(box(4mm, 28.4mm, 20mm), 0mm, -14.2mm, -0.2mm)";
+    let (order, _) = mounted(&[("END", end), ("LOOKS", "reference"), ("MORE", glue)]);
+    assert!(
+        order.is_indeterminate() && order.detail.contains("#1 has a straight way out, but"),
+        "{order:#?}"
+    );
     // Beside the plate of a unit: too high for an arch, low enough, or held to the track as well.
     let arch = roof(", move(box(6mm, 18mm, 7.4mm), 4mm, -4mm, 12.4mm)");
     let servo = |high: &str, more: &str| {

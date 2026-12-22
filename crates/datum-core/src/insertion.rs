@@ -1574,6 +1574,8 @@ fn solve_order_located_on(
         // The first clear LEAF in member order, else the first clear member.
         let t_pick = std::time::Instant::now();
         let mut tried = 0usize;
+        // A part that has a straight way out, but not shown with what hangs on it.
+        let mut on_its_run: Option<usize> = None;
         let (pick, any_indeterminate) = pick_candidate(
             &remaining,
             |m| match search {
@@ -1582,10 +1584,6 @@ fn solve_order_located_on(
             },
             search,
             |m| {
-                // (A ride's structure is never threaded.)
-                if chain.is_empty() && threading::only_on_its_run(design, graph, &present, m) {
-                    return Status::Fail;
-                }
                 tried += 1;
                 let t_c = std::time::Instant::now();
                 let st = match pruned.as_mut() {
@@ -1596,6 +1594,14 @@ fn solve_order_located_on(
                 };
                 if t_c.elapsed().as_secs_f64() > 2.0 {
                     crate::ride_assembly::note(&format!("    candidate #{m} ({:?})", st), t_c);
+                }
+                // (A ride's structure is never threaded.)
+                if st == Status::Pass
+                    && chain.is_empty()
+                    && threading::only_on_its_run(design, graph, &present, m)
+                {
+                    on_its_run.get_or_insert(m);
+                    return Status::Indeterminate;
                 }
                 st
             },
@@ -1641,7 +1647,14 @@ fn solve_order_located_on(
             match found {
                 threading::Thread::Out(r) => removal = Some(r),
                 threading::Thread::Unsure(why) => thread_unsure = Some(why),
-                threading::Thread::No => {}
+                threading::Thread::No => {
+                    thread_unsure = on_its_run.map(|m| {
+                        format!(
+                            "#{m} has a straight way out, but the environment geometry on it is \
+                             swept only along its path, and it is not threaded along that"
+                        )
+                    });
+                }
             }
         }
         // (Debug) why is each remaining member stuck: its blocking parts per candidate.

@@ -134,9 +134,9 @@ pub(super) fn thread_out(
     unsure.map_or(Thread::No, Thread::Unsure)
 }
 
-/// Whether the straight search leaves part `m` to its run along the path: it rides a `rail_along`
-/// with a part that is `present` (a straight guide lets it out straight as well) and environment
-/// geometry is joined to it, which only the run takes along ([`leaving`]).
+/// Whether part `m` may leave by its run along the path only: it rides a `rail_along` with a part
+/// that is `present` (a straight guide lets it out straight as well) and environment geometry is
+/// joined to it, which only the run takes along ([`leaving`]). A straight way out it has is no proof.
 pub(super) fn only_on_its_run(
     design: &Design,
     graph: &AssemblyGraph,
