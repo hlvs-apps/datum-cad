@@ -821,16 +821,16 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the path rails ship review (2026-12-21)
 
-### Certify a carriage's capture between stations of one guide member
+### Kernel rays can miss the faces of an opening on a long spline face
 
-**What:** Prove the capture between the 25 mm stations of one guide member, not only at them.
+**What:** Make the exact ray query (`ray_hits`) report every face a ray crosses on long spline faces, or stop proofs from relying on one ray alone.
 
-**Why:** A side slot shorter than the station spacing, lying between two stations, still reads "captured in its guide on the way". Documented as section tests at measured stations, but a PASS on a stretch never measured. Collisions are already certified continuously (the motion sweep); only the capture (can it lift out sideways) is sampled.
+**Why:** On a face with many spline spans OCCT's ray intersector can miss both sides of an opening. The capture between stations (#43) guards itself with cross rays every 1 mm; the length of a straight `rail`'s groove (`groove_length` in `retention.rs`) reads rays along the walls without such a guard, so a missed opening there would be a false pass.
 
-**Context:** `retention/travel.rs` bisects only at a change of guide member. Denser stations alone cannot prove it (an opening just as long as the tenon can fall between any grid); the sound fix certifies that the guide's walls continue between stations, as `groove_engagement` does with exact rays along a straight `rail`. Owner decision 2026-12-21: ship the sampled proof, fix as its own feature.
+**Context:** Seen on an imported STEP guide with one 100 mm spline face at its neck; datum's own `spline_profile` splits its outline at every knot. Not reproduced for the straight `rail`. Same place, by reading only: that groove counts the faces of all solids of a part together, which `material_hits` (`retention.rs`) no longer does for `rail_along`. Found in the reviews of #43 (2026-12-22).
 
 **Effort:** M
-**Issue:** #43
+**Issue:** #53
 **Priority:** P1
 **Depends on:** None
 
@@ -885,8 +885,9 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 document there too, as `--local` does (`edit_part`, `lost_link` in `fusion_push.rs`).
 
 **Why:** In a desktop Fusion such a part silently lost its link: a parameter changed in Fusion no
-longer reached it, and a push rebuilt it only after waiting two minutes (FUSION.md §13.7). The cloud runs the same Fusion and still uses the old order. It could not be
-measured on 2026-12-22, because the cloud refused every call (HTTP 429).
+longer reached it, and a push rebuilt it only after waiting two minutes (FUSION.md §13.7). The cloud
+runs the same Fusion and still uses the old order. It could not be measured on 2026-12-22, because
+the cloud refused every call (HTTP 429).
 
 ## Completed
 
@@ -894,6 +895,7 @@ measured on 2026-12-22, because the cloud refused every call (HTTP 429).
   editing a part before building it in a scratch document.** — **Completed:** v0.35.0.0
   (2026-12-22). The folder scan and
   readable build supply group counts and feature kinds. See [Fusion §14.3](docs/targets/FUSION.md#143-rebuilding-a-part-in-its-own-document).
+- **[P1] Certify a carriage's capture between stations of one guide member (#43)** — **Completed:** v0.33.1.0 (2026-12-22). The walls that hold the carriage are followed from each station to the next (`retention/follow.rs`): exact rays along the path and across it, a drift bounded by the path's own turning, and a certificate that closes for walls anywhere within it.
 - **[P2] A lighter `rail_along` case in the kernel-vs-mesh collision equivalence test (#41)** — **Completed:** v0.32.0.0 (2026-12-22). A small curved track with a rack and pinion in `cli_mesh_collision.rs`, passing and colliding, plus a test that pins the mesh bound and the window clips. `path_rail_drive` stays out of the kernel-only list.
 - **[P2] Prove the run-off of a track that travels over a fixed carriage (#42)** — **Completed:** v0.32.0.0 (2026-12-22). The stop and the capture are proven from the track's side, and the track is threaded over its carriage, or over several fixed shoes, in the mounting order.
 - **[P2] Kernel volume bounds on twisted B-spline sweeps (#44)** — **Completed:** v0.32.0.0 (2026-12-22). Volumes and areas are integrated from knot to knot over a closed surface (`measure.cpp`); the boolean check counts the error the measure reports.

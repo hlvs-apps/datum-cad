@@ -65,6 +65,7 @@ use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::Design;
 use crate::span::Span;
 
+mod follow;
 mod groove;
 mod travel;
 
@@ -1947,6 +1948,195 @@ fn crossings(hits: &[f64]) -> Vec<f64> {
     t
 }
 
+/// Where each of `rays` enters and leaves the MATERIAL of `h` (as [`crossings`]; an odd number:
+/// it starts inside); a ray that cannot be read is `None`, all of it when the kernel cannot
+/// answer. `spent` counts the kernel's rays.
+///
+/// A body of several solids (a moved `union`, a STEP file's) is asked solid by solid and their
+/// stretches joined: solids that overlap or share a face make the faces along a ray no guide to
+/// what is inside. What a fan of rays from one point reads of ONE of them is not taken from each
+/// ray alone ([`read_fan`]).
+fn material_hits(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    rays: &[[f64; 6]],
+    spent: &mut usize,
+) -> Option<Vec<Option<Vec<f64>>>> {
+    let mark = backend.arena_mark();
+    let solids = backend.solids_of(h).unwrap_or_else(|_| vec![h]);
+    *spent += rays.len() * solids.len().max(1);
+    let bodies = if solids.len() < 2 { vec![h] } else { solids };
+    let each: Option<Vec<Vec<Vec<f64>>>> = bodies
+        .iter()
+        .map(|&s| {
+            let hits = backend.ray_hits(s, rays).ok()?;
+            (hits.len() == rays.len()).then(|| hits.iter().map(|h| crossings(h)).collect())
+        })
+        .collect();
+    let out = each.and_then(|mut each| {
+        if let [_] = each[..] {
+            return Some(each.remove(0).into_iter().map(Some).collect());
+        }
+        // What the fans leave open is asked at each solid: is the middle of the stretch in it?
+        let fans: Vec<std::ops::Range<usize>> = rays
+            .chunk_by(|a, b| a[..3] == b[..3])
+            .scan(0, |from, fan| {
+                let of = *from..*from + fan.len();
+                *from = of.end;
+                Some(of)
+            })
+            .collect();
+        let part = |of: &std::ops::Range<usize>| -> Vec<&[Vec<f64>]> {
+            each.iter().map(|hits| &hits[of.clone()]).collect()
+        };
+        let mut real = std::collections::BTreeSet::new();
+        for (s, &body) in bodies.iter().enumerate() {
+            let mut asked = Vec::new();
+            for of in &fans {
+                let open = alone(part(of)[s]);
+                asked.extend(open.into_iter().map(|(k, half)| (of.start + k, half)));
+            }
+            if asked.is_empty() {
+                continue;
+            }
+            let across: Vec<[f64; 6]> = asked.iter().map(|&(n, t)| across(&rays[n], t)).collect();
+            *spent += across.len();
+            let hits = backend.ray_hits(body, &across).ok()?;
+            for ((n, half), h) in asked.into_iter().zip(hits) {
+                if crossings(&h).len() % 2 == 1 {
+                    real.insert((s, n, half.to_bits()));
+                }
+            }
+        }
+        let read = |of: &std::ops::Range<usize>| {
+            read_fan(&part(of), &|s, k, half| {
+                real.contains(&(s, of.start + k, half.to_bits()))
+            })
+        };
+        Some(fans.iter().flat_map(read).collect())
+    });
+    let _ = backend.arena_truncate(mark);
+    out
+}
+
+/// A ray from the point `t` along `ray`, square to it.
+fn across(ray: &[f64; 6], t: f64) -> [f64; 6] {
+    let d = [ray[3], ray[4], ray[5]];
+    let least = (0..3).fold(0, |m, i| if d[i].abs() < d[m].abs() { i } else { m });
+    let (i, j) = ((least + 1) % 3, (least + 2) % 3);
+    let mut side = [0.0; 3];
+    (side[i], side[j]) = (-d[j], d[i]);
+    let at = |i: usize| ray[i] + t * d[i];
+    [at(0), at(1), at(2), side[0], side[1], side[2]]
+}
+
+/// The fewest rays from one point, all round it in order, that are read as a fan.
+const FAN_RAYS: usize = 8;
+
+/// The crossings of each ray of a fan with several solids together, from the fan's crossings with
+/// each of them; `None` for a ray that cannot be read.
+///
+/// A ray that only touches a corner of a solid crosses it once: taken alone it starts inside, and
+/// all the void up to the corner is material. One that touches two corners has crossed the void
+/// between them. So a ray is held against the others:
+/// - whether it starts inside a solid, 7 of 8 of the fan say; where they do not agree (the point
+///   lies on the solid's face: one side of the fan is in it) its two neighbours do. A ray that says
+///   otherwise is not read.
+/// - a stretch further out counts only where a neighbour is in the solid too, halfway along it, or
+///   where `real(solid, ray, halfway)` says so (asked for those [`alone`] names).
+fn read_fan(
+    each: &[&[Vec<f64>]],
+    real: &dyn Fn(usize, usize, f64) -> bool,
+) -> Vec<Option<Vec<f64>>> {
+    let n = each.first().map_or(0, |hits| hits.len());
+    let odd = |hits: &[Vec<f64>], k: usize| hits[k].len() % 2 == 1;
+    let starts: Vec<Option<bool>> = each.iter().map(|hits| starts_inside(hits)).collect();
+    let read = |k: usize| {
+        let mut all = Vec::new();
+        for (s, (hits, start)) in each.iter().zip(&starts).enumerate() {
+            let inside = odd(hits, k);
+            let mut spans = spans_of(&hits[k]);
+            if n >= FAN_RAYS {
+                let agreed = match start {
+                    Some(start) => *start == inside,
+                    None => beside(k, n).iter().all(|&b| odd(hits, b) == inside),
+                };
+                if !agreed {
+                    return None;
+                }
+                spans.retain(|&span| shared(hits, k, span) || real(s, k, halfway(span)));
+            }
+            all.extend(spans);
+        }
+        Some(joined(all))
+    };
+    (0..n).map(read).collect()
+}
+
+/// The rays either side of ray `k` of `n` all round a point.
+fn beside(k: usize, n: usize) -> [usize; 2] {
+    [(k + n - 1) % n, (k + 1) % n]
+}
+
+fn halfway((a, b): (f64, f64)) -> f64 {
+    0.5 * (a + b)
+}
+
+/// Whether ray `k`'s stretch `span` in a solid starts with the ray, or a ray beside it is in the
+/// solid too halfway along it.
+fn shared(hits: &[Vec<f64>], k: usize, span: (f64, f64)) -> bool {
+    let half = halfway(span);
+    let holds = |s: &(f64, f64)| s.0 < half && half < s.1;
+    let next = beside(k, hits.len());
+    span.0 == 0.0 || next.iter().any(|&b| spans_of(&hits[b]).iter().any(holds))
+}
+
+/// The stretches of a fan in one solid that no ray beside theirs shares: the ray, halfway along it.
+/// (A corner touched twice, or a rod thinner than the rays are apart.)
+fn alone(hits: &[Vec<f64>]) -> Vec<(usize, f64)> {
+    if hits.len() < FAN_RAYS {
+        return Vec::new();
+    }
+    let of = |k: usize| spans_of(&hits[k]).into_iter().map(move |s| (k, s));
+    (0..hits.len())
+        .flat_map(of)
+        .filter(|&(k, s)| !shared(hits, k, s))
+        .map(|(k, s)| (k, halfway(s)))
+        .collect()
+}
+
+/// Whether the point a fan of rays starts from lies inside a solid, from the crossings of each with
+/// it: at least 7/8 of them must agree.
+fn starts_inside(fan: &[Vec<f64>]) -> Option<bool> {
+    let odd = fan.iter().filter(|h| h.len() % 2 == 1).count();
+    if 8 * odd >= 7 * fan.len() {
+        Some(true)
+    } else if 8 * odd <= fan.len() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// A ray's stretches in a solid, from its crossings with it (an odd number: it starts inside).
+fn spans_of(crossings: &[f64]) -> Vec<(f64, f64)> {
+    let start = (crossings.len() % 2 == 1).then_some(0.0);
+    let ends: Vec<f64> = start.into_iter().chain(crossings.iter().copied()).collect();
+    ends.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|s| (s[0], s[1]))
+        .collect()
+}
+
+/// The crossings of a ray with the material of all its stretches (one from 0: it starts inside).
+fn joined(spans: Vec<(f64, f64)>) -> Vec<f64> {
+    let spans = merge_spans(spans);
+    let inside = spans.first().is_some_and(|s| s.0 == 0.0);
+    let ends = spans.into_iter().flat_map(|(a, b)| [a, b]);
+    ends.skip(usize::from(inside)).collect()
+}
+
 fn scale2(d: [f64; 2], s: f64) -> [f64; 2] {
     [d[0] * s, d[1] * s]
 }
@@ -3327,6 +3517,110 @@ mod tests {
         loose.loose[0].reason = LooseReason::PendingRetention;
         apply_retention(&mut loose, &lift);
         assert_eq!(loose.loose[0].reason, LooseReason::Unretained);
+    }
+
+    // Value: protects=a ray through overlapping, touching or nested solids of one body reads their
+    // material once, whatever faces they share; fails_when=the crossings of all of them are
+    // counted together (two rings with one inner face read as material inside the ring);
+    // why_new=review of issue #43; seam=none; no_claim=the straight `rail`'s groove
+    #[test]
+    fn a_ray_through_several_solids_reads_their_material_once() {
+        for (each, want) in [
+            // (Apart, overlapping, sharing the first face, touching, nested.)
+            (
+                vec![vec![1.0, 2.0], vec![3.0, 4.0]],
+                vec![1.0, 2.0, 3.0, 4.0],
+            ),
+            (vec![vec![1.0, 3.0], vec![2.0, 4.0]], vec![1.0, 4.0]),
+            (vec![vec![1.0, 2.0], vec![1.0, 3.0]], vec![1.0, 3.0]),
+            (vec![vec![1.0, 2.0], vec![2.0, 3.0]], vec![1.0, 3.0]),
+            (vec![vec![1.0, 9.0], vec![2.0, 3.0]], vec![1.0, 9.0]),
+            // (Starting inside one, both, none that it meets.)
+            (vec![vec![2.0], vec![1.0, 3.0]], vec![3.0]),
+            (vec![vec![2.0, 5.0, 6.0], vec![4.0]], vec![4.0, 5.0, 6.0]),
+            (vec![vec![], vec![]], vec![]),
+        ] {
+            let spans = each.iter().flat_map(|c| spans_of(c)).collect();
+            assert_eq!(joined(spans), want, "{each:?}");
+        }
+    }
+
+    // Value: protects=what a ray reads of one solid of several is held against the rays beside it:
+    // a touched corner is no start inside, two are no material between them, and a point on the
+    // face two halves share is inside both; fails_when=a single ray decides (the void up to a
+    // grazed corner reads as a tenon's material, and one thinner than its neck passes), or a point
+    // on a seam reads nothing (a tenon in two halves is never captured); why_new=reviews of issue
+    // #43; seam=none; no_claim=a body of one solid
+    #[test]
+    fn a_ray_is_held_against_the_rays_beside_it() {
+        let fan = |f: &dyn Fn(usize) -> Vec<f64>| -> Vec<Vec<f64>> { (0..64).map(f).collect() };
+        let pin = fan(&|_| vec![2.0]);
+        // A plate above (rays 8 to 24), its corners just on rays 8 and 24: touched once.
+        let plate = |edge: Vec<f64>| {
+            fan(&|k| match k {
+                8 | 24 => edge.clone(),
+                9..=23 => vec![5.0, 8.0],
+                _ => vec![],
+            })
+        };
+        let none = |_: usize, _: usize, _: f64| false;
+        let grazed = read_fan(&[&pin, &plate(vec![7.0])], &none);
+        assert_eq!((&grazed[8], &grazed[24]), (&None, &None));
+        assert_eq!(grazed[9], Some(vec![2.0, 5.0, 8.0]));
+        assert_eq!(grazed[40], Some(vec![2.0]));
+        // Touched twice, at 1.5 in the pin and at 7: nothing between.
+        let corners = plate(vec![1.5, 7.0]);
+        let twice = read_fan(&[&pin, &corners], &none);
+        assert_eq!(twice[8], Some(vec![2.0]));
+        assert_eq!(alone(&corners), [(8, 4.25), (24, 4.25)]);
+        // A neck that carries on where the pin ends does count.
+        let neck = fan(&|k| {
+            if (12..=20).contains(&k) {
+                vec![1.0, 6.0]
+            } else {
+                vec![]
+            }
+        });
+        let on = read_fan(&[&pin, &neck], &none);
+        assert_eq!((&on[16], &on[40]), (&Some(vec![6.0]), &Some(vec![2.0])));
+        // Two halves, the point on the face they share: every ray but those along it.
+        let half = |side: usize| fan(&|k| vec![2.0; usize::from(k / 32 == side)]);
+        let both = read_fan(&[&half(0), &half(1)], &none);
+        let whole = both.iter().filter(|r| **r == Some(vec![2.0])).count();
+        assert_eq!(whole, 60);
+        assert!(both.iter().flatten().all(|r| *r == vec![2.0]));
+        // A rod only one ray meets counts once it is asked for.
+        let rod = fan(&|k| if k == 5 { vec![7.0, 7.4] } else { vec![] });
+        for (real, want) in [(true, vec![2.0, 7.0, 7.4]), (false, vec![2.0])] {
+            let read = read_fan(&[&pin, &rod], &|s, k, half| {
+                assert_eq!((s, k), (1, 5));
+                assert!((half - 7.2).abs() < 1e-12);
+                real
+            });
+            assert_eq!(read[5], Some(want));
+        }
+        let ray = [1.0, 2.0, 3.0, 0.6, 0.0, 0.8];
+        let side = across(&ray, 5.0);
+        assert_eq!(side[..3], [4.0, 2.0, 7.0]);
+        let along = |v: &[f64]| (0..3).map(|i| v[i] * ray[i + 3]).sum::<f64>();
+        assert!(along(&side[3..]).abs() < 1e-12 && side[3..].iter().any(|v| v.abs() > 0.5));
+        // One ray alone is read as it is.
+        assert_eq!(
+            read_fan(&[&[vec![3.0]], &[vec![5.0, 6.0]]], &none),
+            [Some(vec![3.0, 5.0, 6.0])]
+        );
+        assert_eq!(
+            starts_inside(&fan(&|k| vec![1.0; 1 + usize::from(k >= 55)])),
+            None
+        );
+        assert_eq!(
+            starts_inside(&fan(&|k| vec![1.0; 1 + usize::from(k >= 56)])),
+            Some(true)
+        );
+        assert_eq!(
+            starts_inside(&fan(&|k| vec![1.0; 1 + usize::from(k >= 8)])),
+            Some(false)
+        );
     }
 
     #[test]

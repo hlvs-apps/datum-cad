@@ -874,9 +874,13 @@ out) is `INDETERMINATE`, none at all is this error (``part #1 can run off the
 end of its path: its `rail_along` with part #0 leaves it free to travel on along …``; the `LOOSE:` line
 reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path
 (exact rays in the path frame's sections — through the frame and through the carriage's material
-on the frame's +Z line — every 25 mm of the range and on to the stop): a station without that
-certificate leaves the claim `INDETERMINATE` (between two stations of one guide part the capture is
-not measured). A closed path has no end, so it needs no stop, but nothing stops it at its range's
+on the frame's +Z line — every 25 mm of the range and on to the stop) and everywhere between two
+stations, where the walls that hold it are followed through the guide from one to the next. A
+station without that certificate leaves the claim `INDETERMINATE` (``its capture in its guide across
+the path is not shown at s = …``), and so does an opening between two stations that the carriage fits
+through: the line names an `s` inside it, or the stretch (`between s = … and …`)
+whose walls do not carry on. Close the opening there, or give the carriage a second pin that is still
+held while the first one crosses. A closed path has no end, so it needs no stop, but nothing stops it at its range's
 ends either, so its capture is shown over one whole lap of the loop. A TRACK that travels over a
 carriage holding without it (fixed to the base) owes the same: it runs off its carriage where nothing
 of the carriage's rigid body — the base it is fixed to included — is in its way before the

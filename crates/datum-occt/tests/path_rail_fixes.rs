@@ -387,8 +387,8 @@ fn a_loop_is_shown_captured_round_a_lap_however_far_back_its_range_starts() {
     // fails_when=they are laid from the range's start in home-relative coordinates, where a
     // start 1e20 mm back leaves no digits for a lap: every station is one pose and a guide with
     // an opening in it (5 mm of its roof at s = 200 mm) reads captured over the whole loop;
-    // why_new=no range reached further back than a lap; seam=none; no_claim=an opening between
-    // two stations
+    // why_new=no range reached further back than a lap; seam=none; no_claim=how an opening between
+    // two stations is found (path_rail_capture.rs)
     let open = BUMPED_LOOP
         .replace(
             "let track = fuse(cut(body, fuse(bore, slot)), bump);",
