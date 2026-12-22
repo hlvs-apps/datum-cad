@@ -1,0 +1,16 @@
+{
+  "run_profiles": {
+    "ci": {
+      "workflow": "ci.yml",
+      "events": ["pull_request", "workflow_dispatch"],
+      "jobs": ["lint", "build", "passed"],
+      "artifact": "tested-tree"
+    }
+  },
+  "ship_lanes_from": {
+    "cargo test --workspace": { "profiles": ["ci"], "jobs": ["build", "passed"] },
+    "cargo fmt --all --check": { "profiles": ["ci"], "jobs": ["lint"] },
+    "cargo clippy --all-targets -- -D warnings": { "profiles": ["ci"], "jobs": ["lint"] },
+    "cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings": { "profiles": ["ci"], "jobs": ["lint"] }
+  }
+}
