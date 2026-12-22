@@ -156,8 +156,8 @@ jobs:
         run: |
           git ls-files 'crates/*/tests/*.rs' 'crates/*/src/*.rs' | jq -R . | jq -s \
             --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
-            --arg event "$GITHUB_EVENT_NAME" --arg sha "$HEAD_SHA" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
-            '{run_id: $run, run_attempt: $attempt, event: $event, head_sha: $sha, tree: $tree, files: .}' > tree.json
+            --arg event "$GITHUB_EVENT_NAME" --arg sha "$GITHUB_SHA" --arg head "$HEAD_SHA" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            '{run_id: $run, run_attempt: $attempt, event: $event, sha: $sha, head_sha: $head, tree: $tree, files: .}' > tree.json
           jq 'del(.files)' tree.json
       - uses: actions/upload-artifact@v7
         with:
