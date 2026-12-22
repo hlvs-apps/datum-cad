@@ -498,6 +498,120 @@ fn a_rounded_rect_profile_lowers_to_the_exact_outline_datum_builds() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// One segment-path case: (function, planar runs, source, the changed parameters).
+type PathCase = (
+    &'static str,
+    usize,
+    &'static str,
+    Vec<(&'static str, Quantity)>,
+);
+
+fn path_cases() -> Vec<PathCase> {
+    let (mm, deg) = (Quantity::mm, |a: f64| Quantity::rad(a.to_radians()));
+    vec![
+        (
+            "level",
+            1,
+            "fn level(l: Length = 20mm, r: Length = 15mm, a: Angle = 70deg, w: Length = 4mm) \
+             -> Solid { let p = segment_path((5mm, l / 4, 3mm), 25deg, [path_line(l), \
+             path_turn(r, a), path_line(12mm)]); return sweep(rect_profile(w, 2mm), p); }",
+            vec![
+                ("l", mm(33.0)),
+                ("r", mm(9.0)),
+                ("a", deg(195.0)),
+                ("w", mm(6.0)),
+            ],
+        ),
+        (
+            "right",
+            1,
+            "fn right(r: Length = 15mm, a: Angle = 200deg, h: Angle = -30deg) -> Solid { \
+             let p = segment_path((0mm, 0mm, 0mm), h, [path_line(9mm), path_turn(r, -a), \
+             path_turn(2 * r, 40deg)]); return sweep(polygon_profile([(0mm, 0mm), (3mm, 0mm), \
+             (0mm, 2mm)]), p); }",
+            vec![("r", mm(21.0)), ("a", deg(75.0)), ("h", deg(100.0))],
+        ),
+        (
+            "ramp",
+            1,
+            "fn ramp(r: Length = 30mm, a: Angle = 35deg, l: Length = 25mm) -> Solid { \
+             let p = segment_path((1mm, 2mm, 3mm), 50deg, [path_bend(r, a), path_line(l), \
+             path_bend(r, -a), path_line(6mm)]); \
+             return sweep(rounded_rect_profile(6mm, 4mm, 1mm), p); }",
+            vec![("r", mm(18.0)), ("a", deg(80.0)), ("l", mm(4.0))],
+        ),
+        (
+            "helter",
+            4,
+            "fn helter(r: Length = 20mm, a: Angle = 80deg, up: Angle = 25deg, l: Length = 18mm) \
+             -> Solid { let p = segment_path((0mm, l, 0mm), -90deg, [path_line(l), \
+             path_turn(r, a), path_line(5mm), path_bend(40mm, up), path_line(l), \
+             path_bend(35mm, -up), path_turn(r, -a / 2), path_bend(40mm, -20deg), \
+             path_bend(40mm, 20deg)]); return sweep(polygon_profile([(-2mm, 1mm), (3mm, 1mm), \
+             (3mm, 4mm)]), p); }",
+            vec![
+                ("r", mm(31.0)),
+                ("a", deg(130.0)),
+                ("up", deg(50.0)),
+                ("l", mm(7.0)),
+            ],
+        ),
+    ]
+}
+
+/// A sweep along a `segment_path` without transitions is one sweep per planar run, turned and
+/// moved into place and joined: the replayed solid is datum's own at the default point and at
+/// one far from it — on level ground (to the right too), in a vertical plane and across both,
+/// the section off the path, the start off the origin.
+#[test]
+fn a_segment_path_sweep_replays_datums_solid() {
+    let mut problems = Vec::new();
+    for (f, runs, body, changes) in path_cases() {
+        let src = format!("fn main() {{ process fdm; emit {f}(); }}\n{body}\n");
+        let input = CompileInput::Source(&src);
+        let c = compile_parametric(input, Some(f), &BTreeMap::new());
+        let root = c
+            .root
+            .unwrap_or_else(|| panic!("{f}: no root: {:?}", c.diagnostics));
+        let r = check_bindings(input, Some(f), &BTreeMap::new());
+        let low = lower(&c, &r, f).unwrap_or_else(|e| panic!("{f}: lowering failed: {e}"));
+        assert!(low.diagnostics.is_empty(), "{f}: {:?}", low.diagnostics);
+        let sweeps = low.model.components[0]
+            .features
+            .iter()
+            .filter(|f| matches!(f.kind, FeatureKind::Sweep { .. }))
+            .count();
+        assert_eq!(sweeps, runs, "{f}");
+        let default = c.record().map(|r| r.point()).unwrap_or_default();
+        let mut moved = default.clone();
+        for (name, value) in changes {
+            assert!(moved.insert(name.to_string(), value).is_some(), "{name}");
+        }
+        let mapping = DatumMapping {
+            components: vec![(ComponentId(0), root)],
+            ..DatumMapping::default()
+        };
+        let source = DatumSource {
+            input,
+            function: Some(f),
+        };
+        let points = [default, moved];
+        let compared = check_against_datum(&low.model, source, &mapping, &points, &mut backend());
+        assert_eq!(compared.len(), 2, "{f}");
+        for cmp in compared {
+            match cmp.outcome {
+                Ok((d, m)) => problems.extend(
+                    differences(&d, &m)
+                        .into_iter()
+                        .map(|x| format!("{f}: point {}: {x}", cmp.point)),
+                ),
+                Err(e) => problems.push(format!("{f}: point {}: {e}", cmp.point)),
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// Every native ellipse consumer retains the two source diameters and matches
 /// datum before and after parameter edits, including a Y-major ellipse.
 #[test]

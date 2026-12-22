@@ -207,6 +207,9 @@ pub enum GuardKind {
     ComprehensionBound,
     /// A list index `xs[i]`: which element was read.
     Index,
+    /// A number of a path segment that is `0` for the shape it has (a line's turn and bend, a
+    /// turn's bend): any other value is another shape.
+    SegmentShape,
     /// The local tooth clocking used by a rack drive's phase check.
     RackPhase,
     /// A `require(...)` predicate.
@@ -221,7 +224,10 @@ impl GuardKind {
     pub fn is_structural(self) -> bool {
         matches!(
             self,
-            GuardKind::LoopBound | GuardKind::ComprehensionBound | GuardKind::Index
+            GuardKind::LoopBound
+                | GuardKind::ComprehensionBound
+                | GuardKind::Index
+                | GuardKind::SegmentShape
         )
     }
 }

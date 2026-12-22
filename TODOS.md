@@ -839,19 +839,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the path rails ship review (2026-12-21)
 
-### Exact lines and arcs in `segment_path`
-
-**What:** Build `segment_path`'s lines and untransitioned turns/bends as exact geometry (lines, circular arcs) and sample only the clothoid transitions, instead of interpolating the whole path as one C2 spline through samples.
-
-**Why:** Round is round: a plain `path_turn` today is a spline approximating an arc, so STEP and Fusion get a spline where the design asked for a circle.
-
-**Context:** `crates/datum-core/src/eval/segments.rs` samples every segment into one `Path::Points`. Needs a composite exact path in the IR (line / arc / clothoid pieces), a kernel wire of those edges for `sweep`, `path_frame::Rail` frames across the pieces (tangent and up continuity), and the Fusion export of the composite spine. Clothoids have no exact kernel curve, so they stay sampled. Owner decision 2026-12-21: ship the sampled version now, build this as its own feature.
-
-**Effort:** L
-**Issue:** #40
-**Priority:** P1
-**Depends on:** None
-
 ### Kernel rays can miss the faces of an opening on a long spline face
 
 **What:** Make the exact ray query (`ray_hits`) report every face a ray crosses on long spline faces, or stop proofs from relying on one ray alone.
@@ -905,7 +892,7 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Depends on:** None
 
 ## Completed
-- **[P1] Certify a carriage's capture between stations of one guide member (#43)** — **Completed:** v0.32.1.0 (2026-12-22). The walls that hold the carriage are followed from each station to the next (`retention/follow.rs`): exact rays along the path and across it, a drift bounded by the path's own turning, and a certificate that closes for walls anywhere within it.
+- **[P1] Certify a carriage's capture between stations of one guide member (#43)** — **Completed:** v0.33.1.0 (2026-12-22). The walls that hold the carriage are followed from each station to the next (`retention/follow.rs`): exact rays along the path and across it, a drift bounded by the path's own turning, and a certificate that closes for walls anywhere within it.
 - **[P2] A lighter `rail_along` case in the kernel-vs-mesh collision equivalence test (#41)** — **Completed:** v0.32.0.0 (2026-12-22). A small curved track with a rack and pinion in `cli_mesh_collision.rs`, passing and colliding, plus a test that pins the mesh bound and the window clips. `path_rail_drive` stays out of the kernel-only list.
 - **[P2] Prove the run-off of a track that travels over a fixed carriage (#42)** — **Completed:** v0.32.0.0 (2026-12-22). The stop and the capture are proven from the track's side, and the track is threaded over its carriage, or over several fixed shoes, in the mounting order.
 - **[P2] Kernel volume bounds on twisted B-spline sweeps (#44)** — **Completed:** v0.32.0.0 (2026-12-22). Volumes and areas are integrated from knot to knot over a closed surface (`measure.cpp`); the boolean check counts the error the measure reports.

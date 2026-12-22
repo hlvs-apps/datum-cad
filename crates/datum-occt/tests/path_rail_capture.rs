@@ -402,3 +402,50 @@ fn main() {
         assert_eq!(status, Pass, "{detail}");
     }
 }
+
+#[test]
+fn the_walls_are_followed_over_the_joints_of_an_exact_track() {
+    // Value: protects=on a `segment_path` (exact lines and arcs, its curvature jumping where they
+    // meet) a sound guide is shown whole and an opening on the turn is found; fails_when=the drift
+    // between a line and an arc is misjudged (INDETERMINATE all over, or an opening passed over);
+    // why_new=segment paths became exact pieces while issue #43 was fixed; seam=none; no_claim=none
+    const TRACK: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let path = segment_path((0mm, 0mm, 0mm), 0deg, [path_line(40mm), path_turn(50mm, 60deg), path_line(40mm)]);
+    let len = path_length(path);
+    let body = sweep(rect_profile(14mm, 8mm), path);
+    let bore = sweep(circle_profile(4.5mm), path);
+    let slot = sweep(polygon_profile([(-1.7mm, 0mm), (1.7mm, 0mm), (1.7mm, 6mm), (-1.7mm, 6mm)]), path);
+    let wall = move(box(14mm, 6mm, 2mm), -7mm, 3mm, -1mm);
+    let track = fuse(cut(body, fuse(bore, slot CUTS)), on_path(wall, path, 2mm), on_path(wall, path, len - 2mm));
+    let pin = fuse(move(cylinder(4mm, 1mm, datum_z()), 0mm, 0mm, -0.5mm),
+                   move(box(2.4mm, 6mm, 1mm), -1.2mm, 0mm, -0.5mm));
+    let local = fuse(move(box(10mm, 3mm, 12mm), -5mm, 5mm, -6mm),
+                     move(pin, 0mm, 0mm, -3mm), move(pin, 0mm, 0mm, 3mm));
+    let carriage = on_path(local, path, 20mm);
+    let frame = on_path(cylinder(0.5mm, 0.5mm, datum_z()), path, 20mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, frame), path, 15mm, len - 15mm);
+    let demo = assembly(track, carriage);
+    emit demo;
+}
+"#;
+    // (Stations every 25.6 mm or less from 15 mm on: the opening's middle at 54 mm lies between
+    // two of them, just past the start of the turn at 40 mm.)
+    let cuts = [
+        "",
+        ", on_path(move(box(10mm, 6mm, 9mm), -5mm, 0mm, -4.5mm), path, 54mm)",
+    ];
+    let [whole, open] = each(&cuts, |c| TRACK.replace(" CUTS", c))
+        .try_into()
+        .unwrap();
+    for (status, detail) in whole {
+        assert_eq!(status, Pass, "{detail}");
+    }
+    for (status, detail) in open {
+        assert_eq!(status, Indeterminate, "{detail}");
+        let at = lost_at(&detail);
+        assert!((51.0..=57.0).contains(&at), "s = {at}");
+    }
+}

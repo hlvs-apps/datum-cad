@@ -43,7 +43,8 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `extrude(profile, h, z)` | sketch + `extrudeFeatures` | **works** |
 | `revolve(profile, angle[, offset])` / `revolve(w, h, angle, axis)` | sketch on XZ + `revolveFeatures` about `zConstructionAxis` | **works** |
 | `sweep(profile, arc_path)` | path sketch + profile on `setByDistanceOnPath` plane + `sweepFeatures` | **works** |
-| `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** in the spike (spline through the points; not expression-driven); the writer **freezes** every point-path sweep (also along a `segment_path` or a `sub_path`, e.g. `rack_along`'s band): the fitted spline is another curve than datum's (§13.1) |
+| `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** in the spike (spline through the points; not expression-driven); the writer **freezes** every point-path sweep (also along a `sub_path`, e.g. `rack_along`'s band): the fitted spline is another curve than datum's (§13.1) |
+| `sweep(profile, segment_path)` | one path sketch of lines and three-point arcs per planar run (level or vertical), the path through its whole chain (`createPath` of the collection, in order), the profile on the YZ plane; each run turned about Z and moved into place, then one combine join ([MODEL.md §7.2](MODEL.md)) | parametric without transitions: **verified by kernel replay, not yet run in Fusion**; a path with a transition **freezes** (§13.1) |
 | `sweep(…, helix_path)` | the profile on XZ (the helix's axial section) swept along the helix as fixed NURBS curves (one per half turn, degree-9 Bézier pieces of the exact helix) with a GUIDE RAIL (a helix through the profile's box centre), `PerpendicularOrientationType` | **works for a printed thread's groove** (a 10-turn M6 groove 113.40553877 mm³ vs Pappus 113.40553869, area to 1e-11); every other helix sweep **freezes**: a large, steep section comes out WRONG (the funnel ramp, 11.6 × 21 mm at 76 mm pitch: 9120 vs 13469 mm³; measured 2026-12-02). A rail through a profile vertex fails (`ASM_SWEEP_INTERNAL_ERROR`); `coilFeatures.createInput` makes circle / square / triangle sections only. The helix is fixed at export (its radius, pitch and turns do not follow) |
 | `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works**; polygon sections whose vertices lie at different fractions of their outlines **freeze** (Fusion lofts by arc length, datum vertex to vertex, §13.1) |
 | `ellipse_profile(w,h)` | pinned center, axis-aligned major-axis construction line, two driving radius dimensions; equal diameters give a circle | live revolve and parameter update verified on Fusion 2707.1.7; extrude, revolve, arc sweep and ordinary loft verified by kernel replay |
@@ -812,8 +813,13 @@ What stays frozen:
   right only for a small section (§1); the funnel's ramps came out 32 % short — a real shape
   error, not a tolerance. Only the sweeps inside a printed thread's subtree are built
   (`lower::part`). In the Verschalung: the four ramps of `trichter`.
-- **Point-path sweeps** (`point_path`, `segment_path`, a `sub_path` stretch — `rack_along`'s
-  band): Fusion's fitted spline is another curve than datum's (`trichter`).
+- **Point-path sweeps** (`point_path`, a `sub_path` stretch — `rack_along`'s band): Fusion's
+  fitted spline is another curve than datum's (`trichter`).
+- **`segment_path` sweeps with a transition**: a clothoid is no sketch curve, and a fitted spline
+  is another curve. A transition that is 0 at export but follows a parameter freezes too: moving
+  the parameter would add curves. So does a `sub_path` of a segment path (which lines and arcs it
+  holds changes with the parameters), and a path whose coordinates print more than 10 000 characters in one sketch: the
+  script would not fit one call. Every other `segment_path` sweep is native (§1).
 - **Lofts of polygon sections whose vertices lie at different fractions of their outlines**:
   Fusion's loft joins the sections by arc length, datum's vertex to vertex — another skin
   (measured 2026-12-17, the Zentrifuge funnel, a 96-gon lofted to a square of 96 points on the

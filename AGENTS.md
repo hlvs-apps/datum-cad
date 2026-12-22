@@ -359,7 +359,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     units.rs types.rs        dimensions (f64 + exponent-vector Dimension, unit suffixes) and the type lattice
     typeck.rs                dimensioned type checker
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
-    eval/segments.rs         `segment_path` (`path_line` / `path_turn` / `path_bend`, optional clothoid transitions) sampled into one ordinary point path (E0528)
+    eval/segments.rs         `segment_path` (`path_line` / `path_turn` / `path_bend`, optional clothoid transitions) kept as authored in `Path::Segments` (E0528)
     param/ (mod.rs expr.rs)  parametric export, phase 1: the hash-consed expression graph over a part fn's parameters + the evaluator's symbolic shadow of every number, guards, structural params (`Design::param`, `compile_parametric`, E0901)
     gear.rs                  involute gear geometry helpers
     module.rs                Go-style module loader (import, pub visibility)
@@ -387,7 +387,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     joint_tongue.rs          W5d tongue snaps (tongue_joint): a rigid attachment locked by its own geometry — sizing, seat/tongue geometry, strength + play proofs, kernel keep-out
     dovetail.rs              dovetails (dovetail_joint / lap_dovetail + joint(socket, tail)): a split part's tail on a 45° stop ledge, or the opposed tails of a stacked lap (stop = the lap face; `supported`) — geometry, the analytic undercut / fit / strength / printable proofs (check) and the measured ones (`datum assembly`, its dovetail table), E0793–E0799, W0787–W0789
     route.rs                 W6 kinematics math: kernel-exact point-path spine, proven arc length, chain closure + tensioner, certified motion sweep (+ joint ranges in each joint's frame)
-    path_frame.rs            PATH FRAMES (pure Rust, kernel-free): `Rail::frame(s)` = exactly the frame `sweep` seats a profile in at arc length s (point paths via `route`, arcs, helices, `sub_path` windows), the locus of a frame-fixed point (true arc length), stations along it, a dense trace, the sweep fold test, `rack_layout` (`on_path`, `trace_path`, `path_stations`, `sub_path`, `rack_along`; E0520–E0524; kernel cross-check datum-occt/tests/path_frame.rs)
+    segment_path.rs          the exact spine of a `segment_path`: lines, arcs and spline-sampled clothoids in arc length, their upright frames, and the pieces the kernel sweeps (`GeometryBackend::sweep_segment_path`: prisms, solids of revolution, guided pipes)
+    path_frame.rs            PATH FRAMES (pure Rust, kernel-free): `Rail::frame(s)` = exactly the frame `sweep` seats a profile in at arc length s (point paths via `route`, segment paths via `segment_path`, arcs, helices, `sub_path` windows), the locus of a frame-fixed point (true arc length), stations along it, a dense trace, the sweep fold test, `rack_layout` (`on_path`, `trace_path`, `path_stations`, `sub_path`, `rack_along`; E0520–E0524; kernel cross-check datum-occt/tests/path_frame.rs)
     path_rail.rs             `rail_along` (a keyed carriage travelling along a path: the joint's frames, motion `F(s_h)⁻¹·F(s_h+u)`, the coordinate read back by projection, straight on past an open end) and `rack_drive` (a pinion's pivot turned by the travel: the rolling advance over the pitch radius; the mesh's geometry and phase on a pose, E0525–E0527)
     ride.rs                  W6b `ride(...)`: chain resolved against the graph (link frames from the joints), closed at the build phase, link + idler placement (assembly::solve_walk), E0751–E0756
     ride_motion.rs           W6b `simulate --motion`: link kinds + proven pattern period, the joint-range/tensioner/deviation sweep, certified kernel clearance (E0757–E0759, W0750)
@@ -855,8 +856,16 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings   # src/web.rs, which the line above never compiles
 ```
 
-The test run and both clippy runs are gates — they must pass before you land a change. Use the default `./target`
-dir; the full suite runs ~20 min on the 24-thread dev box. The gate-verdict and FEM
+The test run and both clippy runs are gates — they must pass before you land a change.
+**CI runs all of them on every pull request** (`.github/workflows/ci.yml`, about 50 min; the
+check `passed` is green only if every gate is). Do not run the full suite locally: run the tests
+of what you changed (`cargo test -p datum-cli --test cli_ride`), push, and let CI run the rest.
+CI spreads the tests over its machines by `.github/test-times.json`; when they get uneven, rewrite
+that file from a run's job logs (`.github/scripts/shard_tests.py times LOG...`). A check that loops
+over every example belongs in parts (`check_in_parts!`, `crates/datum-cli/tests/in_parts/mod.rs`),
+so that it can be spread too.
+
+Use the default `./target` dir. The gate-verdict and FEM
 caches (`~/.cache/datum/{gate,fem}`) persist between runs on the host, so a test
 that asserts what a proof or a solve PRINTS must set `DATUM_GATE_CACHE=off` /
 `DATUM_FEM_CACHE=off` (or its own directory) — a warm cache skips that output.

@@ -948,6 +948,22 @@ mod tests {
         rail(Rail::points(&spec).unwrap())
     }
 
+    /// A track of exact pieces: a line, a level turn, a line, a climb with transitions, a line.
+    fn pieces() -> PathRailSpec {
+        let src = r#"
+            fn main() {
+                process fdm;
+                let path = segment_path((0mm, 0mm, 0mm), 20deg, [path_line(12mm), path_turn(18mm, 75deg),
+                    path_line(6mm), path_bend(30mm, 25deg, 4mm), path_line(10mm)]);
+                emit sweep(circle_profile(2mm), path);
+            }"#;
+        let compiled = crate::pipeline::compile(src);
+        let design = compiled
+            .design
+            .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
+        rail(Rail::from_design(&design, crate::ir::PathId(0)).unwrap())
+    }
+
     /// `rail` standing askew in the world.
     fn way(rail: &PathRailSpec) -> Way<'_> {
         let base = Transform::rotation(0.3, -0.5, 0.8, 1.1).unwrap();
@@ -982,7 +998,8 @@ mod tests {
     }
 
     // Value: protects=a strand taken to pass within `eps` of its wall point in every section on
-    // the way really does, on arcs, helices, banked and climbing curves, across a path's end, for
+    // the way really does, on arcs, helices, banked and climbing curves, a path of exact pieces
+    // whose bend starts and ends at once, across a path's end, for
     // walls beside, before and behind the frame; fails_when=a drift bound is read at samples only
     // or leaves out the lean or the turn between them (a strand outside the guide's wall reads as
     // that wall); why_new=nothing followed a wall along a curved path; seam=none; no_claim=the
@@ -1008,6 +1025,7 @@ mod tests {
                 }),
                 PathUp::Fixed((0.2, 0.1, 1.0)),
             ),
+            pieces(),
         ];
         let places = [
             [0.0, 0.0, 0.0],
