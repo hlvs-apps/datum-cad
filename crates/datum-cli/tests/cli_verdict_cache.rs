@@ -8,8 +8,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+
+#[macro_use]
+mod in_parts;
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -642,36 +643,22 @@ fn corpus() -> Vec<PathBuf> {
 // exactly what fresh runs report; fails_when=the assembly stores a spring check that differs
 // from what `check_roots` measures (a value the prefill assumed equal is not), or a replay
 // differs; why_new=new cache; seam=none; no_claim=designs outside the corpus
-#[test]
-fn every_example_and_fixture_replays_exactly() {
+check_in_parts!(every_example_and_fixture_replays_exactly, replays_exactly);
+
+fn replays_exactly(part: usize, parts: usize) {
     let cases = corpus();
     assert!(cases.len() >= 40, "the corpus looks wrong: {cases:?}");
-    let dir = tmp("corpus");
-    let next = AtomicUsize::new(0);
-    let failures = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 8);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let n = next.fetch_add(1, Ordering::Relaxed);
-                let Some(case) = cases.get(n) else {
-                    return;
-                };
-                let case = case.display().to_string();
-                let cache = dir.join(format!("cache{n}"));
-                if let Err(e) = std::panic::catch_unwind(|| replay_matches_fresh(&case, &cache)) {
-                    let msg = e
-                        .downcast_ref::<String>()
-                        .cloned()
-                        .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                        .unwrap_or_default();
-                    failures.lock().unwrap_or_else(|p| p.into_inner()).push(msg);
-                }
-            });
+    let dir = tmp(&format!("corpus_{part}"));
+    in_parts::check_part("verdict cache", &cases, part, parts, |n, case| {
+        let case = case.display().to_string();
+        let cache = dir.join(format!("cache{n}"));
+        match std::panic::catch_unwind(|| replay_matches_fresh(&case, &cache)) {
+            Ok(_) => Vec::new(),
+            Err(e) => vec![e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default()],
         }
     });
-    let failures = failures.into_inner().unwrap_or_else(|p| p.into_inner());
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
