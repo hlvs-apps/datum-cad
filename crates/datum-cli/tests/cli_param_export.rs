@@ -1557,3 +1557,43 @@ fn outline_profile_exports_native_arcs_with_live_through_points() {
         }
     }
 }
+
+// Value: protects=`datum export --strict` takes a sweep along a segment_path as parametric and
+// refuses one with a transition, saying why; fails_when=the first freezes or the second is
+// exported as if it followed its parameters; seam=the binary; no_claim=Fusion runs the script
+#[test]
+fn a_segment_path_exports_native_sweeps_and_a_transition_stays_frozen() {
+    let dir = tmp("segment_path");
+    let out = dir.join("out");
+    let source = |transition: &str| {
+        format!(
+            "fn main() {{ emit chute(); }} fn chute(l: Length = 20mm, a: Angle = 70deg) -> Solid {{
+               return sweep(rect_profile(4mm, 2mm), segment_path((0mm, 0mm, 5mm), 0deg, [
+                 path_line(l), path_turn(15mm, -a{transition}), path_bend(30mm, 20deg)])); }}"
+        )
+    };
+    let src = write(&dir, "main.datum", &source(""));
+    let (code, stdout, stderr) = export(&src, &out, &["--strict"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("0 fixed numbers"), "{stdout}");
+    let ts = read(&out.join("chute.fusion.ts"));
+    assert_eq!(ts.matches("= sweep(root, ").count(), 2, "{ts}");
+    assert!(ts.contains("= pathOf(root, k0_1);"), "{ts}");
+    assert!(
+        ts.contains("= rotate(root, b0_1, 2, [0, 0, 1], '-{a}',"),
+        "{ts}"
+    );
+    let params = read(&out.join("chute.fusion.params.ts"));
+    assert!(
+        params.contains("segment 1 of its path keeps the sense it has at export"),
+        "{params}"
+    );
+
+    let src = write(&dir, "main.datum", &source(", 5mm"));
+    let (code, _, stderr) = export(&src, &dir.join("refused"), &["--strict"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        stderr.contains("the transition of segment 1 of its path is a clothoid"),
+        "{stderr}"
+    );
+}
