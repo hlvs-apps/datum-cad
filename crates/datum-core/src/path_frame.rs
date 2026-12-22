@@ -1571,12 +1571,30 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
         };
         gaps.push(frame.compose(&tooth_plane));
     }
-    // On a loop the last gap may be the first again, a lap on.
+    // On a loop the last gap may be the first again, a lap on: how far past the last one that lies,
+    // rolled along the path (negative: before it). Infinite where the two do not meet — and where
+    // they only meet in space, a loop that crosses itself with the rest of it untoothed.
     let ends = (gaps[0], gaps[gaps.len() - 1]);
-    let ring = rail.is_closed()
-        && gaps.len() > 2
-        && band_to - band_from > 0.5 * rail.length()
-        && norm(sub(ends.0.origin, ends.1.origin)) <= RACK_CLOSED_MM;
+    let prism = |f: &PathFrame| Convex::prism(f, &gap_outline, gap_z.0, gap_z.1);
+    let left = match (gap_s[0], gap_s[gap_s.len() - 1]) {
+        (Some(first), Some(last))
+            if rail.is_closed()
+                && gaps.len() > 2
+                && separation(&prism(&ends.0), &prism(&ends.1)) <= 0.0 =>
+        {
+            let next = first + rail.length();
+            let rolled = |a: f64, b: f64| rail.rolling(p, a, b).map(|t| t.length());
+            if (next - last).abs() <= 1e-9 * rail.length() {
+                0.0
+            } else if next > last {
+                rolled(last, next).unwrap_or(f64::INFINITY)
+            } else {
+                -rolled(next, last).unwrap_or(f64::INFINITY)
+            }
+        }
+        _ => f64::INFINITY,
+    };
+    let ring = left.abs() <= RACK_CLOSED_MM;
     if ring {
         band_to = band_from + rail.length();
     }
@@ -1590,10 +1608,7 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
         )));
     }
     // Neighbouring gaps (and the next but one) must leave a tooth between them.
-    let prisms: Vec<Convex> = gaps
-        .iter()
-        .map(|f| Convex::prism(f, &gap_outline, gap_z.0, gap_z.1))
-        .collect();
+    let prisms: Vec<Convex> = gaps.iter().map(prism).collect();
     for i in 0..prisms.len() {
         for j in (i + 1)..(i + 3).min(prisms.len()) {
             let sep = separation(&prisms[i], &prisms[j]);
@@ -1655,10 +1670,7 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
     }
     let closing = if ring {
         Some(Closing::Ring)
-    } else if rail.is_closed()
-        && prisms.len() > 2
-        && separation(&prisms[0], &prisms[prisms.len() - 1]) <= 0.0
-    {
+    } else if left < std::f64::consts::PI * m {
         // Each cuts all the band there is on its side of the gap.
         let (from, to) = ((from.0 - e).max(-root), (to.1 + e).min(root));
         Some(Closing::Halves([
@@ -2210,6 +2222,64 @@ mod tests {
             Err(RackError::Range(m)) => assert!(m.contains("0.0073 mm longer"), "{m}"),
             other => panic!("expected the rack too long, got {other:?}"),
         }
+    }
+
+    /// A loop that crosses itself brings the ends of a rack together with a whole lobe of it
+    /// untoothed: no ring, and no closing gap.
+    #[test]
+    fn a_rack_whose_ends_meet_at_a_crossing_of_the_loop_does_not_close() {
+        // A figure of eight, one lobe 40 mm wide and one 15, crossing itself in the origin.
+        let n = 48;
+        let points = (0..n)
+            .map(|i| {
+                let (sin, cos) = (std::f64::consts::TAU * f64::from(i) / f64::from(n)).sin_cos();
+                let r = if 2 * i <= n { 40.0 } else { 15.0 };
+                (r * sin, r * sin * cos, 0.0)
+            })
+            .collect();
+        let rail = Rail::points(&PointPathSpec {
+            points,
+            closed: true,
+            up: PathUp::Fixed((0.0, 0.0, 1.0)),
+        })
+        .unwrap();
+        let off = |s: f64| norm(rail.frame(s).unwrap().origin);
+        // Where the path comes back to the crossing, the wide lobe behind it.
+        let near = (400..950)
+            .map(|k| rail.length() * f64::from(k) / 1000.0)
+            .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+            .unwrap();
+        let (mut lo, mut hi) = (near - 0.2, near + 0.2);
+        for _ in 0..80 {
+            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if off(a) < off(b) {
+                hi = b;
+            } else {
+                lo = a;
+            }
+        }
+        let back = 0.5 * (lo + hi);
+        assert!(off(back) < 1e-6 && back > 0.6 * rail.length());
+        // 160 teeth from the crossing to the crossing, the gaps at both ends in it.
+        let pitch = back / 160.0;
+        let spec = RackSpec {
+            module: pitch / std::f64::consts::PI,
+            pressure_angle: 20f64.to_radians(),
+            width: 2.0,
+            pitch_point: (0.0, 0.0),
+            pitch_z: 0.0,
+            dir: (0.0, 1.0),
+            s0: 0.5 * pitch,
+            s1: back - 0.4 * pitch,
+            backing: 1.0,
+            backlash: 0.0,
+        };
+        let rack = rack_layout(&rail, &spec).unwrap();
+        assert_eq!(rack.teeth.len(), 160);
+        let (first, last) = (rack.gaps[0], rack.gaps[160]);
+        assert!(norm(sub(first.origin, last.origin)) < RACK_CLOSED_MM);
+        assert_eq!(rack.closing, None);
+        assert!((rack.band_to - rack.band_from - back).abs() < 1e-3);
     }
 
     /// A pitch point `z` along the frame on a curve: the band ends in the frame at `s + z`, off
