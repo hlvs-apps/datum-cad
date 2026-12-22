@@ -48,7 +48,13 @@
 //! carry a body round a circle without turning it): every interval's midpoint is solved, and
 //! the travel across the interval is the path through it stretched by its excess over the
 //! ends' screw motion ([`interval_travel`]) — or, where the midpoint does not lie on one
-//! motion with the ends, unknown (the interval is halved). An interval is CERTIFIED clear
+//! motion with the ends, unknown (the interval is halved). Along a PATH no three poses bound it:
+//! a ripple in step with the samples shows them all at one phase. A pair that moves past each
+//! other as the path runs (the parts rigid with a `rail_along`'s track and those with its
+//! carriage, the pinions a `rack_drive` rolls) is bounded by the path itself: its length and all it
+//! turns through on the interval ([`along`]). What a loop or a spring ties to a path has only
+//! the poses, and is INDETERMINATE where the path bends to and fro between two samples of the
+//! sweep. An interval is CERTIFIED clear
 //! when its two ends' bounds together exceed that travel, or when no pose in it can gain more
 //! common volume than the allowance leaves (a pose within `δ` of one sharing `v` mm³ shares
 //! at most `v + 2·δ·A`, `A` the moving body's surface within `δ` of the other: a pair parting
@@ -98,8 +104,13 @@ pub const MAX_SAMPLES: usize = 400;
 /// Overlap above this (mm³) at a sample is a collision.
 pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 
+mod along;
 mod springs;
 mod statics;
+#[cfg(test)]
+pub(crate) use along::tests::MACHINE;
+pub(crate) use along::Side;
+use along::{PathSweep, PathTravel};
 pub use springs::SpringRange;
 pub use statics::StaticsRange;
 
@@ -292,12 +303,18 @@ fn initial_samples(design: &Design, j: usize, (lo, hi): (f64, f64)) -> (Vec<f64>
     (out, None)
 }
 
-/// A sweep whose samples cannot resolve its motion ([`initial_samples`]' why): every passing
-/// pair is left INDETERMINATE, and so is the driving joint's own pair when no pair of the
-/// sweep was measured (samples that see one pose may see it never move). Only where the
-/// assembly HOLDS the joint: in another one (the joint of a second emitted assembly) driving it
-/// moves nothing.
-fn undersampled_sweep(design: &Design, graph: &AssemblyGraph, sweep: &mut Sweep, why: &str) {
+/// A sweep whose samples cannot resolve its motion (`why`: [`initial_samples`]', or what
+/// [`PathSweep::unresolved`] found): every passing pair it is `open` for is left INDETERMINATE, and
+/// so is the driving joint's own pair when that leaves the whole sweep passing (samples that see
+/// one pose may see nothing move). Only where the assembly HOLDS the joint: in another one (the
+/// joint of a second emitted assembly) driving it moves nothing.
+fn undersampled_sweep(
+    design: &Design,
+    graph: &AssemblyGraph,
+    sweep: &mut Sweep,
+    why: &str,
+    open: &dyn Fn(usize, usize) -> bool,
+) {
     let Some(edge) = graph.edges.iter().find(|e| {
         design
             .connectors
@@ -307,12 +324,14 @@ fn undersampled_sweep(design: &Design, graph: &AssemblyGraph, sweep: &mut Sweep,
     }) else {
         return;
     };
-    for p in sweep.pairs.iter_mut().filter(|p| p.status == Status::Pass) {
-        p.status = Status::Indeterminate;
-        p.certified = false;
-        p.detail = format!("{}; but {why}", p.detail);
+    for p in &mut sweep.pairs {
+        if p.status == Status::Pass && open(p.a, p.b) {
+            p.status = Status::Indeterminate;
+            p.certified = false;
+            p.detail = format!("clear at every pose measured; but {why}");
+        }
     }
-    if !sweep.pairs.is_empty() {
+    if sweep.pairs.iter().any(|p| p.status != Status::Pass) {
         return;
     }
     sweep.pairs.push(PairMotion {
@@ -388,46 +407,100 @@ pub(crate) struct TravelClearance {
     pub samples: usize,
 }
 
-/// How the poses of a run along a joint are read ([`travel_clearance`],
-/// [`crate::insertion::threading::run_clear`]). The solver moves whichever side of the joint
-/// hangs on the other (the ground and the walk decide): a run is about their RELATIVE motion,
-/// so it is seen from one of them.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RunView<'a> {
-    /// The member that stands where it does in the solved pose; everything moves past it.
-    pub still: usize,
-    /// Members that stand with it although the walk carries them along (their holders are out).
-    pub parked: &'a [usize],
+/// How the poses of a run along a joint are found and read ([`travel_clearance`],
+/// [`crate::insertion::threading::run_clear`]).
+#[derive(Clone, Copy)]
+pub(crate) enum RunView<'a> {
+    /// The whole mechanism moves, posed by the solver — which moves whichever side of the joint
+    /// hangs on the other (the ground and the walk decide). The run is about the two sides'
+    /// RELATIVE motion, so it is seen from one of them: this member stands where it does in the
+    /// solved pose and everything moves past it.
+    Mechanism(usize),
+    /// Some parts are out already: no connector of theirs moves anything, and one part leaves
+    /// the others, which stand still.
+    Leaving(&'a Leaving<'a>),
+}
+
+/// The run of one part along its `rail_along`'s path past everything else still in
+/// ([`crate::insertion::threading`]).
+pub(crate) struct Leaving<'a> {
+    /// Every member at its place in the solved pose, where its geometry is built.
+    pub(crate) base: &'a [Option<Transform>],
+    /// ... and where it stands before the run (parts may have been moved aside).
+    pub(crate) now: &'a [Option<Transform>],
+    /// The placements with the joint at coordinate `u`; `None` where the path has no frame.
+    #[allow(clippy::type_complexity)]
+    pub(crate) pose: &'a (dyn Fn(f64) -> Option<Vec<Option<Transform>>> + Sync),
+    /// The two mate frames of the `rail_along`, its track's and its carriage's, before the run.
+    pub(crate) frames: (Transform, Transform),
+    /// How each member moves on the run.
+    pub(crate) sides: &'a [Side],
 }
 
 impl RunView<'_> {
-    /// The placements `p` of a pose as the run sees them (`base` the solved pose's):
-    /// `P_s(base) · P_s⁻¹ · P_m`. As they are when `still` has not moved; `None` when it is not
-    /// placed.
-    pub(crate) fn see(
-        &self,
-        base: &[Option<Transform>],
-        mut p: Vec<Option<Transform>>,
-    ) -> Option<Vec<Option<Transform>>> {
-        let home = base.get(self.still).copied().flatten()?;
-        let now = p.get(self.still).copied().flatten()?;
-        if now != home {
-            let back = home.compose(&now.inverse());
-            for (m, t) in p.iter_mut().enumerate() {
-                *t = if m == self.still {
-                    Some(home)
-                } else {
-                    t.map(|t| back.compose(&t))
-                };
+    /// The placements of the solved pose, where the parts' geometry is built.
+    pub(crate) fn base(&self, design: &Design, graph: &AssemblyGraph) -> BasePose {
+        match self {
+            RunView::Mechanism(_) => {
+                let sol = crate::mechanism::solve_pose(design, graph, &[]);
+                let (base, _) = crate::assembly::walk_with(design, graph, &sol.coords);
+                BasePose {
+                    placements: base.placements,
+                    coords: sol.coords,
+                }
             }
+            RunView::Leaving(run) => BasePose {
+                placements: run.base.to_vec(),
+                coords: Vec::new(),
+            },
         }
-        for &m in self.parked {
-            if let (Some(t), Some(b)) = (p.get_mut(m), base.get(m)) {
-                *t = *b;
-            }
-        }
-        Some(p)
     }
+
+    /// The placements with joint `j` at coordinate `u`, `base` the solved pose's; `None` where the
+    /// mechanism does not close or a member the run is seen from is not placed.
+    pub(crate) fn pose(
+        &self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        base: &[Option<Transform>],
+        (j, u): (usize, f64),
+    ) -> Option<Vec<Option<Transform>>> {
+        match self {
+            RunView::Mechanism(still) => {
+                seen_from(*still, base, placements_at(design, graph, &[(j, 0, u)]).0?)
+            }
+            RunView::Leaving(run) => (run.pose)(u),
+        }
+    }
+}
+
+/// The solved pose of a run ([`RunView::base`]).
+pub(crate) struct BasePose {
+    pub(crate) placements: Vec<Option<Transform>>,
+    /// The joints' coordinates there, where the solver posed it.
+    coords: Vec<Vec<f64>>,
+}
+
+/// The placements `p` of a pose seen from the member `still` (`base` the solved pose's):
+/// `P_s(base) · P_s⁻¹ · P_m`. As they are when `still` has not moved; `None` when it is not placed.
+pub(crate) fn seen_from(
+    still: usize,
+    base: &[Option<Transform>],
+    mut p: Vec<Option<Transform>>,
+) -> Option<Vec<Option<Transform>>> {
+    let home = base.get(still).copied().flatten()?;
+    let now = p.get(still).copied().flatten()?;
+    if now != home {
+        let back = home.compose(&now.inverse());
+        for (m, t) in p.iter_mut().enumerate() {
+            *t = if m == still {
+                Some(home)
+            } else {
+                t.map(|t| back.compose(&t))
+            };
+        }
+    }
+    Some(p)
 }
 
 /// Drive joint `j` from coordinate `u0` to `u1` (the other joints at their pose) and
@@ -480,9 +553,8 @@ pub(crate) fn travel_clearance(
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
-    let base_sol = crate::mechanism::solve_pose(design, graph, &[]);
-    let (base_solved, _) = crate::assembly::walk_with(design, graph, &base_sol.coords);
-    let base_pl = base_solved.placements.clone();
+    let base = view.base(design, graph);
+    let base_pl = base.placements;
     let world_boxes: Vec<Option<BBox>> = handles
         .iter()
         .enumerate()
@@ -498,10 +570,39 @@ pub(crate) fn travel_clearance(
         })
         .collect();
     // A pose the mechanism does not close in is `None`.
-    let at = |v: f64| {
-        placements_at(design, graph, &[(j, 0, v)])
-            .0
-            .and_then(|p| view.see(&base_pl, p))
+    let at = |v: f64| view.pose(design, graph, &base_pl, (j, v));
+    // What the path says of the motion between the samples.
+    let path = match view {
+        RunView::Leaving(run) => match along::path_rail(design, j) {
+            Some(rail) => {
+                let aside = |m: usize| {
+                    let (now, home) = (run.now.get(m)?.as_ref()?, base_pl.get(m)?.as_ref()?);
+                    Some(now.compose(&home.inverse()))
+                };
+                let boxes: Vec<Option<BBox>> = world_boxes
+                    .iter()
+                    .enumerate()
+                    .map(|(m, b)| Some(moved_box(b.as_ref()?, &aside(m)?)))
+                    .collect();
+                PathSweep::of_run(design, rail, run.frames, &boxes, run.sides)
+            }
+            None => return indeterminate("the joint is no `rail_along`".into()),
+        },
+        RunView::Mechanism(_) => {
+            let held = |k: usize| {
+                let m = &design.mech_joints[k];
+                m.at.is_some() && m.kind != MechKind::Rest
+            };
+            PathSweep::of_mechanism(
+                design,
+                graph,
+                (&base_pl, &world_boxes),
+                &base.coords,
+                j,
+                &held,
+                crate::spring_statics::requested(design),
+            )
+        }
     };
     let (mut qs, undersampled) = initial_samples(design, j, (u0, u1));
     if let Some(why) = undersampled {
@@ -523,12 +624,24 @@ pub(crate) fn travel_clearance(
         }
         d
     };
-    refine(&mut qs, &mut poses, &at, &travel);
+    refine(&mut qs, &mut poses, &at, &|[u0, u1], a, b| {
+        let seen = travel(a, b);
+        seen + path.unseen(u0, u1, seen)
+    });
     if let Some(k) = poses.iter().position(Option::is_none) {
         return indeterminate(format!(
             "the mechanism could not be posed at driver {:.4}",
             crate::mechanism::shown_value(design, j, qs[k])
         ));
+    }
+    // (A pair whose motion the path does not bound is read off the poses alone.)
+    let by_poses =
+        (0..n).any(|a| (a + 1..n).any(|b| on(a) && on(b) && include(a, b) && !path.bounds(a, b)));
+    if by_poses {
+        let seen: Vec<_> = poses.iter().map(Option::as_ref).collect();
+        if let Some(why) = path.unresolved(&qs, &seen, &local_boxes) {
+            return indeterminate(why);
+        }
     }
     let pls: Vec<&Vec<Option<Transform>>> = poses.iter().flatten().collect();
     let mut solved_at: std::collections::BTreeMap<u64, Option<Vec<Option<Transform>>>> =
@@ -567,6 +680,7 @@ pub(crate) fn travel_clearance(
         &nuts,
         &untraced,
         &mut pose_at,
+        &path,
         crate::mechanism::shown_value(design, j, 0.0),
         &|a, b| on(a) && on(b) && include(a, b),
     );
@@ -949,6 +1063,12 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             let t_sub = crate::profile::Stamp::now();
             // (Along a path as many more as its turning asks for: whole laps are one pose.)
             let (mut qs, undersampled) = initial_samples(design, j, (lo, hi));
+            // Where the path bends to and fro between two samples, what moves with it is looked
+            // for there too.
+            let between = along::path_rail(design, j)
+                .filter(|_| ranged.len() > 1)
+                .map(|rail| along::off_phase(rail, &qs))
+                .unwrap_or_default();
             let initial_poses: Vec<_> = {
                 use rayon::prelude::*;
                 qs.par_iter().map(|&v| poses_at(&[(j, 0, v)])).collect()
@@ -956,6 +1076,10 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             let probes: Vec<_> = initial_poses
                 .iter()
                 .map(|(_, solved)| crate::mechanism::joint_values(design, graph, solved))
+                .chain(between.iter().map(|&v| {
+                    let (_, solved) = poses_at(&[(j, 0, v)]);
+                    crate::mechanism::joint_values(design, graph, &solved)
+                }))
                 .collect();
             let moved_with: Vec<usize> = ranged
                 .iter()
@@ -1025,7 +1149,34 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     }
                     d
                 };
-            refine(&mut qs, &mut poses, &at, &|a, b| travel(&a.0, &b.0));
+            // What the paths say of the motion between the samples.
+            let held = |k: usize| {
+                let m = &design.mech_joints[k];
+                (m.at.is_some() && m.kind != MechKind::Rest)
+                    || fixed.iter().any(|&(f, _, _)| f == k)
+            };
+            let mut path = PathSweep::of_mechanism(
+                design,
+                graph,
+                (&base_pl, &world_boxes),
+                &base_solved.coords,
+                j,
+                &held,
+                finished.is_some(),
+            );
+            refine(&mut qs, &mut poses, &at, &|[u0, u1], a, b| {
+                let seen = travel(&a.0, &b.0);
+                seen + path.unseen(u0, u1, seen)
+            });
+            // A loop's parts and a spring's seats are bounded by the poses alone.
+            let sprung = !actual.spring_sites.is_empty() || finished.is_some();
+            let hidden = (sprung || path.loose)
+                .then(|| {
+                    let seen: Vec<_> = poses.iter().map(|(p, _)| p.as_ref()).collect();
+                    path.unresolved(&qs, &seen, &local_boxes)
+                })
+                .flatten();
+            path.open = hidden.is_some();
             note_motion(&format!("joint {j}: samples ({} poses)", qs.len()), t_sub);
             let t_sub = crate::profile::Stamp::now();
             let mut sweep = Sweep {
@@ -1165,6 +1316,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     &nuts,
                     &untraced,
                     &mut pose_at,
+                    &path,
                     crate::mechanism::shown_value(design, j, 0.0),
                     &|_, _| true,
                 );
@@ -1172,7 +1324,11 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             // Samples too far apart along a path to resolve its turns: no pair passes on them,
             // and the joint's own pair is never left out as unmoving.
             if let Some(why) = &undersampled {
-                undersampled_sweep(design, graph, &mut sweep, why);
+                undersampled_sweep(design, graph, &mut sweep, why, &|_, _| true);
+            }
+            if let Some(why) = &hidden {
+                let open = |a: usize, b: usize| sprung || !path.bounds(a, b);
+                undersampled_sweep(design, graph, &mut sweep, why, &open);
             }
             note_motion(&format!("joint {j}: pairs"), t_sub);
             let springs = inline_plan.map(|mut plan| {
@@ -1664,7 +1820,7 @@ static KERNEL_PROBE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 static WINDOW_CLIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Refine a sweep's samples `qs` (with their `poses`, `pose_at` solving a new one) until no
-/// interval's `travel` exceeds [`MOTION_STEP_MM`] or there are [`MAX_SAMPLES`] of them,
+/// interval's `travel` (of its two driver values and their poses) exceeds [`MOTION_STEP_MM`] or there are [`MAX_SAMPLES`] of them,
 /// halving the WIDEST interval first (the first of those within a part in 10⁹ of it): a
 /// sweep that reaches the cap spends its samples where the parts move furthest, never
 /// from the start of the range on. Below the cap the order changes nothing (each interval
@@ -1677,11 +1833,15 @@ fn refine<P: Send>(
     qs: &mut Vec<f64>,
     poses: &mut Vec<P>,
     pose_at: &(dyn Fn(f64) -> P + Sync),
-    travel: &dyn Fn(&P, &P) -> f64,
+    travel: &dyn Fn([f64; 2], &P, &P) -> f64,
 ) {
     use rayon::prelude::*;
     let mut ahead: std::collections::BTreeMap<u64, P> = std::collections::BTreeMap::new();
-    let mut travels: Vec<f64> = poses.windows(2).map(|w| travel(&w[0], &w[1])).collect();
+    let mut travels: Vec<f64> = poses
+        .windows(2)
+        .zip(qs.windows(2))
+        .map(|(p, q)| travel([q[0], q[1]], &p[0], &p[1]))
+        .collect();
     while qs.len() < MAX_SAMPLES {
         let widest = travels.iter().copied().fold(0.0, f64::max);
         if widest <= MOTION_STEP_MM {
@@ -1709,7 +1869,10 @@ fn refine<P: Send>(
         let Some(p) = ahead.remove(&mid.to_bits()) else {
             break;
         };
-        let (a, b) = (travel(&poses[k], &p), travel(&p, &poses[k + 1]));
+        let (a, b) = (
+            travel([qs[k], mid], &poses[k], &p),
+            travel([mid, qs[k + 1]], &p, &poses[k + 1]),
+        );
         qs.insert(k + 1, mid);
         poses.insert(k + 1, p);
         travels.splice(k..=k, [a, b]);
@@ -1839,6 +2002,7 @@ fn check_pairs(
     nuts: &PanelNuts,
     untraced: &[crate::mechanism::UntracedTurn],
     pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
+    path: &PathSweep,
     shown: f64,
     include: &dyn Fn(usize, usize) -> bool,
 ) -> Vec<PairMotion> {
@@ -1852,6 +2016,8 @@ fn check_pairs(
         .windows(2)
         .map(|w| pose_at(0.5 * (w[0] + w[1])))
         .collect();
+    // The stretches of the path the sweep drives between the samples.
+    let spans: Vec<_> = qs.windows(2).map(|w| path.span(w[0], w[1])).collect();
     // Each pair's slot in `out`: a task (resolved below, in pair order) or a verdict fixed
     // here (a member that could not be measured).
     let mut slots: Vec<Result<usize, PairMotion>> = Vec::new();
@@ -1909,7 +2075,12 @@ fn check_pairs(
                 .first()
                 .copied()
                 .flatten()
-                .is_some_and(|r| corner_travel(&probe, &r, &Transform::IDENTITY) > 1e-6);
+                .is_some_and(|r| corner_travel(&probe, &r, &Transform::IDENTITY) > 1e-6)
+                || path.may_move(i, j)
+                || spans.iter().any(|w| {
+                    path.between(j, i, w.as_ref())
+                        .is_some_and(|t| t.travel > 1e-6)
+                });
             if !moves {
                 continue;
             }
@@ -1971,13 +2142,15 @@ fn check_pairs(
                 continue;
             };
             // Between two samples the moving body stays within half its travel bound across
-            // them of one of their two poses ([`interval_travel`]: none where the midpoint
+            // them of one of their two poses ([`Across`]: none where the midpoint
             // shows the samples do not resolve the motion — the pair is then never proven
             // apart on the samples' box).
+            let (mover, still) = if inv { (i, j) } else { (j, i) };
             let slack = rel_m
                 .windows(2)
                 .zip(&mids)
-                .map(|(w, mid)| {
+                .zip(&spans)
+                .map(|((w, mid), span)| {
                     let rm = mid.as_ref().and_then(|p| relative(base, p, i, j)).map(|r| {
                         if inv {
                             r.inverse()
@@ -1987,7 +2160,10 @@ fn check_pairs(
                     });
                     match (w[0], rm, w[1]) {
                         (Some(a), Some(m), Some(b)) => {
-                            interval_travel(&mbox, &a, &m, &b).map_or(f64::INFINITY, |t| 0.5 * t)
+                            let along = path.between(mover, still, span.as_ref());
+                            Across::of(&mbox, (&a, &m, &b), along)
+                                .travel
+                                .map_or(f64::INFINITY, |t| 0.5 * t)
                         }
                         (Some(_), None, Some(_)) => f64::INFINITY,
                         // An end without a pose: unmeasured, never certified.
@@ -2055,6 +2231,7 @@ fn check_pairs(
         base,
         names: &names,
         carried: &nuts.carried,
+        path,
         shown,
     };
     let mut resolved: Vec<Option<PairMotion>> = Vec::with_capacity(tasks.len());
@@ -2252,6 +2429,11 @@ trait Sampler {
     /// A bound (mm²) on the area of the moving body's REAL surface within `reach` mm of the
     /// still one at sample `p` ([`grows_within`]); `None` when unknown.
     fn near_area(&mut self, p: &Pt, reach: f64) -> Option<f64>;
+    /// How the moving body moves past the still one between samples `a` and `b` by the PATH the
+    /// sweep drives, where that bounds it ([`PathSweep::between`]).
+    fn along(&self, _a: &Pt, _b: &Pt) -> Option<PathTravel> {
+        None
+    }
     /// A deforming-body proof supplies its own enclosure and may not use the
     /// rigid overlap-growth test. `None` selects the original rigid proof.
     fn bounded_interval(&mut self, _a: &Pt, _m: &Pt, _b: &Pt) -> Option<bool> {
@@ -2291,6 +2473,44 @@ fn interval_travel(b: &BBox, a: &Transform, m: &Transform, z: &Transform) -> Opt
     let whole = travel_bound(b, a, z);
     let halves = travel_bound(b, a, m) + travel_bound(b, m, z);
     (halves <= (1.0 + RESOLVED) * whole + 1e-9).then(|| whole.max(2.0 * halves - whole))
+}
+
+/// The most (mm) two poses of a pair that TOUCHES may leave unseen of the path between them
+/// ([`PathTravel::hidden`]) for its contact to be split there ([`split_contacts`] reads the
+/// contact's plane at the samples).
+const HIDDEN_MM: f64 = 1e-6;
+
+/// What is known of a body's motion across an interval whose midpoint is posed: the travel that
+/// certifies it, and whether a contact may be split on its poses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Across {
+    /// No point of it travels further (mm); `None`: no bound.
+    travel: Option<f64>,
+    /// Whether the three poses show how it moves between them.
+    resolved: bool,
+}
+
+impl Across {
+    /// The body with box `b` (in its own frame) placed at `a`, `m` and `z`: the bound the poses
+    /// give ([`interval_travel`]), and where the pair moves along a path (`along`) the path's own
+    /// — the longer of the two, and the path's alone where the poses give none.
+    fn of(
+        b: &BBox,
+        (a, m, z): (&Transform, &Transform, &Transform),
+        along: Option<PathTravel>,
+    ) -> Across {
+        let posed = interval_travel(b, a, m, z);
+        match along {
+            None => Across {
+                travel: posed,
+                resolved: posed.is_some(),
+            },
+            Some(path) => Across {
+                travel: Some(posed.map_or(path.travel, |t| t.max(path.travel))),
+                resolved: posed.is_some() && path.hidden <= HIDDEN_MM,
+            },
+        }
+    }
 }
 
 /// The distance between two boxes (`0` when they meet): a lower bound on the distance of
@@ -2349,7 +2569,8 @@ fn grows_within(
 
 /// Certify a pair between its samples `pts` (each measured, none colliding). Every interval's
 /// midpoint is POSED (solved, not measured) first: the travel across the interval is bounded
-/// from it ([`interval_travel`]), never from the ends' chord alone. An interval is CERTIFIED
+/// from it ([`interval_travel`]), never from the ends' chord alone, and from the path the pair
+/// moves along ([`Sampler::along`]). An interval is CERTIFIED
 /// clear when its two ends' separation bounds together exceed that travel, or when the
 /// overlap no pose in it can gain keeps within `allowance` ([`grows_within`]: a pair parting
 /// from a contact). An interval left is HALVED — its midpoint measured — while it is coarse (a
@@ -2432,9 +2653,15 @@ fn certify(
             else {
                 continue;
             };
-            let travel = m.rel.and_then(|rm| interval_travel(mbox, &ra, &rm, &rb));
+            let across = m.rel.map_or(
+                Across {
+                    travel: None,
+                    resolved: false,
+                },
+                |rm| Across::of(mbox, (&ra, &rm, &rb), sampler.along(&a, &b)),
+            );
             let is_coarse = coarse(&a, &m, &b);
-            if let Some(t) = travel {
+            if let Some(t) = across.travel {
                 if x + y > t {
                     continue;
                 }
@@ -2453,14 +2680,14 @@ fn certify(
                     continue;
                 }
             }
-            if travel.is_some() && !is_coarse && x <= 0.0 && y <= 0.0 {
+            if across.resolved && !is_coarse && x <= 0.0 && y <= 0.0 {
                 out.contacts.push([a, m, b]);
             } else if !last && out.added + halve.len() < budget {
                 halve.push((a, m, b));
             } else {
                 let gap = if is_coarse {
                     Gap::Coarse
-                } else if travel.is_none() {
+                } else if !across.resolved {
                     Gap::Unresolved
                 } else {
                     Gap::Close
@@ -2508,6 +2735,8 @@ struct PairContext<'a> {
     names: &'a [String],
     /// Whether a member is swept with its panel nuts ([`PanelNuts::carried`]).
     carried: &'a [bool],
+    /// What the sweep's paths say of the motion between two driver values.
+    path: &'a PathSweep<'a>,
     /// Added to a driver value where a detail shows it: a `rail_along`'s home arc length
     /// (its coordinate is the travel from there; the reports show the arc length `s`).
     shown: f64,
@@ -2770,11 +2999,14 @@ fn capped(p: Probe, reach: f64) -> Probe {
 /// B-rep tolerance (the boxes already include those) the clip's boolean could join it by.
 const LOOSE_MARGIN_MM: f64 = 0.1;
 
+/// The most (mm) of a pair's slack between samples its clip box covers ([`clip_box`]).
+const CLIP_SLACK_MM: f64 = 10.0;
+
 /// The box pair `t`'s kernel probes clip its still body to — the moving body's swept box
-/// grown by 1 mm plus its slack between samples (at most 10 mm) — and whether that clip is
+/// grown by 1 mm plus its slack between samples (at most [`CLIP_SLACK_MM`]) — and whether that clip is
 /// cut at all (the still body's box more than twice its volume).
 fn clip_box(t: &PairTask) -> (BBox, bool) {
-    let m = 1.0 + t.slack.min(10.0);
+    let m = 1.0 + t.slack.min(CLIP_SLACK_MM);
     let col = BBox {
         min: std::array::from_fn(|k| t.swept.min[k] - m),
         max: std::array::from_fn(|k| t.swept.max[k] + m),
@@ -3027,6 +3259,10 @@ impl<B: GeometryBackend> Sampler for PairSampler<'_, B> {
         pose_pts(self.t, self.ctx, self.pose_at, qs)
     }
 
+    fn along(&self, a: &Pt, b: &Pt) -> Option<PathTravel> {
+        self.t.along(self.ctx.path, a, b)
+    }
+
     fn measure(&mut self, pts: &mut [Pt]) {
         let (t, mesh) = (self.t, self.mesh);
         let quick: Vec<Option<Probe>> = {
@@ -3117,17 +3353,20 @@ fn resolve_pair<B: GeometryBackend>(
         windows: if worth || solids_only {
             Vec::new()
         } else {
-            sweep_windows(t, 1.0 + t.slack.min(10.0))
+            sweep_windows(t, 1.0 + t.slack.min(CLIP_SLACK_MM))
         },
     };
     if worth && (judged.is_none() || solids_only) {
         match clip_still(backend, t.s, &col) {
             Some((c, empty)) => {
-                if empty {
+                if !empty {
+                    kernel.clip = Some((c, col));
+                } else if t.slack <= CLIP_SLACK_MM {
                     let _ = backend.arena_truncate(mark);
                     return Resolved::Done(result); // nothing of the still body where the other one moves
                 }
-                kernel.clip = Some((c, col));
+                // (Empty, but between two samples the other one may leave the box: the whole
+                // body is measured.)
             }
             None => {
                 (mesh, judged) = (None, None);
@@ -3441,6 +3680,10 @@ impl<B: GeometryBackend> Sampler for SplitSampler<'_, B> {
             .into_iter()
             .map(|p| self.keep(p))
             .collect()
+    }
+
+    fn along(&self, a: &Pt, b: &Pt) -> Option<PathTravel> {
+        self.t.along(self.ctx.path, a, b)
     }
 
     fn measure(&mut self, pts: &mut [Pt]) {
@@ -3914,10 +4157,23 @@ struct PairTask {
     /// Whether `m` is `i` (the relative poses are inverted).
     inv: bool,
     /// How far (mm) the moving body may leave its samples' swept box between two samples
-    /// (half the largest [`interval_travel`] across one; infinite where the samples do not
+    /// (half the largest travel across one, [`Across`]; infinite where the samples do not
     /// resolve the motion): added to the margins that prove the pair apart over the whole
     /// sweep and clip the still body.
     slack: f64,
+}
+
+impl PairTask {
+    /// How the moving body moves past the still one between samples `a` and `b` by the sweep's
+    /// paths ([`PathSweep::between`]).
+    fn along(&self, path: &PathSweep, a: &Pt, b: &Pt) -> Option<PathTravel> {
+        let (mover, still) = if self.inv {
+            (self.i, self.j)
+        } else {
+            (self.j, self.i)
+        };
+        path.between(mover, still, path.span(a.q, b.q).as_ref())
+    }
 }
 
 /// One sample of a pair judged on the meshes.
@@ -4641,7 +4897,7 @@ fn main() {
         let x = |q: f64| 1000.0 * q.powi(3);
         let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
         let mut poses: Vec<f64> = qs.iter().map(|&q| x(q)).collect();
-        refine(&mut qs, &mut poses, &x, &|a, b| (b - a).abs());
+        refine(&mut qs, &mut poses, &x, &|_, a, b| (b - a).abs());
         assert_eq!(qs.len(), MAX_SAMPLES);
         assert!(qs.windows(2).all(|w| w[0] < w[1]), "{qs:?}");
         let widest = poses.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
@@ -4655,7 +4911,7 @@ fn main() {
         // Below the cap the samples are each interval halved until fine, in any order.
         let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
         let mut poses: Vec<f64> = qs.clone();
-        refine(&mut qs, &mut poses, &|q| q, &|a, b| (b - a).abs() * 10.0);
+        refine(&mut qs, &mut poses, &|q| q, &|_, a, b| (b - a).abs() * 10.0);
         assert_eq!(qs.len(), 65, "1/16 of 10 mm halved twice: 0.625 → 0.156 mm");
     }
 
@@ -5000,6 +5256,7 @@ fn main() {
                 base: &[Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
                 names: &names,
                 carried: &[false, false],
+                path: &PathSweep::default(),
                 shown: 0.0,
             };
             let p = match resolve_pair(&mut b, &t, None, Some(vec![judged]), &ctx, &mut |_| None) {
@@ -5277,7 +5534,7 @@ fn main() {
         assert!(pair_meshes(&mut b, &t).is_none());
     }
 
-    // Value: protects=a pair judged on a solids-only still mesh runs otherwise exactly as without meshes: its clip cut up front, the whole pair measured by the kernel on the WHOLE body when the clip cannot be cut (as without meshes, never on the meshes), passed when nothing of the still body is left in the clip, the samples the meshes leave measured against the clip; fails_when=a failed clip leaves the meshes judging the samples (the kernel would have measured the whole body, sheets and all: INDETERMINATE becomes PASS), or an empty clip is judged on the meshes instead of passed as without them; why_new=no pair had a mesh standing for its clip alone; seam=resolve_pair; no_claim=the kernel's clip (OCCT).
+    // Value: protects=a pair judged on a solids-only still mesh runs otherwise exactly as without meshes: its clip cut up front, the whole pair measured by the kernel on the WHOLE body when the clip cannot be cut (as without meshes, never on the meshes), passed when nothing of the still body is left in the clip the cube stays in, the samples the meshes leave measured against the clip; fails_when=an empty clip passes a pair whose moving body may leave it between two samples, a failed clip leaves the meshes judging the samples (the kernel would have measured the whole body, sheets and all: INDETERMINATE becomes PASS), or an empty clip is judged on the meshes instead of passed as without them; why_new=no pair had a mesh standing for its clip alone; seam=resolve_pair; no_claim=the kernel's clip (OCCT).
     #[test]
     fn a_solids_only_pair_runs_as_without_meshes_but_for_the_samples_inside_its_clip() {
         // The cube 0.5 mm over the slab at driver 0, rising 1 mm per unit of the driver.
@@ -5296,17 +5553,19 @@ fn main() {
             base: &[Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
             names: &names,
             carried: &[false, false],
+            path: &PathSweep::default(),
             shown: 0.0,
         };
         let far = bbox([30.0; 3], [40.0; 3]);
         // `meshed`: on the solids' mesh, else as without meshes.
-        let run = |meshed: bool, configure: &dyn Fn(&mut LooseStill)| {
+        let run = |meshed: bool, slack: f64, configure: &dyn Fn(&mut LooseStill)| {
             let mut b = LooseStill::new(far);
             configure(&mut b);
             // 0.5 mm over the slab (inside the clip box), then 1.5 mm (out of it: the
             // kernel's, the whole body), the midpoint 1 mm (on its face: the whole body).
             let at = |z: f64| Some(Transform::translation(0.0, 0.0, z));
-            let t = b.task(vec![at(0.5), at(1.5)]);
+            let mut t = b.task(vec![at(0.5), at(1.5)]);
+            t.slack = slack;
             let m = meshed.then(|| pair_meshes(&mut b, &t).expect("the solids' mesh"));
             let judged = m.as_ref().map(|m| mesh_samples(&t, m));
             let mut pose_at = |q: f64| Some(place(q));
@@ -5319,9 +5578,9 @@ fn main() {
         // The clip is cut up front; the meshes decide the sample inside it, the kernel the
         // others — against the whole body, exactly as without meshes; without meshes the
         // sample inside is measured against the clip.
-        let (p, probed, clip) = run(true, &|_| {});
+        let (p, probed, clip) = run(true, 0.0, &|_| {});
         let clip = clip.expect("the clip was cut");
-        let (q, probed_old, _) = run(false, &|_| {});
+        let (q, probed_old, _) = run(false, 0.0, &|_| {});
         assert!(
             !probed.is_empty() && !probed.contains(&clip),
             "{p:?} {probed:?}"
@@ -5338,19 +5597,26 @@ fn main() {
         // The clip cannot be cut: exactly the pair without meshes (the whole body for every
         // sample), never the meshes.
         let fails = |b: &mut LooseStill| b.clip_fails = true;
-        let (p, probed, clip) = run(true, &fails);
-        let (q, probed_old, _) = run(false, &fails);
+        let (p, probed, clip) = run(true, 0.0, &fails);
+        let (q, probed_old, _) = run(false, 0.0, &fails);
         assert!(clip.is_none());
         assert_eq!(fmt(&p), fmt(&q));
         assert_eq!(probed, probed_old);
         assert!(probed.len() >= 2, "{probed:?}");
         // Nothing of the still body in the clip: passed, as without meshes, nothing probed.
         let empty = |b: &mut LooseStill| b.empty = true;
-        let (p, probed, _) = run(true, &empty);
-        let (q, probed_old, _) = run(false, &empty);
+        let (p, probed, _) = run(true, 0.0, &empty);
+        let (q, probed_old, _) = run(false, 0.0, &empty);
         assert_eq!(fmt(&p), fmt(&q));
         assert!(probed.is_empty() && probed_old.is_empty());
         assert_eq!(p.status, Status::Pass);
+        // But not where the cube may leave the clip box between two samples (its slack further
+        // than the box's margin reaches): it is measured, by the kernel against the whole body.
+        let (p, _, _) = run(true, 25.0, &empty);
+        assert_eq!(p.min_separation, Some(0.5), "{p:?}");
+        let (p, probed, clip) = run(false, 25.0, &empty);
+        assert!(!probed.is_empty(), "{p:?}");
+        assert!(probed.iter().all(|h| Some(*h) != clip), "{p:?} {probed:?}");
     }
 
     /// The stub with a kernel that finds every pair in contact (separation 0) and reports

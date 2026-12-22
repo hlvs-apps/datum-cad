@@ -1435,7 +1435,7 @@ fn edge_sides(edge: &AssemblyEdge, from: usize, conn: &Connector) -> (usize, usi
 /// `rel(b→a) = F_b ∘ K⁻¹ ∘ F_a⁻¹`. `None` when the connector is not located or a
 /// frame cannot be derived (those are reported by [`frame_diagnostics`]; the
 /// callers reject before geometry is built).
-fn located_relative(
+pub(crate) fn located_relative(
     design: &Design,
     graph: &AssemblyGraph,
     edge: &AssemblyEdge,

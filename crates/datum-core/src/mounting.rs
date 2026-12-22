@@ -553,8 +553,10 @@ pub fn instructions(
             ),
             (None, _) => moving,
         };
-        // The primary action: the strongest connector to a placed part.
-        now.sort_by_key(|&(c, o)| (rank(design, c), c, o));
+        // The primary action: the strongest connector to a placed part (the one a threaded part
+        // is led by, of several paths it rides).
+        let led = |c: usize| threaded.is_some_and(|th| th.connector == c);
+        now.sort_by_key(|&(c, o)| (rank(design, c), !led(c), c, o));
         let is_dovetail = |c: usize| {
             design
                 .connectors

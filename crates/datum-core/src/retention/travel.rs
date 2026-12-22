@@ -49,7 +49,7 @@ use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim, SolveResult, Tra
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::{Design, MechKind};
-use crate::motion_check::RunView;
+use crate::motion_check::{seen_from, RunView};
 
 /// The largest spacing (mm of travel) of the capture stations.
 pub(super) const STATION_MM: f64 = 25.0;
@@ -108,10 +108,7 @@ struct Posed<'a> {
 
 impl Posed<'_> {
     fn view(&self) -> RunView<'static> {
-        RunView {
-            still: self.track,
-            parked: &[],
-        }
+        RunView::Mechanism(self.track)
     }
 
     /// The placements with the carriage at coordinate `u` (`None`: not solved, not placed).
@@ -121,9 +118,7 @@ impl Posed<'_> {
             return None;
         }
         let (mut placed, _) = crate::assembly::walk_with(self.design, self.graph, &sol.coords);
-        placed.placements = self
-            .view()
-            .see(&self.solved.placements, placed.placements)?;
+        placed.placements = seen_from(self.track, &self.solved.placements, placed.placements)?;
         Some(placed)
     }
 }

@@ -198,6 +198,13 @@ pub fn axis_angle(m: &[[f64; 3]; 3]) -> (V3, f64) {
     (scale(v, 1.0 / sn), 2.0 * sn.atan2(w))
 }
 
+/// The angle (rad, in `[0, π]`) of the rotation from the axes `a` to the axes `b` ([`PathFrame::matrix`]).
+fn matrix_angle(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> f64 {
+    let r: [[f64; 3]; 3] =
+        std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[k][i] * b[k][j]).sum()));
+    axis_angle(&r).1
+}
+
 /// Why a path's frames, locus or stations cannot be evaluated.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RailError {
@@ -309,19 +316,28 @@ pub struct Rail {
 }
 
 /// How far a point path's frame has turned from the rail's start at stations along it
-/// ([`Rail::turning`]).
+/// ([`Rail::turning`]): between two of them it turns one way, by little.
 #[derive(Debug)]
 struct TurnTable {
     /// Arc lengths (mm, ascending from `0` to the rail's length).
     s: Vec<f64>,
+    /// The frame's axes there.
+    frame: Vec<[[f64; 3]; 3]>,
     /// The turning up to each (rad, `turn[0] = 0`, never falling).
     turn: Vec<f64>,
 }
 
-/// The pieces each stretch between two breakpoints is read in for its turning
-/// ([`Rail::turning`]). Between two points the tangent of a cubic turns less than half a turn
-/// and the `up` blend runs from one direction to the next, so no piece hides a whole turn.
-const TURN_PIECES: usize = 8;
+/// The pieces each stretch between two breakpoints is first read in for its turning, each at its
+/// quarter points ([`Rail::turning`]). Between two points the tangent of a cubic turns less than
+/// half a turn and the `up` blend runs from one direction to the next, so none hides a whole turn.
+const TURN_PIECES: usize = 2;
+/// A piece is halved (at most [`TURN_HALVINGS`] times) while it turns further than this (rad) ...
+const TURN_PIECE_RAD: f64 = 0.1;
+/// ... or while its quarters add up to more than the angle between its ends by more than this
+/// share of it (and [`TURN_BACK_RAD`]): it bends back, or about another axis, on the way.
+const TURN_BACK: f64 = 1e-4;
+const TURN_BACK_RAD: f64 = 1e-7;
+const TURN_HALVINGS: usize = 12;
 
 /// The parameter a frame's finite difference steps by, relative to the parameter range.
 const FD_REL: f64 = 1e-5;
@@ -636,53 +652,71 @@ impl Rail {
 
     /// The angle (rad) the frame TURNS THROUGH between arc lengths `s0` and `s1` (in either
     /// order): every bend, climb and bank on the way added up, whether or not a later one undoes
-    /// it. Not the angle between the two frames — that is `0` a lap of a loop apart, and a whole
-    /// number of laps along an open path that traces one circle again and again. Past an open
-    /// path's ends the frame runs straight on (no turning); on a loop laps add up. `None` where
-    /// it cannot be read.
+    /// it. Not the angle between the two frames ([`Rail::angle`], never more than this) — that is
+    /// `0` a lap of a loop apart, and a whole number of laps along an open path that traces one
+    /// circle again and again. Past an open path's ends the frame runs straight on (no turning);
+    /// on a loop laps add up. `None` where it cannot be read.
+    ///
+    /// A point path's is added up over stations close enough that the frame turns one way
+    /// between two (to [`TURN_BACK`] of it), from the frames at `s0` and `s1` themselves.
     pub fn turning(&self, s0: f64, s1: f64) -> Option<f64> {
-        let t = (self.turned_to(s1)? - self.turned_to(s0)?).abs();
-        t.is_finite().then_some(t)
-    }
-
-    /// The turning ([`Rail::turning`]) from the rail's start to `s`.
-    fn turned_to(&self, s: f64) -> Option<f64> {
-        if !s.is_finite() {
+        if !(s0.is_finite() && s1.is_finite()) {
             return None;
         }
-        // An arc's and a helix's frame turn evenly.
-        let along = if self.closed {
-            s
-        } else {
-            s.clamp(0.0, self.len)
-        };
-        match &self.spine {
-            Spine::Arc { radius, .. } => return Some(along / radius),
-            Spine::Helix { radius, pitch } => {
-                return Some(along / radius.hypot(pitch / std::f64::consts::TAU))
+        let (a, b) = (s0.min(s1), s0.max(s1));
+        let on = |s: f64| {
+            if self.closed {
+                s
+            } else {
+                s.clamp(0.0, self.len)
             }
-            Spine::Points(_) => {}
+        };
+        let (a, b) = (on(a), on(b));
+        let evenly = match &self.spine {
+            Spine::Arc { radius, .. } => Some(*radius),
+            Spine::Helix { radius, pitch } => Some(radius.hypot(pitch / std::f64::consts::TAU)),
+            Spine::Points(_) => None,
+        };
+        if let Some(radius) = evenly {
+            return Some((b - a) / radius).filter(|t| t.is_finite());
         }
         let table = self.turned.get_or_init(|| self.turn_table()).as_ref()?;
-        let whole = *table.turn.last()?;
-        let laps = if self.closed {
-            (s / self.len).floor()
-        } else {
-            0.0
+        let last = table.s.len() - 1;
+        // The lap of `s`, and where on it.
+        let place = |s: f64| {
+            let lap = if self.closed {
+                (s / self.len).floor()
+            } else {
+                0.0
+            };
+            (lap, (s - lap * self.len).clamp(0.0, self.len))
         };
-        let at = (along - laps * self.len).clamp(0.0, self.len);
-        let k = table
-            .s
-            .partition_point(|&x| x <= at)
-            .clamp(1, table.s.len() - 1);
-        let (a, b) = (table.s[k - 1], table.s[k]);
-        let f = if b > a { (at - a) / (b - a) } else { 0.0 };
-        let (ta, tb) = (table.turn[k - 1], table.turn[k]);
-        Some(laps * whole + ta + (tb - ta) * f.clamp(0.0, 1.0))
+        // The first station from `a` on, the last one up to `b`.
+        let ((lap_a, at_a), (lap_b, at_b)) = (place(a), place(b));
+        let ka = table.s.partition_point(|&x| x < at_a).min(last);
+        let kb = table.s.partition_point(|&x| x <= at_b).max(1) - 1;
+        let (fa, fb) = (self.frame(a).ok()?.matrix(), self.frame(b).ok()?.matrix());
+        let t = if lap_a < lap_b || (lap_a == lap_b && ka <= kb) {
+            matrix_angle(&fa, &table.frame[ka])
+                + (lap_b - lap_a) * table.turn[last]
+                + (table.turn[kb] - table.turn[ka])
+                + matrix_angle(&table.frame[kb], &fb)
+        } else {
+            matrix_angle(&fa, &fb)
+        };
+        t.is_finite().then_some(t.max(0.0))
     }
 
-    /// The cumulative turning over the whole rail: the angle between the frames
-    /// [`TURN_PIECES`] a breakpoint stretch apart, added up. `None`: a frame is undefined.
+    /// The angle (rad, up to half a turn) between the frames at arc lengths `s0` and `s1`.
+    pub fn angle(&self, s0: f64, s1: f64) -> Option<f64> {
+        if !(s0.is_finite() && s1.is_finite()) {
+            return None;
+        }
+        let (a, b) = (self.frame(s0).ok()?, self.frame(s1).ok()?);
+        Some(matrix_angle(&a.matrix(), &b.matrix())).filter(|t| t.is_finite())
+    }
+
+    /// The cumulative turning over the whole rail ([`TurnTable`]). `None`: a frame is undefined.
     fn turn_table(&self) -> Option<TurnTable> {
         let (ua, ub) = (self.u_of(0.0), {
             let u = self.u_of(self.len);
@@ -695,28 +729,47 @@ impl Rail {
         let mut knots = vec![ua];
         knots.extend(self.breaks(ua, ub));
         knots.push(ub);
-        let mut last = self.frame_u(ua).ok()?.matrix();
+        let at = |u: f64| Some(self.frame_u(u).ok()?.matrix());
+        let first = at(ua)?;
         let mut table = TurnTable {
             s: vec![0.0],
+            frame: vec![first],
             turn: vec![0.0],
         };
         let mut sum = 0.0;
+        let mut last = first;
         for w in knots.windows(2) {
-            for i in 1..=TURN_PIECES {
-                let u = w[0] + (w[1] - w[0]) * i as f64 / TURN_PIECES as f64;
-                let m = self.frame_u(u).ok()?.matrix();
-                // The rotation from the last frame to this one, `Fᵀ · M`.
-                let r: [[f64; 3]; 3] = std::array::from_fn(|a| {
-                    std::array::from_fn(|b| (0..3).map(|k| last[k][a] * m[k][b]).sum())
-                });
-                let (_, angle) = axis_angle(&r);
-                if !angle.is_finite() {
-                    return None;
+            for i in 0..TURN_PIECES {
+                let u = |k: usize| w[0] + (w[1] - w[0]) * k as f64 / TURN_PIECES as f64;
+                // The pieces still to be read, the next one last: `(from, to, frame at to, halvings)`.
+                let mut open = vec![(u(i), u(i + 1), at(u(i + 1))?, 0)];
+                while let Some((u0, u1, end, halvings)) = open.pop() {
+                    let q = |k: f64| u0 + (u1 - u0) * k;
+                    let mid = at(q(0.5))?;
+                    let four = [at(q(0.25))?, mid, at(q(0.75))?, end];
+                    let mut turn = 0.0;
+                    let mut from = last;
+                    for f in &four {
+                        turn += matrix_angle(&from, f);
+                        from = *f;
+                    }
+                    if !turn.is_finite() {
+                        return None;
+                    }
+                    let back = turn - matrix_angle(&last, &end);
+                    if halvings < TURN_HALVINGS
+                        && (turn > TURN_PIECE_RAD || back > TURN_BACK * turn + TURN_BACK_RAD)
+                    {
+                        open.push((q(0.5), u1, end, halvings + 1));
+                        open.push((u0, q(0.5), mid, halvings + 1));
+                        continue;
+                    }
+                    sum += turn;
+                    table.s.push(self.s_of(u1));
+                    table.frame.push(end);
+                    table.turn.push(sum);
+                    last = end;
                 }
-                sum += angle;
-                table.s.push(self.s_of(u));
-                table.turn.push(sum);
-                last = m;
             }
         }
         Some(table)
@@ -1882,6 +1935,54 @@ mod tests {
         let helix = Rail::helix(20.0, 5.0, 40.0).unwrap();
         assert!((helix.turning(0.0, helix.length()).unwrap() - 40.0 * tau).abs() < 1e-9);
         assert!(ring.turning(0.0, f64::NAN).is_none());
+    }
+
+    #[test]
+    fn a_path_turns_as_far_as_its_frames_do_step_by_step_wherever_a_stretch_starts() {
+        // Value: protects=the turning over ANY stretch is what its frames turn through in small
+        // steps, inside a sharp corner as well as across it; fails_when=it is spread evenly over
+        // a coarse table piece (a stretch beside a corner reads as turning, one in it as turning
+        // less than it does) or a bend and its counter-bend inside one piece cancel out;
+        // why_new=the motion check bounds how far a body swings between two samples by it;
+        // seam=none
+        // Straight, a sharp S, straight; the S's points are 1 mm apart.
+        let spec = PointPathSpec {
+            points: vec![
+                (0.0, 0.0, 0.0),
+                (20.0, 0.0, 0.0),
+                (21.0, 0.0, 0.0),
+                (22.0, 1.0, 0.0),
+                (23.0, 1.0, 0.0),
+                (40.0, 1.0, 2.0),
+            ],
+            closed: false,
+            up: PathUp::Fixed((0.0, 0.0, 1.0)),
+        };
+        let rail = Rail::points(&spec).unwrap();
+        let len = rail.length();
+        let stepped = |a: f64, b: f64| -> f64 {
+            const N: usize = 4000;
+            (0..N)
+                .map(|i| {
+                    let s = |i: usize| a + (b - a) * i as f64 / N as f64;
+                    rail.angle(s(i), s(i + 1)).unwrap()
+                })
+                .sum()
+        };
+        for i in 0..40 {
+            for width in [0.05, 0.4, 3.0, 25.0] {
+                let a = (len - width) * f64::from(i) / 39.0;
+                let (t, want) = (rail.turning(a, a + width).unwrap(), stepped(a, a + width));
+                assert!(
+                    (t - want).abs() <= 1e-3 * want + 1e-5,
+                    "{a} + {width}: {t} for {want}"
+                );
+                assert!(t >= rail.angle(a, a + width).unwrap() - 1e-12);
+            }
+        }
+        // (It does bend to and fro there: far more than its two ends show.)
+        let (t, shown) = (rail.turning(0.0, len), rail.angle(0.0, len));
+        assert!(t.unwrap() > shown.unwrap() + 1.0, "{t:?} {shown:?}");
     }
 
     #[test]

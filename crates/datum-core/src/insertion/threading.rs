@@ -1,7 +1,7 @@
 //! THREADING a `rail_along` carriage in from an open end of its path: a carriage captured
 //! in its guide (a round tenon in a keyhole groove) cannot leave it along any straight mate
-//! axis, only along the path. When the straight search is stuck, a carriage whose only
-//! present connector is its `rail_along` (everything it carries already out) is driven
+//! axis, only along the path. When the straight search is stuck, a carriage that nothing
+//! but its `rail_along` still holds (everything it carries already out) is driven
 //! along its path from its pose to an open end of the path and on, straight along the end
 //! tangent, until it is FREE: its box clear of the box of every other part still present
 //! ([`run_clear`] — a guide may run on past the path's end, the path a stretch of a longer
@@ -22,17 +22,27 @@
 //! comes out of. Mounting threads the track over the carriage, that end first. Every carriage is
 //! tried before any track.
 //!
+//! A part may ride SEVERAL `rail_along`s (a track over two shoes, a carriage between two
+//! tracks): it is then driven along the path of each in turn. Round a bend they are not the same
+//! run: past the path's end the frame of the first shoe to come out runs straight on while the
+//! track still turns round the other. Whichever run is certified past everything else is a way
+//! out; it is measured, not assumed, that the others let it go.
+//!
 //! Only the part that leaves moves, and what its travel turns (a pinion on the carriage rolls on
-//! the track's rack): a part still in whose holder is out stands where it is, wherever the
-//! design's own connectors would carry it.
+//! the track's rack): everything else still in stands where it is ([`RunView::Leaving`]). The
+//! design's own solver is not asked: it still knows the connectors of the parts that are out,
+//! and a loop one of them closed makes it move the wrong side. A part an earlier maneuver of the
+//! search moved aside stands where that left it.
 //!
 //! Deterministic (edge order, a fixed end order) and bounded (the sweep's sample caps).
 
-use crate::assembly::{AssemblyGraph, SolveResult};
+use crate::assembly::{
+    located_relative, world_interface_frame, AssemblyEdge, AssemblyGraph, SolveResult, Transform,
+};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend};
 use crate::ir::{ConnectorKind, Design, MechKind};
-use crate::motion_check::RunView;
+use crate::motion_check::{Leaving, RunView, Side};
 
 /// The gap (mm) the leaving part's box keeps from every other present part's box where its run
 /// out ends ([`run_clear`]).
@@ -64,8 +74,8 @@ pub(super) enum Thread {
     No,
 }
 
-/// The first part that can leave along a `rail_along`'s path with the `present` members: its
-/// `rail_along` its only present connector, an open path, the nearer end first. The carriages
+/// The first part that can leave along a `rail_along`'s path with the `present` members: nothing
+/// but `rail_along`s between it and them, an open path, the nearer end first. The carriages
 /// (in edge order), then the tracks.
 pub(super) fn thread_out(
     design: &Design,
@@ -73,8 +83,11 @@ pub(super) fn thread_out(
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
     present: &[bool],
+    maneuvers: &[super::Maneuver],
 ) -> Thread {
     let on = |m: usize| present.get(m).copied().unwrap_or(false);
+    let now = moved_aside(solved, maneuvers);
+    let aside = (0..graph.parts.len()).any(|k| on(k) && now.placement(k) != solved.placement(k));
     let mut unsure: Option<String> = None;
     for (e, takes_track) in [false, true]
         .into_iter()
@@ -90,12 +103,15 @@ pub(super) fn thread_out(
         if m == 0 || !on(m) || !on(other) {
             continue;
         }
-        // Everything it carries is out already: no other present connector.
-        let alone = graph
-            .edges
-            .iter()
-            .all(|o| std::ptr::eq(o, e) || !((o.a == m && on(o.b)) || (o.b == m && on(o.a))));
-        if !alone {
+        // Everything it carries is out already: nothing else holds it to a present part.
+        let guided = graph.edges.iter().all(|o| {
+            !((o.a == m && on(o.b)) || (o.b == m && on(o.a)))
+                || design
+                    .connectors
+                    .get(o.connector)
+                    .is_some_and(|c| matches!(c.kind, ConnectorKind::PathRail { .. }))
+        });
+        if !guided {
             continue;
         }
         let (who, how, from) = if takes_track {
@@ -121,11 +137,14 @@ pub(super) fn thread_out(
         if spec.closed() {
             continue;
         }
-        let u_b = solved
-            .coords
-            .get(joint)
-            .and_then(|q| q.first().copied())
-            .unwrap_or(0.0);
+        let run = match Run::new(design, graph, &now, present, (e, joint), m) {
+            Ok(run) => run,
+            Err(why) => {
+                unsure.get_or_insert_with(|| format!("{who}'s run out {how}: {why}"));
+                continue;
+            }
+        };
+        let u_b = run.u_b;
         let s_b = spec.shown(u_b);
         let len = spec.length();
         // The part's own reach: far enough past the end to be clear of the other side.
@@ -144,7 +163,7 @@ pub(super) fn thread_out(
             Err(_) => None,
         };
         let Some(reach) = reach else {
-            unsure = Some(format!("{who} could not be measured"));
+            unsure.get_or_insert_with(|| format!("{who} could not be measured"));
             continue;
         };
         let mut ends = [(0.0, -1.0), (len, 1.0)];
@@ -158,13 +177,15 @@ pub(super) fn thread_out(
         let others: Vec<usize> = (0..graph.parts.len())
             .filter(|&k| k != m && on(k))
             .collect();
-        // What nothing still in holds to the other side does not move with either.
-        let joined = joined_without(graph, present, other, m);
-        let parked: Vec<usize> = others.iter().copied().filter(|&k| !joined[k]).collect();
-        let view = RunView {
-            still: other,
-            parked: &parked,
+        let pose = |u: f64| run.pose(u);
+        let leaving = Leaving {
+            base: &solved.placements,
+            now: &now.placements,
+            pose: &pose,
+            frames: run.frames,
+            sides: &run.sides,
         };
+        let view = RunView::Leaving(&leaving);
         for (entry, dir) in ends {
             let u_end = entry - spec.home;
             // On past the end until it is free of every other present part (its guide too).
@@ -188,7 +209,7 @@ pub(super) fn thread_out(
                     continue;
                 }
             };
-            let mut run = |to: f64| {
+            let mut sweep = |to: f64| {
                 crate::motion_check::travel_clearance(
                     design,
                     graph,
@@ -197,10 +218,11 @@ pub(super) fn thread_out(
                     (u_b, to),
                     view,
                     &mine,
-                    &|_, _| true,
+                    // (What stands still keeps the place it was found clear in.)
+                    &|a, b| run.moves(a) || run.moves(b),
                 )
             };
-            let r = run(u_out);
+            let r = sweep(u_out);
             match r.status {
                 Status::Pass => {
                     return Thread::Out(
@@ -232,12 +254,27 @@ pub(super) fn thread_out(
                         .filter(|p| p.status == Status::Fail)
                         .filter_map(|p| Some((dir * (p.at? - entry), p)))
                         .min_by(|a, b| a.0.total_cmp(&b.0));
+                    // (Blocked for good, unless a part moved aside could make way again.)
+                    let mut blocked = || {
+                        if aside {
+                            unsure.get_or_insert_with(|| {
+                                format!(
+                                    "{who} is blocked {how} at s = {entry:.4}mm with other parts \
+                                     moved aside; whether they could make way is not searched"
+                                )
+                            });
+                        }
+                    };
                     let Some((past, hit)) = first.filter(|(past, _)| *past > 1e-9) else {
+                        blocked();
                         continue;
                     };
-                    let on_path = ((u_b - u_end).abs() > 1e-9).then(|| run(u_end));
+                    let on_path = ((u_b - u_end).abs() > 1e-9).then(|| sweep(u_end));
                     let shown_to_the_end = match on_path.map(|r| r.status) {
-                        Some(Status::Fail) => continue,
+                        Some(Status::Fail) => {
+                            blocked();
+                            continue;
+                        }
                         Some(Status::Indeterminate) => false,
                         Some(Status::Pass) | None => true,
                     };
@@ -264,8 +301,247 @@ pub(super) fn thread_out(
     }
 }
 
-/// The members joined to `from` by the connectors between `present` members other than `out`.
-fn joined_without(graph: &AssemblyGraph, present: &[bool], from: usize, out: usize) -> Vec<bool> {
+/// The solved pose with every member moved as the `maneuvers` made so far moved it.
+fn moved_aside(solved: &SolveResult, maneuvers: &[super::Maneuver]) -> SolveResult {
+    let mut now = solved.clone();
+    for mv in maneuvers {
+        let [x, y, z] = mv.axis.map(|a| a * mv.distance);
+        for &m in &mv.members {
+            if let Some(Some(p)) = now.placements.get_mut(m) {
+                *p = Transform::translation(x, y, z).compose(p);
+            }
+        }
+    }
+    now
+}
+
+/// One part's run along the path of `rail_along` joint `joint` (`edge`), everything else still in
+/// standing still but the pinions it rolls.
+struct Run<'a> {
+    design: &'a Design,
+    graph: &'a AssemblyGraph,
+    /// Where every member stands before the run ([`moved_aside`]).
+    now: &'a SolveResult,
+    edge: &'a AssemblyEdge,
+    joint: usize,
+    /// The part that leaves.
+    out: usize,
+    /// The coordinate it sits at.
+    u_b: f64,
+    /// The `rail_along`'s two mate frames before the run.
+    frames: (Transform, Transform),
+    /// How each member moves.
+    sides: Vec<Side>,
+    pinions: Vec<Rolled<'a>>,
+}
+
+/// A pinion the leaving part's travel turns, with what hangs on it.
+struct Rolled<'a> {
+    drive: usize,
+    sign: f64,
+    /// Its `rail_along` (another one than the run's where the part rides several), and the
+    /// coordinate there before the run.
+    edge: &'a AssemblyEdge,
+    joint: usize,
+    u_b: f64,
+    /// Its pivot, and the member that holds it.
+    pivot: &'a AssemblyEdge,
+    post: usize,
+    pinion: usize,
+    body: Vec<bool>,
+}
+
+/// The edge of `graph` that holds mechanism joint `j`.
+fn edge_of<'a>(design: &Design, graph: &'a AssemblyGraph, j: usize) -> Option<&'a AssemblyEdge> {
+    graph.edges.iter().find(|e| {
+        design
+            .connectors
+            .get(e.connector)
+            .and_then(|c| c.kind.mech_joint())
+            == Some(j)
+    })
+}
+
+/// The `rail_along` joint `j` is.
+fn path_rail(design: &Design, j: usize) -> Option<&crate::path_rail::PathRailSpec> {
+    match design.mech_joints.get(j)?.kind {
+        MechKind::PathRail { rail } => design.path_rails.get(rail),
+        _ => None,
+    }
+}
+
+impl<'a> Run<'a> {
+    fn new(
+        design: &'a Design,
+        graph: &'a AssemblyGraph,
+        now: &'a SolveResult,
+        present: &[bool],
+        (edge, joint): (&'a AssemblyEdge, usize),
+        out: usize,
+    ) -> Result<Run<'a>, String> {
+        let on = |m: usize| present.get(m).copied().unwrap_or(false);
+        let frames_of = |e: &AssemblyEdge| {
+            let c = design.connectors.get(e.connector)?;
+            Some((
+                world_interface_frame(design, graph, now, c.a, e.a)?,
+                world_interface_frame(design, graph, now, c.b, e.b)?,
+            ))
+        };
+        // Where a carriage sits on its path: the solver's coordinate, or (a joint that closed a
+        // loop has none of its own) as far along as one that does.
+        let coord = |j: usize| now.coords.get(j).and_then(|q| q.first().copied());
+        let seat = |e: &AssemblyEdge, j: usize| {
+            let (wa, wb) = frames_of(e)?;
+            let guesses = [coord(j), coord(joint)].into_iter().flatten();
+            let guesses = guesses.chain(crate::path_rail::range_grid(design, j));
+            path_rail(design, j)?.coordinate_on(&wa.inverse().compose(&wb), guesses)
+        };
+        let (Some(frames), Some(u_b)) = (frames_of(edge), seat(edge, joint)) else {
+            return Err("its place on the path could not be read".into());
+        };
+        let on_track = out == edge.a;
+        let mut sides: Vec<Side> = (0..graph.parts.len())
+            .map(|k| {
+                if (k == out) == on_track {
+                    Side::Track
+                } else {
+                    Side::Carriage
+                }
+            })
+            .collect();
+        let mut pinions: Vec<Rolled> = Vec::new();
+        for (drive, sign) in crate::mechanism::rack_signs(design, graph) {
+            let d = &design.rack_drives[drive];
+            let rail = edge_of(design, graph, d.rail_joint);
+            let pivot = edge_of(design, graph, d.pivot_joint);
+            let (Some(rail), Some(pivot)) = (rail, pivot) else {
+                continue;
+            };
+            let (post, pinion) = if d.pinion_is_hub {
+                (pivot.a, pivot.b)
+            } else {
+                (pivot.b, pivot.a)
+            };
+            // (Without its post it is held by nothing and stands where it is, like any part
+            // whose holder is out.)
+            if !(rail.a == out || rail.b == out)
+                || ![rail.a, rail.b, post, pinion].map(on)[..]
+                    .iter()
+                    .all(|x| *x)
+            {
+                continue;
+            }
+            let body = joined_without(graph, present, pinion, out, pivot);
+            let tied = body[post]
+                || pinions
+                    .iter()
+                    .any(|p| p.body[post] || body[p.post] || body[p.pinion]);
+            if tied {
+                return Err(format!(
+                    "it rolls the pinion #{pinion}, and what that turns is tied back to the parts \
+                     that stand still"
+                ));
+            }
+            let (Some((axis, _)), Some(at)) = (frames_of(pivot), seat(rail, d.rail_joint)) else {
+                return Err(format!("the pinion #{pinion} it rolls could not be placed"));
+            };
+            for (side, _) in sides.iter_mut().zip(&body).filter(|(_, b)| **b) {
+                *side = if d.rail_joint == joint {
+                    Side::Pinion {
+                        drive,
+                        axis,
+                        on_track: !on_track,
+                    }
+                } else {
+                    Side::Loose
+                };
+            }
+            pinions.push(Rolled {
+                drive,
+                sign,
+                edge: rail,
+                joint: d.rail_joint,
+                u_b: at,
+                pivot,
+                post,
+                pinion,
+                body,
+            });
+        }
+        Ok(Run {
+            design,
+            graph,
+            now,
+            edge,
+            joint,
+            out,
+            u_b,
+            frames,
+            sides,
+            pinions,
+        })
+    }
+
+    /// Whether member `k` moves on the run: the leaving part, a pinion it rolls and what hangs
+    /// on that.
+    fn moves(&self, k: usize) -> bool {
+        k == self.out || self.pinions.iter().any(|p| p.body[k])
+    }
+
+    /// Where the member across `edge` from `from` (which stands still) is with joint `j` at `v`.
+    fn across(&self, edge: &AssemblyEdge, from: usize, j: usize, v: f64) -> Option<Transform> {
+        let conn = self.design.connectors.get(edge.connector)?;
+        let mut coords = vec![Vec::new(); self.design.mech_joints.len()];
+        *coords.get_mut(j)? = vec![v];
+        let rel = located_relative(self.design, self.graph, edge, from, conn, &coords)?;
+        Some(self.now.placement(from)?.compose(&rel)).filter(Transform::is_finite)
+    }
+
+    /// Every member's placement with the leaving part at coordinate `u`.
+    fn pose(&self, u: f64) -> Option<Vec<Option<Transform>>> {
+        let still = if self.out == self.edge.a {
+            self.edge.b
+        } else {
+            self.edge.a
+        };
+        let out = self.across(self.edge, still, self.joint, u)?;
+        let mut p = self.now.placements.clone();
+        *p.get_mut(self.out)? = Some(out);
+        for r in &self.pinions {
+            let rail = path_rail(self.design, r.joint)?;
+            // Along another `rail_along` than the run's: read off where the part is.
+            let at = if r.joint == self.joint {
+                u
+            } else {
+                let c = self.design.connectors.get(r.edge.connector)?;
+                let frame = |iface: usize, m: usize| {
+                    let shape = self.graph.parts.get(m)?.shape;
+                    let f = crate::assembly::interface_member_frame(self.design, iface, shape);
+                    Some(p.get(m).copied().flatten()?.compose(&f.ok()??))
+                };
+                let (wa, wb) = (frame(c.a, r.edge.a)?, frame(c.b, r.edge.b)?);
+                rail.coordinate_on(&wa.inverse().compose(&wb), [r.u_b + (u - self.u_b)])?
+            };
+            let d = self.design.rack_drives.get(r.drive)?;
+            let now = self.across(r.pivot, r.post, d.pivot_joint, d.turn(rail, at, r.sign))?;
+            let turned = now.compose(&self.now.placement(r.pinion)?.inverse());
+            for (t, _) in p.iter_mut().zip(&r.body).filter(|(_, b)| **b) {
+                *t = t.map(|t| turned.compose(&t));
+            }
+        }
+        Some(p)
+    }
+}
+
+/// The members joined to `from` by the connectors between `present` members other than `out`,
+/// but for the edge `but`.
+fn joined_without(
+    graph: &AssemblyGraph,
+    present: &[bool],
+    from: usize,
+    out: usize,
+    but: &AssemblyEdge,
+) -> Vec<bool> {
     let on = |m: usize| m != out && present.get(m).copied().unwrap_or(false);
     let mut joined = vec![false; graph.parts.len()];
     let mut stack = vec![from];
@@ -273,7 +549,7 @@ fn joined_without(graph: &AssemblyGraph, present: &[bool], from: usize, out: usi
         if !on(m) || std::mem::replace(&mut joined[m], true) {
             continue;
         }
-        for e in &graph.edges {
+        for e in graph.edges.iter().filter(|e| !std::ptr::eq(*e, but)) {
             if e.a == m {
                 stack.push(e.b);
             } else if e.b == m {
@@ -309,8 +585,7 @@ pub(crate) fn run_clear(
     let shown = |u: f64| crate::mechanism::shown_value(design, joint, u);
     let lowered = crate::geom::lower_with_placements_with_warnings(design, backend)
         .map_err(|_| "the geometry could not be built".to_string())?;
-    let base_sol = crate::mechanism::solve_pose(design, graph, &[]);
-    let (base, _) = crate::assembly::walk_with(design, graph, &base_sol.coords);
+    let base = view.base(design, graph).placements;
     // The movers first, then the others; each one's box in its own frame.
     let members: Vec<usize> = movers.iter().chain(others).copied().collect();
     let mut local: Vec<BBox> = Vec::with_capacity(members.len());
@@ -320,29 +595,23 @@ pub(crate) fn run_clear(
             .get(k)
             .and_then(|p| crate::geom::placement_of(&lowered.placements, p.shape))
             .and_then(|h| backend.measure_bbox(h).ok())
-            .zip(base.placement(k))
+            .zip(base.get(k).copied().flatten())
             .map(|(b, p)| crate::motion_check::moved_box(&b, &p.inverse()));
         local.push(b.ok_or_else(|| format!("part #{k} could not be measured"))?);
     }
     // Every member's world box with the carriage at coordinate `u`.
     let boxes_at = |u: f64| -> Result<Vec<BBox>, String> {
-        let sol = crate::mechanism::solve_pose(design, graph, &[(joint, 0, u)]);
-        let (placed, _) = crate::assembly::walk_with(design, graph, &sol.coords);
-        sol.converged
-            .then(|| {
-                let seen = view.see(&base.placements, placed.placements)?;
+        view.pose(design, graph, &base, (joint, u))
+            .and_then(|p| {
                 members
                     .iter()
                     .zip(&local)
                     .map(|(&k, b)| {
-                        seen.get(k)
-                            .copied()
-                            .flatten()
-                            .map(|t| crate::motion_check::moved_box(b, &t))
+                        let t = p.get(k).copied().flatten()?;
+                        Some(crate::motion_check::moved_box(b, &t))
                     })
                     .collect::<Option<Vec<BBox>>>()
             })
-            .flatten()
             .ok_or_else(|| format!("the mechanism could not be posed at s = {:.4}mm", shown(u)))
     };
     let at_end = boxes_at(u_end)?;
@@ -411,4 +680,86 @@ pub(crate) fn run_clear(
         ));
     }
     Ok(u_free)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::build_graph;
+    use crate::insertion::Maneuver;
+
+    fn design_of(src: &str) -> Design {
+        let r = crate::pipeline::compile(src);
+        assert!(r.accepted(), "{:#?}", r.diagnostics);
+        r.design.expect("a design")
+    }
+
+    fn close(a: &Transform, b: &Transform) -> bool {
+        let off = a.inverse().compose(b);
+        off.distance_from_origin() < 1e-6 && off.axis_angle().is_some_and(|(_, t)| t < 1e-6)
+    }
+
+    #[test]
+    fn a_run_moves_what_leaves_and_the_pinion_it_rolls_and_nothing_else() {
+        // Value: protects=the poses a threading is certified on: the leaving track goes where the
+        // mechanism's solver has it relative to its carriage, its rack rolls the pinion there with
+        // what is fixed to it, and every other part stays where it stands, moved aside by an
+        // earlier maneuver or not; fails_when=a part standing displaced is certified against at
+        // its old place, the pinion stands still under the moving rack, or a carriage that was
+        // itself moved off its path is run along it; why_new=the poses came from the solver, which
+        // knows neither what is out nor what was moved; seam=Run; no_claim=the clearance of the run
+        // (The track #1 leaves the carriage #0 with the pinion #2 on it, a flag #3 on that.)
+        let d = design_of(
+            &crate::motion_check::MACHINE.replace("ORDER", "carriage, track, pinion, flag"),
+        );
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let edge = g
+            .edges
+            .iter()
+            .find(|e| (e.a, e.b) == (1, 0))
+            .expect("the rail_along");
+        let all = [true; 4];
+        let run = Run::new(&d, &g, &solved, &all, (edge, 0), 1).expect("a run");
+        for u in [-40.0, -7.5, 0.0, 13.0, 90.0] {
+            let got = run.pose(u).expect("a pose");
+            let sol = crate::mechanism::solve_pose(&d, &g, &[(0, 0, u)]);
+            assert!(sol.converged);
+            let (want, _) = crate::assembly::walk_with(&d, &g, &sol.coords);
+            let want = crate::motion_check::seen_from(0, &solved.placements, want.placements)
+                .expect("the carriage is placed");
+            for (k, (a, b)) in got.iter().zip(&want).enumerate() {
+                let (a, b) = (a.expect("placed"), b.expect("placed"));
+                assert!(close(&a, &b), "#{k} at {u}: {a:?} for {b:?}");
+            }
+        }
+        // The flag's own holder out: it stands where it is, moved aside or not.
+        let lift = Maneuver {
+            members: vec![3],
+            axis: [0.0, 0.0, 1.0],
+            distance: 5.0,
+            ..Maneuver::default()
+        };
+        let now = moved_aside(&solved, std::slice::from_ref(&lift));
+        let run = Run::new(&d, &g, &now, &[true, true, false, true], (edge, 0), 1).expect("a run");
+        let p = run.pose(30.0).expect("a pose");
+        let lifted =
+            Transform::translation(0.0, 0.0, 5.0).compose(&solved.placement(3).expect("placed"));
+        assert!(close(&p[3].expect("placed"), &lifted));
+        assert_eq!(p[0], solved.placement(0));
+        assert!(!close(
+            &p[1].expect("placed"),
+            &solved.placement(1).expect("placed")
+        ));
+        // The track lifted off its carriage is on no path of it.
+        let off = Maneuver {
+            members: vec![1],
+            ..lift
+        };
+        let now = moved_aside(&solved, &[off]);
+        let why = Run::new(&d, &g, &now, &all, (edge, 0), 1)
+            .err()
+            .expect("no run");
+        assert!(why.contains("could not be read"), "{why}");
+    }
 }

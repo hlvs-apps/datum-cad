@@ -54,6 +54,10 @@ pub const ON_RACK_MM: f64 = 1e-3;
 /// A rack all round a loop whose teeth close within this (mm of rolling advance, about the
 /// accuracy a whole lap's is read to) closes exactly: its teeth never shift, lap after lap.
 const LAP_CLOSED_MM: f64 = 1e-6;
+/// How far (mm, rad) a carriage's frame may lie off its path where its coordinate is read back
+/// from a solved pose ([`PathRailSpec::coordinate_on`]).
+const READ_BACK_MM: f64 = 1e-2;
+const READ_BACK_RAD: f64 = 1e-3;
 
 /// A path's frames, shared (the evaluator builds them once per path). `Debug` prints the
 /// length only and two are equal when their paths are: the spine is the path's own data.
@@ -186,6 +190,32 @@ impl PathRailSpec {
         }
         s - self.home
     }
+
+    /// The coordinate `u` near one of the `guesses` (the first that leads to one) at which the
+    /// carriage's frame IS `e`, its frame seen from the track side's mate frame
+    /// ([`PathRailSpec::coordinate`]); `None` where it lies on the path at none of them.
+    pub(crate) fn coordinate_on(
+        &self,
+        e: &Transform,
+        guesses: impl IntoIterator<Item = f64>,
+    ) -> Option<f64> {
+        guesses.into_iter().find_map(|guess| {
+            let u = self.coordinate(e, guess);
+            let off = self.motion(u).inverse().compose(e);
+            (off.distance_from_origin() <= READ_BACK_MM && off.axis_angle()?.1 <= READ_BACK_RAD)
+                .then_some(u)
+        })
+    }
+}
+
+/// Coordinates spread over the range of `rail_along` joint `j` (and its modeled pose): where to
+/// look for a carriage whose coordinate nothing tells ([`PathRailSpec::coordinate_on`]).
+pub(crate) fn range_grid(design: &crate::ir::Design, j: usize) -> impl Iterator<Item = f64> {
+    const PIECES: u32 = 32;
+    let range = design.mech_joints.get(j).and_then(|m| m.range);
+    std::iter::once(0.0).chain(range.into_iter().flat_map(|(lo, hi)| {
+        (0..=PIECES).map(move |i| lo + (hi - lo) * f64::from(i) / f64::from(PIECES))
+    }))
 }
 
 /// One `rack_drive(rack, pinion)`: the pinion's pivot coordinate is DRIVEN by the travel of a
