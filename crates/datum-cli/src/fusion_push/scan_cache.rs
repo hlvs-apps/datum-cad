@@ -1,10 +1,10 @@
-//! Only a saved version's immutable part metadata. The server must confirm
-//! this exact version is still current, closed and has no stale references.
+//! Only a saved version's immutable part metadata. The folder's listing must show that this
+//! exact version is still the latest one, closed, and that every document it uses is listed at
+//! the version it uses ([`super::Listing::confirms`]); Fusion's own flag for that
+//! (`hasOutofDateChildReferences`, 0.3 s per document) is asked at the end of a push.
 //! An assembly is kept only as datum itself saved it (every reference current then); one
-//! merely read by a scan is walked again. That a part has a newer version since is what
-//! `hasOutofDateChildReferences` says, read live: it turned true as soon as the part's new
-//! version was there (measured 2026-12-22). Unsaved changes, folder membership, names and
-//! file versions are always read live.
+//! merely read by a scan is walked again. Unsaved changes, folder membership, names and file
+//! versions are always read live.
 
 use crate::fusion_sync::Found;
 use serde_json::Value;

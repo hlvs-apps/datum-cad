@@ -77,6 +77,10 @@ pub const LEFTOVER_FN: &str = "function datumLeftover(x: any): boolean { if (!x 
      String(x.dataFile.latestVersionNumber); for (const n of ['work', 'rebuild']) { const a = \
      d.attributes.itemByName('datum', n); if (a && a.value === v) return true; } return false; }\n";
 
+/// What an error starts with that leaves a document as it is because someone changed it in
+/// Fusion (`E0929`).
+pub const UNSAVED_MARK: &str = "folder not updated: ";
+
 /// The start of a manifest line.
 pub const MANIFEST_MARK: &str = "// DATUM-DOC ";
 

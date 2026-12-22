@@ -1040,8 +1040,8 @@ The generated scripts are the same. What differs, measured with Fusion 2707.1.38
 - The server closes a connection after 5 requests, so every request gets its own.
 - A call costs about 0.5 s before the script starts (the TypeScript check), so a part is
   stamped, saved and closed in ONE call, and the stages the export cut for the cloud's 30 KB
-  are one again: the push sends the part's whole build (its RESUME script, minified, written
-  beside it as `….whole.ts`) when that is at most 200 KB (`DATUM_FUSION_CALL_BYTES`). The
+  are one again: the push sends the part's whole build (its RESUME script, minified, in a
+  temporary folder) when that is at most 200 KB (`DATUM_FUSION_CALL_BYTES`). The
   centrifuge's largest part is one script of 79 KB.
 - `save()` / `saveAs()` return at once and Fusion uploads in the background, also of a
   document closed meanwhile. A new file has a local path as its id until then. The push goes
@@ -1059,9 +1059,14 @@ The generated scripts are the same. What differs, measured with Fusion 2707.1.38
   inside it; one that closed the documents it was working on crashed Fusion. No script of a
   push waits: uploads are asked for in short calls, 0.3 s apart.
 - It is the user's own Fusion: it is never stopped or replaced, and a document with someone's
-  unsaved changes is refused, never closed (§14.5). A push that fails closes what it left
-  unfinished: designs it never saved that carry this export's stamp, and its own changed copies
-  of saved documents.
+  unsaved changes is refused, never closed (§14.5) — also one that somebody changes while the
+  push runs. You can look at other documents meanwhile: every step first makes ITS document the
+  active one (a new one by the mark `datum` / `run` it carries until it is saved) and stops when
+  that is not open any more. A push that fails closes what it left unfinished: designs this very
+  run made and never saved, and its own changed copies of saved documents.
+- A part whose save went through but whose reply was lost is found in its folder, not made a
+  second time. The parameter checks wait for the upload of what a step saved before the next one
+  reads it.
 
 **What a change costs.** Every call that changes a design takes longer the larger the design
 is: a dimension 5–9 ms in an empty document, 65–100 ms at 240 timeline items (rolled-back ones
@@ -1221,12 +1226,14 @@ A clean scan stores one metadata record per file under
 `$XDG_CACHE_HOME/datum/fusion` (default `~/.cache/datum/fusion`). Set
 `DATUM_FUSION_SCAN_CACHE` to another directory or `off`. Custom MCP endpoints
 require an explicit directory to enable reuse. A hit requires the same file ID,
-name, version number, Fusion version and cloud version ID. Fusion must confirm
-the file is closed, latest and has no out-of-date child references. A changed
-version, an unreadable record, a visible sketch or a signature mismatch requires
-a fresh scan. Assemblies still get a live reference walk. The cache holds no
-geometry or login data. The unsaved-change check and final reference check
-use live data.
+name, version number, Fusion version and cloud version ID, the file closed and at
+its latest version, and every document it uses listed in the folder at the version
+it uses. A changed version, an unreadable record, a visible sketch or a signature
+mismatch requires a fresh scan. An assembly's record is kept only when datum itself
+saved it; one that a scan read is walked again. The cache holds no geometry or login
+data. The unsaved-change check always reads the open documents, and the final check
+asks Fusion itself: about every document when the push saved one in its final step,
+else about the assembly, which uses them all.
 
 The runner sends the frozen-body library only when a part being built reads it
 or lacks a readable build script. New sketches batch polygon drawing and try

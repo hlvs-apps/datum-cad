@@ -65,8 +65,13 @@ fn reply(r: &Value) -> Value {
 /// A save Fusion took whose upload it still runs in the background ([`settle`] waits for it).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Upload {
-    /// A new document `name` in folder `folder` (an id).
-    New { name: String, folder: String },
+    /// A new document `name` in folder `folder` (an id), none of `known` (the ids of the
+    /// documents of that name it held before).
+    New {
+        name: String,
+        folder: String,
+        known: Vec<String>,
+    },
     /// Document `id` past version `before`.
     Version { id: String, before: u64 },
 }
@@ -94,6 +99,7 @@ pub(super) fn save_and_close(save: &Save<'_>) -> (Upload, String) {
             Upload::New {
                 name: name.into(),
                 folder: folder.into(),
+                known: Vec::new(),
             },
             save_as_js("doc", name, folder),
         ),
@@ -156,14 +162,47 @@ fn save_as_js(doc: &str, name: &str, folder: &str) -> String {
     )
 }
 
-/// Save the active document as `name` into `folder` (an id); it is not uploaded yet.
-pub(super) fn save_as(mcp: &mut Mcp, name: &str, folder: &str) -> Result<(), PushError> {
+/// The ids of the documents `name` in folder `folder` (an id), one Fusion still uploads (its
+/// id is a local path then) among them.
+pub(super) fn named(mcp: &mut Mcp, name: &str, folder: &str) -> Result<Vec<String>, PushError> {
+    let js = format!(
+        "function run() {{ const app = adsk.core.Application.get(); const files = \
+         app.data.findFolderById({folder})!.dataFiles; const ids: string[] = []; for (let i = 0; i \
+         < files.count; i++) {{ const f = files.item(i); if (f.name === {name}) ids.push(f.id); }} \
+         adsk.result = JSON.stringify({{ ok: true, ids }}); }} run();",
+        folder = js_str(folder),
+        name = js_str(name),
+    );
+    let r = super::small(mcp, SESSION, "could not read the target folder", &js)?;
+    let ids = r["ids"]
+        .as_array()
+        .ok_or_else(|| PushError(format!("reading the target folder answered {r}")))?;
+    let ids = ids.iter().filter_map(Value::as_str);
+    Ok(ids.map(str::to_string).collect())
+}
+
+/// Save the active document — `ours` ([`super::activate_new_js`]) makes it that — as `name`
+/// into `folder` (an id): its upload.
+pub(super) fn save_as(
+    mcp: &mut Mcp,
+    name: &str,
+    folder: &str,
+    ours: &str,
+) -> Result<Upload, PushError> {
+    let known = named(mcp, name, folder)?;
     let code = format!(
-        "function run() {{ const app = adsk.core.Application.get(); if (!{call}) throw new \
-         Error('{NOT_SAVED}'); adsk.result = JSON.stringify({{ ok: true }}); }} run();",
+        "{ours}function run() {{ const app = adsk.core.Application.get(); const d: any = \
+         app.activeDocument.products.itemByProductType('DesignProductType'); const a = d ? \
+         d.attributes.itemByName('datum', 'run') : null; if (a) a.deleteMe(); if (!{call}) throw \
+         new Error('{NOT_SAVED}'); adsk.result = JSON.stringify({{ ok: true }}); }} run();",
         call = save_as_js("app.activeDocument", name, folder)
     );
-    super::small(mcp, SESSION, "could not save the document", &code).map(|_| ())
+    super::small(mcp, SESSION, "could not save the document", &code)?;
+    Ok(Upload::New {
+        name: name.into(),
+        folder: folder.into(),
+        known,
+    })
 }
 
 /// Wait until every upload of `ups` is in the cloud (complete, and found there by its folder
@@ -232,18 +271,26 @@ fn settle_js(ups: &[&Upload]) -> String {
     let list: Vec<String> = ups
         .iter()
         .map(|u| match u {
-            Upload::New { name, folder } => format!("[{}, {}, 0]", js_str(name), js_str(folder)),
-            Upload::Version { id, before } => format!("['', {}, {before}]", js_str(id)),
+            Upload::New {
+                name,
+                folder,
+                known,
+            } => {
+                let known: Vec<String> = known.iter().map(|i| js_str(i)).collect();
+                let (name, folder) = (js_str(name), js_str(folder));
+                format!("[{name}, {folder}, 0, [{}]]", known.join(", "))
+            }
+            Upload::Version { id, before } => format!("['', {}, {before}, []]", js_str(id)),
         })
         .collect();
     format!(
         "function run() {{ const app = adsk.core.Application.get(); const UPS: \
-         [string, string, number][] = [{list}]; const \
-         look = (u: [string, string, number]): any => {{ try {{ const there = (f: any) => f && \
+         [string, string, number, string[]][] = [{list}]; const \
+         look = (u: [string, string, number, string[]]): any => {{ try {{ const there = (f: any) => f && \
          f.isComplete && f.id.indexOf('urn:') === 0 && f.latestVersionNumber > u[2]; if (!u[0]) \
          {{ const f = app.data.findFileById(u[1]); return there(f) ? f : null; }} const files = \
          app.data.findFolderById(u[1])!.dataFiles; for (let i = 0; i < files.count; i++) {{ const \
-         f = files.item(i); if (f.name === u[0] && there(f)) return f; }} }} catch (e) {{ /* not \
+         f = files.item(i); if (f.name === u[0] && u[3].indexOf(f.id) < 0 && there(f)) return f; }} }} catch (e) {{ /* not \
          there yet */ }} return null; }}; const rows = UPS.map((u) => {{ const f = look(u); \
          return f ? {{ id: f.id, name: f.name, version: f.latestVersionNumber, revision: \
          f.versionNumber === f.latestVersionNumber && f.versionId ? app.version + '|' + \
@@ -254,7 +301,7 @@ fn settle_js(ups: &[&Upload]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::fusion_push::script_failure;
 
@@ -287,6 +334,7 @@ mod tests {
         Upload::New {
             name: name.into(),
             folder: "urn:f".into(),
+            known: Vec::new(),
         }
     }
 
@@ -364,8 +412,30 @@ mod tests {
         assert!(js.contains(r#"doc.save("datum: rebuilt")"#), "{js}");
     }
 
+    /// A Fusion that answers `scripts` scripts, each with `{ ok: true }` ([`answer`]).
+    pub(in crate::fusion_push) fn serve(
+        scripts: usize,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        fusion(vec![json!({ "ok": true }); scripts])
+    }
+
+    /// A Fusion whose scripts result in `results`, in turn.
+    fn fusion(results: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let mut replies = vec![
+            result(1, json!({})),
+            json!({}),
+            result(2, json!({ "tools": [{ "name": EXECUTE }] })),
+        ];
+        for (k, r) in results.into_iter().enumerate() {
+            let text = json!({ "success": true, "result": r }).to_string();
+            let content = json!({ "content": [{ "type": "text", "text": text }] });
+            replies.push(result(3 + k as u64, content));
+        }
+        answer(replies)
+    }
+
     /// A server that answers one request per connection with `replies` in turn; the requests.
-    fn serve(replies: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    fn answer(replies: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/mcp", l.local_addr().unwrap());
@@ -410,7 +480,7 @@ mod tests {
     #[test]
     fn a_local_push_talks_to_fusion_without_a_token() {
         let said = json!({ "success": true, "result": { "ok": true, "n": 7 } }).to_string();
-        let (url, t) = serve(vec![
+        let (url, t) = answer(vec![
             result(1, json!({})),
             json!({}),
             result(2, json!({ "tools": [{ "name": "fusion_mcp_execute" }] })),
@@ -437,18 +507,11 @@ mod tests {
     // no script waits inside Fusion; seam=the MCP transport; no_claim=Fusion's uploads.
     #[test]
     fn uploads_are_asked_for_until_they_are_there() {
-        let said = |rows: Value| {
-            let t = json!({ "success": true, "result": { "ok": true, "rows": rows } }).to_string();
-            json!({ "content": [{ "type": "text", "text": t }] })
-        };
         let row = |id: &str| json!({ "id": id, "name": "n", "version": 1, "revision": "r" });
-        let (url, t) = serve(vec![
-            result(1, json!({})),
-            json!({}),
-            result(2, json!({ "tools": [{ "name": "fusion_mcp_execute" }] })),
-            result(3, said(json!([row("urn:a"), null]))),
-            result(4, said(json!([null]))),
-            result(5, said(json!([row("urn:b")]))),
+        let (url, t) = fusion(vec![
+            json!({ "ok": true, "rows": [row("urn:a"), null] }),
+            json!({ "ok": true, "rows": [null] }),
+            json!({ "ok": true, "rows": [row("urn:b")] }),
         ]);
         let mut mcp = Mcp::open(true, url, String::new())
             .map_err(|e| e.0)
@@ -463,9 +526,38 @@ mod tests {
         assert!(seen.iter().all(|q| !q.contains("doEvents")));
     }
 
+    // Value: protects=a part whose reply was lost is found in its folder also while it uploads
+    // (not made twice), and a document saved beside one of the same name is not taken for that
+    // one; seam=the MCP transport; no_claim=Fusion's uploads.
+    #[test]
+    fn a_document_of_the_same_name_is_told_from_the_new_one() {
+        let (url, t) = fusion(vec![
+            json!({ "ok": true, "ids": ["C:/local/A.f3d"] }),
+            json!({ "ok": true, "ids": ["urn:old"] }),
+            json!({ "ok": true }),
+            json!({ "ok": true, "rows": [{ "id": "urn:new", "name": "A", "version": 1 }] }),
+        ]);
+        let mut mcp = Mcp::open(true, url, String::new())
+            .map_err(|e| e.0)
+            .unwrap();
+        let there = named(&mut mcp, "A", "urn:f").map_err(|e| e.0).unwrap();
+        assert_eq!(there, ["C:/local/A.f3d"]);
+        let up = save_as(&mut mcp, "A", "urn:f", "GUARD; ")
+            .map_err(|e| e.0)
+            .unwrap();
+        settle(&mut mcp, &[up]).map_err(|e| e.0).unwrap();
+        let seen = t.join().unwrap();
+        assert!(
+            seen[5].find("GUARD; ") < seen[5].find("saveAs("),
+            "{}",
+            seen[5]
+        );
+        assert!(seen[6].contains(r#"0, [\"urn:old\"]]"#), "{}", seen[6]);
+    }
+
     #[test]
     fn another_server_is_refused_before_a_script_is_sent() {
-        let (url, t) = serve(vec![
+        let (url, t) = answer(vec![
             result(1, json!({})),
             json!({}),
             result(2, json!({ "tools": [{ "name": "something" }] })),
