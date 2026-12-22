@@ -423,11 +423,10 @@ fn curved_solids_that_cross_are_never_apart() {
                 assert!(near(v), "{name}: {v} (want {shared})");
             }
             let both = b.compound(&[x, y]).expect("compound");
-            for pairs in [b.interference_within(both), b.volume_overlaps(both)] {
-                if let Ok(pairs) = pairs {
-                    let v: f64 = pairs.iter().map(|p| p.volume).sum();
-                    assert!(near(v), "{name}: {pairs:?} (want {shared})");
-                }
+            let within = [b.interference_within(both), b.volume_overlaps(both)];
+            for pairs in within.into_iter().flatten() {
+                let v: f64 = pairs.iter().map(|p| p.volume).sum();
+                assert!(near(v), "{name}: {pairs:?} (want {shared})");
             }
             let gap = b.separation(x, y).expect("separation");
             assert!(gap < 1e-7, "{name}: {gap}");

@@ -2052,6 +2052,17 @@ struct BooleanOperand {
     }
   }
 
+  // How many faces its solids have.
+  std::size_t size() const {
+    std::size_t faces = 0;
+    for (const Solid& s : solids) {
+      for (TopExp_Explorer ex(s.shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        ++faces;
+      }
+    }
+    return faces;
+  }
+
   bool meets(const Bnd_Box& box) const {
     for (const Solid& s : solids) {
       if (!s.box.IsOut(box)) {
@@ -2120,39 +2131,94 @@ struct BooleanOperand {
   // Where a line runs inside the solids: from one parameter to another.
   using Stretches = std::vector<std::pair<double, double>>;
 
-  // The stretches of `line`, which starts outside, inside the solids. False when a crossing says
-  // nothing: the line meets an edge or runs along a face.
-  bool along(const gp_Lin& line, Stretches& out) {
+  // The stretches of `line` inside the solids, between its parameters `from` and `to`. False when
+  // a crossing says nothing: the line meets an edge or runs along a face. A solid is entered from
+  // the end that has less in front of it; the walls beyond the other end are not asked.
+  bool along(const gp_Lin& line, double from, double to, Stretches& out) {
     for (Solid& s : solids) {
       if (s.box.IsOut(line)) {
         continue;
       }
-      std::vector<double> at;
+      std::vector<Wall*> between, before, after;
+      double cost_before = 0.0, cost_after = 0.0;
       for (Wall& w : walls_of(s)) {
-        if (w.box.IsOut(line)) {
+        double enter = 0.0, leave = 0.0;
+        if (!through(w.box, line, enter, leave)) {
           continue;
         }
-        IntCurvesFace_Intersector& crossing = crossing_of(w);
-        crossing.Perform(line, 0.0, RealLast());
-        if (!crossing.IsDone() || crossing.IsParallel()) {
-          return false;
+        if (leave < from) {
+          before.push_back(&w);
+          cost_before += w.cost;
+        } else if (enter > to) {
+          after.push_back(&w);
+          cost_after += w.cost;
+        } else {
+          between.push_back(&w);
         }
-        for (int i = 1; i <= crossing.NbPnt(); ++i) {
-          if (crossing.State(i) != TopAbs_IN || crossing.Transition(i) == IntCurveSurface_Tangent) {
+      }
+      const bool forward = cost_before <= cost_after;
+      if (between.empty() && (forward ? before : after).empty()) {
+        continue;
+      }
+      std::vector<double> at;
+      for (const std::vector<Wall*>& walls : {between, forward ? before : after}) {
+        for (Wall* w : walls) {
+          IntCurvesFace_Intersector& crossing = crossing_of(*w);
+          crossing.Perform(line, RealFirst(), RealLast());
+          if (!crossing.IsDone() || crossing.IsParallel()) {
             return false;
           }
-          at.push_back(crossing.WParameter(i));
+          for (int i = 1; i <= crossing.NbPnt(); ++i) {
+            if (crossing.State(i) != TopAbs_IN ||
+                crossing.Transition(i) == IntCurveSurface_Tangent) {
+              return false;
+            }
+            at.push_back(crossing.WParameter(i));
+          }
         }
       }
-      if (at.size() % 2 != 0) {
-        return false;
+      if ((forward ? after : before).empty() && at.size() % 2 != 0) {
+        return false;  // all walls asked, and one crossing not found
       }
       std::sort(at.begin(), at.end());
-      for (std::size_t i = 0; i < at.size(); i += 2) {
-        out.emplace_back(at[i], at[i + 1]);
+      // Between two crossings the line stays on one side; it comes from outside.
+      bool in = !forward && at.size() % 2 == 1;
+      double last = -HUGE_VAL;
+      at.push_back(HUGE_VAL);
+      for (const double next : at) {
+        const double begin = std::max(last, from), end = std::min(next, to);
+        if (in && begin < end) {
+          out.emplace_back(begin, end);
+        }
+        in = !in;
+        last = next;
       }
     }
     return true;
+  }
+
+  // Where `line` runs through `box`; false when it does not.
+  static bool through(const Bnd_Box& box, const gp_Lin& line, double& enter, double& leave) {
+    enter = -HUGE_VAL;
+    leave = HUGE_VAL;
+    if (box.IsVoid()) {
+      return false;
+    }
+    double q[6];
+    box.Get(q[0], q[1], q[2], q[3], q[4], q[5]);
+    for (int k = 0; k < 3; ++k) {
+      const double o = line.Location().Coord(k + 1), d = line.Direction().Coord(k + 1);
+      if (d == 0.0) {
+        if (o < q[k] || o > q[k + 3]) {
+          return false;
+        }
+        continue;
+      }
+      const double a = (q[k] - o) / d, b = (q[k + 3] - o) / d;
+      enter = std::max(enter, std::min(a, b));
+      leave = std::min(leave, std::max(a, b));
+    }
+    return enter <= leave;
   }
 
   static TopAbs_State side(Solid& s, const gp_Pnt& p) {
@@ -2440,13 +2506,13 @@ static bool curved_in(const TopoDS_Shape& s, const Bnd_Box& region) {
 // A straight line needs none of that. It enters and leaves a solid where it meets its faces, one
 // by one, and what lies inside both operands has to be what lies inside the common. LOOK_LINES
 // lines along each axis, spread evenly, run through the box that both operands reach into: those
-// across its shortest side find a difference about as wide as a fifth of the box, those along it a
+// across its shortest side find a difference about as wide as a quarter of the box, those along it a
 // thin wall that runs round it. The middle of the longest stretch that differs is the point to ask
 // about, and it counts only when it is `certain`. Flat faces cross in straight lines, which the
 // kernel does not lose: without a curved face there is nothing to look for.
 static bool contradicts_lines(const TopoDS_Shape& a, const TopoDS_Shape& b,
                               const TopoDS_Shape& common) {
-  constexpr int LOOK_LINES = 24;
+  constexpr int LOOK_LINES = 16;
   // Asking costs a hundred lines: a solid that leaves this many points open has no answer.
   constexpr int LOOK_POINTS = 16;
   Bnd_Box box_a, box_b;
@@ -2467,31 +2533,33 @@ static bool contradicts_lines(const TopoDS_Shape& a, const TopoDS_Shape& b,
   if (!curved_in(a, region) && !curved_in(b, region)) {
     return false;
   }
-  Bnd_Box both = box_a;
-  both.Add(box_b);
-  const double back = std::sqrt(both.SquareExtent()) + 1.0;  // from there both lie ahead
   std::array<BooleanOperand, 3> solids{
       BooleanOperand(a), BooleanOperand(b),
       BooleanOperand(common.IsNull() ? TopoDS_Shape(TopoDS_Compound()) : common)};
+  // Where one of them holds nothing the others need not be asked: the smaller one goes first.
+  const int one = solids[0].size() <= solids[1].size() ? 0 : 1, other = 1 - one;
   int asked = 0;
   for (int k = 0; k < 3 * LOOK_LINES && asked < LOOK_POINTS; ++k) {
     const int w = k % 3, u = (w + 1) % 3, v = (w + 2) % 3;
     // The R2 sequence: evenly spread, and in no step with a pattern of the part.
     const double fu = std::fmod(0.5 + 0.7548776662466927 * (k / 3 + 1), 1.0);
     const double fv = std::fmod(0.5 + 0.5698402909980532 * (k / 3 + 1), 1.0);
-    gp_XYZ through, turned;
-    through.SetCoord(w + 1, 0.5 * (lo[w] + hi[w]));
-    through.SetCoord(u + 1, lo[u] + fu * (hi[u] - lo[u]));
-    through.SetCoord(v + 1, lo[v] + fv * (hi[v] - lo[v]));
+    gp_XYZ middle, turned;
+    middle.SetCoord(w + 1, 0.5 * (lo[w] + hi[w]));
+    middle.SetCoord(u + 1, lo[u] + fu * (hi[u] - lo[u]));
+    middle.SetCoord(v + 1, lo[v] + fv * (hi[v] - lo[v]));
     // Turned a little off the axis, so that no line runs along a wall of a square part.
     turned.SetCoord(w + 1, 1.0);
     turned.SetCoord(u + 1, 0.0137);
     turned.SetCoord(v + 1, 0.0071);
-    const gp_Dir along(turned);
-    const gp_Lin line(gp_Pnt(through - along.XYZ() * back), along);
+    const gp_Lin line{gp_Pnt(middle), gp_Dir(turned)};
+    double from = 0.0, to = 0.0;
     std::array<BooleanOperand::Stretches, 3> inside;
-    if (!solids[0].along(line, inside[0]) || !solids[1].along(line, inside[1]) ||
-        !solids[2].along(line, inside[2])) {
+    if (!BooleanOperand::through(region, line, from, to) ||
+        !solids[one].along(line, from, to, inside[one]) ||
+        !solids[2].along(line, from, to, inside[2]) ||
+        (inside[one].empty() && inside[2].empty()) ||
+        !solids[other].along(line, from, to, inside[other])) {
       continue;
     }
     std::vector<double> ends;
@@ -2507,19 +2575,21 @@ static bool contradicts_lines(const TopoDS_Shape& a, const TopoDS_Shape& b,
     };
     // A shorter stretch has no point that is certain.
     double longest = 2.0 * BOOLEAN_SIDE_TOL, at = 0.0;
+    bool differs = false;
     for (std::size_t i = 1; i < ends.size(); ++i) {
       const double mid = 0.5 * (ends[i - 1] + ends[i]);
       if (ends[i] - ends[i - 1] > longest &&
           (held(0, mid) && held(1, mid)) != held(2, mid)) {
         longest = ends[i] - ends[i - 1];
         at = mid;
+        differs = true;
       }
     }
-    if (at == 0.0) {
+    if (!differs) {
       continue;
     }
     ++asked;
-    const gp_Pnt p(line.Location().XYZ() + along.XYZ() * at);
+    const gp_Pnt p(line.Location().XYZ() + line.Direction().XYZ() * at);
     const auto state = [](bool in) { return in ? TopAbs_IN : TopAbs_OUT; };
     if (solids[0].certain(p, state(held(0, at))) && solids[1].certain(p, state(held(1, at))) &&
         !solids[2].certain(p, state(held(0, at) && held(1, at)))) {
@@ -9656,8 +9726,8 @@ static double open_in_tolerances(const TopoDS_Shape& common, double own) {
 
 // The volume of the common of `sa` and `sb`, VERIFIED (B16): the faces are compared with the operands
 // (`require_faces`), so is what lies along lines through both (`contradicts_lines`: also a common
-// of nothing), one with a hundredth of its volume open (`open_in_tolerances`) is none, and a common
-// holding at least
+// of nothing), one with a hundredth of its volume open (`open_in_tolerances`; 0.001 mm³ is a
+// corner good to 0.06 mm) is none, and a common holding at least
 // half of the smaller operand — the whole-operand misclassification an exact boolean can
 // produce on touching B-spline faces — is checked against the point classifier before it
 // is believed. An inconsistent result is recomputed with a small fuzzy value (1e-5, then
@@ -9674,7 +9744,7 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, Com
     }
   }
   const auto fits = [&](const TopoDS_Shape& r, double volume) {
-    return open_in_tolerances(r, own) <= 0.01 * volume + 1e-6 && !contradicts_lines(sa, sb, r);
+    return open_in_tolerances(r, own) <= 0.01 * volume + 1e-3 && !contradicts_lines(sa, sb, r);
   };
   // A fuzzy boolean may move the walls of its result by the fuzzy value. A result thinner than a
   // shape may deviate from its own surface may be nothing at all: faces that coincide leave such
