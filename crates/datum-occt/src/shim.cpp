@@ -11667,12 +11667,86 @@ static bool bounds_volume(const EdgeBalance& b) {
 
 static bool bounds_volume(const TopoDS_Shape& faces) { return bounds_volume(edge_balance(faces)); }
 
+// The faces `on` around the edge `e`, which more than two of them share, in pairs that hold
+// material between them; none when they do not pair up. Bodies of one mesh that touch along an
+// edge (two blocks face to face) share it, and between each two of its faces there is either
+// material of one of them or none: going round the edge, a face with the material after it is
+// followed by the one with the material before it. (Bodies that overlap there have two of the
+// one kind in a row.)
+static std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>> material_pairs(
+    const TopoDS_Edge& e, const TopTools_ListOfShape& on) {
+  const BRepAdaptor_Curve curve(e);
+  if (curve.GetType() != GeomAbs_Line) {
+    return {};
+  }
+  const gp_Dir axis = curve.Line().Direction();
+  const gp_Ax2 round(gp_Pnt(), axis);
+  // Where each face leaves the edge, as an angle; `opens`: its material comes after it.
+  struct Side {
+    TopoDS_Shape face;
+    double angle;
+  };
+  std::vector<Side> opens, closes;
+  for (TopTools_ListIteratorOfListOfShape it(on); it.More(); it.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(it.Value());
+    const BRepAdaptor_Surface surface(face, Standard_False);
+    if (surface.GetType() != GeomAbs_Plane) {
+      return {};
+    }
+    const gp_Ax3 plane = surface.Plane().Position();
+    gp_Dir normal = plane.XDirection().Crossed(plane.YDirection());
+    if (face.Orientation() == TopAbs_REVERSED) {
+      normal.Reverse();
+    }
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+      if (!ex.Current().IsSame(e)) {
+        continue;
+      }
+      // The face lies to the left of its boundary, seen against its normal.
+      const bool forward = ex.Current().Orientation() == TopAbs_FORWARD;
+      const gp_Vec into = gp_Vec(normal).Crossed(gp_Vec(axis)) * (forward ? 1.0 : -1.0);
+      const double angle = std::atan2(into.Dot(gp_Vec(round.YDirection())),
+                                      into.Dot(gp_Vec(round.XDirection())));
+      (forward ? closes : opens).push_back({face, angle});
+    }
+  }
+  // Two faces less than this apart lie on one another (the corners of an STL are rounded).
+  constexpr double SAME = 1e-4;
+  std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>> pairs;
+  std::vector<char> taken(closes.size(), 0);
+  for (const Side& from : opens) {
+    std::size_t next = closes.size();
+    double least = HUGE_VAL;
+    for (std::size_t k = 0; k < closes.size(); ++k) {
+      double turn = std::fmod(closes[k].angle - from.angle + 4.0 * M_PI, 2.0 * M_PI);
+      if (turn < SAME) {
+        turn += 2.0 * M_PI;  // no material between them, so all around them
+      }
+      if (turn < least) {
+        least = turn;
+        next = k;
+      }
+    }
+    if (next == closes.size() || taken[next]) {
+      return {};
+    }
+    taken[next] = 1;
+    pairs.emplace_back(from.face, closes[next].face);
+  }
+  return pairs;
+}
+
 // The closed surfaces that the faces of the non-solid shapes `group` form (an imported STL: a
-// compound of triangle faces), split by their edges, each as a solid oriented to hold its
+// compound of triangle faces), split by their edges (where more than two faces share one, by
+// the material between them: `material_pairs`), each as a solid oriented to hold its
 // material inside: REVERSED when the surface itself faces inwards (a cavity). None, with `why`,
-// for an open or incoherently oriented surface (`bounds_volume`) or a non-manifold edge. None
+// for an open or incoherently oriented surface (`bounds_volume`), or for faces that no edge
+// tells apart. None
 // without `why` when `group` has no face (a wire, an edge, a vertex: no volume to share).
 static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const char*& why) {
+  static constexpr const char* INSEPARABLE =
+      "a surface with an edge that more than two of its faces share, and which of them belong "
+      "together is not clear (export the bodies apart from each other, or as STEP)";
   why = nullptr;
   TopTools_IndexedMapOfShape faces;
   TopExp::MapShapes(group, TopAbs_FACE, faces);
@@ -11694,15 +11768,23 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
     if (BRep_Tool::Degenerated(TopoDS::Edge(edge_faces.FindKey(e)))) {
       continue;
     }
+    const auto join = [&](const TopoDS_Shape& x, const TopoDS_Shape& y) {
+      const std::size_t i = static_cast<std::size_t>(faces.FindIndex(x) - 1);
+      const std::size_t j = static_cast<std::size_t>(faces.FindIndex(y) - 1);
+      parent[group_root(parent, j)] = group_root(parent, i);
+    };
     const TopTools_ListOfShape& on = edge_faces(e);
-    if (on.Extent() > 2) {
-      why = "a non-manifold surface (an edge shared by more than two faces)";
+    if (on.Extent() <= 2) {
+      join(on.First(), on.Last());
+      continue;
+    }
+    const auto pairs = material_pairs(TopoDS::Edge(edge_faces.FindKey(e)), on);
+    if (pairs.empty()) {
+      why = INSEPARABLE;
       return {};
     }
-    const std::size_t first = static_cast<std::size_t>(faces.FindIndex(on.First()) - 1);
-    for (TopTools_ListIteratorOfListOfShape it(on); it.More(); it.Next()) {
-      const std::size_t k = static_cast<std::size_t>(faces.FindIndex(it.Value()) - 1);
-      parent[group_root(parent, k)] = group_root(parent, first);
+    for (const auto& [x, y] : pairs) {
+      join(x, y);
     }
   }
   std::vector<std::vector<std::size_t>> surfaces;
@@ -11722,6 +11804,10 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
     builder.MakeShell(shell);
     for (std::size_t k : surface) {
       builder.Add(shell, faces(static_cast<Standard_Integer>(k + 1)));
+    }
+    if (!bounds_volume(shell)) {
+      why = INSEPARABLE;
+      return {};
     }
     shell.Closed(Standard_True);
     TopoDS_Solid solid;
@@ -11746,23 +11832,32 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
 static bool cavities_in_material(const std::vector<TopoDS_Shape>& surfaces) {
   const auto inwards = [&](std::size_t i) { return surfaces[i].Orientation() == TopAbs_REVERSED; };
   std::vector<std::shared_ptr<BoundaryIndex>> index;
+  std::vector<Bnd_Box> boxes;
   for (const TopoDS_Shape& s : surfaces) {
     index.push_back(boundary_index(s));
+    boxes.emplace_back();
+    BRepBndLib::Add(s, boxes.back());
+    boxes.back().Enlarge(1.0e-6);
   }
+  std::vector<int> around(surfaces.size(), 0);
   for (std::size_t i = 0; i < surfaces.size(); ++i) {
-    int around = 0;
-    for (std::size_t j = 0; j < surfaces.size(); ++j) {
-      if (i == j) {
+    for (std::size_t j = i + 1; j < surfaces.size(); ++j) {
+      if (boxes[i].IsOut(boxes[j])) {
         continue;
       }
       if (!boundaries_apart(surfaces[i], *index[i], surfaces[j], *index[j], 1.0e-6)) {
         return false;
       }
       if (holds_inside(surfaces[j], surfaces[i], index[j].get())) {
-        around += inwards(j) ? -1 : 1;
+        around[i] += inwards(j) ? -1 : 1;
+      }
+      if (holds_inside(surfaces[i], surfaces[j], index[i].get())) {
+        around[j] += inwards(i) ? -1 : 1;
       }
     }
-    if (around != (inwards(i) ? 1 : 0)) {
+  }
+  for (std::size_t i = 0; i < surfaces.size(); ++i) {
+    if (around[i] != (inwards(i) ? 1 : 0)) {
       return false;
     }
   }

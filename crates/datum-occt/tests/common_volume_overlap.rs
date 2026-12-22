@@ -247,13 +247,14 @@ fn mesh_of(b: &mut OcctBackend, name: &str, boxes: &[([f64; 3], [f64; 3], bool)]
     as_stl(b, name, any, |_| text)
 }
 
-// Value: protects=what the volume of a mesh counts twice is found among its own surfaces, and a mesh
-// whose volume adds up from no bodies is an error; fails_when=a mesh is taken for one body (two that
-// cross read their sum), the test for a surface inside another looks at one vertex only (a cross:
-// none of either lies in the other), a cavity counts as a body that overlaps, or a surface that faces
-// inwards outside any material lowers the volume unseen; why_new=`interference_within` names no pair
-// inside a mesh; seam=mesh_surfaces, cavities_in_material; no_claim=bodies of one mesh that share
-// edges (refused: how they join is not known)
+// Value: protects=what the volume of a mesh counts twice is found among its own surfaces, bodies that
+// touch along whole edges are told apart, and a mesh whose volume adds up from no bodies is an error;
+// fails_when=a mesh is taken for one body (two that cross read their sum), the test for a surface
+// inside another looks at one vertex only (a cross: none of either lies in the other), a cavity counts
+// as a body that overlaps, a surface that faces inwards outside any material lowers the volume unseen,
+// two blocks that stand face to face are refused, or two that overlap at an edge they share are paired
+// up; why_new=`interference_within` names no pair inside a mesh; seam=mesh_surfaces, material_pairs,
+// cavities_in_material; no_claim=bodies of one mesh that overlap and share an edge (refused)
 #[test]
 fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
     let mut b = OcctBackend::new();
@@ -281,6 +282,33 @@ fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
             "touch",
             vec![cube, ([10.0, 2.0, 2.0], [5.0; 3], false)],
             0.0,
+        ),
+        // The same triangles where they meet, or only the corners of an edge.
+        (
+            "face",
+            vec![cube, ([10.0, 0.0, 0.0], [5.0, 10.0, 10.0], false)],
+            0.0,
+        ),
+        (
+            "along",
+            vec![cube, ([10.0, 10.0, 0.0], [10.0; 3], false)],
+            0.0,
+        ),
+        (
+            "four",
+            [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]]
+                .map(|[x, y]| ([x, y, 0.0], [10.0; 3], false))
+                .to_vec(),
+            0.0,
+        ),
+        (
+            "face and half",
+            vec![
+                cube,
+                ([10.0, 0.0, 0.0], [10.0; 3], false),
+                ([15.0, 1.0, 1.0], [10.0; 3], false),
+            ],
+            405.0,
         ),
         (
             "half",
@@ -317,7 +345,7 @@ fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
         (
             "edge",
             vec![cube, ([0.0; 3], [10.0, 5.0, 10.0], false)],
-            "non-manifold",
+            "export the bodies apart",
         ),
     ] {
         refused(shared(&mut b, name, &boxes), why);

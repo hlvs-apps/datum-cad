@@ -532,9 +532,10 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 - **Measurable** — the compiler measures it like any solid: it is a valid operand of the
   obligation metrics (`clearance`/`interference`, §8.2) and of the DFM / discharge machinery, and
   its mate Ø is measured by `pocket_to_fit` (§8.1). An STL (triangle faces, no solid) is
-  measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, or with a
-  closed surface inside another, such as a cavity) makes `interference` / `clearance` wherever it
-  meets another body INDETERMINATE (exit `3`), never a pass.
+  measured as the solid its mesh bounds; a mesh that bounds none (open, with bodies that overlap at
+  an edge they share, or with a closed surface inside another, such as a cavity) makes
+  `interference` / `clearance` wherever it meets another body INDETERMINATE (exit `3`), never a
+  pass.
 - **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
   untouched and the *result* of the boolean is your own editable solid. An STL is a surface without a
   solid: a `cut` or `intersect` that meets it leaves the surface open, which is `E0417`. Bring a
