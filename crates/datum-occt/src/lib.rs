@@ -2488,7 +2488,10 @@ fn decode_overlaps(flat: &[f64]) -> GeometryResult<Vec<SolidOverlap>> {
     while i < flat.len() {
         let volume = next(&mut i)?;
         let error = next(&mut i)?;
-        let at = [next(&mut i)?, next(&mut i)?, next(&mut i)?];
+        let mut three =
+            || -> GeometryResult<[f64; 3]> { Ok([next(&mut i)?, next(&mut i)?, next(&mut i)?]) };
+        let (at, within) = (three()?, [three()?, three()?]);
+        let of = [next(&mut i)?, next(&mut i)?];
         let mut paths: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
         for p in &mut paths {
             let n = next(&mut i)? as usize;
@@ -2501,6 +2504,8 @@ fn decode_overlaps(flat: &[f64]) -> GeometryResult<Vec<SolidOverlap>> {
             volume,
             error,
             at,
+            within,
+            of,
             a,
             b,
         });

@@ -9622,6 +9622,8 @@ static bool common_is_consistent(const TopoDS_Shape& result, const TopoDS_Shape&
 struct CommonAt {
   gp_Pnt centre;
   double error = 0.0;
+  // A box that holds it: xmin, ymin, zmin, xmax, ymax, zmax.
+  std::array<double, 6> box{-HUGE_VAL, -HUGE_VAL, -HUGE_VAL, HUGE_VAL, HUGE_VAL, HUGE_VAL};
 };
 
 // How much material (mm³) is open in `common` because the kernel could not close it: around an
@@ -9688,6 +9690,10 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, Com
     about->error = volume <= 0.5 * area * BOOLEAN_SIDE_TOL
                        ? volume
                        : volume_integral(r).error + fuzzy * area + open_in_tolerances(r, own);
+    const std::shared_ptr<BoundaryIndex> index = boundary_index(r);
+    if (index->atoms.usable && !index->tree.nodes.empty()) {
+      about->box = index->tree.nodes[0].box;
+    }
   };
   TopoDS_Shape result;
   bool wrong = false;
@@ -10933,7 +10939,7 @@ rust::Vec<std::size_t> OcctCtx::compound_children(std::size_t h) {
 // Every pair of the pieces `ss` (by compound path) that share more than `least` mm³, over the
 // pairs whose boxes overlap, each common verified like `common_volume`. A piece without a solid
 // that meets another is an error. Flat: per pair [volume, how far it may be off, centre x, y, z,
-// |path a|, path a…, |path b|, path b…].
+// its box (`CommonAt::box`), the volumes of the two, |path a|, path a…, |path b|, path b…].
 static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const char* what,
                                        double least) {
   std::vector<std::shared_ptr<BoundaryIndex>> index(ss.size());
@@ -10965,6 +10971,12 @@ static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const c
       }
       for (const double x : {v, at.error, at.centre.X(), at.centre.Y(), at.centre.Z()}) {
         out.push_back(x);
+      }
+      for (const double x : at.box) {
+        out.push_back(x);
+      }
+      for (const PathSolid* p : {&ss[i], &ss[j]}) {
+        out.push_back(std::fabs(operand_mass(facts.get(), p->solid)));
       }
       for (const PathSolid* p : {&ss[i], &ss[j]}) {
         out.push_back(static_cast<double>(p->path.size()));

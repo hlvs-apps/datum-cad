@@ -2123,7 +2123,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³), what the solids of one part share counted once; an assembly sums its parts — same restriction as `clearance` (`E0313`) |
-| `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one) — `E0313` outside an obligation |
+| `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one), what the solids of one part share counted once (below) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
 | `spring_force(site)` | `(SpringSite)` | `Force` | axial force at the applicable emitted poses, inside `obligation` (§9.6) |
 | `wire_tensile_strength(wire, d)` | `(Material, Length)` | `Stress` | tabulated tensile minimum for round spring wire (§9.6) |
@@ -2147,18 +2147,29 @@ obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 
 
 A sum of separate parts is one `assembly(...)` of them: each keeps its whole volume. To these
 metrics a `union(...)` is ONE part, and so is an import or a pattern: where its solids overlap, what
-they share counts once, as if they were fused, and the report names the pairs. (Members that
-connectors place stand where the emitted deliverables put them.) What each two solids share says
-that exactly unless three of them overlap in one place, two of different materials do, or two
-overlap by less than 0.001 mm; the volume then lies between two bounds, both reported, and an
-obligation that they do not decide is INDETERMINATE — `fuse` the solids to measure it. Without the
-kernel (the dependency-free stub) every such obligation is INDETERMINATE (exit `3`), never a number;
-so is one on an import that encloses no volume to add up: with an open surface (a sheet, a mesh with
-a hole), or a mesh with an edge shared by more than two faces or a surface that faces inwards and is
-no cavity. The determinism band is RELATIVE (one part in a million of the threshold). The mass is
-that of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it
-only an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named
-in the report), never a pass on an overstated value. Masses report in grams, weights in N.
+they share counts once, as if they were fused, and the report names the pairs. Members that
+connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
+does, as the measured part itself places them; where two deliverables place them differently, both
+count. What each two solids share says what they hold together exactly, unless three of them
+may overlap in one place, two of different materials overlap, or two overlap by less than 0.001 mm.
+Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
+INDETERMINATE — `fuse` the solids to measure it.
+
+Without the kernel (the dependency-free stub) every such obligation is INDETERMINATE (exit `3`),
+never a number; so is one on
+
+- solids whose shared volume the kernel gets wrong, which curved solids nearly in one place or two
+  rings above each other can make it do: what it returns is held against the solids along lines
+  through both (as for `interference` and the collision checks);
+- an import with an open surface (a sheet, a mesh with a hole), which encloses no volume;
+- a mesh with a surface that faces inwards and is no cavity, or whose bodies overlap at an edge they
+  share (bodies that only touch there are told apart): export them apart, or as STEP.
+
+A mesh whose ONE surface passes through itself is not noticed: where it does, its volume counts
+twice. The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
+of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only
+an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in the
+report), never a pass on an overstated value. Masses report in grams, weights in N.
 
 ### 8.3 Sub-shape tag catalog (Pillar 2)
 

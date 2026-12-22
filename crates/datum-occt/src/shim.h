@@ -574,7 +574,7 @@ struct OcctCtx {
   // Assembly.
   std::size_t compound(rust::Slice<const std::size_t> parts);
   // `interference(x)`: every pair of distinct solids of `h` that share volume (flat: per
-  // pair volume, its error, centre, the two compound paths).
+  // pair volume, its error, centre, box, the volumes of the two, their compound paths).
   rust::Vec<double> interference_within(std::size_t h);
   // The same over all that `volume` of `h` adds up: however little a pair shares, and the
   // surfaces of one mesh too.

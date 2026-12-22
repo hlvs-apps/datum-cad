@@ -2295,13 +2295,17 @@ pub enum Metric {
     /// the design, over every interface of an ASSEMBLY load case (contact model; a tied
     /// interface never opens). Single-part like [`Metric::SafetyFactor`].
     JointGap(FemCaseId),
-    /// `volume(part)` (B14) — the exact kernel volume (mm³) of the part, or the SUM over
-    /// an assembly's leaf members ([`crate::geom::GeometryBackend::volume`], each member
-    /// lowered on its own). A single-part predicate: `a` and `b` are both the part.
+    /// `volume(part)` (B14) — the exact kernel volume (mm³) of the part: the sum over its
+    /// leaf members ([`crate::geom::GeometryBackend::volume`], each lowered on its own), less
+    /// what the solids of ONE part share, which counts once
+    /// ([`crate::geom::GeometryBackend::volume_overlaps`]). The members of a `union` are one
+    /// part, those of an `assembly` are parts of their own. A range where that is not known
+    /// exactly (LANGUAGE.md §8.2). A single-part predicate: `a` and `b` are both the part.
     Volume,
     /// `mass(part)` (B14) — Σ density × volume (t) over the part's leaf members, each with
-    /// its RESOLVED material (none is `E0709`). The SOLID mass: an upper bound for an FDM
-    /// part printed with sparse infill. Single-part, like [`Metric::Volume`].
+    /// its RESOLVED material (none is `E0709`), what they share counted once as in
+    /// [`Metric::Volume`] (by the lightest and the heaviest material there). The SOLID mass:
+    /// an upper bound for an FDM part printed with sparse infill. Single-part.
     Mass,
     /// `weight(part)` (B14) — the mass times standard gravity
     /// ([`crate::units::STANDARD_GRAVITY`]), in N. Single-part, like [`Metric::Volume`].

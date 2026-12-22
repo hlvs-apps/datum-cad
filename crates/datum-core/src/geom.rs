@@ -6611,6 +6611,10 @@ pub struct SolidOverlap {
     pub error: f64,
     /// The common's centre of mass (mm).
     pub at: [f64; 3],
+    /// A box that holds the common: its least and its greatest corner (mm).
+    pub within: [[f64; 3]; 2],
+    /// The volumes of the two solids by themselves (mm³).
+    pub of: [f64; 2],
     /// The first solid's compound path (child indices from the measured shape).
     pub a: Vec<u32>,
     /// The second solid's compound path.
@@ -6719,7 +6723,7 @@ pub fn member_transforms(
 
 /// Member placements for one assembly graph. A union can be scoped to its deliverable,
 /// while a fuse always uses the design's graph. Nested operations share these poses.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct MemberTransforms(std::collections::BTreeMap<ShapeId, crate::assembly::Transform>);
 
 impl MemberTransforms {
@@ -6731,6 +6735,30 @@ impl MemberTransforms {
         };
         let solved = crate::assembly::solve(design, &graph);
         Self::from_solve(&graph, &solved)
+    }
+
+    /// Where the lowering of the deliverable `root` puts the members of its unions, or what it
+    /// fails with when it cannot place them.
+    pub(crate) fn of_unions(design: &Design, root: Option<ShapeId>) -> Result<Self, Diagnostic> {
+        let graph = union_assembly_graph(design, root);
+        // A gear train the closed-form solver cannot place (3+ meshing gears — the
+        // IR carries no mesh bearing angle) is REJECTED here rather than built with
+        // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
+        let train_diags = crate::assembly::gear_train_diagnostics(design, &graph);
+        if let Some(first) = train_diags.into_iter().next() {
+            return Err(first);
+        }
+        let solved = crate::assembly::solve(design, &graph);
+        // A located mate that cannot be derived (E0364) or a redundant located
+        // connector whose frames do not line up (E0365) is rejected rather than built
+        // with a silently-wrong pose.
+        if let Some(first) = crate::assembly::frame_diagnostics(design, &graph, &solved)
+            .into_iter()
+            .next()
+        {
+            return Err(first);
+        }
+        Ok(Self::from_solve(&graph, &solved))
     }
 
     fn from_solve(
@@ -9869,34 +9897,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             );
         }
 
-        // Build + solve the assembly graph ONCE. The graph's members are the union
-        // inputs in order, so member index == position in `shape.inputs`.
+        // Build + solve the assembly graph ONCE.
         if self.union_poses.is_none() {
-            let scoped_root = scoped_union_root(self.design, self.root);
-            let graph = match scoped_root {
-                Some(root) => crate::assembly::build_graph_for(self.design, root),
-                None => crate::assembly::build_graph(self.design),
-            };
-            // A gear train the closed-form solver cannot place (3+ meshing gears — the
-            // IR carries no mesh bearing angle) is REJECTED here rather than built with
-            // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
-            let train_diags = crate::assembly::gear_train_diagnostics(self.design, &graph);
-            if let Some(first) = train_diags.into_iter().next() {
-                return Err(first);
-            }
-            let solved = crate::assembly::solve(self.design, &graph);
-            // A located mate that cannot be derived (E0364) or a redundant located
-            // connector whose frames do not line up (E0365) is rejected rather than built
-            // with a silently-wrong pose.
-            if let Some(first) = crate::assembly::frame_diagnostics(self.design, &graph, &solved)
-                .into_iter()
-                .next()
-            {
-                return Err(first);
-            }
-
-            self.union_poses = Some(MemberTransforms::from_solve(&graph, &solved));
-            self.union_uses_fuse_graph = scoped_root.is_none();
+            self.union_poses = Some(MemberTransforms::of_unions(self.design, self.root)?);
+            self.union_uses_fuse_graph = scoped_union_root(self.design, self.root).is_none();
         }
         let poses: Vec<_> = shape
             .inputs
