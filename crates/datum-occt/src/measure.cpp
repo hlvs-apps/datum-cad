@@ -78,8 +78,8 @@ struct Sum {
 constexpr double AGREE = 1e-12;
 // A piece is halved at most this often.
 constexpr int DEPTH = 6;
-// The points one shape may be evaluated at: 100 times what the largest solid of the examples (a
-// gear with 854 faces) takes. A shape that needs more is not integrated here.
+// The points one shape may be evaluated at: 90 times what the dearest solid of the examples (the
+// track of `path_rail_drive`) takes, some 10 s. A shape that needs more is not integrated here.
 constexpr long POINTS = 200000000;
 
 // `f` over [lo, hi].
