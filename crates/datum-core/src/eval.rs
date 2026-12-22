@@ -13254,7 +13254,7 @@ impl<'a> Evaluator<'a> {
         argv: &[(Value, Span)],
         span: Span,
     ) -> EvalOut<Value> {
-        use crate::path_frame::{rack_layout, RackError, RackSpec};
+        use crate::path_frame::{rack_layout, Closing, RackError, RackSpec};
         use crate::units::Dimension as D;
         let path = self.arg_path(name, argv, 0, span)?;
         let module = self.arg_number(name, argv, 1, span)?.value;
@@ -13350,12 +13350,18 @@ impl<'a> Evaluator<'a> {
             &mut self.design,
             layout.band.iter().map(|&(x, y)| (len(x), len(y))).collect(),
         );
-        let band_path = self.add_stretch(
-            base,
-            &whole,
-            offset + layout.band_from,
-            offset + layout.band_to,
-        );
+        // Closed on itself, the band has no ends: the section once round the closed path.
+        let ring = matches!(layout.closing, Some(Closing::Ring));
+        let band_path = if ring {
+            path
+        } else {
+            self.add_stretch(
+                base,
+                &whole,
+                offset + layout.band_from,
+                offset + layout.band_to,
+            )
+        };
         let band = geom_stub::sweep(&mut self.design, band_profile, band_path, span);
         let axis = geom_stub::datum_z(&mut self.design, span);
         let (z0, z1) = layout.gap_z;
@@ -13367,17 +13373,20 @@ impl<'a> Evaluator<'a> {
         };
         let whole_gap = prism(self, &layout.gap_outline);
         let mut gaps: Vec<ShapeId> = Vec::with_capacity(layout.gaps.len());
-        // Where the rack closes on itself its first and last gap are one: each cuts its half,
-        // the last after the others (united they would share all but the same planes).
+        // Where the rack closes on itself its first and last gap are one: cut once from a whole
+        // ring, else each cuts its half, the last after the others (united they would share all
+        // but the same planes).
         let mut last = None;
         for (k, frame) in layout.gaps.iter().enumerate() {
-            match layout.closing {
-                Some([first, _]) if k == 0 => {
-                    let half = prism(self, &first);
+            let is_last = k + 1 == layout.gaps.len();
+            match &layout.closing {
+                Some(Closing::Ring) if is_last => {}
+                Some(Closing::Halves([first, _])) if k == 0 => {
+                    let half = prism(self, first);
                     gaps.push(self.place_in_frame(half, frame, span));
                 }
-                Some([_, end]) if k + 1 == layout.gaps.len() => {
-                    let half = prism(self, &end);
+                Some(Closing::Halves([_, end])) if is_last => {
+                    let half = prism(self, end);
                     last = Some(self.place_in_frame(half, frame, span));
                 }
                 _ => gaps.push(self.place_in_frame(whole_gap, frame, span)),

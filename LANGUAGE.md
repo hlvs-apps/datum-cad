@@ -1873,8 +1873,9 @@ holds); see the tag catalog in §8.3.
     the middle of the gap before the first tooth to the middle of the gap after the last (an open
     path's end cuts it short; that end gap is carried straight on) — and every tooth GAP cut
     from it in ONE boolean (disjoint gap prisms reaching past the tip line and both width faces,
-    so no face is coplanar; where a rack all round a loop closes on itself, its first and last gap
-    are one, and each cuts its own half of it). Fuse the band into a wall it sits in. A point path (or a `sub_path`
+    so no face is coplanar; a rack all round a loop that closes within 0.001 mm is one ring, its
+    first and last gap the same; one that closes with more room keeps its band's two ends in that
+    gap, and each end gap cuts its own side of it). Fuse the band into a wall it sits in. A point path (or a `sub_path`
     of one) only (`E0520`); a bad module, pressure angle (`0° … 32.1°`), width, direction or
     backing is `E0523`; a curve too tight for the tooth form — two gaps leaving less than
     `0.1 · module` of tooth between them, or the band reaching past a bend's centre — is
@@ -3399,15 +3400,15 @@ pose). Proven on the assembled pose (`datum check`): the gear's axis lies along 
 width, on its pivot's axis, its centre at the pitch point's `s` — each within 0.001 mm, an angle
 by what it moves at the gear's farthest point — and `r` (plus at most half a
 module of backlash offset; closer only as far as the rack's own `backlash` keeps the flanks
-apart) from the pitch line along the teeth's direction, its face over the
+apart, and at most a quarter of the module) from the pitch line along the teeth's direction, its face over the
 rack's (`E0526`); over the `rail_along`'s whole range the pinion stays on the rack's teeth, at
 most half a tooth pitch past its first and last tooth,
 and the `rail_along` and the `pivot` are in one emitted assembly (both `E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
 within the backlash the centre offset and the rack's own `backlash` leave, else `E0527` (a tooth on a tooth), naming the turn
 that fixes it. On a closed path the rack's teeth are read in the rack's own lap, which may cross
 the path's seam. A rack all round the loop closes with its last tooth a pitch before its first:
-size the loop so its pitch line rolls a whole number of pitches a lap (a little more, never
-less), and the rack holds any number of laps. Whatever it closes short by shifts its teeth by
+size the loop so its pitch line rolls a whole number of pitches a lap (within 0.001 mm the rack is
+one ring; a little more is a wider last gap). Whatever the lap is off by shifts the rack's teeth by
 that much against the pinion's every lap, so the range may cross the closure only as often as
 the shift stays within the backlash (`E0526`). Model the pinion at the carriage's home with a gap facing the rack at a tooth
 station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1)[k]` and turn the

@@ -4260,7 +4260,8 @@ band swept `z` further along; where the path's frame turns over `z` (a curve, a 
 with a fixed `up`) that band stands off the gaps set in the frame at their stations — a gap off
 it along the teeth or across the face width, or turned from it, by more than three quarters of
 what the gaps reach past it would cut a shallow pocket or nothing. The message names the `s`
-and how far off it is. **Fix:** keep `z = 0` (put the carriage's reference station at the
+and how far off it is. So does a band that ends outside the rack's first or last gap (a pitch
+point far off the path as well): it would cut the end tooth short. **Fix:** keep `z = 0` (put the carriage's reference station at the
 pinion's pitch point), or keep the offset rack to straight stretches.
 
 ### E0525 — a `rail_along` carriage is not on its path, or its range leaves the path
@@ -4289,8 +4290,9 @@ carriage travels); the gear's axis lies along the rack's face width, on its pivo
 centre at the pitch point's `s` along the path — each within 0.001 mm, an angle counted by how far
 it moves the gear's farthest point (the tip circle over the face width: 0.008° on a 6 mm tip
 radius, 4 mm wide) — and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
-within ± half a module (an outward offset is backlash, an inward one takes `2 · offset · tan α`
-of the rack's own: `the pinion is pressed into the rack` once the flanks overlap); its face
+at most half a module outward (that is backlash) or a quarter of the module inward (the room
+between tips and roots), an inward offset taking `2 · offset · tan α` of the rack's own backlash:
+`the pinion is pressed into the rack` past either; its face
 overlaps the rack's. Over the
 `rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
 stays on the rack's teeth, within half a tooth pitch (π·m/2) of its first and last tooth, measured

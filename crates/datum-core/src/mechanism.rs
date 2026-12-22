@@ -1564,7 +1564,7 @@ pub(crate) fn split_drive_diagnostics(
 /// `solved` ([`crate::path_rail::drive_geometry`]): `E0526` when the pinion is not on the
 /// rack's pitch line (its axis across the rack, on its pivot's axis, its centre at the pitch
 /// point's `s`, each within [`ON_RACK_MM`] at the pinion's size; its centre the pitch radius
-/// (± half a module, its flanks clear of the rack's) from the pitch line, its face over
+/// (+ half a module at most, − a quarter, its flanks clear of the rack's) from the pitch line, its face over
 /// the rack's) or the carriage's range takes it off the rack's teeth
 /// ([`crate::path_rail::RackDrive::off_teeth`]), `E0527` when its teeth do not mesh the
 /// rack's in phase (a tooth further off the middle of its gap than the backlash its centre
@@ -1649,12 +1649,25 @@ pub fn rack_drive_diagnostics(
             out.push(bad(format!(
                 "the pinion's pitch circle (radius {r:.4}mm = module · teeth / 2) is {:.4}mm \
                  {} the rack's pitch line at s = {:.4}mm: its centre must sit the pitch radius \
-                 from the pitch line along the teeth's direction (dx, dy), plus at most ±{:.4}mm \
+                 from the pitch line along the teeth's direction (dx, dy), plus at most {:.4}mm \
                  (half a module) of backlash offset",
                 g.offset.abs(),
                 if g.offset > 0.0 { "clear of" } else { "into" },
                 g.s,
                 0.5 * m
+            )));
+            continue;
+        }
+        // A tooth reaches a module past the pitch line, a gap a quarter of one further.
+        if -g.offset > 0.25 * m + ON_RACK_MM {
+            out.push(bad(format!(
+                "the pinion is pressed into the rack at s = {:.4}mm: its pitch circle reaches \
+                 {:.4}mm past the rack's pitch line, more than the {:.4}mm (a quarter of the \
+                 module) between the tips and the roots, so its teeth would cut into the rack's \
+                 root whatever the backlash — move its centre away from the rack",
+                g.s,
+                -g.offset,
+                0.25 * m
             )));
             continue;
         }

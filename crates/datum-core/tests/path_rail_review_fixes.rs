@@ -342,6 +342,13 @@ fn a_pinion_pressed_into_the_rack_past_its_backlash_is_e0526() {
         d.message
     );
     accepted(&pressed("5.0mm, 95.0mm, 3.0mm, 0.1mm"));
+    // However much backlash: 0.3 mm in, a module-1 tooth stands in the rack's root.
+    let deep = |x: &str| {
+        machine("5.0mm, 95.0mm, 3.0mm, 0.5mm", "20.0mm, 80.0mm", WHOLE).replace("2.75mm", x)
+    };
+    accepted(&deep("3.2mm"));
+    let d = rejected_at(&deep("3.3mm"), "E0526", "rack_drive(rack, pinion)");
+    assert!(d.message.contains("into the rack's root"), "{}", d.message);
 }
 
 /// The machine on a level RING of radius `R`: the path counter-clockwise from +X, `up` +Z, the
@@ -423,6 +430,8 @@ fn a_rack_all_round_a_loop_holds_the_laps_its_backlash_covers() {
     let on = |r: &str, rack: &str, range: &str| ring(r, "0mm", rack, "8", range, "18deg");
     let (round, short) = ("0mm, lap - 1mm, 3mm, 0.1mm", "0mm, lap - 5mm, 3mm, 0.1mm");
     accepted(&on("58.008mm", round, "10mm, lap + 20mm"));
+    // The ring sized for exactly 100 teeth (its spline 2.5e-5 mm short of them).
+    accepted(&on("58mm", round, "10mm, 3 * lap"));
     let refused = |src: &str, why: &str| {
         let d = rejected_at(src, "E0526", "rack_drive(rack, pinion)");
         assert!(d.message.contains(why), "{}", d.message);
