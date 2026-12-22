@@ -1061,12 +1061,21 @@ The generated scripts are the same. What differs, measured with Fusion 2707.1.38
 - It is the user's own Fusion: it is never stopped or replaced, and a document with someone's
   unsaved changes is refused, never closed (§14.5) — also one that somebody changes while the
   push runs. You can look at other documents meanwhile: every step first makes ITS document the
-  active one (a new one by the mark `datum` / `run` it carries until it is saved) and stops when
+  active one (a new one by the mark `datum` / `run` it gets as it is made) and stops when
   that is not open any more. A push that fails closes what it left unfinished: designs this very
   run made and never saved, and its own changed copies of saved documents.
+- **A part can lose its link to the parameters document.** Opened while that document is open
+  in the session and then saved, a part that was not saved again since its build keeps its
+  derived parameters, but its derive feature says `reference not found` from then on: no update
+  reaches it any more, and Fusion says nothing (measured with a part of three boxes, eight
+  orders of opening, building and saving). The part opened FIRST keeps the link, also when the
+  parameters document is opened after it. So an edit in place (§14.3), whose scratch build holds
+  the parameters document open, opens the part before it; a resumed rebuild closes the
+  parameters document first; and a part whose link is lost already is rebuilt, which derives
+  anew. Right after opening, `documentReferences` is empty also for a part whose link is whole.
 - A part whose save went through but whose reply was lost is found in its folder, not made a
   second time. The parameter checks wait for the upload of what a step saved before the next one
-  reads it.
+  reads it, and every step closes what it opens in a call of its own first.
 
 **What a change costs.** Every call that changes a design takes longer the larger the design
 is: a dimension 5–9 ms in an empty document, 65–100 ms at 240 timeline items (rolled-back ones

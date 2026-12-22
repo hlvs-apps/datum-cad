@@ -863,12 +863,6 @@ pub fn parameter_check_scripts(
     let open = format!(
         "function openDoc(name: string) {{\n\
          \x20 const app = adsk.core.Application.get();\n\
-         \x20 const mine = (x: any) => x.dataFile && x.dataFile.name === name;\n\
-         \x20 for (let i = 0; i < app.documents.count; i++) {{ const x = app.documents.item(i); if \
-         (mine(x) && x.isModified && !datumLeftover(x)) throw new Error('{unsaved}`' + name + '` \
-         has unsaved changes in Fusion — save or close it, then run the same command again'); }}\n\
-         \x20 for (let i = app.documents.count - 1; i >= 0; i--) {{ if (i >= app.documents.count) \
-         continue; const x = app.documents.item(i); if (mine(x)) x.close(false); }}\n\
          \x20 let file: any = null;\n\
          \x20 for (const fid of '{FOLDER_MARK}'.split(' ')) {{\n\
          \x20   const folder = app.data.findFolderById(fid);\n\
@@ -877,6 +871,12 @@ pub fn parameter_check_scripts(
          folder.dataFiles.item(i); if (f.name === name && f.fileExtension === 'f3d') file = f; }}\n\
          \x20 }}\n\
          \x20 if (!file) throw new Error('no document ' + name + ' in the target folder');\n\
+         \x20 const mine = (x: any) => x.dataFile && x.dataFile.id === file.id;\n\
+         \x20 for (let i = 0; i < app.documents.count; i++) {{ const x = app.documents.item(i); if \
+         (mine(x) && x.isModified && !datumLeftover(x)) throw new Error('{unsaved}`' + name + '` \
+         has unsaved changes in Fusion — save or close it, then run the same command again'); }}\n\
+         \x20 for (let i = app.documents.count - 1; i >= 0; i--) {{ if (i >= app.documents.count) \
+         continue; const x = app.documents.item(i); if (mine(x)) x.close(false); }}\n\
          \x20 const doc = app.documents.open(file, true);\n\
          \x20 if (!doc) throw new Error('cannot open ' + name);\n\
          \x20 doc.activate();\n\

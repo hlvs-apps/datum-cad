@@ -162,13 +162,14 @@ fn save_as_js(doc: &str, name: &str, folder: &str) -> String {
     )
 }
 
-/// The ids of the documents `name` in folder `folder` (an id), one Fusion still uploads (its
+/// The ids of the designs `name` in folder `folder` (an id), one Fusion still uploads (its
 /// id is a local path then) among them.
 pub(super) fn named(mcp: &mut Mcp, name: &str, folder: &str) -> Result<Vec<String>, PushError> {
     let js = format!(
         "function run() {{ const app = adsk.core.Application.get(); const files = \
          app.data.findFolderById({folder})!.dataFiles; const ids: string[] = []; for (let i = 0; i \
-         < files.count; i++) {{ const f = files.item(i); if (f.name === {name}) ids.push(f.id); }} \
+         < files.count; i++) {{ const f = files.item(i); if (f.name === {name} && (f.fileExtension === 'f3d' || \
+         f.id.indexOf('urn:') !== 0)) ids.push(f.id); }} \
          adsk.result = JSON.stringify({{ ok: true, ids }}); }} run();",
         folder = js_str(folder),
         name = js_str(name),
@@ -191,9 +192,7 @@ pub(super) fn save_as(
 ) -> Result<Upload, PushError> {
     let known = named(mcp, name, folder)?;
     let code = format!(
-        "{ours}function run() {{ const app = adsk.core.Application.get(); const d: any = \
-         app.activeDocument.products.itemByProductType('DesignProductType'); const a = d ? \
-         d.attributes.itemByName('datum', 'run') : null; if (a) a.deleteMe(); if (!{call}) throw \
+        "{ours}function run() {{ const app = adsk.core.Application.get(); if (!{call}) throw \
          new Error('{NOT_SAVED}'); adsk.result = JSON.stringify({{ ok: true }}); }} run();",
         call = save_as_js("app.activeDocument", name, folder)
     );
@@ -290,7 +289,8 @@ fn settle_js(ups: &[&Upload]) -> String {
          f.isComplete && f.id.indexOf('urn:') === 0 && f.latestVersionNumber > u[2]; if (!u[0]) \
          {{ const f = app.data.findFileById(u[1]); return there(f) ? f : null; }} const files = \
          app.data.findFolderById(u[1])!.dataFiles; for (let i = 0; i < files.count; i++) {{ const \
-         f = files.item(i); if (f.name === u[0] && u[3].indexOf(f.id) < 0 && there(f)) return f; }} }} catch (e) {{ /* not \
+         f = files.item(i); if (f.name === u[0] && u[3].indexOf(f.id) < 0 && \
+         f.fileExtension === 'f3d' && there(f)) return f; }} }} catch (e) {{ /* not \
          there yet */ }} return null; }}; const rows = UPS.map((u) => {{ const f = look(u); \
          return f ? {{ id: f.id, name: f.name, version: f.latestVersionNumber, revision: \
          f.versionNumber === f.latestVersionNumber && f.versionId ? app.version + '|' + \
@@ -420,7 +420,9 @@ pub(super) mod tests {
     }
 
     /// A Fusion whose scripts result in `results`, in turn.
-    fn fusion(results: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    pub(in crate::fusion_push) fn fusion(
+        results: Vec<Value>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let mut replies = vec![
             result(1, json!({})),
             json!({}),

@@ -865,6 +865,7 @@ pub fn part_update_script(
          \x20 const opened = app.documents.open(file, true);\n\
          \x20 if (!opened) throw new Error('cannot open ' + file.name);\n\
          \x20 opened.activate();\n\
+         \x20 datumWork(opened);\n\
          \x20 opened.updateAllReferences();\n\
          \x20 // the update may reload the document: take it (and its design) again\n\
          \x20 const doc = app.activeDocument;\n\
@@ -1072,6 +1073,7 @@ pub fn part_edit_script(
          \x20 const opened = app.documents.open(file, true);\n\
          \x20 if (!opened) throw new Error('cannot open ' + file.name);\n\
          \x20 opened.activate();\n\
+         \x20 datumWork(opened);\n\
          \x20 opened.updateAllReferences();\n\
          \x20 const doc = app.activeDocument;\n\
          \x20 datumWork(doc);\n\
