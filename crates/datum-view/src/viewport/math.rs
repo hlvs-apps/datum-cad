@@ -159,6 +159,10 @@ impl Aabb {
         self.min[0] > self.max[0]
     }
 
+    pub fn holds(&self, p: Vec3) -> bool {
+        (0..3).all(|k| f64::from(self.min[k]) <= p[k] && p[k] <= f64::from(self.max[k]))
+    }
+
     pub fn grow(&mut self, p: [f32; 3]) {
         for k in 0..3 {
             self.min[k] = self.min[k].min(p[k]);

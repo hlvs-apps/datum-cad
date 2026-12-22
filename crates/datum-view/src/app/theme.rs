@@ -71,6 +71,56 @@ pub fn tokens(ui: &egui::Ui) -> &'static Tokens {
     })
 }
 
+fn fingers_id() -> egui::Id {
+    egui::Id::unique("fingers use the window")
+}
+
+/// Whether the window is used with fingers. Kept with egui, so that whatever draws a control or
+/// names a gesture finds it.
+pub fn fingers(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(fingers_id())).unwrap_or(false)
+}
+
+/// Make everything one can touch as large as a fingertip, or as small as a pointer needs it.
+pub fn set_fingers(ctx: &egui::Context, on: bool) {
+    if fingers(ctx) == on {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(fingers_id(), on));
+    // A finger neither comes down twice in one place nor rests quite still.
+    let usual = egui::Options::default().input_options.max_click_dist;
+    ctx.options_mut(|o| o.input_options.max_click_dist = if on { 14.0 } else { usual });
+    for theme in [Theme::Dark, Theme::Light] {
+        ctx.style_mut_of(theme, |s| {
+            // Also what `style` leaves as it is.
+            s.spacing = Default::default();
+            s.interaction = Default::default();
+            style(s, tokens_of(theme));
+            if on {
+                for_fingers(s);
+            }
+        });
+    }
+}
+
+/// Small beside a pointer, and as large as any other under a finger.
+pub fn small_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    if fingers(ui.ctx()) {
+        ui.button(text)
+    } else {
+        ui.small_button(text)
+    }
+}
+
+/// As high as what stands in a line of text, and under a finger a little higher.
+pub fn in_line(ui: &egui::Ui, high: f32) -> f32 {
+    if fingers(ui.ctx()) {
+        high.max(32.0)
+    } else {
+        high
+    }
+}
+
 pub fn install(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     // Hack knows the arrows, dots and Greek letters the text font lacks.
@@ -153,6 +203,23 @@ fn style(s: &mut egui::Style, t: &Tokens) {
     // Where the keyboard is must be visible.
     w.active.bg_stroke = Stroke::new(1.0, t.accent);
     w.hovered.bg_stroke = Stroke::new(1.0, face(t.card, 0.3));
+}
+
+fn for_fingers(s: &mut egui::Style) {
+    for (what, size) in [
+        (TextStyle::Small, 13.0),
+        (TextStyle::Body, 15.0),
+        (TextStyle::Button, 15.0),
+    ] {
+        s.text_styles
+            .insert(what, FontId::new(size, FontFamily::Proportional));
+    }
+    s.spacing.interact_size.y = 40.0;
+    s.spacing.button_padding = egui::vec2(10.0, 6.0);
+    // The knob of a slider is as large as the line it is in, and this line is high.
+    s.spacing.slider_rail_height = 6.0;
+    s.interaction.resize_grab_radius_side = 14.0;
+    s.interaction.interact_radius = 8.0;
 }
 
 #[cfg(test)]

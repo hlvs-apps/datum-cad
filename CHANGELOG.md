@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.36.0.0] - 2026-12-22
+
+### Added
+
+- **Use the viewer on a phone or a tablet.** Open the same link. Everything you can touch is as
+  large as a fingertip, and in a narrow window the parts and the details lie under the model, where
+  you can pull them larger or shut. Tap to select, hold for one more, tap twice to zoom to a part,
+  hold a part's name to hide it or show only it. The page makes room for the keyboard, so the model
+  and the message box stay in sight. Tested with an emulated phone, not on a real one yet.
+
+### Changed
+
+- **The right button turns the model freely, as in Rhino.** A drag with the right button, or with two
+  fingers pressed on a touchpad, turns it about the axes of the screen and around the middle of the
+  picture. It can be tilted and turned upside down. It used to turn around the point under the
+  pointer and to stop at the top.
+- Shift and two fingers still turn around the point under the pointer, with Z up. A model that was
+  left tilted stands up again on the way, and so it does when you drag the view cube.
+- In a low window the conversation is folded away behind an arrow, which counts the replies you did
+  not read.
+
+### Fixed
+
+- The buttons in the bar at the top no longer lie over each other in a narrow window, and neither do
+  the tools and the view cube.
+- A click on Save straight from a number field saves what you just typed there. It used to save the
+  value from before.
+- A long message is scrolled in its box. It used to push the model out of the window.
+
 ## [0.35.0.0] - 2026-12-22
 
 ### Added

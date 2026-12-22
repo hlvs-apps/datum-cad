@@ -64,16 +64,22 @@ pub fn toggle(ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on(ctx)));
 }
 
-pub fn button(ui: &mut Ui) {
+/// With `words` where the icon alone would have to be guessed. Whether it was clicked.
+pub fn button(ui: &mut Ui, words: bool) -> bool {
     let on = on(ui.ctx());
     let (icon, label) = match on {
         true => (Icon::LeaveFullScreen, "Leave full screen"),
         false => (Icon::FullScreen, "Full screen"),
     };
     let tip = format!("{label} (Shift + F)");
-    if icons::button(ui, icon, label, &tip, on).clicked() {
+    let r = match words {
+        true => icons::text_button(ui, icon, label, &tip, on),
+        false => icons::button(ui, icon, label, &tip, on),
+    };
+    if r.clicked() {
         toggle(ui.ctx());
     }
+    r.clicked()
 }
 
 impl ViewerApp {
@@ -89,6 +95,10 @@ impl ViewerApp {
 
         for what in news {
             let text = match what {
+                ScreenNews::Refused if ctx.os() == egui::os::OperatingSystem::IOS => {
+                    "This browser does not go full screen. Put the page on the home screen \
+                     instead: Share, Add to Home Screen."
+                }
                 ScreenNews::Refused if mac => {
                     "This browser did not go full screen. Open the page in a window of its own: \
                      in Safari with File, Add to Dock."

@@ -134,10 +134,11 @@ impl FullScreen {
         }
     }
 
-    /// Tell egui and the app how things stand.
-    pub fn report(&self, input: &mut egui::RawInput) -> (Esc, Vec<ScreenNews>) {
+    /// Tell egui and the app how things stand. `fingers`: on a phone every page is as large as
+    /// its window, and one started from the home screen nearly as large as the screen.
+    pub fn report(&self, input: &mut egui::RawInput, fingers: bool) -> (Esc, Vec<ScreenNews>) {
         let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
-        viewport.fullscreen = Some(self.on() || self.covers_the_screen());
+        viewport.fullscreen = Some(self.on() || !fingers && self.covers_the_screen());
         (self.esc(), self.news.take())
     }
 

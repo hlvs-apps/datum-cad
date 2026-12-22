@@ -6,11 +6,10 @@ use datum_view_proto::{ColorBy, NodeRole, Scene};
 use egui::{vec2, Align2, Key, Rect, Sense, Ui};
 
 use super::icons::{self, Icon};
-use super::theme::tokens;
+use super::theme::{self, tokens};
 use super::{words, Action};
 use crate::viewport::{palette, Marked};
 
-const ROW: f32 = 24.0;
 const STEP: f32 = 14.0;
 
 /// What is open, filtered and where the list stands. The scene itself stays outside.
@@ -157,6 +156,11 @@ impl Tree {
     }
 }
 
+/// How high a row is.
+fn high(ui: &Ui) -> f32 {
+    ui.spacing().interact_size.y
+}
+
 /// What the rows are painted with.
 pub struct Seen<'a> {
     pub scene: &'a Scene,
@@ -177,11 +181,14 @@ pub fn show(ui: &mut Ui, tree: &mut Tree, seen: &Seen, out: &mut Vec<Action>) ->
     // first click on an eye, and the second click met the eye of another part.
     let foot = egui::Layout::bottom_up(egui::Align::Min);
     ui.with_layout(foot, |ui| {
-        ui.allocate_ui(vec2(ui.available_width(), ROW), |ui| {
+        // Rows as high as a finger are few, and one more of them is worth more than that room.
+        let kept = !theme::fingers(ui.ctx()) || !seen.hidden.is_empty();
+        let foot = if kept { high(ui) } else { 0.0 };
+        ui.allocate_ui(vec2(ui.available_width(), foot), |ui| {
             ui.horizontal_centered(|ui| {
                 if !seen.hidden.is_empty() {
                     ui.weak(format!("{} hidden", seen.hidden.len()));
-                    if ui.small_button("Show all").clicked() {
+                    if theme::small_button(ui, "Show all").clicked() {
                         out.push(Action::ShowAll);
                     }
                 }
@@ -206,6 +213,7 @@ fn list(ui: &mut Ui, tree: &mut Tree, seen: &Seen, out: &mut Vec<Action>) -> Opt
         });
         return None;
     }
+    let each = high(ui);
     let mut area = egui::ScrollArea::vertical()
         .id_salt("tree")
         .auto_shrink([false, false]);
@@ -215,15 +223,15 @@ fn list(ui: &mut Ui, tree: &mut Tree, seen: &Seen, out: &mut Vec<Action>) -> Opt
         .and_then(|node| tree.rows.iter().position(|r| r.node == node))
     {
         // Only when it is out of sight: a list that jumps on every click is a nuisance.
-        let (top, height) = (i as f32 * ROW, ui.available_height());
-        if top < tree.scroll || top + ROW > tree.scroll + height {
+        let (top, height) = (i as f32 * each, ui.available_height());
+        if top < tree.scroll || top + each > tree.scroll + height {
             area = area.vertical_scroll_offset((top - height / 2.0).max(0.0));
         }
     }
     let mut hovered = None;
     ui.spacing_mut().item_spacing.y = 0.0;
     let rows = std::mem::take(&mut tree.rows);
-    let shown = area.show_rows(ui, ROW, rows.len(), |ui, range| {
+    let shown = area.show_rows(ui, each, rows.len(), |ui, range| {
         for i in range {
             if row(ui, tree, &rows, i, seen, out) {
                 hovered = Some(rows[i].node);
@@ -247,6 +255,7 @@ fn filter_box(ui: &mut Ui, tree: &mut Tree) {
         let r = ui.add(
             egui::TextEdit::singleline(&mut tree.filter)
                 .hint_text("Find a part, a step or a line")
+                .align(Align2::LEFT_CENTER)
                 .desired_width(width),
         );
         let r = r.accessible_name("Find a part, a step or a line");
@@ -288,7 +297,8 @@ fn row(
         Marked::Face(f) => seen.scene.faces.get(*f as usize).map(|f| f.node) == Some(node),
         _ => false,
     });
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+    let high = high(ui);
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), high));
     let r = ui.interact(rect, row_id(node), Sense::click());
     let role = words::role(n.role);
     r.widget_info(|| {
@@ -334,13 +344,15 @@ fn row(
         }
     };
     let mut x = rect.min.x + 2.0 + f32::from(depth.min(12)) * STEP;
-    let cell = |x: f32, w: f32| Rect::from_min_size(egui::pos2(x, rect.min.y), vec2(w, ROW));
-    let arrow = cell(x, 18.0);
+    let cell = |x: f32, w: f32| Rect::from_min_size(egui::pos2(x, rect.min.y), vec2(w, high));
+    // Under a finger the arrow is as wide as there is room before the name.
+    let arrow = cell(x, if theme::fingers(ui.ctx()) { 30.0 } else { 18.0 });
     if let Some(open) = open {
         let icon = if open { Icon::Down } else { Icon::Right };
-        icons::paint(p, arrow.shrink(5.0), icon, dim(t.weak));
+        let at = Rect::from_center_size(arrow.center(), vec2(8.0, 14.0));
+        icons::paint(p, at, icon, dim(t.weak));
     }
-    x += 20.0;
+    x = arrow.max.x + 2.0;
     let c = seen
         .colors
         .get(node as usize)
@@ -359,7 +371,7 @@ fn row(
 
     // The eye: quiet until something is hidden or one points at it.
     let can_hide = n.role != NodeRole::Feature || seen.hidden.contains(&node);
-    let eye = cell(rect.max.x - 26.0, 24.0);
+    let eye = cell(rect.max.x - high - 2.0, high);
     let mut text_end = rect.max.x - 4.0;
     if can_hide {
         text_end = eye.min.x;
@@ -375,7 +387,8 @@ fn row(
         } else {
             t.weak.gamma_multiply(0.45)
         };
-        icons::paint(ui.painter(), eye.shrink(5.0), icon, c);
+        let at = Rect::from_center_size(eye.center(), egui::Vec2::splat(14.0));
+        icons::paint(ui.painter(), at, icon, c);
         if er.on_hover_text(label).clicked() {
             out.push(Action::Hide(node, !hidden));
         }
@@ -487,6 +500,11 @@ fn keys_on_row(ui: &Ui, tree: &mut Tree, rows: &[Row], i: usize, out: &mut Vec<A
 
 fn menu(ui: &mut Ui, seen: &Seen, node: u32, out: &mut Vec<Action>) {
     let n = &seen.scene.nodes[node as usize];
+    // Without a keyboard there is no Shift to hold.
+    if theme::fingers(ui.ctx()) && ui.button("Select as well").clicked() {
+        out.push(Action::Pick { node, add: true });
+        ui.close();
+    }
     if ui.button("Zoom to it").clicked() {
         out.push(Action::Zoom(node));
         ui.close();
