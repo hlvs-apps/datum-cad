@@ -1,6 +1,7 @@
 //! `rail_along` on the kernel: a carriage threaded out past its path's end must be shown out of
-//! its guide (not merely clear of it along the way), and a closed path swept over whole laps
-//! must still be checked between them.
+//! its guide (not merely clear of it along the way), a run-off is searched for until the
+//! carriage is clear of its track, and a path swept over whole laps must still be checked
+//! between them.
 use datum_core::assembly::{build_graph, solve};
 use datum_core::discharge::Status;
 use datum_occt::OcctBackend;
@@ -36,6 +37,14 @@ fn main() {
 }
 "#;
 
+/// The insertion order of `src`'s assembly on the kernel.
+fn mounted(src: &str) -> datum_core::insertion::InsertionOrder {
+    let d = design(src);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    datum_core::insertion::solve_order(&d, &graph, &solved, &mut OcctBackend::new())
+}
+
 #[test]
 fn a_carriage_threaded_past_its_path_end_must_have_left_its_guide() {
     // Value: protects=threading out proves the carriage FREE of its guide at the end of the
@@ -43,29 +52,96 @@ fn a_carriage_threaded_past_its_path_end_must_have_left_its_guide() {
     // path's end, still inside a guide that runs on past it (closed by a wall further on),
     // and the mounting order claims a threading that cannot be done; why_new=every threading
     // test had the guide end with the path; seam=none
-    let walled = design(&LONG_GUIDE.replace("LEFT", "0mm").replace("RIGHT", "158mm"));
-    let graph = build_graph(&walled);
-    let solved = solve(&walled, &graph);
-    let order =
-        datum_core::insertion::solve_order(&walled, &graph, &solved, &mut OcctBackend::new());
+    let order = mounted(&LONG_GUIDE.replace("LEFT", "0mm").replace("RIGHT", "158mm"));
     assert!(
-        order.threadings.is_empty() && order.has_no_order(),
+        order.threadings.is_empty() && !order.is_ordered(),
         "{order:#?}"
     );
     // The same guide open at its left end (both walls on the right): the carriage runs on past
     // the path's start through the rest of the guide and out of it there.
-    let open = design(
+    let order = mounted(
         &LONG_GUIDE
             .replace("LEFT", "150mm")
             .replace("RIGHT", "158mm"),
     );
-    let graph = build_graph(&open);
-    let solved = solve(&open, &graph);
-    let order = datum_core::insertion::solve_order(&open, &graph, &solved, &mut OcctBackend::new());
     assert!(
         order.is_ordered() && order.threadings.get(&1).is_some_and(|t| t.entry == 0.0),
         "{order:#?}"
     );
+}
+
+#[test]
+fn only_a_collision_on_the_path_blocks_its_end_for_good() {
+    // Value: protects=a guide that ends in a loading pocket past the path's end (the slot wide
+    // enough there to lift the carriage out) is never called impossible to mount: past the end
+    // only the straight run on is blocked, which decides nothing; fails_when=a collision on
+    // that extra stretch reads as a blocked end and the order as impossible (E0737);
+    // why_new=the run past the path's end goes on until it is clear of every part, so it meets
+    // walls far from the path; seam=none; no_claim=finding the way out of the pocket
+    let pocket = LONG_GUIDE
+        .replace(
+            "let walls =",
+            "let pocket = move(box(20mm, 5mm, 8mm), 138mm, 4.5mm, 0.5mm);\n    let walls =",
+        )
+        .replace("fuse(bore, slot)", "fuse(bore, slot, pocket)");
+    assert_ne!(pocket, LONG_GUIDE, "the pocket was not put in");
+    let order = mounted(&pocket.replace("LEFT", "0mm").replace("RIGHT", "158mm"));
+    assert!(order.is_indeterminate(), "{order:#?}");
+    assert!(
+        order.detail.contains("past the path's end") && order.detail.contains("part #0"),
+        "{}",
+        order.detail
+    );
+    // Walls the carriage meets while its frame is still on the path (x 2 .. 4 and 56 .. 58 of
+    // 0 .. 60) do block both ends.
+    let order = mounted(&LONG_GUIDE.replace("LEFT", "52mm").replace("RIGHT", "106mm"));
+    assert!(order.has_no_order(), "{order:#?}");
+}
+
+/// Every retention claim's direction (whether it points along +X), status and detail on the
+/// kernel.
+fn claims(src: &str) -> Vec<(bool, Status, String)> {
+    let d = design(src);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let loose = datum_core::assembly::loose_parts(&d, &graph, &solved);
+    datum_core::retention::prove_retention(&d, &graph, &solved, &loose, &mut OcctBackend::new())
+        .results
+        .into_iter()
+        .map(|r| (r.claim.axis[0] > 0.0, r.status, r.detail))
+        .collect()
+}
+
+#[test]
+fn a_stop_the_guide_carries_the_carriage_to_past_its_path_is_no_run_off() {
+    // Value: protects=a carriage is only said to run off (E0366) once it is clear of its track:
+    // a guide that carries on past the path to a wall further out holds it, which is not proven
+    // but no failure either; fails_when=the search ends a carriage length past the path's end;
+    // why_new=every run-off test had the guide or the stop end with the path; seam=none;
+    // no_claim=that the stop past the path's end retains it (INDETERMINATE by design)
+    let walled = claims(&LONG_GUIDE.replace("LEFT", "0mm").replace("RIGHT", "158mm"));
+    assert_eq!(walled.len(), 2, "{walled:#?}");
+    for (_, status, detail) in &walled {
+        assert_eq!(*status, Status::Indeterminate, "{detail}");
+        assert!(
+            detail.contains("after its frame has left the path"),
+            "{detail}"
+        );
+    }
+    // Open at its left end: that way it does run off, the other way it meets the wall.
+    let open = claims(
+        &LONG_GUIDE
+            .replace("LEFT", "150mm")
+            .replace("RIGHT", "158mm"),
+    );
+    for (right, status, detail) in &open {
+        let want = if *right {
+            Status::Indeterminate
+        } else {
+            Status::Fail
+        };
+        assert_eq!(*status, want, "{detail}");
+    }
 }
 
 // A carriage on a CLOSED loop (r 60 mm) whose bore has a bump in its floor at s = 290 mm: two
@@ -139,5 +215,33 @@ fn a_path_swept_over_whole_laps_is_still_checked_between_them() {
             at.is_some_and(|s| (284.0..=296.0).contains(&s)),
             "{hi}: collision at {at:?} of a lap"
         );
+    }
+}
+
+#[test]
+fn a_loop_is_shown_captured_round_a_lap_however_far_back_its_range_starts() {
+    // Value: protects=the capture over a whole lap is read at stations a lap apart in all;
+    // fails_when=they are laid from the range's start in home-relative coordinates, where a
+    // start 1e20 mm back leaves no digits for a lap: every station is one pose and a guide with
+    // an opening in it (5 mm of its roof at s = 200 mm) reads captured over the whole loop;
+    // why_new=no range reached further back than a lap; seam=none; no_claim=an opening between
+    // two stations
+    let open = BUMPED_LOOP
+        .replace(
+            "let track = fuse(cut(body, fuse(bore, slot)), bump);",
+            "let gap = on_path(move(box(5mm, 6mm, 30mm), -2.5mm, -0.5mm, -15mm), path, 200mm);\n    \
+             let track = cut(body, fuse(bore, slot, gap));",
+        )
+        .replace("WAY", "path")
+        .replace("LO, HI, LO", "FROM, 60mm, 40mm")
+        .replace("LO", "40mm");
+    assert!(open.contains("gap") && open.contains("FROM"), "{open}");
+    for from in ["40mm", "-100000000000000000000mm"] {
+        let got = claims(&open.replace("FROM", from));
+        assert_eq!(got.len(), 2, "{got:#?}");
+        for (_, status, detail) in &got {
+            assert_eq!(*status, Status::Indeterminate, "{from}: {detail}");
+            assert!(detail.contains("is not shown at s = "), "{from}: {detail}");
+        }
     }
 }

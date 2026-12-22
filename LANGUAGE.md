@@ -3438,10 +3438,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   holds the carriage; a stop met beyond it, before the carriage is clear of its guide, is
   INDETERMINATE; nothing in the way at all is still a slide-off. A part that can slide off
   is LOOSE (`E0366`). A `rail_along` carriage must be stopped before it RUNS OFF either end of
-  its path: driven on from the end of its range along the path (and past its end, straight on),
-  it — with what is rigidly fixed to it — must run into its track's rigid body while its frame
-  is still on the path (the run certified like the motion sweep; a stop met only past the end
-  is INDETERMINATE, none is `E0366`); a closed path has no end, so no stop is needed there,
+  its path: driven on from the end of its range along the path (and past its end, straight on,
+  until its box is clear of the track's rigid body), it — with what is rigidly fixed to it — must
+  run into that body while its frame is still on the path (the run certified like the motion
+  sweep; a stop met only past the end is INDETERMINATE, none is `E0366`); a closed path has no end, so no stop is needed there,
   but nothing stops the carriage at its range's ends either: it may travel the whole loop, so
   the capture below is required over one whole lap (from the range's start). A `rail_along` whose carriage
   holds without its track (the track travels over a fixed carriage) is not proven against
@@ -3474,7 +3474,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   along the end tangent, until it is free — its box clear of every other part still in (a guide
   that runs on past the path's end holds it until then); a run whose free end cannot be shown is
   INDETERMINATE, never threaded — certified against every part still in
-  like a motion sweep (refined samples, every interval certified). The instructions read
+  like a motion sweep (refined samples, every interval certified). A part in the way while the
+  carriage's frame is still on the path closes that end; one met only past the path's end blocks
+  the straight run on, not every way out (a guide may end in a loading pocket): INDETERMINATE,
+  not `E0737`. The instructions read
   "Thread `carriage` onto its guide on `track` …, in at the start of its path (s = 0mm) and along
   the path to its seat at s = …": an end stop that closes that end goes in after it. A closed path
   has no end: its carriage is never threaded.

@@ -9,7 +9,10 @@
 //! is certified like the motion check certifies a sweep
 //! ([`crate::motion_check::travel_clearance`]: refined samples, every interval certified,
 //! contacts split at their plane), against every part still present. A run whose free end
-//! cannot be shown is not certified (INDETERMINATE), never threaded. The nearer end is tried
+//! cannot be shown is not certified (INDETERMINATE), never threaded. A collision while the
+//! carriage's frame is still on the path blocks that end for good; one only past the path's end
+//! blocks nothing but the straight run on from there — a guide may end in a loading pocket the
+//! carriage is lifted out of — and decides nothing (INDETERMINATE). The nearer end is tried
 //! first. Mounting reverses it: the carriage is threaded onto the track at that end and run
 //! along the path to its seat.
 //!
@@ -123,6 +126,9 @@ pub(super) fn thread_out(
         if let Some(x) = mine.get_mut(m) {
             *x = true;
         }
+        let others: Vec<usize> = (0..graph.parts.len())
+            .filter(|&k| k != m && on(k))
+            .collect();
         for (entry, dir) in ends {
             let u_end = entry - spec.home;
             // On past the end until it is free of every other present part (its guide too).
@@ -130,8 +136,8 @@ pub(super) fn thread_out(
                 design,
                 graph,
                 backend,
-                (m, joint),
-                present,
+                joint,
+                (&[m], &others),
                 (u_end, u_end + dir * (reach + 2.0), dir),
             ) {
                 Ok(u) => u,
@@ -145,15 +151,18 @@ pub(super) fn thread_out(
                     continue;
                 }
             };
-            let r = crate::motion_check::travel_clearance(
-                design,
-                graph,
-                backend,
-                joint,
-                (u_b, u_out),
-                &mine,
-                &|_, _| true,
-            );
+            let mut run = |to: f64| {
+                crate::motion_check::travel_clearance(
+                    design,
+                    graph,
+                    backend,
+                    joint,
+                    (u_b, to),
+                    &mine,
+                    &|_, _| true,
+                )
+            };
+            let r = run(u_out);
             match r.status {
                 Status::Pass => {
                     return Thread::Out(
@@ -176,7 +185,33 @@ pub(super) fn thread_out(
                         )
                     });
                 }
-                Status::Fail => {}
+                Status::Fail => {
+                    // The first collision along the run, and whether the carriage's frame is
+                    // still on the path there. A collision past the end hides nothing on the
+                    // path: that stretch is then swept alone.
+                    let first = r
+                        .pairs
+                        .iter()
+                        .filter(|p| p.status == Status::Fail)
+                        .filter_map(|p| Some((dir * (p.at? - entry), p)))
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
+                    let Some((past, hit)) = first.filter(|(past, _)| *past > 1e-9) else {
+                        continue;
+                    };
+                    let on_path = (u_b - u_end).abs() > 1e-9 && run(u_end).status == Status::Fail;
+                    if on_path {
+                        continue;
+                    }
+                    let into = if hit.a == m { hit.b } else { hit.a };
+                    unsure.get_or_insert_with(|| {
+                        format!(
+                            "the carriage #{m} can leave along its path at s = {entry:.4}mm only \
+                             as far as {past:.4}mm past the path's end: straight on from there it \
+                             runs into part #{into}, and another way out from there (a loading \
+                             pocket) is not searched"
+                        )
+                    });
+                }
             }
         }
     }
@@ -186,22 +221,24 @@ pub(super) fn thread_out(
     }
 }
 
-/// Where carriage `m` (on `rail_along` joint `joint`), run out past its path's end `u_end`
-/// toward `dir` (`±1`), is FREE: the first coordinate from `u_out` on where its box is clear
-/// (by [`CLEAR_MM`]) of the box of every other `present` member. No part can hold or obstruct
-/// a body whose box is apart from it, so a carriage there has left its guide whatever the
-/// guide does past the path's end. Past the end the carriage's frame runs straight on along
-/// the end tangent: its box only translates, along the direction the poses at `u_end` and
-/// `u_out` show; each other box it meets is overlapped over one interval of that run, and the
-/// free coordinate is the first point outside all of them. The pose there is then solved and
-/// its boxes checked apart. `Err` why that could not be shown (a box not measured, a pose not
-/// solved, a run past the end that is no straight translation, the boxes not apart).
-fn run_clear(
+/// Where the `movers` (a carriage on `rail_along` joint `joint` and what is rigidly fixed to
+/// it), run out past the path's end `u_end` toward `dir` (`±1`), are FREE: the first coordinate
+/// from `u_out` on where the box of each is clear (by [`CLEAR_MM`]) of the box of every one of
+/// the `others`. No part can hold or obstruct a body whose box is apart from it, so a carriage
+/// there has left its guide whatever the guide does past the path's end. Past the end the
+/// carriage's frame runs straight on along the end tangent: a mover's box only translates, along
+/// the direction the poses at `u_end` and `u_out` show; each other box it meets is overlapped
+/// over one interval of that run, and the free coordinate is the first point outside all of
+/// them. The pose there is then solved and the boxes checked apart. `Err` why that could not be
+/// shown (a box not measured, a pose not solved, a run past the end that is no straight
+/// translation, the boxes not apart). The run-off proof ([`crate::retention`]) ends its search
+/// for a stop there too.
+pub(crate) fn run_clear(
     design: &Design,
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
-    (m, joint): (usize, usize),
-    present: &[bool],
+    joint: usize,
+    (movers, others): (&[usize], &[usize]),
     (u_end, u_out, dir): (f64, f64, f64),
 ) -> Result<f64, String> {
     let shown = |u: f64| crate::mechanism::shown_value(design, joint, u);
@@ -209,12 +246,8 @@ fn run_clear(
         .map_err(|_| "the geometry could not be built".to_string())?;
     let base_sol = crate::mechanism::solve_pose(design, graph, &[]);
     let (base, _) = crate::assembly::walk_with(design, graph, &base_sol.coords);
-    // The carriage first, then every other present member; each one's box in its own frame.
-    let members: Vec<usize> = std::iter::once(m)
-        .chain(
-            (0..graph.parts.len()).filter(|&k| k != m && present.get(k).copied().unwrap_or(false)),
-        )
-        .collect();
+    // The movers first, then the others; each one's box in its own frame.
+    let members: Vec<usize> = movers.iter().chain(others).copied().collect();
     let mut local: Vec<BBox> = Vec::with_capacity(members.len());
     for &k in &members {
         let b = graph
@@ -247,44 +280,43 @@ fn run_clear(
     };
     let at_end = boxes_at(u_end)?;
     let at_out = boxes_at(u_out)?;
-    // The carriage's box moves by `w` per mm of its run past the end.
+    // Each mover's box moves by `w` per mm of its run past the end.
     let run = (u_out - u_end).abs();
-    let w: [f64; 3] = std::array::from_fn(|i| {
-        (at_out[0].min[i] + at_out[0].max[i] - at_end[0].min[i] - at_end[0].max[i]) / (2.0 * run)
-    });
-    let speed = w.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let rigid = (0..3).all(|i| {
-        ((at_out[0].max[i] - at_out[0].min[i]) - (at_end[0].max[i] - at_end[0].min[i])).abs()
-            <= 1e-6
-    });
-    if !(run > 0.0 && speed.is_finite() && (speed - 1.0).abs() <= 1e-3 && rigid) {
-        return Err(format!(
-            "its run past the path's end at s = {:.4}mm is no straight translation",
-            shown(u_end)
-        ));
-    }
-    // The stretch of the run (mm past `u_out`) over which its box overlaps each other box
-    // (grown by the gap): an interval, the intersection of the three axes' own.
-    let b = at_out[0];
+    // The stretches of the run (mm past `u_out`) over which a mover's box overlaps another's
+    // (grown by the gap): an interval each, the intersection of the three axes' own.
     let mut over: Vec<(f64, f64)> = Vec::new();
-    for c in &at_out[1..] {
-        let (mut enter, mut leave) = (0.0_f64, f64::INFINITY);
-        for i in 0..3 {
-            // Overlapping on axis `i` while `lo < x·w_i < hi`.
-            let lo = c.min[i] - CLEAR_MM - b.max[i];
-            let hi = c.max[i] + CLEAR_MM - b.min[i];
-            if w[i].abs() <= 1e-9 {
-                if !(lo < 0.0 && 0.0 < hi) {
-                    leave = f64::NEG_INFINITY;
-                }
-            } else {
-                let (p, q) = (lo / w[i], hi / w[i]);
-                enter = enter.max(p.min(q));
-                leave = leave.min(p.max(q));
-            }
+    let (out_movers, out_others) = at_out.split_at(movers.len());
+    for (end, b) in at_end.iter().zip(out_movers) {
+        let w: [f64; 3] =
+            std::array::from_fn(|i| (b.min[i] + b.max[i] - end.min[i] - end.max[i]) / (2.0 * run));
+        let speed = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let rigid =
+            (0..3).all(|i| ((b.max[i] - b.min[i]) - (end.max[i] - end.min[i])).abs() <= 1e-6);
+        if !(run > 0.0 && speed.is_finite() && (speed - 1.0).abs() <= 1e-3 && rigid) {
+            return Err(format!(
+                "its run past the path's end at s = {:.4}mm is no straight translation",
+                shown(u_end)
+            ));
         }
-        if enter < leave {
-            over.push((enter, leave));
+        for c in out_others {
+            let (mut enter, mut leave) = (0.0_f64, f64::INFINITY);
+            for i in 0..3 {
+                // Overlapping on axis `i` while `lo < x·w_i < hi`.
+                let lo = c.min[i] - CLEAR_MM - b.max[i];
+                let hi = c.max[i] + CLEAR_MM - b.min[i];
+                if w[i].abs() <= 1e-9 {
+                    if !(lo < 0.0 && 0.0 < hi) {
+                        leave = f64::NEG_INFINITY;
+                    }
+                } else {
+                    let (p, q) = (lo / w[i], hi / w[i]);
+                    enter = enter.max(p.min(q));
+                    leave = leave.min(p.max(q));
+                }
+            }
+            if enter < leave {
+                over.push((enter, leave));
+            }
         }
     }
     over.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
@@ -303,11 +335,12 @@ fn run_clear(
     // Checked at its pose.
     let at = boxes_at(u_free)?;
     let apart = |a: &BBox, c: &BBox| (0..3).any(|i| a.min[i] > c.max[i] || c.min[i] > a.max[i]);
-    if let Some(k) = at[1..].iter().position(|c| !apart(&at[0], c)) {
+    let (free, still) = at.split_at(movers.len());
+    if let Some(k) = still.iter().position(|c| free.iter().any(|b| !apart(b, c))) {
         return Err(format!(
             "at s = {:.4}mm, past the path's end, its box still meets part #{}'s",
             shown(u_free),
-            members[k + 1]
+            others[k]
         ));
     }
     Ok(u_free)

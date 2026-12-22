@@ -4,18 +4,20 @@
 //!
 //! - **Stop.** From the end of its range, the carriage's coordinate is driven on toward
 //!   the path's end and past it, straight on along the end tangent until the moving parts
-//!   are clear of the track (the solver places every part at every sample: a rack-driven
-//!   pinion turns with it; the carriage's stop is what its own rigid body — the carriage and
-//!   what is fixed to it — runs into), certified like a motion sweep
+//!   are clear of the track: the box of each apart from the box of every member of the
+//!   track's rigid body ([`crate::insertion::threading::run_clear`]; a guide may carry on
+//!   past the path, to a stop further out). The solver places every part at every sample (a
+//!   rack-driven pinion turns with it; the carriage's stop is what its own rigid body — the
+//!   carriage and what is fixed to it — runs into), certified like a motion sweep
 //!   ([`crate::motion_check::travel_clearance`], the pairs of a moving part and a member of
 //!   the track's rigid body only). The first collision along the run is the STOP. A stop
 //!   met while the carriage's frame is still on the path holds it; one met only past the
 //!   path's end is not proven to hold it before it leaves its guide (INDETERMINATE); no
-//!   collision at all is a run-off (`E0366`), a pair left uncertified INDETERMINATE. A pair
-//!   already overlapping at the range's end is no stop. On a closed path there is no end:
-//!   no stop is searched — so nothing holds the carriage at its range's ends, it may travel
-//!   the whole loop — and the capture below is required over one WHOLE lap (from the range's
-//!   start), whatever the range.
+//!   collision at all is a run-off (`E0366`); a pair left uncertified, or a run not shown to
+//!   end clear of the track, INDETERMINATE. A pair already overlapping at the range's end is
+//!   no stop. On a closed path there is no end: no stop is searched — so nothing holds the
+//!   carriage at its range's ends, it may travel the whole loop — and the capture below is
+//!   required over one WHOLE lap (from the range's start), whatever the range.
 //! - **Capture.** In the path frame's section at stations along the range and up to the
 //!   stop, or over the whole lap of a closed path (at most [`STATION_MM`] apart, at most
 //!   [`MAX_STATIONS`]), the carriage's tenon
@@ -159,7 +161,9 @@ pub(super) fn probe_travel(
         // No end to run off, but the carriage must still be shown captured in its guide. No
         // stop is searched, so nothing is shown to hold it at its range's ends: it may travel
         // the whole loop, and the capture is required over one WHOLE lap from `lo` (the loop
-        // repeats), whatever the range.
+        // repeats), whatever the range. The lap is taken within a lap of the modeled pose
+        // (`%` is exact): far out, `lo + lap` is `lo` again and every station the same pose.
+        let lo = lo % rail.length();
         let hi = lo + rail.length();
         if hi - lo > STATION_MM * (MAX_STATIONS - 1) as f64 {
             taint(&mut probe, format!(
@@ -258,7 +262,6 @@ pub(super) fn probe_travel(
             reach = reach.max(d);
         }
     }
-    let u_far = u_end + dir * (reach + 2.0);
     // The run on past the range, certified like a motion sweep ([`crate::motion_check::
     // travel_clearance`]: samples refined until nothing moves more than 0.25 mm between two,
     // every interval certified) for the pairs of a moving part and the track's body: the
@@ -272,13 +275,33 @@ pub(super) fn probe_travel(
         .collect();
     // A real end stop usually lies just beyond the operating range. First
     // certify only the approach to the path end. A collision there already
-    // prevents run-off, so poses a whole carriage length beyond the track
-    // are unreachable. Without a stop, retry the full interval (including
-    // its original start, so an overlap there can never become a stop).
+    // prevents run-off, so poses beyond the path are unreachable. Without a
+    // stop, retry the full interval, on past the end until the moving parts are
+    // clear of the track (including its original start, so an overlap there can
+    // never become a stop).
     let mut n = 0;
     let mut hit: Option<(f64, usize)> = None;
-    for to in [u_end, u_far] {
-        if to == u_end && (u_end - u_start).abs() <= 1e-9 {
+    // Why the run past the end is not shown to end clear of the track, if so.
+    let mut not_clear: Option<String> = None;
+    for past_end in [false, true] {
+        let to = if past_end {
+            let u_out = u_end + dir * (reach + 2.0);
+            crate::insertion::threading::run_clear(
+                design,
+                graph,
+                backend,
+                j,
+                (&moving, theirs),
+                (u_end, u_out, dir),
+            )
+            .unwrap_or_else(|why| {
+                not_clear = Some(why);
+                u_out
+            })
+        } else {
+            u_end
+        };
+        if !past_end && (u_end - u_start).abs() <= 1e-9 {
             continue;
         }
         let run = crate::motion_check::travel_clearance(
@@ -309,7 +332,7 @@ pub(super) fn probe_travel(
                 _ => uncertain = true,
             }
         }
-        if hit.is_some() || to == u_far {
+        if hit.is_some() || past_end {
             probe.tainted |= uncertain;
             break;
         }
@@ -329,7 +352,16 @@ pub(super) fn probe_travel(
              clear of the track, no part of the track's body is in the way",
             rail.shown(u_start)
         );
-        if probe.tainted {
+        if let Some(why) = not_clear {
+            taint(
+                &mut probe,
+                format!(
+                    "nothing stops it up to the path's end s = {shown_end:.4}mm and a length of its \
+                     own past it, but where it would be clear of the track is not shown ({why}), so \
+                     a stop further on may have been missed; not reported retained"
+                ),
+            );
+        } else if probe.tainted {
             probe.unproven = Some(
                 "a sample of its run past its range could not be measured, so a stop may have been \
                  missed; not reported retained"
