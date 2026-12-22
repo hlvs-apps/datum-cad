@@ -7,7 +7,9 @@
 //!
 //! - **primitives** (`box`, `cylinder`, `cone`, `sphere`) → [`Primitive`]; the
 //!   rectangular `revolve` → a rectangle on XZ revolved about Z; the general `revolve`,
-//!   `extrude`, `loft` and an `arc_path` `sweep` → sketches + the feature;
+//!   `extrude`, `loft` and an `arc_path` `sweep` → sketches + the feature; a `sweep` along a
+//!   `segment_path` without transitions → one sweep per planar run of the path, joined
+//!   ([`PathRun`]);
 //! - **profiles** → closed sketch curves of the section datum's kernel builds:
 //!   `rect_profile` a rectangle, `circle_profile` the exact circle (datum builds the same
 //!   exact circle), `regular_profile` / `polygon_profile` polygons with datum's vertices,
@@ -25,7 +27,7 @@
 //!
 //! What has no exact parametric form is a FROZEN subtree (`W0910` names the parameters
 //! it ignores): gears, imports, `pocket_to_fit`, the insertion bevel / channel,
-//! `fillet_in` / `chamfer_in`, point-path and helix sweeps, a joint's or printed
+//! `fillet_in` / `chamfer_in`, point-path, clothoid and helix sweeps, a joint's or printed
 //! thread's generated geometry, and every construct whose operand is a body group the
 //! target cannot treat as one body. Nothing is approximated silently.
 
@@ -34,7 +36,10 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use datum_core::diag::Diagnostic;
 use datum_core::geom::{self, GeometryBackend};
-use datum_core::ir::{FilletRadii, Path, Profile, ProfileId, ShapeId, ShapeKind, SubShapeKind};
+use datum_core::ir::{
+    FilletRadii, Path, PathId, PathSegment, Profile, ProfileId, SegmentShape, ShapeId, ShapeKind,
+    SubShapeKind,
+};
 use datum_core::param::slots::{Coord, PathField, ProfileField, ShapeField, Slot};
 use datum_core::param::ExprError;
 use datum_core::span::Span;
@@ -52,6 +57,23 @@ pub const MAX_PART_FEATURES: usize = 10_000;
 /// dimension with the two end points leaves TWO arcs to a timeline target's solver — in
 /// the real-Fusion acceptance run it took the major arc of a 90° profile fillet.
 const ARC_RADIUS: bool = false;
+
+/// The most text (bytes) the coordinates of one [`PathRun`] may print: each its expression, and
+/// 25 for its number. A point spells out all the segments before it, and a target writes the
+/// run's sketch as ONE statement of a script (Fusion: 30 KB per call with the helpers).
+const MAX_RUN_TEXT: usize = 10_000;
+
+/// The bound a guard holds `value` (as it is at export) to, so that it never reaches `limit`: a
+/// script takes two sides within 1e-6 of each other for a tie and lets them pass, so the bound
+/// lies `margin` before the limit (unless the export is nearer than that already).
+fn clear_of(value: f64, limit: f64, margin: f64) -> f64 {
+    let room = value - limit;
+    if room.abs() > margin {
+        limit + margin.copysign(room)
+    } else {
+        limit
+    }
+}
 
 /// Why a shape was not lowered.
 enum Fail {
@@ -151,6 +173,9 @@ pub fn lower_part<B: GeometryBackend>(
     match p.lower(root) {
         Ok(bodies) => {
             p.name_roots(&bodies, &name);
+            for g in p.guards {
+                cx.builder.push_guard(g);
+            }
         }
         Err(Fail::Part(why)) | Err(Fail::Freeze(why)) => {
             cx.rollback(&cp);
@@ -174,6 +199,27 @@ struct KeyEdge {
     at: (f64, f64, f64),
 }
 
+/// A point of a path from its start: every length and radius times how far the path goes along
+/// both axes per unit of it. A size is ONE term however many segments have it, which keeps the
+/// expressions of a long path short.
+type Sum = Vec<(ExprId, (ExprId, ExprId))>;
+
+/// A planar RUN of a segment path, a sketch being planar: level ground (lines and turns) or
+/// one vertical plane (lines and bends). It is drawn from the origin along `+X` with `up` along
+/// `+Z`, and its sweep is turned about Z by `heading` and moved to `start`. Every run starts
+/// level: a path does, and turns need level ground.
+struct PathRun {
+    /// XY for level ground, XZ for a vertical plane (`None`: only lines so far).
+    plane: Option<BasePlane>,
+    start: V3,
+    heading: ExprId,
+    segments: Vec<Segment>,
+    /// Where the drawing is.
+    at: Sum,
+    /// Its direction there, from `+X`: the heading turned so far, or the grade.
+    dir: ExprId,
+}
+
 struct PartLowerer<'p, 'a, B: GeometryBackend> {
     cx: &'p mut LowerCx<'a, B>,
     comp: ComponentId,
@@ -185,6 +231,8 @@ struct PartLowerer<'p, 'a, B: GeometryBackend> {
     threads: BTreeSet<ShapeId>,
     /// The body slots that hold a GROUP (a body pattern's original + copies).
     groups: BTreeSet<BodyId>,
+    /// What must hold for the features lowered so far to be datum's shape ([`Self::hold`]).
+    guards: Vec<ModelGuard>,
     /// Each named shape's name stem ([`Self::name_for`]) and the last number given per kind.
     names: BTreeMap<ShapeId, String>,
     kinds: BTreeMap<String, usize>,
@@ -221,6 +269,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             generated,
             threads,
             groups: BTreeSet::new(),
+            guards: Vec::new(),
             names: BTreeMap::new(),
             kinds: BTreeMap::new(),
         }
@@ -232,10 +281,12 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
     fn lower(&mut self, id: ShapeId) -> R<Vec<BodyId>> {
         let cp = self.cx.checkpoint(self.comp);
         let bodies_before = self.bodies_len();
+        let guards_before = self.guards.len();
         match self.try_lower(id) {
             Ok(v) => Ok(v),
             Err(Fail::Freeze(why)) => {
                 self.cx.rollback(&cp);
+                self.guards.truncate(guards_before);
                 self.groups.retain(|b| b.0 < bodies_before);
                 let name = self.name_for(id);
                 let b = self.cx.freeze_because(self.comp, id, &name, Some(&why))?;
@@ -484,13 +535,28 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     );
                     return Ok(vec![b]);
                 }
-                let Some(Path::Arc { .. }) = design.paths.get(path.0) else {
-                    return Err(Fail::Freeze(
-                        "a point-path sweep has no exact parametric sweep (a fitted spline is \
-                         another curve than datum's point path)"
-                            .to_string(),
-                    ));
-                };
+                match design.paths.get(path.0) {
+                    Some(Path::Arc { .. }) => {}
+                    Some(Path::Segments { segments, .. }) => {
+                        return self.segment_sweep(id, *profile, *path, segments, span);
+                    }
+                    Some(Path::Sub { base, .. })
+                        if matches!(design.paths.get(base.0), Some(Path::Segments { .. })) =>
+                    {
+                        return Err(Fail::Freeze(
+                            "a sub_path is cut out of its segment_path by arc length: which \
+                             lines and arcs it holds changes with the parameters"
+                                .to_string(),
+                        ));
+                    }
+                    _ => {
+                        return Err(Fail::Freeze(
+                            "a point-path sweep has no exact parametric sweep (a fitted spline \
+                             is another curve than datum's point path)"
+                                .to_string(),
+                        ));
+                    }
+                }
                 let r = self.pathf(*path, PathField::Radius)?;
                 let a = self.pathf(*path, PathField::Angle)?;
                 if self.val(a) >= TAU - 1e-9 {
@@ -1197,6 +1263,305 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 .ok_or_else(|| Fail::from(internal("bore_hole blank without input", span)))?;
         }
         Err(internal("bore_hole blank chain too long", span).into())
+    }
+
+    // ---- segment paths -----------------------------------------------------------------
+
+    /// `sweep(profile, segment_path(…))`: every planar run ([`PathRun`]) swept in its own frame
+    /// and moved into place, then joined on the sections they share.
+    fn segment_sweep(
+        &mut self,
+        id: ShapeId,
+        profile: ProfileId,
+        path: PathId,
+        segments: &[PathSegment],
+        span: Span,
+    ) -> R<Vec<BodyId>> {
+        let runs = self.path_runs(id, path, segments, span)?;
+        let curve = self.profile_curve(profile, span)?;
+        let origin = self.mm(0.0)?;
+        let start = P2 {
+            u: origin,
+            v: origin,
+        };
+        let (zero, one) = (self.k(0.0)?, self.k(1.0)?);
+        let mut bodies = Vec::with_capacity(runs.len());
+        for run in runs {
+            // On YZ u is left of travel, v up and the normal the tangent: the profile's frame.
+            let section = SketchPlane::Base(BasePlane::YZ);
+            let profile = self.sketch(id, " profile", section, curve.clone());
+            let plane = SketchPlane::Base(run.plane.unwrap_or(BasePlane::XY));
+            let chain = Curve::Chain {
+                start,
+                segments: run.segments,
+            };
+            let path = self.sketch(id, " path", plane, chain);
+            let b = self.new_body(id);
+            let op = BodyOp::New(b);
+            self.feat(id, "", FeatureKind::Sweep { profile, path, op });
+            if !self.is_zero_const(run.heading) {
+                let motion = Motion::Rotate {
+                    axis: [zero, zero, one],
+                    angle: run.heading,
+                };
+                let bodies = vec![b];
+                self.feat(id, " heading", FeatureKind::Move { bodies, motion });
+            }
+            if !run.start.iter().all(|e| self.is_zero_const(*e)) {
+                let motion = Motion::Translate { offset: run.start };
+                let bodies = vec![b];
+                self.feat(id, " start", FeatureKind::Move { bodies, motion });
+            }
+            bodies.push(b);
+        }
+        let Some((&target, tools)) = bodies.split_first() else {
+            return Err(internal("a segment path without segments", span).into());
+        };
+        if !tools.is_empty() {
+            self.combine(id, target, tools.to_vec(), CombineOp::Join);
+        }
+        Ok(vec![target])
+    }
+
+    /// The planar runs of segment path `path`, every number an expression of the authored ones.
+    /// What datum refuses (`E0528`) and what would change a run's form is a guard.
+    fn path_runs(
+        &mut self,
+        id: ShapeId,
+        path: PathId,
+        segments: &[PathSegment],
+        span: Span,
+    ) -> R<Vec<PathRun>> {
+        let name = self.name_for(id);
+        let level = self.c(Quantity::rad(0.0))?;
+        let mut run = PathRun {
+            plane: None,
+            start: [
+                self.pathf(path, PathField::Start(Coord::X))?,
+                self.pathf(path, PathField::Start(Coord::Y))?,
+                self.pathf(path, PathField::Start(Coord::Z))?,
+            ],
+            heading: self.pathf(path, PathField::Heading)?,
+            segments: Vec::new(),
+            at: Vec::new(),
+            dir: level,
+        };
+        let mut runs = Vec::new();
+        for (index, s) in segments.iter().enumerate() {
+            let size = self.pathf(path, PathField::SegmentSize { index })?;
+            let site = format!("segment {index} of its path");
+            let least = clear_of(self.val(size), 0.0, 1e-4);
+            let least = self.mm(least)?;
+            self.hold(
+                (size, CmpOp::Gt, least),
+                format!("{name}: {site} has a positive size"),
+                span,
+            );
+            let (plane, limit) = match s.shape {
+                SegmentShape::Line => {
+                    let (sin, cos) = (
+                        self.trig(Func::Sin, run.dir)?,
+                        self.trig(Func::Cos, run.dir)?,
+                    );
+                    run.at = self.further(&run.at, size, (cos, sin))?;
+                    let to = self.sum_of(&run.at)?;
+                    run.segments.push(Segment::Line { to });
+                    continue;
+                }
+                SegmentShape::Turn { .. } => (BasePlane::XY, 360.0),
+                // (`SegmentPath` refuses a grade of 89°.)
+                SegmentShape::Bend { .. } => (BasePlane::XZ, 89.0),
+            };
+            let transition = self.pathf(path, PathField::SegmentTransition { index })?;
+            if !self.is_zero_const(transition) {
+                return Err(Fail::Freeze(if self.val(transition) == 0.0 {
+                    format!(
+                        "the transition of {site} is 0 now but follows a parameter, and any \
+                         other length is a clothoid, which no sketch curve is exactly"
+                    )
+                } else {
+                    format!(
+                        "the transition of {site} is a clothoid, which no sketch curve is \
+                         exactly (a fitted spline is another curve)"
+                    )
+                }));
+            }
+            let angle = self.pathf(path, PathField::SegmentAngle { index })?;
+            if self.val(angle).abs() >= TAU - 1e-9 {
+                return Err(Fail::Freeze(format!(
+                    "{site} is a full turn, a closed circle, which no three-point arc can carry"
+                )));
+            }
+            if run.plane.is_some_and(|p| p != plane) {
+                let next = self.next_run(&run, &name, span)?;
+                runs.push(std::mem::replace(&mut run, next));
+            }
+            run.plane = Some(plane);
+            // The sign is the angle's at export, so the angle has to keep it.
+            let sign = self.val(angle).signum();
+            let half = self.k(0.5)?;
+            let half = self.mul(angle, half)?;
+            let middle = self.add(run.dir, half)?;
+            let end = self.turned(run.dir, angle)?;
+            let mid = self.arc_to(&run, size, sign, middle)?;
+            run.at = self.arc_to(&run, size, sign, end)?;
+            run.dir = end;
+            let (mid, to) = (self.sum_of(&mid)?, self.sum_of(&run.at)?);
+            run.segments.push(Segment::Arc {
+                mid,
+                to,
+                radius: None,
+            });
+            let (keeps, within) = if sign > 0.0 {
+                (CmpOp::Gt, CmpOp::Lt)
+            } else {
+                (CmpOp::Lt, CmpOp::Gt)
+            };
+            let least = clear_of(self.val(angle).to_degrees(), 0.0, 1e-3);
+            let least = self.c(Quantity::rad(least.to_radians()))?;
+            self.hold(
+                (angle, keeps, least),
+                format!("{name}: {site} keeps the sense it has at export"),
+                span,
+            );
+            let (what, note) = match plane {
+                BasePlane::XY => (angle, "turns less than a full circle"),
+                _ => (end, "stays below a grade of 89 degrees"),
+            };
+            let limit = clear_of(self.val(what).to_degrees(), sign * limit, 1e-3);
+            let limit = self.c(Quantity::rad(limit.to_radians()))?;
+            self.hold(
+                (what, within, limit),
+                format!("{name}: {site} {note}"),
+                span,
+            );
+        }
+        runs.push(run);
+        for (n, run) in runs.iter().enumerate() {
+            let points = run.segments.iter().flat_map(|s| match s {
+                Segment::Line { to } => vec![to.u, to.v],
+                Segment::Arc { mid, to, .. } => vec![mid.u, mid.v, to.u, to.v],
+            });
+            let arena = &self.cx.builder.model().arena;
+            let mut left = MAX_RUN_TEXT;
+            for e in points.chain(run.start) {
+                left = left.saturating_sub(arena.display_limited(e, left).len() + 25);
+                if left == 0 {
+                    return Err(Fail::Freeze(format!(
+                        "its path is too long for one sketch of a script (planar run {n}: more than \
+                         {MAX_RUN_TEXT} characters of coordinates)"
+                    )));
+                }
+            }
+        }
+        Ok(runs)
+    }
+
+    /// The run after `run`, which has to end level.
+    fn next_run(&mut self, run: &PathRun, name: &str, span: Span) -> R<PathRun> {
+        let level = self.c(Quantity::rad(0.0))?;
+        let at = self.sum_of(&run.at)?;
+        let (sin, cos) = (
+            self.trig(Func::Sin, run.heading)?,
+            self.trig(Func::Cos, run.heading)?,
+        );
+        let [x, y, z] = run.start;
+        // Its end: `u` ahead of its start and `v` to the left (level ground) or up.
+        let ahead = self.along(P2 { u: x, v: y }, (cos, sin), at.u)?;
+        let (start, heading) = if run.plane == Some(BasePlane::XZ) {
+            self.hold(
+                (run.dir, CmpOp::Eq, level),
+                format!("{name}: its path is level where it turns"),
+                span,
+            );
+            ([ahead.u, ahead.v, self.add(z, at.v)?], run.heading)
+        } else {
+            let left = (self.neg(sin)?, cos);
+            let end = self.along(ahead, left, at.v)?;
+            ([end.u, end.v, z], self.turned(run.heading, run.dir)?)
+        };
+        Ok(PathRun {
+            plane: None,
+            start,
+            heading,
+            segments: Vec::new(),
+            at: Vec::new(),
+            dir: level,
+        })
+    }
+
+    /// Where an arc of `radius` from the end of `run`, to the left (up) for a positive `sign`,
+    /// has the direction `dir`.
+    fn arc_to(&mut self, run: &PathRun, radius: ExprId, sign: f64, dir: ExprId) -> R<Sum> {
+        let (s0, c0) = (
+            self.trig(Func::Sin, run.dir)?,
+            self.trig(Func::Cos, run.dir)?,
+        );
+        let (s1, c1) = (self.trig(Func::Sin, dir)?, self.trig(Func::Cos, dir)?);
+        let chord = if sign > 0.0 {
+            (self.sub(s1, s0)?, self.sub(c0, c1)?)
+        } else {
+            (self.sub(s0, s1)?, self.sub(c1, c0)?)
+        };
+        self.further(&run.at, radius, chord)
+    }
+
+    /// The point `at` and `size` further along `way`.
+    fn further(&mut self, at: &Sum, size: ExprId, way: (ExprId, ExprId)) -> R<Sum> {
+        let mut at = at.clone();
+        match at.iter_mut().find(|(s, _)| *s == size) {
+            Some((_, sum)) => *sum = (self.add(sum.0, way.0)?, self.add(sum.1, way.1)?),
+            None => at.push((size, way)),
+        }
+        Ok(at)
+    }
+
+    /// The coordinates of a [`Sum`].
+    fn sum_of(&mut self, at: &Sum) -> R<P2> {
+        let none = self.mm(0.0)?;
+        let mut p = P2 { u: none, v: none };
+        for &(size, way) in at {
+            p = self.along(p, way, size)?;
+        }
+        Ok(p)
+    }
+
+    /// Direction `dir` turned by `angle`. A turn back by the very same expression, either way
+    /// round, is exactly zero, as is what rounding leaves of a constant sum (datum's own 1e-12).
+    fn turned(&mut self, dir: ExprId, angle: ExprId) -> R<ExprId> {
+        let sum = self.add(dir, angle)?;
+        if self.neg(dir)? == angle
+            || self.neg(angle)? == dir
+            || self.konst(sum).is_some_and(|q| q.value.abs() < 1e-12)
+        {
+            return self.c(Quantity::rad(0.0));
+        }
+        Ok(sum)
+    }
+
+    /// `f(angle)`, the zero of a constant quarter turn exact.
+    fn trig(&mut self, f: Func, angle: ExprId) -> R<ExprId> {
+        let v = self.call(f, &[angle])?;
+        if self.konst(v).is_some_and(|q| q.value.abs() < 1e-15) {
+            return self.c(Quantity::ratio(0.0));
+        }
+        Ok(v)
+    }
+
+    /// The exported features are datum's shape only while `lhs op rhs` holds, as it does at
+    /// export: a guard of the model, unless no parameter moves it.
+    fn hold(&mut self, (lhs, op, rhs): (ExprId, CmpOp, ExprId), note: String, span: Span) {
+        let cond = Cond { op, lhs, rhs };
+        if self.reads(lhs).is_empty() || self.guards.iter().any(|g| g.cond == cond) {
+            return;
+        }
+        self.guards.push(ModelGuard {
+            cond,
+            outcome: true,
+            structural: false,
+            note,
+            span: Some(span),
+        });
     }
 
     // ---- §3 keys ---------------------------------------------------------------------
@@ -2066,7 +2431,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         Ok(self.cx.slot_expr(&Slot::Profile { profile, field })?)
     }
 
-    fn pathf(&mut self, path: datum_core::ir::PathId, field: PathField) -> R<ExprId> {
+    fn pathf(&mut self, path: PathId, field: PathField) -> R<ExprId> {
         Ok(self.cx.slot_expr(&Slot::Path { path, field })?)
     }
 

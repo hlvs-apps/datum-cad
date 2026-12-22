@@ -295,7 +295,7 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | spline path | p (fixed points) | P | p | p |
 | extrude | P | P | P (Pad / Pocket) | P |
 | revolve | P | P | P (Shaft / Groove) | P |
-| sweep | P (arc chain), p (spline) | P (Sweep1) | P (Rib / Slot) | P |
+| sweep | P (one line / arc; a chain of several checked by kernel replay, not yet run in Fusion), p (spline) | P (Sweep1) | P (Rib / Slot) | P |
 | loft | P (Fusion's loft surface) | P | P (Multi-sections solid) | P (Blend) |
 | primitive box / cylinder / cone / sphere | P (sketch + extrude / revolve) | P (native) | P (sketch-based) | P (sketch-based) |
 | fillet / chamfer (keys) | p (picked once) | P (re-picked by key) | p | p |
@@ -488,7 +488,9 @@ features is one frozen body.
 | `loft` | section k on XY offset by `height · k / (n − 1)`, `Loft` | parametric; the loft surface is the target's (below); polygon sections whose vertices lie at different fractions of their outlines → frozen (`loft_skin_differs`: Fusion lofts by arc length, datum vertex to vertex, FUSION.md §13.1) |
 | `sweep(profile, arc_path(r, a))` | profile on XY + the exact arc (0, 0) → (r(1 − cos a/2), r sin a/2) → (r(1 − cos a), r sin a) on XZ, `Sweep` | parametric |
 | `sweep` along a helix — a printed thread's groove | sweep along the helix (fixed NURBS pieces) with a guide rail (FUSION.md §1) | the helix fixed at export |
-| `sweep` along a point path (`point_path`, `segment_path`, a `sub_path` stretch — `rack_along`'s band) / any other helix | — | frozen |
+| `sweep` along a `segment_path` without transitions | the path cut into planar RUNS — level ground (lines and turns) or one vertical plane (lines and bends) — each in its own frame, from the origin along +X: profile on YZ (u = left, v = up), the exact lines and three-point arcs as one chain on XY / XZ, `Sweep`, `Move` turned about Z by the run's heading, `Move` to its start; then one `Combine` join. GUARDS hold the form (each a hair before the limit itself: 1e-4 mm, 0.001°): every length and radius positive, every angle with the sign it has at export, a turn under 360°, a grade under 89°, level ground where a turn follows a bend. NOT guarded: a parameter change that makes the path cross itself. datum refuses that solid (`E0496`), the export joins the runs that cross: export with `--set name=value` first to have datum check new values | parametric (verified by kernel replay, not yet run in Fusion) |
+| `sweep` along a `segment_path` with a transition (a clothoid; also one that is 0 now but follows a parameter), or whose coordinates are too long for one sketch of a script (10 000 characters per run) | — | frozen |
+| `sweep` along a `point_path`, a `sub_path` stretch (of a `segment_path` too — `rack_along`'s band) / any other helix | — | frozen |
 | `move` / `rotate` | `Move` translate / rotate (a zero constant motion is dropped) | parametric (Fusion: the rotation axis is fixed at export) |
 | `mirror` across an origin plane | `Mirror` | parametric (normal fixed) |
 | `mirror` with another normal | — | frozen |
@@ -545,6 +547,8 @@ included: `examples/loft_transition.datum`, `tests/acceptance/loft.datum`) agree
 same 1e-6. No example uses a rounded rectangle parametrically, so
 `a_rounded_rect_profile_lowers_to_the_exact_outline_datum_builds` checks it inline (an
 extrude, a stadium, an offset, a revolve and an arc sweep; at the default and a moved point).
+Nor does one sweep along a `segment_path`: `a_segment_path_sweep_replays_datums_solid` checks a
+level, a right-turning, a vertical and a mixed path at the default and at a far point.
 
 ### 7.4 Real-Fusion acceptance of lowered examples (engine `Latest` 2706)
 
@@ -580,8 +584,8 @@ mapping names each component's part-root `ShapeId`, optionally each occurrence's
 volume, area, tight box and centroid within `1e-6` relative, on the same backend.
 `crates/datum-occt/tests/param_replay.rs` runs it for every golden model at the default and
 the acceptance's changed point: all reproduce datum (worst `1.3e-8`, the sweep's tight box;
-every volume and area `5e-16`). A construct the backend cannot build is a `ReplayError::Feature` naming `component/feature` (a sweep along more than
-one segment or a spline, a loft section with holes, a body op on a pattern's group). The
+every volume and area `5e-16`). A construct the backend cannot build is a `ReplayError::Feature` naming `component/feature` (a sweep along a
+chain with a corner or a spline, a loft section with holes, a body op on a pattern's group). The
 backend selects keyed edges / faces by centre of mass: an `EdgeKey.point` must be its edge's
 midpoint, a `FaceKey.point` its face's centroid.
 

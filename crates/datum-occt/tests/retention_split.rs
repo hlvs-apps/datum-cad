@@ -131,6 +131,17 @@ fn main() {
 }
 "#;
 
+/// [`LOOP`] with everything above its bore cut away over ~60 mm round s = 290 mm.
+fn with_opening(src: &str) -> String {
+    let out = src.replace(
+        "let track = cut(body, fuse(bore, slot));",
+        "let opening = on_path(move(box(30mm, 10mm, 60mm), -15mm, 0mm, -30mm), path, 290mm);\n    \
+         let track = cut(body, fuse(bore, slot, opening));",
+    );
+    assert_ne!(out, src, "the opening was not put in");
+    out
+}
+
 #[test]
 fn a_carriage_on_a_closed_loop_must_still_be_captured_in_its_guide() {
     // Value: protects=a closed path skips only the stop, never the capture; fails_when=the
@@ -144,11 +155,7 @@ fn a_carriage_on_a_closed_loop_must_still_be_captured_in_its_guide() {
     // bore cut away over ~60 mm round s = 290 mm) reads RETAINED; why_new=the closed-loop
     // case had one uniform guide only; seam=none
     let gap = claims(
-        &LOOP.replace("NECK", "3.4mm").replace(
-            "let track = cut(body, fuse(bore, slot));",
-            "let opening = on_path(move(box(30mm, 10mm, 60mm), -15mm, 0mm, -30mm), path, 290mm);\n    \
-             let track = cut(body, fuse(bore, slot, opening));",
-        ),
+        &with_opening(&LOOP.replace("NECK", "3.4mm")),
         ClaimKind::Travel,
     );
     assert!(
@@ -168,4 +175,31 @@ fn a_carriage_on_a_closed_loop_must_still_be_captured_in_its_guide() {
             .contains("captured in its guide over the whole loop")),
         "{held:#?}"
     );
+    // Value: protects=a loop that travels over a fixed carriage is held by its capture all
+    // round, like a carriage on it, and not without it; fails_when=the stations are read with
+    // the carriage where it stands (an opening elsewhere on the loop unseen), or a loop's track
+    // is never proven; why_new=only carriages were driven; seam=none
+    let over = |neck: &str, gap: bool| {
+        let mut src = LOOP
+            .replace("NECK", neck)
+            .replace("assembly(track, carriage)", "assembly(carriage, track)");
+        if gap {
+            src = with_opening(&src);
+        }
+        claims(&src, ClaimKind::Travel)
+    };
+    let held = over("3.4mm", false);
+    assert!(
+        held.iter().all(|r| r.status == Status::Pass
+            && r.member == 1
+            && r.detail.contains("its carriage, part #0, is captured")),
+        "{held:#?}"
+    );
+    for open in [over("3.4mm", true), over("5mm", false)] {
+        assert!(
+            open.iter().all(|r| r.status == Status::Indeterminate
+                && r.detail.contains("its carriage's capture in its guide")),
+            "{open:#?}"
+        );
+    }
 }

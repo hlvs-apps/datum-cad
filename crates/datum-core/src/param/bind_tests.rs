@@ -457,3 +457,23 @@ fn probe(h: Length = 5mm, w: Length = 10mm) -> Solid {
     // Deterministic.
     assert_eq!(report(src, "probe").diagnostics, r.diagnostics);
 }
+
+// Value: protects=a segment path's authored numbers follow their parameters into an export;
+// fails_when=the builtin derives its numbers again (every one frozen, W0901) or binds two of
+// them the wrong way round; why_new=issue #40; seam=none; no_claim=what an exporter does with
+// them
+#[test]
+fn a_segment_path_follows_the_parameters_of_its_segments() {
+    let r = report(
+        "
+fn probe(l: Length = 20mm, r: Length = 50mm, a: Angle = 40deg, t: Length = 5mm, z: Length = 3mm, h: Angle = 10deg) -> Solid {
+    let p = segment_path((l, 0mm, z), h, [path_line(l), path_turn(r, a, t), path_bend(2 * r, a / 2), path_line(l)]);
+    return sweep(circle_profile(4mm), p);
+}
+",
+        "probe",
+    );
+    assert!(frozen(&r).is_empty(), "{:?}", frozen(&r));
+    // The start's x and z, the heading, two lines, the turn's three numbers and the bend's two.
+    assert_eq!(r.tracked, 10);
+}

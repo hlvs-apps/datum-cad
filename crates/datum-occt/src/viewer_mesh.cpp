@@ -1,6 +1,7 @@
 // `display_mesh`: a shape as triangles that know their face, with the exact facts of every
 // face and edge (`datum_core::geom::display::DisplayMesh`).
 
+#include "src/measure.h"
 #include "src/viewer.h"
 
 #include "datum-occt/src/viewer.rs.h"
@@ -231,7 +232,7 @@ FaceRaw face_facts(const Tessellation& t, int k) {
 
   GProp_GProps mass;
   BRepGProp::SurfaceProperties(face, mass);
-  out.area = mass.Mass();
+  out.area = area_integral(face).value;
   const gp_XYZ c = mass.CentreOfMass().XYZ();
   out.centroid = put(c);
   Bnd_Box box;

@@ -139,7 +139,8 @@ function once(f: Frame, draw: () => void) {
 
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
-// the side the point is drawn on, so it is the expression times the sign of its default.
+// the side the point is drawn on, so it is the expression times the sign of its default —
+// what rounding leaves of a zero (-1.8e-15) is drawn on the positive side (jit, jitc).
 // `only`: 0 = only the sketch-x pin, 1 = only the sketch-y pin (default both).
 function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: number, only = -1) {
   const sk = f.sk, o = sk.originPoint, gc = sk.geometricConstraints, dm = sk.sketchDimensions;
@@ -151,11 +152,11 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   if (xe === '' && ye === '') { if (only !== 1) gc.addCoincident(pt, o); return; }
   if (only !== 1) {
     if (xe === '') gc.addVerticalPoints(o, pt);
-    else setDim(dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3)), xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm')));
+    else setDim(dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3)), xn > -1e-9 ? X(xe, 'mm') : neg(X(xe, 'mm')));
   }
   if (only !== 0) {
     if (ye === '') gc.addHorizontalPoints(o, pt);
-    else setDim(dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2)), yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm')));
+    else setDim(dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2)), yn > -1e-9 ? X(ye, 'mm') : neg(X(ye, 'mm')));
   }
 }
 // The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then

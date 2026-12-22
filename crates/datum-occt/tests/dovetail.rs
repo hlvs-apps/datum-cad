@@ -5,7 +5,11 @@
 
 use datum_core::assembly::{build_graph, loose_parts, solve, LooseReason};
 use datum_core::discharge::Status;
+use datum_core::geom::{
+    ArenaMark, BBox, GeometryBackend, GeometryError, GeometryResult, Handle, OutlinePoint,
+};
 use datum_core::insertion::{solve_order, OrderOutcome};
+use datum_core::joint::ProofLine;
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
 
@@ -548,7 +552,7 @@ fn tilted_lap_measures_the_actual_rotated_print_bed() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// A SMALL TAIL ON A LONG SWEPT PART: its attachment measured in a clip around the tail.
+// A SMALL TAIL ON A LONG PART: measured on the whole part, or in a clip around the tail.
 // ---------------------------------------------------------------------------------------------
 
 /// One dovetail, its tail fused onto a RAIL: 1200 mm straight along +Y behind the seam (x −6..0,
@@ -592,30 +596,6 @@ fn rail_variant(from: &str, to: &str) -> String {
     RAIL.replace(from, to)
 }
 
-/// The kernel's error for removing the (only) tail from its WHOLE half — the same handles the
-/// report measures — or a panic if that cut succeeds.
-fn whole_part_cut_error(d: &datum_core::ir::Design) -> String {
-    let graph = build_graph(d);
-    let solved = solve(d, &graph);
-    let mut backend = OcctBackend::new();
-    let (_, placements) =
-        datum_core::geom::lower_with_placements(d, &mut backend).expect("lowered");
-    let sites = datum_core::dovetail::sites_over(d, std::slice::from_ref(&graph));
-    assert_eq!(sites.len(), 1);
-    let tm = sites[0].tail_member.expect("tail member");
-    let part = datum_core::geom::placement_of(&placements, graph.parts[tm].shape).expect("half");
-    let iface = d.connectors[sites[0].connector].b;
-    let tail = datum_core::joint::world_feature(d, &graph, &solved, &mut backend, tm, iface)
-        .expect("placed tail");
-    match datum_core::geom::cut_measure_serial(&mut backend, part, tail) {
-        Ok(m) => panic!(
-            "the whole-part cut succeeded ({:?} mm³): the fallback is not reached",
-            m.volume
-        ),
-        Err(e) => e.message,
-    }
-}
-
 /// The contact area an `intact` line reports (`… over [only ]Xmm² …`).
 fn contact_of(detail: &str) -> f64 {
     let rest = &detail[detail.find(" over ").expect(detail) + 6..];
@@ -625,63 +605,217 @@ fn contact_of(detail: &str) -> f64 {
         .expect(detail)
 }
 
-#[test]
-// Value: protects=the attachment proof of a small tail on a long swept part when removing the
-// tail from the WHOLE part fails the kernel's volume bound (the cut re-trims the long twisted
-// faces and their quadrature loses ~10 mm³ against a 0.07 mm³ budget): `tail_attached` clips the
-// part to 1 mm around the tail and measures there — the same verdict and contact as the same
-// tail on a small block, and a tail on too little material is still E0799 (neck section);
-// fails_when=the local fallback is dropped or refuses (INDETERMINATE), the clip faces do not
-// cancel from the area difference (contact off), or the clip loses part of the tail;
-// why_new=no test reached the fallback; seam=none; no_claim=a tail detached by a gap (it
-// touches no face of the part, so the whole-part cut cannot fail this way).
-fn a_small_tail_on_a_long_twisted_rail_is_measured_around_the_tail() {
-    use datum_core::dovetail::Measuring;
-    let rail_body =
-        "sweep(polygon_profile([(0mm, 0mm), (6mm, 0mm), (6mm, 10mm), (0mm, 10mm)]), rail())";
-    let intact = |src: &str| {
-        let r = report(&design(src));
-        assert_eq!(r.rows.len(), 1, "{}", r.render_table());
-        r.rows[0].kernel.intact.clone()
-    };
+/// The rail's body, for a variant with another one.
+const RAIL_BODY: &str =
+    "sweep(polygon_profile([(0mm, 0mm), (6mm, 0mm), (6mm, 10mm), (0mm, 10mm)]), rail())";
 
-    // Attached: the whole-part cut fails (the premise), the clip proves it, both measurings.
-    // That cut's error, with the part more than the tail, is INDETERMINATE but for the clip:
-    // any measured verdict below went through it.
-    let d = design(RAIL);
-    let err = whole_part_cut_error(&d);
-    assert!(err.contains("operands allow only"), "{err}");
-    let on_rail = intact(RAIL);
-    assert_eq!(on_rail.status, Status::Pass, "{on_rail:?}");
-    assert!(on_rail.detail.contains("fused to the rest"), "{on_rail:?}");
-    let serial = report_measured(&d, Measuring::Serial, 1);
-    assert_eq!(
-        format!("{:?}", serial.rows[0].kernel.intact),
-        format!("{on_rail:?}")
-    );
-    // The same tail on a 6 × 60 × 10 mm block: the rail's material within 1 mm of the tail.
-    let on_block = intact(&rail_variant(
-        rail_body,
-        "move(box(6mm, 60mm, 10mm), -6mm, -30mm, 0mm)",
-    ));
+/// The `intact` line of the one dovetail of `src`, measured by `backend`.
+fn intact_on(src: &str, backend: &mut impl GeometryBackend) -> ProofLine {
+    let d = design(src);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let r = datum_core::dovetail::report(&d, &graph, &solved, backend);
+    assert_eq!(r.rows.len(), 1, "{}", r.render_table());
+    r.rows[0].kernel.intact.clone()
+}
+
+fn intact(src: &str) -> ProofLine {
+    intact_on(src, &mut OcctBackend::new())
+}
+
+#[test]
+// Value: protects=the attachment proof of a small tail on a long banked rail: the same verdict and contact as the same tail on a small block, on rails that roll once or seven times, and a tail on too little material is still E0799 (neck section); fails_when=the rail, or what cutting the tail leaves of it, is measured worse than the 1e-6 of the checks (22 of 48 such rails were INDETERMINATE: the fuse or the cut a spurious E0417, or "measured inconsistently"); why_new=no dovetail sat on a twisted sweep; seam=none; no_claim=a tail whose root the kernel itself loses in a wall that rolls away under it (INDETERMINATE, E0417).
+fn a_small_tail_on_a_long_twisted_rail_is_attached_as_on_a_block() {
+    let block = |z: &str| {
+        let src = rail_variant(
+            RAIL_BODY,
+            &format!("move(box(6mm, 60mm, {z}), -6mm, -30mm, 0mm)"),
+        );
+        intact(&src)
+    };
+    let on_block = block("10mm");
     assert_eq!(on_block.status, Status::Pass, "{on_block:?}");
-    let (a, b) = (contact_of(&on_rail.detail), contact_of(&on_block.detail));
-    assert!((a - b).abs() <= 2e-3, "rail {a}mm² vs block {b}mm²");
+    for (roll, turns) in [("15deg", "4.0"), ("25deg", "2.0"), ("25deg", "7.0")] {
+        let on_rail = intact(&rail_variant(
+            "15deg * sin(4.0 *",
+            &format!("{roll} * sin({turns} *"),
+        ));
+        assert_eq!(on_rail.status, Status::Pass, "{roll} {turns}: {on_rail:?}");
+        assert!(on_rail.detail.contains("fused to the rest"), "{on_rail:?}");
+        let (a, b) = (contact_of(&on_rail.detail), contact_of(&on_block.detail));
+        assert!((a - b).abs() <= 2e-3, "rail {a}mm² vs block {b}mm²");
+    }
 
     // Hairline: the rail only 3 mm tall — the tail's root meets it over a strip below its neck
-    // section. The whole-part cut fails the same way; the clip measures the strip.
-    let hairline = rail_variant("(6mm, 10mm), (0mm, 10mm)", "(6mm, 3mm), (0mm, 3mm)");
-    let err = whole_part_cut_error(&design(&hairline));
-    assert!(err.contains("operands allow only"), "{err}");
-    let thin = intact(&hairline);
+    // section.
+    let thin = intact(&rail_variant(
+        "(6mm, 10mm), (0mm, 10mm)",
+        "(6mm, 3mm), (0mm, 3mm)",
+    ));
     assert_eq!(thin.status, Status::Fail, "{thin:?}");
     assert_eq!(thin.code, "E0799", "{thin:?}");
     assert!(thin.detail.contains("neck section"), "{thin:?}");
-    let thin_block = intact(&rail_variant(
-        rail_body,
-        "move(box(6mm, 60mm, 3mm), -6mm, -30mm, 0mm)",
-    ));
+    let thin_block = block("3mm");
     assert_eq!(thin_block.code, "E0799", "{thin_block:?}");
     let (a, b) = (contact_of(&thin.detail), contact_of(&thin_block.detail));
     assert!((a - b).abs() <= 2e-3, "rail {a}mm² vs block {b}mm²");
+}
+
+/// What the kernel makes of removing the tail from a part larger than `LARGE` mm³ (`Local`: of
+/// any part).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Removal {
+    /// It fails.
+    Error,
+    /// It hands the part back with its tail.
+    Kept,
+    /// The same wherever it is tried.
+    KeptEverywhere,
+}
+
+/// The real kernel but for its cuts of the tail.
+struct BadCut {
+    inner: OcctBackend,
+    removal: Removal,
+    /// How often it was asked for one it does wrong.
+    asked: usize,
+}
+
+const LARGE: f64 = 10_000.0;
+
+impl GeometryBackend for BadCut {
+    fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        let tail = (self.inner.volume(b)? - 1208.748).abs() < 1.0;
+        let large = self.inner.volume(a)? > LARGE;
+        if !tail || !(large || self.removal == Removal::KeptEverywhere) {
+            return self.inner.cut(a, b);
+        }
+        self.asked += 1;
+        match self.removal {
+            Removal::Error => {
+                Err(GeometryError::new("scripted: the cut failed").with_code("E0417"))
+            }
+            Removal::Kept | Removal::KeptEverywhere => self.inner.translate(a, 0.0, 0.0, 0.0),
+        }
+    }
+    fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+        self.inner.cylinder(d, h)
+    }
+    fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+        self.inner.cone(base, top, h)
+    }
+    fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+        self.inner.box3(dx, dy, dz)
+    }
+    fn profile(&mut self, polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
+        self.inner.profile(polygon)
+    }
+    fn profile_outline(&mut self, outline: &[OutlinePoint]) -> GeometryResult<Handle> {
+        self.inner.profile_outline(outline)
+    }
+    fn extrude(&mut self, h: Handle, height: f64) -> GeometryResult<Handle> {
+        self.inner.extrude(h, height)
+    }
+    fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {
+        self.inner.loft(sections)
+    }
+    fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.inner.fuse(a, b)
+    }
+    fn fuse_many(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+        self.inner.fuse_many(parts)
+    }
+    fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.inner.intersect(a, b)
+    }
+    fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+        self.inner.translate(h, dx, dy, dz)
+    }
+    fn rotate(&mut self, h: Handle, ax: f64, ay: f64, az: f64, by: f64) -> GeometryResult<Handle> {
+        self.inner.rotate(h, ax, ay, az, by)
+    }
+    fn locate(
+        &mut self,
+        h: Handle,
+        axis: [f64; 3],
+        angle: f64,
+        trans: [f64; 3],
+    ) -> GeometryResult<Handle> {
+        self.inner.locate(h, axis, angle, trans)
+    }
+    fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+        self.inner.compound(parts)
+    }
+    fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.inner.distance(a, b)
+    }
+    fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.inner.common_volume(a, b)
+    }
+    fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.inner.volume(h)
+    }
+    fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.inner.surface_area(h)
+    }
+    fn connected_pieces(&mut self, h: Handle) -> GeometryResult<usize> {
+        self.inner.connected_pieces(h)
+    }
+    fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+        self.inner.bounding_extent(h, dx, dy, dz)
+    }
+    fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
+        self.inner.measure_bbox(h)
+    }
+    fn arena_mark(&self) -> ArenaMark {
+        self.inner.arena_mark()
+    }
+    fn arena_truncate(&mut self, mark: ArenaMark) -> GeometryResult<()> {
+        self.inner.arena_truncate(mark)
+    }
+    fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+        self.inner.write_step(h, p)
+    }
+    fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+        self.inner.write_stl(h, p, d)
+    }
+}
+
+#[test]
+// Value: protects=a tail is measured in a clip of 1 mm around it when the kernel cannot remove it from the whole part, whether the cut fails or hands back a part that does not add up, with the contact of the whole part; and a cut that is wrong there too proves nothing; fails_when=a cut that measures too large is INDETERMINATE without trying the clip, the clip's faces do not cancel from the area difference, or an inconsistent local cut is believed; why_new=the kernel's own failures were measured volumes that are now right, so nothing reached the clip; seam=BadCut (the kernel but for that cut); no_claim=which parts OCCT fails on.
+fn a_tail_the_kernel_cannot_remove_from_the_whole_part_is_measured_around_it() {
+    let long = |z: &str| {
+        rail_variant(
+            RAIL_BODY,
+            &format!("move(box(6mm, 1200mm, {z}), -6mm, -30mm, 0mm)"),
+        )
+    };
+    let on = |src: &str, removal: Removal| {
+        let mut b = BadCut {
+            inner: OcctBackend::new(),
+            removal,
+            asked: 0,
+        };
+        let line = intact_on(src, &mut b);
+        assert!(b.asked > 0, "{removal:?}: the bad cut was never asked for");
+        line
+    };
+    let whole = intact(&long("10mm"));
+    assert_eq!(whole.status, Status::Pass, "{whole:?}");
+    // 3 mm tall: the tail's root meets it over less than its neck section.
+    let thin = intact(&long("3mm"));
+    assert_eq!(thin.code, "E0799", "{thin:?}");
+    for removal in [Removal::Error, Removal::Kept] {
+        for (src, want) in [(long("10mm"), &whole), (long("3mm"), &thin)] {
+            let line = on(&src, removal);
+            assert_eq!(
+                (line.status, line.code, line.detail),
+                (want.status, want.code, want.detail.clone()),
+                "{removal:?}"
+            );
+        }
+    }
+    let line = on(&long("10mm"), Removal::KeptEverywhere);
+    assert_eq!(line.status, Status::Indeterminate, "{line:?}");
+    assert!(line.detail.contains("measured inconsistently"), "{line:?}");
 }

@@ -734,6 +734,24 @@ impl Curve {
         }
     }
 
+    /// The open C2 cubic through `points` at the parameters `knots` with the given derivatives
+    /// at both ends (the kernel's `GeomAPI_Interpolate` with its end tangents loaded).
+    fn clamped(points: &[V3], knots: &[f64], ends: [V3; 2]) -> Curve {
+        let comp = |k: usize| {
+            let y: Vec<f64> = points.iter().map(|p| p[k]).collect();
+            complete_spline(knots, &y, ends[0][k], ends[1][k])
+        };
+        let (cx, cy, cz) = (comp(0), comp(1), comp(2));
+        let coef = (0..knots.len() - 1)
+            .map(|i| std::array::from_fn(|j| [cx[i][j], cy[i][j], cz[i][j]]))
+            .collect();
+        Curve {
+            closed: false,
+            knots: knots.to_vec(),
+            coef,
+        }
+    }
+
     fn spans(&self) -> usize {
         self.coef.len()
     }
@@ -883,6 +901,27 @@ impl Curve {
             let i1 = self.span_of(hi.clamp(0.0, big_u));
             (i0..=i1).map(f).fold(0.0, f64::max)
         }
+    }
+}
+
+/// An open C2 cubic with given end derivatives: a transition of a
+/// [`crate::segment_path::SegmentPath`].
+#[derive(Clone, Debug)]
+pub(crate) struct ClampedSpline(Curve);
+
+impl ClampedSpline {
+    /// Through `points` (at least 2) at the ascending parameters `params` from `0`, with the
+    /// derivatives `ends` at its ends.
+    pub(crate) fn new(points: &[V3], params: &[f64], ends: [V3; 2]) -> ClampedSpline {
+        ClampedSpline(Curve::clamped(points, params, ends))
+    }
+
+    /// The point and the first two derivatives at parameter `u` (clamped into the curve).
+    pub(crate) fn at(&self, u: f64) -> [V3; 3] {
+        let (i, t) = self.0.locate(u);
+        let [_, _, c, d] = self.0.coef[i];
+        let (p, d1) = self.0.d1(u);
+        [p, d1, axpy(scale(c, 2.0), 6.0 * t, d)]
     }
 }
 

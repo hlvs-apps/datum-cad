@@ -133,6 +133,71 @@ fn a_watertight_stl_reports_its_volume_and_an_open_one_none() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A Ø10 x 8 cylinder whose wall is one PERIODIC B-spline face of three spans.
+// Value: protects=the volume and area of a face with several spans are the exact ones, in `volume`, `surface_area` and the survey alike; fails_when=a face is integrated across its knots by one rule (OCCT's own: 634.07 mm^3 and 409.08 mm^2 here); why_new=the volume tests had analytic faces and straight STL facets only; seam=none; no_claim=the centroid and the moments (still OCCT's rule).
+#[test]
+fn a_cylinder_of_spline_spans_measures_its_closed_form() {
+    use std::f64::consts::PI;
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/periodic_bspline_cylinder.step"
+    );
+    let mut b = OcctBackend::new();
+    let (h, _) = b.import_step(Path::new(file)).expect("import");
+    let survey = b.survey(h).expect("survey");
+    for (got, want) in [
+        (b.volume(h).expect("volume"), 200.0 * PI),
+        (survey.volume, 200.0 * PI),
+        (b.surface_area(h).expect("area"), 130.0 * PI),
+        (survey.area, 130.0 * PI),
+    ] {
+        assert!((got - want).abs() < 1e-9 * want, "{got} for {want}");
+    }
+}
+
+// Value: protects=a cut that leaves the surface of a mesh open is E0417: a mesh is no solid, so the kernel takes the triangles inside the tool away and closes nothing; fails_when=the open surface is taken for the solid that was asked for (`build` wrote the open shells, and their "volume" lay between 5000 and 8000 mm^3), or only its volume is looked at (the two openings of a through cut cancel); why_new=no test cut a mesh; seam=none; no_claim=a boolean of a mesh that gives a solid (the kernel has none).
+#[test]
+fn what_a_cut_leaves_of_a_mesh_is_no_solid() {
+    let dir = scratch("cut_mesh");
+    let path = dir.join("cube.stl");
+    box_stl(&path, [0.0; 3], [20.0; 3], &[]);
+    let mut b = OcctBackend::new();
+    let (mesh, _) = b.import_stl(&path).expect("import");
+    let tool = b.box3(10.0, 10.0, 30.0).expect("tool");
+    let mut cut_at = |z: f64, x: f64| {
+        let tool = b.translate(tool, x, 5.0, z).expect("place the tool");
+        let left = b.cut(mesh, tool)?;
+        b.volume(left)
+    };
+    for (what, z) in [("a pocket", 5.0), ("a hole through it", -5.0)] {
+        let e = cut_at(z, 5.0).expect_err(what);
+        assert_eq!(e.code.as_deref(), Some("E0417"), "{what}: {e:?}");
+        assert!(e.message.contains("open surface"), "{what}: {e:?}");
+    }
+    // A tool beside it leaves the mesh as it is.
+    let whole = cut_at(5.0, 50.0).expect("cut");
+    assert!((whole - 8000.0).abs() < 1e-6, "{whole} mm^3");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `triangles_only_box.step`: a 10 x 20 x 30 box of six TRIANGULATED_FACEs, which have no surface.
+// Value: protects=a tessellated STEP import keeps its area and volume, wherever it is moved; fails_when=a face without a surface is integrated as one of no size (0 mm^2 and 0 mm^3, reported as exact: a `mass <=` obligation passes); why_new=an STL is read as planar faces; seam=none; no_claim=booleans on such faces.
+#[test]
+fn a_face_that_has_only_triangles_is_measured_by_them() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/triangles_only_box.step"
+    );
+    let mut b = OcctBackend::new();
+    let (h, _) = b.import_step(Path::new(file)).expect("import");
+    let moved = b.translate(h, 500.0, -300.0, 80.0).expect("move");
+    for h in [h, moved] {
+        assert!((b.volume(h).expect("volume") - 6000.0).abs() < 1e-9);
+        assert!((b.surface_area(h).expect("area") - 2200.0).abs() < 1e-9);
+        assert!((b.survey(h).expect("survey").area - 2200.0).abs() < 1e-9);
+    }
+}
+
 // Value: protects=a kernel solid still reports its volume after the closed-shell rule; fails_when=the closed-shell test rejects a solid's own shell (a cut solid with a seam, a translated copy); why_new=the STL case above has no solid, curved face or seam edge; seam=none; no_claim=solids whose STEP shell is defective.
 #[test]
 fn a_solid_keeps_its_volume() {

@@ -126,6 +126,13 @@ impl GeometryBackend for Describing {
     ) -> GeometryResult<Handle> {
         self.0.sweep_point_path_range(h, spec, u_from, u_to)
     }
+    fn sweep_segment_path(
+        &mut self,
+        h: Handle,
+        spec: &datum_core::geom::SegmentSweepSpec,
+    ) -> GeometryResult<Handle> {
+        self.0.sweep_segment_path(h, spec)
+    }
     fn describe_brep(&mut self, _h: Handle) -> GeometryResult<BrepDesc> {
         Ok(BrepDesc::default())
     }
@@ -766,6 +773,316 @@ fn an_arc_sweep_is_a_sweep_and_a_point_path_sweep_is_frozen() {
     assert!(radius.is_none() && m.arena.reads(mid.u).contains("br"));
 }
 
+/// `sweep(circle_profile(2mm), segment_path(<args>))` as a part.
+fn path_part(params: &str, path: &str) -> (ParamModel, Vec<datum_core::diag::Diagnostic>) {
+    let body = format!("return sweep(circle_profile(2mm), segment_path({path}));");
+    part(params, &body)
+}
+
+/// The default point with the free parameters `values` changed (mm, degrees).
+fn point_of(m: &ParamModel, values: &[(&str, f64)]) -> BTreeMap<String, Quantity> {
+    let defaults = m.params.iter().map(|p| (p.name.clone(), p.default));
+    let mut point: BTreeMap<String, Quantity> = defaults.collect();
+    for &(n, v) in values {
+        let q = point.get_mut(n).expect("a parameter");
+        q.value = if q.dim == Dimension::Angle {
+            v.to_radians()
+        } else {
+            v
+        };
+    }
+    point
+}
+
+/// The chain of path sketch `i`: every point (an arc's mid point, then its end) at `point`.
+fn chain_at(m: &ParamModel, i: usize, point: &BTreeMap<String, Quantity>) -> Vec<(f64, f64)> {
+    let mut ev = datum_core::param::ExprEval::new(&m.arena, point);
+    let [Curve::Chain { start, segments }] = sketch(m, i).curves.as_slice() else {
+        panic!("{:?}", sketch(m, i))
+    };
+    assert_eq!((value(m, start.u), value(m, start.v)), (0.0, 0.0));
+    let mut at = |p: &P2| (ev.value(p.u).unwrap().value, ev.value(p.v).unwrap().value);
+    let mut out = Vec::new();
+    for s in segments {
+        match s {
+            Segment::Line { to } => out.push(at(to)),
+            Segment::Arc { mid, to, radius } => {
+                assert!(radius.is_none());
+                out.extend([at(mid), at(to)]);
+            }
+        }
+    }
+    out
+}
+
+fn assert_points(got: &[(f64, f64)], want: &[(f64, f64)]) {
+    let close = |(a, b): (&(f64, f64), &(f64, f64))| (a.0 - b.0).hypot(a.1 - b.1) < 1e-9;
+    assert!(
+        got.len() == want.len() && got.iter().zip(want).all(close),
+        "{got:?} vs {want:?}"
+    );
+}
+
+/// The motions of the part's moves, in order: a turn about Z as its angle's text, a
+/// translation as its three.
+fn motions(m: &ParamModel) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in &m.components[0].features {
+        match f.kind {
+            FeatureKind::Move {
+                motion: Motion::Rotate { axis, angle },
+                ..
+            } => {
+                assert_eq!(axis.map(|a| value(m, a)), [0.0, 0.0, 1.0]);
+                out.push(format!("turn {}", m.arena.display(angle)));
+            }
+            FeatureKind::Move {
+                motion: Motion::Translate { offset },
+                ..
+            } => out.push(offset.map(|o| m.arena.display(o)).join(", ")),
+            _ => {}
+        }
+    }
+    out
+}
+
+const LEVEL: SketchPlane = SketchPlane::Base(BasePlane::XY);
+const VERTICAL: SketchPlane = SketchPlane::Base(BasePlane::XZ);
+
+// Value: protects=a sweep along a segment_path is one parametric sweep per planar run, every
+// point of its chain an expression of the authored numbers that is right at a moved point too,
+// a right turn to the right; fails_when=it freezes again, a point is a constant or a turn's
+// sign is lost; why_new=issue #40 (it was frozen); seam=lower_part; no_claim=Fusion itself
+#[test]
+fn a_level_segment_path_is_one_sweep_of_lines_and_arcs() {
+    let path = "(0mm, 0mm, 0mm), 0deg, [path_line(l), path_turn(r, a), path_line(5mm)]";
+    let (m, d) = path_part("l: Length = 20mm, r: Length = 10mm, a: Angle = 90deg", path);
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(constructs(&m), ["sketch", "sketch", "sweep"]);
+    // The profile: u to the left, v up, normal to the start's +X.
+    assert_eq!(sketch(&m, 0).plane, SketchPlane::Base(BasePlane::YZ));
+    assert_eq!(sketch(&m, 1).plane, LEVEL);
+    let c = 50f64.sqrt();
+    assert_points(
+        &chain_at(&m, 1, &point_of(&m, &[])),
+        &[
+            (20.0, 0.0),
+            (20.0 + c, 10.0 - c),
+            (30.0, 10.0),
+            (30.0, 15.0),
+        ],
+    );
+    // Half a turn on 4 mm after 7 mm.
+    assert_points(
+        &chain_at(
+            &m,
+            1,
+            &point_of(&m, &[("l", 7.0), ("r", 4.0), ("a", 180.0)]),
+        ),
+        &[(7.0, 0.0), (11.0, 4.0), (7.0, 8.0), (2.0, 8.0)],
+    );
+
+    // The same to the right, the sign in the source's expression; a start and a heading.
+    let path = "(l, 0mm, 3mm), h, [path_line(l), path_turn(r, -a)]";
+    let params = "l: Length = 20mm, r: Length = 10mm, a: Angle = 90deg, h: Angle = 30deg";
+    let (m, _) = path_part(params, path);
+    assert_eq!(
+        constructs(&m),
+        ["sketch", "sketch", "sweep", "move", "move"]
+    );
+    assert_points(
+        &chain_at(&m, 1, &point_of(&m, &[("a", 180.0)])),
+        &[(20.0, 0.0), (30.0, -10.0), (20.0, -20.0)],
+    );
+    assert_eq!(motions(&m), ["turn h", "l, 0mm, 3mm"]);
+}
+
+#[test]
+fn a_climbing_segment_path_is_one_sweep_in_a_vertical_plane() {
+    let path = "(0mm, 0mm, 0mm), 90deg, \
+                [path_bend(r, a), path_line(l), path_bend(r, -a), path_line(6mm)]";
+    let (m, d) = path_part("r: Length = 10mm, a: Angle = 60deg, l: Length = 8mm", path);
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(constructs(&m), ["sketch", "sketch", "sweep", "move"]);
+    assert_eq!(sketch(&m, 0).plane, SketchPlane::Base(BasePlane::YZ));
+    assert_eq!(sketch(&m, 1).plane, VERTICAL);
+    for (a, l) in [(60f64, 8.0), (30.0, 21.0)] {
+        let (s, c) = a.to_radians().sin_cos();
+        let (sh, ch) = (a / 2.0).to_radians().sin_cos();
+        let up = (10.0 * s, 10.0 * (1.0 - c));
+        let line = (up.0 + l * c, up.1 + l * s);
+        let top = (line.0 + up.0, line.1 + up.1);
+        assert_points(
+            &chain_at(&m, 1, &point_of(&m, &[("a", a), ("l", l)])),
+            &[
+                (10.0 * sh, 10.0 * (1.0 - ch)),
+                up,
+                line,
+                (line.0 + 10.0 * (s - sh), line.1 + 10.0 * (ch - c)),
+                top,
+                (top.0 + 6.0, top.1),
+            ],
+        );
+    }
+    // Bent back by the same angle, the last line is level whatever the angle: one height.
+    let [Curve::Chain { segments, .. }] = sketch(&m, 1).curves.as_slice() else {
+        panic!()
+    };
+    let [.., Segment::Arc { to: a, .. }, Segment::Line { to: b }] = segments.as_slice() else {
+        panic!("{segments:?}")
+    };
+    assert_eq!(a.v, b.v);
+}
+
+#[test]
+fn a_segment_path_that_turns_and_climbs_is_one_sweep_per_planar_run() {
+    let path = "(0mm, 0mm, 0mm), 0deg, [path_line(l), path_turn(10mm, a), \
+                path_bend(10mm, up), path_line(l), path_bend(10mm, -up), path_turn(12mm, -90deg)]";
+    let params = "l: Length = 20mm, a: Angle = 90deg, up: Angle = 30deg";
+    let (m, d) = path_part(params, path);
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(
+        constructs(&m),
+        [
+            "sketch", "sketch", "sweep", // level, at the origin
+            "sketch", "sketch", "sweep", "move", "move", // up
+            "sketch", "sketch", "sweep", "move", "move", // level again
+            "combine",
+        ]
+    );
+    let planes = [1, 4, 9].map(|i| sketch(&m, i).plane);
+    assert_eq!(planes, [LEVEL, VERTICAL, LEVEL]);
+    let moves = motions(&m);
+    assert_eq!((moves[0].as_str(), moves[2].as_str()), ("turn a", "turn a"));
+    // Where the last run starts, at a moved point: 5 mm and half a turn on 10 mm, then back
+    // by the climb: 60 deg up and down on 10 mm round 5 mm of slope.
+    let FeatureKind::Move {
+        motion: Motion::Translate { offset },
+        ..
+    } = m.components[0].features[12].kind
+    else {
+        panic!()
+    };
+    let point = point_of(&m, &[("l", 5.0), ("a", 180.0), ("up", 60.0)]);
+    let mut ev = datum_core::param::ExprEval::new(&m.arena, &point);
+    let got = offset.map(|o| ev.value(o).unwrap().value);
+    let (s, c) = 60f64.to_radians().sin_cos();
+    let want = [5.0 - (20.0 * s + 5.0 * c), 20.0, 20.0 * (1.0 - c) + 5.0 * s];
+    let off = (0..3).map(|i| (got[i] - want[i]).abs()).fold(0.0, f64::max);
+    assert!(off < 1e-9, "{got:?} vs {want:?}");
+    // One body, named after the part.
+    let FeatureKind::Combine { target, tools, .. } = &m.components[0].features[13].kind else {
+        panic!()
+    };
+    assert_eq!((target.0, tools.len()), (0, 2));
+    assert_eq!(m.components[0].bodies[0], "p");
+}
+
+// Value: protects=a parameter that would make the exported sketches another path than datum's
+// (a turn the other way or round past itself, a line backwards, a climb that ends off level
+// ground or past datum's 89 degrees) is refused by a guard; fails_when=the model evaluates as valid there and the
+// scripts build it; seam=PartLowerer::hold; no_claim=what datum's kernel refuses there
+#[test]
+fn a_segment_path_guards_the_form_it_was_exported_in() {
+    let path = "(0mm, 0mm, 0mm), 0deg, [path_line(l), path_turn(r, a), path_bend(10mm, up), \
+                path_bend(10mm, -down), path_turn(10mm, -90deg)]";
+    let params = "l: Length = 20mm, r: Length = 10mm, a: Angle = 90deg, up: Angle = 30deg, \
+                  down: Angle = 30deg";
+    let (m, _) = path_part(params, path);
+    let valid = |values: &[(&str, f64)]| m.evaluate(&point_of(&m, values)).is_valid();
+    assert!(valid(&[]));
+    assert!(valid(&[
+        ("l", 1.0),
+        ("a", 359.0),
+        ("up", 80.0),
+        ("down", 80.0)
+    ]));
+    for broken in [
+        vec![("l", -1.0)],
+        vec![("r", 0.0)],
+        vec![("a", -90.0)],
+        vec![("a", 360.0)],
+        vec![("up", 40.0)],
+        vec![("up", 89.0), ("down", 89.0)],
+        vec![("up", -30.0), ("down", -30.0)],
+    ] {
+        assert!(!valid(&broken), "{broken:?}");
+    }
+    assert_eq!(m.guards.len(), 9, "{:?}", m.guards);
+    // A path no parameter moves needs none, and a body frozen around the sweep drops its own.
+    let (m, _) = path_part(
+        "",
+        "(0mm, 0mm, 0mm), 0deg, [path_line(5mm), path_turn(9mm, 90deg)]",
+    );
+    assert!(m.guards.is_empty(), "{:?}", m.guards);
+    let sweep = "sweep(circle_profile(2mm), \
+                 segment_path((0mm, 0mm, 0mm), 0deg, [path_line(l), path_turn(9mm, 90deg)]))";
+    for (body, want, guards) in [
+        (sweep.to_string(), vec!["sketch", "sketch", "sweep"], 1),
+        (
+            format!("cut(union({sweep}, box(1mm, 1mm, 1mm)), box(2mm, 2mm, 2mm))"),
+            vec!["frozen"],
+            0,
+        ),
+    ] {
+        let (m, _) = part("l: Length = 20mm", &format!("return {body};"));
+        assert_eq!(constructs(&m), want);
+        assert_eq!(m.guards.len(), guards, "{:?}", m.guards);
+    }
+}
+
+#[test]
+fn a_segment_path_no_sketch_curve_is_exactly_is_frozen_with_its_reason() {
+    let reason = |params: &str, path: &str| {
+        let (m, _) = part(
+            params,
+            &format!("return sweep(circle_profile(2mm), {path});"),
+        );
+        match m.components[0].features.as_slice() {
+            [Feature {
+                kind: FeatureKind::Frozen(f),
+                ..
+            }] => f.reason.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let segments = |s: &str| format!("segment_path((0mm, 0mm, 0mm), 0deg, [{s}])");
+    let cases = [
+        (
+            segments("path_line(l), path_turn(20mm, 90deg, 5mm)"),
+            "the transition of segment 1 of its path is a clothoid",
+        ),
+        // No transition now, but the parameter can make one.
+        (
+            segments("path_line(l), path_bend(20mm, 40deg, t)"),
+            "the transition of segment 1 of its path is 0 now but follows a parameter",
+        ),
+        (
+            segments("path_turn(l, 360deg)"),
+            "segment 0 of its path is a full turn",
+        ),
+        (
+            format!("sub_path({}, 1mm, l)", segments("path_line(30mm)")),
+            "a sub_path is cut out of its segment_path by arc length",
+        ),
+        (
+            "point_path([(0mm, 0mm, 0mm), (0mm, 5mm, 10mm), (0mm, 0mm, l)], (1, 0, 0))".into(),
+            "a point-path sweep has no exact parametric sweep",
+        ),
+        (
+            segments(&vec!["path_line(l), path_turn(20mm, a / 40)"; 30].join(", ")),
+            "its path is too long for one sketch of a script (planar run 0:",
+        ),
+    ];
+    for (path, want) in cases {
+        let why = reason("l: Length = 20mm, t: Length = 0mm, a: Angle = 90deg", &path);
+        assert!(why.starts_with(want), "{path}: {why}");
+    }
+    // A transition written as zero is none.
+    let (m, _) = path_part("", "(0mm, 0mm, 0mm), 0deg, [path_turn(20mm, 90deg, 0mm)]");
+    assert_eq!(constructs(&m), ["sketch", "sketch", "sweep"]);
+}
+
 #[test]
 fn a_cut_opt_is_a_cut_when_its_tool_is_not_known_to_miss() {
     // The stub measures nothing: datum keeps the cut then (the hit path).
@@ -805,6 +1122,73 @@ fn fusion_script(params: &str, body: &str) -> String {
     let files = crate::targets::fusion::emit_calls_with(&m, &opts, usize::MAX, None, false)
         .expect("emitted");
     files.into_iter().map(|f| f.contents).collect()
+}
+
+// Value: protects=Fusion sweeps along EVERY curve of a run's chain, in order, in the component
+// the sketch is in; fails_when=the path is made from the first curve alone; seam=Fusion writer;
+// no_claim=Fusion itself (the script was never run there)
+#[test]
+fn a_chain_of_several_curves_is_one_path_through_all_of_them() {
+    use crate::target::{EmitOptions, ParamTarget, Scope};
+    let path = "(0mm, 0mm, 0mm), 0deg, [path_line(l), path_turn(9mm, a), path_line(l)]";
+    let (m, _) = path_part("l: Length = 20mm, a: Angle = 90deg", path);
+    // Alone the part is built in the root; placed twice, in its own component.
+    let mut placed = m.clone();
+    let zero = placed.arena.constant(Quantity::mm(0.0)).unwrap();
+    for name in ["a", "b"] {
+        placed.occurrences.push(Occurrence {
+            name: name.into(),
+            component: ComponentId(0),
+            placement: Placement {
+                rotation: Rotation::Identity,
+                translation: [zero; 3],
+            },
+        });
+    }
+    for (model, scope, component) in [
+        (&m, Scope::Component(ComponentId(0)), "root"),
+        (&placed, Scope::Assembly, "c0"),
+    ] {
+        let opts = EmitOptions {
+            scope,
+            ..EmitOptions::default()
+        };
+        let files = crate::targets::fusion::FusionTarget.emit(model, &opts);
+        let ts = files.expect("emitted").remove(0).contents;
+        let chain = "[['L', 20, 0, '{l}', ''], ['A', ";
+        for (head, tail) in [
+            (
+                "const k0_1 = chain(s0_1, [0, 0, '', ''], ",
+                chain.to_string(),
+            ),
+            ("const pa0_1 = ", format!("pathOf({component}, k0_1);")),
+            (
+                "const f0_2 = ",
+                format!("sweep({component}, profileOf(s0_0, 1), pa0_1, 0, null, null);"),
+            ),
+        ] {
+            assert!(line_of(&ts, head).contains(&tail), "{}", line_of(&ts, head));
+        }
+        assert!(ts.contains("function pathOf("));
+    }
+    // What the form depends on is checked by the script.
+    let ts = fusion_script(
+        "a: Angle = 90deg",
+        "return sweep(circle_profile(2mm), \
+         segment_path((0mm, 0mm, 0mm), 0deg, [path_turn(9mm, a)]));",
+    );
+    // (A script lets two sides within 1e-6 of each other pass: its bounds lie before the limits.)
+    let guards = line_of(&ts, "const GUARDS: any[][] = ");
+    for bound in ["'>', '0.001 deg',", "'<', '359.999 deg',"] {
+        assert!(guards.contains(&format!("['{{a}}', {bound}")), "{guards}");
+    }
+    // The side of its axis a point is pinned to is the side it is drawn on, also where rounding
+    // leaves a zero just below 0 (a U-turn that comes back flush: a later change of its length
+    // went the other way).
+    assert!(ts.contains("Math.abs(c) < 1e-9 ? 0.01 * k"));
+    for axis in ["xn > -1e-9 ? X(xe", "yn > -1e-9 ? X(ye"] {
+        assert!(ts.contains(axis), "{axis}");
+    }
 }
 
 /// Part `p` as a DOCUMENTS export writes it (its free parameters read from a parameters

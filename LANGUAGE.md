@@ -536,7 +536,9 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   closed surface inside another, such as a cavity) makes `interference` / `clearance` wherever it
   meets another body INDETERMINATE (exit `3`), never a pass.
 - **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
-  untouched and the *result* of the boolean is your own editable solid.
+  untouched and the *result* of the boolean is your own editable solid. An STL is a surface without a
+  solid: a `cut` or `intersect` that meets it leaves the surface open, which is `E0417`. Bring a
+  part you want to cut as STEP.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
   graph, never x/y/z.
 - **Reference-against-able** — its mating feature can be named (`.mate_*`, §8.3) so a pocket and
@@ -1735,10 +1737,11 @@ holds); see the tag catalog in §8.3.
     has length R·a − t, for an overall length R·a + t and the same final direction. The end
     point moves when t changes.
   - The segment tuples contain length or radius, turn angle, bend angle and transition length.
-    Invalid combinations are `E0528`. The builder samples the ideal segments and interpolates
-    one `point_path` with +Z up (limits and errors below). The C2 spline approximates the
-    arcs and transitions between samples. Use `path_length` for its actual length and reuse
-    the same path for the sweep, rack and travel checks.
+    Invalid combinations are `E0528`.
+  - Lines and arcs are **exact**: a sweep along them has true planes, cylinders and tori, in the
+    STEP file too. Only a transition is approximated, by a cubic spline through points of the
+    true clothoid (off by at most about 4e-7 of its radius). +Z is up all along. Reuse the same path for
+    the sweep, rack and travel checks.
 
   ```datum
   let p = segment_path((10mm, 20mm, 30mm), -90deg, [
@@ -1779,7 +1782,7 @@ holds); see the tag catalog in §8.3.
     `Z`; cut the same ridge (+ the core hole) from a part for the internal thread. A profile that
     reaches the axis (local `x ≤ -radius`) or is taller along the axis than one `pitch` (each turn
     would run into the next) → `E0443`.
-  - **Along a point path** the frame is NOT Frenet: the profile's origin rides the spine, its local
+  - **Along a point path or a `segment_path`** (its `up` is `(0, 0, 1)`) the frame is NOT Frenet: the profile's origin rides the spine, its local
     `+Z` along the tangent (each section is perpendicular to the path) and its local `+Y` along the
     `up` in force there (minus its along-path part); local `+X` is `Y × Z` (to the LEFT of travel for
     an upward `up`). It never twists or flips at inflections or on straights. A closed path gives a
@@ -1800,7 +1803,7 @@ holds); see the tag catalog in §8.3.
     ```
 - **Path frames** — placing parts ALONG a path so they fit what is swept along it. The **path
   frame** at arc length `s` (mm along the spine, `0` at its start) is EXACTLY the frame `sweep`
-  seats a profile in there: on a point path its origin is on the spine, local `+Z` along the
+  seats a profile in there: on a point path or a `segment_path` its origin is on the spine, local `+Z` along the
   tangent, local `+Y` along the `up` in force there (minus its along-path part), local `+X =
   Y × Z`; on an `arc_path` the same (the section turns about the arc's `+Y` axis); on a
   `helix_path` the helix's axial section (local `+X` radially out, `+Y` along the axis). A part
@@ -1815,11 +1818,11 @@ holds); see the tag catalog in §8.3.
     `let (x, y, rise) = path_point(p, path_length(p));` gives the end position and total rise
     of a path that starts at z = 0.
   - `path_length(path) -> Length` — the spine's arc length (point paths: within 1e-7 mm).
-  - `sub_path(path, from, to) -> Path` — the stretch `from ≤ s ≤ to` of a POINT path: the SAME
+  - `sub_path(path, from, to) -> Path` — the stretch `from ≤ s ≤ to` of a point path or a `segment_path`: the SAME
     spine and `up` field (not a re-fitted curve), so `sweep(profile, sub_path(p, a, b))` is
     exactly that stretch of `sweep(profile, p)` (capped at both ends) and its frames are the
     base's (its own `s` starts at `0` at `from`). On a closed path `from` wraps and `to` may run
-    up to one lap past it, across the seam. An arc / helix (build the angle or turns you need),
+    up to one lap past it, across the seam (a stretch of such a stretch too). An arc / helix (build the angle or turns you need),
     a range off the path or shorter than 0.001 mm is `E0520`. Sweep it with `sweep` only
     (`sweep_sections` along it is `E0520`). Its frames are the base's, built once: a `sub_path`
     costs one step of fuel however many points its base has.
@@ -1843,7 +1846,8 @@ holds); see the tag catalog in §8.3.
     `E0520`; more than 10000 stations or a stalling line `E0522`. FUEL: one step per station (per
     stored point of a `trace_path`), plus one per 32 frames a query evaluates (about one more per
     station); the first query of a path pays one step per point of it (its frames are built
-    once per path). A `rack_along` costs about ten steps per tooth, an `on_path` a few.
+    once per path; a `segment_path` pays for its own at the call, one step per line and arc and
+    one per point of a transition). A `rack_along` costs about ten steps per tooth, an `on_path` a few.
   - `rolling_stations(path, (x, y, z), pitch, s0, s1) -> [Length]` — the same, spaced by the
     point's ROLLING ADVANCE `λ(s) = ∫ (dq/ds · z(s)) ds`: its velocity projected on the frame's
     own `+Z` (the frame-fixed tangential direction there). That is how far a gear CARRIED in the
@@ -1873,8 +1877,10 @@ holds); see the tag catalog in §8.3.
     the middle of the gap before the first tooth to the middle of the gap after the last (an open
     path's end cuts it short; that end gap is carried straight on) — and every tooth GAP cut
     from it in ONE boolean (disjoint gap prisms reaching past the tip line and both width faces,
-    so no face is coplanar). Fuse the band into a wall it sits in. A point path (or a `sub_path`
-    of one) only (`E0520`); a bad module, pressure angle (`0° … 32.1°`), width, direction or
+    so no face is coplanar; a rack all round a loop that closes within 0.001 mm is one ring, its
+    first and last gap the same; one that closes with more room keeps its band's two ends in that
+    gap, and each end gap cuts its own side of it). Fuse the band into a wall it sits in. Not along an `arc_path` or
+    `helix_path` (`E0520`); a bad module, pressure angle (`0° … 32.1°`), width, direction or
     backing is `E0523`; a curve too tight for the tooth form — two gaps leaving less than
     `0.1 · module` of tooth between them, or the band reaching past a bend's centre — is
     `E0524` naming the `s` where it happens.
@@ -1911,7 +1917,7 @@ holds); see the tag catalog in §8.3.
   [(0mm,8mm,0mm), (10mm,8mm,0mm)]]), 2mm)` makes a 10 × 8 × 2 mm slab above XY.
   Fusion export emits a native one-sided Thicken feature with a signed thickness expression.
 - `sweep_sections(profiles: [Profile], path: Path) -> Solid` sweeps between successive
-  sections along the spine. Supply 2–256 compatible closed profiles. On a point path, profile
+  sections along the spine (not along a `segment_path`, which has no points: `E0442`). Supply 2–256 compatible closed profiles. On a point path, profile
   `i` lies at point `i` in its tangent/up frame, including a per-point bank. On an arc or
   helix the stations are equally spaced in angle. A partial arc and a helix include both
   endpoints. A full-turn arc with `n` sections puts them at `360deg * i / n`. Closed paths
@@ -2141,7 +2147,8 @@ obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 
 ```
 
 A sum of separate parts is one `assembly(...)` / `union(...)` of them. Without the kernel (the
-dependency-free stub) every such obligation is INDETERMINATE (exit `3`), never a number. The
+dependency-free stub) every such obligation is INDETERMINATE (exit `3`), never a number; so is one
+on an import with an open surface (a sheet, a mesh with a hole), which encloses no volume. The
 determinism band is RELATIVE (one part in a million of the threshold). The mass is that of the
 SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only an
 upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in
@@ -3395,13 +3402,20 @@ the pivot turns by `±(λ(s) − λ(s_h)) / r` — `λ` the ROLLING ADVANCE of t
 pinion carried in the frame rolls without slip on the rack standing still; the rack's teeth are
 spaced by it), `r = module · teeth / 2` — in the sense that rolls it (read from the assembled
 pose). Proven on the assembled pose (`datum check`): the gear's axis lies along the rack's face
-width, on its pivot's axis, its centre at the pitch point's `s` and `r` (plus at most half a
-module of backlash offset) from the pitch line along the teeth's direction, its face over the
+width, on its pivot's axis, its centre at the pitch point's `s` — each within 0.001 mm, an angle
+by what it moves at the gear's farthest point — and `r` (plus at most half a
+module of backlash offset; closer only as far as the rack's own `backlash` keeps the flanks
+apart, and at most a quarter of the module) from the pitch line along the teeth's direction, its face over the
 rack's (`E0526`); over the `rail_along`'s whole range the pinion stays on the rack's teeth, at
-most half a tooth pitch past its first and last tooth (a rack all round a loop holds any range),
+most half a tooth pitch past its first and last tooth,
 and the `rail_along` and the `pivot` are in one emitted assembly (both `E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
 within the backlash the centre offset and the rack's own `backlash` leave, else `E0527` (a tooth on a tooth), naming the turn
-that fixes it. Model the pinion at the carriage's home with a gap facing the rack at a tooth
+that fixes it. On a closed path the rack's teeth are read in the rack's own lap, which may cross
+the path's seam. A rack all round the loop closes with its last tooth a pitch before its first:
+size the loop so its pitch line rolls a whole number of pitches a lap (within 0.001 mm the rack is
+one ring; a little more is a wider last gap). Whatever the lap is off by shifts the rack's teeth by
+that much against the pinion's every lap, so the range may cross the closure only as often as
+the shift stays within the backlash (`E0526`). Model the pinion at the carriage's home with a gap facing the rack at a tooth
 station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1)[k]` and turn the
 `spur_gear` (tooth 0 on its `+X`) half a tooth so a gap points at the rack. In the motion sweep the
 pinion turns with the travel, so its real teeth are checked against the rack's at every sample.
@@ -3438,14 +3452,13 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   holds the carriage; a stop met beyond it, before the carriage is clear of its guide, is
   INDETERMINATE; nothing in the way at all is still a slide-off. A part that can slide off
   is LOOSE (`E0366`). A `rail_along` carriage must be stopped before it RUNS OFF either end of
-  its path: driven on from the end of its range along the path (and past its end, straight on),
-  it — with what is rigidly fixed to it — must run into its track's rigid body while its frame
-  is still on the path (the run certified like the motion sweep; a stop met only past the end
-  is INDETERMINATE, none is `E0366`); a closed path has no end, so no stop is needed there,
+  its path: driven on from the end of its range along the path (and past its end, straight on,
+  until its box is clear of the track's rigid body), it — with what is rigidly fixed to it — must
+  run into that body while its frame is still on the path (the run certified like the motion
+  sweep; a stop met only past the end is INDETERMINATE, none is `E0366`); a closed path has no end, so no stop is needed there,
   but nothing stops the carriage at its range's ends either: it may travel the whole loop, so
-  the capture below is required over one whole lap (from the range's start). A `rail_along` whose carriage
-  holds without its track (the track travels over a fixed carriage) is not proven against
-  running off: INDETERMINATE. And it must be CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
+  the capture below is required over one whole lap (from the range's start). And it must be
+  CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
   same certificate a `rail`'s groove gets, at stations every 25 mm of its range and on to each
   stop, each in the path frame's section and in the sections through the carriage's material on
   the frame's `+Z` line (short pins either side of the frame). On a split guide the members
@@ -3455,6 +3468,13 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   INDETERMINATE. These are section tests at measured stations: between two stations of one guide
   part the capture is not measured, so an opening in the guide shorter than the station spacing is
   not seen (collisions there are still certified by the motion sweep below).
+  Where the carriage holds without its track (it is fixed to the base and the TRACK travels over it),
+  it is the track that must not run off, and it gets the same proof: the same run and the same
+  capture, as the track sees them, from the end of the range until the two rigid bodies are clear of
+  each other. Its stops are what the carriage's rigid body puts in its way, the base the carriage is
+  fixed to included, and a track moving one way brings its carriage to the path's other end. It
+  hangs on that carriage alone, so it is retained only where the carriage is: over one whose own
+  retention is not proven it is INDETERMINATE.
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),
@@ -3462,20 +3482,36 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
   rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its
-  contacts and samples are reported as `s`. Along a closed path the samples start at most 1/16 of
-  a lap apart (positions whole laps apart are the same pose); a range too many laps long for that
-  within 400 samples is INDETERMINATE.
+  contacts and samples are reported as `s`. The samples start at most 45° of the path's turning
+  apart (every bend and bank on the way added up): a path that turns further can bring the
+  carriage back to one pose between two samples — whole laps of a loop, or an open path that
+  traces one circle again and again. A range that turns too often for that within 400 samples is
+  INDETERMINATE. Between two samples the parts on the track's side and those on the carriage's
+  (with a `rack_drive`n pinion) are bounded by the path itself — its length there and everything it
+  turns through, times how far the part reaches from it — so a fine ripple whose waves fall in
+  step with the samples hides nothing. A part that a loop ties to the carriage (a link it tows), or
+  a spring, is only seen at the samples: where the path bends to and fro between two of them by
+  more than a sample resolves (0.25 mm, or a quarter of what the two show) it is INDETERMINATE.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
-  carriage whose only connector left is its `rail_along` (what it carries is out first) is
+  carriage with no connector left but its `rail_along` (what it carries is out first) is
   THREADED out along its path — from its pose to the nearer open end of the path and on, straight
   along the end tangent, until it is free — its box clear of every other part still in (a guide
   that runs on past the path's end holds it until then); a run whose free end cannot be shown is
   INDETERMINATE, never threaded — certified against every part still in
-  like a motion sweep (refined samples, every interval certified). The instructions read
+  like a motion sweep (refined samples, every interval certified). A part in the way while the
+  carriage's frame is still on the path closes that end; one met only past the path's end blocks
+  the straight run on, not every way out (a guide may end in a loading pocket): INDETERMINATE,
+  not `E0737`. The instructions read
   "Thread `carriage` onto its guide on `track` …, in at the start of its path (s = 0mm) and along
-  the path to its seat at s = …": an end stop that closes that end goes in after it. A closed path
-  has no end: its carriage is never threaded.
+  the path to its seat at s = …": an end stop that closes that end goes in after it. A track with no
+  connector left but the `rail_along` to a carriage still in leaves the same way, off its
+  carriage: "Thread `track` over `carriage` as its track …, the start of its path (s = 0mm) first,
+  until `carriage` is at its seat at s = …". A part that rides several (a track over two shoes, a
+  carriage between two tracks) is led along the path of each in turn, until one run comes clear
+  of everything. While one is threaded the other parts stand still (but for a pinion its rack
+  turns), also those whose holder is out already, whatever a loop of connectors would move. A
+  closed path has no end: its carriage is never threaded, nor its track.
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing

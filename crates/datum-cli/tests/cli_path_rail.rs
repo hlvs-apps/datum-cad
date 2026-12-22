@@ -71,6 +71,67 @@ fn the_example_travels_rolls_is_held_and_threads_in() {
     }
 }
 
+/// The example with its CARRIAGE as the ground: the track, with its rack and its glued stop,
+/// travels over it.
+fn over_the_carriage() -> String {
+    let src = example().replace(
+        "return assembly(t.part, carriage, pinion, cap, stop);",
+        "return assembly(carriage, t.part, pinion, cap, stop);",
+    );
+    assert_ne!(src, example(), "the ground was not swapped");
+    src
+}
+
+/// The `s` of the `RETAINED: part #1 along its path run-off` line that names `stop`.
+fn stopped_at(out: &str, stop: &str) -> f64 {
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("RETAINED: part #1 along its path run-off") && l.contains(stop))
+        .unwrap_or_else(|| panic!("no run-off stopped by {stop:?} in\n{out}"));
+    line.split("at s = ")
+        .nth(1)
+        .and_then(|t| t.split("mm").next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no s in {line}"))
+}
+
+// Value: protects=the same machine with its carriage held and the TRACK travelling over it, end to
+// end: held at both ends at the same s as the carriage on the standing track, the pinion on the
+// carriage rolled by the moving rack, the track threaded over the carriage; fails_when=the track's
+// run-off is not proven (INDETERMINATE) or its threading not tried (a false E0737), or the
+// instructions tell the carriage to move; why_new=every example grounds the track; seam=none;
+// no_claim=the glued stop held to the track by anything but its bond
+#[test]
+fn the_example_with_the_track_travelling_over_its_carriage_passes_too() {
+    let dir = scratch("over");
+    let src = write(&dir, "over.datum", &over_the_carriage());
+    let (code, out) = run(&dir, &["assembly", &src]);
+    assert_eq!(code, Some(0), "{out}");
+    for want in [
+        "PASS: motion of rail_along #0 from 30.000mm to 80.000mm",
+        "with the carriage captured in its guide on the way",
+        "Thread `part-1` over `carriage` as its track (`carriage` travels along its path from s = \
+         30mm to s = 80mm), the start of its path (s = 0mm) first, until `carriage` is at its seat \
+         at s = 56.85mm.",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in\n{out}");
+    }
+    // (The carriage itself is what the track's end wall and its glued stop run into.)
+    let (a, b) = (
+        stopped_at(
+            &out,
+            "before the carriage leaves the path (its end s = 125.8",
+        ),
+        stopped_at(
+            &out,
+            "before the carriage leaves the path (its end s = 0.0000mm)",
+        ),
+    );
+    assert!(
+        (108.4..=108.5).contains(&a) && (17.2..=17.3).contains(&b),
+        "stopped at s = {a} and {b}\n{out}"
+    );
+}
+
 // Value: protects=the static phase check of a rack-driven pinion; fails_when=a pinion with a
 // tooth facing a rack tooth passes `datum check` or the message misses the s / the fix;
 // why_new=rack_drive is new; seam=none; no_claim=the sweep's own collision of the same pinion
