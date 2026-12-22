@@ -72,6 +72,18 @@ pub fn imprint_boolean_crossings(on: bool) {
     ffi::set_imprint_crossings(on);
 }
 
+/// TESTS: the volume check of every boolean (`kind`: 0 cut, 1 fuse, 2 intersect) on numbers: the
+/// volume (mm³) of each operand and of the result, each with how far it may be off.
+#[doc(hidden)]
+pub fn check_boolean_volume(
+    kind: u8,
+    operands: &[(f64, f64)],
+    result: (f64, f64),
+) -> GeometryResult<()> {
+    let (values, errors): (Vec<f64>, Vec<f64>) = operands.iter().chain([&result]).copied().unzip();
+    ffi::check_boolean_volume(kind, &values, &errors).map_err(err)
+}
+
 /// TESTS: how many common booleans on this thread left their inverted-solid check to the
 /// operand facts (every argument solid known not to be inverted).
 #[doc(hidden)]
@@ -209,6 +221,7 @@ mod ffi {
         /// TESTS: `false` runs this thread's booleans without the section lines the shim draws
         /// into twisted loft walls before a boolean.
         fn set_imprint_crossings(on: bool);
+        fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
         /// operand facts.
@@ -636,12 +649,6 @@ mod ffi {
         ) -> Result<Vec<f64>>;
         /// READS the context only (measurement batches).
         fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
-        fn sweep_exchange_measures(
-            self: &OcctCtx,
-            h: usize,
-            volume: &mut f64,
-            area: &mut f64,
-        ) -> Result<()>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
@@ -4152,14 +4159,6 @@ impl GeometryBackend for OcctBackend {
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.volume(h.0).map_err(err)
-    }
-
-    fn sweep_exchange_measures(&mut self, h: Handle) -> GeometryResult<(f64, f64)> {
-        let (mut volume, mut area) = (0.0, 0.0);
-        self.ctx
-            .sweep_exchange_measures(h.0, &mut volume, &mut area)
-            .map_err(err)?;
-        Ok((volume, area))
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {

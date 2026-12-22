@@ -1915,13 +1915,19 @@ fn tail_attached(
         // is then the tail alone, which only the volumes may say.
         let measured =
             measured.unwrap_or_else(|| crate::geom::cut_measure_serial(backend, part, tail));
-        // A small tail removed from a large swept part can lose more than
-        // the volume budget to quadrature on distant curved faces. Clip the
+        // The rest and the tail's share (`inside`) must add up to the part, or the cut is not
+        // trusted: a boolean that kept or dropped the tail is off by its volume.
+        let adds_up = |vr: f64, vp: f64| {
+            (vr + inside - vp).abs() <= CLEAR_MM3.max(1e-3 * inside).max(1e-6 * vp)
+        };
+        let trusted =
+            matches!(&measured, Ok(VolumeArea { volume: Ok(vr), .. }) if adds_up(*vr, vp));
+        // The kernel can fail on a large part, or cut it wrong, far from the tail. Clip the
         // part around the whole tail and repeat the same checks locally.
         // The clip faces are disjoint from the tail and cancel from the
         // area difference. Always count pieces on the complete part.
         let (region, vp, measured) = match measured {
-            Err(_) if vp - inside > CLEAR_MM3 => {
+            _ if !trusted && vp - inside > CLEAR_MM3 => {
                 let b = backend.measure_bbox(tail).map_err(e)?;
                 let [x, y, z] = b.min;
                 let [a, b, c] = b.max;
@@ -1955,10 +1961,7 @@ fn tail_attached(
         let rest = match measured {
             Ok(VolumeArea { volume, area }) => {
                 let vr = volume.map_err(e)?;
-                // The rest and the tail's share (`inside`) must add up to the part, or the cut
-                // is not trusted: a boolean that kept or dropped the tail is off by its volume.
-                let slack = CLEAR_MM3.max(1e-3 * inside).max(1e-6 * vp);
-                if (vr + inside - vp).abs() > slack {
+                if !adds_up(vr, vp) {
                     return Err(format!(
                         "the rest of `{who}` measured inconsistently ({}mm³ + the tail's {}mm³ ≠ \
                          {}mm³)",

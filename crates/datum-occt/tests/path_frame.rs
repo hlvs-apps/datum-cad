@@ -591,7 +591,7 @@ fn exchange_volume_tracks_banked_spine_length() {
     let face = b.profile(&section).unwrap();
     let sweep = b.sweep_point_path(face, &spec).unwrap();
     let expected = 24.0 * 16.0 * Rail::points(&spec).unwrap().length();
-    let (volume, area) = b.sweep_exchange_measures(sweep).unwrap();
+    let (volume, area) = (b.volume(sweep).unwrap(), b.surface_area(sweep).unwrap());
     assert!(area > 0.0);
     assert!((volume - expected).abs() < area * 1.0e-5);
 }

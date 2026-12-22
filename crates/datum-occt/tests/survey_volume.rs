@@ -134,6 +134,28 @@ fn a_watertight_stl_reports_its_volume_and_an_open_one_none() {
 }
 
 // Value: protects=a kernel solid still reports its volume after the closed-shell rule; fails_when=the closed-shell test rejects a solid's own shell (a cut solid with a seam, a translated copy); why_new=the STL case above has no solid, curved face or seam edge; seam=none; no_claim=solids whose STEP shell is defective.
+/// A Ø10 x 8 cylinder whose wall is one PERIODIC B-spline face of three spans.
+// Value: protects=the volume and area of a face with several spans are the exact ones, in `volume`, `surface_area` and the survey alike; fails_when=a face is integrated across its knots by one rule (OCCT's own: 634.07 mm^3 and 409.08 mm^2 here); why_new=the volume tests had analytic faces and straight STL facets only; seam=none; no_claim=the centroid and the moments (still OCCT's rule).
+#[test]
+fn a_cylinder_of_spline_spans_measures_its_closed_form() {
+    use std::f64::consts::PI;
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/periodic_bspline_cylinder.step"
+    );
+    let mut b = OcctBackend::new();
+    let (h, _) = b.import_step(Path::new(file)).expect("import");
+    let survey = b.survey(h).expect("survey");
+    for (got, want) in [
+        (b.volume(h).expect("volume"), 200.0 * PI),
+        (survey.volume, 200.0 * PI),
+        (b.surface_area(h).expect("area"), 130.0 * PI),
+        (survey.area, 130.0 * PI),
+    ] {
+        assert!((got - want).abs() < 1e-9 * want, "{got} for {want}");
+    }
+}
+
 #[test]
 fn a_solid_keeps_its_volume() {
     let mut b = OcctBackend::new();
