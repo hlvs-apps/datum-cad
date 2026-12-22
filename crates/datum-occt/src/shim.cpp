@@ -9702,15 +9702,17 @@ struct CommonAt {
   std::array<double, 6> box{-HUGE_VAL, -HUGE_VAL, -HUGE_VAL, HUGE_VAL, HUGE_VAL, HUGE_VAL};
 };
 
-// How much material (mm³) the gaps in `common` may hide. Where the kernel cannot end a face at an
-// edge, or an edge at a corner, it raises the tolerance of that edge or corner until it holds the
-// gap: two cylinders nearly in one place leave walls that end 1 mm from their edge, a tenth of the
-// volume is missing, and the faces still bound a volume as if they were closed. Only an edge or a
-// corner looser than `own`, the largest tolerance of the operands, is measured, by how wide its
-// gap is (the tolerance itself is often far more).
-static double hidden_in_gaps(const TopoDS_Shape& common, double own) {
+// How much material (mm³) the gaps in `common`, of volume `volume`, may hide. Where the kernel cannot
+// end a face at an edge, or an edge at a corner, it raises the tolerance of that edge or corner
+// until it holds the gap: two cylinders nearly in one place leave walls that end 1 mm from their
+// edge, a tenth of the volume is missing, and the faces still bound a volume as if they were
+// closed. Only an edge or a corner looser than `own`, the largest tolerance of the operands, is
+// measured, by how wide its gap is (the tolerance itself is often far more). A gap is as deep as it
+// is wide, but no deeper than the common is thick: the end of a wedge is far from its edge and hides
+// next to nothing.
+static double hidden_in_gaps(const TopoDS_Shape& common, double volume, double own) {
   constexpr int STEPS = 16;
-  double hidden = 0.0;
+  std::vector<std::pair<double, double>> edges;  // the length and the gap of each loose one
   TopTools_IndexedMapOfShape corners;
   std::vector<double> gap_at;  // of each corner
   for (TopExp_Explorer fx(common, TopAbs_FACE); fx.More(); fx.Next()) {
@@ -9735,7 +9737,7 @@ static double hidden_in_gaps(const TopoDS_Shape& common, double own) {
       }
       GProp_GProps line;
       BRepGProp::LinearProperties(edge, line);
-      hidden += M_PI * gap * gap * line.Mass();
+      edges.emplace_back(line.Mass(), gap);
       for (int k = 1; k <= ends.Extent(); ++k) {
         const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(ends(k)));
         const std::size_t at = static_cast<std::size_t>(corners.Add(ends(k)));
@@ -9745,16 +9747,24 @@ static double hidden_in_gaps(const TopoDS_Shape& common, double own) {
       }
     }
   }
+  if (edges.empty()) {
+    return 0.0;
+  }
+  const double thick = 2.0 * volume / area_integral(common).value;
+  double hidden = 0.0;
+  for (const auto& [length, gap] : edges) {
+    hidden += length * gap * std::min(M_PI * gap, thick);
+  }
   for (const double gap : gap_at) {
-    hidden += 4.0 / 3.0 * M_PI * gap * gap * gap;
+    hidden += M_PI * gap * gap * std::min(4.0 / 3.0 * gap, thick);
   }
   return hidden;
 }
 
 // The volume of the common of `sa` and `sb`, VERIFIED (B16): the faces are compared with the operands
 // (`require_faces`), so is what lies along lines through both (`contradicts_lines`: also a common
-// of nothing), one whose gaps may hide a hundredth of its volume (`hidden_in_gaps`) is none, and a
-// common holding at least
+// of nothing), one whose gaps may hide a tenth of its volume (`hidden_in_gaps`, and more than 0.1 mm³:
+// the skin that two parts glued together share ends anywhere) is none, and a common holding at least
 // half of the smaller operand — the whole-operand misclassification an exact boolean can
 // produce on touching B-spline faces — is checked against the point classifier before it
 // is believed. An inconsistent result is recomputed with a small fuzzy value (1e-5, then
@@ -9771,7 +9781,7 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, Com
     }
   }
   const auto fits = [&](const TopoDS_Shape& r, double volume) {
-    return hidden_in_gaps(r, own) <= 0.01 * volume + 1e-6 && !contradicts_lines(sa, sb, r);
+    return hidden_in_gaps(r, volume, own) <= 0.1 * volume + 0.1 && !contradicts_lines(sa, sb, r);
   };
   // A fuzzy boolean may move the walls of its result by the fuzzy value. A result thinner than a
   // shape may deviate from its own surface may be nothing at all: faces that coincide leave such
@@ -9786,7 +9796,8 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, Com
     const double area = area_integral(r).value;
     about->error = volume <= 0.5 * area * BOOLEAN_SIDE_TOL
                        ? volume
-                       : volume_integral(r).error + fuzzy * area + hidden_in_gaps(r, own);
+                       : volume_integral(r).error + fuzzy * area +
+                             hidden_in_gaps(r, volume, own);
     const std::shared_ptr<BoundaryIndex> index = boundary_index(r);
     if (index->atoms.usable && !index->tree.nodes.empty()) {
       about->box = index->tree.nodes[0].box;
