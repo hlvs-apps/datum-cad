@@ -3488,8 +3488,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   (with a `rack_drive`n pinion) are bounded by the path itself — its length there and everything it
   turns through, times how far the part reaches from it — so a fine ripple whose waves fall in
   step with the samples hides nothing. A part that a loop ties to the carriage (a link it tows), or
-  a spring, is only seen at the samples: where the path bends to and fro between two of them it
-  is INDETERMINATE.
+  a spring, is only seen at the samples: where the path bends to and fro between two of them by
+  more than a sample resolves (0.25 mm, or a quarter of what the two show) it is INDETERMINATE.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
   carriage with no connector left but its `rail_along` (what it carries is out first) is
