@@ -97,10 +97,8 @@ impl ViewerApp {
         panels::over(ui, view, At::Right, |ui| {
             self.side(At::Right, ui, most, out)
         });
-        if !self.slim {
-            self.look.covered.left = self.left.taken(most);
-            self.look.covered.right = self.right.taken(most);
-        }
+        let taken = |side: &panels::Side| if self.slim { 0.0 } else { side.taken(most) };
+        (self.look.covered.left, self.look.covered.right) = (taken(&self.left), taken(&self.right));
         let mut room = Rect::from_x_y_ranges(
             view.left() + self.look.covered.left..=view.right() - self.look.covered.right,
             view.y_range(),
@@ -120,7 +118,10 @@ impl ViewerApp {
             let at = room.center_bottom() - vec2(0.0, 8.0);
             // Without a model there is nothing it could hide.
             let share = if self.scene.is_some() { 0.42 } else { 0.8 };
-            let size = vec2((room.width() - 16.0).min(900.0), room.height() * share);
+            let size = vec2(
+                (room.width() - 16.0).clamp(100.0, 900.0),
+                room.height() * share,
+            );
             let (pivot, id) = (Align2::CENTER_BOTTOM, "problems");
             let card = overlay::card(ui, room, id, "Problems", pivot, at, |ui| {
                 ui.set_width(size.x - 12.0);
@@ -176,7 +177,7 @@ impl ViewerApp {
     /// The line to write in, at the lower edge; returns where it begins.
     fn message_line(&mut self, ui: &Ui, room: Rect, out: &mut Vec<Action>) -> f32 {
         let at = room.center_bottom() - vec2(0.0, 8.0);
-        let width = (room.width() - 16.0).min(820.0);
+        let width = (room.width() - 16.0).clamp(100.0, 820.0);
         let (pivot, id) = (Align2::CENTER_BOTTOM, "message line");
         let card = overlay::card(ui, room, id, "Message line", pivot, at, |ui| {
             ui.set_width(width - 12.0);

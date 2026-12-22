@@ -50,6 +50,10 @@ pub struct Draft {
     pub focus: bool,
     /// So many chips did not fit beside the words, in a line as long as this.
     crowded: Option<(usize, f32)>,
+    /// How high the box was in which a long text was scrolled in the last frame.
+    boxed: Option<f32>,
+    /// For so many frames more its cursor is followed, until the window has its new shape.
+    follow: u8,
 }
 
 impl Draft {
@@ -526,9 +530,25 @@ fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, beside: Beside, out: &
                 egui::Modifiers::SHIFT,
                 Key::Enter,
             ));
+        // egui follows the cursor when it moves, and not when the box around it changes.
+        let boxed = (high_text > most).then_some(most);
+        if std::mem::replace(&mut draft.boxed, boxed) != boxed {
+            draft.follow = 4;
+        }
+        let follow = draft.follow > 0;
+        if follow {
+            draft.follow -= 1;
+            ui.ctx().request_repaint();
+        }
         let field = |ui: &mut Ui| {
             ui.visuals_mut().selection.stroke.color = t.accent;
-            ui.add_enabled(!ended, edit)
+            let r = ui.add_enabled(!ended, edit);
+            let ime = ui.output(|o| o.ime).filter(|_| follow && r.has_focus());
+            if let Some(ime) = ime {
+                let at_once = egui::style::ScrollAnimation::none();
+                ui.scroll_to_rect_animation(ime.cursor_rect, None, at_once);
+            }
+            r
         };
         let r = if high_text > most {
             let row = egui::Layout::top_down(egui::Align::Min);

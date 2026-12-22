@@ -172,6 +172,10 @@ pub struct ViewerApp {
     sheet_height: Option<f32>,
     /// The keyboard of a phone is out for a field in that panel: it has all the room there is.
     filling: bool,
+    /// The conversation was folded away in the last frame.
+    was_folded: bool,
+    /// The panels do not have their heights yet, and this pass is not shown.
+    unsettled: bool,
     only: ModelOnly,
     /// Where cards may lie over the 3D view: all of it, or what is between the panels over it.
     room: Rect,
@@ -358,6 +362,8 @@ impl ViewerApp {
             sheet: At::Left,
             sheet_height: None,
             filling: false,
+            was_folded: false,
+            unsettled: false,
             only: ModelOnly::default(),
             room: Rect::NOTHING,
             read: BTreeMap::new(),
@@ -795,6 +801,10 @@ impl ViewerApp {
         self.slim = window.width() < SLIM;
         self.low = window.height() < LOW;
         self.brief = self.slim || self.fingers && window.width() < BRIEF;
+        self.filling &= self.slim && !self.only.on;
+        // This frame is laid out for it, whatever turns out to be true of the next one.
+        let filled = self.filling;
+        self.unsettled = false;
         screen::backspace_is_esc(ui.ctx());
         self.keyboard(ui, &mut out);
         self.sides(ui);
@@ -823,7 +833,7 @@ impl ViewerApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(t.well))
                 .show(ui, |ui| self.center(ui, hovered, &mut out));
-        } else if self.filling {
+        } else if filled || self.unsettled {
             // Nothing is left for the model. Not drawn at all it is as it was when it comes back.
         } else if let (Some(p), None) = (&trouble, &self.scene) {
             // Without a model the list is all there is.
@@ -850,7 +860,7 @@ impl ViewerApp {
         let (only, room) = (self.only.on, self.room);
         let room = match only {
             true => room,
-            false if self.filling => ui.ctx().content_rect(),
+            false if filled || self.unsettled => ui.ctx().content_rect(),
             false => middle,
         };
         if let Some(done) = self.toasts.show(ui, room, self.now, only) {
@@ -891,6 +901,15 @@ impl ViewerApp {
             // cursor.
             ui.skip_ahead_auto_ids(1);
         } else if !self.alone {
+            let folded = self.folded();
+            let reshaped = std::mem::replace(&mut self.was_folded, folded) != folded;
+            if reshaped {
+                // egui gives a panel the height it had. Drawn like that the view would first be
+                // too high and then lose a line, and with every message that was written on a
+                // phone the model would come a little nearer. So this pass is for the panel alone.
+                ui.ctx().request_discard("the conversation comes or goes");
+                self.unsettled = ui.ctx().will_discard();
+            }
             Panel::bottom("messages")
                 .frame(
                     egui::Frame::new()
@@ -898,7 +917,7 @@ impl ViewerApp {
                         .inner_margin(egui::Margin::symmetric(8, 6)),
                 )
                 .show(ui, |ui| {
-                    let (folded, unread) = (self.folded(), self.unread());
+                    let unread = self.unread();
                     self.with_messages(|draft, around, only| match folded {
                         true => {
                             let talk = (&mut only.talk, unread);
@@ -918,7 +937,6 @@ impl ViewerApp {
             }
         }
         self.look.covered = Default::default();
-        self.filling &= self.slim;
         if self.slim {
             // With the keyboard of a phone out there is room for the model or for the panel, and
             // who writes about something wants to see it.
@@ -959,26 +977,28 @@ impl ViewerApp {
         let mut height = self.sheet_height;
         let fill = self.filling;
         let hovered = panels::sheet(ui, &mut open, fill, &mut height, |ui| {
-            let hovered = self.panel(at, ui, out);
-            (hovered, ui.clip_rect())
+            self.panel(at, ui, out)
         });
         self.sheet_height = height;
         if !open {
             self.left.open = false;
             self.right.open = false;
         }
-        // From the next frame on, so that a tap meets what it was meant for.
+        // From the next frame on, so that a tap meets what it was meant for. The cards over the
+        // model have fields as well, on layers of their own; and one that is scrolled out of sight
+        // is still written in.
         let field = ui
             .memory(|m| m.focused())
             .filter(|_| ui.ctx().text_edit_focused());
+        let field = field.filter(|id| *id != messages::box_id());
         let field = field.and_then(|id| ui.ctx().read_response(id));
-        let inside = |(_, panel): &(_, Rect)| field.is_some_and(|f| panel.intersects(f.rect));
-        let filling = self.low && open && hovered.as_ref().is_some_and(inside);
+        let here = field.is_some_and(|f| f.layer_id == ui.layer_id());
+        let filling = self.low && open && here;
         if filling != self.filling {
             self.filling = filling;
             ui.ctx().request_repaint();
         }
-        hovered.and_then(|(hovered, _)| hovered)
+        hovered.flatten()
     }
 
     /// Say which builds the server must keep, when they are others than before.

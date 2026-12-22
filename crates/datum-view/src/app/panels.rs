@@ -34,6 +34,8 @@ pub struct Side {
     yields: bool,
     /// Which of the two came last: the one with the larger number.
     came: u64,
+    /// Its edge is being pulled.
+    pulled: bool,
     /// The pointer was on it since it came.
     visited: bool,
     /// Since when the pointer rests at the edge, or is gone from the panel.
@@ -134,6 +136,7 @@ impl Side {
             out: false,
             yields: false,
             came: 0,
+            pulled: false,
             visited: false,
             since: None,
         }
@@ -236,6 +239,7 @@ impl Side {
         let id = ui.scope_id().with_salt(IdSalt::new(name));
         let edge = ui.read_response(id.with("__resize"));
         let pulled = edge.is_some_and(|r| r.dragged() || r.drag_stopped());
+        self.pulled = pulled;
         if !pulled {
             let size = [self.drawn(most), 100.0];
             let outer_rect = Rect::from_min_size(ui.min_rect().min, size.into());
@@ -291,6 +295,11 @@ pub fn one_at_a_time(sides: [&mut Side; 2], window: f32, least: f32) {
     let both = (a.out || a.pinned) && (b.out || b.pinned);
     if !both || window - a.drawn(most) - b.drawn(most) >= least {
         (a.yields, b.yields) = (false, false);
+        return;
+    }
+    // Not the one that somebody has hold of, and nothing changes until they let go.
+    if a.pulled || b.pulled {
+        (a.came, b.came) = (a.pulled.into(), b.pulled.into());
         return;
     }
     if a.yields == b.yields {

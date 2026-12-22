@@ -104,6 +104,38 @@ impl Rig {
     }
 }
 
+/// A phone with the real 3D view, without a graphics device.
+fn with_the_real_view(size: [f32; 2]) -> Rig {
+    let server = Server::new(busy());
+    let app = ViewerApp::with(
+        Link::new("ws://test/ws".into(), server.dial()),
+        Box::new(crate::viewport::Viewport::new()),
+        Box::new(|ctx| ctx.input(|i| i.time)),
+        "tab".into(),
+    );
+    let h = Harness::builder()
+        .with_size(size)
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, app: &mut ViewerApp| {
+                app.listen(ui.ctx());
+                app.window(ui);
+            },
+            app,
+        );
+    let (view, hidden) = (View::default(), Rc::default());
+    let mut rig = Rig {
+        h,
+        server,
+        view,
+        hidden,
+    };
+    let ctx = rig.h.ctx.clone();
+    rig.app_mut().use_fingers(&ctx, true);
+    (0..10).for_each(|_| rig.settle());
+    rig
+}
+
 /// From the smallest phone to a tablet, also the sizes at which the bar changes.
 #[test]
 fn everything_in_the_bar_and_the_tools_can_be_touched() {
@@ -727,6 +759,188 @@ fn the_view_cube_finds_its_place_when_the_window_changes() {
             let now = place(&rig);
             rig.settle();
             assert_eq!(now, place(&rig), "{from:?} {to:?} {tool}");
+        }
+    }
+}
+
+/// What a pinned panel took of the model is given back when the phone is turned.
+#[test]
+fn a_turned_phone_keeps_its_tools() {
+    let mut rig = Rig::phone(SIDEWAYS);
+    rig.key(Key::O);
+    rig.click("Show the parts");
+    rig.click("Keep the parts here");
+    for size in [[390.0, 844.0], SIDEWAYS, [590.0, 800.0], [360.0, 640.0]] {
+        rig.h.set_size(size.into());
+        rig.settle();
+        let view = rig.app().view_rect;
+        let left = rig.view.get().look.covered.left;
+        assert_eq!(left > 0.0, size[0] > 600.0, "{size:?}");
+        for tool in ["Fit", "Message", "Leave model only"] {
+            assert!(view.contains_rect(rig.rect(tool)), "{size:?}: {tool}");
+        }
+    }
+}
+
+/// The cards over the model have fields as well: those need the model, and the card itself.
+#[test]
+fn the_number_of_a_cut_can_be_written_while_a_panel_is_open() {
+    for panel in ["Show the parts", "Show the details"] {
+        for size in [[360.0, 640.0], UPRIGHT] {
+            let mut rig = Rig::phone(size);
+            rig.click(panel);
+            rig.click("Section");
+            rig.field("Section position").focus();
+            rig.settle();
+            rig.h.set_size(egui::vec2(size[0], size[1] - 300.0));
+            (0..4).for_each(|_| rig.settle());
+            assert!(rig.h.ctx.text_edit_focused(), "{panel} {size:?}");
+            let window = rig.h.ctx.content_rect();
+            assert!(window.contains_rect(rig.field("Section position").rect()));
+        }
+    }
+}
+
+/// The model is not drawn while a panel has all the room, not even once in no room at all: the
+/// camera would be set for that.
+#[test]
+fn the_model_comes_back_as_it_was() {
+    let mut rig = Rig::phone([390.0, 740.0]);
+    rig.click("Show the parts");
+    rig.click("Parameters (1 set)");
+    rig.view.get().lowest = None;
+    for name in ["width", "bore_d"] {
+        rig.field(name).focus();
+        rig.settle();
+        rig.h.set_size(egui::vec2(390.0, 410.0));
+        (0..3).for_each(|_| rig.settle());
+        assert!(rig.app().filling);
+        rig.key(Key::Enter);
+        rig.h.set_size(egui::vec2(390.0, 740.0));
+        (0..3).for_each(|_| rig.settle());
+        assert!(!rig.app().filling);
+    }
+    let lowest = rig.view.get().lowest.unwrap();
+    assert!(lowest > 100.0, "drawn {lowest} high");
+}
+
+/// Who looks at the next field while the cursor is in this one is not done yet.
+#[test]
+fn a_list_that_is_scrolled_keeps_its_room() {
+    let mut rig = Rig::phone([390.0, 410.0]);
+    rig.click("Show the parts");
+    rig.click("Parameters (1 set)");
+    rig.field("width").focus();
+    (0..3).for_each(|_| rig.settle());
+    assert!(rig.app().filling);
+    rig.h.hover_at(pos2(195.0, 260.0));
+    for _ in 0..8 {
+        rig.h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -40.0),
+            phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Default::default(),
+        });
+        rig.settle();
+        assert!(rig.app().filling && rig.h.ctx.text_edit_focused());
+    }
+    assert!(
+        rig.field("width").rect().max.y < 180.0,
+        "it was scrolled away"
+    );
+}
+
+#[test]
+fn the_cursor_of_a_long_message_is_in_sight() {
+    let cursor = |rig: &Rig| {
+        let ime = rig.h.output().platform_output.ime;
+        ime.expect("one writes").cursor_rect
+    };
+    for (size, then, lines) in [
+        ([390.0, 740.0], [390.0, 410.0], 9),
+        ([1280.0, 800.0], [1280.0, 800.0], 16),
+        ([1280.0, 800.0], [1280.0, 800.0], 40),
+    ] {
+        let mut rig = Rig::phone(size);
+        rig.type_message("one");
+        // Pasted in one go; the cursor is at the end.
+        let text = "\nand another line".repeat(lines);
+        rig.h.event(Event::Paste(text));
+        (0..2).for_each(|_| rig.settle());
+        rig.h.set_size(then.into());
+        (0..4).for_each(|_| rig.settle());
+        let (at, window) = (cursor(&rig), rig.h.ctx.content_rect());
+        assert!(
+            at.max.y <= window.max.y,
+            "{size:?} {lines}: {at} in {window}"
+        );
+        assert!(
+            at.min.y >= rig.app().view_rect.max.y,
+            "{size:?} {lines}: {at}"
+        );
+    }
+}
+
+#[test]
+fn a_panel_does_not_vanish_from_under_the_hand_that_pulls_it() {
+    let mut rig = Rig::phone([820.0, 700.0]);
+    rig.key(Key::O);
+    rig.key(Key::P);
+    rig.click("Keep the parts here");
+    rig.key(Key::D);
+    rig.click("Keep the details here");
+    let parts = |rig: &Rig| rig.says("2101_kopf, part");
+    assert!(parts(&rig) && rig.says("Nothing selected"));
+    let from = pos2(rig.app().room.min.x + 2.0, 400.0);
+    rig.h.hover_at(from);
+    rig.h.step();
+    rig.h.drag_at(from);
+    rig.h.step();
+    for k in 1..=12 {
+        rig.h.hover_at(from + egui::vec2(10.0 * k as f32, 0.0));
+        rig.h.step();
+        assert!(parts(&rig), "gone after {k} steps");
+    }
+    rig.h.drop_at(from + egui::vec2(120.0, 0.0));
+    rig.settle();
+    // There is no room for both any more: the other one makes way.
+    assert!(parts(&rig) && !rig.says("Nothing selected"));
+}
+
+/// The keyboard comes and goes with every message. The model must not come nearer each time.
+#[test]
+fn writing_leaves_the_camera_where_it_is() {
+    for panel in [None, Some("Show the parts")] {
+        for nearer in [0.3, 0.5, 0.8] {
+            let mut rig = with_the_real_view([390.0, 740.0]);
+            if let Some(panel) = panel {
+                rig.click(panel);
+            }
+            let camera = |rig: &Rig| rig.app().view.camera().unwrap();
+            let mut near = camera(&rig);
+            near.height *= nearer;
+            rig.app_mut().view.set_camera(near);
+            (0..4).for_each(|_| rig.settle());
+            let before = camera(&rig);
+            for _ in 0..5 {
+                rig.type_message("thicker");
+                rig.h.set_size(egui::vec2(390.0, 410.0));
+                (0..2).for_each(|_| rig.settle());
+                rig.click("Send");
+                rig.h.set_size(egui::vec2(390.0, 740.0));
+                (0..2).for_each(|_| rig.settle());
+            }
+            let after = camera(&rig);
+            let (h, now) = (before.height, after.height);
+            assert!(
+                (now / h - 1.0).abs() < 0.02,
+                "{panel:?} {nearer}: {h} {now}"
+            );
+            for k in 0..3 {
+                let moved = (after.target[k] - before.target[k]).abs();
+                assert!(moved < 0.02 * h, "{panel:?} {nearer}: {before:?} {after:?}");
+            }
         }
     }
 }

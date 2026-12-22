@@ -23,6 +23,8 @@ pub struct ParamsPanel {
     wanted: Option<Pins>,
     /// `wanted` changed at this time and was not sent yet.
     unsent: Option<f64>,
+    /// Save was clicked in the last frame.
+    saving: bool,
 }
 
 fn server_pins(p: &Params) -> Pins {
@@ -394,11 +396,16 @@ fn footer_ui(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, out: &mut Vec<Act
             missing.is_empty() && !refused,
             egui::Button::new(RichText::new("Save").color(t.on_accent)).fill(t.accent),
         );
-        if save.clicked() {
+        // A frame later: a click straight from a field ends the writing there, and what was typed
+        // is known only then.
+        if std::mem::replace(&mut panel.saving, save.clicked()) {
             if let Some(pins) = panel.due(f64::INFINITY, true) {
                 out.push(Action::SetParams(pins));
             }
             out.push(Action::SaveParams);
+        }
+        if panel.saving {
+            ui.ctx().request_repaint();
         }
         let any = panel.pinned(p) > 0;
         if ui
