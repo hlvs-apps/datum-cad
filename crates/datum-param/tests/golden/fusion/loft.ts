@@ -89,7 +89,8 @@ function offsetPlane(c: Component, base: number, t: string, n: number[], name: s
 // A sketch whose (u, v) plane frame (origin `o`, axes `u`, `v`; model mm) maps onto the
 // sketch axes by a signed permutation; `flip` when the sketch normal is against u x v.
 interface Frame { sk: Sketch; xu: number; xv: number; yu: number; yv: number; flip: boolean; }
-function frame(c: Component, plane: any, name: string, o: number[], u: number[], v: number[]): Frame {
+// `_axes`: the turned axes as text (writer `turned`), read by the structure only.
+function frame(c: Component, plane: any, name: string, o: number[], u: number[], v: number[], _axes = ''): Frame {
   const sk = c.sketches.add(plane)!;
   sk.name = name;
   const m = (q: number[]) => sk.modelToSketchSpace(P(q[0], q[1], q[2]));
@@ -114,6 +115,27 @@ function at(f: Frame, u: number, v: number) { return P(f.xu * u + f.xv * v, f.yu
 // coordinate over-constrain the next dimension. The sign is kept; a zero moves by 0.1k mm.
 function jit(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.1 * k : c * (1 + 0.01 * k); }
 
+// Every change of a design costs Fusion a pass over the whole of it: one dimension's expression
+// 5 ms in an empty document, 55-80 ms in a part of 240 timeline items (measured 2026-12-22).
+// `once` draws in sketch `f` with the solver held and sets every dimension `setDim` was given
+// in ONE call, then solves once. The caller checks where the sketch ended.
+let DIMQ: [any, string][] | null = null;
+function setDim(d: any, e: string) { if (DIMQ) DIMQ.push([d.parameter, e]); else d.parameter.expression = e; }
+function setAll(q: [any, string][]) {
+  const D: any = DESIGN;
+  if (q.length < 2 || !D.modifyParameters) { for (const [p, e] of q) p.expression = e; return; }
+  if (!D.modifyParameters(q.map((x) => x[0]), q.map((x) => adsk.core.ValueInput.createByString(x[1])))) throw new Error('dimensions were not set: ' + q.map((x) => x[1]).join(' | ').slice(0, 300));
+}
+function once(f: Frame, draw: () => void) {
+  f.sk.isComputeDeferred = true;
+  const q: [any, string][] = DIMQ = [];
+  try {
+    draw();
+    DIMQ = null;
+    setAll(q);
+  } finally { DIMQ = null; f.sk.isComputeDeferred = false; }
+}
+
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
 // the side the point is drawn on, so it is the expression times the sign of its default —
@@ -129,28 +151,43 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   if (xe === '' && ye === '') { if (only !== 1) gc.addCoincident(pt, o); return; }
   if (only !== 1) {
     if (xe === '') gc.addVerticalPoints(o, pt);
-    else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn > -1e-9 ? X(xe, 'mm') : neg(X(xe, 'mm'));
+    else setDim(dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3)), xn > -1e-9 ? X(xe, 'mm') : neg(X(xe, 'mm')));
   }
   if (only !== 0) {
     if (ye === '') gc.addHorizontalPoints(o, pt);
-    else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn > -1e-9 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+    else setDim(dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2)), yn > -1e-9 ? X(ye, 'mm') : neg(X(ye, 'mm')));
   }
 }
 // The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then
 // every sketch-x pin before every sketch-y pin, then y before x. A solve that fails, or a vertex
 // that does not end at its target, deletes what was drawn and draws it again in the next order.
 const PIN_ORDERS = [[-1], [0, 1], [1, 0]];
+function undraw(curves: any[], pts: SketchPoint[]) {
+  for (const c of curves) if (c.isValid) c.deleteMe();
+  for (const p of pts) if (p.isValid) p.deleteMe();
+}
 
 
 // ---- sketch curves -----------------------------------------------------------------
 // Axis-aligned rectangle: corner (u0, v0), size (w, h) along (u, v) — FUSION.md §4.2.
 function rect(f: Frame, u0: number, v0: number, w: number, h: number, ue: string, ve: string, we: string, he: string) {
+  const du = ue !== '' && Math.abs(u0) < 1e-9 ? 0.1 : u0, dv = ve !== '' && Math.abs(v0) < 1e-9 ? 0.1 : v0;
+  const draw = () => f.sk.sketchCurves.sketchLines.addTwoPointRectangle(at(f, du, dv), at(f, du + w, dv + h));
+  const ls = draw(), cs: any[] = [0, 1, 2, 3].map((i) => ls.item(i)), vs: SketchPoint[] = cs.map((l) => l.startSketchPoint).concat(cs.map((l) => l.endSketchPoint));
+  try {
+    once(f, () => rectIn(f, ls, u0, v0, w, h, ue, ve, we, he));
+    for (const t of [at(f, u0, v0), at(f, u0 + w, v0 + h)])
+      if (!vs.some((p) => p.geometry.distanceTo(t) <= 1e-6)) throw new Error('sketch ' + f.sk.name + ': the rectangle is not where it was drawn');
+    return;
+  } catch (e) { undraw(cs, vs); }
+  rectIn(f, draw(), u0, v0, w, h, ue, ve, we, he);
+}
+function rectIn(f: Frame, ls: any, u0: number, v0: number, w: number, h: number, ue: string, ve: string, we: string, he: string) {
   const sk = f.sk, gc = sk.geometricConstraints, dm = sk.sketchDimensions;
   const H = adsk.fusion.DimensionOrientations.HorizontalDimensionOrientation;
   const Vt = adsk.fusion.DimensionOrientations.VerticalDimensionOrientation;
   // A corner coordinate that only EVALUATES to 0 is drawn off zero, then dimensioned.
   const du = ue !== '' && Math.abs(u0) < 1e-9 ? 0.1 : u0, dv = ve !== '' && Math.abs(v0) < 1e-9 ? 0.1 : v0;
-  const ls = sk.sketchCurves.sketchLines.addTwoPointRectangle(at(f, du, dv), at(f, du + w, dv + h));
   const target = at(f, du, dv);
   let c = ls.item(0).startSketchPoint;
   for (let i = 0; i < 4; i++) {
@@ -166,19 +203,28 @@ function rect(f: Frame, u0: number, v0: number, w: number, h: number, ue: string
     const a = l.startSketchPoint.geometry, b = l.endSketchPoint.geometry;
     const hz = Math.abs(a.y - b.y) < 1e-12;
     const e = hz === (f.xu !== 0) ? we : he;
-    dm.addDistanceDimension(l.startSketchPoint, l.endSketchPoint, hz ? H : Vt,
+    setDim(dm.addDistanceDimension(l.startSketchPoint, l.endSketchPoint, hz ? H : Vt,
       hz ? adsk.core.Point3D.create((a.x + b.x) / 2, Math.min(a.y, b.y) - 0.6, 0)
-         : adsk.core.Point3D.create(Math.min(a.x, b.x) - 0.6, (a.y + b.y) / 2, 0))!.parameter.expression = X(e, 'mm');
+         : adsk.core.Point3D.create(Math.min(a.x, b.x) - 0.6, (a.y + b.y) / 2, 0)), X(e, 'mm'));
   }
   pin(f, c, ue, u0, ve, v0);
 }
 // Circle: centre pinned, diameter dimensioned.
 function circle(f: Frame, cu: number, cv: number, d: number, ue: string, ve: string, de: string) {
   const sk = f.sk;
-  const c = sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, ue === '' ? cu : jit(cu, 1), ve === '' ? cv : jit(cv, 2)), d / 2 * MM);
-  pin(f, c.centerSketchPoint, ue, cu, ve, cv);
   const m = at(f, cu, cv);
-  f.sk.sketchDimensions.addDiameterDimension(c, adsk.core.Point3D.create(m.x + d * MM, m.y + d * MM, 0))!.parameter.expression = X(de, 'mm');
+  const draw = () => sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, ue === '' ? cu : jit(cu, 1), ve === '' ? cv : jit(cv, 2)), d / 2 * MM);
+  const dims = (c: any) => {
+    pin(f, c.centerSketchPoint, ue, cu, ve, cv);
+    setDim(sk.sketchDimensions.addDiameterDimension(c, adsk.core.Point3D.create(m.x + d * MM, m.y + d * MM, 0)), X(de, 'mm'));
+  };
+  const c = draw(), o = c.centerSketchPoint;
+  try {
+    once(f, () => dims(c));
+    if (o.geometry.distanceTo(m) <= 1e-6 && Math.abs(c.radius - d / 2 * MM) <= 1e-6) return;
+  } catch (e) { /* drawn again, pin by pin */ }
+  undraw([c], [o]);
+  dims(draw());
 }
 // The sketch's region bounded by all its `loops` closed curves (outer + holes).
 function profileOf(f: Frame, loops: number): Profile {
