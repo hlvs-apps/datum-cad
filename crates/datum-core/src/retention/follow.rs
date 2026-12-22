@@ -36,7 +36,7 @@
 //! Deterministic (`Vec`s / `BTreeMap`, a fixed order), bounded ([`MAX_STRETCHES`], [`MAX_RAYS`],
 //! [`MAX_CHORDS`], [`MAX_STEPS`]); what cannot be measured is never a pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::{crossings, groove, material_hits, scale2, GROOVE_MARGIN_MM, GROOVE_RAYS};
@@ -453,7 +453,8 @@ impl Lost {
     }
 }
 
-/// The exact rays cast, and the most there may be.
+/// The exact rays cast (with a body of several solids: at each of them), and the most there may be:
+/// asked before every batch of the follower's own, and after every few searches.
 struct Purse {
     spent: usize,
     most: usize,
@@ -624,7 +625,9 @@ fn show(
         .iter()
         .flat_map(|&(w, (a, b))| [(w, a), (w, b)])
         .collect();
-    purse.holds(wanted.len() * dirs.len())?;
+    let new: BTreeSet<_> = wanted.iter().map(|(w, u)| w.at(*u)).collect();
+    let new = new.iter().filter(|k| !fans.contains_key(k)).count();
+    purse.holds(new * dirs.len())?;
     let spent = &mut purse.spent;
     read_fans(way, backend, handles, fans, dirs, &wanted, spent).ok_or(Lost::Unmeasured)?;
     let plans: Vec<Option<Plan>> = jobs

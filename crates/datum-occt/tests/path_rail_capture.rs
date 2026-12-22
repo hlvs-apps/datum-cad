@@ -348,7 +348,8 @@ fn a_carriage_of_two_solids_is_held_by_its_tenon_not_by_its_plate() {
     // has: a tenon thinner than the neck lifts out, whatever a ray to the plate above touches;
     // fails_when=a ray that only grazes a corner of the plate (it lies exactly on the 45 degree ray
     // from the bore's axis) is taken to start inside it, and the void up to there reads as tenon;
-    // why_new=review of issue #43 (it passed); seam=none; no_claim=none
+    // or a tenon in two halves is read by neither; why_new=reviews of issue #43 (the first passed);
+    // seam=none; no_claim=none
     let carriage = |head: &str| {
         let src = guide("", ONE).replace(
             "let carriage = fuse(move(box(12mm, 10mm, 3mm), 14mm, -5mm, 5mm), pin(20mm, 6mm));",
@@ -358,8 +359,15 @@ fn a_carriage_of_two_solids_is_held_by_its_tenon_not_by_its_plate() {
         src.replace("cylinder(4mm, len", &format!("cylinder({head}, len"))
             .replace("box(len, 2.4mm, 6mm)", "box(len, 2.4mm, 5mm)")
     };
+    let halves = carriage("4mm").replace(
+        "pin(20mm, 6mm)), 0mm, 0mm, 0mm);",
+        "cut(pin(20mm, 6mm), move(box(20mm, 5mm, 20mm), 10mm, 0mm, -10mm)),
+         cut(pin(20mm, 6mm), move(box(20mm, 5mm, 20mm), 10mm, -5mm, -10mm))), 0mm, 0mm, 0mm);",
+    );
+    assert!(halves.contains("cut(pin("), "{halves}");
     let cases = [
         ("wider than the neck", carriage("4mm"), Pass),
+        ("in two halves", halves, Pass),
         ("thinner than the neck", carriage("3mm"), Indeterminate),
     ];
     let got = each(&cases, |(_, src, _)| src.clone());
