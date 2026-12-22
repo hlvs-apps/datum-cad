@@ -353,3 +353,57 @@ fn only_an_assembly_that_holds_the_joint_is_told_its_sweep_is_not_resolved() {
     let other = motion(&d[1]);
     assert_eq!(other.status(), Status::Pass, "{other:#?}");
 }
+
+#[test]
+fn a_run_not_shown_to_end_clear_of_the_track_is_no_run_off() {
+    // Value: protects=a carriage is said to run off its path (E0366) only once it is shown clear of
+    // its track; where that cannot be shown the claim is INDETERMINATE and says so, naming what
+    // stood in the way; fails_when=a clear end that could not be shown is taken for one, or the
+    // reason is lost; why_new=every run-off of the tests was measured to its end; seam=none
+    // (the stub boxes nothing, so no part can be shown apart from another)
+    const ON_A_LINE: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let path = point_path([(0mm, 0mm, 0mm), (60mm, 0mm, 0mm)], (0, 0, 1));
+    let track = move(box(60mm, 10mm, 5mm), 0mm, -5mm, -10mm);
+    let carriage = move(box(10mm, 10mm, 5mm), 25mm, -5mm, 0mm);
+    let frame = on_path(cylinder(1mm, 1mm, datum_z()), path, 30mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, frame), path, 20mm, 40mm);
+    let demo = assembly(ORDER);
+    emit demo;
+}
+"#;
+    for (order, carriage, clear_of) in [
+        (
+            "track, carriage",
+            1,
+            "where it would be clear of the track is",
+        ),
+        (
+            "carriage, track",
+            0,
+            "where the two would be clear of each other is",
+        ),
+    ] {
+        let r = compile(&ON_A_LINE.replace("ORDER", order));
+        assert!(r.accepted(), "{:#?}", r.diagnostics);
+        let d = r.design.expect("design");
+        let graph = datum_core::assembly::build_graph(&d);
+        let solved = datum_core::assembly::solve(&d, &graph);
+        let loose = datum_core::assembly::loose_parts(&d, &graph, &solved);
+        let report = datum_core::retention::prove_retention(
+            &d,
+            &graph,
+            &solved,
+            &loose,
+            &mut datum_core::geom::StubBackend::new(),
+        );
+        assert_eq!(report.results.len(), 2, "{report:#?}");
+        for r in &report.results {
+            assert_eq!(r.status, Status::Indeterminate, "{}", r.detail);
+            let want = format!("{clear_of} not shown (part #{carriage} could not be measured)");
+            assert!(r.detail.contains(&want), "{order}: {}", r.detail);
+        }
+    }
+}
