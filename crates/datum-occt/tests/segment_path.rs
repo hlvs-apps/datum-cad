@@ -181,6 +181,24 @@ fn a_sub_path_is_cut_out_of_the_pieces() {
 }
 
 #[test]
+fn a_hair_of_a_tight_bend_still_carries_a_far_section_round() {
+    // Value: protects=a stretch that starts in the last 9e-6 mm of a bend of radius 0.01 mm:
+    // the section, 95 mm outside, moves 0.085 mm in it; fails_when=pieces are left out by their
+    // length alone (98.43 mm³, a valid solid); seam=none
+    let section = "polygon_profile([(-100mm, 0mm), (-90mm, 0mm), (-90mm, 10mm), (-100mm, 10mm)])";
+    let d = design(
+        "path_turn(0.01mm, 90deg), path_line(10mm)",
+        section,
+        "sub_path(p, 0.015699mm, 1mm)",
+    );
+    let (mut b, solid) = swept(&d);
+    let bend = 0.01 * FRAC_PI_2;
+    let want = 100.0 * ((1.0 - bend) + (bend - 0.015699) * (95.0 + 0.01) / 0.01);
+    let got = b.volume(solid).unwrap();
+    assert!((got - want).abs() < 1e-3, "{got} mm³, want {want}");
+}
+
+#[test]
 fn a_path_that_folds_or_meets_itself_is_refused() {
     // Value: protects=no self-intersecting solid is ever returned; fails_when=the exact walls
     // are sewn without the checks a point path's sweep has

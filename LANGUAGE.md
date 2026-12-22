@@ -1879,8 +1879,8 @@ holds); see the tag catalog in §8.3.
     from it in ONE boolean (disjoint gap prisms reaching past the tip line and both width faces,
     so no face is coplanar; a rack all round a loop that closes within 0.001 mm is one ring, its
     first and last gap the same; one that closes with more room keeps its band's two ends in that
-    gap, and each end gap cuts its own side of it). Fuse the band into a wall it sits in. A point path (or a `sub_path`
-    of one) only (`E0520`); a bad module, pressure angle (`0° … 32.1°`), width, direction or
+    gap, and each end gap cuts its own side of it). Fuse the band into a wall it sits in. Not along an `arc_path` or
+    `helix_path` (`E0520`); a bad module, pressure angle (`0° … 32.1°`), width, direction or
     backing is `E0523`; a curve too tight for the tooth form — two gaps leaving less than
     `0.1 · module` of tooth between them, or the band reaching past a bend's centre — is
     `E0524` naming the `s` where it happens.

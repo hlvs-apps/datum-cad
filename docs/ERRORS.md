@@ -4347,8 +4347,8 @@ Use a positive length for `path_line` and a positive radius with a nonzero signe
 360° for `path_turn` and `path_bend`. The optional transition length may range from zero to
 the radius times the absolute angle in radians. A turn must be level. Use `path_bend` to bring
 the grade back to zero before turning, keeping it strictly between −89° and 89° throughout.
-No line, arc or transition may be shorter than 0.0001 mm; where the transitions leave a shorter
-arc between them, make them take up the whole curve. Shorten the segment list if it has over
+No line or arc may be shorter than 0.0001 mm, no transition shorter than 0.0004 mm; where the
+transitions leave a shorter arc between them, make them take up the whole curve. Shorten the segment list if it has over
 2,500 lines, arcs and transitions, or transitions of over 10,000 points in all.
 
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)

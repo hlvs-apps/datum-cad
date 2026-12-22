@@ -6,7 +6,7 @@
 use super::{Abort, EvalOut, Evaluator, Value};
 use crate::ir::{Path, PathSegment, SegmentShape};
 use crate::param::slots::IrObject;
-use crate::param::Sym;
+use crate::param::{GuardKind, Sym};
 use crate::segment_path::{SegmentError, SegmentPath};
 use crate::span::Span;
 use crate::units::{Dimension as D, Quantity};
@@ -79,6 +79,9 @@ impl Evaluator<'_> {
                 span,
             );
         };
+        for item in items {
+            self.pin_shape(item, *at)?;
+        }
         let mut segments = Vec::with_capacity(items.len());
         let built = items.iter().enumerate().try_for_each(|(segment, item)| {
             let (read, from) = read_segment(item).map_err(|why| SegmentError {
@@ -108,6 +111,28 @@ impl Evaluator<'_> {
         let rail = crate::path_frame::Rail::segments(std::sync::Arc::new(spine));
         self.rails.insert(id, std::sync::Arc::new(rail));
         Ok(Value::Path(id))
+    }
+}
+
+impl Evaluator<'_> {
+    /// A segment's zeros say what it is: one that follows a parameter fixes the shape.
+    fn pin_shape(&mut self, item: &Value, at: Span) -> EvalOut<()> {
+        let Value::Tuple(fields) = item else {
+            return Ok(());
+        };
+        // (The transition of a curve may be any length: only a line has to have none.)
+        let shape = fields.get(1..3).unwrap_or_default();
+        let line = shape
+            .iter()
+            .all(|v| matches!(v, Value::Number(q, _) if q.value == 0.0));
+        for v in shape.iter().chain(fields.get(3).filter(|_| line)) {
+            if let Value::Number(q, sym) = v {
+                if q.value == 0.0 {
+                    self.pin(GuardKind::SegmentShape, *q, *sym, at)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 

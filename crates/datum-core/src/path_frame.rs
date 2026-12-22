@@ -843,9 +843,20 @@ impl Rail {
     /// derivatives by a second-order finite difference (one-sided at an open spine's end) — on
     /// a segment path exact: its curvature jumps at a joint, which no difference may straddle.
     fn frame_d(&self, u: f64, p: V3) -> Result<(PathFrame, V3, V3), RailError> {
+        self.frame_d_beside(u, p, false)
+    }
+
+    /// [`Rail::frame_d`], at a segment path's joint of the piece that ends there (`before`) or
+    /// of the one that starts.
+    fn frame_d_beside(
+        &self,
+        u: f64,
+        p: V3,
+        before: bool,
+    ) -> Result<(PathFrame, V3, V3), RailError> {
         if let Spine::Segments(path) = &self.spine {
             self.add_work(1);
-            let (f, d_o, turn) = path.motion_at_param(u);
+            let (f, d_o, turn) = path.motion_at_param(u, before);
             let d_q = add(d_o, cross(turn, sub(f.point(p), f.origin)));
             return Ok((f, d_o, d_q));
         }
@@ -969,7 +980,7 @@ impl Rail {
             let n = (((w[1] - w[0]) / (0.5 * FOLD_STEP)).ceil() as usize).clamp(1, 1 << 20);
             for i in 0..=n {
                 let u = w[0] + (w[1] - w[0]) * i as f64 / n as f64;
-                let (f, d_o, d_q) = self.frame_d(u, p)?;
+                let (f, d_o, d_q) = self.frame_d_beside(u, p, i == n)?;
                 let speed = norm(d_o);
                 if speed.is_nan() || speed <= 0.0 {
                     continue;

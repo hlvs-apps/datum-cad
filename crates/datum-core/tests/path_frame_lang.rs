@@ -435,6 +435,26 @@ fn malformed_segments_fail_at_check() {
     }
 }
 
+/// The work of the kernel and the evaluator is bounded whatever the list.
+#[test]
+fn a_segment_path_past_its_limits_is_refused() {
+    for (segments, why) in [
+        ("[path_line(1mm) for i in 0..2501]", "exceeds 2500"),
+        (
+            "[path_turn(100mm, 350deg, 600mm) for i in 0..60]",
+            "exceed 10000",
+        ),
+    ] {
+        let call = format!("segment_path((0mm, 0mm, 0mm), 0deg, {segments})");
+        let d = rejected(
+            &format!("return sweep(circle_profile(2mm), {call});"),
+            "E0528",
+            segments,
+        );
+        assert!(d.message.contains(why), "{}", d.message);
+    }
+}
+
 /// Sections stand at a path's own points, and a segment path has none.
 #[test]
 fn sections_along_a_segment_path_are_refused_with_the_way_out() {

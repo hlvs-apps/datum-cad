@@ -31,9 +31,12 @@ pub const MAX_SEGMENT_PIECES: usize = 2_500;
 /// `radius · angle − transition`, not a piece.
 const NO_ARC: f64 = 1e-9;
 
-/// A stretch's first or last piece shorter than this (mm) is left out of its sweep: the stretch
-/// ends at the joint beside it, far inside the tolerance of any shape.
+/// A stretch's first or last piece shorter than this (mm) that turns less than this (rad) is
+/// left out of its sweep: the stretch ends at the joint beside it, far inside the tolerance of
+/// any shape. Both: a bend of a tiny radius carries a section beside the path a long way in no
+/// length at all.
 const SLIVER: f64 = 1e-5;
+const SLIVER_TURN: f64 = 1e-8;
 
 /// One piece of the spine.
 #[derive(Clone, Debug)]
@@ -68,6 +71,8 @@ struct Transition {
     params: Vec<f64>,
     /// The unit tangents at both ends.
     ends: [V3; 2],
+    /// The radius at its tight end.
+    radius: f64,
     route: Route,
 }
 
@@ -257,10 +262,15 @@ impl SegmentPath {
         piece.frame(t)
     }
 
-    /// The frame at `u`, `dP/du` and the frame's rotation vector per unit of `u` there (at a
-    /// joint: of the piece that starts in it).
-    pub fn motion_at_param(&self, u: f64) -> (PathFrame, V3, V3) {
-        let (piece, t) = self.locate(u, |p| (p.u0, p.du));
+    /// The frame at `u`, `dP/du` and the frame's rotation vector per unit of `u` there. At a
+    /// joint they jump: those of the piece that starts in it, or (`before`) of the one that ends.
+    pub fn motion_at_param(&self, u: f64, before: bool) -> (PathFrame, V3, V3) {
+        let (mut piece, mut t) = self.locate(u, |p| (p.u0, p.du));
+        if before && t == 0.0 {
+            let k = self.pieces.partition_point(|p| p.u0 < u).max(1);
+            piece = &self.pieces[k - 1];
+            t = (u - piece.u0).clamp(0.0, piece.du);
+        }
         piece.motion(t)
     }
 
@@ -288,10 +298,18 @@ impl SegmentPath {
                 (b > a).then_some((p, a, b))
             })
             .collect();
-        while cut.len() > 1 && cut[0].2 - cut[0].1 < SLIVER {
+        let sliver = |&(p, a, b): &(&Piece, f64, f64)| {
+            let turns = match &p.curve {
+                PieceCurve::Line => 0.0,
+                PieceCurve::Turn(r) | PieceCurve::Bend(r) => (b - a) / r.abs(),
+                PieceCurve::Clothoid(c) => (b - a) / c.radius,
+            };
+            b - a < SLIVER && turns < SLIVER_TURN
+        };
+        while cut.len() > 1 && sliver(&cut[0]) {
             cut.remove(0);
         }
-        while cut.len() > 1 && cut.last().is_some_and(|c| c.2 - c.1 < SLIVER) {
+        while cut.len() > 1 && cut.last().is_some_and(sliver) {
             cut.pop();
         }
         let mut spec = SegmentSweepSpec {
@@ -386,7 +404,7 @@ impl Builder {
         if t > 0.0 {
             self.transition(radius, t, level, true)?;
         }
-        if round > NO_ARC {
+        if t == 0.0 || round > NO_ARC {
             let curve = if level {
                 PieceCurve::Turn(radius)
             } else {
@@ -451,7 +469,11 @@ impl Builder {
         let h = t / n as f64;
         if h < POINT_PATH_MIN_SPACING {
             return Err(format!(
-                "its transition is only {t:.2e} mm long: use a longer one, or none"
+                "its transition is too small: {t:.2e} mm long to a radius of {:.2e} mm (at least \
+                 {} mm and {} mm); use a larger one, or none",
+                radius.abs(),
+                4.0 * POINT_PATH_MIN_SPACING,
+                20.0 * POINT_PATH_MIN_SPACING,
             ));
         }
         self.path.samples += n + 1;
@@ -497,6 +519,7 @@ impl Builder {
             points,
             params,
             ends,
+            radius: radius.abs(),
             route,
         }));
         self.push(curve, t, ds)?;
@@ -656,7 +679,7 @@ mod tests {
             if !p.breaks(u - h, u + h).is_empty() {
                 continue;
             }
-            let (f, velocity, spin) = p.motion_at_param(u);
+            let (f, velocity, spin) = p.motion_at_param(u, false);
             let arm: V3 = std::array::from_fn(|k| f.point(q)[k] - f.origin[k]);
             let (a, b) = (p.frame_at_param(u - h), p.frame_at_param(u + h));
             let turned = [
@@ -680,10 +703,44 @@ mod tests {
         assert_eq!(count(0.0, 90.0), 3);
         assert_eq!(count(20.0 - 1e-6, 70.0 + 1e-6), 1);
         assert_eq!(count(20.0 - 1e-3, 70.0 + 1e-3), 3);
+        // As short, but it turns a section beside the path a long way.
+        let tight = path(&[turn(0.01, FRAC_PI_2, 0.0), line(10.0)]);
+        assert_eq!(tight.sweep_spec(0.015699, 1.0).pieces.len(), 2);
         let spec = p.sweep_spec(30.0, 80.0);
         assert_eq!(spec.defect(), None);
         assert_eq!(spec.joints[0], p.frame_at_param(30.0));
         assert_eq!(spec.joints[2], p.frame_at_param(80.0));
+    }
+
+    #[test]
+    fn a_plain_curve_too_small_to_build_is_refused_not_dropped() {
+        // Value: protects=the direction the author asked for; fails_when=a tiny arc is taken for
+        // what rounding leaves between two transitions, and its 90 degrees vanish; seam=none
+        let start = (mm(0.0), mm(0.0), mm(0.0));
+        let e = SegmentPath::new(
+            &start,
+            &angle(0.0),
+            &[line(10.0), turn(1e-10, FRAC_PI_2, 0.0)],
+        );
+        assert!(e.is_err_and(|e| e.segment == 1 && e.why.contains("only")));
+    }
+
+    #[test]
+    fn a_stretch_is_judged_by_its_own_pieces_up_to_its_end() {
+        // Value: protects=a rack on the straight before a tight turn; fails_when=the fold test
+        // reads the curvature that begins where the stretch ends (E0524 on a sound rack);
+        // seam=none
+        let p = path(&[line(20.0), turn(10.0, FRAC_PI_2, 0.0), line(20.0)]);
+        let rail = Rail::segments(std::sync::Arc::new(p));
+        let inside = [20.0, 0.0, 0.0];
+        assert_eq!(rail.first_fold(inside, 0.0, 20.0, 1e-6), Ok(None));
+        let round = 20.0 + 10.0 * FRAC_PI_2;
+        assert_eq!(
+            rail.first_fold(inside, round, rail.length(), 1e-6),
+            Ok(None)
+        );
+        let folds = rail.first_fold(inside, 0.0, 20.5, 1e-6).unwrap();
+        assert!((folds.unwrap().0 - 20.0).abs() < 1e-9);
     }
 
     #[test]
@@ -700,7 +757,7 @@ mod tests {
         for (t, why) in [
             (all + 1e-6, "between 0 and radius"),
             (all - 1e-6, "only"),
-            (1e-5, "transition is only"),
+            (1e-5, "transition is too small"),
         ] {
             let e = build(t).unwrap_err();
             assert!(e.why.contains(why), "{t}: {e}");
