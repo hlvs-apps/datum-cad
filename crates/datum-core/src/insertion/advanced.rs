@@ -513,7 +513,9 @@ pub(super) fn bench_step(
             }
         }
     }
-    let mut left: Vec<usize> = remaining(present, &[base]).collect();
+    let mut left: Vec<usize> = remaining(present, &[base])
+        .filter(|&m| !super::threading::only_on_its_run(geom.design, geom.graph, present, m))
+        .collect();
     left.sort_by_key(|&m| std::cmp::Reverse(steps[m]));
     left.into_iter()
         .find_map(|m| bench_withdrawal(geom, backend, m, present, hardware).map(|w| (m, w)))

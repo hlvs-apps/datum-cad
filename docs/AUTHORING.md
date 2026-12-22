@@ -1379,8 +1379,8 @@ backlash). Capture the carriage in the groove (a round tenon on a narrower neck 
 groove) and close the ends: an end wall fused to the track at one end, a stop glued on at the
 other AFTER the carriage is threaded in from it. What cannot be put on the carriage inside the track
 (a pinion and its cap under a roof) is put on it on the bench, and the lot threaded in as one unit;
-leave that unit room along the whole way in, its bolt heads and nuts included. The full program is
-`examples/path_rail_drive.datum`:
+leave that unit room along the whole way in, its bolt heads, nuts and bought parts (imports,
+`reference(…)`) included. The full program is `examples/path_rail_drive.datum`:
 
 ```datum
 // (excerpt) the carriage at its home, a tooth station of the rack

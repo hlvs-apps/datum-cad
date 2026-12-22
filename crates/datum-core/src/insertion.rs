@@ -1582,6 +1582,10 @@ fn solve_order_located_on(
             },
             search,
             |m| {
+                // (A ride's structure is never threaded.)
+                if chain.is_empty() && threading::only_on_its_run(design, graph, &present, m) {
+                    return Status::Fail;
+                }
                 tried += 1;
                 let t_c = std::time::Instant::now();
                 let st = match pruned.as_mut() {
@@ -7589,6 +7593,7 @@ fn some_withdrawable(
     let mut pending = PendingPairs::new(n);
     let frees = test.iter().any(|&m| {
         present[m]
+            && !threading::only_on_its_run(geom.design, geom.graph, present, m)
             && geom.status_pruned(backend, &mut memos, &mut movers, &mut pending, m, present)
                 == Status::Pass
     });

@@ -215,15 +215,23 @@ fn what_hangs_on_a_threaded_part_is_in_its_way_though_it_is_never_mounted() {
             assert!(order.detail.contains(&why), "{}", order.detail);
         }
     };
-    // The plate a reference on a bare carriage, under a rib that meets it, or its bolt's head.
-    for (z, hit) in [("11.5mm", "plate"), ("14mm", "ISO 4762 M3x6")] {
-        let rib = format!(", move(box(3mm, 3mm, 8mm), 20mm, -9.5mm, {z})");
-        let bought = ("LOOKS", "reference");
-        undecided(
-            &mounted(&[("ROOF", &rib), bought, BOLTED[0], BOLTED[1]]).0,
-            hit,
-            2,
-        );
+    // The plate a reference on a bare carriage, under a rib that meets it, or its bolt's head; the
+    // way in walled at the start, too (the carriage could leave such a guide straight as well).
+    for (wall, x, z, hit) in [
+        ("117mm", "20mm", "11.5mm", "plate"),
+        ("117mm", "20mm", "14mm", "ISO 4762 M3x6"),
+        ("0mm", "100mm", "11.5mm", "plate"),
+    ] {
+        let end = format!("move(box(4mm, 28.4mm, 20mm), {wall}, -14.2mm, -0.2mm)");
+        let rib = format!(", move(box(3mm, 3mm, 8mm), {x}, -9.5mm, {z})");
+        let set = [
+            ("ROOF", rib.as_str()),
+            ("END", &end),
+            ("LOOKS", "reference"),
+            BOLTED[0],
+            BOLTED[1],
+        ];
+        undecided(&mounted(&set).0, hit, 2);
     }
     // Beside the plate of a unit: too high for an arch, low enough, or held to the track as well.
     let arch = roof(", move(box(6mm, 18mm, 7.4mm), 4mm, -4mm, 12.4mm)");

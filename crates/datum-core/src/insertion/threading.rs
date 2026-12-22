@@ -45,8 +45,10 @@
 //!
 //! ENVIRONMENT geometry (`reference(…)`, imports) is never mounted, so nothing says when it goes on.
 //! What hangs on the leaving part or its group (a bought servo glued to the carriage) goes along
-//! on the run like a part of the group; one in the way leaves it undecided. What stands (the field,
-//! what is fixed to the standing side) is left out, as in the whole search.
+//! on the run like a part of the group; one in the way leaves it undecided. So a part on a
+//! `rail_along` that carries any leaves by its run only, where a straight guide would let it out
+//! straight as well ([`only_on_its_run`]). What stands (the field, what is fixed to the standing
+//! side) is left out, as in the whole search.
 //!
 //! Only what leaves moves, and what its travel turns (a pinion on the carriage rolls on
 //! the track's rack): everything else still in stands where it is ([`RunView::Leaving`]). The
@@ -132,6 +134,31 @@ pub(super) fn thread_out(
     unsure.map_or(Thread::No, Thread::Unsure)
 }
 
+/// Whether the straight search leaves part `m` to its run along the path: it rides a `rail_along`
+/// with a part that is `present` (a straight guide lets it out straight as well) and environment
+/// geometry is joined to it, which only the run takes along ([`leaving`]).
+pub(super) fn only_on_its_run(
+    design: &Design,
+    graph: &AssemblyGraph,
+    present: &[bool],
+    m: usize,
+) -> bool {
+    let joined_to = |is: &dyn Fn(&AssemblyEdge, usize) -> bool| {
+        let edges = graph.edges.iter().filter(|e| e.a == m || e.b == m);
+        edges
+            .into_iter()
+            .any(|e| is(e, if e.a == m { e.b } else { e.a }))
+    };
+    joined_to(&|e, o| present[o] && guides(design, e))
+        && joined_to(&|_, o| !present[o] && super::environment(design, graph.parts[o].shape))
+}
+
+/// Whether `e` is a `rail_along`.
+fn guides(design: &Design, e: &AssemblyEdge) -> bool {
+    let c = design.connectors.get(e.connector);
+    c.is_some_and(|c| matches!(c.kind, ConnectorKind::PathRail { .. }))
+}
+
 /// What leaves when `m` is run along its path past `other`. Alone: `m`, where nothing but
 /// `rail_along`s joins it to a part that is in (`on`) and leaves with it. `loaded`: `m` with all
 /// that would be left hanging on it — the parts joined to it, by whatever connector, and not to
@@ -149,10 +176,12 @@ fn leaving(
     (m, other): (usize, usize),
     loaded: bool,
 ) -> Option<Vec<bool>> {
-    let kind = |e: &AssemblyEdge| design.connectors.get(e.connector).map(|c| c.kind);
-    let guides = |e: &AssemblyEdge| matches!(kind(e), Some(ConnectorKind::PathRail { .. }));
-    let ties =
-        |e: &AssemblyEdge| !guides(e) && !matches!(kind(e), Some(ConnectorKind::Rest { .. }));
+    let guides = |e: &AssemblyEdge| guides(design, e);
+    let rests = |e: &AssemblyEdge| {
+        let c = design.connectors.get(e.connector);
+        c.is_some_and(|c| matches!(c.kind, ConnectorKind::Rest { .. }))
+    };
+    let ties = |e: &AssemblyEdge| !guides(e) && !rests(e);
     let there = [other, fixed];
     let held = joined(graph, &[m], on, &ties);
     if there.iter().any(|&s| held[s]) {
@@ -444,26 +473,30 @@ impl State<'_, '_> {
                 return Ok((bench, threadings));
             }
             let step = advanced::bench_step(self.geom, backend, base, &present, hardware);
-            let m = if let Some((m, way)) = step {
+            if let Some((m, way)) = step {
                 bench.push((m, Some(way)));
-                m
-            } else {
-                let alone = State {
-                    present: &present,
-                    fixed: base,
-                    ..*self
-                };
-                let Thread::Out(r) = alone.out(backend, false) else {
-                    return Err(format!(
-                        "{} could not be shown to go onto it on the bench",
-                        super::member_list(&left)
-                    ));
-                };
-                bench.push((r.base, None));
-                threadings.extend(r.threadings);
-                r.base
+                present[m] = false;
+                continue;
+            }
+            let alone = State {
+                present: &present,
+                fixed: base,
+                ..*self
             };
-            present[m] = false;
+            let why = match alone.out(backend, false) {
+                Thread::Out(r) => {
+                    bench.push((r.base, None));
+                    threadings.extend(r.threadings);
+                    present[r.base] = false;
+                    continue;
+                }
+                Thread::Unsure(why) => format!(" ({why})"),
+                Thread::No => String::new(),
+            };
+            return Err(format!(
+                "{} could not be shown to go onto it on the bench{why}",
+                super::member_list(&left)
+            ));
         }
     }
 }
@@ -1095,6 +1128,18 @@ fn main() {
         is(group(ON, "xxee.", (1, 0), false), ".xee.");
         assert_eq!(group(ON, "xxexx", (1, 0), false), None);
         is(group(ON, "xxexx", (1, 0), true), ".xexx");
+        // Such a carriage is never taken straight off its track, where that is in.
+        let d = design_of(&PAIR.replace("MORE", ON));
+        let g = build_graph(&d);
+        let on = |parts: &str| parts.bytes().map(|c| c == b'x').collect::<Vec<bool>>();
+        for (parts, m, only) in [
+            ("xxexx", 1, true),
+            ("xxxxx", 1, false),
+            (".xexx", 1, false),
+            ("xxexx", 4, false),
+        ] {
+            assert_eq!(only_on_its_run(&d, &g, &on(parts), m), only, "{parts} #{m}");
+        }
     }
 
     #[test]
