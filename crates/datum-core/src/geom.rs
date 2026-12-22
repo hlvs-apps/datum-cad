@@ -1142,6 +1142,13 @@ pub fn measure_jobs<B: GeometryBackend + ?Sized>(
         .collect()
 }
 
+/// Whether NOTHING of a body is left in `h`, what an intersection with it made. No volume alone does
+/// not say so: a sheet that an import brought along has none either, and is still in the way.
+/// `false` where it could not be told.
+pub(crate) fn holds_nothing(backend: &mut impl GeometryBackend, h: Handle) -> bool {
+    backend.volume(h).is_ok_and(|v| v == 0.0) && backend.has_open_surface(h).is_ok_and(|open| !open)
+}
+
 /// A kernel-agnostic geometry backend.
 ///
 /// Every method returns a [`Handle`] (an index into the backend's own arena) or
@@ -2517,6 +2524,12 @@ pub trait GeometryBackend {
     /// default is for backends whose shapes are solids.
     fn has_open_surface(&mut self, _h: Handle) -> GeometryResult<bool> {
         Ok(false)
+    }
+
+    /// How far (mm³) [`GeometryBackend::volume`] of `h` may be off; infinite where the backend could
+    /// measure it but not say how well. The default is for backends whose volumes are exact.
+    fn volume_error(&mut self, _h: Handle) -> GeometryResult<f64> {
+        Ok(0.0)
     }
 
     /// The total face area (mm²) of shape `h`, over the exact faces (as
