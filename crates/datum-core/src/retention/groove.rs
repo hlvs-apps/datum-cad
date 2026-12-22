@@ -29,6 +29,14 @@
 //! with a gap the tenon fits through simply leaves the chain unclosed (`None`). A
 //! tenon wider than its neck closes it there: two of its points span the neck's two
 //! wall points exactly.
+//!
+//! WALLS THAT DRIFT. Along a path the walls are known only to within `eps` mm of a place in
+//! the section ([`super::follow`]). [`holds`] asks for a chain that closes wherever in those
+//! `eps` disks they are, each on its own: a link `t·e_j − s·e_i = W_b − W_a` between two fixed
+//! spokes moves its two points by at most `2·eps / |e_i × e_j|` along them, so both must stay on
+//! their spokes by that much; each corner of the polygon then moves by at most `eps` more, and a
+//! polygon whose every edge keeps farther from the pose than its two corners move winds around
+//! it just as often.
 
 /// The largest gap (mm) between the samples of a spoke segment in [`Capture::carriage`].
 pub(super) const SAMPLE_MM: f64 = 0.5;
@@ -70,11 +78,14 @@ fn turn(a: [f64; 2], b: [f64; 2]) -> f64 {
 /// collides too, but on the wrong side of the pose to enclose it) — and of those the
 /// pair nearest `P` (least `s + t`, then the lowest spoke indices): the tightest
 /// collision, so the chain stays close to the walls.
-/// Returns `((i, s), (j, t))`.
-fn span(spokes: &[([f64; 2], f64)], a: [f64; 2], b: [f64; 2]) -> Option<Link> {
+/// Returns `((i, s), (j, t))` and how far (mm) each of the two may slide on its spoke when `a`
+/// and `b` drift by up to `eps` (`0` for exact walls): both stay on their spokes over all of it,
+/// and a pair that slides far counts as farther from `P`.
+fn span(spokes: &[([f64; 2], f64)], a: [f64; 2], b: [f64; 2], eps: f64) -> Option<(Link, f64)> {
     let d = sub(b, a);
     let step = turn(a, b);
-    let mut best: Option<(f64, Link)> = None;
+    let across: Vec<f64> = spokes.iter().map(|&(e, _)| cross(e, d)).collect();
+    let mut best: Option<(f64, Link, f64)> = None;
     for (i, &(ei, li)) in spokes.iter().enumerate() {
         for (j, &(ej, lj)) in spokes.iter().enumerate() {
             // t·e_j − s·e_i = d
@@ -82,32 +93,36 @@ fn span(spokes: &[([f64; 2], f64)], a: [f64; 2], b: [f64; 2]) -> Option<Link> {
             if det.abs() < 1e-9 {
                 continue;
             }
-            let t = cross(ei, d) / det;
-            let s = cross(ej, d) / det;
+            let t = across[i] / det;
+            let s = across[j] / det;
             const SLACK: f64 = 1e-9;
-            if !(s >= -SLACK && s <= li + SLACK && t >= -SLACK && t <= lj + SLACK) {
+            let slide = 2.0 * eps / det.abs();
+            let room = if eps > 0.0 { slide } else { -SLACK };
+            if !(s >= room && s <= li - room && t >= room && t <= lj - room) {
                 continue;
             }
             let (s, t) = (s.clamp(0.0, li), t.clamp(0.0, lj));
-            if best.as_ref().is_some_and(|(c, _)| s + t >= *c) {
+            let cost = s + t + 2.0 * slide;
+            if best.as_ref().is_some_and(|(c, ..)| cost >= *c) {
                 continue;
             }
             let z = sub(a, scale(ei, s));
             if z[0].hypot(z[1]) <= 1e-9 || (turn(a, z) + turn(z, b) - step).abs() > 1.0 {
                 continue;
             }
-            best = Some((s + t, ((i, s), (j, t))));
+            best = Some((cost, ((i, s), (j, t)), slide));
         }
     }
-    best.map(|(_, link)| link)
+    best.map(|(_, link, slide)| (link, slide))
 }
 
 /// A chain link: the spoke index and distance from `P` of `x`, then of `y`.
 type Link = ((usize, f64), (usize, f64));
 
 /// The winding number of the closed polygon `v` around the origin; `None` when the
-/// origin lies within `1e-9` of it (a collision at the pose itself: no certificate).
-fn winding(v: &[[f64; 2]]) -> Option<i64> {
+/// origin lies within `1e-9` of it (a collision at the pose itself: no certificate), or no
+/// farther from an edge than one of the edge's two corners may move (`drift`, one per corner).
+fn winding(v: &[[f64; 2]], drift: &[f64]) -> Option<i64> {
     let n = v.len();
     let mut total = 0.0;
     for k in 0..n {
@@ -120,7 +135,8 @@ fn winding(v: &[[f64; 2]]) -> Option<i64> {
             0.0
         };
         let c = [a[0] + ab[0] * u, a[1] + ab[1] * u];
-        if (c[0] * c[0] + c[1] * c[1]).sqrt() <= 1e-9 {
+        let clear = drift[k].max(drift[(k + 1) % n]).max(1e-9);
+        if (c[0] * c[0] + c[1] * c[1]).sqrt() <= clear {
             return None;
         }
         total += turn(a, b);
@@ -128,19 +144,38 @@ fn winding(v: &[[f64; 2]]) -> Option<i64> {
     Some((total / std::f64::consts::TAU).round() as i64)
 }
 
+/// The spokes a chain can use: finite, with material on them.
+fn usable(spokes: &[([f64; 2], f64)]) -> Vec<([f64; 2], f64)> {
+    spokes
+        .iter()
+        .copied()
+        .filter(|&(e, l)| l > 0.0 && l.is_finite() && e[0].is_finite() && e[1].is_finite())
+        .collect()
+}
+
+/// Whether the carriage star `spokes` is captured among the guide points `walls`, as
+/// [`capture`] shows it, wherever within `eps` mm of its place each wall is (see the module
+/// docs).
+pub(super) fn holds(spokes: &[([f64; 2], f64)], walls: &[[f64; 2]], eps: f64) -> bool {
+    eps >= 0.0 && chain(&usable(spokes), walls, eps).is_some()
+}
+
 /// The capture certificate of the carriage star `spokes` (unit direction, length from
 /// `P`) among the guide points `walls` (relative to `P`, in angular order about `P`), or
 /// `None` when the chain does not close around the pose (see the module docs).
 pub(super) fn capture(spokes: &[([f64; 2], f64)], walls: &[[f64; 2]]) -> Option<Capture> {
+    let spokes = usable(spokes);
+    let links = chain(&spokes, walls, 0.0)?;
+    sampled(&spokes, walls, &links)
+}
+
+/// The links of the chain that closes around the pose, one per wall to the next; `None` when it
+/// does not, or not for every place within `eps` of the walls.
+fn chain(spokes: &[([f64; 2], f64)], walls: &[[f64; 2]], eps: f64) -> Option<Vec<Link>> {
     let m = walls.len();
     if m < 3 {
         return None;
     }
-    let spokes: Vec<([f64; 2], f64)> = spokes
-        .iter()
-        .copied()
-        .filter(|&(e, l)| l > 0.0 && l.is_finite() && e[0].is_finite() && e[1].is_finite())
-        .collect();
     // The walls must surround `P`: each step to the next one turns forward by less than
     // half a turn (a missing arc — a neck — included).
     if (0..m).any(|q| {
@@ -151,26 +186,36 @@ pub(super) fn capture(spokes: &[([f64; 2], f64)], walls: &[[f64; 2]]) -> Option<
     }
     // (x_q, y_q): y_q − x_q = W_{q+1} − W_q.
     let mut links = Vec::with_capacity(m);
+    let mut slides = Vec::with_capacity(m);
     for q in 0..m {
-        links.push(span(&spokes, walls[q], walls[(q + 1) % m])?);
+        let (link, slide) = span(spokes, walls[q], walls[(q + 1) % m], eps)?;
+        links.push(link);
+        slides.push(slide);
     }
     let at = |(i, s): (usize, f64)| -> [f64; 2] { scale(spokes[i].0, s) };
     let mut ring = Vec::with_capacity(3 * m);
+    // How far each corner may move: a wall by `eps`, a link's place by its slide too.
+    let mut drift = Vec::with_capacity(3 * m);
     for q in 0..m {
         let y_prev = at(links[(q + m - 1) % m].1);
         ring.push(sub(walls[q], y_prev));
         ring.push(walls[q]);
         ring.push(sub(walls[q], at(links[q].0)));
+        drift.extend([eps + slides[(q + m - 1) % m], eps, eps + slides[q]]);
     }
-    if winding(&ring)? == 0 {
-        return None;
-    }
+    (winding(&ring, &drift)? != 0).then_some(links)
+}
+
+/// The points the chain `links` uses, the carriage's sampled along its spokes ([`Capture`]).
+fn sampled(spokes: &[([f64; 2], f64)], walls: &[[f64; 2]], links: &[Link]) -> Option<Capture> {
+    let m = walls.len();
+    let at = |(i, s): (usize, f64)| -> [f64; 2] { scale(spokes[i].0, s) };
     // The carriage material the chain uses: on each spoke, the segment from `P` out to the
     // farthest `x_q` / `y_q` on it, sampled at most `SAMPLE_MM` apart, and every `x_q` /
     // `y_q` itself (`P` first) — within `MAX_SAMPLES`, else no certificate: a section too
     // large to sample is not measured (the caller's unproven path), never passed.
     let mut reach = vec![0.0_f64; spokes.len()];
-    for &(x, y) in &links {
+    for &(x, y) in links {
         for (i, s) in [x, y] {
             reach[i] = reach[i].max(s);
         }
@@ -193,7 +238,7 @@ pub(super) fn capture(spokes: &[([f64; 2], f64)], walls: &[[f64; 2]]) -> Option<
         let n = (r / SAMPLE_MM).ceil() as usize;
         carriage.extend((1..=n).map(|k| at((i, r * k as f64 / n as f64))));
     }
-    for &(x, y) in &links {
+    for &(x, y) in links {
         carriage.extend([at(x), at(y)]);
     }
     Some(Capture {
@@ -273,6 +318,54 @@ mod tests {
         // a groove open wider than the tenon
         let open = keyhole_walls(2.25, 4.2, 4.0);
         assert!(capture(&round_tenon(2.0), &open).is_none());
+    }
+
+    // Value: protects=a chain closed for walls that may drift by `eps` closes for every place they
+    // drift to, each its own way; fails_when=the links or the winding are checked at the walls'
+    // middle place only (a tenon hardly wider than its neck reads held though a neck a little
+    // wider lets it out); why_new=the walls between two stations of a path are known only to
+    // within a bound; seam=none; no_claim=how the bound is found (follow.rs)
+    #[test]
+    fn a_chain_that_holds_for_drifting_walls_holds_wherever_they_drift() {
+        // (With no drift: the exact certificate, and the edge of it.)
+        let walls = keyhole_walls(2.25, 3.4, 4.0);
+        for (r, want) in [(2.0, true), (1.75, true), (1.65, false)] {
+            assert_eq!(holds(&round_tenon(r), &walls, 0.0), want, "{r}");
+        }
+        assert!(!holds(&round_tenon(2.0), &walls, f64::NAN));
+        // Each wall pushed to a corner of its disk, in many patterns: outwards all of them (the
+        // neck at its widest), and pseudo-random ones.
+        for r in [2.0, 1.9, 1.8, 1.75] {
+            let tenon = round_tenon(r);
+            for eps in [0.002, 0.01, 0.02, 0.05, 0.1] {
+                if !holds(&tenon, &walls, eps) {
+                    continue;
+                }
+                let mut seed = 1u64;
+                for pattern in 0..60 {
+                    let moved: Vec<[f64; 2]> = walls
+                        .iter()
+                        .map(|w| {
+                            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695);
+                            let a = match pattern {
+                                0 => w[1].atan2(w[0]),
+                                1 => w[0].signum().acos(),
+                                _ => (seed >> 33) as f64,
+                            };
+                            [w[0] + 0.999 * eps * a.cos(), w[1] + 0.999 * eps * a.sin()]
+                        })
+                        .collect();
+                    assert!(
+                        capture(&tenon, &moved).is_some(),
+                        "r {r}, eps {eps}, pattern {pattern}"
+                    );
+                }
+            }
+        }
+        // It does say something: a usual tenon holds for a usual drift, and none holds for a
+        // drift that opens the neck to its width.
+        assert!(holds(&round_tenon(2.0), &walls, 0.05));
+        assert!(!holds(&round_tenon(1.75), &walls, 0.05));
     }
 
     // Value: protects=walls on one side only (a part resting on a plate) never certify;
