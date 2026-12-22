@@ -79,7 +79,8 @@ function dot(a: any, n: number[]) { return a.x * n[0] + a.y * n[1] + a.z * n[2];
 // A sketch whose (u, v) plane frame (origin `o`, axes `u`, `v`; model mm) maps onto the
 // sketch axes by a signed permutation; `flip` when the sketch normal is against u x v.
 interface Frame { sk: Sketch; xu: number; xv: number; yu: number; yv: number; flip: boolean; }
-function frame(c: Component, plane: any, name: string, o: number[], u: number[], v: number[]): Frame {
+// `_axes`: the turned axes as text (writer `turned`), read by the structure only.
+function frame(c: Component, plane: any, name: string, o: number[], u: number[], v: number[], _axes = ''): Frame {
   const sk = c.sketches.add(plane)!;
   sk.name = name;
   const m = (q: number[]) => sk.modelToSketchSpace(P(q[0], q[1], q[2]));
@@ -104,6 +105,27 @@ function at(f: Frame, u: number, v: number) { return P(f.xu * u + f.xv * v, f.yu
 // coordinate over-constrain the next dimension. The sign is kept; a zero moves by 0.1k mm.
 function jit(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.1 * k : c * (1 + 0.01 * k); }
 
+// Every change of a design costs Fusion a pass over the whole of it: one dimension's expression
+// 5 ms in an empty document, 55-80 ms in a part of 240 timeline items (measured 2026-12-22).
+// `once` draws in sketch `f` with the solver held and sets every dimension `setDim` was given
+// in ONE call, then solves once. The caller checks where the sketch ended.
+let DIMQ: [any, string][] | null = null;
+function setDim(d: any, e: string) { if (DIMQ) DIMQ.push([d.parameter, e]); else d.parameter.expression = e; }
+function setAll(q: [any, string][]) {
+  const D: any = DESIGN;
+  if (q.length < 2 || !D.modifyParameters) { for (const [p, e] of q) p.expression = e; return; }
+  if (!D.modifyParameters(q.map((x) => x[0]), q.map((x) => adsk.core.ValueInput.createByString(x[1])))) throw new Error('dimensions were not set: ' + q.map((x) => x[1]).join(' | ').slice(0, 300));
+}
+function once(f: Frame, draw: () => void) {
+  f.sk.isComputeDeferred = true;
+  const q: [any, string][] = DIMQ = [];
+  try {
+    draw();
+    DIMQ = null;
+    setAll(q);
+  } finally { DIMQ = null; f.sk.isComputeDeferred = false; }
+}
+
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
 // the side the point is drawn on, so it is the expression times the sign of its default.
@@ -118,26 +140,39 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   if (xe === '' && ye === '') { if (only !== 1) gc.addCoincident(pt, o); return; }
   if (only !== 1) {
     if (xe === '') gc.addVerticalPoints(o, pt);
-    else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
+    else setDim(dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3)), xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm')));
   }
   if (only !== 0) {
     if (ye === '') gc.addHorizontalPoints(o, pt);
-    else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+    else setDim(dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2)), yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm')));
   }
 }
 // The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then
 // every sketch-x pin before every sketch-y pin, then y before x. A solve that fails, or a vertex
 // that does not end at its target, deletes what was drawn and draws it again in the next order.
 const PIN_ORDERS = [[-1], [0, 1], [1, 0]];
+function undraw(curves: any[], pts: SketchPoint[]) {
+  for (const c of curves) if (c.isValid) c.deleteMe();
+  for (const p of pts) if (p.isValid) p.deleteMe();
+}
 
 
 // Circle: centre pinned, diameter dimensioned.
 function circle(f: Frame, cu: number, cv: number, d: number, ue: string, ve: string, de: string) {
   const sk = f.sk;
-  const c = sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, ue === '' ? cu : jit(cu, 1), ve === '' ? cv : jit(cv, 2)), d / 2 * MM);
-  pin(f, c.centerSketchPoint, ue, cu, ve, cv);
   const m = at(f, cu, cv);
-  f.sk.sketchDimensions.addDiameterDimension(c, adsk.core.Point3D.create(m.x + d * MM, m.y + d * MM, 0))!.parameter.expression = X(de, 'mm');
+  const draw = () => sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, ue === '' ? cu : jit(cu, 1), ve === '' ? cv : jit(cv, 2)), d / 2 * MM);
+  const dims = (c: any) => {
+    pin(f, c.centerSketchPoint, ue, cu, ve, cv);
+    setDim(sk.sketchDimensions.addDiameterDimension(c, adsk.core.Point3D.create(m.x + d * MM, m.y + d * MM, 0)), X(de, 'mm'));
+  };
+  const c = draw(), o = c.centerSketchPoint;
+  try {
+    once(f, () => dims(c));
+    if (o.geometry.distanceTo(m) <= 1e-6 && Math.abs(c.radius - d / 2 * MM) <= 1e-6) return;
+  } catch (e) { /* drawn again, pin by pin */ }
+  undraw([c], [o]);
+  dims(draw());
 }
 // The sketch's region bounded by all its `loops` closed curves (outer + holes).
 function profileOf(f: Frame, loops: number): Profile {
@@ -158,8 +193,11 @@ function OP(k: number) {
   return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
     : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
 }
-function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
+// `start`: how far along the frame's normal (u × v) it starts, an expression ('' = on the
+// sketch); Fusion counts it along the sketch's own normal.
+function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null, start = '') {
   const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
+  if (start) ei.startExtent = adsk.fusion.OffsetStartDefinition.create(V(f.flip ? neg(start) : start, 'mm'));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
   if (target) ei.participantBodies = target;
@@ -242,11 +280,17 @@ function measureParts() {
 const JO_REPORT: any = { circle: 0, plane: 0, origin: [] as string[], kept: 0, removed: [] as string[] };
 // Group g of a part's build starts here: its hash and the timeline position, kept in the
 // design (`datum` / `marks`) for a rebuild that resumes after the unchanged groups (§14.3).
-function TLM(g: number, h: string) {
-  const a = DESIGN.attributes.itemByName('datum', 'marks');
-  const m: any[] = a ? JSON.parse(a.value).filter((x: any) => x[0] < g) : [];
+// A stage has one private array. Only its last mark crosses the attributes API.
+// On resume discard the old suffix once, retaining the prefix before this stage.
+function TLM(g: number, h: string, flush = false) {
+  let m: any[] = (TLM as any).rows;
+  if (!m) {
+    const a = g ? DESIGN.attributes.itemByName('datum', 'marks') : null;
+    m = a ? JSON.parse(a.value).filter((x: any) => x[0] < g) : [];
+    (TLM as any).rows = m;
+  }
   m.push([g, h, DESIGN.timeline.markerPosition]);
-  DESIGN.attributes.add('datum', 'marks', JSON.stringify(m));
+  if (flush) DESIGN.attributes.add('datum', 'marks', JSON.stringify(m));
 }
 // Kept joint origins (FUSION.md §14.3).
 let JO_EXIST: any[] = [];
@@ -284,7 +328,7 @@ function run() {
   const f1_0 = extrude(root, s1_0, profileOf(s1_0, 1), '{peg_h}', true, 0, null);
   b1_0 = named(bodiesOf(f1_0), 'peg');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
-  TLM(1, '5d9142ae61a9bfcc');
+  TLM(1, '5d9142ae61a9bfcc', true);
   upright(root);
   DESIGN.computeAll();
   checkHealth();

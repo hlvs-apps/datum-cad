@@ -875,6 +875,46 @@ fn a_moved_constant_pocket_is_another_structure_and_a_parameter_value_is_not() {
     assert_eq!(plate("40mm"), plate("50mm"));
 }
 
+// Value: protects=a body moved by a parameter is BUILT at its place — its start (or its
+// sketch's coordinates) follows the parameter, no move feature is left — and a sketch laid on
+// another plane by a constant turn keeps that turn in the part's structure (the numbers of a
+// sketch's frame are masked: 90° → 270° would be a value update on the old geometry);
+// fails_when=the offset is written as the export's number, or the axes are not; seam=lowering +
+// fold.rs + Fusion writer + sync::structure_masking; no_claim=Fusion itself
+#[test]
+fn a_body_moved_by_a_parameter_is_built_at_its_place() {
+    let part = |ret: &str| {
+        let (scripts, structure) = documents_part("w: Length = 40mm", ret);
+        let main = scripts.last().expect("main script").clone();
+        // (the script is minified: its quotes and spaces read the same here)
+        let run = main.split("function run()").nth(1).expect("run");
+        (run.replace('`', "'").replace(' ', ""), structure)
+    };
+    // up by the parameter: a fixed footprint, its start driven
+    let (run, _) = part("return move(box(10mm, 5mm, 3mm), 2mm, 3mm, w);");
+    assert!(run.contains("[2,3,12,3,12,8,2,8],null,'{w}',3)"), "{run}");
+    assert!(!run.contains("translate("), "{run}");
+    // aside by it: the corner is dimensioned
+    let (run, _) = part("return move(box(10mm, 5mm, 3mm), w + 2mm, 3mm, 0mm);");
+    assert!(run.contains(",42,3,10,5,'{w}+2mm','3mm',"), "{run}");
+    assert!(!run.contains("translate("), "{run}");
+    // laid on its side: the sketch on another plane, the way it is turned in the structure
+    let turned = |a: &str| {
+        part(&format!(
+            "return rotate(box(w, 5mm, 3mm), 1.0, 0.0, 0.0, {a});"
+        ))
+    };
+    let ((one, s1), (other, s2)) = (turned("90deg"), turned("270deg"));
+    for (run, axes) in [(&one, "'+x+z'"), (&other, "'+x-z'")] {
+        assert!(
+            run.contains("xZConstructionPlane") && run.contains(axes),
+            "{run}"
+        );
+        assert!(!run.contains("rotate(") && !run.contains("moveM("), "{run}");
+    }
+    assert_ne!(s1, s2);
+}
+
 // Value: protects=a parameter that moves a KEYED face or edge — the shell's open top at (w/2,
 // d/2, h), the vertical edges a fillet rounds at x = w — keeps the part's STRUCTURE, so
 // `fusion-push` UPDATES its document in place (every face an outside joint holds kept; Fusion's
@@ -940,11 +980,21 @@ fn at_line(s: &str, needle: &str) -> usize {
 
 #[test]
 fn a_cut_by_a_union_of_boxes_takes_every_box_and_keeps_every_piece() {
-    let s = fusion_script(
-        "",
-        "return cut(box(40mm, 40mm, 5mm), union(move(box(5mm, 5mm, 10mm), 5mm, 5mm, -1mm), \
-         move(box(5mm, 5mm, 10mm), 25mm, 25mm, -1mm)));",
-    );
+    let cut_by = |second: &str| {
+        fusion_script(
+            "",
+            &format!(
+                "return cut(box(40mm, 40mm, 5mm), union(move(box(5mm, 5mm, 10mm), 5mm, 5mm, \
+                 -1mm), move(box(5mm, 5mm, {second}), 25mm, 25mm, -1mm)));"
+            ),
+        )
+    };
+    // Two alike are one feature with a body each, in the first one's slot (fold.rs).
+    let s = cut_by("10mm");
+    let feet = "[[5, 5, 10, 5, 10, 10, 5, 10], [25, 25, 30, 25, 30, 30, 25, 30]], -1, 10);";
+    assert!(line_of(&s, "b0_1 = prismsAt(root, ").ends_with(feet), "{s}");
+    assert!(s.contains("combine(root, b0_0, b0_1, 2, false)"), "{s}");
+    let s = cut_by("11mm");
     // The cut takes BOTH boxes, and its result is the target slot again — every body of it.
     let cut = line_of(&s, "b0_0 = named(combine(root, b0_0, ");
     assert!(cut.contains("[...b0_1, ...b0_2], 2, false)"), "{cut}");
