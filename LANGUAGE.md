@@ -3472,10 +3472,15 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   apart (every bend and bank on the way added up): a path that turns further can bring the
   carriage back to one pose between two samples — whole laps of a loop, or an open path that
   traces one circle again and again. A range that turns too often for that within 400 samples is
-  INDETERMINATE.
+  INDETERMINATE. Between two samples the parts on the track's side and those on the carriage's
+  (with a `rack_drive`n pinion) are bounded by the path itself — its length there and everything it
+  turns through, times how far the part reaches from it — so a fine ripple whose waves fall in
+  step with the samples hides nothing. A part that a loop ties to the carriage (a link it tows), or
+  a spring, is only seen at the samples: where the path bends to and fro between two of them it
+  is INDETERMINATE.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
-  carriage whose only connector left is its `rail_along` (what it carries is out first) is
+  carriage with no connector left but its `rail_along` (what it carries is out first) is
   THREADED out along its path — from its pose to the nearer open end of the path and on, straight
   along the end tangent, until it is free — its box clear of every other part still in (a guide
   that runs on past the path's end holds it until then); a run whose free end cannot be shown is
@@ -3485,12 +3490,14 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   the straight run on, not every way out (a guide may end in a loading pocket): INDETERMINATE,
   not `E0737`. The instructions read
   "Thread `carriage` onto its guide on `track` …, in at the start of its path (s = 0mm) and along
-  the path to its seat at s = …": an end stop that closes that end goes in after it. A track whose
-  only connector left is the `rail_along` to a carriage still in leaves the same way, off its
+  the path to its seat at s = …": an end stop that closes that end goes in after it. A track with no
+  connector left but the `rail_along` to a carriage still in leaves the same way, off its
   carriage: "Thread `track` over `carriage` as its track …, the start of its path (s = 0mm) first,
-  until `carriage` is at its seat at s = …". While one is threaded the other parts stand still (but
-  for a pinion its rack turns), also those whose holder is out already. A closed path has no end:
-  its carriage is never threaded, nor its track.
+  until `carriage` is at its seat at s = …". A part that rides several (a track over two shoes, a
+  carriage between two tracks) is led along the path of each in turn, until one run comes clear
+  of everything. While one is threaded the other parts stand still (but for a pinion its rack
+  turns), also those whose holder is out already, whatever a loop of connectors would move. A
+  closed path has no end: its carriage is never threaded, nor its track.
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing

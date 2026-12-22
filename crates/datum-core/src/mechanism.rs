@@ -437,6 +437,24 @@ fn drive_signs(
         .collect()
 }
 
+/// The rolling sense of every `rack_drive` of `design` whose geometry can be read, as `(drive,
+/// sign)`: what [`crate::path_rail::RackDrive::turn`] takes to say how far its pinion turns.
+pub(crate) fn rack_signs(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+) -> Vec<(usize, f64)> {
+    if design.rack_drives.is_empty() {
+        return Vec::new();
+    }
+    let zero: Vec<Vec<f64>> = design
+        .mech_joints
+        .iter()
+        .map(|m| vec![0.0; coordinate_count(m.kind)])
+        .collect();
+    let (modeled, _) = crate::assembly::walk_with(design, graph, &zero);
+    drive_signs(design, graph, &modeled)
+}
+
 /// The world frames a `rack_drive`'s geometry is read from in a placed pose (see
 /// [`crate::path_rail::DrivePose`]), with its `rail_along`; `Err` says why they cannot be
 /// read.

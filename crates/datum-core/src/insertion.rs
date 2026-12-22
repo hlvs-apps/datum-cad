@@ -1621,7 +1621,7 @@ fn solve_order_located_on(
         let mut thread_unsure: Option<String> = None;
         if chain.is_empty() && !design.path_rails.is_empty() {
             let t_th = std::time::Instant::now();
-            let found = threading::thread_out(design, graph, solved, backend, &present);
+            let found = threading::thread_out(design, graph, solved, backend, &present, &maneuvers);
             crate::ride_assembly::note("  structure: threading along a path", t_th);
             match found {
                 threading::Thread::Out(m, th) => {

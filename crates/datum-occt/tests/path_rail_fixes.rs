@@ -554,11 +554,12 @@ fn a_track_is_stopped_by_what_its_carriage_is_fixed_to() {
     assert_eq!(got[1].0, Status::Fail, "{got:#?}");
 }
 
-/// [`LONG_GUIDE`]'s track (#1, its walls at x = 13 and 65) on TWO of its carriages (#2 at
+/// [`LONG_GUIDE`]'s track (#1, its walls at `left` and `right`: 63 and 115 mm put them at
+/// x = 13 and 65) on TWO of its carriages (#2 at
 /// s = 30 mm, #3 at 50 mm), both glued to a bar (#0) above them: the track moves, and each
 /// carriage owes the proof (the track holds without either). `opening`: the guide has no roof
 /// over its bore from x = 34 to 43, where both pins of #2 are at the end of its range.
-fn over_two_shoes(opening: bool) -> String {
+fn over_two_shoes((left, right): (&str, &str), opening: bool) -> String {
     const SHOES: &str = r#"
     let other = move(carriage, 20mm, 0mm, 0mm);
     let bar = move(box(28mm, 6mm, 3mm), 26mm, -3mm, 8mm);
@@ -575,8 +576,8 @@ fn over_two_shoes(opening: bool) -> String {
         "fuse(bore, slot)"
     };
     LONG_GUIDE
-        .replace("LEFT", "63mm")
-        .replace("RIGHT", "115mm")
+        .replace("LEFT", left)
+        .replace("RIGHT", right)
         .replace("fuse(bore, slot)", roof)
         .replace("path, 20mm, 40mm)", "path, 22mm, 38mm)")
         .replace(
@@ -595,13 +596,14 @@ fn a_carriage_is_captured_where_it_travels_when_the_solver_moves_its_track() {
     // measured at every station of its travel; fails_when=the stations are read off its world
     // placement: each is then the modeled pose, and a guide open at the end of the range reads
     // retained; why_new=every carriage that made its own claim moved in the world; seam=none
-    let got = results(&over_two_shoes(false)).0;
+    const STOPPED: (&str, &str) = ("63mm", "115mm");
+    let got = results(&over_two_shoes(STOPPED, false)).0;
     for m in [2, 3] {
         for (status, detail) in ends(&got, m, false) {
             assert_eq!(status, Status::Pass, "#{m}: {detail}");
         }
     }
-    for (status, detail) in ends(&results(&over_two_shoes(true)).0, 2, false) {
+    for (status, detail) in ends(&results(&over_two_shoes(STOPPED, true)).0, 2, false) {
         assert_eq!(status, Status::Indeterminate, "{detail}");
         assert!(detail.contains("is not shown at s = 38.0000mm"), "{detail}");
     }
@@ -759,4 +761,254 @@ fn a_part_whose_holder_is_out_stays_where_it_is_while_a_carriage_is_threaded() {
     assert!(order.is_ordered(), "{order:#?}");
     assert_eq!(order.order, [0, 3, 1, 2], "{order:#?}");
     assert!(order.threadings.contains_key(&1), "{order:#?}");
+}
+
+// A block on a guide line with a fine ripple (768 mm of 2 mm waves whose heading swings
+// `SWING` either way) with an arm of `ARM` straight ahead: every wave swings the arm's tip to the
+// side and back. A post on the track beside the line (x 400 .. 410), its inner face at `y = POST`.
+const RIPPLED: &str = r#"
+struct Seat { d: Length }
+fn at(i: Count) -> (Length, Length, Length) {
+    return (0.25mm * i, 2mm * tan(SWING) / 6.283185307 * cos(i * 45deg), 0mm);
+}
+fn main() {
+    process fdm;
+    let path = point_path([at(i) for i in 0..3073], (0, 0, 1));
+    let track = fuse(move(box(768mm, 10mm, 5mm), 0mm, -5mm, -30mm), move(box(10mm, 34mm, 5mm), 400mm, -1mm, -30mm),
+                     move(box(10mm, 5mm, 40mm), 400mm, POST, -30mm));
+    let local = fuse(move(box(4mm, 4mm, 4mm), -2mm, -2mm, -2mm), move(box(4mm, 4mm, ARM), -2mm, -2mm, 0mm));
+    let carriage = on_path(local, path, 0mm);
+    let frame = on_path(cylinder(0.5mm, 0.5mm, datum_z()), path, 0mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, frame), path, 0mm, path_length(path));
+    let demo = assembly(track, carriage);
+    emit demo;
+}
+"#;
+
+#[test]
+fn a_ripple_in_step_with_the_sweeps_samples_is_still_seen() {
+    // Value: protects=what a carriage does BETWEEN two samples is bounded by how its path runs
+    // there, so a path whose waves fall in step with the samples (each one, and each midpoint, at
+    // a heading of 0) never hides a collision inside its range; fails_when=an interval's travel
+    // is read off the poses at its ends and middle alone: the arm that swings 19 mm to the side
+    // in every wave seems to run straight, clear of the post it goes through, and reads PASS;
+    // why_new=every path of the tests bent slowly against its samples; seam=none
+    let swept = |swing: &str, arm: &str, post: &str| {
+        let d = design(
+            &RIPPLED
+                .replace("SWING", swing)
+                .replace("ARM", arm)
+                .replace("POST", post),
+        );
+        let graph = build_graph(&d);
+        datum_core::motion_check::check_motion(&d, &graph, &mut OcctBackend::new())
+    };
+    // One wave between two samples, then two of them.
+    for (swing, arm) in [("11.1deg", 100.0), ("5.55deg", 200.0)] {
+        let report = swept(swing, &format!("{arm}mm"), "8mm");
+        assert_eq!(report.status(), Status::Fail, "{swing}: {report:#?}");
+        // (Somewhere the arm is beside the post, 6 mm to its side: 31 or 62 mm out on it.)
+        let at = report.sweeps[0].pairs[0].at;
+        assert!(
+            at.is_some_and(|s| (400.0 - arm..=410.0 - 0.3 * arm).contains(&s)),
+            "{swing}: {at:?}"
+        );
+    }
+    // The same post out of the arm's reach is certified clear, not left undecided.
+    let report = swept("11.1deg", "100mm", "26mm");
+    assert_eq!(report.status(), Status::Pass, "{report:#?}");
+}
+
+#[test]
+fn a_link_a_rippled_path_swings_is_not_certified_on_samples_in_step_with_it() {
+    // Value: protects=a part the carriage only tows (a link from its arm's tip to a slide), whose
+    // motion no path bounds, is never certified clear on samples that all see it straight;
+    // fails_when=the samples along a rippled path are taken to show what hangs on it through a
+    // loop: the link swings 19 mm to the side in every wave, through a post it reads clear of;
+    // why_new=every loop of the tests hung on a path that bends slowly; seam=none;
+    // no_claim=finding the collision (INDETERMINATE will do)
+    // (The link and the post's arm over it are 10 mm above the carriage.)
+    let src = RIPPLED
+        .replace("SWING", "11.1deg")
+        .replace("ARM", "100mm")
+        .replace("POST, -30mm))", "26mm, -30mm), move(box(10mm, 23mm, 5mm), 400mm, 8mm, 11mm))")
+        .replace("box(10mm, 5mm, 40mm)", "box(10mm, 5mm, 46mm)")
+        .replace(
+            "    let demo = assembly(track, carriage);",
+            r#"    let link = move(box(58mm, 4mm, 2mm), 94mm, -2mm, 12mm);
+    let slider = move(box(6mm, 6mm, 4mm), 145mm, -3mm, -2mm);
+    let tip = move(cylinder(1mm, 1mm, datum_z()), 98mm, 0mm, 12mm);
+    let end = move(cylinder(1mm, 1mm, datum_z()), 148mm, 0mm, 12mm);
+    pivot(provide(carriage.tip, Seat { d: 1mm }, tip), provide(link.tip, Seat { d: 1.2mm }, tip));
+    pivot(provide(slider.end, Seat { d: 1mm }, end), provide(link.end, Seat { d: 1.2mm }, end));
+    let way = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 148mm, 0mm, 0mm);
+    slide(provide(track.way, Seat { d: 1mm }, way), provide(slider.way, Seat { d: 1.2mm }, way), -5mm, 800mm);
+    let demo = assembly(track, carriage, link, slider);"#,
+        );
+    assert!(src.contains("23mm, 5mm"), "the post has no arm: {src}");
+    let d = design(&src);
+    let graph = build_graph(&d);
+    let report = datum_core::motion_check::check_motion(&d, &graph, &mut OcctBackend::new());
+    let sweep = &report.sweeps[0];
+    assert!(
+        sweep.unsolved.is_empty() && sweep.out_of_range.is_empty(),
+        "{sweep:#?}"
+    );
+    let past_the_post = sweep
+        .pairs
+        .iter()
+        .find(|p| (p.a, p.b) == (0, 2))
+        .unwrap_or_else(|| panic!("{sweep:#?}"));
+    assert_ne!(past_the_post.status, Status::Pass, "{past_the_post:#?}");
+    // The carriage itself is bounded by its path: that pair is certified.
+    assert!(
+        sweep
+            .pairs
+            .iter()
+            .any(|p| (p.a, p.b) == (0, 1) && p.status == Status::Pass && p.certified),
+        "{sweep:#?}"
+    );
+}
+
+/// [`a_track_on_a_carriage`], the first track (#0, a wall at `left`, one at x = 56) all below the
+/// upper one (#2), which ends at x = 100 and is open at its left end: it could leave its
+/// carriage (#1) toward +X. A bracket (#3) glues the upper track to the first one; 2 mm past the upper track's
+/// right end stands a bolt (#5) that comes out of its housing (#4, on a ledge of the first track,
+/// which closes it in) only toward the upper track.
+fn under_a_bracket(left: &str) -> String {
+    const HELD: &str = r#"
+    let bracket = move(box(20mm, 4mm, 21mm), -45mm, 7mm, -4mm);
+    let low = move(rotate(cylinder(1mm, 1mm, datum_z()), 1, 0, 0, -90deg), -35mm, 7mm, 0mm);
+    let high = move(rotate(cylinder(1mm, 1mm, datum_z()), 1, 0, 0, -90deg), -35mm, 7mm, 13mm);
+    glue(provide(track.low, Seat { d: 1mm }, low), provide(bracket.low, Seat { d: 1mm }, low));
+    glue(provide(upper.high, Seat { d: 1mm }, high), provide(bracket.high, Seat { d: 1mm }, high));
+    let housing = cut(move(box(30mm, 14mm, 26mm), 110mm, -7mm, -4mm), move(box(17mm, 8.4mm, 6.4mm), 109mm, -4.2mm, 9.8mm));
+    let bolt = move(box(21mm, 8mm, 6mm), 102mm, -4mm, 10mm);
+    let foot = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 110mm, 0mm, 0mm);
+    let floor = move(cylinder(1mm, 1mm, datum_z()), 115mm, 0mm, 9.9mm);
+    glue(provide(track.end, Seat { d: 1mm }, foot), provide(housing.foot, Seat { d: 1mm }, foot));
+    glue(provide(housing.floor, Seat { d: 1mm }, floor), provide(bolt.floor, Seat { d: 1mm }, floor));
+"#;
+    const LEDGE: &str = "106mm, 0mm, 0mm), move(box(9mm, 14mm, 5mm), 150mm, 0mm, -4mm), \
+        move(box(44mm, 14mm, 3.5mm), 150mm, 0mm, -4mm), move(box(3.5mm, 14mm, 12mm), 190.5mm, 0mm, -4mm));";
+    let src = a_track_on_a_carriage(left, "106mm")
+        .replace("106mm, 0mm, 0mm));", LEDGE)
+        .replace("box(2mm, 6mm, 12mm)", "box(2mm, 6mm, 8mm)")
+        .replace(
+            "fuse(move(box(2mm, 6mm, 8mm), 52mm, 0mm, 4mm), move(box(2mm, 6mm, 8mm), 106mm, 0mm, 4mm))",
+            "move(box(2mm, 6mm, 6mm), 106mm, 0mm, 4mm)",
+        )
+        .replace(
+            "fuse(cut(body, fuse(bore, slot)), stops)",
+            "cut(fuse(cut(body, fuse(bore, slot)), stops), move(box(20mm, 20mm, 20mm), 150mm, -1mm, -1mm))",
+        );
+    assert!(
+        src.contains("let stops = move(box(2mm, 6mm, 6mm)"),
+        "the upper track was not opened"
+    );
+    assert!(
+        src.contains("150mm, -1mm, -1mm") && src.contains(LEDGE),
+        "the upper track was not cut short, or the first one has no ledge"
+    );
+    src.replace(
+        "    let demo = assembly(track, both, upper);",
+        &format!(
+            "{}    let demo = assembly(track, both, upper, bracket, housing, bolt);",
+            &HELD[1..]
+        ),
+    )
+}
+
+#[test]
+fn only_the_part_that_leaves_moves_even_where_a_part_already_out_closed_a_loop() {
+    // Value: protects=while a part is threaded every other one still in stands where it is,
+    // whichever side of its path a loop of the design's connectors would move; fails_when=the
+    // run is posed with the connectors of a part that is out already: the bracket keeps the
+    // upper track on the base and it is the carriage that moves, with the base, the housing and
+    // the bolt beside the track, so the track's way through the bolt is never measured and an
+    // impossible step is printed as the mounting order; why_new=no part out before a threading
+    // closed a loop; seam=none
+    // Both guides open at their left end: the carriage comes out of the two at once, never the
+    // upper track over it, which would run into the bolt.
+    let order = mounted(&under_a_bracket("104mm"));
+    assert!(order.is_ordered(), "{order:#?}");
+    assert_eq!(
+        order.threadings.keys().copied().collect::<Vec<_>>(),
+        [1],
+        "{order:#?}"
+    );
+    // The first one walled at both ends on the path: neither comes out, for certain.
+    let order = mounted(&under_a_bracket("52mm"));
+    assert!(order.has_no_order(), "{order:#?}");
+}
+
+// A guide bent on one arc (r 40 mm, a quarter turn), a wall across its start, over ONE part
+// with two pins in it, at s = 26 and 48 mm of its 62.8 mm: two `rail_along`s, the one of the pin
+// that comes out of the open end FIRST written first.
+const BENT_OVER_TWO: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let path = segment_path((0mm, 0mm, 0mm), 0deg, [path_turn(40mm, 90deg)]);
+    let body = sweep(rect_profile(14mm, 8mm), path);
+    let bore = sweep(circle_profile(4.5mm), path);
+    let slot = sweep(polygon_profile([(-1.7mm, 0mm), (1.7mm, 0mm), (1.7mm, 6mm), (-1.7mm, 6mm)]), path);
+    let wall = on_path(move(box(14mm, 14mm, 2mm), -7mm, -4mm, -1mm), path, 3mm);
+    let track = fuse(cut(body, fuse(bore, slot)), wall);
+    let pin = fuse(move(cylinder(4mm, 1mm, datum_z()), 0mm, 0mm, -0.5mm),
+                   move(box(2.4mm, 6mm, 1mm), -1.2mm, 0mm, -0.5mm));
+    let plate = move(box(22mm, 26mm, 3mm), 20mm, 4mm, 5mm);
+    let shoes = fuse(plate, on_path(pin, path, 26mm), on_path(pin, path, 48mm));
+    let near = on_path(cylinder(0.5mm, 0.5mm, datum_z()), path, 48mm);
+    rail_along(track, provide(shoes.near, Seat { d: 4mm }, near), path, 44mm, 52mm);
+    let far = on_path(cylinder(0.5mm, 0.5mm, datum_z()), path, 26mm);
+    rail_along(track, provide(shoes.far, Seat { d: 4mm }, far), path, 22mm, 30mm);
+    let demo = assembly(shoes, track);
+    emit demo;
+}
+"#;
+
+#[test]
+fn a_track_threads_over_two_shoes_at_once() {
+    // Value: protects=a track that rides several fixed carriages is mounted over all of them
+    // along its path; fails_when=a track is only threaded while exactly one carriage holds it,
+    // and a machine that can be mounted reads "no insertion order" (E0737); why_new=every
+    // threaded track hung on one carriage; seam=none
+    let order = mounted(&over_two_shoes(("115mm", "117mm"), false));
+    assert!(order.is_ordered(), "{order:#?}");
+    assert!(
+        order
+            .threadings
+            .get(&1)
+            .is_some_and(|t| t.track == 1 && t.entry == 0.0),
+        "{order:#?}"
+    );
+    // Round a bend the pin that leaves its guide last leads: past the path's end, the frame of
+    // the first one runs straight on while the other is still in the bend.
+    let d = design(BENT_OVER_TWO);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let order = datum_core::insertion::solve_order(&d, &graph, &solved, &mut OcctBackend::new());
+    assert!(order.is_ordered(), "{order:#?}");
+    let t = &order.threadings[&1];
+    assert!(
+        t.track == 1 && t.entry > 62.0 && (t.seat - 26.0).abs() < 1e-3,
+        "{t:?}"
+    );
+    // The step is that one's, the other named after it.
+    let text = datum_core::mounting::instructions(&d, &graph, &solved, &order).render();
+    let (step, other) = (
+        "Thread `track` over `shoes` as its track (`shoes` travels along its path from s = 22mm to \
+         s = 30mm), the end of its path (s = 62.83mm) first, until `shoes` is at its seat at s = \
+         26mm.",
+        "`track` is also the track of `shoes` (it travels along its path from s = 44mm to s = 52mm)",
+    );
+    let at = |t: &str| {
+        text.find(t)
+            .unwrap_or_else(|| panic!("no {t:?} in\n{text}"))
+    };
+    assert!(at(step) < at(other), "{text}");
+    // Walls across both ends, each met on the path: that is no order, for certain.
+    let order = mounted(&over_two_shoes(("63mm", "115mm"), false));
+    assert!(order.has_no_order(), "{order:#?}");
 }
