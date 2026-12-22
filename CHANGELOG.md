@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - **An update takes a fraction of the time.** The same change to a machine with 14 parts took 32
-  minutes through the cloud and takes about 4 with `--local`, every body and every placement
+  minutes through the cloud and takes 3 to 4 with `--local`, every body and every placement
   checked as before. A part that cannot be edited in place is no longer built twice to find that
   out, in the cloud too.
 - **Shorter timelines in Fusion.** A block, a cylinder or a drawn outline is built where it ends

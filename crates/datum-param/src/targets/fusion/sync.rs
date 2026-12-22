@@ -58,8 +58,8 @@ pub const DOC_ID_MARK: &str = "@datum-doc-id@";
 
 /// `datumWork(doc)`: the design attribute `datum` / `work` = the version of its file datum
 /// opened (`DataFile.latestVersionNumber`) — what every datum script writes into a SAVED
-/// document it changes, first thing after opening it (after bringing its references up to
-/// date: that may reload it). An open copy with unsaved changes stamped so at its file's latest
+/// document it changes, first thing after opening it and again after bringing its references up
+/// to date (that may reload it). An open copy with unsaved changes stamped so at its file's latest
 /// version is datum's own unfinished work — a run that stopped while updating, editing, wiping
 /// or checking it — which `fusion-push` closes unsaved instead of refusing ([`LEFTOVER_FN`]).
 /// Saved into a version it is inert: that version is newer than the one it names.
@@ -1564,6 +1564,11 @@ mod tests {
         ] {
             assert!(t.contains(WORK_FN), "{what}: {t}");
             let run = &t[t.find("function run()").expect("run")..];
+            if what != "parameters" {
+                // also before the references are updated: that may stop halfway
+                let first = run.find("datumWork(opened);").expect(what);
+                assert!(first < run.find(before).expect(before), "{what}: {run}");
+            }
             let mark = run.find("datumWork(doc);").expect(what);
             assert!(run.find(before).expect(before) < mark, "{what}: {run}");
             assert!(run.find(after).expect(after) > mark, "{what}: {run}");

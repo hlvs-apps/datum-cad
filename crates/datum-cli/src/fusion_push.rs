@@ -1151,17 +1151,10 @@ fn close_marked_js(attr: &str, own: &Own, held: &[String], dirty: &[(String, Str
 /// never closed — that would discard them.
 fn close_marked(c: &mut Conn, attr: &str, held: &[String]) -> Result<(), PushError> {
     // (in the user's own Fusion a document datum held open may have been changed meanwhile)
-    let (dirty, held): (Vec<_>, Vec<_>) = if c.mcp.desktop {
-        let of = |d: &&(String, String)| held.contains(&d.0);
-        (c.dirty.iter().filter(of).cloned().collect(), Vec::new())
-    } else {
-        (Vec::new(), held.to_vec())
-    };
-    let code = close_marked_js(attr, &c.own, &held, &dirty);
+    let held = if c.mcp.desktop { &[] } else { held };
+    let code = close_marked_js(attr, &c.own, held, &c.dirty);
     let r = c.small("could not close a document", &code)?;
-    refuse_marked(&unsaved_names(&r))?;
-    c.dirty.retain(|d| !dirty.contains(d));
-    Ok(())
+    refuse_marked(&unsaved_names(&r))
 }
 
 /// `datumAsOpened(x)`: whether open document `x` holds only the changes Fusion made as it opened
@@ -2326,10 +2319,17 @@ const ROW_JS: &str = "function datumRow(d: any, sig?: string): any { const g = (
      function datumOutdated(doc: any): boolean { try { for (let i = 0; i < \
      doc.documentReferences.count; i++) if (doc.documentReferences.item(i).isOutOfDate) return \
      true; } catch (e) { /* open as another document's reference: none of its own read */ } return \
-     false; } function datumRefs(doc: any): any { try { const out: any[] = []; for (let i = 0; i < \
-     doc.documentReferences.count; i++) { const r = doc.documentReferences.item(i); const id = \
-     r.dataFile.id; if (id.indexOf('urn:') !== 0 || !Number.isInteger(r.version)) return null; \
-     out.push([id, r.version]); } return out; } catch (e) { return null; } }";
+     false; } function datumUses(d: any): boolean { if (d.rootComponent.occurrences.count) return \
+     true; const D = adsk.fusion.DeriveFeature.classType(); for (let i = 0; i < d.timeline.count; \
+     i++) { const e: any = d.timeline.item(i).entity; if (e && e.objectType === D) return true; } \
+     return false; } function datumRefs(doc: any): any { try { const out: any[] = []; const add = \
+     (id: string, v: number) => { if (id.indexOf('urn:') !== 0 || !Number.isInteger(v)) throw new \
+     Error('not saved'); out.push([id, v]); }; for (let i = 0; i < doc.documentReferences.count; \
+     i++) { const r = doc.documentReferences.item(i); add(r.dataFile.id, r.version); } if \
+     (!out.length && datumUses(doc.products.itemByProductType('DesignProductType'))) { const c = \
+     doc.dataFile.childReferences; for (let i = 0; i < c.count; i++) add(c.item(i).id, \
+     c.item(i).versionNumber); if (!out.length) return null; } return out; } catch (e) { return \
+     null; } }";
 
 /// What names file `x`'s current version for [`scan_cache`] (JavaScript); `''` when it is not
 /// the latest one or uses an older version of a document it references.
@@ -4360,16 +4360,14 @@ fn incremental(
             .any(|&k| wanted[k].build.as_ref().is_none_or(|b| b.library))
     {
         retry(c, "the library", |c| {
-            // (a try that stopped halfway left one)
-            close_library(&mut c.mcp, &c.session, c.lib_open)?;
-            c.lib_open = true;
-            let ours = if c.mcp.desktop {
-                ACTIVATE_LIBRARY_JS
-            } else {
-                ""
-            };
+            let desktop = c.mcp.desktop;
+            // (a try that stopped halfway, or a push that was killed, left one)
+            close_library(&mut c.mcp, &c.session, desktop)?;
+            c.lib_open = desktop;
+            let ours = if desktop { ACTIVATE_LIBRARY_JS } else { "" };
             run_guarded(&mut c.mcp, &c.session, &c.lib, 1, &[], ours, "").map(|_| ())
         })?;
+        c.lib_open = true;
         println!("library: {} script(s)", lib.len());
     }
     // Parts that will be wiped anyway (no edit in place, nothing to resume), cleared ahead.
@@ -5382,6 +5380,17 @@ mod tests {
         assert!(!seen[5].contains("documents.add("), "{}", seen[5]);
     }
 
+    // Value: protects=a part whose reference Fusion has not loaded (`documentReferences` is empty
+    // right after opening, measured 2026-12-22) is never remembered as one that uses nothing:
+    // its next scan would not see that it is out of date; seam=script text; no_claim=Fusion.
+    #[test]
+    fn a_part_that_derives_is_never_read_as_one_without_references() {
+        let at = |s: &str| super::ROW_JS.find(s).unwrap_or_else(|| panic!("no `{s}`"));
+        assert!(at("if (!out.length && datumUses(") < at("doc.dataFile.childReferences"));
+        assert!(at("doc.dataFile.childReferences") < at("if (!out.length) return null; } return"));
+        assert!(at("adsk.fusion.DeriveFeature.classType()") < at("function datumRefs("));
+    }
+
     // Value: protects=an edit in place in the user's own Fusion opens the part before the
     // parameters document (after it, the part loses its link to it when it is saved, measured
     // 2026-12-22), and a part whose link is lost is rebuilt instead; seam=the order of the
@@ -5838,6 +5847,7 @@ mod tests {
             "wipe",
             &super::wipe_part_js("urn:x"),
             &[
+                "datumWork(doc)",
                 "updateAllReferences()",
                 "datumWork(app.activeDocument)",
                 "deleteMe()",
@@ -5859,12 +5869,17 @@ mod tests {
         order(
             "resume",
             &super::open_part_js("urn:x"),
-            &["updateAllReferences()", "datumWork(app.activeDocument)"],
+            &[
+                "datumWork(doc)",
+                "updateAllReferences()",
+                "datumWork(app.activeDocument)",
+            ],
         );
         order(
             "assembly update",
             &super::assembly_refs_js("urn:a", "x (assembly) 1"),
             &[
+                "datumWork(doc0)",
                 "getLatestVersion()",
                 "datumWork(app.activeDocument)",
                 "'datum', 'export'",

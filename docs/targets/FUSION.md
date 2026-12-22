@@ -1062,7 +1062,7 @@ The generated scripts are the same. What differs, measured with Fusion 2707.1.38
   unsaved changes is refused, never closed (§14.5) — also one that somebody changes while the
   push runs. You can look at other documents meanwhile: every step first makes ITS document the
   active one (a new one by the mark `datum` / `run` it gets as it is made) and stops when
-  that is not open any more. A push that fails closes what it left unfinished: designs this very
+  that is not open any more. A push of a documents export that fails closes what it left unfinished: designs this very
   run made and never saved, and its own changed copies of saved documents.
 - **A part can lose its link to the parameters document.** Opened while that document is open
   in the session and then saved, a part that was not saved again since its build keeps its
@@ -1167,7 +1167,7 @@ reads the saved version; and only when nothing is refused): every datum script t
 saved document — an update, an edit in place, the wipe of a rebuild, a resumed rebuild, the
 assembly's update, the parameters document's update, a parameter-check step, the stamp before a
 save — first stamps it `datum` / `work` = the version it opened (`sync::WORK_FN`; the wipe's
-`datum` / `rebuild` likewise), once its references are up to date. A run in a reused session
+`datum` / `rebuild` likewise), right after opening it and again once its references are up to date. A run in a reused session
 (`--session`, `--keep-session`) that stopped while changing a document (`E0930`, a lost engine,
 a failed check) leaves such a copy; the next run recognises it by that stamp naming its file's
 LATEST version (`sync::LEFTOVER_FN`) and closes it (`note: closed datum's own unfinished copy of
@@ -1237,7 +1237,7 @@ A clean scan stores one metadata record per file under
 require an explicit directory to enable reuse. A hit requires the same file ID,
 name, version number, Fusion version and cloud version ID, the file closed and at
 its latest version, and every document it uses listed in the folder at the version
-it uses. A changed version, an unreadable record, a visible sketch or a signature
+it uses (read from the saved file where the open document lists none, §13.7). A changed version, an unreadable record, a visible sketch or a signature
 mismatch requires a fresh scan. An assembly's record is kept only when datum itself
 saved it; one that a scan read is walked again. The cache holds no geometry or login
 data. The unsaved-change check always reads the open documents, and the final check
