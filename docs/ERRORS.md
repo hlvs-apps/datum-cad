@@ -4298,7 +4298,8 @@ by the rolling advance, on a loop in the rack's own lap (it may cross the path's
 all round a loop whose last tooth stands one pitch before its first holds any range; if it stands
 further off (`its teeth do not close`), every lap shifts the rack's teeth by the excess against the
 pinion's, and the range may cross the closure as long as they stay within half the backlash
-(`E0527`'s limit) in every lap it touches — an excess over the whole backlash, or a missing tooth,
+(`E0527`'s limit, read at the pitch line; `datum assembly`'s motion sweep checks the real teeth
+over the closure) in every lap it touches — an excess over the whole backlash, or a missing tooth,
 is the rack's end. The drive's `rail_along` and
 `pivot` must be in one emitted assembly: a deliverable holding only one of them is refused unless
 another assembly holds both. **Fix:** what the message names — extend `rack_along`'s `s0 .. s1`

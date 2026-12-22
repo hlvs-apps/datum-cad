@@ -321,7 +321,9 @@ impl RackDrive {
     /// `E0527` asks of the pose, within [`DriveGeometry::play`] of the middle of its gap — so
     /// `excess` is at most the whole backlash, a missing tooth never passes, and a rack that
     /// closes only roughly holds as many laps as its backlash covers (one that closes exactly,
-    /// any number). `None` = it stays on. Deterministic and bounded (a fixed-count bisection
+    /// any number). Like `E0527` this is the play AT THE PITCH LINE: the rack's straight flanks
+    /// on a curve leave a little less, and the motion sweep holds the real teeth to it, over the
+    /// closure too. `None` = it stays on. Deterministic and bounded (a fixed-count bisection
     /// for where it leaves).
     pub fn off_teeth(
         &self,
