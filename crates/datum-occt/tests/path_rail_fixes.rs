@@ -242,32 +242,46 @@ fn a_part_held_by_an_unproven_part_is_unproven_not_loose() {
             &mut OcctBackend::new(),
         );
         datum_core::retention::apply_retention(&mut loose, &report);
+        // The worst status of a part's claims of one kind, with that claim's detail.
         let of = |m: usize, kind: ClaimKind| {
+            let rank = |s: Status| match s {
+                Status::Pass => 0,
+                Status::Indeterminate => 1,
+                Status::Fail => 2,
+            };
             let r = report
                 .results
                 .iter()
-                .find(|r| r.member == m && r.claim.kind == kind)
+                .filter(|r| r.member == m && r.claim.kind == kind)
+                .max_by_key(|r| rank(r.status))
                 .unwrap_or_else(|| panic!("no {kind:?} claim of #{m}: {report:#?}"));
             (r.status, r.detail.clone())
         };
-        let travel = of(1, ClaimKind::Travel);
         // The lid closed over the board holds it down, whatever becomes of the part under it.
         assert_eq!(of(2, ClaimKind::Lift).0, Status::Pass, "{report:#?}");
-        (travel, of(2, ClaimKind::Spin), loose)
+        (of(1, ClaimKind::Travel), of(2, ClaimKind::Spin), loose)
     };
-    // The track travels over a carriage fixed to the ground and carries the board. Only the
-    // track's own proof decides: unproven, the board is unproven with it.
-    let over = with_a_board(
-        ("0mm", "158mm"),
-        "track",
-        ("-40mm", "4mm"),
-        "carriage, host, board, lid",
-    );
-    let (travel, (status, detail), loose) = spin(&over);
+    // The track travels over a carriage fixed to the ground and carries the board. The board
+    // is proven exactly when the track is.
+    let over = |walls| {
+        with_a_board(
+            walls,
+            "track",
+            ("-40mm", "4mm"),
+            "carriage, host, board, lid",
+        )
+    };
+    // Stopped on its path both ways (walls at x = 2 .. 4 and 56 .. 58 of 0 .. 60).
+    let (travel, (status, detail), loose) = spin(&over(("52mm", "106mm")));
+    assert_ne!(travel.0, Status::Fail, "{travel:?}");
     assert_eq!(status, travel.0, "{detail}; {travel:?}");
-    assert_ne!(status, Status::Fail, "{detail}");
     assert!(!loose.has_definite_loose(), "{loose:#?}");
-    // A carriage whose stops lie past the path's end is never proven, nor what it carries.
+    // Stopped only past the path's end: never proven, on whichever side the claim is made.
+    let (travel, (status, detail), loose) = spin(&over(("0mm", "158mm")));
+    assert_eq!(travel.0, Status::Indeterminate, "{travel:?}");
+    assert_eq!(status, Status::Indeterminate, "{detail}");
+    assert!(!loose.has_definite_loose(), "{loose:#?}");
+    // Nor is a carriage stopped only there, and what it carries.
     let carried = |walls| {
         with_a_board(
             walls,
@@ -285,7 +299,8 @@ fn a_part_held_by_an_unproven_part_is_unproven_not_loose() {
     );
     assert!(!loose.has_definite_loose(), "{loose:#?}");
     // One that does run off its path (open at the left end) holds nothing.
-    let (_, (status, detail), loose) = spin(&carried(("150mm", "158mm")));
+    let (travel, (status, detail), loose) = spin(&carried(("150mm", "158mm")));
+    assert_eq!(travel.0, Status::Fail, "{travel:?}");
     assert_eq!(status, Status::Fail, "{detail}");
     assert!(loose.has_definite_loose(), "{loose:#?}");
 }

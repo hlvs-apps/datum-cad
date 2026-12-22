@@ -198,17 +198,24 @@ pub(super) fn thread_out(
                     let Some((past, hit)) = first.filter(|(past, _)| *past > 1e-9) else {
                         continue;
                     };
-                    let on_path = (u_b - u_end).abs() > 1e-9 && run(u_end).status == Status::Fail;
-                    if on_path {
-                        continue;
-                    }
+                    let on_path = ((u_b - u_end).abs() > 1e-9).then(|| run(u_end));
+                    let shown_to_the_end = match on_path.map(|r| r.status) {
+                        Some(Status::Fail) => continue,
+                        Some(Status::Indeterminate) => false,
+                        Some(Status::Pass) | None => true,
+                    };
                     let into = if hit.a == m { hit.b } else { hit.a };
                     unsure.get_or_insert_with(|| {
                         format!(
-                            "the carriage #{m} can leave along its path at s = {entry:.4}mm only \
-                             as far as {past:.4}mm past the path's end: straight on from there it \
-                             runs into part #{into}, and another way out from there (a loading \
-                             pocket) is not searched"
+                            "the carriage #{m}, run out along its path at s = {entry:.4}mm, {} and \
+                             straight on from there runs into part #{into} {past:.4}mm past the \
+                             path's end; another way out from there (a loading pocket) is not \
+                             searched",
+                            if shown_to_the_end {
+                                "comes clear to the path's end"
+                            } else {
+                                "is not certified clear up to the path's end"
+                            }
                         )
                     });
                 }
