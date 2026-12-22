@@ -819,24 +819,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Source: issue #28 verdicts /ship re-run review, Claude adversarial and red team
   (2026-12-11)._
 
-## Deferred from the MSUP push of the Verschalung (2026-12-16)
-
-- **[P2] `fusion-push`: decide "edit in place" before building the part, not after**  
-  **Priority:** P2  
-  An update push tries every changed part as an EDIT IN PLACE first (`fusion_push.rs`, the
-  scratch build before `not editable in place: … — rebuilt`): it builds the whole new part in a
-  scratch document, runs the edit script, and only then learns that the saved document's timeline
-  no longer matches the new build (`the timeline has 199 items, the new build 216`). It then wipes
-  the document and builds the part a SECOND time. On the MSUP push of the Verschalung
-  (2026-12-15/16) this happened 34 times; each base plate cost about 9 extra minutes, about an hour
-  of the push's two hours of Fusion script time. The scripts' own `ran … (N s)` lines measure it.  
-  _Fix: decide before the scratch build. The saved document's stamp and the export both carry the
-  part's `structure` signature and its build-group marks (`DATUM-DOC`, `datum` / `marks`); when
-  they show the timeline cannot be edited in place (a changed structure, another item count), go
-  straight to the resume / wipe rebuild. Measure the push before and after on a design whose parts
-  changed (benchmark first)._  
-  _Source: the 2026-12-16 MSUP push of `1-BS-D-2000_Verschalung` (PR #36)._
-
 ## Deferred from the path rails ship review (2026-12-21)
 
 ### Kernel rays can miss the faces of an opening on a long spline face
@@ -891,7 +873,28 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P3
 **Depends on:** None
 
+## Deferred from the local Fusion push (2026-12-22)
+
+### Cloud push: check that a part edited in place keeps its link to the parameters
+
+**Priority:** P2
+**Issue:** [#60](https://github.com/hlvs-apps/datum-cad/issues/60)
+
+**What:** Edit a part in place through the cloud and read its derive feature's
+`documentReference`. When it says `reference not found`, open the part before the parameters
+document there too, as `--local` does (`edit_part`, `lost_link` in `fusion_push.rs`).
+
+**Why:** In a desktop Fusion such a part silently lost its link: a parameter changed in Fusion no
+longer reached it, and a push rebuilt it only after waiting two minutes (FUSION.md §13.7). The cloud
+runs the same Fusion and still uses the old order. It could not be measured on 2026-12-22, because
+the cloud refused every call (HTTP 429).
+
 ## Completed
+
+- **[P2] [#37](https://github.com/hlvs-apps/datum-cad/issues/37) Decide whether to try
+  editing a part before building it in a scratch document.** — **Completed:** v0.35.0.0
+  (2026-12-22). The folder scan and
+  readable build supply group counts and feature kinds. See [Fusion §14.3](docs/targets/FUSION.md#143-rebuilding-a-part-in-its-own-document).
 - **[P1] Certify a carriage's capture between stations of one guide member (#43)** — **Completed:** v0.33.1.0 (2026-12-22). The walls that hold the carriage are followed from each station to the next (`retention/follow.rs`): exact rays along the path and across it, a drift bounded by the path's own turning, and a certificate that closes for walls anywhere within it.
 - **[P2] A lighter `rail_along` case in the kernel-vs-mesh collision equivalence test (#41)** — **Completed:** v0.32.0.0 (2026-12-22). A small curved track with a rack and pinion in `cli_mesh_collision.rs`, passing and colliding, plus a test that pins the mesh bound and the window clips. `path_rail_drive` stays out of the kernel-only list.
 - **[P2] Prove the run-off of a track that travels over a fixed carriage (#42)** — **Completed:** v0.32.0.0 (2026-12-22). The stop and the capture are proven from the track's side, and the track is threaded over its carriage, or over several fixed shoes, in the mounting order.

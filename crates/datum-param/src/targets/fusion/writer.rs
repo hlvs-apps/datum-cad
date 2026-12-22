@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::expr::{literal, number, param_unit, Printer};
+use super::fold::{Placed, Prism, Rigid, Sum};
 use super::names::fusion_names;
 use super::prelude::prelude_for;
 use crate::model::*;
@@ -239,11 +240,7 @@ fn base_index(b: BasePlane) -> usize {
 
 /// The `(u, v)` axes of a coordinate plane (model.rs conventions).
 fn base_frame(b: BasePlane) -> (Vec3, Vec3) {
-    match b {
-        BasePlane::XY => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-        BasePlane::XZ => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
-        BasePlane::YZ => ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
-    }
+    super::fold::base_axes(b)
 }
 
 /// `v` turned by `a` about the unit vector `k` (Rodrigues).
@@ -374,6 +371,37 @@ impl<'m> Writer<'m> {
         } else {
             self.ex(site, id)
         }
+    }
+
+    /// `s` as an expression template (`''`: a zero no parameter moves), or `0` with the
+    /// failure recorded.
+    fn sum(&mut self, site: &str, s: &Sum) -> String {
+        self.sum_text(s).unwrap_or_else(|| {
+            let e = super::expr::PrintError::TooLong;
+            self.unsupported(site, Construct::Parameter, &e.message());
+            "0".to_string()
+        })
+    }
+
+    fn sum_val(&self, s: &Sum) -> f64 {
+        if s.is_zero() {
+            return 0.0;
+        }
+        s.c + s.terms.iter().map(|&(k, id)| k * self.val(id)).sum::<f64>()
+    }
+
+    /// Coordinate `id` moved by `off`: its template (`''` when structurally zero) and value.
+    fn coord_at(&mut self, site: &str, id: ExprId, off: &Sum) -> (String, f64) {
+        if off.is_zero() {
+            return (self.coord(site, id), self.val(id));
+        }
+        let mut s = if self.varies(&[id]) {
+            Sum::of(id)
+        } else {
+            Sum::constant(self.val(id))
+        };
+        s.add(1.0, off);
+        (self.sum(site, &s), self.sum_val(&s))
     }
 
     /// Whether any of `ids` depends on a parameter.
@@ -576,36 +604,39 @@ impl<'m> Writer<'m> {
         }
     }
 
-    fn segs(&mut self, site: &str, segs: &[Segment]) -> String {
+    fn segs(&mut self, site: &str, segs: &[Segment], off: &[Sum; 2]) -> String {
         let mut parts = Vec::new();
         for (i, s) in segs.iter().enumerate() {
             let ss = format!("{site}.segments[{i}]");
             match s {
                 Segment::Line { to } => {
-                    let (ue, ve) = (self.coord(&ss, to.u), self.coord(&ss, to.v));
+                    let (ue, u) = self.coord_at(&ss, to.u, &off[0]);
+                    let (ve, v) = self.coord_at(&ss, to.v, &off[1]);
                     parts.push(format!(
                         "['L', {}, {}, {}, {}]",
-                        number(self.val(to.u)),
-                        number(self.val(to.v)),
+                        number(u),
+                        number(v),
                         js(&ue),
                         js(&ve)
                     ));
                 }
                 Segment::Arc { mid, to, radius } => {
-                    let (mue, mve) = (self.coord(&ss, mid.u), self.coord(&ss, mid.v));
-                    let (ue, ve) = (self.coord(&ss, to.u), self.coord(&ss, to.v));
+                    let (mue, mu) = self.coord_at(&ss, mid.u, &off[0]);
+                    let (mve, mv) = self.coord_at(&ss, mid.v, &off[1]);
+                    let (ue, u) = self.coord_at(&ss, to.u, &off[0]);
+                    let (ve, v) = self.coord_at(&ss, to.v, &off[1]);
                     let re = match radius {
                         Some(r) => self.ex(&ss, *r),
                         None => String::new(),
                     };
                     parts.push(format!(
                         "['A', {}, {}, {}, {}, {}, {}, {}, {}, {}]",
-                        number(self.val(mid.u)),
-                        number(self.val(mid.v)),
+                        number(mu),
+                        number(mv),
                         js(&mue),
                         js(&mve),
-                        number(self.val(to.u)),
-                        number(self.val(to.v)),
+                        number(u),
+                        number(v),
                         js(&ue),
                         js(&ve),
                         js(&re)
@@ -614,6 +645,33 @@ impl<'m> Writer<'m> {
             }
         }
         format!("[{}]", parts.join(", "))
+    }
+
+    /// The coordinate plane a turned base plane lies on: the sketch frame (the turned axes)
+    /// and the plane's expression, with the turn as text (the frame's numbers are no
+    /// structure, `sync::structure_masking`; the axes a sketch is drawn along are).
+    fn turned(&self, cv: &str, base: BasePlane, m: &Placed) -> (Frame3, String, String) {
+        let (u, v) = base_frame(base);
+        let f = Frame3 {
+            o: [0.0; 3],
+            u: m.dir(u),
+            v: m.dir(v),
+        };
+        let name = |d: Vec3| match super::fold::axis(d) {
+            Some((k, s)) => format!("{}{}", if s < 0.0 { '-' } else { '+' }, ['x', 'y', 'z'][k]),
+            None => String::new(),
+        };
+        let plane = match super::fold::axis(f.n()) {
+            Some((0, _)) => "yZConstructionPlane",
+            Some((1, _)) => "xZConstructionPlane",
+            _ => "xYConstructionPlane",
+        };
+        let axes = if m.turns() {
+            format!(", {}", js(&format!("{}{}", name(f.u), name(f.v))))
+        } else {
+            String::new()
+        };
+        (f, format!("{cv}.{plane}"), axes)
     }
 
     /// Emit sketch feature `fi` of component `ci`.
@@ -642,11 +700,24 @@ impl<'m> Writer<'m> {
             self.line(&l);
             return;
         }
-        let Some((f3, pv)) = self.plane(ci, cv, &site, &s.plane) else {
+        // Drawn where the moves of the one body made of it take it ([`super::fold`]).
+        let seat = self.plan.sketches.get(&fi).cloned();
+        let placed = match (&seat, &s.plane) {
+            (Some(m), SketchPlane::Base(b)) => Some(self.turned(cv, *b, m)),
+            _ => self
+                .plane(ci, cv, &site, &s.plane)
+                .map(|(f, p)| (f, p, String::new())),
+        };
+        let Some((f3, pv, axes)) = placed else {
             return;
         };
+        let off = match &seat {
+            Some(m) => [m.along(f3.u), m.along(f3.v)],
+            None => [Sum::default(), Sum::default()],
+        };
+        let moved = off.iter().any(|o| !o.terms.is_empty());
         let l = format!(
-            "const {fv} = frame({cv}, {pv}, {}, {}, {}, {});",
+            "const {fv} = frame({cv}, {pv}, {}, {}, {}, {}{axes});",
             js(name),
             nums(&f3.o),
             nums(&f3.u),
@@ -661,9 +732,10 @@ impl<'m> Writer<'m> {
                     width,
                     height,
                 } => {
-                    let (u, v) = (self.coord(&cs, center.u), self.coord(&cs, center.v));
+                    let (u, cu) = self.coord_at(&cs, center.u, &off[0]);
+                    let (v, cv) = self.coord_at(&cs, center.v, &off[1]);
                     let (w, h) = (self.ex(&cs, *width), self.ex(&cs, *height));
-                    let center = nums(&[self.val(center.u), self.val(center.v)]);
+                    let center = nums(&[cu, cv]);
                     let sizes = nums(&[self.val(*width), self.val(*height)]);
                     self.line(&format!(
                         "ellipse({fv}, {center}, {sizes}, [{}, {}], [{}, {}]);",
@@ -674,12 +746,13 @@ impl<'m> Writer<'m> {
                     ));
                 }
                 Curve::Circle { center, diameter } => {
-                    let (ue, ve) = (self.coord(&cs, center.u), self.coord(&cs, center.v));
+                    let (ue, u) = self.coord_at(&cs, center.u, &off[0]);
+                    let (ve, v) = self.coord_at(&cs, center.v, &off[1]);
                     let de = self.ex(&cs, *diameter);
                     let l = format!(
                         "circle({fv}, {}, {}, {}, {}, {}, {});",
-                        number(self.val(center.u)),
-                        number(self.val(center.v)),
+                        number(u),
+                        number(v),
                         number(self.val(*diameter)),
                         js(&ue),
                         js(&ve),
@@ -692,12 +765,13 @@ impl<'m> Writer<'m> {
                     width,
                     height,
                 } => {
-                    let (ue, ve) = (self.coord(&cs, corner.u), self.coord(&cs, corner.v));
+                    let (ue, u) = self.coord_at(&cs, corner.u, &off[0]);
+                    let (ve, v) = self.coord_at(&cs, corner.v, &off[1]);
                     let (we, he) = (self.ex(&cs, *width), self.ex(&cs, *height));
                     let l = format!(
                         "rect({fv}, {}, {}, {}, {}, {}, {}, {}, {});",
-                        number(self.val(corner.u)),
-                        number(self.val(corner.v)),
+                        number(u),
+                        number(v),
                         number(self.val(*width)),
                         number(self.val(*height)),
                         js(&ue),
@@ -708,13 +782,20 @@ impl<'m> Writer<'m> {
                     self.line(&l);
                 }
                 Curve::Polygon { vertices }
-                    if !self
-                        .varies(&vertices.iter().flat_map(|v| [v.u, v.v]).collect::<Vec<_>>()) =>
+                    if !moved
+                        && !self.varies(
+                            &vertices.iter().flat_map(|v| [v.u, v.v]).collect::<Vec<_>>(),
+                        ) =>
                 {
                     // No parameter moves it: drawn exactly at its vertices, no dimensions.
                     let uv: Vec<f64> = vertices
                         .iter()
-                        .flat_map(|v| [self.val(v.u), self.val(v.v)])
+                        .flat_map(|v| {
+                            [
+                                self.coord_at(&cs, v.u, &off[0]).1,
+                                self.coord_at(&cs, v.v, &off[1]).1,
+                            ]
+                        })
                         .collect();
                     self.line(&format!("polyAt({fv}, {});", nums(&uv)));
                 }
@@ -722,8 +803,9 @@ impl<'m> Writer<'m> {
                     let mut pts = Vec::new();
                     let mut exs = Vec::new();
                     for v in vertices {
-                        pts.push(nums(&[self.val(v.u), self.val(v.v)]));
-                        let (ue, ve) = (self.coord(&cs, v.u), self.coord(&cs, v.v));
+                        let (ue, u) = self.coord_at(&cs, v.u, &off[0]);
+                        let (ve, w) = self.coord_at(&cs, v.v, &off[1]);
+                        pts.push(nums(&[u, w]));
                         exs.push(format!("[{}, {}]", js(&ue), js(&ve)));
                     }
                     let l = format!("poly({fv}, [{}], [{}]);", pts.join(", "), exs.join(", "));
@@ -731,15 +813,10 @@ impl<'m> Writer<'m> {
                 }
                 Curve::Outline { start, segments } | Curve::Chain { start, segments } => {
                     let closed = matches!(c, Curve::Outline { .. });
-                    let (ue, ve) = (self.coord(&cs, start.u), self.coord(&cs, start.v));
-                    let st = format!(
-                        "[{}, {}, {}, {}]",
-                        number(self.val(start.u)),
-                        number(self.val(start.v)),
-                        js(&ue),
-                        js(&ve)
-                    );
-                    let sg = self.segs(&cs, segments);
+                    let (ue, u) = self.coord_at(&cs, start.u, &off[0]);
+                    let (ve, v) = self.coord_at(&cs, start.v, &off[1]);
+                    let st = format!("[{}, {}, {}, {}]", number(u), number(v), js(&ue), js(&ve));
+                    let sg = self.segs(&cs, segments, &off);
                     if closed {
                         self.line(&format!("chain({fv}, {st}, {sg}, true);"));
                     } else {
@@ -896,8 +973,13 @@ impl<'m> Writer<'m> {
         let site = format!("{}/{}", comp.name, f.name);
         let fv = format!("f{ci}_{fi}");
         if self.plan.skip.contains(&fi) {
+            let (what, into) = match f.kind {
+                FeatureKind::Combine { .. } => ("combine", "a later one"),
+                FeatureKind::Primitive { .. } => ("primitive", "an earlier one"),
+                _ => ("move", "an earlier feature"),
+            };
             self.line(&format!(
-                "// {}: move (folded into an earlier feature)",
+                "// {}: {what} (folded into {into})",
                 comment(&f.name)
             ));
             return;
@@ -907,20 +989,27 @@ impl<'m> Writer<'m> {
             comment(&f.name),
             f.kind.construct().name()
         ));
+        if let (Some(all), FeatureKind::Primitive { body, .. }) =
+            (self.plan.prisms.get(&fi).cloned(), &f.kind)
+        {
+            self.shared_prisms(ci, cv, &site, *body, &all);
+            return;
+        }
         if let (Some(m), FeatureKind::Primitive { shape, body }) =
             (self.plan.placed.get(&fi).copied(), &f.kind)
         {
             self.placed_primitive(ci, cv, shape, *body, &m);
             return;
         }
+        let seat = self.plan.seated.get(&fi).cloned();
+        if let (Some(m), FeatureKind::Primitive { shape, body }) = (&seat, &f.kind) {
+            self.seated_primitive(ci, cv, fi, &site, &f.name, shape, *body, m);
+            return;
+        }
         if let (Some(m), FeatureKind::Move { bodies, .. }) =
-            (self.plan.merged.get(&fi).copied(), &f.kind)
+            (self.plan.merged.get(&fi).cloned(), &f.kind)
         {
-            let bl = self.bodies_list(ci, bodies);
-            self.line(&format!(
-                "const {fv} = moveM({cv}, {bl}, {});",
-                rigid_ts(&m)
-            ));
+            self.merged_move(ci, cv, &fv, &site, bodies, &m);
             return;
         }
         match &f.kind {
@@ -933,8 +1022,21 @@ impl<'m> Writer<'m> {
             } => {
                 let d = self.ex(&site, *distance);
                 let (o, t) = self.op_args(ci, *op);
+                let start = match (&seat, comp.features.get(profile.0).map(|f| &f.kind)) {
+                    (
+                        Some(m),
+                        Some(FeatureKind::Sketch(Sketch {
+                            plane: SketchPlane::Base(b) | SketchPlane::Offset { base: b, .. },
+                            ..
+                        })),
+                    ) => {
+                        let (u, v) = base_frame(*b);
+                        self.start(&site, &m.along(m.dir(cross(u, v))))
+                    }
+                    _ => String::new(),
+                };
                 let l = format!(
-                    "const {fv} = extrude({cv}, s{ci}_{}, {}, {}, {}, {o}, {t});",
+                    "const {fv} = extrude({cv}, s{ci}_{}, {}, {}, {}, {o}, {t}{start});",
                     profile.0,
                     self.profile(ci, *profile),
                     js(&d),
@@ -949,12 +1051,21 @@ impl<'m> Writer<'m> {
                 angle,
                 op,
             } => {
-                let a = self.ex(&site, *angle);
+                let mut a = self.ex(&site, *angle);
                 let (o, t) = self.op_args(ci, *op);
+                let mut k = axis_index(*axis);
+                if let Some((to, sign)) = seat
+                    .as_ref()
+                    .and_then(|m| super::fold::axis(m.dir(axis_vec(*axis))))
+                {
+                    k = to;
+                    if sign < 0.0 {
+                        a = format!("-({a})");
+                    }
+                }
                 let l = format!(
-                    "const {fv} = revolve({cv}, {}, {}, {}, {o}, {t});",
+                    "const {fv} = revolve({cv}, {}, {k}, {}, {o}, {t});",
                     self.profile(ci, *profile),
-                    axis_index(*axis),
                     js(&a)
                 );
                 self.line(&l);
@@ -1077,6 +1188,9 @@ impl<'m> Writer<'m> {
                     CombineOp::Cut => "2",
                     CombineOp::Intersect => "3",
                 };
+                let mut tools = self.plan.tools.get(&fi).unwrap_or(tools).clone();
+                tools.retain(|b| !self.plan.shared.contains(&b.0));
+                let tools = &tools;
                 let tl = self.bodies_list(ci, tools);
                 // Every body the combine leaves is the target slot's (a join of bodies that
                 // do not touch leaves several in Fusion), named for a later stage.
@@ -1270,20 +1384,239 @@ impl<'m> Writer<'m> {
         }
     }
 
-    /// A constant move's rigid motion (`None`: a parameter drives it).
-    fn rigid(&self, m: &Motion) -> Option<super::fold::Rigid> {
+    /// A move's motion (`None`: a parameter turns it).
+    fn motion(&self, m: &Motion) -> Option<Placed> {
         match m {
-            Motion::Translate { offset } => (!self.varies(offset)).then(|| super::fold::Rigid {
-                t: self.v3(*offset),
-                ..super::fold::Rigid::ID
+            Motion::Translate { offset } => Some(Placed {
+                r: Rigid::ID.r,
+                t: offset.map(|id| {
+                    if self.varies(&[id]) {
+                        Sum::of(id)
+                    } else {
+                        Sum::constant(self.val(id))
+                    }
+                }),
             }),
             Motion::Rotate { axis, angle } => {
                 let ids = [axis[0], axis[1], axis[2], *angle];
                 let a = self.v3(*axis);
                 (!self.varies(&ids) && a != [0.0; 3])
-                    .then(|| super::fold::Rigid::rotation(a, self.val(*angle)))
+                    .then(|| Rigid::rotation(a, self.val(*angle)).into())
             }
         }
+    }
+
+    /// `s` as an expression, when it prints within half an expression's length (it may be
+    /// added to another).
+    fn sum_text(&self, s: &Sum) -> Option<String> {
+        let print = |id: ExprId| self.printer.print(id, self.model.params.len());
+        let mut out = String::new();
+        for &(k, id) in &s.terms {
+            let e = print(id).ok()?;
+            let sign = match (out.is_empty(), k < 0.0) {
+                (true, false) => "",
+                (true, true) => "-",
+                (false, false) => " + ",
+                (false, true) => " - ",
+            };
+            out.push_str(sign);
+            if k.abs() != 1.0 {
+                out.push_str(&format!("{} * ({e})", number(k.abs())));
+            } else if k < 0.0 {
+                out.push_str(&format!("({e})"));
+            } else {
+                out.push_str(&e);
+            }
+            if out.len() > super::expr::MAX_EXPR_LEN / 2 {
+                return None;
+            }
+        }
+        if s.is_zero() {
+            return Some(out);
+        }
+        if out.is_empty() {
+            return Some(format!("{} mm", number(s.c)));
+        }
+        if s.c.abs() >= 1e-12 {
+            let sign = if s.c < 0.0 { "-" } else { "+" };
+            out.push_str(&format!(" {sign} {} mm", number(s.c.abs())));
+        }
+        Some(out)
+    }
+
+    /// Reads a component's numbers for [`super::fold`].
+    fn numbers<T>(&self, read: impl FnOnce(&super::fold::Numbers) -> T) -> T {
+        read(&super::fold::Numbers {
+            motion: &|m| self.motion(m),
+            varies: &|id| self.varies(&[id]),
+            value: &|id| self.val(id),
+            text: &|s| self.sum_text(s),
+        })
+    }
+
+    /// The start argument of an `extrude` (`, '…'`; nothing for a start on the sketch).
+    fn start(&mut self, site: &str, s: &Sum) -> String {
+        match self.sum(site, s) {
+            e if e.is_empty() => e,
+            e => format!(", {}", js(&e)),
+        }
+    }
+
+    /// A length argument: a number no parameter moves, else its expression.
+    fn length(&mut self, site: &str, s: &Sum) -> String {
+        match s.fixed() {
+            Some(c) => number(if s.is_zero() { 0.0 } else { c }),
+            None => {
+                let e = self.sum(site, s);
+                js(&e)
+            }
+        }
+    }
+
+    /// A `box` / `cylinder` built where its moves take it, `m` ([`super::fold`]): a fixed
+    /// upright footprint drawn at its place (a [`Self::placed_primitive`] whose height or start
+    /// follows a parameter), else its dimensioned sketch, offset, on the plane the turn takes
+    /// it to.
+    #[allow(clippy::too_many_arguments)]
+    fn seated_primitive(
+        &mut self,
+        ci: usize,
+        cv: &str,
+        fi: usize,
+        site: &str,
+        name: &str,
+        shape: &Primitive,
+        body: BodyId,
+        m: &Placed,
+    ) {
+        let bn = js(&self.body_name(ci, body));
+        let (foot, height) = match *shape {
+            Primitive::Box { x, y, z } => (vec![x, y], z),
+            Primitive::Cylinder { diameter, height } => (vec![diameter], height),
+            _ => return,
+        };
+        if let Some(p) = self.numbers(|n| Prism::of(shape, m, n)) {
+            let foot = match p.foot.len() {
+                3 => format!("null, {}", nums(&p.foot)),
+                _ => format!("{}, null", nums(&p.foot)),
+            };
+            let (z0, h) = (self.length(site, &p.z0), self.length(site, &p.h));
+            self.line(&format!(
+                "b{ci}_{} = prismAt({cv}, {bn}, {foot}, {z0}, {h});",
+                body.0
+            ));
+            return;
+        }
+        let (fv, sv) = (format!("f{ci}_{fi}"), format!("s{ci}_{fi}"));
+        let (f3, plane, axes) = self.turned(cv, BasePlane::XY, m);
+        self.line(&format!(
+            "const {sv} = frame({cv}, {plane}, {}, [0, 0, 0], {}, {}{axes});",
+            js(&format!("{name} sketch")),
+            nums(&f3.u),
+            nums(&f3.v)
+        ));
+        let (du, dv) = (m.along(f3.u), m.along(f3.v));
+        let (ue, ve) = (self.sum(site, &du), self.sum(site, &dv));
+        let (u, v) = (self.sum_val(&du), self.sum_val(&dv));
+        let sizes: Vec<String> = foot.iter().map(|id| number(self.val(*id))).collect();
+        let exprs: Vec<String> = foot
+            .iter()
+            .map(|id| {
+                let e = self.ex(site, *id);
+                js(&e)
+            })
+            .collect();
+        self.line(&format!(
+            "{}({sv}, {}, {}, {}, {}, {}, {});",
+            if foot.len() == 2 { "rect" } else { "circle" },
+            number(u),
+            number(v),
+            sizes.join(", "),
+            js(&ue),
+            js(&ve),
+            exprs.join(", ")
+        ));
+        let he = self.ex(site, height);
+        let start = self.start(site, &m.along(f3.n()));
+        self.line(&format!(
+            "const {fv} = extrude({cv}, {sv}, profileOf({sv}, 1), {}, true, 0, null{start});",
+            js(&he)
+        ));
+        self.line(&format!("b{ci}_{} = named(bodiesOf({fv}), {bn});", body.0));
+    }
+
+    /// The prisms `all` (feature indices, the first one's body `body`) as one sketch and one
+    /// extrude ([`super::fold::Plan::prisms`]).
+    fn shared_prisms(&mut self, ci: usize, cv: &str, site: &str, body: BodyId, all: &[usize]) {
+        let model = self.model;
+        let feats = &model.components[ci].features;
+        let made: Vec<Prism> = all
+            .iter()
+            .filter_map(|i| {
+                let FeatureKind::Primitive { shape, .. } = &feats.get(*i)?.kind else {
+                    return None;
+                };
+                let m = self.plan.seated.get(i).cloned();
+                let m = m.or_else(|| self.plan.placed.get(i).map(|r| (*r).into()));
+                let m = m.unwrap_or(Rigid::ID.into());
+                self.numbers(|n| Prism::of(shape, &m, n))
+            })
+            .collect();
+        let Some(first) = made.first().cloned() else {
+            return;
+        };
+        let feet: Vec<String> = made.iter().map(|p| nums(&p.foot)).collect();
+        let (z0, h) = (self.length(site, &first.z0), self.length(site, &first.h));
+        self.line(&format!(
+            "b{ci}_{} = prismsAt({cv}, {}, [{}], {z0}, {h});",
+            body.0,
+            js(&self.body_name(ci, body)),
+            feet.join(", ")
+        ));
+    }
+
+    /// A run of moves of the same bodies as one move, or a turn and a translation.
+    fn merged_move(
+        &mut self,
+        ci: usize,
+        cv: &str,
+        fv: &str,
+        site: &str,
+        bodies: &[BodyId],
+        m: &Placed,
+    ) {
+        let bl = self.bodies_list(ci, bodies);
+        let mut shift = m.clone();
+        let mut var = fv.to_string();
+        if m.turns() || m.rigid().is_some() {
+            let r = Rigid {
+                r: m.r,
+                t: [m.t[0].c, m.t[1].c, m.t[2].c],
+            };
+            self.line(&format!(
+                "const {fv} = moveM({cv}, {bl}, {});",
+                rigid_ts(&r)
+            ));
+            for s in &mut shift.t {
+                s.c = 0.0;
+            }
+            var.push('t');
+        }
+        if m.rigid().is_some() {
+            return;
+        }
+        let e: Vec<String> = shift
+            .t
+            .iter()
+            .map(|s| match self.sum(site, s) {
+                e if e.is_empty() => js("0 mm"),
+                e => js(&e),
+            })
+            .collect();
+        self.line(&format!(
+            "const {var} = translate({cv}, {bl}, {});",
+            e.join(", ")
+        ));
     }
 
     /// A constant `box` / `cylinder` built at its final pose `m` (vertical, [`super::fold`]):
@@ -1620,9 +1953,8 @@ impl<'m> Writer<'m> {
             self.line(&format!("let {};", decl.join(", ")));
         }
         self.plan = {
-            let motion = |m: &Motion| self.rigid(m);
             let constant = |p: &Primitive| !self.varies(&primitive_exprs(p));
-            super::fold::plan(comp, &motion, &constant)
+            self.numbers(|n| super::fold::plan(comp, n, &constant))
         };
         for (fi, f) in comp.features.iter().enumerate() {
             self.feature(ci, cv, fi, f);

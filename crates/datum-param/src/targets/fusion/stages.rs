@@ -313,7 +313,23 @@ pub fn with_marks(main: &str) -> String {
         out.push_str(l);
         out.push('\n');
     }
+    flush_last_mark(&mut out);
     out
+}
+
+/// The last mark in each call commits its batch, including in an unsplit
+/// build and in a resumed suffix. Older scripts write each mark immediately.
+fn flush_last_mark(text: &mut String) {
+    let mut end = text.len();
+    for line in text.split_inclusive('\n').rev() {
+        end -= line.len();
+        if line.starts_with("  TLM(") {
+            if let Some(prefix) = line.trim_end().strip_suffix("');") {
+                text.insert_str(end + prefix.len() + 1, ", true");
+            }
+            return;
+        }
+    }
 }
 
 /// The group hashes of a script [`with_marks`] marked (minified or not), in group order.
@@ -526,7 +542,10 @@ fn analyze(
                 r.strip_suffix("');")
                     .and_then(|r| r.rsplit_once(", '"))
                     .map(|(_, n)| SlotState::Named(n.to_string()))
-            } else if let Some(r) = init.strip_prefix("prismAt(") {
+            } else if let Some(r) = init
+                .strip_prefix("prismAt(")
+                .or_else(|| init.strip_prefix("prismsAt("))
+            {
                 // `prismAt(c, 'name', …)` names its bodies `name`.
                 r.split_once(", '")
                     .and_then(|(_, r)| r.split_once('\''))
@@ -648,8 +667,12 @@ fn analyze(
     };
     let resumed = start_unit > 0;
 
+    let batched_marks = main.contains("function TLM(g: number, h: string, flush");
     let render = |k: usize, last: bool, from: usize, to: usize| -> Option<String> {
         let mut text: String = units[from..to].iter().map(|u| u.text.as_str()).collect();
+        if batched_marks {
+            flush_last_mark(&mut text);
+        }
         let mut pre = String::new();
         if k == 0 {
             pre.push_str(&setup);
@@ -726,12 +749,17 @@ fn analyze(
                  k); return o; }\n",
             );
         }
-        if !slots.is_empty() {
+        // Recovery precedes every feature of this stage. Snapshot each component's
+        // body names once instead of crossing the Fusion API for every slot × body.
+        if slots.contains(" = BN(") {
             pre.push_str(
-                "  function BN(c: Component, n: string): BRepBody[] { const r: BRepBody[] = []; \
-                 const m: [number, BRepBody][] = []; const all = c.bRepBodies; for (let i = 0; i \
-                 < all.count; i++) { const b = all.item(i); if (b.name === n) { r.push(b); \
-                 continue; } const x = /^(.*) \\((\\d+)\\)$/.exec(b.name); if (x && x[1] === \
+                "  const BN_ROWS = new Map<Component, [string, BRepBody][]>();\n  \
+                 function BN(c: Component, n: string): BRepBody[] { let rows = BN_ROWS.get(c); \
+                 if (!rows) { rows = []; const all = c.bRepBodies; for (let i = 0, end = all.count; \
+                 i < end; i++) { const b = all.item(i); rows.push([b.name, b]); } BN_ROWS.set(c, rows); } \
+                 const r: BRepBody[] = []; const m: [number, BRepBody][] = []; \
+                 for (const [name, b] of rows) { if (name === n) { r.push(b); \
+                 continue; } const x = /^(.*) \\((\\d+)\\)$/.exec(name); if (x && x[1] === \
                  n) m.push([Number(x[2]), b]); } m.sort((a, b) => a[0] - b[0]); return \
                  r.concat(m.map((x) => x[1])); }\n",
             );
@@ -939,6 +967,42 @@ mod tests {
     fn identifiers_skip_strings_comments_and_numbers() {
         let ids = identifiers("f('c1 o2', \"x\") // o3\n g(1e-9, `t`)");
         assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["f", "g"]);
+    }
+
+    #[test]
+    fn each_stage_commits_its_last_mark_once_including_on_resume() {
+        let mut m = with_marks(&script());
+        m.insert_str(0, "function TLM(g: number, h: string, flush = false) {}\n");
+        let check = |stage: &str| {
+            let marks: Vec<_> = stage.lines().filter(|l| l.starts_with("  TLM(")).collect();
+            if let Some((last, rest)) = marks.split_last() {
+                assert!(last.ends_with(", true);"), "{last}");
+                assert!(rest.iter().all(|l| l.ends_with("');")));
+            }
+        };
+        check(&m);
+        let limit = m.len() / 3;
+        let split = split_stages(&m, limit, MARK).unwrap();
+        let resumed = resume_stages(&m, 20, limit, &|s| s.len()).unwrap();
+        assert!(split.len() > 1 && resumed.len() > 1);
+        for stage in split.iter().chain(&resumed) {
+            check(stage);
+        }
+        let hashes = mark_hashes(&m);
+        assert_eq!(
+            split
+                .iter()
+                .flat_map(|s| mark_hashes(s))
+                .collect::<Vec<_>>(),
+            hashes
+        );
+        assert_eq!(
+            resumed
+                .iter()
+                .flat_map(|s| mark_hashes(s))
+                .collect::<Vec<_>>(),
+            hashes[20..]
+        );
     }
 
     #[test]
