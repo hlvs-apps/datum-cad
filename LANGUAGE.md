@@ -3443,9 +3443,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   run into that body while its frame is still on the path (the run certified like the motion
   sweep; a stop met only past the end is INDETERMINATE, none is `E0366`); a closed path has no end, so no stop is needed there,
   but nothing stops the carriage at its range's ends either: it may travel the whole loop, so
-  the capture below is required over one whole lap (from the range's start). A `rail_along` whose carriage
-  holds without its track (the track travels over a fixed carriage) is not proven against
-  running off: INDETERMINATE. And it must be CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
+  the capture below is required over one whole lap (from the range's start). And it must be
+  CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
   same certificate a `rail`'s groove gets, at stations every 25 mm of its range and on to each
   stop, each in the path frame's section and in the sections through the carriage's material on
   the frame's `+Z` line (short pins either side of the frame). On a split guide the members
@@ -3455,6 +3454,13 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   INDETERMINATE. These are section tests at measured stations: between two stations of one guide
   part the capture is not measured, so an opening in the guide shorter than the station spacing is
   not seen (collisions there are still certified by the motion sweep below).
+  Where the carriage holds without its track (it is fixed to the base and the TRACK travels over it),
+  it is the track that must not run off, and it gets the same proof: the same run and the same
+  capture, as the track sees them, from the end of the range until the two rigid bodies are clear of
+  each other. Its stops are what the carriage's rigid body puts in its way, the base the carriage is
+  fixed to included, and a track moving one way brings its carriage to the path's other end. It
+  hangs on that carriage alone, so it is retained only where the carriage is: over one whose own
+  retention is not proven it is INDETERMINATE.
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),

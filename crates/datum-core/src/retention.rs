@@ -30,12 +30,15 @@
 //!    with it), and is itself constrained — not loose, or a pending part proven
 //!    retained in an earlier round of the deterministic fixpoint.
 //!
+//! **A track on its carriage.** A `rail_along`'s track that travels over a carriage holding without
+//! it ([`travel`]) hangs on that carriage alone: the stop and the capture hold the two together,
+//! so the track is retained only where the carriage's rigid body is (else INDETERMINATE).
+//!
 //! **An unproven blocker.** A blocker whose own claim is INDETERMINATE (a carriage whose stop
-//! is not proven to hold it, a track that travels over a fixed carriage, a part that hangs on
-//! one of them) counts as no blocker, but the claim it alone would hold is INDETERMINATE with
-//! it, not a FAIL: the fixpoint is run a second time with every unproven measurement decided in
-//! the parts' favour, and only what no member of THAT set blocks is loose. Two parts that only
-//! block each other are in neither set.
+//! is not proven to hold it, a part that hangs on one) counts as no blocker, but the claim it
+//! alone would hold is INDETERMINATE with it, not a FAIL: the fixpoint is run a second time with
+//! every unproven measurement decided in the parts' favour, and only what no member of THAT set
+//! blocks is loose. Two parts that only block each other are in neither set.
 //!
 //! **Lattice.** Every measurement is decided on [`Status`]; any unmeasured sample
 //! (the dependency-free stub has no kernel, a near-boundary value, a failed
@@ -151,7 +154,7 @@ struct Probe {
     /// the detail line of its INDETERMINATE verdict.
     unproven: Option<String>,
     /// A run-off claim's own detail when it holds (the stop, where, the capture), or why it
-    /// holds outright (a closed path).
+    /// holds outright (a closed path; its track's side names the carriage as what holds it).
     held: Option<String>,
 }
 
@@ -277,10 +280,26 @@ pub fn prove_retention(
 
     // Ground reachability with each claimant removed (a blocker must not depend on it).
     let reach_without: Vec<Vec<bool>> = (0..n).map(|m| reach_avoiding(graph, m)).collect();
+    // A `rail_along`'s TRACK hangs on its carriage alone (its claim is made there only then): the
+    // first member of the carriage's rigid body that is not held, which leaves the track unheld
+    // with it, stopped and captured on that carriage or not.
+    let unheld_carriage = |probe: &Probe, held: &[bool]| -> Option<usize> {
+        let track = probe.claim.kind == ClaimKind::Travel
+            && graph
+                .edges
+                .iter()
+                .any(|e| e.connector == probe.claim.connector && e.a == probe.member);
+        let body = *cluster.get(probe.claim.partner).filter(|_| track)?;
+        // (A body fixed to ground holds whatever else its parts still owe.)
+        if cluster.first() == Some(&body) {
+            return None;
+        }
+        (0..n).find(|&m| cluster[m] == body && !held.get(m).copied().unwrap_or(false))
+    };
     let qualifies_at_its_angle = |probe: &Probe, b: usize, retained: &[bool]| {
         // An axial (travel) claim's hits are its partner's cluster by construction.
         if matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) {
-            return b != probe.member;
+            return b != probe.member && unheld_carriage(probe, retained).is_none();
         }
         b != probe.member
             && retained.get(b).copied().unwrap_or(false)
@@ -363,6 +382,15 @@ pub fn prove_retention(
                     ClaimKind::Spin => "form-locked against spin by",
                 };
                 (Status::Pass, format!("{what} part #{b}"))
+            } else if let (Some(why), Some(c)) = (&p.held, unheld_carriage(p, &retained)) {
+                // (Never a failure of the track's own: what is wrong is the carriage's to say.)
+                (
+                    Status::Indeterminate,
+                    format!(
+                        "{why}; but it hangs on that carriage, and part #{c} there is not proven held \
+                         itself; not reported retained"
+                    ),
+                )
             } else if let Some(note) = p
                 .hits
                 .iter()
@@ -926,10 +954,11 @@ pub fn retention_diagnostics(design: &Design, report: &RetentionReport) -> Vec<D
                     r.detail
                 ),
                 ClaimKind::Travel => format!(
-                    "part #{} can run off the end of its path: its `rail_along` on part #{} leaves \
-                     it free to travel on along ({x:.3}, {y:.3}, {z:.3}) — {}. Stop it on that \
-                     side before its frame leaves the path: an end wall or a stop on the track \
-                     (mounted after the carriage is threaded in), or keep the path closed",
+                    "part #{} can run off the end of its path: its `rail_along` with part #{} \
+                     leaves it free to travel on along ({x:.3}, {y:.3}, {z:.3}) — {}. Stop it on \
+                     that side before the carriage's frame leaves the path: an end wall or a stop \
+                     on the track (mounted after the two are threaded together), or keep the path \
+                     closed",
                     r.member, r.claim.partner, r.detail
                 ),
                 ClaimKind::Lift if crate::assembly::claim_is_dovetail(design, &r.claim) => format!(

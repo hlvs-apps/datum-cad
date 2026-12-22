@@ -1,16 +1,16 @@
-//! The RUN-OFF proof of a `rail_along` carriage ([`ClaimKind::Travel`]): a carriage that
-//! travels along a path is held only if it cannot leave its guide — neither off the end of
-//! the path nor out of the guide sideways on the way there.
+//! The RUN-OFF proof of a `rail_along` ([`ClaimKind::Travel`]): a carriage that travels along a
+//! path is held only if it cannot leave its guide — neither off the end of the path nor out of
+//! the guide sideways on the way there.
 //!
 //! - **Stop.** From the end of its range, the carriage's coordinate is driven on toward
-//!   the path's end and past it, straight on along the end tangent until the moving parts
-//!   are clear of the track: the box of each apart from the box of every member of the
-//!   track's rigid body ([`crate::insertion::threading::run_clear`]; a guide may carry on
-//!   past the path, to a stop further out). The solver places every part at every sample (a
-//!   rack-driven pinion turns with it; the carriage's stop is what its own rigid body — the
-//!   carriage and what is fixed to it — runs into), certified like a motion sweep
-//!   ([`crate::motion_check::travel_clearance`], the pairs of a moving part and a member of
-//!   the track's rigid body only). The first collision along the run is the STOP. A stop
+//!   the path's end and past it, straight on along the end tangent until the carriage's rigid body
+//!   (the carriage and what is fixed to it) is clear of the track's: the box of each of its
+//!   members apart from the box of every member of the
+//!   track's ([`crate::insertion::threading::run_clear`]; a guide may carry on
+//!   past the path, to a stop further out). The solver places every part at every sample, certified
+//!   like a motion sweep ([`crate::motion_check::travel_clearance`], the pairs of a member of one
+//!   body and one of the other only: a part that hangs on a joint, a rack-driven pinion, is no
+//!   stop). The first collision along the run is the STOP. A stop
 //!   met while the carriage's frame is still on the path holds it; one met only past the
 //!   path's end is not proven to hold it before it leaves its guide (INDETERMINATE); no
 //!   collision at all is a run-off (`E0366`); a pair left uncertified, or a run not shown to
@@ -27,6 +27,15 @@
 //!   each independently captures the carriage. A station without that certificate leaves
 //!   the claim INDETERMINATE: a stop proves nothing for a carriage that may lift out
 //!   of its guide before it gets there.
+//! - **The track's side.** A carriage that holds without its track (fixed to the base) stands still
+//!   and the TRACK travels over it: the claim is then the track's. Stop and capture are statements
+//!   about the two bodies' RELATIVE motion, so the proof is the same one, every pose read with the
+//!   track standing ([`Posed`]; which body the solver moves follows from the ground and the walk,
+//!   never assumed here). Two things differ. The track moving one way is its carriage moving the
+//!   other way in it, so each claim's direction names the opposite end of the path; and the part
+//!   that stops the track is the one it meets on the carriage's rigid body, the base included. What
+//!   is proven is that the two stay together: the track is retained only where that body is held
+//!   itself ([`super::prove_retention`]).
 //!
 //! Deterministic (fixed sample order, `Vec`s / `BTreeMap`), bounded (sample and station
 //! caps), and a measurement that cannot be made taints the claim — never a pass.
@@ -86,19 +95,42 @@ fn moved_box(b: &BBox, t: &Transform) -> BBox {
     out
 }
 
-/// Whether a rigid motion moves anything (a corner of a 1 mm box by more than 1e-6 mm).
-fn moves(t: &Transform) -> bool {
-    let unit = BBox {
-        min: [-1.0; 3],
-        max: [1.0; 3],
-    };
-    let m = moved_box(&unit, t);
-    (0..3).any(|i| (m.min[i] + 1.0).abs() > 1e-6 || (m.max[i] - 1.0).abs() > 1e-6)
+/// Every pose of a `rail_along` as this proof reads it: the TRACK standing where it does in the
+/// solved pose, the carriage travelling along it — whichever of the two the solver moves.
+struct Posed<'a> {
+    design: &'a Design,
+    graph: &'a AssemblyGraph,
+    solved: &'a SolveResult,
+    /// The `rail_along`'s mechanism joint.
+    j: usize,
+    track: usize,
 }
 
-/// The run-off probe of `claim` (a [`ClaimKind::Travel`] of `member`, a `rail_along`'s
-/// carriage) against `theirs` (its track's rigid body). See the module docs. A claim made
-/// on the TRACK's side (its carriage holds without it) is not driven: INDETERMINATE.
+impl Posed<'_> {
+    fn view(&self) -> RunView<'static> {
+        RunView {
+            still: self.track,
+            parked: &[],
+        }
+    }
+
+    /// The placements with the carriage at coordinate `u` (`None`: not solved, not placed).
+    fn at(&self, u: f64) -> Option<SolveResult> {
+        let sol = crate::mechanism::solve_pose(self.design, self.graph, &[(self.j, 0, u)]);
+        if !sol.converged {
+            return None;
+        }
+        let (mut placed, _) = crate::assembly::walk_with(self.design, self.graph, &sol.coords);
+        placed.placements = self
+            .view()
+            .see(&self.solved.placements, placed.placements)?;
+        Some(placed)
+    }
+}
+
+/// The run-off probe of `claim` (a [`ClaimKind::Travel`] of `member`, one side of a
+/// `rail_along`, with its rigid body `own`) against `theirs` (the other side's). See the module
+/// docs.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn probe_travel(
     design: &Design,
@@ -138,19 +170,21 @@ pub(super) fn probe_travel(
         taint(&mut probe, "its `rail_along` could not be read".into());
         return probe;
     };
-    // Only a carriage travelling on its track is driven here: the TRACK's side of the claim
-    // (made when the carriage holds without it and the track travels over the carriage) is
-    // not proven, never passed.
-    if member != edge.b {
-        taint(
-            &mut probe,
-            "it is the track of a `rail_along` whose carriage holds without it (the track \
-             travels over the carriage): only a carriage travelling on its track is proven \
-             against running off its path; not reported retained"
-                .into(),
-        );
-        return probe;
-    }
+    // The carriage's rigid body and the track's: the claim is made by the side that hangs on the
+    // other, the run and the capture are the carriage's in its track either way.
+    let on_track = member == edge.a;
+    let (carriages, tracks) = if on_track {
+        (theirs, own)
+    } else {
+        (own, theirs)
+    };
+    let posed = Posed {
+        design,
+        graph,
+        solved,
+        j,
+        track: edge.a,
+    };
     let (lo, hi) = mj.range.unwrap_or((0.0, 0.0));
     let grid = |a: f64, b: f64| -> Vec<f64> {
         let count = (((b - a) / STATION_MM).ceil() as usize + 1).max(2);
@@ -175,22 +209,30 @@ pub(super) fn probe_travel(
         let stations = grid(lo, hi);
         let spacing = (hi - lo) / (stations.len() - 1) as f64;
         match capture_along(
-            design,
-            graph,
-            solved,
+            &posed,
             backend,
             (handles, bboxes),
-            (conn, edge, j),
-            (claim, rail),
-            (theirs, untraced),
+            (conn, edge),
+            (claim, rail, on_track),
+            (tracks, untraced),
             shared,
             &stations,
             None,
         ) {
             Ok(transfers) => {
-                probe.symmetric = true;
+                // (A track is held by its carriage: only as well as that is held itself.)
+                if on_track {
+                    probe.hits = vec![edge.b];
+                } else {
+                    probe.symmetric = true;
+                }
+                let it = if on_track {
+                    format!("its carriage, part #{}, is", edge.b)
+                } else {
+                    "it is".to_string()
+                };
                 probe.held = Some(format!(
-                    "a closed path has no end to run off, and it is captured in its guide over \
+                    "a closed path has no end to run off, and {it} captured in its guide over \
                      the whole loop (nothing stops it at its range's ends; sections every \
                      {spacing:.1}mm){transfers}"
                 ));
@@ -204,12 +246,19 @@ pub(super) fn probe_travel(
         taint(&mut probe, "the carriage's frame is not placed".into());
         return probe;
     };
+    // Which end of the path the carriage comes to when `member` moves along the claim's axis
+    // (the tangent at the carriage's pose, either way): a track moving one way is its carriage
+    // moving the other way in it.
     let z = wb.z_axis();
-    let dir = if z[0] * claim.axis[0] + z[1] * claim.axis[1] + z[2] * claim.axis[2] >= 0.0 {
-        1.0
-    } else {
-        -1.0
-    };
+    let along = z[0] * claim.axis[0] + z[1] * claim.axis[1] + z[2] * claim.axis[2];
+    if along.is_nan() || along.abs() < 0.5 {
+        taint(
+            &mut probe,
+            "its direction could not be read along its path".into(),
+        );
+        return probe;
+    }
+    let dir = if (along > 0.0) != on_track { 1.0 } else { -1.0 };
     let len = rail.length();
     let u_start = if dir > 0.0 { hi } else { lo };
     let u_end = if dir > 0.0 {
@@ -217,44 +266,18 @@ pub(super) fn probe_travel(
     } else {
         -rail.home
     };
-    // The poses at coordinate `u`: every part placed by the solver.
-    let base = &solved.placements;
-    let pose_at = |u: f64| -> Option<Vec<Option<Transform>>> {
-        let sol = crate::mechanism::solve_pose(design, graph, &[(j, 0, u)]);
-        if !sol.converged {
-            return None;
-        }
-        let (s, _) = crate::assembly::walk_with(design, graph, &sol.coords);
-        Some(s.placements)
-    };
-    let rel = |p: &[Option<Transform>], m: usize| -> Option<Transform> {
-        Some(
-            p.get(m)
-                .copied()
-                .flatten()?
-                .compose(&base.get(m).copied().flatten()?.inverse()),
-        )
-    };
-    // What moves with the carriage (the carriage and everything the travel carries or turns),
-    // seen at the path's end; the track's body never does.
-    let Some(at_end) = pose_at(u_end) else {
+    if posed.at(u_end).is_none() {
         taint(
             &mut probe,
             "the mechanism could not be posed at the path's end".into(),
         );
         return probe;
-    };
+    }
     // The carriage moves with everything rigidly fixed to it (as a hub's slide-off does): a
     // part it only carries on a joint (a rack-driven pinion) is no part of its stop — the
     // motion check measures that one over the range.
-    let moving: Vec<usize> = own
-        .iter()
-        .copied()
-        .filter(|m| !theirs.contains(m))
-        .filter(|&m| m == member || rel(&at_end, m).is_some_and(|t| moves(&t)))
-        .collect();
     let mut reach = 0.0_f64;
-    for &m in &moving {
+    for &m in carriages {
         if let Some(b) = bboxes.get(m).copied().flatten() {
             let d: f64 = (0..3)
                 .map(|i| (b.max[i] - b.min[i]).powi(2))
@@ -265,11 +288,11 @@ pub(super) fn probe_travel(
     }
     // The run on past the range, certified like a motion sweep ([`crate::motion_check::
     // travel_clearance`]: samples refined until nothing moves more than 0.25 mm between two,
-    // every interval certified) for the pairs of a moving part and the track's body: the
-    // first collision along the run is the stop.
+    // every interval certified) for the pairs of a part of the carriage's body and one of the
+    // track's: the first collision along the run is the stop.
     let t_sweep = std::time::Instant::now();
-    let mover = |m: usize| moving.contains(&m);
-    let still = |m: usize| theirs.contains(&m);
+    let mover = |m: usize| carriages.contains(&m);
+    let still = |m: usize| tracks.contains(&m);
     // Only these parts' motion refines the samples.
     let present: Vec<bool> = (0..graph.parts.len())
         .map(|m| mover(m) || still(m))
@@ -284,10 +307,6 @@ pub(super) fn probe_travel(
     let mut hit: Option<(f64, usize)> = None;
     // Why the run past the end is not shown to end clear of the track, if so.
     let mut not_clear: Option<String> = None;
-    let view = RunView {
-        still: edge.a,
-        parked: &[],
-    };
     for past_end in [false, true] {
         let to = if past_end {
             let u_out = u_end + dir * (reach + 2.0);
@@ -296,8 +315,8 @@ pub(super) fn probe_travel(
                 graph,
                 backend,
                 j,
-                view,
-                (&moving, theirs),
+                posed.view(),
+                (carriages, tracks),
                 (u_end, u_out, dir),
             )
             .unwrap_or_else(|why| {
@@ -316,7 +335,7 @@ pub(super) fn probe_travel(
             backend,
             j,
             (u_start, to),
-            view,
+            posed.view(),
             &present,
             &|a, b| (mover(a) && still(b)) || (mover(b) && still(a)),
         );
@@ -326,7 +345,8 @@ pub(super) fn probe_travel(
             match (p.status, p.at) {
                 (Status::Fail, Some(at)) => {
                     let u = at - rail.home;
-                    let c = if still(p.a) { p.a } else { p.b };
+                    // The part met, on the other side.
+                    let c = if theirs.contains(&p.a) { p.a } else { p.b };
                     if (u - u_start).abs() <= 1e-9 {
                         uncertain = true;
                         continue;
@@ -351,21 +371,41 @@ pub(super) fn probe_travel(
         );
     }
     let shown_end = rail.shown(u_end);
+    let c = edge.b;
     let Some((u_hit, stop)) = hit else {
         // Nothing in the way: it runs off (unless a sample was unmeasured).
-        let why = format!(
-            "nothing stops it from running off the end of its path this way: from the end of \
-             its range s = {:.4}mm on past the path's end s = {shown_end:.4}mm until it is \
-             clear of the track, no part of the track's body is in the way",
-            rail.shown(u_start)
-        );
+        let from = rail.shown(u_start);
+        let why = if on_track {
+            format!(
+                "nothing stops it from running off its carriage this way: from the end of its \
+                 range, where the carriage, part #{c}, is at s = {from:.4}mm, on past the path's \
+                 end s = {shown_end:.4}mm until the two are clear of each other, no part of the \
+                 carriage's body is in the way"
+            )
+        } else {
+            format!(
+                "nothing stops it from running off the end of its path this way: from the end of \
+                 its range s = {from:.4}mm on past the path's end s = {shown_end:.4}mm until it is \
+                 clear of the track, no part of the track's body is in the way"
+            )
+        };
         if let Some(why) = not_clear {
+            let far = if on_track {
+                format!(
+                    "with its carriage, part #{c}, up to the path's end s = {shown_end:.4}mm and \
+                     some way past it, but where the two would be clear of each other"
+                )
+            } else {
+                format!(
+                    "up to the path's end s = {shown_end:.4}mm and a length of its own past it, but \
+                     where it would be clear of the track"
+                )
+            };
             taint(
                 &mut probe,
                 format!(
-                    "nothing stops it up to the path's end s = {shown_end:.4}mm and a length of its \
-                     own past it, but where it would be clear of the track is not shown ({why}), so \
-                     a stop further on may have been missed; not reported retained"
+                    "nothing stops it {far} is not shown ({why}), so a stop further on may have \
+                     been missed; not reported retained"
                 ),
             );
         } else if probe.tainted {
@@ -380,20 +420,32 @@ pub(super) fn probe_travel(
         return probe;
     };
     let s_hit = rail.shown(u_hit);
+    // (What stops a track, for its lines: the carriage itself or a part fixed to it.)
+    let met = if stop == c {
+        format!("its carriage, part #{c}, where that")
+    } else {
+        format!("part #{stop} where its carriage, part #{c},")
+    };
     let on_path = if dir > 0.0 {
         u_hit <= u_end + 1e-9
     } else {
         u_hit >= u_end - 1e-9
     };
     if !on_path {
-        taint(
-            &mut probe,
+        let why = if on_track {
+            format!(
+                "it only runs into {met} is at s = {s_hit:.4}mm, after the carriage's frame has left \
+                 the path (its end is s = {shown_end:.4}mm): the carriage may leave its guide before \
+                 that stop holds the two together; not reported retained"
+            )
+        } else {
             format!(
                 "it runs into part #{stop} only at s = {s_hit:.4}mm, after its frame has left the \
                  path (its end is s = {shown_end:.4}mm): it may leave its guide before that stop \
                  holds it; not reported retained"
-            ),
-        );
+            )
+        };
+        taint(&mut probe, why);
         return probe;
     }
     // Captured in its guide over the range (one grid of stations, shared by both claims)
@@ -417,24 +469,32 @@ pub(super) fn probe_travel(
     );
     stations.sort_by(f64::total_cmp);
     match capture_along(
-        design,
-        graph,
-        solved,
+        &posed,
         backend,
         (handles, bboxes),
-        (conn, edge, j),
-        (claim, rail),
-        (theirs, untraced),
+        (conn, edge),
+        (claim, rail, on_track),
+        (tracks, untraced),
         shared,
         &stations,
         Some((stop, s_hit)),
     ) {
         Ok(transfers) => {
             probe.hits = vec![stop];
+            let what = if on_track {
+                format!(
+                    "stopped by {met} is at s = {s_hit:.4}mm, before the carriage leaves the path \
+                     (its end s = {shown_end:.4}mm), with the carriage"
+                )
+            } else {
+                format!(
+                    "stopped by part #{stop} at s = {s_hit:.4}mm, before it leaves its path (its end \
+                     s = {shown_end:.4}mm), and"
+                )
+            };
             probe.held = Some(format!(
-                "stopped by part #{stop} at s = {s_hit:.4}mm, before it leaves its path (its end s = \
-                 {shown_end:.4}mm), and captured in its guide on the way (sections every {spacing:.1}mm \
-                 over its range and on to the stop){transfers}"
+                "{what} captured in its guide on the way (sections every {spacing:.1}mm over its \
+                 range and on to the stop){transfers}"
             ));
         }
         Err(why) => taint(&mut probe, why),
@@ -444,19 +504,18 @@ pub(super) fn probe_travel(
 
 /// The carriage's CAPTURE in its guide at `stations` (sorted coordinates): each station
 /// tried on the carriage's own track first, then on the other members of the track's rigid
-/// body; at every change of member between two stations a pose where BOTH capture it. `Ok`
-/// with the transfers shown (for the claim's line), `Err` why it is not reported retained.
+/// body `tracks`; at every change of member between two stations a pose where BOTH capture it.
+/// `Ok` with the transfers shown (for the claim's line), `Err` why it is not reported retained
+/// (`on_track`: said of the track that hangs on the carriage).
 /// `stop`: the part and the shown `s` that stop it (an open path), `None` on a closed path.
 #[allow(clippy::too_many_arguments)]
 fn capture_along(
-    design: &Design,
-    graph: &AssemblyGraph,
-    solved: &SolveResult,
+    posed: &Posed,
     backend: &mut impl GeometryBackend,
     (handles, bboxes): (&[Option<Handle>], &[Option<BBox>]),
-    (conn, edge, j): (&crate::ir::Connector, &crate::assembly::AssemblyEdge, usize),
-    (claim, rail): (&RetentionClaim, &crate::path_rail::PathRailSpec),
-    (theirs, untraced): (&[usize], &[crate::mechanism::UntracedTurn]),
+    (conn, edge): (&crate::ir::Connector, &crate::assembly::AssemblyEdge),
+    (claim, rail, on_track): (&RetentionClaim, &crate::path_rail::PathRailSpec, bool),
+    (tracks, untraced): (&[usize], &[crate::mechanism::UntracedTurn]),
     shared: &mut TravelShared,
     stations: &[f64],
     stop: Option<(usize, f64)>,
@@ -465,11 +524,11 @@ fn capture_along(
     // Keep the original track first. Try the other members of its rigid
     // body only for stations where the track did not prove capture. Never
     // merge crossings or walls of different solids into a single fan.
-    let guides = theirs
+    let guides = tracks
         .iter()
         .copied()
         .filter(|&m| m == edge.a)
-        .chain(theirs.iter().copied().filter(|&m| m != edge.a))
+        .chain(tracks.iter().copied().filter(|&m| m != edge.a))
         .filter(|m| !untraced.iter().any(|u| u.member == *m));
     let mut measure = |guide: usize, us: &[f64]| -> Vec<Option<bool>> {
         let key = |u: f64| (claim.connector, guide, u.to_bits());
@@ -480,13 +539,10 @@ fn capture_along(
             .collect();
         if !todo.is_empty() {
             let got = capture_stations(
-                design,
-                graph,
-                solved,
+                posed,
                 backend,
                 (handles, bboxes),
                 (conn, edge),
-                j,
                 guide,
                 &todo,
             );
@@ -514,6 +570,11 @@ fn capture_along(
             }
         }
     }
+    let (whose, it) = if on_track {
+        ("its carriage's", "the carriage")
+    } else {
+        ("its", "it")
+    };
     for (i, &u) in stations.iter().enumerate() {
         match (witnesses[i], failed[i]) {
             (Some(_), _) => {}
@@ -526,15 +587,15 @@ fn capture_along(
                     None => (String::new(), ""),
                 };
                 return Err(format!(
-                    "{before}its capture in its guide across the path is not shown at s = \
+                    "{before}{whose} capture in its guide across the path is not shown at s = \
                      {:.4}mm (exact rays in the path's section there find no neck it cannot pass \
-                     sideways), so it may leave its guide{after}; not reported retained",
+                     sideways), so {it} may leave its guide{after}; not reported retained",
                     rail.shown(u)
                 ));
             }
             (None, true) => {
                 return Err(format!(
-                    "its capture in its guide across the path could not be measured at s = \
+                    "{whose} capture in its guide across the path could not be measured at s = \
                      {:.4}mm; not reported retained",
                     rail.shown(u)
                 ));
@@ -603,13 +664,10 @@ fn capture_along(
 /// prepared once per batch, not once per centre).
 #[allow(clippy::too_many_arguments)]
 fn capture_stations(
-    design: &Design,
-    graph: &AssemblyGraph,
-    solved: &SolveResult,
+    posed: &Posed,
     backend: &mut impl GeometryBackend,
     (handles, bboxes): (&[Option<Handle>], &[Option<BBox>]),
     (conn, edge): (&crate::ir::Connector, &crate::assembly::AssemblyEdge),
-    j: usize,
     guide_member: usize,
     stations: &[f64],
 ) -> Vec<Option<bool>> {
@@ -617,20 +675,18 @@ fn capture_stations(
     let (Some(guide), Some(carriage0), Some(base)) = (
         handles.get(guide_member).copied().flatten(),
         handles.get(edge.b).copied().flatten(),
-        solved.placement(edge.b),
+        posed.solved.placement(edge.b),
     ) else {
         return none;
     };
     let mark = backend.arena_mark();
     let t0 = std::time::Instant::now();
     let out = capture_batched(
-        design,
-        graph,
+        posed,
         backend,
         (guide, carriage0, base),
         bboxes[guide_member].zip(bboxes[edge.b]),
         (conn, edge),
-        j,
         stations,
     );
     let _ = backend.arena_truncate(mark);
@@ -675,13 +731,11 @@ impl Section {
 /// kernel cannot answer a batch.
 #[allow(clippy::too_many_arguments)]
 fn capture_batched(
-    design: &Design,
-    graph: &AssemblyGraph,
+    posed: &Posed,
     backend: &mut impl GeometryBackend,
     (guide, carriage0, base): (Handle, Handle, Transform),
     bounds: Option<(BBox, BBox)>,
     (conn, edge): (&crate::ir::Connector, &crate::assembly::AssemblyEdge),
-    j: usize,
     stations: &[f64],
 ) -> Option<Vec<Option<bool>>> {
     let dirs: Vec<[f64; 2]> = (0..GROOVE_RAYS)
@@ -697,11 +751,7 @@ fn capture_batched(
     let mut secs: Vec<Option<Section>> = Vec::new();
     let mut owner: Vec<usize> = Vec::new();
     for (k, &u) in stations.iter().enumerate() {
-        let sol = crate::mechanism::solve_pose(design, graph, &[(j, 0, u)]);
-        if !sol.converged {
-            return None;
-        }
-        let (placed, _) = crate::assembly::walk_with(design, graph, &sol.coords);
+        let placed = posed.at(u)?;
         if let (Some((g, c)), Some(w)) = (bounds, placed.placement(edge.b)) {
             let moved = moved_box(&c, &w.compose(&base.inverse()));
             if (0..3).any(|i| g.max[i] < moved.min[i] || moved.max[i] < g.min[i]) {
@@ -711,8 +761,13 @@ fn capture_batched(
         }
         let placed_carriage = (|| {
             let t = placed.placement(edge.b)?.compose(&base.inverse());
-            let wb =
-                crate::assembly::world_interface_frame(design, graph, &placed, conn.b, edge.b)?;
+            let wb = crate::assembly::world_interface_frame(
+                posed.design,
+                posed.graph,
+                &placed,
+                conn.b,
+                edge.b,
+            )?;
             let (axis, angle) = t.axis_angle()?;
             let carriage = backend.locate(carriage0, axis, angle, t.trans).ok()?;
             Some((carriage, wb))

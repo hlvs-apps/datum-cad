@@ -1,9 +1,11 @@
 //! `rail_along` on the kernel: a carriage threaded out past its path's end must be shown out of
 //! its guide (not merely clear of it along the way), a run-off is searched for until the
 //! carriage is clear of its track, a path swept over whole laps must still be checked
-//! between them, and a TRACK over a fixed carriage is threaded like the carriage on it is.
+//! between them, and a TRACK that travels over a carriage that holds without it is judged as the
+//! same carriage on that track is.
 use datum_core::assembly::{build_graph, solve, ClaimKind};
 use datum_core::discharge::Status;
+use datum_core::retention::ClaimResult;
 use datum_occt::OcctBackend;
 
 fn design(src: &str) -> datum_core::ir::Design {
@@ -273,8 +275,8 @@ fn a_part_held_by_an_unproven_part_is_unproven_not_loose() {
     };
     // Stopped on its path both ways (walls at x = 2 .. 4 and 56 .. 58 of 0 .. 60).
     let (travel, (status, detail), loose) = spin(&over(("52mm", "106mm")));
-    assert_ne!(travel.0, Status::Fail, "{travel:?}");
-    assert_eq!(status, travel.0, "{detail}; {travel:?}");
+    assert_eq!(travel.0, Status::Pass, "{travel:?}");
+    assert_eq!(status, Status::Pass, "{detail}; {travel:?}");
     assert!(!loose.has_definite_loose(), "{loose:#?}");
     // Stopped only past the path's end: never proven, on whichever side the claim is made.
     let (travel, (status, detail), loose) = spin(&over(("0mm", "158mm")));
@@ -407,11 +409,202 @@ fn a_loop_is_shown_captured_round_a_lap_however_far_back_its_range_starts() {
     }
 }
 
+/// Every retention claim's verdict on the kernel, and the errors they give.
+fn results(src: &str) -> (Vec<ClaimResult>, Vec<datum_core::Diagnostic>) {
+    let d = design(src);
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let loose = datum_core::assembly::loose_parts(&d, &graph, &solved);
+    let report = datum_core::retention::prove_retention(
+        &d,
+        &graph,
+        &solved,
+        &loose,
+        &mut OcctBackend::new(),
+    );
+    let errors = datum_core::retention::retention_diagnostics(&d, &report);
+    (report.results, errors)
+}
+
+/// The run-off verdicts of member `m`, by the end of the path the CARRIAGE runs to: its start,
+/// its end. `track`: `m` is the track, which travels the other way than its carriage.
+fn ends(results: &[ClaimResult], m: usize, track: bool) -> [(Status, String); 2] {
+    [false, true].map(|to_end| {
+        let mut found = results.iter().filter(|r| {
+            r.member == m
+                && r.claim.kind == ClaimKind::Travel
+                && ((r.claim.axis[0] > 0.0) != track) == to_end
+        });
+        let r = found.next().unwrap_or_else(|| panic!("{results:#?}"));
+        assert!(found.next().is_none(), "{results:#?}");
+        (r.status, r.detail.clone())
+    })
+}
+
 /// `src` (a track #0, a carriage #1) with the CARRIAGE as the ground and the track over it.
 fn over_the_carriage(src: &str) -> String {
     let out = src.replace("assembly(track, carriage)", "assembly(carriage, track)");
     assert_ne!(out, src, "the ground was not swapped");
     out
+}
+
+#[test]
+fn a_track_over_a_fixed_carriage_is_judged_as_the_carriage_on_it_is() {
+    // Value: protects=the run-off proof is about the two bodies' relative motion: a track that
+    // travels over a fixed carriage gets the verdicts the same carriage gets on the same track
+    // standing still, each end of the path from the track's opposite direction; fails_when=the
+    // track's side is not driven, the capture is read with the carriage where it stands at every
+    // station (a pass without proof), one end is proven twice and the open one not at all, or a
+    // stop past the path's end or a guide open sideways reads retained; why_new=only the
+    // carriage's side was ever driven; seam=none; no_claim=curved paths (the CLI test's S)
+    use Status::{Fail, Indeterminate, Pass};
+    let walls = |l: &str, r: &str| LONG_GUIDE.replace("LEFT", l).replace("RIGHT", r);
+    // (Walls at x = 2 .. 4 and 56 .. 58 of the path's 0 .. 60 stop it on the path; one at
+    // x = -50 .. -48 or 108 .. 110 only past its end.)
+    let held = walls("52mm", "106mm");
+    let open_sideways = held.replace(
+        "move(box(162mm, 3.4mm, 5mm), -1mm, 5.3mm, 4mm)",
+        "move(box(162mm, 5mm, 5mm), -1mm, 4.5mm, 4mm)",
+    );
+    assert_ne!(open_sideways, held, "the neck was not widened");
+    for (what, src, want) in [
+        ("stopped at both ends", held, [Pass, Pass]),
+        (
+            "open at the path's end",
+            walls("50mm", "52mm"),
+            [Pass, Fail],
+        ),
+        (
+            "open at the path's start",
+            walls("106mm", "108mm"),
+            [Fail, Pass],
+        ),
+        (
+            "stopped past the path's ends",
+            walls("0mm", "158mm"),
+            [Indeterminate; 2],
+        ),
+        (
+            "a neck as wide as the pins",
+            open_sideways,
+            [Indeterminate; 2],
+        ),
+    ] {
+        let carriage = ends(&results(&src).0, 1, false);
+        let (got, errors) = results(&over_the_carriage(&src));
+        let track = ends(&got, 1, true);
+        for (k, want) in want.into_iter().enumerate() {
+            assert_eq!(carriage[k].0, want, "{what}: the carriage: {carriage:#?}");
+            assert_eq!(track[k].0, want, "{what}: the track: {track:#?}");
+        }
+        // An open end is an E0366 of its own, that end alone.
+        let open = want.into_iter().filter(|&s| s == Fail).count();
+        assert_eq!(errors.len(), open, "{what}: {errors:#?}");
+        for e in &errors {
+            assert!(
+                e.code.as_deref() == Some("E0366")
+                    && e.message.contains("running off its carriage"),
+                "{what}: {e:#?}"
+            );
+        }
+    }
+}
+
+/// [`LONG_GUIDE`]'s carriage glued by an arm to a base (part #0, the carriage #2): a plate under
+/// the track (#1) with a post across the track's way 15 mm past its right end.
+const OVER_A_BASE: &str = r#"
+    let base = fuse(move(box(260mm, 40mm, 3mm), -100mm, -20mm, -9mm), move(box(3mm, 6mm, 9mm), 125mm, -3mm, -9mm));
+    let arm = fuse(carriage, move(box(8mm, 13mm, 2mm), 26mm, 0mm, 6mm), move(box(8mm, 4mm, 14mm), 26mm, 9mm, -6mm));
+    let foot = move(cylinder(1mm, 1mm, datum_z()), 30mm, 11mm, -6mm);
+    glue(provide(base.top, Seat { d: 1mm }, foot), provide(arm.foot, Seat { d: 1mm }, foot));
+"#;
+
+/// [`LONG_GUIDE`] with its walls at `left` and `right`, over [`OVER_A_BASE`]'s base.
+fn over_a_base(left: &str, right: &str) -> String {
+    LONG_GUIDE
+        .replace("LEFT", left)
+        .replace("RIGHT", right)
+        .replace(
+            "    let frame =",
+            &format!("{}    let frame =", &OVER_A_BASE[1..]),
+        )
+        .replace("carriage.rail", "arm.rail")
+        .replace("assembly(track, carriage)", "assembly(base, track, arm)")
+}
+
+#[test]
+fn a_track_is_stopped_by_what_its_carriage_is_fixed_to() {
+    // Value: protects=a travelling track's stop is a contact with its carriage's whole rigid
+    // body, the base it is fixed to included, and the part named is on that side; fails_when=only
+    // the carriage's own part is searched (the wall behind it is named, at s = 10 mm) or the hit
+    // is named on the track's side; why_new=a carriage's stops were always on its track;
+    // seam=none
+    // Toward +X the track (its carriage to the path's start) meets the post after 15 mm; the
+    // other way nothing is in its way.
+    let got = ends(&results(&over_a_base("52mm", "50mm")).0, 1, true);
+    assert_eq!(got[0].0, Status::Pass, "{got:#?}");
+    let s: Option<f64> = got[0]
+        .1
+        .strip_prefix("stopped by part #0 where its carriage, part #2, is at s = ")
+        .and_then(|t| t.split("mm").next()?.parse().ok());
+    assert!(
+        s.is_some_and(|s| (14.5..=15.0).contains(&s)),
+        "{s:?}: {got:#?}"
+    );
+    assert_eq!(got[1].0, Status::Fail, "{got:#?}");
+}
+
+/// [`LONG_GUIDE`]'s track (#1, its walls at x = 13 and 65) on TWO of its carriages (#2 at
+/// s = 30 mm, #3 at 50 mm), both glued to a bar (#0) above them: the track moves, and each
+/// carriage owes the proof (the track holds without either). `opening`: the guide has no roof
+/// over its bore from x = 34 to 43, where both pins of #2 are at the end of its range.
+fn over_two_shoes(opening: bool) -> String {
+    const SHOES: &str = r#"
+    let other = move(carriage, 20mm, 0mm, 0mm);
+    let bar = move(box(28mm, 6mm, 3mm), 26mm, -3mm, 8mm);
+    let one = move(cylinder(1mm, 1mm, datum_z()), 30mm, 0mm, 8mm);
+    let two = move(cylinder(1mm, 1mm, datum_z()), 50mm, 0mm, 8mm);
+    glue(provide(bar.one, Seat { d: 1mm }, one), provide(carriage.top, Seat { d: 1mm }, one));
+    glue(provide(bar.two, Seat { d: 1mm }, two), provide(other.top, Seat { d: 1mm }, two));
+    let second = on_path(cylinder(1mm, 1mm, datum_z()), path, 50mm);
+    rail_along(track, provide(other.rail, Seat { d: 4mm }, second), path, 42mm, 58mm);
+"#;
+    let roof = if opening {
+        "fuse(bore, slot, move(box(9mm, 10mm, 6mm), 84mm, 2mm, 4mm))"
+    } else {
+        "fuse(bore, slot)"
+    };
+    LONG_GUIDE
+        .replace("LEFT", "63mm")
+        .replace("RIGHT", "115mm")
+        .replace("fuse(bore, slot)", roof)
+        .replace("path, 20mm, 40mm)", "path, 22mm, 38mm)")
+        .replace(
+            "    let frame =",
+            &format!("{}    let frame =", &SHOES[1..]),
+        )
+        .replace(
+            "assembly(track, carriage)",
+            "assembly(bar, track, carriage, other)",
+        )
+}
+
+#[test]
+fn a_carriage_is_captured_where_it_travels_when_the_solver_moves_its_track() {
+    // Value: protects=a carriage that stands still in the world while its track moves is still
+    // measured at every station of its travel; fails_when=the stations are read off its world
+    // placement: each is then the modeled pose, and a guide open at the end of the range reads
+    // retained; why_new=every carriage that made its own claim moved in the world; seam=none
+    let got = results(&over_two_shoes(false)).0;
+    for m in [2, 3] {
+        for (status, detail) in ends(&got, m, false) {
+            assert_eq!(status, Status::Pass, "#{m}: {detail}");
+        }
+    }
+    for (status, detail) in ends(&results(&over_two_shoes(true)).0, 2, false) {
+        assert_eq!(status, Status::Indeterminate, "{detail}");
+        assert!(detail.contains("is not shown at s = 38.0000mm"), "{detail}");
+    }
 }
 
 // A track that turns a quarter turn to the left (straight 30 mm at each end) with a wall across
@@ -438,6 +631,74 @@ fn main() {
     emit demo;
 }
 "#;
+
+#[test]
+fn each_end_of_a_turning_track_is_claimed_once_whatever_its_pose() {
+    // Value: protects=the two claims of a track over a fixed carriage are the two ends of its
+    // path, told apart by the tangent where the carriage is; fails_when=they are read off the
+    // track's own frame at the modeled pose, here a quarter turn from the way it moves: both
+    // read as one end and the open one passes unseen; why_new=every other track is straight or
+    // stands at its modeled pose; seam=none
+    let got = ends(&results(ELBOW).0, 1, true);
+    assert_eq!(got[0].0, Status::Pass, "{got:#?}");
+    assert_eq!(got[1].0, Status::Fail, "{got:#?}");
+}
+
+/// [`LONG_GUIDE`]'s carriage (#1) with a second pair of pins up out of its top, and a second
+/// track (#2) upside down on those, a wall across it at x = 2 and at x = 56 (stopped on its own
+/// path at both ends). `LEFT` / `RIGHT` the walls of the first track (#0), beside those.
+fn a_track_on_a_carriage(left: &str, right: &str) -> String {
+    const UPPER: &str = r#"
+    let up = point_path([(0mm,0mm,13mm),(60mm,0mm,13mm)],(0,0,-1));
+    let stops = fuse(move(box(2mm, 6mm, 8mm), 52mm, 0mm, 4mm), move(box(2mm, 6mm, 8mm), 106mm, 0mm, 4mm));
+    let upper = move(rotate(move(fuse(cut(body, fuse(bore, slot)), stops), -50mm, -7mm, -4mm), 1, 0, 0, 180deg), 0mm, 0mm, 13mm);
+    let pins = fuse(move(pin, 26.5mm, 0mm, 0mm), move(pin, 32.5mm, 0mm, 0mm));
+    let both = fuse(carriage, move(rotate(pins, 1, 0, 0, 180deg), 0mm, 0mm, 13mm));
+    let top = on_path(cylinder(1mm, 1mm, datum_z()), up, 30mm);
+    rail_along(upper, provide(both.top, Seat { d: 4mm }, top), up, 20mm, 40mm);
+"#;
+    LONG_GUIDE
+        .replace("LEFT", left)
+        .replace("RIGHT", right)
+        .replace("box(2mm, 14mm, 16mm)", "box(2mm, 6mm, 12mm)")
+        .replace(
+            "    let frame =",
+            &format!("{}    let frame =", &UPPER[1..]),
+        )
+        .replace("carriage.rail", "both.rail")
+        .replace("assembly(track, carriage)", "assembly(track, both, upper)")
+}
+
+#[test]
+fn a_track_is_retained_only_as_well_as_the_carriage_it_hangs_on() {
+    // Value: protects=a track stopped and captured on its carriage is retained only where that
+    // carriage is; fails_when=a carriage whose own run-off is INDETERMINATE lends the track a
+    // pass, or one that runs off gives the track an E0366 of its own; why_new=every carriage
+    // under a track was the ground; seam=none
+    let got = results(&a_track_on_a_carriage("52mm", "106mm")).0;
+    for (status, detail) in ends(&got, 1, false).iter().chain(&ends(&got, 2, true)) {
+        assert_eq!(*status, Status::Pass, "{detail}");
+    }
+    // The first carriage is stopped only past its path's ends; then not at all at one of them.
+    use Status::{Fail, Indeterminate, Pass};
+    for (l, r, want) in [
+        ("0mm", "158mm", [Indeterminate; 2]),
+        ("50mm", "52mm", [Pass, Fail]),
+    ] {
+        let (got, errors) = results(&a_track_on_a_carriage(l, r));
+        assert_eq!(ends(&got, 1, false).map(|e| e.0), want, "{got:#?}");
+        for (status, detail) in ends(&got, 2, true) {
+            assert_eq!(status, Indeterminate, "{detail}");
+            assert!(
+                detail.contains("stopped by its carriage, part #1,")
+                    && detail.contains("part #1 there is not proven held"),
+                "{detail}"
+            );
+        }
+        let failed = want.into_iter().filter(|&s| s == Fail).count();
+        assert_eq!(errors.len(), failed, "{errors:#?}");
+    }
+}
 
 #[test]
 fn a_track_threads_over_its_fixed_carriage() {
