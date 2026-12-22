@@ -30,10 +30,18 @@
 //!    with it), and is itself constrained — not loose, or a pending part proven
 //!    retained in an earlier round of the deterministic fixpoint.
 //!
+//! **An unproven blocker.** A blocker whose own claim is INDETERMINATE (a carriage whose stop
+//! is not proven to hold it, a track that travels over a fixed carriage, a part that hangs on
+//! one of them) counts as no blocker, but the claim it alone would hold is INDETERMINATE with
+//! it, not a FAIL: the fixpoint is run a second time with every unproven measurement decided in
+//! the parts' favour, and only what no member of THAT set blocks is loose. Two parts that only
+//! block each other are in neither set.
+//!
 //! **Lattice.** Every measurement is decided on [`Status`]; any unmeasured sample
 //! (the dependency-free stub has no kernel, a near-boundary value, a failed
 //! transform) taints the claim INDETERMINATE — never a pass. A claim with no
-//! qualifying blocker and no taint is a confident FAIL → the part is loose (`E0366`).
+//! blocker that qualifies or may (above) and no taint is a confident FAIL → the part is loose
+//! (`E0366`).
 //! Sampling under-estimates the swept volume, so a missed thin blocker can only
 //! report a part loose that is in fact retained — the safe direction.
 //!
@@ -302,6 +310,32 @@ pub fn prove_retention(
         .collect();
     retention_fixpoint(&pending_members, &probes, &mut retained, qualifies);
 
+    // The members that MAY be constrained: the same set again with everything left unproven
+    // decided in the parts' favour (a measurement that could not be made, a screwed part the
+    // view could not turn, a rest contact not measured). What is not in it is loose however
+    // those come out; a part in the way that is in it, but not proven retained, holds nothing —
+    // and does not leave what it blocks free either: that claim is undecided with it.
+    let mut possible: Vec<bool> = (0..n)
+        .map(|m| (m == 0 || !flagged.contains(&m)) && !floating[m])
+        .collect();
+    let in_favour: Vec<Probe> = probes
+        .iter()
+        .map(|p| Probe {
+            symmetric: p.symmetric || p.tainted,
+            ..p.clone()
+        })
+        .collect();
+    let open_members: Vec<usize> = pending
+        .iter()
+        .map(|l| l.member)
+        .filter(|&m| !floating[m])
+        .collect();
+    let may_hold = |probe: &Probe, b: usize, possible: &[bool]| {
+        (matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) || !floating[b])
+            && qualifies_at_its_angle(probe, b, possible)
+    };
+    retention_fixpoint(&open_members, &in_favour, &mut possible, may_hold);
+
     let results = probes
         .iter()
         .map(|p| {
@@ -311,6 +345,8 @@ pub fn prove_retention(
                 .copied()
                 .filter(|&b| qualifies(p, b, &retained))
                 .collect();
+            // A part in the way that is not proven retained, but not loose either.
+            let unproven_stop = p.hits.iter().copied().find(|&b| may_hold(p, b, &possible));
             let (status, detail) = if let (true, Some(why)) = (p.symmetric, &p.held) {
                 (Status::Pass, why.clone())
             } else if p.symmetric {
@@ -340,13 +376,15 @@ pub fn prove_retention(
             } else if let Some(&b) = p
                 .hits
                 .iter()
-                .find(|&&b| b != p.member && unrested_stop(p, b))
+                .filter(|&&b| b != p.member && unrested_stop(p, b))
+                .min_by_key(|&&b| floating.get(b).copied().unwrap_or(false))
             {
                 // Floating (E0786): it is not there, so it holds nothing. Unmeasured (W0786):
                 // it may rest as modeled, so the claim is undecided, never a failure. A probe
-                // that could not measure every sample may have missed a real stop: undecided.
+                // that could not measure every sample may have missed a real stop, and another
+                // part in the way may be retained: undecided.
                 let floats = floating.get(b).copied().unwrap_or(false);
-                let status = if floats && !p.tainted {
+                let status = if floats && !p.tainted && unproven_stop.is_none() {
                     Status::Fail
                 } else {
                     Status::Indeterminate
@@ -366,6 +404,15 @@ pub fn prove_retention(
                     "could not be confidently measured (no kernel, a near-boundary overlap, or \
                      an unbuildable probe); not reported retained"
                         .to_string(),
+                )
+            } else if let Some(b) = unproven_stop {
+                (
+                    Status::Indeterminate,
+                    format!(
+                        "part #{b} is in the way, but its own retention is not proven (its claims \
+                         are not all measured, or it hangs on a part whose are not), so it is not \
+                         shown to hold this one; not reported retained"
+                    ),
                 )
             } else {
                 let why = match p.claim.kind {
@@ -3053,6 +3100,112 @@ mod tests {
             b != p.member && r[b]
         });
         assert_eq!(retained, vec![true, true, true]);
+    }
+
+    // Value: protects=a claim is a FAIL only when no resolution of what is unproven could hold
+    // it: held by a part whose own claim is unproven it is INDETERMINATE, along a chain of such
+    // parts too, and never retained; fails_when=an unproven blocker counts as none (E0366 on a
+    // part that may well be held), or as one (retained by nothing proven), or two parts that
+    // only block each other vouch for one another; why_new=the fixpoint knew retained and not
+    // retained only; seam=the thread's retention memo (scripted probes); no_claim=what the
+    // kernel measures (datum-occt's path_rail_fixes)
+    #[test]
+    fn a_blocker_that_is_not_proven_retained_leaves_what_it_blocks_undecided() {
+        let discs: String = (1..=8)
+            .map(|k| {
+                format!(
+                    "let p{k} = move(cylinder(8.0mm, 10.0mm, datum_z()), {x}mm, 20.0mm, 7.0mm);\n\
+                     let d{k} = cylinder(7.0mm, 2.0mm, datum_z());\n\
+                     nest(provide(tray.s{k}, Seat {{ d: 8.0mm }}, p{k}), \
+                     provide(d{k}.seat, Seat {{ d: 8.0mm }}, d{k}));\n",
+                    x = 10 * k,
+                )
+            })
+            .collect();
+        let d = compile(&format!(
+            "struct Seat {{ d: Length }}\nfn main() {{\nlet tray = box(100.0mm, 40.0mm, 10.0mm);\n\
+             {discs}let demo = assembly(tray, d1, d2, d3, d4, d5, d6, d7, d8);\nemit demo;\n}}"
+        ))
+        .design
+        .expect("the design compiles");
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let mut loose = loose_parts(&d, &g, &s);
+        // Each disc's lift: the parts in the way, and whether a sample was unmeasured.
+        let lifts: [(&[usize], bool); 8] = [
+            (&[], true),   // #1: undecided itself
+            (&[1], false), // #2: held by #1 alone
+            (&[2], false), // #3: held by #2 alone
+            (&[5], false), // #4 and #5 only hold each other
+            (&[4], false),
+            (&[], false),     // #6: nothing holds it
+            (&[6], false),    // #7: held by #6 alone, which is loose
+            (&[6, 3], false), // #8: ... or by #3
+        ];
+        let probes: Vec<Probe> = loose
+            .loose
+            .iter()
+            .flat_map(|l| l.claims.iter().map(move |c| (l.member, *c)))
+            .map(|(member, claim)| {
+                let (hits, tainted) = lifts[member - 1];
+                let lift = claim.kind == ClaimKind::Lift;
+                Probe {
+                    member,
+                    claim,
+                    symmetric: !lift,
+                    hits: if lift { hits.to_vec() } else { Vec::new() },
+                    tainted: lift && tainted,
+                    unproven: None,
+                    held: None,
+                }
+            })
+            .collect();
+        assert_eq!(probes.len(), 16, "lift + spin each");
+        adopt_thread_memo(ThreadMemo(Memo {
+            backend: std::any::type_name::<StubBackend>(),
+            design: d.clone(),
+            graph: g.clone(),
+            solved: s.clone(),
+            rests: Vec::new(),
+            untraced: Vec::new(),
+            probes,
+        }));
+        let report = prove_retention(&d, &g, &s, &loose, &mut StubBackend::new());
+        let lift = |m: usize| {
+            report
+                .results
+                .iter()
+                .find(|r| r.member == m && r.claim.kind == ClaimKind::Lift)
+                .expect("a lift claim")
+        };
+        let undecided = [1, 2, 3, 8];
+        for m in 1..=8 {
+            let want = if undecided.contains(&m) {
+                Status::Indeterminate
+            } else {
+                Status::Fail
+            };
+            assert_eq!(lift(m).status, want, "#{m}: {}", lift(m).detail);
+        }
+        for (m, by) in [(2, 1), (3, 2), (8, 3)] {
+            let detail = &lift(m).detail;
+            assert!(
+                detail.starts_with(&format!(
+                    "part #{by} is in the way, but its own retention is not proven"
+                )),
+                "#{m}: {detail}"
+            );
+        }
+        // Folded in: the undecided ones stay pending, only the others are loose.
+        apply_retention(&mut loose, &report);
+        let pending: Vec<usize> = loose
+            .loose
+            .iter()
+            .filter(|l| l.reason == LooseReason::PendingRetention)
+            .map(|l| l.member)
+            .collect();
+        assert_eq!(pending, undecided);
+        assert_eq!(retention_diagnostics(&d, &report).len(), 4);
     }
 
     /// A lever whose pin turns in a bore of the base (connector 0 is the pivot).

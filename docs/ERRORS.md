@@ -852,6 +852,9 @@ member that is ground or anchored to ground WITHOUT the part (never the pocket's
 must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
 The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
 is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
+A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end, a
+track that travels over a fixed carriage) holds nothing, but does not leave the nested part loose
+either: that claim is `INDETERMINATE`, naming the part, until the other one is decided.
 
 Likewise a `pivot` / `slide` / `rail` does not hold its parts along the axis: each part on it — the
 hub / carriage, and equally a part that carries the PIN turning in a bore of the base or of a part

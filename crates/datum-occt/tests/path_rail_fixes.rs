@@ -2,7 +2,7 @@
 //! its guide (not merely clear of it along the way), a run-off is searched for until the
 //! carriage is clear of its track, and a path swept over whole laps must still be checked
 //! between them.
-use datum_core::assembly::{build_graph, solve};
+use datum_core::assembly::{build_graph, solve, ClaimKind};
 use datum_core::discharge::Status;
 use datum_occt::OcctBackend;
 
@@ -142,6 +142,102 @@ fn a_stop_the_guide_carries_the_carriage_to_past_its_path_is_no_run_off() {
         };
         assert_eq!(*status, want, "{detail}");
     }
+}
+
+/// [`LONG_GUIDE`] with a square board nested in a pocket on top of `HOST` (`track` or
+/// `carriage`: 1 mm deep at `X`, `Z` its top) under a lid glued to that part: the lid keeps
+/// the board from lifting out, only the pocket's own part keeps it from spinning. `ORDER` the
+/// assembly's parts, the first one the ground.
+fn with_a_board(walls: (&str, &str), host: &str, (x, z): (&str, &str), order: &str) -> String {
+    const BOARD: &str = r#"
+    let host = cut(HOST, move(box(8mm, 8mm, 3mm), X - 4mm, -4mm, Z - 1mm));
+    let board = move(box(7.8mm, 7.8mm, 1mm), X - 3.9mm, -3.9mm, Z - 1mm);
+    let floor = move(cylinder(1mm, 1mm, datum_z()), X, 0mm, Z - 1mm);
+    nest(provide(host.pocket, Seat { d: 4mm }, floor), provide(board.seat, Seat { d: 4mm }, floor));
+    let lid = move(box(10mm, 10mm, 2mm), X - 5mm, -5mm, Z);
+    let top = move(cylinder(1mm, 1mm, datum_z()), X, 0mm, Z);
+    glue(provide(host.top, Seat { d: 4mm }, top), provide(lid.foot, Seat { d: 4mm }, top));
+    let demo = assembly(ORDER);"#;
+    LONG_GUIDE
+        .replace("LEFT", walls.0)
+        .replace("RIGHT", walls.1)
+        .replace(
+            "\n    let demo = assembly(track, carriage);",
+            &BOARD
+                .replace("HOST", host)
+                .replace("X", x)
+                .replace("Z", z)
+                .replace("ORDER", order),
+        )
+}
+
+#[test]
+fn a_part_held_by_an_unproven_part_is_unproven_not_loose() {
+    // Value: protects=a part whose only blocker has an unproven claim of its own is
+    // INDETERMINATE with it, never loose (E0366) and never retained; fails_when=a blocker that
+    // is not proven retained counts as no blocker at all; why_new=every nested part of the
+    // tests hung on a part that is held or loose for certain; seam=none; no_claim=that the
+    // blocker's own claim is unprovable
+    // The verdicts on the nested board (part #2) and on the part that carries it (part #1).
+    let spin = |src: &str| {
+        let d = design(src);
+        let graph = build_graph(&d);
+        let solved = solve(&d, &graph);
+        let mut loose = datum_core::assembly::loose_parts(&d, &graph, &solved);
+        let report = datum_core::retention::prove_retention(
+            &d,
+            &graph,
+            &solved,
+            &loose,
+            &mut OcctBackend::new(),
+        );
+        datum_core::retention::apply_retention(&mut loose, &report);
+        let of = |m: usize, kind: ClaimKind| {
+            let r = report
+                .results
+                .iter()
+                .find(|r| r.member == m && r.claim.kind == kind)
+                .unwrap_or_else(|| panic!("no {kind:?} claim of #{m}: {report:#?}"));
+            (r.status, r.detail.clone())
+        };
+        let travel = of(1, ClaimKind::Travel);
+        // The lid closed over the board holds it down, whatever becomes of the part under it.
+        assert_eq!(of(2, ClaimKind::Lift).0, Status::Pass, "{report:#?}");
+        (travel, of(2, ClaimKind::Spin), loose)
+    };
+    // The track travels over a carriage fixed to the ground and carries the board. Only the
+    // track's own proof decides: unproven, the board is unproven with it.
+    let over = with_a_board(
+        ("0mm", "158mm"),
+        "track",
+        ("-40mm", "4mm"),
+        "carriage, host, board, lid",
+    );
+    let (travel, (status, detail), loose) = spin(&over);
+    assert_eq!(status, travel.0, "{detail}; {travel:?}");
+    assert_ne!(status, Status::Fail, "{detail}");
+    assert!(!loose.has_definite_loose(), "{loose:#?}");
+    // A carriage whose stops lie past the path's end is never proven, nor what it carries.
+    let carried = |walls| {
+        with_a_board(
+            walls,
+            "carriage",
+            ("30mm", "8mm"),
+            "track, host, board, lid",
+        )
+    };
+    let (travel, (status, detail), loose) = spin(&carried(("0mm", "158mm")));
+    assert_eq!(travel.0, Status::Indeterminate, "{travel:?}");
+    assert_eq!(status, Status::Indeterminate, "{detail}");
+    assert!(
+        detail.contains("part #1") && detail.contains("own retention is not proven"),
+        "{detail}"
+    );
+    assert!(!loose.has_definite_loose(), "{loose:#?}");
+    // One that does run off its path (open at the left end) holds nothing.
+    let (_, (status, detail), loose) = spin(&carried(("150mm", "158mm")));
+    assert_eq!(status, Status::Fail, "{detail}");
+    assert!(loose.has_definite_loose(), "{loose:#?}");
 }
 
 // A carriage on a CLOSED loop (r 60 mm) whose bore has a bump in its floor at s = 290 mm: two
