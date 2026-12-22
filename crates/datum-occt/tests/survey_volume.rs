@@ -181,7 +181,7 @@ fn second_moments(s: &datum_core::inspect::Survey) -> [[f64; 3]; 3] {
     })
 }
 
-// Value: protects=the centroid and the inertia of a body (its moments and their axes) are those of its closed form, on every kind of analytic face, off its own axis and far from the origin; fails_when=a moment's flux is divided wrongly, a gap or a corner is left out of it, or the parts are put together about the wrong point; why_new=no test read the moments or the axes of a body; seam=none; no_claim=faces of several spans (the cylinder above, the rails of boolean_operands.rs).
+// Value: protects=the centroid and the inertia of a body (its moments and their axes) are those of its closed form, on every kind of analytic face, off its own axis and far from the origin; fails_when=a moment's flux is divided wrongly, or the parts are put together about the wrong point; why_new=no test read the moments or the axes of a body; seam=none; no_claim=faces of several spans (the cylinder above), faces that meet only to within a tolerance (the rails of boolean_operands.rs).
 #[test]
 fn a_body_has_the_centroid_and_the_inertia_of_its_closed_form() {
     use std::f64::consts::PI;

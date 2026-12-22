@@ -5271,7 +5271,7 @@ mod tests {
     #[test]
     fn single_solid_volume_matches_the_analytic_value() {
         // A diameter-10, height-5 cylinder has volume pi*r^2*h = pi*25*5 ~= 392.7.
-        // The new `volume` shim measures it (BRepGProp::VolumeProperties + Mass).
+        // The new `volume` shim measures it (measure.cpp).
         // Determinism caveat: a tolerance band, never bit-exact equality.
         let mut b = OcctBackend::new();
         let c = b.cylinder(10.0, 5.0).expect("cylinder");

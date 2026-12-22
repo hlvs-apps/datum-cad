@@ -19,7 +19,10 @@
 
 use std::path::Path;
 
-use datum_core::geom::{lower, BooleanOp, GeometryBackend, GeometryResult, Handle};
+use datum_core::geom::{
+    lower, BooleanOp, BrepCurve, BrepSurface, GeometryBackend, GeometryResult, Handle,
+};
+use datum_core::inspect::Survey;
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
 
@@ -477,10 +480,8 @@ fn a_curved_rail_fuses_with_a_part_wherever_it_stands() {
     close(sum, b.volume(rail).unwrap(), 1e-7, "the halves");
 }
 
-// Value: protects=a wall flush with the sides of a bent track is fused to it, and weighs what the track, the wall and what they share say; fails_when=a corner of a face whose edges end apart by the vertex's own tolerance (0.034 mm here, on a face 0.029 mm wide: the wall's side only just touches the curved one) is left open, the volume is 1.3 mm^3 off, known to 4 mm^3, and a right solid is refused; why_new=every solid measured before had corners good to a micron; seam=none
-#[test]
-fn a_wall_flush_with_a_bent_track_is_fused_to_it() {
-    const TRACK: &str = "fn bend() -> Path {
+/// A bent track, and a wall flush with its sides whose corners end up to 0.034 mm apart there.
+const TRACK: &str = "fn bend() -> Path {
     return segment_path((0mm, 0mm, 0mm), 0deg, [path_turn(40mm, 90deg)]);
 }
 fn track() -> Solid {
@@ -491,6 +492,10 @@ fn track() -> Solid {
 fn wall(at: Length) -> Solid {
     return on_path(move(box(14mm, 14mm, 2mm), -7mm, -4mm, -1mm), bend(), at);
 }";
+
+// Value: protects=a wall flush with the sides of a bent track is fused to it, and weighs what the track, the wall and what they share say; fails_when=a corner of a face whose edges end apart by the vertex's own tolerance (0.034 mm here, on a face 0.029 mm wide: the wall's side only just touches the curved one) is left open, the volume is 1.3 mm^3 off, known to 4 mm^3, and a right solid is refused; why_new=every solid measured before had corners good to a micron; seam=none
+#[test]
+fn a_wall_flush_with_a_bent_track_is_fused_to_it() {
     for at in ["3mm", "31mm", "58mm"] {
         let mut b = backend();
         let [track, wall, shared] = ["track()", "wall(AT)", "intersect(track(), wall(AT))"]
@@ -501,6 +506,63 @@ fn wall(at: Length) -> Solid {
             close(b.volume(both).unwrap(), want, 1e-6, at);
             let off = b.volume_error(both).unwrap();
             assert!(off < 1e-6 * want, "{at}: known to {off} mm^3");
+        }
+    }
+}
+
+// Value: protects=the centroid and the inertia of a body are those of the closed surface its volume is, so that they are the same whatever stands beside it; fails_when=the moments leave out a gap between a face and its edges, a jump of its boundary at a corner or what is open between there and the vertex, though the volume counts it (a body beside it moves the point they are taken about); why_new=the parts of a cut rail are compared to 1e-4 mm, which no gap reaches; seam=none; no_claim=the inertia about each axis (their sum here).
+#[test]
+fn the_moments_of_a_body_do_not_change_with_what_stands_beside_it() {
+    let mut b = backend();
+    let beside = b.box3(10.0, 20.0, 30.0).expect("box");
+    let beside = b.translate(beside, 400.0, -300.0, 500.0).expect("move");
+    // A block whose faces, edges and corners only meet to within 0.1 mm.
+    let block = b.box3(30.0, 20.0, 10.0).expect("box");
+    let mut loose = b.describe_brep(block).expect("describe");
+    for (i, face) in loose.faces.iter_mut().enumerate() {
+        if let BrepSurface::Plane { frame } = &mut face.surface {
+            for (at, normal) in frame.origin.iter_mut().zip(frame.z) {
+                *at += 0.01 * (1 + i) as f64 * normal;
+            }
+        }
+    }
+    for (i, edge) in loose.edges.iter_mut().enumerate() {
+        if let Some(BrepCurve::Line { origin, .. }) = &mut edge.curve {
+            origin[i % 3] += 0.01 * (1 + i % 4) as f64;
+        }
+        edge.tolerance = 0.1;
+    }
+    for vertex in &mut loose.vertices {
+        vertex.tolerance = 0.1;
+    }
+    for (what, body) in [
+        ("a rail", build(&mut b, RAIL, "curved(15deg, 2.0)")),
+        (
+            "a track and a wall",
+            build(&mut b, TRACK, "fuse(track(), wall(3mm))"),
+        ),
+        ("a loose block", b.brep_rebuild(&loose).expect("rebuild")),
+    ] {
+        let both = b.compound(&[body, beside]).expect("compound");
+        let [one, other, both] = [body, beside, both].map(|h| b.survey(h).expect("survey"));
+        // The volume and its moments: the first ones, and the second about `both`'s centroid,
+        // summed over the axes.
+        let moments = |s: &Survey| {
+            let arm: [f64; 3] = std::array::from_fn(|i| s.centroid[i] - both.centroid[i]);
+            let far: f64 = arm.iter().map(|v| v * v).sum();
+            let second = s.moments.iter().sum::<f64>() / 2.0 + s.volume * far;
+            [
+                s.volume,
+                arm[0] * s.volume,
+                arm[1] * s.volume,
+                arm[2] * s.volume,
+                second,
+            ]
+        };
+        let [one, other, all] = [&one, &other, &both].map(moments);
+        for i in 0..5 {
+            let what = format!("{what}: moment {i}");
+            close(all[i] - other[i], one[i], 1e-11, &what);
         }
     }
 }
