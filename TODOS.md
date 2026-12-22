@@ -819,24 +819,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Source: issue #28 verdicts /ship re-run review, Claude adversarial and red team
   (2026-12-11)._
 
-## Deferred from the MSUP push of the Verschalung (2026-12-16)
-
-- **[P2] `fusion-push`: decide "edit in place" before building the part, not after**  
-  **Priority:** P2  
-  An update push tries every changed part as an EDIT IN PLACE first (`fusion_push.rs`, the
-  scratch build before `not editable in place: … — rebuilt`): it builds the whole new part in a
-  scratch document, runs the edit script, and only then learns that the saved document's timeline
-  no longer matches the new build (`the timeline has 199 items, the new build 216`). It then wipes
-  the document and builds the part a SECOND time. On the MSUP push of the Verschalung
-  (2026-12-15/16) this happened 34 times; each base plate cost about 9 extra minutes, about an hour
-  of the push's two hours of Fusion script time. The scripts' own `ran … (N s)` lines measure it.  
-  _Fix: decide before the scratch build. The saved document's stamp and the export both carry the
-  part's `structure` signature and its build-group marks (`DATUM-DOC`, `datum` / `marks`); when
-  they show the timeline cannot be edited in place (a changed structure, another item count), go
-  straight to the resume / wipe rebuild. Measure the push before and after on a design whose parts
-  changed (benchmark first)._  
-  _Source: the 2026-12-16 MSUP push of `1-BS-D-2000_Verschalung` (PR #36)._
-
 ## Deferred from the path rails ship review (2026-12-21)
 
 ### Exact lines and arcs in `segment_path`
@@ -918,6 +900,10 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Depends on:** None
 
 ## Completed
+
+- **[P2] [#37](https://github.com/hlvs-apps/datum-cad/issues/37) Decide whether to try
+  editing a part before building it in a scratch document.** The folder scan and
+  readable build supply group counts and feature kinds. See [Fusion §14.3](docs/targets/FUSION.md#143-rebuilding-a-part-in-its-own-document).
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
 - **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.
 - **[P2] Slides and rails: bound the slide-off limit by the real guide** — **Completed:** v0.13.0.0 (2026-11-29). A rod inside the carriage's bore and a tenon held in a groove bound the limit; an unmeasurable guide makes a stop inside the locators INDETERMINATE.
