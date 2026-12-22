@@ -248,6 +248,147 @@ fn a_body_has_the_centroid_and_the_inertia_of_its_closed_form() {
     near(there.moments, s.moments, 1e-8 * across);
 }
 
+/// A pyramid 12 high on a square of side 10, its four slopes ONE degree-1 spline face of four spans
+/// round and one up, whose upper side is the tip. `tip`: whether the face has the edge without length
+/// that lies there; `seam`: whether it has the edge it is closed along.
+fn pyramid(b: &mut OcctBackend, tip: bool, seam: bool) -> datum_core::geom::Handle {
+    use datum_core::geom::{
+        BSplineSurface, BrepCoedge, BrepCurve, BrepCurve2d, BrepDesc, BrepEdge, BrepFace,
+        BrepFrame, BrepLoop, BrepPcurve, BrepShell, BrepSolid, BrepSurface, BrepVertex,
+    };
+    let foot = [
+        [5.0, 5.0, 0.0],
+        [-5.0, 5.0, 0.0],
+        [-5.0, -5.0, 0.0],
+        [5.0, -5.0, 0.0],
+    ];
+    let peak = [0.0, 0.0, 12.0];
+    let vertices = (foot.iter().chain([&peak]))
+        .map(|&point| BrepVertex {
+            point,
+            tolerance: 1e-7,
+        })
+        .collect();
+    let straight = |start: usize, end: usize| {
+        let (p, q) = (foot[start], *foot.get(end).unwrap_or(&peak));
+        let d: [f64; 3] = std::array::from_fn(|i| q[i] - p[i]);
+        let length = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+        BrepEdge {
+            curve: Some(BrepCurve::Line {
+                origin: p,
+                dir: d.map(|v| v / length),
+            }),
+            range: [0.0, length],
+            start,
+            end,
+            tolerance: 1e-7,
+        }
+    };
+    let mut edges: Vec<BrepEdge> = (0..4).map(|i| straight(i, (i + 1) % 4)).collect();
+    edges.push(straight(0, 4));
+    edges.push(BrepEdge {
+        curve: None,
+        range: [0.0, 40.0],
+        start: 4,
+        end: 4,
+        tolerance: 1e-7,
+    });
+    // The surface's parameters run as the edges do: along v as long as the seam, along u as the foot.
+    let up = edges[4].range[1];
+    let coedge = |edge: usize, reversed: bool, origin: [f64; 2], dir: [f64; 2]| BrepCoedge {
+        edge,
+        reversed,
+        pcurve: Some(BrepPcurve {
+            curve: BrepCurve2d::Line { origin, dir },
+            range: edges[edge].range,
+        }),
+    };
+    // Once round the foot and once round the tip, joined by the seam where it is there.
+    let mut foot_loop: Vec<BrepCoedge> = (0..4)
+        .map(|i| coedge(i, false, [10.0 * i as f64, 0.0], [1.0, 0.0]))
+        .collect();
+    let mut tip_loop: Vec<BrepCoedge> = (tip.then(|| coedge(5, true, [0.0, up], [1.0, 0.0])))
+        .into_iter()
+        .collect();
+    if seam {
+        foot_loop.push(coedge(4, false, [40.0, 0.0], [0.0, 1.0]));
+        foot_loop.append(&mut tip_loop);
+        foot_loop.push(coedge(4, true, [0.0, 0.0], [0.0, 1.0]));
+    }
+    let slopes = [foot_loop, tip_loop];
+    let below = (0..4).rev().map(|i| BrepCoedge {
+        edge: i,
+        reversed: true,
+        pcurve: None,
+    });
+    let face = |surface: BrepSurface, loops: &[Vec<BrepCoedge>]| BrepFace {
+        surface,
+        reversed: false,
+        loops: (loops.iter().filter(|l| !l.is_empty()))
+            .map(|l| BrepLoop { coedges: l.clone() })
+            .collect(),
+        tolerance: 1e-7,
+    };
+    let slope = BSplineSurface {
+        u_degree: 1,
+        v_degree: 1,
+        nu: 5,
+        nv: 2,
+        poles: (0..5).flat_map(|i| [foot[i % 4], peak]).collect(),
+        weights: None,
+        u_knots: (0..5).map(|i| 10.0 * i as f64).collect(),
+        u_mults: vec![2, 1, 1, 1, 2],
+        v_knots: vec![0.0, up],
+        v_mults: vec![2, 2],
+        u_periodic: false,
+        v_periodic: false,
+    };
+    let floor = BrepFrame {
+        origin: [0.0; 3],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, -1.0, 0.0],
+        z: [0.0, 0.0, -1.0],
+    };
+    let desc = BrepDesc {
+        vertices,
+        edges,
+        faces: vec![
+            face(BrepSurface::BSpline(slope), &slopes),
+            face(BrepSurface::Plane { frame: floor }, &[below.collect()]),
+        ],
+        shells: vec![BrepShell {
+            faces: vec![0, 1],
+            closed: true,
+        }],
+        solids: vec![BrepSolid { shells: vec![0] }],
+        loose_faces: vec![],
+    };
+    b.brep_rebuild(&desc).expect("rebuild")
+}
+
+// Value: protects=a face whose boundary lacks an edge is either measured right or said not to be known; fails_when=what the boundary's ends leave open is passed over in silence (a cone without the edge at its tip lost its whole slope, 260 of 360 mm^2 here, "known to 1e-13"), or the line at the tip is added where that edge is there; why_new=every face measured before had all its edges; seam=OcctBackend::brep_rebuild (no import and no boolean was found that leaves such an edge out); no_claim=a missing hole.
+#[test]
+fn a_boundary_without_an_edge_is_measured_right_or_not_known() {
+    let mut b = OcctBackend::new();
+    // Four slopes of 10 x 13 / 2 and the foot; 10 x 10 x 12 / 3.
+    let (area, volume) = (360.0, 400.0);
+    for (tip, seam) in [(true, true), (false, true), (true, false), (false, false)] {
+        let h = pyramid(&mut b, tip, seam);
+        let what = format!("tip {tip}, seam {seam}");
+        let volume_error = b.volume_error(h).expect("volume error");
+        let s = b.survey(h).expect("survey");
+        if seam {
+            assert!(s.area_error < 1e-9 && volume_error < 1e-9, "{what}: {s:?}");
+        }
+        assert!(
+            (s.area - area).abs() <= s.area_error + 1e-9,
+            "{what}: {s:?}"
+        );
+        let got = b.volume(h).expect("volume");
+        assert!((got - volume).abs() <= volume_error + 1e-9, "{what}: {got}");
+    }
+}
+
 // Value: protects=a mesh wound inside out has the centroid and the (positive) moments of its box, like its volume; fails_when=the sign of the volume is dropped and that of the moments is not (they read negative, the largest first); why_new=the volume alone was made positive; seam=none; no_claim=a body of which one part is inside out.
 #[test]
 fn an_inside_out_body_has_the_moments_of_the_body() {

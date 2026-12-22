@@ -98,6 +98,28 @@ fn a_region_on_a_spline_wall_has_its_closed_form_area() {
     }
 }
 
+/// `offset_spline_wall.step`: a sheet, 10 mm high, extruded from the OFFSET (2 mm inwards) of a closed
+/// spline of 20 spans (radius 20 +- 3 mm, five waves). It is 129.10778254107 mm long: the length of
+/// the spline, summed span by span, less 2 pi x 2 mm.
+// Value: protects=the wall extruded from an offset curve, which an imported STEP can bring, has its exact area, for a FEM region as for a selected face; fails_when=its spans are not found (the kernel tells one for the whole wall, so that its area is only known to 1.1e-4 of itself and the region is an error, W0804); why_new=the wall above is a spline itself, whose spans the kernel tells; seam=none; no_claim=a wall REVOLVED from such a curve (no STEP file here has one).
+#[test]
+fn a_region_on_a_wall_of_an_offset_curve_has_its_area() {
+    let mut b = OcctBackend::new();
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/offset_spline_wall.step"
+    );
+    let (wall, _) = b.import_step(Path::new(file)).expect("import");
+    let length = 129.10778254107;
+    let slab = block(&mut b, [-30.0, -30.0, 2.0], [30.0, 30.0, 7.0]);
+    let (area, _) = b.region_overlap(wall, slab).expect("overlap");
+    close(area, 5.0 * length, 1e-9, "the region");
+    let all = block(&mut b, [-30.0, -30.0, -1.0], [30.0, 30.0, 11.0]);
+    let faces = b.faces_in_region(wall, all).expect("faces");
+    assert_eq!(faces.len(), 1);
+    close(faces[0].area, 10.0 * length, 1e-9, "the wall");
+}
+
 /// A ring of section O10 about a radius of 20, cut flat at x = 14, inside its hole: two lenses,
 /// each in one curve of 23 spline spans.
 fn cut_ring(b: &mut OcctBackend) -> Handle {

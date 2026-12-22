@@ -18,6 +18,13 @@
 // well), about as long as it on the STEP file of a printed machine, and twice as long on imported
 // M5 threads.
 //
+// A volume's integrand never has a kink inside a piece. An area's has one where the normal of the
+// surface turns over between two knots: on a torus that crosses itself, for one, whose area can be
+// 2e-5 of itself off with an error of 1e-12 mm^2, since the kink lies between the nodes of both
+// rules. No face of a valid solid crosses itself. Where the normal only nearly vanishes (walls on
+// ellipses 400 to 2000 times as long as they are wide) the area can be off by 100 times its error,
+// but was within 1e-6 of itself wherever that error was (1500 walls).
+//
 // The faces of a solid meet at their edges only to within a tolerance, and the flux through a
 // surface with gaps depends on the point it is taken about: by 0.15 mm^3 on a rail along a curved
 // path, as soon as that point was the middle of the rail and a part beside it. So the gap between
@@ -45,6 +52,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include <Adaptor3d_Curve.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
@@ -56,6 +64,7 @@
 #include <Geom_Surface.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Precision.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -187,6 +196,8 @@ Terms<T> triangle(const About& about, const gp_Pnt& p, const gp_Pnt& q, const gp
   }
 }
 
+// The error of what is not known.
+constexpr double UNKNOWN = std::numeric_limits<double>::infinity();
 // Two rules that agree to this part of the integrand's size agree.
 constexpr double AGREE = 1e-11;
 // The same for the integral of the normal, which only has to show a surface that is open.
@@ -267,6 +278,7 @@ class FaceIntegral {
       if (!from.IsNull() && !to.IsNull()) {
         corners.ChangeFromKey(from).starts.push_back(start);
         corners.ChangeFromKey(to).stops.push_back(stop);
+        corners.ChangeFromKey(to).pole |= BRep_Tool::Degenerated(edge);
       }
     }
     for (Standard_Integer i = 1; i <= corners.Extent(); ++i) {
@@ -277,9 +289,11 @@ class FaceIntegral {
   }
 
  private:
-  // Where the boundary curves that end at a vertex stop, and those from it start.
+  // Where the boundary curves that end at a vertex stop, and those from it start; and whether an
+  // edge without length is one of them, which lies at a pole of the surface.
   struct Corner {
     std::vector<gp_Pnt2d> starts, stops;
+    bool pole = false;
   };
   // (Its order reaches the sum as rounding only, and is the order of the edges.)
   using Corners = NCollection_IndexedDataMap<TopoDS_Shape, Corner, TopTools_ShapeMapHasher>;
@@ -294,6 +308,17 @@ class FaceIntegral {
   double turn() const { return v_inside_ ? -1.0 : 1.0; }
 
   std::vector<double> knots(bool u) const {
+    if (surface_.GetType() == (u ? GeomAbs_SurfaceOfExtrusion : GeomAbs_SurfaceOfRevolution)) {
+      // The surface has the spans of the curve it is swept from, but only tells those of a spline,
+      // not those of an offset from one: so the curve is asked.
+      const double first = u ? surface_.FirstUParameter() : surface_.FirstVParameter();
+      const double last = u ? surface_.LastUParameter() : surface_.LastVParameter();
+      const Handle(Adaptor3d_Curve) from =
+          surface_.BasisCurve()->Trim(first, last, Precision::PConfusion());
+      TColStd_Array1OfReal t(1, 1 + from->NbIntervals(GeomAbs_CN));
+      from->Intervals(t, GeomAbs_CN);
+      return std::vector<double>(t.begin(), t.end());
+    }
     TColStd_Array1OfReal t(1, 1 + (u ? surface_.NbUIntervals(GeomAbs_CN)
                                      : surface_.NbVIntervals(GeomAbs_CN)));
     if (u) {
@@ -506,6 +531,17 @@ class FaceIntegral {
     });
   }
 
+  // Whether the surface is one point all the way from `a` to `b`, like at the tip of a cone.
+  bool at_a_pole(const gp_Pnt2d& a, const gp_Pnt2d& b) const {
+    for (const double part : {0.2, 0.5, 0.7}) {
+      const gp_Pnt2d between(a.XY() + part * (b.XY() - a.XY()));
+      if (on_surface(between).Distance(on_surface(a)) > Precision::Confusion()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   // How far apart two points of the boundary at one vertex are, in parts of the surface's
   // parameters; infinite where they are a turn of a closed surface apart: a boundary once round a
   // cylinder stops there from its start, and that is no jump.
@@ -540,7 +576,10 @@ class FaceIntegral {
       std::size_t from = 0, to = 0;
       for (std::size_t i = 0; i < at.stops.size(); ++i) {
         for (std::size_t j = 0; j < at.starts.size(); ++j) {
-          const double far = apart(at.stops[i], at.starts[j]);
+          double far = apart(at.stops[i], at.starts[j]);
+          if (!std::isfinite(far) && !at.pole && at_a_pole(at.stops[i], at.starts[j])) {
+            far = 1.0;  // the edge that should lie there is missing
+          }
           if (far < least) {
             least = far;
             from = i;
@@ -569,6 +608,11 @@ class FaceIntegral {
       if (about_.volume) {
         out.add(fan(line, ends, v));
       }
+    }
+    // What is left is a turn apart, without the seam that would close the boundary, or has nothing
+    // to go to at all. What the missing edge adds is not known.
+    if (!at.starts.empty() || !at.stops.empty()) {
+      out.error.fill(UNKNOWN);
     }
     return out;
   }
@@ -660,8 +704,6 @@ std::vector<Part<T>> parts(const TopoDS_Shape& s, bool volume) {
   }
   return out;
 }
-
-constexpr double UNKNOWN = std::numeric_limits<double>::infinity();
 
 // The kernel's fixed rule, which does not say how far it is off.
 GProp_GProps by_fixed_rule(const TopoDS_Shape& s, bool volume) {

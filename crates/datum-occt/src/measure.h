@@ -22,7 +22,8 @@ struct Integral {
 // kernel does.
 Integral volume_integral(const TopoDS_Shape& s);
 
-// The area (mm^2) of the faces of `s`, like `volume_integral`.
+// The area (mm^2) of the faces of `s`, like `volume_integral`. Not known where the boundary of a face
+// lacks an edge.
 Integral area_integral(const TopoDS_Shape& s);
 
 // A volume (mm^3) or an area (mm^2), its centre of mass, and its inertia about there at unit density
