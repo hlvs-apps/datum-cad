@@ -444,7 +444,7 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
   src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_mesh.cpp `display_mesh` (triangles by face ordinal + exact face / edge facts, meshed on a private copy so an export's bytes never change), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
-  src/measure.cpp            every volume and area: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree), with a bound on the error; volume(), surface_area(), common_volume() and the check of every boolean read it
+  src/measure.cpp            every volume and area: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), common_volume() and the check of every boolean read it
   src/shared_meshes.rs       the process-wide collision-mesh share: each meshing built once per process, keyed by every input (exact shape bytes, deflection, acceptance bound); measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
   tests/                     discharge, export, optimize, assembly, structural (FEM), viewer (viewer.rs) and face origin (face_origins.rs) tests
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)
@@ -813,7 +813,9 @@ not a fold of binary fuses — folding re-intersected the growing body (every th
 every earlier operand) against each later one. The faces and the volume of every result are
 compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.cpp`), none is
 re-done. The volumes are integrated from knot to knot (`src/measure.cpp`): OCCT's fixed-order rule was
-up to 300 mm³ off on a banked rail, against the 1e-6 of the operands the check allows. A
+up to 300 mm³ off on a banked rail, against the 1e-6 of the operands the check allows. They are
+those of a CLOSED surface: faces meet only to within their edges' tolerances, and the flux through the
+faces alone changed by twice that bound when a part beside a curved rail moved. A
 boolean is only as right as its operands' declared TOLERANCES, so every builder whose faces
 approximate the exact shape must declare that error. `BRepOffsetAPI_MakePipeShell` (every
 `sweep`) builds B-spline faces up to ~3e-5 mm off the exact sweep but leaves them at 1e-7;

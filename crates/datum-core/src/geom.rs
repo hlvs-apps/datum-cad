@@ -2503,8 +2503,9 @@ pub trait GeometryBackend {
     /// density`), so it can search a design param for the lightest / least-material
     /// feasible value.
     ///
-    /// The OCCT backend integrates it over the exact faces, from knot to knot (the shim's
-    /// `measure.cpp`, like [`GeometryBackend::common_volume`]). A backend that cannot measure
+    /// The OCCT backend integrates it over the exact faces, from knot to knot, and closes the
+    /// gaps they leave at their edges (the shim's `measure.cpp`, like
+    /// [`GeometryBackend::common_volume`]). A backend that cannot measure
     /// (the dependency-free [`StubBackend`]) returns an `Err`, which the optimizer must
     /// treat as the mass being UNAVAILABLE / indeterminate — never a fabricated
     /// number. The returned value is guaranteed finite and non-negative.

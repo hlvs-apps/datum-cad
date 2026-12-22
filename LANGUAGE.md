@@ -536,7 +536,9 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   closed surface inside another, such as a cavity) makes `interference` / `clearance` wherever it
   meets another body INDETERMINATE (exit `3`), never a pass.
 - **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
-  untouched and the *result* of the boolean is your own editable solid.
+  untouched and the *result* of the boolean is your own editable solid. An STL is a surface without a
+  solid: a `cut` or `intersect` that meets it leaves the surface open, which is `E0417`. Bring a
+  part you want to cut as STEP.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
   graph, never x/y/z.
 - **Reference-against-able** — its mating feature can be named (`.mate_*`, §8.3) so a pocket and
