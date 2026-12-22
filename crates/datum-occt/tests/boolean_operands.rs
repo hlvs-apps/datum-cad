@@ -477,6 +477,34 @@ fn a_curved_rail_fuses_with_a_part_wherever_it_stands() {
     close(sum, b.volume(rail).unwrap(), 1e-7, "the halves");
 }
 
+// Value: protects=a wall flush with the sides of a bent track is fused to it, and weighs what the track, the wall and what they share say; fails_when=a corner of a face whose edges end apart by the vertex's own tolerance (0.034 mm here, on a face 0.029 mm wide: the wall's side only just touches the curved one) is left open, the volume is 1.3 mm^3 off, known to 4 mm^3, and a right solid is refused; why_new=every solid measured before had corners good to a micron; seam=none
+#[test]
+fn a_wall_flush_with_a_bent_track_is_fused_to_it() {
+    const TRACK: &str = "fn bend() -> Path {
+    return segment_path((0mm, 0mm, 0mm), 0deg, [path_turn(40mm, 90deg)]);
+}
+fn track() -> Solid {
+    let slot = polygon_profile([(-1.7mm, 0mm), (1.7mm, 0mm), (1.7mm, 6mm), (-1.7mm, 6mm)]);
+    return cut(sweep(rect_profile(14mm, 8mm), bend()),
+        fuse(sweep(circle_profile(4.5mm), bend()), sweep(slot, bend())));
+}
+fn wall(at: Length) -> Solid {
+    return on_path(move(box(14mm, 14mm, 2mm), -7mm, -4mm, -1mm), bend(), at);
+}";
+    for at in ["3mm", "31mm", "58mm"] {
+        let mut b = backend();
+        let [track, wall, shared] = ["track()", "wall(AT)", "intersect(track(), wall(AT))"]
+            .map(|part| build(&mut b, TRACK, &part.replace("AT", at)));
+        let want = b.volume(track).unwrap() + b.volume(wall).unwrap() - b.volume(shared).unwrap();
+        for (p, q) in [(track, wall), (wall, track)] {
+            let both = b.fuse(p, q).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            close(b.volume(both).unwrap(), want, 1e-6, at);
+            let off = b.volume_error(both).unwrap();
+            assert!(off < 1e-6 * want, "{at}: known to {off} mm^3");
+        }
+    }
+}
+
 // Value: protects=a large group (a banked rail and 60 threads) weighs the sum of its parts, with an error as small as theirs; fails_when=the points a measure may take are counted over the whole shape, so that the group is left to a rule of the kernel that is off on the rail and takes minutes on others (a fuse with 24 imported M5 threads did not end in 10 minutes); why_new=the groups measured elsewhere are small; seam=OcctBackend::volume_error; no_claim=a single face too dense to refine (its error says so).
 #[test]
 fn a_large_group_weighs_the_sum_of_its_parts() {
