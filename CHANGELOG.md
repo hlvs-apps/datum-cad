@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.33.1.0] - 2026-12-22
+
+### Fixed
+
+- **A carriage is now held everywhere on its way, not only at the checked places.** `datum assembly`
+  looked every 25 mm at whether the guide of a `rail_along` carriage holds it sideways. An
+  opening between two of those places went unnoticed, and the machine passed although the
+  carriage falls out there. The guide is now followed all the way. An opening the carriage fits
+  through leaves the claim INDETERMINATE and the report names an `s` inside it; a screw hole, a
+  joint or a gap that one of its two pins has already passed does no harm.
+- A track or carriage made of several solids (an imported STEP file, a moved `union`) is read as the
+  material it is, also where the solids overlap or touch.
+
+### Changed
+
+- A design that passed only because nobody looked between two places can now read INDETERMINATE
+  (exit `3`). Close the opening named in the report, or give the carriage a second pin that is
+  still held while the first one crosses.
+
 ## [0.33.0.0] - 2026-12-22
 
 ### Added
