@@ -3447,14 +3447,13 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   holds the carriage; a stop met beyond it, before the carriage is clear of its guide, is
   INDETERMINATE; nothing in the way at all is still a slide-off. A part that can slide off
   is LOOSE (`E0366`). A `rail_along` carriage must be stopped before it RUNS OFF either end of
-  its path: driven on from the end of its range along the path (and past its end, straight on),
-  it — with what is rigidly fixed to it — must run into its track's rigid body while its frame
-  is still on the path (the run certified like the motion sweep; a stop met only past the end
-  is INDETERMINATE, none is `E0366`); a closed path has no end, so no stop is needed there,
+  its path: driven on from the end of its range along the path (and past its end, straight on,
+  until its box is clear of the track's rigid body), it — with what is rigidly fixed to it — must
+  run into that body while its frame is still on the path (the run certified like the motion
+  sweep; a stop met only past the end is INDETERMINATE, none is `E0366`); a closed path has no end, so no stop is needed there,
   but nothing stops the carriage at its range's ends either: it may travel the whole loop, so
-  the capture below is required over one whole lap (from the range's start). A `rail_along` whose carriage
-  holds without its track (the track travels over a fixed carriage) is not proven against
-  running off: INDETERMINATE. And it must be CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
+  the capture below is required over one whole lap (from the range's start). And it must be
+  CAPTURED in its guide across the path on the way — its tenon held in the groove's section, the
   same certificate a `rail`'s groove gets, at stations every 25 mm of its range and on to each
   stop, each in the path frame's section and in the sections through the carriage's material on
   the frame's `+Z` line (short pins either side of the frame). On a split guide the members
@@ -3464,6 +3463,13 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   INDETERMINATE. These are section tests at measured stations: between two stations of one guide
   part the capture is not measured, so an opening in the guide shorter than the station spacing is
   not seen (collisions there are still certified by the motion sweep below).
+  Where the carriage holds without its track (it is fixed to the base and the TRACK travels over it),
+  it is the track that must not run off, and it gets the same proof: the same run and the same
+  capture, as the track sees them, from the end of the range until the two rigid bodies are clear of
+  each other. Its stops are what the carriage's rigid body puts in its way, the base the carriage is
+  fixed to included, and a track moving one way brings its carriage to the path's other end. It
+  hangs on that carriage alone, so it is retained only where the carriage is: over one whose own
+  retention is not proven it is INDETERMINATE.
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),
@@ -3471,9 +3477,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
   rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its
-  contacts and samples are reported as `s`. Along a closed path the samples start at most 1/16 of
-  a lap apart (positions whole laps apart are the same pose); a range too many laps long for that
-  within 400 samples is INDETERMINATE.
+  contacts and samples are reported as `s`. The samples start at most 45° of the path's turning
+  apart (every bend and bank on the way added up): a path that turns further can bring the
+  carriage back to one pose between two samples — whole laps of a loop, or an open path that
+  traces one circle again and again. A range that turns too often for that within 400 samples is
+  INDETERMINATE.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
   carriage whose only connector left is its `rail_along` (what it carries is out first) is
@@ -3481,10 +3489,17 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   along the end tangent, until it is free — its box clear of every other part still in (a guide
   that runs on past the path's end holds it until then); a run whose free end cannot be shown is
   INDETERMINATE, never threaded — certified against every part still in
-  like a motion sweep (refined samples, every interval certified). The instructions read
+  like a motion sweep (refined samples, every interval certified). A part in the way while the
+  carriage's frame is still on the path closes that end; one met only past the path's end blocks
+  the straight run on, not every way out (a guide may end in a loading pocket): INDETERMINATE,
+  not `E0737`. The instructions read
   "Thread `carriage` onto its guide on `track` …, in at the start of its path (s = 0mm) and along
-  the path to its seat at s = …": an end stop that closes that end goes in after it. A closed path
-  has no end: its carriage is never threaded.
+  the path to its seat at s = …": an end stop that closes that end goes in after it. A track whose
+  only connector left is the `rail_along` to a carriage still in leaves the same way, off its
+  carriage: "Thread `track` over `carriage` as its track …, the start of its path (s = 0mm) first,
+  until `carriage` is at its seat at s = …". While one is threaded the other parts stand still (but
+  for a pinion its rack turns), also those whose holder is out already. A closed path has no end:
+  its carriage is never threaded, nor its track.
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing

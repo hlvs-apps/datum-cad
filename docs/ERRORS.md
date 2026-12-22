@@ -852,6 +852,9 @@ member that is ground or anchored to ground WITHOUT the part (never the pocket's
 must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
 The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
 is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
+A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end)
+holds nothing, but does not leave the nested part loose either: that claim is `INDETERMINATE`,
+naming the part, until the other one is decided.
 
 Likewise a `pivot` / `slide` / `rail` does not hold its parts along the axis: each part on it — the
 hub / carriage, and equally a part that carries the PIN turning in a bore of the base or of a part
@@ -864,18 +867,23 @@ off its pin / guide`).
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
 its range it — with what is rigidly fixed to it — is driven on along the path (and past its end,
-straight on; certified like the motion sweep) until something of its track's rigid body is in the
-way; a stop met while its frame is still on the path holds it, one met
-only past the path's end is `INDETERMINATE`, none at all is this error (``part #1 can run off the
-end of its path: its `rail_along` on part #0 leaves it free to travel on along …``; the `LOOSE:` line
+straight on, until its box is clear of its track's rigid body; certified like the motion sweep)
+until something of that body is in the way; a stop met while its frame is still on the path holds
+it, one met only past the path's end (a guide that carries on past the path to a wall further
+out) is `INDETERMINATE`, none at all is this error (``part #1 can run off the
+end of its path: its `rail_along` with part #0 leaves it free to travel on along …``; the `LOOSE:` line
 reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path
 (exact rays in the path frame's sections — through the frame and through the carriage's material
 on the frame's +Z line — every 25 mm of the range and on to the stop): a station without that
 certificate leaves the claim `INDETERMINATE` (between two stations of one guide part the capture is
 not measured). A closed path has no end, so it needs no stop, but nothing stops it at its range's
-ends either, so its capture is shown over one whole lap of the loop. A track that travels over a carriage holding without it
-is not proven (`INDETERMINATE`): ground the track and let the carriage travel. **Fix:** an
-end wall or a stop on the track, mounted after the carriage is threaded in.
+ends either, so its capture is shown over one whole lap of the loop. A TRACK that travels over a
+carriage holding without it (fixed to the base) owes the same: it runs off its carriage where nothing
+of the carriage's rigid body — the base it is fixed to included — is in its way before the
+carriage's frame leaves the path (``nothing stops it from running off its carriage this way …``, the
+direction the track's own). It is retained only where that carriage is: stopped and captured on one
+that is not proven held itself, it is `INDETERMINATE`. **Fix:** an end wall or a stop on the track,
+mounted after the two are threaded together.
 
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
 measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
@@ -1522,9 +1530,11 @@ part thick enough around it.
 
 #### E0773 — bad mechanism-joint range or pose (eval)
 `pivot` / `slide` / `rail` / `rail_along` / `rest` / `flexure_joint` got the wrong arity (a `rail_along` with the wrong arity is `E0525`), a range with `lo ≥ hi`, a pivot range
-over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
-does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
-around the pose, or the pose as `at`.
+over one turn, a pose `at` outside its range, a number of the wrong dimension, a range that
+does not hold the modeled pose (coordinate 0) while no `at` is given, or a `rail_along` pose so
+many laps round its closed path that the rounded arc length puts the carriage more than 0.001 mm
+from where it is modeled. **Fix:** give `lo < hi` around the pose, or the pose as `at`; count a
+loop's range from a lap near the path's start.
 
 #### E0774 — a bore is not larger than its pin / guide (eval)
 The hub / carriage interface's diameter (its signature's `d`, else its locator cylinder) is not

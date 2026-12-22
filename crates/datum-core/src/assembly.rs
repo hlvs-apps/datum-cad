@@ -2039,7 +2039,9 @@ pub enum ClaimKind {
     /// Running OFF THE END of its path: a `rail_along` carriage travelling past its range
     /// (`axis` the world tangent at its pose, the sense of travel: `+` toward `hi`) must
     /// be stopped by its track's body before it leaves the path, and held in its guide
-    /// (captured across the path) on the way ([`crate::retention`]).
+    /// (captured across the path) on the way ([`crate::retention`]). Made by the TRACK when it
+    /// travels over a carriage that holds without it: `axis` is then the way the track moves,
+    /// so its carriage comes to the path's other end.
     Travel,
 }
 
@@ -2514,13 +2516,21 @@ fn located_dof_held(
         if matches!(conn.kind, ConnectorKind::PathRail { .. })
             && (*member_is_b || !bore_side_proves())
         {
-            let z = w.z_axis();
+            // (The way either moves is the tangent where the carriage IS: the track's own frame
+            // is the path's at the modeled pose, which an `at` leaves.)
+            let at = if *member_is_b {
+                Some(*w)
+            } else {
+                world_interface_frame(design, graph, solved, conn.b, *partner)
+            }
+            .unwrap_or(*w);
+            let z = at.z_axis();
             for axis in [z, [-z[0], -z[1], -z[2]]] {
                 mandatory.push(RetentionClaim {
                     connector: *ci,
                     kind: ClaimKind::Travel,
                     axis,
-                    point: w.trans,
+                    point: at.trans,
                     partner: *partner,
                 });
             }

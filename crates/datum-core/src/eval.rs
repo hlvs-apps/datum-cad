@@ -12302,6 +12302,35 @@ impl<'a> Evaluator<'a> {
                     break;
                 }
             }
+            // So many laps out that an arc length there no longer says where on the lap it is:
+            // the frame at the home would not be the one the carriage sits on.
+            let before = rail.work();
+            let there = rail.frame(h).ok();
+            self.charge_rail_work(&rail, before, span)?;
+            let off = there
+                .map(|f| frame_transform(&f))
+                .map_or(f64::INFINITY, |f| {
+                    (0..3)
+                        .map(|k| (f.trans[k] - home_frame.trans[k]).powi(2))
+                        .sum::<f64>()
+                        .sqrt()
+                });
+            if off > ON_PATH_MM {
+                self.fatal(
+                    format!(
+                        "the pose s = {h:e}mm of `rail_along` lies too many laps of its closed path \
+                         ({}mm a lap) out: arc lengths that long are rounded, so the carriage would \
+                         stand {off:.4}mm from where it is modeled (s = {}mm on the first lap). \
+                         Count the range from a lap near the path's start: positions whole laps \
+                         apart are the same",
+                        fmt_mm(len),
+                        fmt_mm(home)
+                    ),
+                    exprs[3].span().merge(exprs[4].span()),
+                    "E0773",
+                );
+                return Err(Abort);
+            }
             home = h;
         }
         match at {
