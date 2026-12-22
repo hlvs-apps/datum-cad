@@ -2767,11 +2767,14 @@ fn capped(p: Probe, reach: f64) -> Probe {
 /// B-rep tolerance (the boxes already include those) the clip's boolean could join it by.
 const LOOSE_MARGIN_MM: f64 = 0.1;
 
+/// The most (mm) of a pair's slack between samples its clip box covers ([`clip_box`]).
+const CLIP_SLACK_MM: f64 = 10.0;
+
 /// The box pair `t`'s kernel probes clip its still body to — the moving body's swept box
-/// grown by 1 mm plus its slack between samples (at most 10 mm) — and whether that clip is
+/// grown by 1 mm plus its slack between samples (at most [`CLIP_SLACK_MM`]) — and whether that clip is
 /// cut at all (the still body's box more than twice its volume).
 fn clip_box(t: &PairTask) -> (BBox, bool) {
-    let m = 1.0 + t.slack.min(10.0);
+    let m = 1.0 + t.slack.min(CLIP_SLACK_MM);
     let col = BBox {
         min: std::array::from_fn(|k| t.swept.min[k] - m),
         max: std::array::from_fn(|k| t.swept.max[k] + m),
@@ -3114,17 +3117,20 @@ fn resolve_pair<B: GeometryBackend>(
         windows: if worth || solids_only {
             Vec::new()
         } else {
-            sweep_windows(t, 1.0 + t.slack.min(10.0))
+            sweep_windows(t, 1.0 + t.slack.min(CLIP_SLACK_MM))
         },
     };
     if worth && (judged.is_none() || solids_only) {
         match clip_still(backend, t.s, &col) {
             Some((c, empty)) => {
-                if empty {
+                if !empty {
+                    kernel.clip = Some((c, col));
+                } else if t.slack <= CLIP_SLACK_MM {
                     let _ = backend.arena_truncate(mark);
                     return Resolved::Done(result); // nothing of the still body where the other one moves
                 }
-                kernel.clip = Some((c, col));
+                // (Empty, but between two samples the other one may leave the box: the whole
+                // body is measured.)
             }
             None => {
                 (mesh, judged) = (None, None);
@@ -5274,7 +5280,7 @@ fn main() {
         assert!(pair_meshes(&mut b, &t).is_none());
     }
 
-    // Value: protects=a pair judged on a solids-only still mesh runs otherwise exactly as without meshes: its clip cut up front, the whole pair measured by the kernel on the WHOLE body when the clip cannot be cut (as without meshes, never on the meshes), passed when nothing of the still body is left in the clip, the samples the meshes leave measured against the clip; fails_when=a failed clip leaves the meshes judging the samples (the kernel would have measured the whole body, sheets and all: INDETERMINATE becomes PASS), or an empty clip is judged on the meshes instead of passed as without them; why_new=no pair had a mesh standing for its clip alone; seam=resolve_pair; no_claim=the kernel's clip (OCCT).
+    // Value: protects=a pair judged on a solids-only still mesh runs otherwise exactly as without meshes: its clip cut up front, the whole pair measured by the kernel on the WHOLE body when the clip cannot be cut (as without meshes, never on the meshes), passed when nothing of the still body is left in the clip the cube stays in, the samples the meshes leave measured against the clip; fails_when=an empty clip passes a pair whose moving body may leave it between two samples, a failed clip leaves the meshes judging the samples (the kernel would have measured the whole body, sheets and all: INDETERMINATE becomes PASS), or an empty clip is judged on the meshes instead of passed as without them; why_new=no pair had a mesh standing for its clip alone; seam=resolve_pair; no_claim=the kernel's clip (OCCT).
     #[test]
     fn a_solids_only_pair_runs_as_without_meshes_but_for_the_samples_inside_its_clip() {
         // The cube 0.5 mm over the slab at driver 0, rising 1 mm per unit of the driver.
@@ -5297,13 +5303,14 @@ fn main() {
         };
         let far = bbox([30.0; 3], [40.0; 3]);
         // `meshed`: on the solids' mesh, else as without meshes.
-        let run = |meshed: bool, configure: &dyn Fn(&mut LooseStill)| {
+        let run = |meshed: bool, slack: f64, configure: &dyn Fn(&mut LooseStill)| {
             let mut b = LooseStill::new(far);
             configure(&mut b);
             // 0.5 mm over the slab (inside the clip box), then 1.5 mm (out of it: the
             // kernel's, the whole body), the midpoint 1 mm (on its face: the whole body).
             let at = |z: f64| Some(Transform::translation(0.0, 0.0, z));
-            let t = b.task(vec![at(0.5), at(1.5)]);
+            let mut t = b.task(vec![at(0.5), at(1.5)]);
+            t.slack = slack;
             let m = meshed.then(|| pair_meshes(&mut b, &t).expect("the solids' mesh"));
             let judged = m.as_ref().map(|m| mesh_samples(&t, m));
             let mut pose_at = |q: f64| Some(place(q));
@@ -5316,9 +5323,9 @@ fn main() {
         // The clip is cut up front; the meshes decide the sample inside it, the kernel the
         // others — against the whole body, exactly as without meshes; without meshes the
         // sample inside is measured against the clip.
-        let (p, probed, clip) = run(true, &|_| {});
+        let (p, probed, clip) = run(true, 0.0, &|_| {});
         let clip = clip.expect("the clip was cut");
-        let (q, probed_old, _) = run(false, &|_| {});
+        let (q, probed_old, _) = run(false, 0.0, &|_| {});
         assert!(
             !probed.is_empty() && !probed.contains(&clip),
             "{p:?} {probed:?}"
@@ -5335,19 +5342,26 @@ fn main() {
         // The clip cannot be cut: exactly the pair without meshes (the whole body for every
         // sample), never the meshes.
         let fails = |b: &mut LooseStill| b.clip_fails = true;
-        let (p, probed, clip) = run(true, &fails);
-        let (q, probed_old, _) = run(false, &fails);
+        let (p, probed, clip) = run(true, 0.0, &fails);
+        let (q, probed_old, _) = run(false, 0.0, &fails);
         assert!(clip.is_none());
         assert_eq!(fmt(&p), fmt(&q));
         assert_eq!(probed, probed_old);
         assert!(probed.len() >= 2, "{probed:?}");
         // Nothing of the still body in the clip: passed, as without meshes, nothing probed.
         let empty = |b: &mut LooseStill| b.empty = true;
-        let (p, probed, _) = run(true, &empty);
-        let (q, probed_old, _) = run(false, &empty);
+        let (p, probed, _) = run(true, 0.0, &empty);
+        let (q, probed_old, _) = run(false, 0.0, &empty);
         assert_eq!(fmt(&p), fmt(&q));
         assert!(probed.is_empty() && probed_old.is_empty());
         assert_eq!(p.status, Status::Pass);
+        // But not where the cube may leave the clip box between two samples (its slack further
+        // than the box's margin reaches): it is measured, by the kernel against the whole body.
+        let (p, _, _) = run(true, 25.0, &empty);
+        assert_eq!(p.min_separation, Some(0.5), "{p:?}");
+        let (p, probed, clip) = run(false, 25.0, &empty);
+        assert!(!probed.is_empty(), "{p:?}");
+        assert!(probed.iter().all(|h| Some(*h) != clip), "{p:?} {probed:?}");
     }
 
     /// The stub with a kernel that finds every pair in contact (separation 0) and reports
