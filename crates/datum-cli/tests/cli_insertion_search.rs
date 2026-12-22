@@ -19,8 +19,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+#[macro_use]
+mod in_parts;
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -340,49 +342,32 @@ fn first_difference(a: &str, b: &str) -> String {
 
 /// Run every case under both searches (in parallel, each run its own process) and
 /// return the mismatches.
-fn compare_all(cases: &[PathBuf]) -> Vec<String> {
-    let next = AtomicUsize::new(0);
-    let failures = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 12);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(path) = cases.get(i) else { break };
-                let (pc, po, pe, pt) = assemble(path, false);
-                let (ec, eo, ee, et) = assemble(path, true);
-                eprintln!(
-                    "insertion search {}: exit {pc:?}, pruned {pt:?}, exhaustive {et:?}",
-                    path.display()
-                );
-                let mut f = Vec::new();
-                if pc != ec {
-                    f.push(format!("exit code {pc:?} vs {ec:?}"));
-                }
-                if po != eo {
-                    f.push(format!("stdout differs: {}", first_difference(&po, &eo)));
-                }
-                if pe != ee {
-                    f.push(format!("stderr differs: {}", first_difference(&pe, &ee)));
-                }
-                if !f.is_empty() {
-                    failures
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(format!("{}: {}", path.display(), f.join("; ")));
-                }
-            });
-        }
-    });
-    let mut failures = failures.into_inner().unwrap_or_else(|e| e.into_inner());
-    failures.sort();
-    failures
+fn compare(path: &Path) -> Vec<String> {
+    let (pc, po, pe, pt) = assemble(path, false);
+    let (ec, eo, ee, et) = assemble(path, true);
+    eprintln!(
+        "insertion search {}: exit {pc:?}, pruned {pt:?}, exhaustive {et:?}",
+        path.display()
+    );
+    let mut f = Vec::new();
+    if pc != ec {
+        f.push(format!("exit code {pc:?} vs {ec:?}"));
+    }
+    if po != eo {
+        f.push(format!("stdout differs: {}", first_difference(&po, &eo)));
+    }
+    if pe != ee {
+        f.push(format!("stderr differs: {}", first_difference(&pe, &ee)));
+    }
+    f
 }
 
-#[test]
-fn the_pruned_search_reports_exactly_what_the_exhaustive_search_reports() {
+check_in_parts!(
+    the_pruned_search_reports_exactly_what_the_exhaustive_search_reports,
+    pruned_matches_exhaustive
+);
+
+fn pruned_matches_exhaustive(part: usize, parts: usize) {
     let dir = scratch();
     let mut cases = example_programs();
     assert!(cases.len() >= 20, "the example list looks wrong: {cases:?}");
@@ -401,13 +386,10 @@ fn the_pruned_search_reports_exactly_what_the_exhaustive_search_reports() {
     cases.extend(frames);
     cases.extend(corners);
     cases.extend(shim_fixtures(&dir));
-    let failures = compare_all(&cases);
+    in_parts::check_part("pruned search", &cases, part, parts, |_, path| {
+        compare(path)
+    });
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        failures.is_empty(),
-        "the pruned search diverged from the exhaustive reference:\n{}",
-        failures.join("\n")
-    );
 }
 
 /// The verdict lines (`ORDERED:` / `NO-ORDER:` / `INDETERMINATE:` and `insertion order:`)

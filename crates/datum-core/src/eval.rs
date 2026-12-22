@@ -6273,6 +6273,16 @@ impl<'a> Evaluator<'a> {
                     );
                     return Err(Abort);
                 }
+                if let Some(crate::ir::Path::Segments { .. }) = self.design.paths.get(path.0) {
+                    self.fatal(
+                        "a varying sweep needs one profile per path point, and a segment_path \
+                         has none: sweep along a `point_path` through the stations you want \
+                         (`path_point(p, s)`)",
+                        span,
+                        "E0442",
+                    );
+                    return Err(Abort);
+                }
                 if let Some(crate::ir::Path::Points { points, .. }) = self.design.paths.get(path.0)
                 {
                     if points.len() != count {
@@ -10935,12 +10945,14 @@ impl<'a> Evaluator<'a> {
                 closed: true,
                 ..
             }) => points.len(),
-            Some(crate::ir::Path::Points { closed: false, .. }) => {
+            Some(
+                crate::ir::Path::Points { closed: false, .. } | crate::ir::Path::Segments { .. },
+            ) => {
                 return bad(
                     self,
                     "a ride's chain is a closed loop, so its path must be CLOSED: use \
-                     `closed_point_path(...)` (an open `point_path` has ends the chain would \
-                     run off)"
+                     `closed_point_path(...)` (an open `point_path` or `segment_path` has ends \
+                     the chain would run off)"
                         .to_string(),
                     argv[1].1,
                 )
@@ -13221,12 +13233,12 @@ impl<'a> Evaluator<'a> {
         let from = self.arg_number(name, argv, 1, span)?.value;
         let to = self.arg_number(name, argv, 2, span)?.value;
         let (base, offset) = match self.design.paths.get(path.0) {
-            Some(crate::ir::Path::Points { .. }) => (path, 0.0),
+            Some(crate::ir::Path::Points { .. } | crate::ir::Path::Segments { .. }) => (path, 0.0),
             Some(crate::ir::Path::Sub { base, from, .. }) => (*base, from.value),
             _ => {
                 self.fatal(
-                    "`sub_path` takes a point path (`point_path` / `closed_point_path`, or a \
-                     sub_path of one): an arc or helix has no stretch of its own — build it \
+                    "`sub_path` takes a point path (`point_path` / `closed_point_path`), a \
+                     `segment_path` or a sub_path of one: an arc or helix has no stretch of its own — build it \
                      with the angle or turns you need",
                     argv[0].1,
                     "E0520",
@@ -13311,12 +13323,12 @@ impl<'a> Evaluator<'a> {
             0.0
         };
         let (base, offset) = match self.design.paths.get(path.0) {
-            Some(crate::ir::Path::Points { .. }) => (path, 0.0),
+            Some(crate::ir::Path::Points { .. } | crate::ir::Path::Segments { .. }) => (path, 0.0),
             Some(crate::ir::Path::Sub { base, from, .. }) => (*base, from.value),
             _ => {
                 self.fatal(
-                    "`rack_along` needs a point path (`point_path` / `closed_point_path`, or a \
-                     sub_path of one): its band is swept along a stretch of the path",
+                    "`rack_along` needs a point path (`point_path` / `closed_point_path`), a \
+                     `segment_path` or a sub_path of one: its band is swept along a stretch of the path",
                     argv[0].1,
                     "E0520",
                 );

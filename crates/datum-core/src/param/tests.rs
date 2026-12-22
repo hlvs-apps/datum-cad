@@ -270,6 +270,37 @@ fn each_supported_math_function_is_a_node_and_the_others_are_untracked() {
     );
 }
 
+/// A segment written out as a tuple is a line while its turn and bend are 0: a parameter that
+/// moves them makes another shape, even where no single one shows it (`a * b` stays 0).
+#[test]
+fn a_segments_zeros_are_structural_where_a_parameter_makes_them() {
+    let shown = |segment: &str| -> Vec<(GuardKind, String)> {
+        let src = format!(
+            "fn probe(a: Dimensionless = 0.0, b: Dimensionless = 0.0, r: Length = 20mm) -> Solid {{
+               return sweep(circle_profile(2mm), segment_path((0mm, 0mm, 0mm), 0deg, [{segment}])); }}"
+        );
+        let r = run(&src, "probe", &[]);
+        let rec = r.record().unwrap();
+        let cond = |g: &Guard| g.cond.expect("tracked").display(&rec.arena);
+        rec.guards.iter().map(|g| (g.kind, cond(g))).collect()
+    };
+    let got = shown("(r, a * b * 90deg, 0deg, 0mm)");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, GuardKind::SegmentShape);
+    assert!(
+        got[0].1.contains("a * b") && got[0].1.contains("=== 0"),
+        "{got:?}"
+    );
+    // A turn's own angle and transition are no zeros of its shape; its bend is.
+    let got = shown("(r, 30deg, a * 1deg, a * 1mm)");
+    assert_eq!(got.len(), 1, "{got:?}");
+    // What the builders fill in is constant.
+    assert_eq!(
+        shown("path_line(r), path_turn(r, 30deg), path_bend(r, 5deg)"),
+        []
+    );
+}
+
 const GUARDS: &str = "
 fn probe(w: Length = 10mm, n: Count = 3, k: Count = 1) -> Solid {
     require(w > 2mm);

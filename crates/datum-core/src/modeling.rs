@@ -232,14 +232,20 @@ pub fn classify_point_path_failure(message: &str) -> PointPathFailure {
     }
 }
 
-/// Map a backend `sweep_point_path` failure to its localized E-code with a fix hint.
+/// Map a backend `sweep_point_path` or `sweep_segment_path` failure to its localized E-code
+/// with a fix hint.
 pub fn point_path_kernel_error(e: GeometryError, span: Span) -> Diagnostic {
     let span = e.span.unwrap_or(span);
-    let what = strip_op(&e.message, "sweep_point_path");
+    let (op, path) = if e.message.contains("sweep_segment_path") {
+        ("sweep_segment_path", "segment path")
+    } else {
+        ("sweep_point_path", "point path")
+    };
+    let what = strip_op(&e.message, op);
     match classify_point_path_failure(&e.message) {
         PointPathFailure::Frame => Diagnostic::error(
             format!(
-                "cannot sweep the profile along the point path: {what} — give `up` one \
+                "cannot sweep the profile along the {path}: {what} — give `up` one \
                  direction PER POINT that turns with the path (e.g. tilting from \
                  `(0, 0, 1)` toward the climb direction where the path goes vertical), so \
                  the path never runs along `up`"
@@ -249,7 +255,7 @@ pub fn point_path_kernel_error(e: GeometryError, span: Span) -> Diagnostic {
         .with_code("E0495"),
         PointPathFailure::SelfIntersection => Diagnostic::error(
             format!(
-                "cannot sweep the profile along the point path: {what} — widen the bend \
+                "cannot sweep the profile along the {path}: {what} — widen the bend \
                  (a larger radius / more gradual points), shrink the profile, or route the \
                  path's stretches farther apart"
             ),
@@ -258,7 +264,7 @@ pub fn point_path_kernel_error(e: GeometryError, span: Span) -> Diagnostic {
         .with_code("E0496"),
         PointPathFailure::Other => Diagnostic::error(
             format!(
-                "could not sweep the profile along the point path (kernel: {})",
+                "could not sweep the profile along the {path} (kernel: {})",
                 e.message
             ),
             span,
