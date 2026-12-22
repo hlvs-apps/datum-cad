@@ -13,6 +13,10 @@
 //!   section in exactly that frame at every stretch boundary and guides the pipe between them
 //!   with an auxiliary spine displaced along the same projected `up` (normal-plane mode), so
 //!   the swept section follows it everywhere (`datum-occt/tests/path_frame.rs` measures it).
+//! - **Segment paths** (`segment_path`, and a `sub_path` of one): the same upright frame with
+//!   `up` = `+Z` on the exact lines and arcs of [`crate::segment_path::SegmentPath`] (a
+//!   transition's on its spline), carried along each line and round each arc as a rigid body,
+//!   which is how the kernel sweeps it.
 //! - **Arc paths**: the arc in the X-Z plane from the origin, tangent `+Z`, turning toward
 //!   `+X`; the kernel sweeps it in Frenet mode, i.e. the profile turns about the `+Y` axis
 //!   through the centre `(radius, 0, 0)`: local `X = (cos θ, 0, −sin θ)`, `Y = +Y`, `Z` the
@@ -34,6 +38,7 @@
 use crate::geom::{PathUp, PointPathSpec, MAX_POINT_PATH_POINTS};
 use crate::ir::{Design, Path, PathId};
 use crate::route::{Route, RouteError};
+use crate::segment_path::SegmentPath;
 
 /// A 3-vector (mm or unit-less).
 pub type V3 = [f64; 3];
@@ -291,6 +296,8 @@ enum Spine {
     /// A point path: the kernel's spine and `up` field. The parameter is the route's. SHARED:
     /// a window ([`Rail::window`], a `sub_path`) reads its base's route, it does not copy it.
     Points(std::sync::Arc<Route>),
+    /// A segment path. The parameter is the segment path's; SHARED like a point path's route.
+    Segments(std::sync::Arc<SegmentPath>),
     /// An arc of `radius` through `angle` (rad). The parameter is the arc length.
     Arc { radius: f64, angle: f64 },
     /// A helix. The parameter is the arc length.
@@ -298,7 +305,7 @@ enum Spine {
 }
 
 /// A path's frames by arc length: a whole path, or a `sub_path` window `[from, to]` of a
-/// point path's spine (its `s = 0` at `from`). See the module docs.
+/// point or segment path's spine (its `s = 0` at `from`). See the module docs.
 #[derive(Debug)]
 pub struct Rail {
     spine: Spine,
@@ -367,6 +374,18 @@ impl Rail {
                 let spec = crate::modeling::point_path_spec(points, *closed, up);
                 Rail::points(&spec)
             }
+            Some(Path::Segments {
+                start,
+                heading,
+                segments,
+            }) => {
+                let spine =
+                    SegmentPath::new(start, heading, segments).map_err(|e| RailError::Invalid {
+                        code: "E0528",
+                        message: format!("invalid segment path: {e}"),
+                    })?;
+                Ok(Rail::segments(std::sync::Arc::new(spine)))
+            }
             Some(Path::Sub { base, from, to }) => {
                 let whole = Rail::from_design(design, *base)?;
                 whole.window(from.value, to.value)
@@ -386,6 +405,18 @@ impl Rail {
             work: Default::default(),
             turned: Default::default(),
         })
+    }
+
+    /// The rail of a segment path.
+    pub fn segments(spine: std::sync::Arc<SegmentPath>) -> Rail {
+        Rail {
+            from: 0.0,
+            len: spine.length(),
+            spine: Spine::Segments(spine),
+            closed: false,
+            work: Default::default(),
+            turned: Default::default(),
+        }
     }
 
     /// The rail of `arc_path(radius, angle)` (radians).
@@ -434,16 +465,16 @@ impl Rail {
         })
     }
 
-    /// The window `[from, to]` (this rail's arc lengths) of a POINT-path rail as a rail of
-    /// its own. An untrimmed closed loop accepts any `from` (wrapped) and `to` up to one lap
+    /// The window `[from, to]` (this rail's arc lengths) of a POINT- or SEGMENT-path rail as a
+    /// rail of its own. An untrimmed closed loop accepts any `from` (wrapped) and `to` up to one lap
     /// past it; anything else must lie inside `[0, length]`. Arc and helix rails have no
     /// windows (`E0440` here; the evaluator reports its own code first). The window SHARES
     /// this rail's spine: it costs O(1) to build and to keep, whatever the base's points.
     pub fn window(&self, from: f64, to: f64) -> Result<Rail, RailError> {
-        if !matches!(self.spine, Spine::Points(_)) {
+        if !matches!(self.spine, Spine::Points(_) | Spine::Segments(_)) {
             return Err(RailError::Invalid {
                 code: "E0440",
-                message: "only a point path has sub-paths".into(),
+                message: "only a point path or a segment path has sub-paths".into(),
             });
         }
         let (a, b) = self.normalize_range(from, to).ok_or(RailError::Invalid {
@@ -539,6 +570,7 @@ impl Rail {
         let b = self.base_s(s);
         match &self.spine {
             Spine::Points(r) => r.param_at_arc(b),
+            Spine::Segments(p) => p.param_at_arc(b),
             _ => b,
         }
     }
@@ -547,6 +579,7 @@ impl Rail {
     fn s_of(&self, u: f64) -> f64 {
         let b = match &self.spine {
             Spine::Points(r) => r.arc_at_param(u),
+            Spine::Segments(p) => p.arc_at_param(u),
             _ => u,
         };
         b - self.from
@@ -557,6 +590,7 @@ impl Rail {
         match &self.spine {
             Spine::Points(r) if !r.is_closed() => Some((0.0, r.param_length())),
             Spine::Points(_) => None,
+            Spine::Segments(p) => Some((0.0, p.param_length())),
             Spine::Arc { radius, angle } => {
                 if (angle - std::f64::consts::TAU).abs() < 1e-12 {
                     None
@@ -573,6 +607,7 @@ impl Rail {
     fn u_scale(&self) -> f64 {
         match &self.spine {
             Spine::Points(r) => r.param_length().max(1.0),
+            Spine::Segments(p) => p.param_length().max(1.0),
             _ => (self.from + self.len).max(1.0),
         }
     }
@@ -580,6 +615,9 @@ impl Rail {
     /// The breakpoints (where the spine or `up` blend is only C1/C2) strictly inside
     /// `(ua, ub)` (unwrapped), ascending.
     fn breaks(&self, ua: f64, ub: f64) -> Vec<f64> {
+        if let Spine::Segments(p) = &self.spine {
+            return p.breaks(ua, ub);
+        }
         let mut out = Vec::new();
         if let Spine::Points(r) = &self.spine {
             let knots = r.point_params();
@@ -619,6 +657,7 @@ impl Rail {
                     z: f.tangent,
                 })
             }
+            Spine::Segments(p) => Ok(p.frame_at_param(u)),
             Spine::Arc { radius, .. } => {
                 let t = u / radius;
                 let (s, c) = t.sin_cos();
@@ -681,7 +720,7 @@ impl Rail {
         let evenly = match &self.spine {
             Spine::Arc { radius, .. } => Some(*radius),
             Spine::Helix { radius, pitch } => Some(radius.hypot(pitch / std::f64::consts::TAU)),
-            Spine::Points(_) => None,
+            Spine::Points(_) | Spine::Segments(_) => None,
         };
         if let Some(radius) = evenly {
             return Some((b - a) / radius).filter(|t| t.is_finite());
@@ -801,8 +840,15 @@ impl Rail {
     }
 
     /// `(frame, d origin/du, d q/du)` at parameter `u` for the frame-fixed `p`, the
-    /// derivatives by a second-order finite difference (one-sided at an open spine's end).
+    /// derivatives by a second-order finite difference (one-sided at an open spine's end) — on
+    /// a segment path exact: its curvature jumps at a joint, which no difference may straddle.
     fn frame_d(&self, u: f64, p: V3) -> Result<(PathFrame, V3, V3), RailError> {
+        if let Spine::Segments(path) = &self.spine {
+            self.add_work(1);
+            let (f, d_o, turn) = path.motion_at_param(u);
+            let d_q = add(d_o, cross(turn, sub(f.point(p), f.origin)));
+            return Ok((f, d_o, d_q));
+        }
         let h = FD_REL * self.u_scale();
         let f0 = self.frame_u(u)?;
         let (lo, hi) = self
@@ -1235,6 +1281,7 @@ impl Rail {
         let b = self.from + s;
         match &self.spine {
             Spine::Points(r) => r.param_at_arc(b),
+            Spine::Segments(p) => p.param_at_arc(b),
             _ => b,
         }
     }

@@ -734,6 +734,24 @@ impl Curve {
         }
     }
 
+    /// The open C2 cubic through `points` at the parameters `knots` with the given derivatives
+    /// at both ends (the kernel's `GeomAPI_Interpolate` with its end tangents loaded).
+    fn clamped(points: &[V3], knots: &[f64], ends: [V3; 2]) -> Curve {
+        let comp = |k: usize| {
+            let y: Vec<f64> = points.iter().map(|p| p[k]).collect();
+            complete_spline(knots, &y, ends[0][k], ends[1][k])
+        };
+        let (cx, cy, cz) = (comp(0), comp(1), comp(2));
+        let coef = (0..knots.len() - 1)
+            .map(|i| std::array::from_fn(|j| [cx[i][j], cy[i][j], cz[i][j]]))
+            .collect();
+        Curve {
+            closed: false,
+            knots: knots.to_vec(),
+            coef,
+        }
+    }
+
     fn spans(&self) -> usize {
         self.coef.len()
     }
@@ -1257,6 +1275,25 @@ impl Route {
         Route::assemble(points, curve, up)
     }
 
+    /// The route of an open spline through `points` at the ascending parameters `params` (from
+    /// `0`) with the derivatives `ends` at its ends and one fixed `up`: a transition of a
+    /// [`crate::segment_path::SegmentPath`].
+    pub(crate) fn clamped(
+        points: &[V3],
+        params: &[f64],
+        ends: [V3; 2],
+        up: V3,
+    ) -> Result<Route, RouteError> {
+        if points.len() < 2 || points.len() != params.len() {
+            return Err(RouteError::InvalidPath(PointPathDefect::TooFewPoints {
+                got: points.len().min(params.len()),
+                min: 2,
+            }));
+        }
+        let curve = Curve::clamped(points, params, ends);
+        Route::assemble(points.to_vec(), curve, UpField::Fixed(up))
+    }
+
     fn assemble(points: Vec<V3>, curve: Curve, up: UpField) -> Result<Route, RouteError> {
         check_stations(&curve, &up)?;
         let arc = ArcTable::build(&curve)?;
@@ -1357,6 +1394,13 @@ impl Route {
     /// `dP/du` at parameter `u` (not normalized).
     pub fn derivative_at_param(&self, u: f64) -> [f64; 3] {
         self.curve.d1(u).1
+    }
+
+    /// `dP/du` and `d²P/du²` at parameter `u`.
+    pub(crate) fn derivatives_at_param(&self, u: f64) -> (V3, V3) {
+        let (i, t) = self.curve.locate(u);
+        let [_, _, c, d] = self.curve.coef[i];
+        (self.curve.d1(u).1, axpy(scale(c, 2.0), 6.0 * t, d))
     }
 
     /// The spine point at arc length `s` (mm).

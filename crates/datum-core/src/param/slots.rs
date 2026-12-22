@@ -14,7 +14,7 @@
 //!   (`x` then `y`), the offset distance, every fillet radius, every outline vertex and
 //!   arc-through point;
 //! - **paths** ([`crate::ir::Path`]): arc / helix dimensions, every spine point
-//!   (`x`, `y`, `z`) and every `up` direction;
+//!   (`x`, `y`, `z`) and every `up` direction, a segment path's start, heading and segments;
 //! - **interfaces** ([`crate::ir::Interface`]): the signature numbers (a `Bore` /
 //!   `Shaft` diameter, a `GearMesh`'s module / pressure angle / teeth, a user struct's
 //!   numeric fields) and a LOCATED interface's mate frame (origin, then the rotation
@@ -37,7 +37,7 @@ use std::fmt;
 
 use crate::ir::{
     ChannelClearance, ConnectorKind, Design, FilletRadii, Interface, Path, PathId, PointPathUp,
-    Profile, ProfileId, Shape, ShapeId, ShapeKind, Signature, StandardPart,
+    Profile, ProfileId, SegmentShape, Shape, ShapeId, ShapeKind, Signature, StandardPart,
 };
 use crate::units::{Dimension, Quantity};
 
@@ -154,7 +154,9 @@ pub enum ProfileField {
 
 /// A number of a path, in the order each variant yields them: `Arc` `Radius`, `Angle`;
 /// `Helix` `Radius`, `Pitch`, `Turns`; `Points` every `Point` (`x`, `y`, `z`), then the
-/// `up` direction(s) (`index: None` for one fixed direction).
+/// `up` direction(s) (`index: None` for one fixed direction); `Segments` its `Start` (`x`,
+/// `y`, `z`), `Heading`, then per segment its `SegmentSize` and, for a curve, its
+/// `SegmentAngle` and `SegmentTransition`; `Sub` `From`, `To`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PathField {
     Radius,
@@ -172,6 +174,20 @@ pub enum PathField {
     /// A `sub_path`'s start / end arc length.
     From,
     To,
+    /// A `segment_path`'s start point and heading.
+    Start(Coord),
+    Heading,
+    /// Its segment `index`: a line's length or a curve's radius, a curve's signed angle and
+    /// the length of its transitions.
+    SegmentSize {
+        index: usize,
+    },
+    SegmentAngle {
+        index: usize,
+    },
+    SegmentTransition {
+        index: usize,
+    },
 }
 
 /// A number of an interface: its signature's (`Bore` / `Shaft` `Diameter`; `GearMesh`
@@ -376,6 +392,12 @@ impl fmt::Display for Slot {
                         index: Some(i),
                         coord,
                     } => write!(f, "up {i} {}", coord.name()),
+                    PathField::Start(coord) => write!(f, "start {}", coord.name()),
+                    PathField::SegmentSize { index } => write!(f, "segment {index} size"),
+                    PathField::SegmentAngle { index } => write!(f, "segment {index} angle"),
+                    PathField::SegmentTransition { index } => {
+                        write!(f, "segment {index} transition")
+                    }
                     other => f.write_str(&snake(format!("{other:?}"))),
                 }
             }
@@ -672,6 +694,25 @@ fn visit_path(p: &mut Path, f: &mut dyn FnMut(PathField, &mut Quantity)) {
         Path::Sub { from, to, .. } => {
             f(F::From, from);
             f(F::To, to);
+        }
+        Path::Segments {
+            start,
+            heading,
+            segments,
+        } => {
+            xyz(start, f, F::Start);
+            f(F::Heading, heading);
+            for (index, segment) in segments.iter_mut().enumerate() {
+                f(F::SegmentSize { index }, &mut segment.size);
+                match &mut segment.shape {
+                    SegmentShape::Line => {}
+                    SegmentShape::Turn { angle, transition }
+                    | SegmentShape::Bend { angle, transition } => {
+                        f(F::SegmentAngle { index }, angle);
+                        f(F::SegmentTransition { index }, transition);
+                    }
+                }
+            }
         }
     }
 }
