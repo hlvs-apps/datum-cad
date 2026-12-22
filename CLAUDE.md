@@ -17,6 +17,9 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings   # browser-only viewer code
 ```
 
+CI runs all of them on every pull request. Do not run the full suite locally: run the tests of
+what you changed, push, and wait for the check `passed`.
+
 ## Invariants (preserve in every change)
 
 - **Determinism** — same source ⇒ same result. Iteration uses `Vec` / `BTreeMap`,

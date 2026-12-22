@@ -1,0 +1,166 @@
+# The gates of AGENTS.md on GitHub: every pull request, and main.
+# The container brings Ubuntu 26.04, which packages the OCCT 7.9 the build needs.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+env:
+  RUST: "1.100.0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  # FieldCraft optimises its solver for its own tests, but cargo takes profiles from the
+  # workspace root only: without this the FEM tests solve unoptimised and hit their 600 s limit.
+  OPTIMISED_DEPENDENCIES: profile.dev.package."*".opt-level=3
+  DEBIAN_FRONTEND: noninteractive
+  BUILD_PACKAGES: >-
+    git ca-certificates curl build-essential pkg-config python3 zstd
+    libocct-data-exchange-dev libocct-foundation-dev libocct-modeling-algorithms-dev
+    libocct-modeling-data-dev libocct-ocaf-dev libocct-visualization-dev
+  TEST_PACKAGES: >-
+    git ca-certificates python3 zstd time acl
+    libocct-data-exchange-7.9 libocct-foundation-7.9 libocct-modeling-algorithms-7.9
+    libocct-modeling-data-7.9 libocct-ocaf-7.9 libocct-visualization-7.9
+    libgmsh4.14 xvfb xauth libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    container: { image: "ubuntu:26.04" }
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+      - &build-packages
+        name: Packages
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends $BUILD_PACKAGES > /tmp/apt.log || { tail -40 /tmp/apt.log; exit 1; }; apt-get clean
+      - uses: actions/checkout@v7
+      - &rust
+        name: Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST" -c clippy -c rustfmt -t wasm32-unknown-unknown
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy, browser viewer
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
+
+  build:
+    runs-on: ubuntu-24.04
+    container:
+      image: "ubuntu:26.04"
+      volumes: &unused ["/usr/local/lib/android:/host/android", "/usr/share/dotnet:/host/dotnet", "/opt/ghc:/host/ghc"]
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - &free-disk
+        name: Delete the VM's unused tools (it starts with 13 GB free)
+        run: nohup rm -rf /host/android/* /host/dotnet/* /host/ghc/* > /dev/null 2>&1 &
+      - *build-packages
+      - uses: actions/checkout@v7
+      - *rust
+      - name: Compiled dependencies
+        id: dependencies
+        uses: actions/cache/restore@v6
+        with:
+          path: &dependency-paths |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: dependencies-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
+          restore-keys: dependencies-
+      - name: Build all tests
+        run: cargo --config "$OPTIMISED_DEPENDENCIES" test --workspace --no-run --message-format=json-render-diagnostics > /tmp/messages.json
+      - name: Pack
+        run: |
+          python3 .github/scripts/shard_tests.py pack /tmp/messages.json ci-tests.tar.zst
+          du -sh target; df -h /
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tests
+          path: ci-tests.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Doc tests
+        run: cargo --config "$OPTIMISED_DEPENDENCIES" test --workspace --doc
+      - name: Keep only the dependencies
+        if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
+        run: |
+          rm -rf target/debug/build/datum-* target/debug/deps/*datum* target/debug/.fingerprint/datum-* target/debug/*datum* target/tmp target/ci-*
+          du -sh target
+      - name: Save the compiled dependencies
+        if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: *dependency-paths
+          key: ${{ steps.dependencies.outputs.cache-primary-key }}
+
+  test:
+    needs: build
+    runs-on: ubuntu-24.04
+    container:
+      image: "ubuntu:26.04"
+      options: "--init --shm-size=1g"
+      volumes: *unused
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - *free-disk
+      - name: Packages
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends $TEST_PACKAGES > /tmp/apt.log || { tail -40 /tmp/apt.log; exit 1; }; apt-get clean
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tests
+      - name: Unpack
+        run: tar --zstd -xf ci-tests.tar.zst && rm ci-tests.tar.zst
+      - name: Tests
+        run: |
+          (while sleep 5; do free -m | awk '/^Mem/{print $7}'; done > /tmp/available.txt) &
+          python3 -u .github/scripts/shard_tests.py run ${{ matrix.shard }} ${{ strategy.job-total }}
+      - name: Memory and disk
+        if: ${{ !cancelled() }}
+        run: |
+          echo "Least memory available: $(sort -n /tmp/available.txt | head -1) MB" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h /
+
+  # One name for "all of it passed": the check a branch rule or a script asks for.
+  passed:
+    needs: [lint, build, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.lint.result }} ${{ needs.build.result }} ${{ needs.test.result }}" = "success success success"
+      # /gstack-ship takes this run for a local one of the same files (.gstack/pregate.json).
+      - uses: actions/checkout@v7
+      - name: Record what was tested
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git ls-files 'crates/*/tests/*.rs' 'crates/*/src/*.rs' | jq -R . | jq -s \
+            --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg event "$GITHUB_EVENT_NAME" --arg sha "$HEAD_SHA" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            '{run_id: $run, run_attempt: $attempt, event: $event, head_sha: $sha, tree: $tree, files: .}' > tree.json
+          jq 'del(.files)' tree.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tested-tree
+          path: tree.json
+          if-no-files-found: error

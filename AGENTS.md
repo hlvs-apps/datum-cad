@@ -856,8 +856,16 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings   # src/web.rs, which the line above never compiles
 ```
 
-The test run and both clippy runs are gates — they must pass before you land a change. Use the default `./target`
-dir; the full suite runs ~20 min on the 24-thread dev box. The gate-verdict and FEM
+The test run and both clippy runs are gates — they must pass before you land a change.
+**CI runs all of them on every pull request** (`.github/workflows/ci.yml`, about 50 min; the
+check `passed` is green only if every gate is). Do not run the full suite locally: run the tests
+of what you changed (`cargo test -p datum-cli --test cli_ride`), push, and let CI run the rest.
+CI spreads the tests over its machines by `.github/test-times.json`; when they get uneven, rewrite
+that file from a run's job logs (`.github/scripts/shard_tests.py times LOG...`). A check that loops
+over every example belongs in parts (`check_in_parts!`, `crates/datum-cli/tests/in_parts/mod.rs`),
+so that it can be spread too.
+
+Use the default `./target` dir. The gate-verdict and FEM
 caches (`~/.cache/datum/{gate,fem}`) persist between runs on the host, so a test
 that asserts what a proof or a solve PRINTS must set `DATUM_GATE_CACHE=off` /
 `DATUM_FEM_CACHE=off` (or its own directory) — a warm cache skips that output.
