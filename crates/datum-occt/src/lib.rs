@@ -1172,13 +1172,6 @@ pub struct OcctBackend {
 }
 
 impl OcctBackend {
-    /// TESTS: how far (mm³) `volume` of `h` may be off, which the check of every boolean adds to
-    /// its bound (infinite: not known).
-    #[doc(hidden)]
-    pub fn volume_error(&self, h: Handle) -> GeometryResult<f64> {
-        self.ctx.volume_error(h.0).map_err(err)
-    }
-
     /// Per face of `h` meshed for collision at `deflection`: `[kind (0 no proven bound, 1
     /// planar, 2 curved), BRepMesh's figure, the own sampled measure (surface against the
     /// triangle's plane), the proven bound (-1: none), the dense-sampled same-parameter
@@ -4172,6 +4165,10 @@ impl GeometryBackend for OcctBackend {
 
     fn has_open_surface(&mut self, h: Handle) -> GeometryResult<bool> {
         self.ctx.open_surface(h.0).map_err(err)
+    }
+
+    fn volume_error(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.ctx.volume_error(h.0).map_err(err)
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {

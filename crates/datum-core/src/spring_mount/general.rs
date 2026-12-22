@@ -1542,7 +1542,7 @@ fn approach_gaps_meet<B: GeometryBackend>(
         match clipped {
             Ok(c) if backend.measure_bbox(c).is_ok() => (c, GAP_CLIP_MM),
             // Nothing of the member comes near the spring: every offset is clear.
-            Ok(c) if backend.volume(c).is_ok_and(|v| v == 0.0) => {
+            Ok(c) if crate::geom::holds_nothing(backend, c) => {
                 let _ = backend.arena_truncate(mark);
                 return Ok(false);
             }

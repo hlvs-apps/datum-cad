@@ -2921,7 +2921,7 @@ fn clip_still(backend: &mut impl GeometryBackend, s: Handle, col: &BBox) -> Opti
         .and_then(|bx| backend.translate(bx, col.min[0], col.min[1], col.min[2]))
         .and_then(|bx| backend.intersect(s, bx))
         .ok()?;
-    let empty = backend.volume(c).is_ok_and(|v| v == 0.0);
+    let empty = crate::geom::holds_nothing(backend, c);
     Some((c, empty))
 }
 
@@ -3616,7 +3616,11 @@ fn clip_body(
         return Err("its clip's volume is no measurement".into());
     }
     if v <= 1e-12 {
-        return Ok(None);
+        return if backend.has_open_surface(cut).map_err(|e| e.message)? {
+            Err("its clip holds an open surface, which has no volume".into())
+        } else {
+            Ok(None)
+        };
     }
     let mesh = if crate::collide::enabled() {
         backend.collision_mesh(cut)
@@ -3896,6 +3900,10 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
                 return None;
             }
             if v <= allowance / 6.0 {
+                // (A sheet in it has no volume to weigh.)
+                if b.has_open_surface(part).ok()? {
+                    return None;
+                }
                 return Some((eps, v.max(0.0)));
             }
             eps *= 0.1;
