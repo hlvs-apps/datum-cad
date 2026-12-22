@@ -134,7 +134,7 @@ fn a_watertight_stl_reports_its_volume_and_an_open_one_none() {
 }
 
 /// A Ø10 x 8 cylinder whose wall is one PERIODIC B-spline face of three spans.
-// Value: protects=the volume and area of a face with several spans are the exact ones, in `volume`, `surface_area` and the survey alike; fails_when=a face is integrated across its knots by one rule (OCCT's own: 634.07 mm^3 and 409.08 mm^2 here); why_new=the volume tests had analytic faces and straight STL facets only; seam=none; no_claim=the centroid and the moments (still OCCT's rule).
+// Value: protects=the volume, area, centroid and moments of inertia of a body with a face of several spans are the exact ones, in `volume`, `surface_area`, `centroid` and the survey alike; fails_when=a face is integrated across its knots by one rule (OCCT's own: 634.07 mm^3 and 409.08 mm^2 here, the centroid 0.035 mm and the moments up to 3.8 % off); why_new=the volume tests had analytic faces and straight STL facets only; seam=none; no_claim=none
 #[test]
 fn a_cylinder_of_spline_spans_measures_its_closed_form() {
     use std::f64::consts::PI;
@@ -153,6 +153,133 @@ fn a_cylinder_of_spline_spans_measures_its_closed_form() {
     ] {
         assert!((got - want).abs() < 1e-9 * want, "{got} for {want}");
     }
+    let middle = [0.0, 0.0, 4.0];
+    near(b.centroid(h).expect("centroid"), middle, 1e-9);
+    near(survey.centroid, middle, 1e-9);
+    // m r^2 / 2 about its axis, m (3 r^2 + h^2) / 12 across it.
+    let across = 200.0 * PI * (3.0 * 25.0 + 64.0) / 12.0;
+    near(survey.moments, [across, across, 2500.0 * PI], 1e-6);
+}
+
+fn near(got: [f64; 3], want: [f64; 3], tolerance: f64) {
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() < tolerance, "{got:?} for {want:?}");
+    }
+}
+
+/// The integral of x_i x_j over the body about the origin, from its survey.
+fn second_moments(s: &datum_core::inspect::Survey) -> [[f64; 3]; 3] {
+    let trace: f64 = s.moments.iter().sum();
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let inertia: f64 = (0..3)
+                .map(|k| s.moments[k] * s.axes[k][i] * s.axes[k][j])
+                .sum();
+            let own = if i == j { trace / 2.0 } else { 0.0 } - inertia;
+            own + s.volume * s.centroid[i] * s.centroid[j]
+        })
+    })
+}
+
+// Value: protects=the centroid and the inertia of a body (its moments and their axes) are those of its closed form, on every kind of analytic face, off its own axis and far from the origin; fails_when=a moment's flux is divided wrongly, a gap or a corner is left out of it, or the parts are put together about the wrong point; why_new=no test read the moments or the axes of a body; seam=none; no_claim=faces of several spans (the cylinder above, the rails of boolean_operands.rs).
+#[test]
+fn a_body_has_the_centroid_and_the_inertia_of_its_closed_form() {
+    use std::f64::consts::PI;
+    let mut b = OcctBackend::new();
+    // A cone frustum O12 to O4, 9 high.
+    let cone = b.cone(12.0, 4.0, 9.0).expect("cone");
+    let s = b.survey(cone).expect("survey");
+    let volume = PI * 9.0 / 3.0 * (36.0 + 12.0 + 4.0);
+    assert!((s.volume - volume).abs() < 1e-9 * volume);
+    near(
+        s.centroid,
+        [0.0, 0.0, 9.0 / 4.0 * (36.0 + 24.0 + 12.0) / 52.0],
+        1e-10,
+    );
+    let spin = PI * 9.0 * (6f64.powi(5) - 2f64.powi(5)) / (10.0 * 4.0);
+    assert!((s.moments[2] - spin).abs() < 1e-9 * spin, "{:?}", s.moments);
+    // A ball O14: every axis is one.
+    let ball = b.sphere(14.0).expect("ball");
+    let ball = b.translate(ball, 1.0, 2.0, 3.0).expect("move");
+    let s = b.survey(ball).expect("survey");
+    near(s.centroid, [1.0, 2.0, 3.0], 1e-10);
+    let spin = 0.4 * 4.0 / 3.0 * PI * 7f64.powi(5);
+    near(s.moments, [spin; 3], 1e-9 * spin);
+    // 60 deg of a ring of section O6 about a radius of 20: nothing of it lies along an axis. Then
+    // far from the origin, where its own size is lost among the digits of the place.
+    let section = b
+        .profile_outline(&datum_core::geom::circle_outline((20.0, 0.0), 3.0))
+        .expect("section");
+    let turn = PI / 3.0;
+    let ring = b
+        .revolve_profile(section, datum_core::geom::ProfileAxis::Y, turn)
+        .expect("ring");
+    let volume = turn * 20.0 * PI * 9.0;
+    let across = volume * (400.0 + 0.75 * 9.0);
+    let (sin, cos) = turn.sin_cos();
+    let reach = (400.0 + 9.0 / 4.0) / 20.0 / turn;
+    let middle = [reach * sin, reach * (1.0 - cos), 0.0];
+    let want = [
+        [
+            across * (0.5 + sin * cos / (2.0 * turn)),
+            across * sin * sin / (2.0 * turn),
+            0.0,
+        ],
+        [
+            across * sin * sin / (2.0 * turn),
+            across * (0.5 - sin * cos / (2.0 * turn)),
+            0.0,
+        ],
+        [0.0, 0.0, volume * 9.0 / 4.0],
+    ];
+    let s = b.survey(ring).expect("survey");
+    near(s.centroid, middle, 1e-10);
+    for (got, want) in second_moments(&s).into_iter().zip(want) {
+        near(got, want, 1e-9 * across);
+    }
+    let at = [3e4, -2e4, 1e4];
+    let far = b.translate(ring, at[0], at[1], at[2]).expect("move");
+    let there = b.survey(far).expect("survey");
+    near(
+        there.centroid,
+        std::array::from_fn(|i| middle[i] + at[i]),
+        1e-9,
+    );
+    near(there.moments, s.moments, 1e-8 * across);
+}
+
+// Value: protects=a mesh wound inside out has the centroid and the (positive) moments of its box, like its volume; fails_when=the sign of the volume is dropped and that of the moments is not (they read negative, the largest first); why_new=the volume alone was made positive; seam=none; no_claim=a body of which one part is inside out.
+#[test]
+fn an_inside_out_body_has_the_moments_of_the_body() {
+    let dir = scratch("inside_out");
+    let path = dir.join("box.stl");
+    // Two corners swapped along x: every triangle is wound the other way.
+    box_stl(&path, [10.0, 0.0, 0.0], [0.0, 20.0, 30.0], &[]);
+    let s = &surveys(&path)[0];
+    assert!((s.volume - 6000.0).abs() < 1e-9, "{}", s.volume);
+    near(s.centroid, [5.0, 10.0, 15.0], 1e-10);
+    // m (a^2 + b^2) / 12, ascending.
+    near(
+        s.moments,
+        [500.0 * 500.0, 500.0 * 1000.0, 500.0 * 1300.0],
+        1e-6,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=a centroid is refused where a surface is open, since it would change with the point it is taken about; fails_when=the motion inference takes the sign of an axis from such a point; why_new=`centroid` returned what the kernel's rule read; seam=none; no_claim=a centroid that is refused for its error (no shape here has one).
+#[test]
+fn an_open_surface_beside_a_solid_leaves_it_without_a_centroid() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/solid_and_sheet.step"
+    );
+    let mut b = OcctBackend::new();
+    let (h, _) = b.import_step(Path::new(file)).expect("import");
+    let e = b.centroid(h).expect_err("a sheet beside a solid");
+    assert!(e.message.contains("open surface"), "{}", e.message);
+    // The survey leaves the sheet out: the 20 mm cube alone.
+    near(b.survey(h).expect("survey").centroid, [10.0; 3], 1e-10);
 }
 
 // Value: protects=a cut that leaves the surface of a mesh open is E0417: a mesh is no solid, so the kernel takes the triangles inside the tool away and closes nothing; fails_when=the open surface is taken for the solid that was asked for (`build` wrote the open shells, and their "volume" lay between 5000 and 8000 mm^3), or only its volume is looked at (the two openings of a through cut cancel); why_new=no test cut a mesh; seam=none; no_claim=a boolean of a mesh that gives a solid (the kernel has none).
@@ -196,6 +323,8 @@ fn a_face_that_has_only_triangles_is_measured_by_them() {
         assert!((b.surface_area(h).expect("area") - 2200.0).abs() < 1e-9);
         assert!((b.survey(h).expect("survey").area - 2200.0).abs() < 1e-9);
     }
+    let middle = b.survey(h).expect("survey").centroid;
+    near(middle, [5.0, 10.0, 15.0], 1e-10);
 }
 
 // Value: protects=a kernel solid still reports its volume after the closed-shell rule; fails_when=the closed-shell test rejects a solid's own shell (a cut solid with a seam, a translated copy); why_new=the STL case above has no solid, curved face or seam edge; seam=none; no_claim=solids whose STEP shell is defective.

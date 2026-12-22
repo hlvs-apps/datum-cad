@@ -544,7 +544,7 @@ fn a_sheet_beside_a_solid_is_no_volume_to_compare() {
     );
 }
 
-// Value: protects=the volume and area of a banked rail, whole and cut, are those of its geometry: every obligation, mass and verdict reads them; fails_when=a face is integrated without ending at its knots (the halves missed the whole by 0.5 to 30 mm^3), or a boundary is left out; why_new=volumes were compared to closed forms on untwisted parts only; seam=none; no_claim=centre of mass and inertia (still OCCT's rule).
+// Value: protects=the volume, area and centroid of a banked rail, whole and cut, are those of its geometry: every obligation, mass and verdict reads them; fails_when=a face is integrated without ending at its knots (the halves missed the whole by 0.5 to 30 mm^3, their centroids its own by up to 0.01 mm), or a boundary is left out; why_new=volumes were compared to closed forms on untwisted parts only; seam=none; no_claim=the moments of inertia (survey_volume.rs).
 #[test]
 fn what_a_cut_takes_and_leaves_of_a_banked_rail_adds_up_to_it() {
     for rail in [ROLLS[0], ROLLS[3]] {
@@ -562,12 +562,36 @@ fn what_a_cut_takes_and_leaves_of_a_banked_rail_adds_up_to_it() {
                 (sum - volume).abs() < 1e-2,
                 "{rail}: {sum} of {volume} mm^3"
             );
+            let [all, some, rest] = [whole, taken, left].map(|h| b.centroid(h).unwrap());
+            for i in 0..3 {
+                let put = (some[i] * b.volume(taken).unwrap() + rest[i] * b.volume(left).unwrap())
+                    / volume;
+                assert!((put - all[i]).abs() < 1e-4, "{rail}: {put} for {all:?}");
+            }
             // The new faces of the two are the same section, once on each.
             let extra = b.surface_area(left).unwrap() + b.surface_area(taken).unwrap() - area;
             let joined = b.fuse(left, taken).expect("fuse");
             close(b.volume(joined).unwrap(), volume, 1e-6, rail);
             assert!(extra > 0.0, "{rail}: {extra} mm^2");
         }
+    }
+}
+
+// Value: protects=a FEM region on the walls of a banked rail has the area they have there: a region and the rest of the space hold the rail's surface between them; fails_when=the walls are integrated across their knots by one rule (OCCT's own: up to 11 mm^2 off where the region cuts them at a slant, 0.4 % of a wall); why_new=the regions of region_overlap.rs lie on walls of a few spans; seam=none; no_claim=the area the mesh selects.
+#[test]
+fn a_region_and_the_rest_hold_the_surface_of_a_banked_rail() {
+    const SLAB: &str = "move(rotate(box(60mm, 700mm, 60mm), 0, 0, 1, 1deg), -30mm, 160mm, 3mm)";
+    for rail in ROLLS {
+        let mut b = backend();
+        let whole = build(&mut b, RAIL, rail);
+        let area = b.surface_area(whole).unwrap();
+        let rest = format!("cut(move(box(100mm, 1400mm, 100mm), -50mm, -100mm, -50mm), {SLAB})");
+        let [some, rest] = [SLAB, &rest].map(|region| {
+            let region = build(&mut b, RAIL, region);
+            b.region_overlap(whole, region).expect("overlap").0
+        });
+        assert!(some > 1000.0 && rest > 1000.0, "{some} + {rest} mm^2");
+        close(some + rest, area, 1e-6, rail);
     }
 }
 

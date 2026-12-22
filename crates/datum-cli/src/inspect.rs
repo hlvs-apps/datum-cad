@@ -145,7 +145,7 @@ fn open_parts_text(o: &datum_core::inspect::OpenParts) -> String {
 /// The body block of the report. A body none of whose shells bounds a volume says so —
 /// `volume none — 1 open shell (4 unshared edges)`, its centroid the area's — instead of a
 /// bare 0; open shells next to closed ones are named on their own line, left out of the
-/// volume.
+/// volume. Numbers the kernel does not know closely are followed by how far they may be off.
 pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
     // The kernel's own threshold for "no volume" (the centroid then comes from the area).
     let no_volume = s.volume.abs() <= 1e-12;
@@ -169,6 +169,24 @@ pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
             "  left out of the volume (bounds none, area counted): {}",
             open_parts_text(&s.open)
         ));
+    }
+    let off: Vec<String> = [
+        ("volume", s.volume_error, 1e-6 * s.volume, "mm³"),
+        ("area", s.area_error, 1e-6 * s.area, "mm²"),
+        ("centroid", s.centroid_error, 1e-4, "mm"),
+    ]
+    .iter()
+    .filter(|(_, error, close, _)| s.area > 0.0 && (error.is_nan() || error > close))
+    .map(|(what, error, _, unit)| {
+        if error.is_finite() {
+            format!("{what} off by up to {error:.1e} {unit}")
+        } else {
+            format!("{what} off by an unknown amount")
+        }
+    })
+    .collect();
+    if !off.is_empty() {
+        out.push(format!("  not measured closely: {}", off.join(", ")));
     }
     let (a, b) = (s.bbox_min, s.bbox_max);
     out.push(format!(
@@ -981,6 +999,9 @@ mod tests {
             edges: 12,
             face_kinds: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             open,
+            volume_error: 0.0,
+            area_error: 1e-12,
+            centroid_error: 1e-12,
         };
         let closed = survey_lines(&body(1.0, OpenParts::default()));
         assert_eq!(
@@ -1009,5 +1030,46 @@ mod tests {
              edge, 2 misoriented / non-manifold edges)"
         );
         assert_eq!(partly.len(), 4, "{partly:?}");
+    }
+
+    // Value: protects=a volume, area or centroid the kernel does not know closely is not printed as
+    // if it did: a line says how far it may be off; fails_when=the error of the measure stops at the
+    // survey, or a body measured closely gains the line; why_new=the survey had no error;
+    // seam=none; no_claim=which bodies the kernel cannot measure closely (none of the examples).
+    #[test]
+    fn the_body_line_says_what_is_not_known_closely() {
+        use datum_core::inspect::{OpenParts, Survey};
+        let lines = |[volume_error, area_error, centroid_error]: [f64; 3]| {
+            survey_lines(&Survey {
+                volume: 1.0,
+                area: 6.0,
+                centroid: [0.5; 3],
+                moments: [1.0; 3],
+                axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                bbox_min: [0.0; 3],
+                bbox_max: [1.0; 3],
+                solids: 1,
+                shells: 1,
+                faces: 6,
+                edges: 12,
+                face_kinds: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                open: OpenParts::default(),
+                volume_error,
+                area_error,
+                centroid_error,
+            })
+        };
+        assert_eq!(lines([1e-7, 1e-7, 1e-5]).len(), 3);
+        for (errors, want) in [
+            (
+                [0.02, 1e-7, 0.003],
+                "volume off by up to 2.0e-2 mm³, centroid off by up to 3.0e-3 mm",
+            ),
+            ([1e-7, f64::INFINITY, 1e-5], "area off by an unknown amount"),
+        ] {
+            let measured = lines(errors);
+            assert_eq!(measured.len(), 4, "{measured:?}");
+            assert_eq!(measured[1], format!("  not measured closely: {want}"));
+        }
     }
 }

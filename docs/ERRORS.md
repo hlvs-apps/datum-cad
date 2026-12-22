@@ -2209,7 +2209,8 @@ cancels at computation checkpoints and waits for an active library call to retur
 
 #### W0804 — FEM pipeline failure (or a numerically zero response)
 gmsh could not mesh the part, the structural solver failed, a part / region did not build, or another pipeline
-step failed. Also a MEASURED case whose stresses are numerically zero (below a millionth of the
+step failed. A region whose exact area the kernel cannot measure to a part in a million is one, too (`` … an
+area could not be measured closely enough … ``): the mesh's selection could not be checked against it. Also a MEASURED case whose stresses are numerically zero (below a millionth of the
 largest applied traction `|F| / area`) under a nonzero load — loads that cancel each other in a
 way `E0802` cannot see, e.g. opposite forces on two coincident region solids: `` … the stress is
 numerically zero … the loads cancel each other … never a measurement ``. Exit 3, never a pass.

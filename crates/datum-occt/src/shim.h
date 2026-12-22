@@ -467,16 +467,16 @@ struct OcctCtx {
   // edges by the fillet_in edge rule, exact at region-boundary crossings + a 9x9 interior
   // (u, v) grid — a region hole the face's interior passes over between grid samples is
   // missed; facet-level selection should use classify_points), tolerance 1e-4 mm, appended to
-  // `out` as [index, cx, cy, cz, area] per face (5 doubles), `index` the face's 0-based
-  // position in TopExp::MapShapes(h, FACE) order, (cx, cy, cz) its area centroid, ascending
-  // index. An empty selection is NOT an error (the caller decides). Throws for a null
+  // `out` as [index, cx, cy, cz, area, how far that may be off] per face (6 doubles), `index` the
+  // face's 0-based position in TopExp::MapShapes(h, FACE) order, (cx, cy, cz) its area centroid,
+  // ascending index. An empty selection is NOT an error (the caller decides). Throws for a null
   // shape, a shape without faces, or an unusable region (as classify_points).
   void faces_in_region(std::size_t h, std::size_t region, rust::Vec<double>& out);
   // The EXACT overlap of shape `h`'s surface with the region solid(s) `region` (FEM
   // region emptiness, W4b): the part's faces COMMON each region solid (BRepAlgoAPI_Common
   // of the face compound with the solid; a face lying ON the region boundary counts),
-  // summed over the region's solids. Appends [area_mm2, xmin, ymin, zmin, xmax, ymax,
-  // zmax] (the tight box of the overlap; zeros when the area is 0). Throws for a null /
+  // summed over the region's solids. Appends [area_mm2, how far it may be off, xmin, ymin,
+  // zmin, xmax, ymax, zmax] (the tight box of the overlap; zeros when the area is 0). Throws for a null /
   // face-less shape, an unusable region (as classify_points) or a failed boolean.
   void region_overlap(std::size_t h, std::size_t region, rust::Vec<double>& out);
   // The CURVATURE of `h`'s surface around the point (x, y, z) — a FEM stress peak that grows

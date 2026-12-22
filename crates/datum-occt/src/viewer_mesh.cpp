@@ -15,12 +15,10 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
-#include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
-#include <GProp_GProps.hxx>
 #include <OSD_Parallel.hxx>
 #include <Poly_Polygon3D.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
@@ -230,10 +228,9 @@ FaceRaw face_facts(const Tessellation& t, int k) {
     out.internal = away < 0.0;
   }
 
-  GProp_GProps mass;
-  BRepGProp::SurfaceProperties(face, mass);
-  out.area = area_integral(face).value;
-  const gp_XYZ c = mass.CentreOfMass().XYZ();
+  const MassProperties measured = area_properties(face);
+  out.area = measured.mass.value;
+  const gp_XYZ& c = measured.centre;
   out.centroid = put(c);
   Bnd_Box box;
   BRepBndLib::AddOptimal(face, box, /*useTriangulation=*/Standard_False,

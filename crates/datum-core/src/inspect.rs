@@ -91,6 +91,12 @@ pub struct Survey {
     pub face_kinds: [usize; 11],
     /// What bounds no volume and is left out of [`Survey::volume`].
     pub open: OpenParts,
+    /// How far [`Survey::volume`] may be off (mm³); infinite where the kernel cannot say.
+    pub volume_error: f64,
+    /// The same for [`Survey::area`] (mm²).
+    pub area_error: f64,
+    /// The same for [`Survey::centroid`] (mm).
+    pub centroid_error: f64,
 }
 
 /// The kernel's type of a section curve.
@@ -2085,6 +2091,9 @@ mod tests {
                 edges: 1,
                 face_kinds: [0; 11],
                 open: OpenParts::default(),
+                volume_error: 0.0,
+                area_error: 0.0,
+                centroid_error: 0.0,
             }
         }
 

@@ -1,9 +1,13 @@
 //! `region_overlap` (the EXACT area a FEM region selects on the part's surface, which the
 //! mesh selection is checked against) on a region of several solids: the area inside the
 //! region's UNION — the mesh selects a facet inside ANY region solid once, so surface inside
-//! two overlapping (or flush, touching) region solids must count once too.
+//! two overlapping (or flush, touching) region solids must count once too. Then on faces whose
+//! surface, or whose outline alone, has many spline spans.
 
-use datum_core::geom::{GeometryBackend, Handle};
+use std::f64::consts::PI;
+use std::path::Path;
+
+use datum_core::geom::{circle_outline, GeometryBackend, Handle, ProfileAxis};
 use datum_occt::OcctBackend;
 
 /// The box `lo..hi`.
@@ -58,4 +62,80 @@ fn overlapping_region_solids_count_the_shared_surface_once() {
     let (two, _) = b.region_overlap(part, apart).expect("overlap");
     let a = 20.0 * 30.0 + 2.0 * 20.0 * 5.0 + 30.0 * 5.0;
     assert!((two - (a + c)).abs() < 1e-6, "area {two} want {}", a + c);
+}
+
+/// Within `rel` of `want`.
+fn close(got: f64, want: f64, rel: f64, what: &str) {
+    assert!((got - want).abs() <= rel * want, "{what}: {got} for {want}");
+}
+
+// Value: protects=a region on a spline wall of several spans has the wall's exact area there, and a face selected by a region its exact area and centre; fails_when=either is integrated across the knots by one rule (OCCT's own: 189.00 mm^2 for 188.50 on the sleeve, 252.00 for 251.33 on the wall, its middle 0.007 mm off the axis); why_new=the regions above lie on flat faces; seam=none; no_claim=the area the mesh selects.
+#[test]
+fn a_region_on_a_spline_wall_has_its_closed_form_area() {
+    let mut b = OcctBackend::new();
+    // O10 x 8, its wall one periodic B-spline face of three spans.
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/periodic_bspline_cylinder.step"
+    );
+    let (part, _) = b.import_step(Path::new(file)).expect("import");
+    let sleeve = b.cylinder(20.0, 6.0).expect("sleeve");
+    let sleeve = b.translate(sleeve, 0.0, 0.0, 1.0).expect("place");
+    let (area, bbox) = b.region_overlap(part, sleeve).expect("overlap");
+    close(area, 60.0 * PI, 1e-9, "the sleeve");
+    let bbox = bbox.expect("a box");
+    assert!((bbox.min[2] - 1.0).abs() < 1e-6 && (bbox.max[2] - 7.0).abs() < 1e-6);
+
+    let all = block(&mut b, [-10.0, -10.0, -10.0], [10.0, 10.0, 20.0]);
+    let faces = b.faces_in_region(part, all).expect("faces");
+    assert_eq!(faces.len(), 3);
+    let wall = (faces.iter())
+        .max_by(|a, b| a.area.total_cmp(&b.area))
+        .expect("a wall");
+    close(wall.area, 80.0 * PI, 1e-9, "the wall");
+    for (got, want) in wall.centroid.iter().zip([0.0, 0.0, 4.0]) {
+        assert!((got - want).abs() < 1e-9, "{:?}", wall.centroid);
+    }
+}
+
+/// A ring of section O10 about a radius of 20, cut flat at x = 14, inside its hole: two lenses,
+/// each in one curve of 23 spline spans.
+fn cut_ring(b: &mut OcctBackend) -> Handle {
+    let section = b
+        .profile_outline(&circle_outline((20.0, 0.0), 5.0))
+        .expect("section");
+    let ring = b
+        .revolve_profile(section, ProfileAxis::Y, 2.0 * PI)
+        .expect("ring");
+    let kept = block(b, [14.0, -30.0, -10.0], [30.0, 30.0, 10.0]);
+    b.intersect(ring, kept).expect("cut ring")
+}
+
+/// The area of both lenses. At the height 5 sin t the ring lies between the radii 20 -+ 5 cos t; the
+/// integrand is periodic and smooth, so that equal steps are exact.
+fn lenses() -> f64 {
+    let steps = 200;
+    let half = |r: f64| (r * r - 14.0 * 14.0).sqrt();
+    (0..steps)
+        .map(|i| {
+            let w = 5.0 * (2.0 * PI * f64::from(i) / f64::from(steps)).cos();
+            (half(20.0 + w) - half(20.0 - w)) * w * 2.0 * PI / f64::from(steps)
+        })
+        .sum()
+}
+
+// Value: protects=a FLAT face whose outline has many spline spans has its exact area, for a FEM region as for a spring's bearing; fails_when=its boundary is integrated across the spans by one rule (OCCT's own: 1.5e-6 of the area off here, 0.5 % on the ground end of a compression spring, 12 % on an imported outline of 16 waves); why_new=a flat face was taken to be measured right by any rule; seam=none; no_claim=how close the kernel's section is to the ring's (its own tolerance, 1e-7 mm).
+#[test]
+fn a_region_on_a_flat_face_with_a_spline_outline_has_its_area() {
+    let mut b = OcctBackend::new();
+    let part = cut_ring(&mut b);
+    let slab = block(&mut b, [13.0, -30.0, -10.0], [14.0, 30.0, 10.0]);
+    let (area, _) = b.region_overlap(part, slab).expect("overlap");
+    close(area, lenses(), 1e-7, "the region on the cut");
+    let out = [-1.0, 0.0, 0.0];
+    let (bearing, _, _) = b
+        .planar_bearing(part, slab, [14.0, 0.0, 0.0], out, out, 0.025)
+        .expect("bearing")
+        .expect("it stands on the slab");
+    close(bearing, lenses(), 1e-7, "its bearing");
 }
