@@ -1129,13 +1129,15 @@ fn main() {
         assert_eq!(group(ON, "xxexx", (1, 0), false), None);
         is(group(ON, "xxexx", (1, 0), true), ".xexx");
         // Such a carriage is never taken straight off its track, where that is in.
-        let d = design_of(&PAIR.replace("MORE", ON));
+        const PLATE: &str = "move(box(4mm, 4mm, 4mm), 28mm, -2mm, 4mm)";
+        let bought = PAIR.replace(PLATE, &format!("reference({PLATE})"));
+        let d = design_of(&bought.replace("MORE", ON));
         let g = build_graph(&d);
         let on = |parts: &str| parts.bytes().map(|c| c == b'x').collect::<Vec<bool>>();
         for (parts, m, only) in [
             ("xxexx", 1, true),
-            ("xxxxx", 1, false),
             (".xexx", 1, false),
+            ("xxexx", 3, true),
             ("xxexx", 4, false),
         ] {
             assert_eq!(only_on_its_run(&d, &g, &on(parts), m), only, "{parts} #{m}");
