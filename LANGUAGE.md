@@ -1740,7 +1740,7 @@ holds); see the tag catalog in §8.3.
     Invalid combinations are `E0528`.
   - Lines and arcs are **exact**: a sweep along them has true planes, cylinders and tori, in the
     STEP file too. Only a transition is approximated, by a cubic spline through points of the
-    true clothoid (off by about 2e-7 of its radius). +Z is up all along. Reuse the same path for
+    true clothoid (off by at most about 4e-7 of its radius). +Z is up all along. Reuse the same path for
     the sweep, rack and travel checks.
 
   ```datum

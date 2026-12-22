@@ -181,6 +181,30 @@ fn a_sub_path_is_cut_out_of_the_pieces() {
 }
 
 #[test]
+fn a_stretch_may_end_a_hair_inside_a_transition() {
+    // Value: protects=a joint typed with four decimals as a stretch's end; fails_when=the guided
+    // pipe is asked for so short a spline (E0443), at the wide section worst; seam=none
+    std::thread::scope(|scope| {
+        for hair in [1e-6, 2.2e-5, 1e-4, 9e-4, 1.1e-3] {
+            scope.spawn(move || {
+                let section = "rect_profile(60mm, 8mm)";
+                // Into the first transition, and from the end of the second.
+                for (from, to) in [(5.0, 25.0 + hair), (45.0 - hair, 60.0)] {
+                    let stretch = format!("sub_path(p, {from:.7}mm, {to:.7}mm)");
+                    let d = design(EASED, section, &stretch);
+                    let (mut b, solid) = swept(&d);
+                    let (got, want) = (b.volume(solid).unwrap(), 480.0 * (to - from));
+                    assert!(
+                        (got - want).abs() < 1e-3,
+                        "{stretch}: {got} mm³, want {want}"
+                    );
+                }
+            });
+        }
+    });
+}
+
+#[test]
 fn a_hair_of_a_tight_bend_still_carries_a_far_section_round() {
     // Value: protects=a stretch that starts in the last 9e-6 mm of a bend of radius 0.01 mm:
     // the section, 95 mm outside, moves 0.085 mm in it; fails_when=pieces are left out by their
@@ -246,6 +270,22 @@ fn a_path_that_folds_or_meets_itself_is_refused() {
     // An eased one is as tight at its peak.
     let (code, _) = refusal("path_line(20mm), path_turn(28mm, 90deg, 10mm)", WALL);
     assert_eq!(code, "E0496");
+    // A round outline reaches furthest between the points it is sampled at: 100 mm here, into a
+    // bend 0.06 mm tighter.
+    let sector = "sector_profile(80mm, 100mm, -85deg, 91deg)";
+    for (transition, radius, fits) in [("", 99.94, false), (", R", 99.94, false), ("", 100.1, true)]
+    {
+        let transition = transition.replace('R', &format!("{:.9}mm", radius * PI / 4.0));
+        let segments =
+            format!("path_line(20mm), path_turn({radius}mm, 45deg{transition}), path_line(20mm)");
+        if fits {
+            swept(&design(&segments, sector, "p"));
+        } else {
+            let (code, why) = refusal(&segments, sector);
+            assert_eq!(code, "E0496", "{segments}: {why}");
+            assert!(why.contains("folds on itself"), "{segments}: {why}");
+        }
+    }
     // Round a full circle into its own start, and across its own line.
     for closed in [
         "path_turn(40mm, 360deg)",

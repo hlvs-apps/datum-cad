@@ -6112,7 +6112,9 @@ struct UpField {
 
 // The profile's boundary points in its own (x, y) section frame: every vertex of a straight
 // edge, and PP_PROFILE_CURVE_SAMPLES points along a curved one. A linear function over the
-// section (the fold test below) is extreme on these.
+// section (the fold test below) is extreme on these: exactly on a polygon, and along the
+// section's own axes (every bend of a segment path) also on circles and ellipses, whose points
+// furthest out that way are added; else to the sag between two samples.
 static std::vector<gp_XY> profile_boundary_points(const TopoDS_Face& face) {
   std::vector<gp_XY> out;
   for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
@@ -6127,6 +6129,27 @@ static std::vector<gp_XY> profile_boundary_points(const TopoDS_Face& face) {
     for (int k = 0; k < n; ++k) {
       const gp_Pnt p = c.Value(a + (b - a) * static_cast<double>(k) / static_cast<double>(n - 1));
       out.push_back(gp_XY(p.X(), p.Y()));
+    }
+    gp_Vec major, minor;  // the curve is centre + cos(u) major + sin(u) minor
+    if (c.GetType() == GeomAbs_Circle) {
+      const gp_Circ e = c.Circle();
+      major = gp_Vec(e.XAxis().Direction()) * e.Radius();
+      minor = gp_Vec(e.YAxis().Direction()) * e.Radius();
+    } else if (c.GetType() == GeomAbs_Ellipse) {
+      const gp_Elips e = c.Ellipse();
+      major = gp_Vec(e.XAxis().Direction()) * e.MajorRadius();
+      minor = gp_Vec(e.YAxis().Direction()) * e.MinorRadius();
+    } else {
+      continue;
+    }
+    for (const double u : {std::atan2(minor.X(), major.X()), std::atan2(minor.Y(), major.Y())}) {
+      for (int half = 0; half < 2; ++half) {
+        const double at = a + std::fmod(std::fmod(u + half * M_PI - a, 2.0 * M_PI) + 2.0 * M_PI, 2.0 * M_PI);
+        if (at <= b) {
+          const gp_Pnt p = c.Value(at);
+          out.push_back(gp_XY(p.X(), p.Y()));
+        }
+      }
     }
   }
   return out;
@@ -7254,8 +7277,10 @@ std::size_t OcctCtx::sweep_segment_path(std::size_t profile, rust::Slice<const d
     double before = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
       const SegmentPiece& pc = pieces[i];
-      // (A transition turns one way, by half a turn at most: the angle between its ends.)
-      const double turn = pc.kind == SegmentPiece::Arc ? pc.angle : pc.start.T.Angle(pc.end.T);
+      // (A transition turns one way, by half a turn at most: the angle between its ends. Cut
+      // into equal lengths, the one at its tight end turns nearly twice its share.)
+      const bool arc = pc.kind == SegmentPiece::Arc;
+      const double turn = arc ? pc.angle : 2.0 * pc.start.T.Angle(pc.end.T);
       const int np = std::max(1, static_cast<int>(std::ceil(turn / PP_PIECE_TURN - 1e-9)));
       const double step = std::max(0.25 * reach_max, total / 20000.0);
       const int per = std::max(4, static_cast<int>(std::ceil(pc.length / np / step)));
@@ -7266,8 +7291,8 @@ std::size_t OcctCtx::sweep_segment_path(std::size_t profile, rust::Slice<const d
           s.u += before;
           st.push_back(s);
         }
+        turned.push_back(turned.back() + st[cuts.back()].T.Angle(st.back().T));
         cuts.push_back(st.size() - 1);
-        turned.push_back(turned.back() + turn / np);
         origin.emplace_back(i, before);
       }
       before += pc.length;

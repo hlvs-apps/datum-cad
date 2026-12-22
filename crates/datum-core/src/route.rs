@@ -904,6 +904,27 @@ impl Curve {
     }
 }
 
+/// An open C2 cubic with given end derivatives: a transition of a
+/// [`crate::segment_path::SegmentPath`].
+#[derive(Clone, Debug)]
+pub(crate) struct ClampedSpline(Curve);
+
+impl ClampedSpline {
+    /// Through `points` (at least 2) at the ascending parameters `params` from `0`, with the
+    /// derivatives `ends` at its ends.
+    pub(crate) fn new(points: &[V3], params: &[f64], ends: [V3; 2]) -> ClampedSpline {
+        ClampedSpline(Curve::clamped(points, params, ends))
+    }
+
+    /// The point and the first two derivatives at parameter `u` (clamped into the curve).
+    pub(crate) fn at(&self, u: f64) -> [V3; 3] {
+        let (i, t) = self.0.locate(u);
+        let [_, _, c, d] = self.0.coef[i];
+        let (p, d1) = self.0.d1(u);
+        [p, d1, axpy(scale(c, 2.0), 6.0 * t, d)]
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Bézier leaf measures (arc length)
 // ---------------------------------------------------------------------------------------
@@ -1275,25 +1296,6 @@ impl Route {
         Route::assemble(points, curve, up)
     }
 
-    /// The route of an open spline through `points` at the ascending parameters `params` (from
-    /// `0`) with the derivatives `ends` at its ends and one fixed `up`: a transition of a
-    /// [`crate::segment_path::SegmentPath`].
-    pub(crate) fn clamped(
-        points: &[V3],
-        params: &[f64],
-        ends: [V3; 2],
-        up: V3,
-    ) -> Result<Route, RouteError> {
-        if points.len() < 2 || points.len() != params.len() {
-            return Err(RouteError::InvalidPath(PointPathDefect::TooFewPoints {
-                got: points.len().min(params.len()),
-                min: 2,
-            }));
-        }
-        let curve = Curve::clamped(points, params, ends);
-        Route::assemble(points.to_vec(), curve, UpField::Fixed(up))
-    }
-
     fn assemble(points: Vec<V3>, curve: Curve, up: UpField) -> Result<Route, RouteError> {
         check_stations(&curve, &up)?;
         let arc = ArcTable::build(&curve)?;
@@ -1394,13 +1396,6 @@ impl Route {
     /// `dP/du` at parameter `u` (not normalized).
     pub fn derivative_at_param(&self, u: f64) -> [f64; 3] {
         self.curve.d1(u).1
-    }
-
-    /// `dP/du` and `d²P/du²` at parameter `u`.
-    pub(crate) fn derivatives_at_param(&self, u: f64) -> (V3, V3) {
-        let (i, t) = self.curve.locate(u);
-        let [_, _, c, d] = self.curve.coef[i];
-        (self.curve.d1(u).1, axpy(scale(c, 2.0), 6.0 * t, d))
     }
 
     /// The spine point at arc length `s` (mm).

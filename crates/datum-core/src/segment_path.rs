@@ -15,13 +15,13 @@
 //! a solid of revolution round an arc ([`SegmentPath::sweep_spec`]), true planes, cylinders,
 //! cones and tori.
 //!
-//! The spine PARAMETER runs through the pieces: the arc length on a line and an arc, the
-//! spline's own parameter (the arc length of the true clothoid) on a transition.
+//! The spine PARAMETER is the arc length: on a transition that of the true clothoid, which its
+//! spline keeps to within about 4e-7 of the radius.
 
 use crate::geom::{SegmentSweepSpec, SweepPiece, MAX_POINT_PATH_POINTS, POINT_PATH_MIN_SPACING};
 use crate::ir::{PathSegment, SegmentShape};
 use crate::path_frame::{PathFrame, V3};
-use crate::route::Route;
+use crate::route::ClampedSpline;
 use crate::units::Quantity;
 
 /// The most pieces one path may have (each is a stretch of its own in the kernel).
@@ -38,15 +38,16 @@ const NO_ARC: f64 = 1e-9;
 const SLIVER: f64 = 1e-5;
 const SLIVER_TURN: f64 = 1e-8;
 
+/// A stretch of a transition shorter than this (mm) is swept as the arc between its ends: over
+/// so little the two are the same, and the kernel's guided pipe fails on it.
+const SHORT_SPLINE: f64 = 1e-3;
+
 /// One piece of the spine.
 #[derive(Clone, Debug)]
 struct Piece {
-    /// The spine parameter and the arc length at its start.
-    u0: f64,
+    /// Where it starts (arc length) and how long it is.
     s0: f64,
-    /// Its extent in both.
-    du: f64,
-    ds: f64,
+    len: f64,
     start: V3,
     /// The direction at its start: the heading in the XY plane and the grade (rad).
     heading: f64,
@@ -73,7 +74,7 @@ struct Transition {
     ends: [V3; 2],
     /// The radius at its tight end.
     radius: f64,
-    route: Route,
+    spline: ClampedSpline,
 }
 
 /// The upright frame's axes at a heading and a grade.
@@ -98,16 +99,10 @@ impl Piece {
             PieceCurve::Turn(r) => (self.heading + t / r, self.grade),
             PieceCurve::Bend(r) => (self.heading, self.grade + t / r),
             PieceCurve::Clothoid(c) => {
-                // (The path never comes near `up`: a transition always has its frame.)
-                if let Ok(f) = c.route.frame_at_param(t) {
-                    return PathFrame {
-                        origin: f.origin,
-                        x: f.lateral,
-                        y: f.up,
-                        z: f.tangent,
-                    };
-                }
-                (self.heading, self.grade)
+                let [origin, d, _] = c.spline.at(t);
+                // (A transition never comes near `up`: its direction has a heading.)
+                let [x, y, z] = upright(d[1].atan2(d[0]), d[2].atan2(d[0].hypot(d[1])));
+                return PathFrame { origin, x, y, z };
             }
         };
         let [x, y, z] = upright(heading, grade);
@@ -131,7 +126,7 @@ impl Piece {
     }
 
     /// The frame `t` past the start, the spine's velocity there and the frame's turning rate
-    /// (a rotation vector), both per unit of the parameter.
+    /// (a rotation vector).
     fn motion(&self, t: f64) -> (PathFrame, V3, V3) {
         let f = self.frame(t);
         match &self.curve {
@@ -139,7 +134,7 @@ impl Piece {
             PieceCurve::Turn(r) => (f, f.z, [0.0, 0.0, 1.0 / r]),
             PieceCurve::Bend(r) => (f, f.z, f.x.map(|v| -v / r)),
             PieceCurve::Clothoid(c) => {
-                let (d1, d2) = c.route.derivatives_at_param(t);
+                let [_, d1, d2] = c.spline.at(t);
                 let speed2 = d1.iter().map(|v| v * v).sum::<f64>();
                 let turn = [
                     d1[1] * d2[2] - d1[2] * d2[1],
@@ -148,22 +143,6 @@ impl Piece {
                 ];
                 (f, d1, turn.map(|v| v / speed2))
             }
-        }
-    }
-
-    /// The arc length `t` past the start in the parameter, from the start.
-    fn arc(&self, t: f64) -> f64 {
-        match &self.curve {
-            PieceCurve::Clothoid(c) => c.route.arc_at_param(t),
-            _ => t,
-        }
-    }
-
-    /// The parameter past the start at arc length `s` from the start.
-    fn param(&self, s: f64) -> f64 {
-        match &self.curve {
-            PieceCurve::Clothoid(c) => c.route.param_at_arc(s),
-            _ => s,
         }
     }
 }
@@ -220,12 +199,7 @@ impl SegmentPath {
 
     /// The arc length (mm).
     pub fn length(&self) -> f64 {
-        self.pieces.last().map_or(0.0, |p| p.s0 + p.ds)
-    }
-
-    /// The parameter length.
-    pub fn param_length(&self) -> f64 {
-        self.pieces.last().map_or(0.0, |p| p.u0 + p.du)
+        self.pieces.last().map_or(0.0, |p| p.s0 + p.len)
     }
 
     /// What the path costs to keep and to build: its pieces and the points of its transitions.
@@ -233,58 +207,42 @@ impl SegmentPath {
         self.pieces.len() + self.samples
     }
 
-    /// The piece holding the place `at` measured by `start`, and how far into it that is.
-    fn locate(&self, at: f64, start: impl Fn(&Piece) -> (f64, f64)) -> (&Piece, f64) {
+    /// The piece holding arc length `s` and how far into it that is (clamped into the path). At
+    /// a joint: the piece that starts there, or (`before`) the one that ends.
+    fn locate(&self, s: f64, before: bool) -> (&Piece, f64) {
         let k = self
             .pieces
-            .partition_point(|p| start(p).0 <= at)
+            .partition_point(|p| p.s0 < s || (p.s0 == s && !before))
             .clamp(1, self.pieces.len());
         let piece = &self.pieces[k - 1];
-        let (from, len) = start(piece);
-        (piece, (at - from).clamp(0.0, len))
+        (piece, (s - piece.s0).clamp(0.0, piece.len))
     }
 
-    /// The spine parameter at arc length `s` (clamped into the path).
-    pub fn param_at_arc(&self, s: f64) -> f64 {
-        let (piece, t) = self.locate(s, |p| (p.s0, p.ds));
-        piece.u0 + piece.param(t)
-    }
-
-    /// The arc length at spine parameter `u` (clamped into the path).
-    pub fn arc_at_param(&self, u: f64) -> f64 {
-        let (piece, t) = self.locate(u, |p| (p.u0, p.du));
-        piece.s0 + piece.arc(t)
-    }
-
-    /// The upright frame at spine parameter `u`.
-    pub fn frame_at_param(&self, u: f64) -> PathFrame {
-        let (piece, t) = self.locate(u, |p| (p.u0, p.du));
+    /// The upright frame at arc length `s` (clamped into the path).
+    pub fn frame(&self, s: f64) -> PathFrame {
+        let (piece, t) = self.locate(s, false);
         piece.frame(t)
     }
 
-    /// The frame at `u`, `dP/du` and the frame's rotation vector per unit of `u` there. At a
-    /// joint they jump: those of the piece that starts in it, or (`before`) of the one that ends.
-    pub fn motion_at_param(&self, u: f64, before: bool) -> (PathFrame, V3, V3) {
-        let (mut piece, mut t) = self.locate(u, |p| (p.u0, p.du));
-        if before && t == 0.0 {
-            let k = self.pieces.partition_point(|p| p.u0 < u).max(1);
-            piece = &self.pieces[k - 1];
-            t = (u - piece.u0).clamp(0.0, piece.du);
-        }
+    /// The frame at arc length `s`, the spine's velocity and the frame's rotation vector there.
+    /// They jump at a joint: those of the piece that starts in it, or (`before`) of the one that
+    /// ends.
+    pub fn motion(&self, s: f64, before: bool) -> (PathFrame, V3, V3) {
+        let (piece, t) = self.locate(s, before);
         piece.motion(t)
     }
 
-    /// The parameters strictly inside `(ua, ub)` where the spine is less than smooth, ascending:
-    /// the joints and the knots of the transitions.
-    pub fn breaks(&self, ua: f64, ub: f64) -> Vec<f64> {
+    /// The arc lengths strictly inside `(from, to)` where the spine is less than smooth,
+    /// ascending: the joints and the knots of the transitions.
+    pub fn breaks(&self, from: f64, to: f64) -> Vec<f64> {
         let mut out = Vec::new();
         for p in &self.pieces {
-            out.push(p.u0);
+            out.push(p.s0);
             if let PieceCurve::Clothoid(c) = &p.curve {
-                out.extend(c.params[1..c.params.len() - 1].iter().map(|k| p.u0 + k));
+                out.extend(c.params[1..c.params.len() - 1].iter().map(|k| p.s0 + k));
             }
         }
-        out.retain(|&u| u > ua && u < ub);
+        out.retain(|&s| s > from && s < to);
         out
     }
 
@@ -294,7 +252,7 @@ impl SegmentPath {
             .pieces
             .iter()
             .filter_map(|p| {
-                let (a, b) = ((from - p.s0).max(0.0), (to - p.s0).min(p.ds));
+                let (a, b) = ((from - p.s0).max(0.0), (to - p.s0).min(p.len));
                 (b > a).then_some((p, a, b))
             })
             .collect();
@@ -317,8 +275,8 @@ impl SegmentPath {
             pieces: Vec::with_capacity(cut.len()),
         };
         for (k, &(p, a, b)) in cut.iter().enumerate() {
-            let (a, b) = (p.param(a), p.param(b));
-            spec.joints.push(p.frame(a));
+            let first = p.frame(a);
+            spec.joints.push(first);
             if k + 1 == cut.len() {
                 spec.joints.push(p.frame(b));
             }
@@ -328,6 +286,10 @@ impl SegmentPath {
                 angle: (b - a) / r.abs(),
             };
             let [x, _, _] = upright(p.heading, p.grade);
+            if matches!(p.curve, PieceCurve::Clothoid(_)) && b - a < SHORT_SPLINE {
+                spec.pieces.push(short_arc(&first, &p.frame(b), b - a));
+                continue;
+            }
             spec.pieces.push(match &p.curve {
                 PieceCurve::Line => SweepPiece::Line,
                 PieceCurve::Turn(r) => arc(*r, [0.0, 0.0, r.signum()]),
@@ -342,6 +304,28 @@ impl SegmentPath {
             });
         }
         spec
+    }
+}
+
+/// The arc (no turn worth one: the line) of length `len` from the frame `a` to the frame `b`,
+/// which turn about one axis of both.
+fn short_arc(a: &PathFrame, b: &PathFrame, len: f64) -> SweepPiece {
+    let across = |axis: V3| (0..3).map(|i| b.z[i] * axis[i]).sum::<f64>();
+    // The turn to the left and the turn up: a transition has only one of them.
+    let (left, up) = (across(a.x), across(a.y));
+    let (turn, toward, axis) = if left.abs() > up.abs() {
+        (left, a.x, a.y)
+    } else {
+        (up, a.y, a.x.map(|v| -v))
+    };
+    if turn.abs() < 1e-9 {
+        return SweepPiece::Line;
+    }
+    let angle = turn.asin();
+    SweepPiece::Arc {
+        centre: along(a.origin, toward, len / angle),
+        axis: axis.map(|v| v * angle.signum()),
+        angle: angle.abs(),
     }
 }
 
@@ -434,13 +418,13 @@ impl Builder {
             PieceCurve::Bend(r) => (0.0, len / r),
             _ => (0.0, 0.0),
         };
-        self.push(curve, len, len)?;
+        self.push(curve, len)?;
         self.heading += turned.0;
         self.grade += turned.1;
         Ok(())
     }
 
-    fn push(&mut self, curve: PieceCurve, du: f64, ds: f64) -> Result<(), String> {
+    fn push(&mut self, curve: PieceCurve, len: f64) -> Result<(), String> {
         if self.path.pieces.len() >= MAX_SEGMENT_PIECES {
             return Err(format!(
                 "the path exceeds {MAX_SEGMENT_PIECES} lines, arcs and transitions; use fewer \
@@ -448,16 +432,14 @@ impl Builder {
             ));
         }
         let piece = Piece {
-            u0: self.path.param_length(),
             s0: self.path.length(),
-            du,
-            ds,
+            len,
             start: self.at,
             heading: self.heading,
             grade: self.grade,
             curve,
         };
-        self.at = piece.frame(du).origin;
+        self.at = piece.frame(len).origin;
         self.path.pieces.push(piece);
         Ok(())
     }
@@ -512,17 +494,15 @@ impl Builder {
             params.push(b);
         }
         let ends = [tangent(0.0), tangent(t)];
-        let route = Route::clamped(&points, &params, ends, [0.0, 0.0, 1.0])
-            .map_err(|e| format!("its transition cannot be built: {e}"))?;
-        let ds = route.length();
+        let spline = ClampedSpline::new(&points, &params, ends);
         let curve = PieceCurve::Clothoid(Box::new(Transition {
             points,
             params,
             ends,
             radius: radius.abs(),
-            route,
+            spline,
         }));
-        self.push(curve, t, ds)?;
+        self.push(curve, t)?;
         if level {
             self.heading += turned(t);
         } else {
@@ -611,35 +591,38 @@ mod tests {
         assert!((p.length() - (20.0 + quarter + 48.0)).abs() < 1e-12);
         for i in 0..=100 {
             let f = f64::from(i) / 100.0;
-            let at = p.frame_at_param(20.0 + quarter * f);
+            let at = p.frame(20.0 + quarter * f);
             assert!((dist(at.origin, [20.0, -50.0, 0.0]) - 50.0).abs() < 1e-12);
             // The climb starts at (70, -50), heading -Y.
-            let at = p.frame_at_param(20.0 + quarter + 48.0 * f);
+            let at = p.frame(20.0 + quarter + 48.0 * f);
             assert!((dist(at.origin, [70.0, -50.0, 80.0]) - 80.0).abs() < 1e-12);
         }
     }
 
     #[test]
     fn a_transition_follows_the_true_clothoid() {
-        // Value: protects=LANGUAGE.md's 2e-7 of the radius; fails_when=the spline loses its end
-        // tangents or its samples thin out; seam=none
-        let (r, t) = (100.0, 100.0);
+        // Value: protects=LANGUAGE.md's 4e-7 of the radius (a short transition is the worst);
+        // fails_when=the spline loses its end tangents or its samples thin out; seam=none
+        for t in [100.0, 24.0] {
+            clothoid_within(100.0, t);
+        }
+    }
+
+    fn clothoid_within(r: f64, t: f64) {
         let p = path(&[turn(r, 1.0, t)]);
         let direction = |s: f64| {
             let a = s * s / (2.0 * t * r);
             [a.cos(), a.sin(), 0.0]
         };
-        let (mut at, mut worst, mut uneven) = ([0.0; 3], 0.0_f64, 0.0_f64);
+        let (mut at, mut worst) = ([0.0; 3], 0.0_f64);
         for i in 0..2000 {
             let (a, b) = (t * f64::from(i) / 2000.0, t * f64::from(i + 1) / 2000.0);
             at = along(at, integrate(a, b, &direction), 1.0);
-            worst = worst.max(dist(p.frame_at_param(b).origin, at));
-            uneven = uneven.max((p.arc_at_param(b) - b).abs());
+            worst = worst.max(dist(p.frame(b).origin, at));
         }
-        assert!(worst < 2.5e-7 * r, "{worst:.2e} mm off the clothoid");
         assert!(
-            uneven < 2.5e-7 * r,
-            "the parameter is {uneven:.2e} mm off the arc length"
+            worst < 4.2e-7 * r,
+            "t = {t}: {worst:.2e} mm off the clothoid"
         );
     }
 
@@ -675,13 +658,13 @@ mod tests {
         ]);
         let (h, q) = (1e-4, [7.0, -4.0, 2.0]);
         for i in 1..200 {
-            let u = p.param_length() * f64::from(i) / 200.0;
+            let u = p.length() * f64::from(i) / 200.0;
             if !p.breaks(u - h, u + h).is_empty() {
                 continue;
             }
-            let (f, velocity, spin) = p.motion_at_param(u, false);
+            let (f, velocity, spin) = p.motion(u, false);
             let arm: V3 = std::array::from_fn(|k| f.point(q)[k] - f.origin[k]);
-            let (a, b) = (p.frame_at_param(u - h), p.frame_at_param(u + h));
+            let (a, b) = (p.frame(u - h), p.frame(u + h));
             let turned = [
                 spin[1] * arm[2] - spin[2] * arm[1],
                 spin[2] * arm[0] - spin[0] * arm[2],
@@ -708,8 +691,52 @@ mod tests {
         assert_eq!(tight.sweep_spec(0.015699, 1.0).pieces.len(), 2);
         let spec = p.sweep_spec(30.0, 80.0);
         assert_eq!(spec.defect(), None);
-        assert_eq!(spec.joints[0], p.frame_at_param(30.0));
-        assert_eq!(spec.joints[2], p.frame_at_param(80.0));
+        assert_eq!(spec.joints[0], p.frame(30.0));
+        assert_eq!(spec.joints[2], p.frame(80.0));
+    }
+
+    #[test]
+    fn a_hair_of_a_transition_is_swept_as_its_arc() {
+        // Value: protects=a stretch that ends a rounded decimal inside a transition; fails_when=
+        // the kernel's guided pipe is asked for 1e-5 .. 2e-4 mm of spline (E0443); seam=the
+        // built solid is datum-occt's segment_path.rs
+        let p = path(&[
+            line(20.0),
+            turn(50.0, 1.0, 10.0),
+            bend(80.0, -0.5, 10.0),
+            line(5.0),
+        ]);
+        // Into the first transition, out of the climb's last one, and both inside one.
+        let end = p.length() - 5.0;
+        for (from, to) in [
+            (0.0, 20.0 + 1e-4),
+            (end - 3e-4, end + 2.0),
+            (26.0, 26.0 + 5e-4),
+        ] {
+            let spec = p.sweep_spec(from, to);
+            assert_eq!(spec.defect(), None);
+            for (k, piece) in spec.pieces.iter().enumerate() {
+                let (a, b) = (&spec.joints[k], &spec.joints[k + 1]);
+                match piece {
+                    SweepPiece::Spline { .. } => panic!("[{from}, {to}]: a spline"),
+                    SweepPiece::Line => assert!(dist(a.z, b.z) < 2e-9),
+                    SweepPiece::Arc {
+                        centre,
+                        axis,
+                        angle,
+                    } => {
+                        // The start turned about the axis is the end, to first order.
+                        let arm: V3 = std::array::from_fn(|i| a.origin[i] - centre[i]);
+                        let way = [
+                            axis[1] * arm[2] - axis[2] * arm[1],
+                            axis[2] * arm[0] - axis[0] * arm[2],
+                            axis[0] * arm[1] - axis[1] * arm[0],
+                        ];
+                        assert!(dist(along(a.origin, way, *angle), b.origin) < 1e-7);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

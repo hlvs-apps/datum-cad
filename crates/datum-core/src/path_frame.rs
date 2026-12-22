@@ -296,7 +296,7 @@ enum Spine {
     /// A point path: the kernel's spine and `up` field. The parameter is the route's. SHARED:
     /// a window ([`Rail::window`], a `sub_path`) reads its base's route, it does not copy it.
     Points(std::sync::Arc<Route>),
-    /// A segment path. The parameter is the segment path's; SHARED like a point path's route.
+    /// A segment path. The parameter is the arc length. SHARED like a point path's route.
     Segments(std::sync::Arc<SegmentPath>),
     /// An arc of `radius` through `angle` (rad). The parameter is the arc length.
     Arc { radius: f64, angle: f64 },
@@ -570,7 +570,6 @@ impl Rail {
         let b = self.base_s(s);
         match &self.spine {
             Spine::Points(r) => r.param_at_arc(b),
-            Spine::Segments(p) => p.param_at_arc(b),
             _ => b,
         }
     }
@@ -579,7 +578,6 @@ impl Rail {
     fn s_of(&self, u: f64) -> f64 {
         let b = match &self.spine {
             Spine::Points(r) => r.arc_at_param(u),
-            Spine::Segments(p) => p.arc_at_param(u),
             _ => u,
         };
         b - self.from
@@ -590,7 +588,7 @@ impl Rail {
         match &self.spine {
             Spine::Points(r) if !r.is_closed() => Some((0.0, r.param_length())),
             Spine::Points(_) => None,
-            Spine::Segments(p) => Some((0.0, p.param_length())),
+            Spine::Segments(p) => Some((0.0, p.length())),
             Spine::Arc { radius, angle } => {
                 if (angle - std::f64::consts::TAU).abs() < 1e-12 {
                     None
@@ -607,7 +605,6 @@ impl Rail {
     fn u_scale(&self) -> f64 {
         match &self.spine {
             Spine::Points(r) => r.param_length().max(1.0),
-            Spine::Segments(p) => p.param_length().max(1.0),
             _ => (self.from + self.len).max(1.0),
         }
     }
@@ -657,7 +654,7 @@ impl Rail {
                     z: f.tangent,
                 })
             }
-            Spine::Segments(p) => Ok(p.frame_at_param(u)),
+            Spine::Segments(p) => Ok(p.frame(u)),
             Spine::Arc { radius, .. } => {
                 let t = u / radius;
                 let (s, c) = t.sin_cos();
@@ -856,7 +853,7 @@ impl Rail {
     ) -> Result<(PathFrame, V3, V3), RailError> {
         if let Spine::Segments(path) = &self.spine {
             self.add_work(1);
-            let (f, d_o, turn) = path.motion_at_param(u, before);
+            let (f, d_o, turn) = path.motion(u, before);
             let d_q = add(d_o, cross(turn, sub(f.point(p), f.origin)));
             return Ok((f, d_o, d_q));
         }
@@ -1292,7 +1289,6 @@ impl Rail {
         let b = self.from + s;
         match &self.spine {
             Spine::Points(r) => r.param_at_arc(b),
-            Spine::Segments(p) => p.param_at_arc(b),
             _ => b,
         }
     }
