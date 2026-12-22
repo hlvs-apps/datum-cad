@@ -169,9 +169,8 @@ mod ffi {
     /// The MEASURED volumetric CENTROID (center of mass) of a solid, `(x, y, z)` mm. A cxx
     /// SHARED struct so both sides see the same definition; the wrapper packs it into an
     /// `[f64; 3]`. (Three scalars rather than a `[f64; 3]` because cxx shared structs do not
-    /// carry fixed-size arrays.) Computed from `BRepGProp::VolumeProperties` +
-    /// `GProp_GProps::CentreOfMass` — the SAME machinery `volume` and the assembly-member
-    /// canonical sort use — so it is the true centroid, NOT the AABB midpoint.
+    /// carry fixed-size arrays.) Measured over the same closed surface as `volume`, so it is
+    /// the true centroid, NOT the AABB midpoint.
     struct CentroidResult {
         x: f64,
         y: f64,
@@ -464,7 +463,7 @@ mod ffi {
             check_intersections: bool,
         ) -> Result<usize>;
         // FEM region queries: 0 = OUT, 1 = ON, 2 = IN per point; and the faces of `h`
-        // inside `region` as flat [index, cx, cy, cz, area] records.
+        // inside `region` as flat [index, cx, cy, cz, area, area error] records.
         fn classify_points(
             self: Pin<&mut OcctCtx>,
             region: usize,
@@ -3751,19 +3750,20 @@ impl GeometryBackend for OcctBackend {
             .pin_mut()
             .faces_in_region(h.0, region.0, &mut flat)
             .map_err(err)?;
-        if !flat.len().is_multiple_of(5) {
+        if !flat.len().is_multiple_of(6) {
             return Err(GeometryError::new("faces_in_region: malformed face buffer"));
         }
-        Ok(flat
-            .as_chunks::<5>()
+        flat.as_chunks::<6>()
             .0
             .iter()
-            .map(|c| RegionFace {
-                index: c[0] as usize,
-                centroid: [c[1], c[2], c[3]],
-                area: c[4],
+            .map(|&[index, x, y, z, area, error]| {
+                Ok(RegionFace {
+                    index: index as usize,
+                    centroid: [x, y, z],
+                    area: fem::known_area("faces_in_region", area, error)?,
+                })
             })
-            .collect())
+            .collect()
     }
 
     fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
@@ -4432,7 +4432,7 @@ impl GeometryBackend for OcctBackend {
 
     fn survey(&mut self, h: Handle) -> GeometryResult<datum_core::inspect::Survey> {
         let v = self.ctx.pin_mut().survey(h.0).map_err(err)?;
-        if v.len() != 42 {
+        if v.len() != 46 {
             return Err(GeometryError::new(
                 "survey: the kernel answered a malformed record",
             ));
@@ -4461,6 +4461,10 @@ impl GeometryBackend for OcctBackend {
                 free_edges: v[40] as usize,
                 unbalanced_edges: v[41] as usize,
             },
+            volume_error: v[42],
+            area_error: v[43],
+            centroid_error: v[44],
+            inertia_error: v[45],
         })
     }
 
@@ -5325,7 +5329,7 @@ mod tests {
     #[test]
     fn single_solid_volume_matches_the_analytic_value() {
         // A diameter-10, height-5 cylinder has volume pi*r^2*h = pi*25*5 ~= 392.7.
-        // The new `volume` shim measures it (BRepGProp::VolumeProperties + Mass).
+        // The new `volume` shim measures it (measure.cpp).
         // Determinism caveat: a tolerance band, never bit-exact equality.
         let mut b = OcctBackend::new();
         let c = b.cylinder(10.0, 5.0).expect("cylinder");

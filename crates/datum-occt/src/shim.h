@@ -467,16 +467,16 @@ struct OcctCtx {
   // edges by the fillet_in edge rule, exact at region-boundary crossings + a 9x9 interior
   // (u, v) grid — a region hole the face's interior passes over between grid samples is
   // missed; facet-level selection should use classify_points), tolerance 1e-4 mm, appended to
-  // `out` as [index, cx, cy, cz, area] per face (5 doubles), `index` the face's 0-based
-  // position in TopExp::MapShapes(h, FACE) order, (cx, cy, cz) its area centroid, ascending
-  // index. An empty selection is NOT an error (the caller decides). Throws for a null
+  // `out` as [index, cx, cy, cz, area, how far that may be off] per face (6 doubles), `index` the
+  // face's 0-based position in TopExp::MapShapes(h, FACE) order, (cx, cy, cz) its area centroid,
+  // ascending index. An empty selection is NOT an error (the caller decides). Throws for a null
   // shape, a shape without faces, or an unusable region (as classify_points).
   void faces_in_region(std::size_t h, std::size_t region, rust::Vec<double>& out);
   // The EXACT overlap of shape `h`'s surface with the region solid(s) `region` (FEM
   // region emptiness, W4b): the part's faces COMMON each region solid (BRepAlgoAPI_Common
   // of the face compound with the solid; a face lying ON the region boundary counts),
-  // summed over the region's solids. Appends [area_mm2, xmin, ymin, zmin, xmax, ymax,
-  // zmax] (the tight box of the overlap; zeros when the area is 0). Throws for a null /
+  // summed over the region's solids. Appends [area_mm2, how far it may be off, xmin, ymin,
+  // zmin, xmax, ymax, zmax] (the tight box of the overlap; zeros when the area is 0). Throws for a null /
   // face-less shape, an unusable region (as classify_points) or a failed boolean.
   void region_overlap(std::size_t h, std::size_t region, rust::Vec<double>& out);
   // The CURVATURE of `h`'s surface around the point (x, y, z) — a FEM stress peak that grows
@@ -900,10 +900,11 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path);
 // the largest analytic OUTER cylinder (mate_outer), 1 = the dominant INNER cylinder
 // (mate_bore), 2 = the largest planar SEATING face (mate_face). Resolves by the
 // DETERMINISTIC §3 rule: among the candidate analytic faces, pick the one of MAXIMUM
-// area, breaking an exact-area tie by a canonical geometric key (so the SAME part always
-// names the SAME feature, never TopExp order). Returns {diameter, depth} measured off the
+// area, breaking a tie (within 0.1 %) by the centroid, lowest z, then y, then x, those within
+// 1e-4 mm standing level (so two parts of one outline name the same corner at every angle, and
+// never by TopExp order; a part that is turned may name another of its equal features). Returns {diameter, depth} measured off the
 // resolved feature. A zero-match (no such feature) throws "E0450: …"; an ambiguous tie
-// (two equally-dominant features within ε) throws "E0451: …"; a part with no analytic
+// (two equally-dominant features at the same place) throws "E0451: …"; a part with no analytic
 // cylinder/plane at all (an STL mesh) throws "E0448: …". The Rust side maps each tag to
 // its localized E-code.
 MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code);
@@ -923,11 +924,11 @@ BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h);
 BBoxResult measure_bbox_tight(OcctCtx& ctx, std::size_t h);
 
 // Measure a solid's VOLUMETRIC centroid (center of mass, mm). A FREE function (returns
-// the shared `CentroidResult` struct, like `measure_bbox`). Uses BRepGProp::VolumeProperties
-// + GProp_GProps::CentreOfMass — the SAME machinery `volume` and the assembly-member
-// canonical sort use — so it is the true centroid, NOT the AABB midpoint. Feeds the
-// assembly-motion inference mating-axis sign. A null / zero-volume shape, or a non-finite
-// component, throws (-> a Rust Err), never a fabricated point.
+// the shared `CentroidResult` struct, like `measure_bbox`). Measured over the same closed
+// surface as `volume` (measure.cpp), so it is the true centroid, NOT the AABB midpoint. Feeds
+// the assembly-motion inference mating-axis sign. A null / zero-volume shape, one with an open
+// surface (it encloses nothing that has a middle), or a centroid not known to 1e-4 mm throws
+// (-> a Rust Err), never a fabricated point.
 CentroidResult centroid(OcctCtx& ctx, std::size_t h);
 
 } // namespace datum_occt

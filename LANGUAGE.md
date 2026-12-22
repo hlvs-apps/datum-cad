@@ -2193,7 +2193,7 @@ feature at build time — never typed.
 | `.mate_face` | the planar seating face (the flat the part rests on) | `FaceSet` |
 
 A `.mate_*` that names **zero** features is `E0450` (the import analogue of `E0434`); an
-**ambiguous** one (two equally-dominant features of different size) is `E0451`; a `.mate_*` on a
+**ambiguous** one (two equally-dominant features at the same place) is `E0451`; a `.mate_*` on a
 mesh with no clean analytic feature (an **STL** import) is `E0448`. These reuse the same
 `SubShapeRef` mechanism as the construction tags above — no new IR type.
 

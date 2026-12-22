@@ -2714,10 +2714,10 @@ pub trait GeometryBackend {
     }
 
     /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of solid `h`.
-    /// The OCCT backend measures it with `BRepGProp::VolumeProperties` +
-    /// `GProp_GProps::CentreOfMass` (the SAME machinery [`GeometryBackend::volume`] and the
-    /// assembly-member canonical sort use), so it is the geometry's real centroid, NOT the
-    /// AABB midpoint.
+    /// The OCCT backend measures it over the same closed surface as [`GeometryBackend::volume`]
+    /// (the shim's `measure.cpp`), so it is the geometry's real centroid, NOT the AABB midpoint.
+    /// A shape with an open surface ([`GeometryBackend::has_open_surface`]) has none, and one
+    /// that is not known to 1e-4 mm is none: an `Err`.
     ///
     /// This is the reference assembly-motion inference pins the mating-axis SIGN from (the
     /// moving centroid projected on the axis relative to the static one). The AABB midpoint is
@@ -2841,9 +2841,9 @@ pub trait GeometryBackend {
     /// An EMPTY selection is `Ok(vec![])`, NOT an error: the caller (the FEM layer) must
     /// reject an empty load / fixture region with its own E-code. Errors (prefixed
     /// `faces_in_region:`): a null / face-less shape, an unusable region (as
-    /// [`classify_points`](Self::classify_points)), a stale/unknown handle. The stub cannot
-    /// select (no geometry) and returns an `Err` (INDETERMINATE); the default errors
-    /// likewise.
+    /// [`classify_points`](Self::classify_points)), a stale/unknown handle, a selected face
+    /// whose area is not known to a part in a million. The stub cannot select (no geometry) and
+    /// returns an `Err` (INDETERMINATE); the default errors likewise.
     fn faces_in_region(&mut self, _h: Handle, _region: Handle) -> GeometryResult<Vec<RegionFace>> {
         Err(GeometryError::new(
             "this backend does not select faces by region (faces_in_region unimplemented)",
