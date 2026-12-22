@@ -306,6 +306,59 @@ fn build(body: &str) -> (OcctBackend, Handle) {
 }
 
 #[test]
+fn a_stretch_past_a_loops_seam_builds_as_the_same_stretch_inside_the_first_lap() {
+    // Value: protects=a sub-path, and a rack, that starts past the seam of its closed base
+    // builds, and is the very stretch it names; fails_when=the kernel is handed a start past the
+    // loop's length and refuses it (E0443, "the stretch to sweep lies outside the spine");
+    // why_new=the language test reads the stored stretch only; seam=none
+    let points: Vec<String> = (0..64)
+        .map(|i| {
+            let a = TAU * i as f64 / 64.0;
+            format!(
+                "({:.9}mm, {:.9}mm, 0.0mm)",
+                100.0 * a.cos(),
+                100.0 * a.sin()
+            )
+        })
+        .collect();
+    let ring = format!(
+        "let p = closed_point_path([{}], (0, 0, 1));\nlet lap = path_length(p);\n\
+         let a = sub_path(p, 500.0mm, 1100.0mm);\n",
+        points.join(", ")
+    );
+    let measure = |solid: &str| {
+        let (mut b, h) = build(&format!("{ring}return {solid};"));
+        assert!(b.valid_single_solid(h).unwrap(), "{solid}");
+        (b.volume(h).unwrap(), b.measure_bbox_tight(h).unwrap())
+    };
+    let sweep = |path: &str| format!("sweep(rect_profile(4.0mm, 3.0mm), {path})");
+    let rack = |path: &str, s0: &str, s1: &str| {
+        format!("rack_along({path}, 1.0mm, 20deg, 4.0mm, (0.0mm, 0.0mm), (-1, 0), {s0}, {s1})")
+    };
+    for (past, inside) in [
+        (
+            sweep("sub_path(a, 200.0mm, 300.0mm)"),
+            sweep("sub_path(p, 700.0mm - lap, 800.0mm - lap)"),
+        ),
+        (
+            rack("a", "200.0mm", "240.0mm"),
+            rack("p", "700.0mm - lap", "740.0mm - lap"),
+        ),
+    ] {
+        let ((v0, b0), (v1, b1)) = (measure(&past), measure(&inside));
+        assert!((v0 - v1).abs() < 1e-6 * v1, "{past}: {v0} mm³, want {v1}");
+        for (x, y) in b0
+            .min
+            .iter()
+            .chain(&b0.max)
+            .zip(b1.min.iter().chain(&b1.max))
+        {
+            assert!((x - y).abs() < 1e-6, "{past}: box {b0:?}, want {b1:?}");
+        }
+    }
+}
+
+#[test]
 fn arc_and_helix_frames_are_their_sweeps_sections() {
     let section = vec![(4.0, -2.0), (9.0, -2.0), (9.0, 3.0), (4.0, 3.0)];
     let poly =

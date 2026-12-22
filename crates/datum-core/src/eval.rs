@@ -13216,15 +13216,31 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         self.spend(span)?;
-        let len = |v: f64| Quantity::new(v, crate::units::Dimension::Length);
+        // The base's own frames: a sub-path's start may lie past the seam of its closed base.
+        let whole = self.path_rail(name, base, span)?;
         let mark = self.ir_mark();
-        let id = self.design.add_path(crate::ir::Path::Sub {
-            base,
-            from: len(offset + a),
-            to: len(offset + b),
-        });
+        let id = self.add_stretch(base, &whole, offset + a, offset + b);
         self.bind_since(mark, Sym::Untracked, span);
         Ok(Value::Path(id))
+    }
+
+    /// The stretch `from .. to` (arc lengths of the point path `base`, whose frames are
+    /// `whole`) as a path: on a closed base it starts inside the first lap, as
+    /// [`crate::ir::Path::Sub`] promises.
+    fn add_stretch(
+        &mut self,
+        base: PathId,
+        whole: &crate::path_frame::Rail,
+        from: f64,
+        to: f64,
+    ) -> PathId {
+        let (from, to) = whole.into_first_lap(from, to);
+        let len = |v: f64| Quantity::new(v, crate::units::Dimension::Length);
+        self.design.add_path(crate::ir::Path::Sub {
+            base,
+            from: len(from),
+            to: len(to),
+        })
     }
 
     /// `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1
@@ -13326,17 +13342,19 @@ impl<'a> Evaluator<'a> {
             8 + 3 * layout.gaps.len() as u64 + layout.teeth.len() as u64,
             span,
         )?;
+        let whole = self.path_rail(name, base, argv[0].1)?;
         let mark = self.ir_mark();
         let len = |v: f64| Quantity::new(v, D::Length);
         let band_profile = geom_stub::polygon_profile(
             &mut self.design,
             layout.band.iter().map(|&(x, y)| (len(x), len(y))).collect(),
         );
-        let band_path = self.design.add_path(crate::ir::Path::Sub {
+        let band_path = self.add_stretch(
             base,
-            from: len(offset + layout.band_from),
-            to: len(offset + layout.band_to),
-        });
+            &whole,
+            offset + layout.band_from,
+            offset + layout.band_to,
+        );
         let band = geom_stub::sweep(&mut self.design, band_profile, band_path, span);
         let gap_profile = geom_stub::polygon_profile(
             &mut self.design,

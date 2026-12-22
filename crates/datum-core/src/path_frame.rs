@@ -462,6 +462,18 @@ impl Rail {
         Some((s0.max(0.0), s1.min(self.len)))
     }
 
+    /// The stretch `[from, to]` moved by whole laps so that it starts inside a loop's first
+    /// one, `[0, length)` (a hair before the seam is the seam): the form a
+    /// [`Path::Sub`] stores and the kernel sweeps. An open rail's is itself.
+    pub fn into_first_lap(&self, from: f64, to: f64) -> (f64, f64) {
+        if !self.closed {
+            return (from, to);
+        }
+        let slack = 1e-9 * self.len.max(1.0);
+        let lap = ((from + slack) / self.len).floor() * self.len;
+        ((from - lap).max(0.0), to - lap)
+    }
+
     /// Whether `s` is a station of this rail (closed: any finite `s`; open: inside
     /// `[0, length]` with a hair of slack).
     pub fn accepts(&self, s: f64) -> bool {
@@ -1296,14 +1308,13 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
             (v + pz).clamp(0.0, rail.length())
         }
     };
-    let mut band_from = shift(gap_s[0].unwrap_or(0.0));
-    let mut band_to = shift(gap_s[gap_s.len() - 1].unwrap_or(rail.length()));
-    // On a loop the gap before the first tooth may lie before the seam: the band's stretch
-    // starts inside the first lap (a stretch runs up to one lap past its start).
-    if rail.is_closed() && band_from < 0.0 {
-        band_from += rail.length();
-        band_to += rail.length();
-    }
+    // On a loop the gap before the first tooth may lie before the seam, or its band (a pitch
+    // point `z` ahead) past it: the band's stretch starts inside the first lap (it runs up to
+    // one lap past its start).
+    let (band_from, band_to) = rail.into_first_lap(
+        shift(gap_s[0].unwrap_or(0.0)),
+        shift(gap_s[gap_s.len() - 1].unwrap_or(rail.length())),
+    );
     if rail.is_closed() && band_to - band_from > rail.length() + 1e-9 {
         return Err(RackError::Range(format!(
             "the rack ({} teeth) is longer than the loop ({:.4} mm): give a shorter tooth range",

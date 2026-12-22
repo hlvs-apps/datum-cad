@@ -1819,7 +1819,7 @@ holds); see the tag catalog in §8.3.
     spine and `up` field (not a re-fitted curve), so `sweep(profile, sub_path(p, a, b))` is
     exactly that stretch of `sweep(profile, p)` (capped at both ends) and its frames are the
     base's (its own `s` starts at `0` at `from`). On a closed path `from` wraps and `to` may run
-    up to one lap past it, across the seam. An arc / helix (build the angle or turns you need),
+    up to one lap past it, across the seam (a stretch of such a stretch too). An arc / helix (build the angle or turns you need),
     a range off the path or shorter than 0.001 mm is `E0520`. Sweep it with `sweep` only
     (`sweep_sections` along it is `E0520`). Its frames are the base's, built once: a `sub_path`
     costs one step of fuel however many points its base has.
