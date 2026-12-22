@@ -409,8 +409,7 @@ pub fn prove_retention(
                 (
                     Status::Indeterminate,
                     format!(
-                        "part #{b} is in the way, but its own retention is not proven (its claims \
-                         are not all measured, or it hangs on a part whose are not), so it is not \
+                        "part #{b} is in the way, but its own retention is not proven, so it is not \
                          shown to hold this one; not reported retained"
                     ),
                 )
