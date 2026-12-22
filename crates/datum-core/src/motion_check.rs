@@ -388,19 +388,64 @@ pub(crate) struct TravelClearance {
     pub samples: usize,
 }
 
+/// How the poses of a run along a joint are read ([`travel_clearance`],
+/// [`crate::insertion::threading::run_clear`]). The solver moves whichever side of the joint
+/// hangs on the other (the ground and the walk decide): a run is about their RELATIVE motion,
+/// so it is seen from one of them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RunView<'a> {
+    /// The member that stands where it does in the solved pose; everything moves past it.
+    pub still: usize,
+    /// Members that stand with it although the walk carries them along (their holders are out).
+    pub parked: &'a [usize],
+}
+
+impl RunView<'_> {
+    /// The placements `p` of a pose as the run sees them (`base` the solved pose's):
+    /// `P_s(base) · P_s⁻¹ · P_m`. As they are when `still` has not moved; `None` when it is not
+    /// placed.
+    pub(crate) fn see(
+        &self,
+        base: &[Option<Transform>],
+        mut p: Vec<Option<Transform>>,
+    ) -> Option<Vec<Option<Transform>>> {
+        let home = base.get(self.still).copied().flatten()?;
+        let now = p.get(self.still).copied().flatten()?;
+        if now != home {
+            let back = home.compose(&now.inverse());
+            for (m, t) in p.iter_mut().enumerate() {
+                *t = if m == self.still {
+                    Some(home)
+                } else {
+                    t.map(|t| back.compose(&t))
+                };
+            }
+        }
+        for &m in self.parked {
+            if let (Some(t), Some(b)) = (p.get_mut(m), base.get(m)) {
+                *t = *b;
+            }
+        }
+        Some(p)
+    }
+}
+
 /// Drive joint `j` from coordinate `u0` to `u1` (the other joints at their pose) and
 /// certify every pair of `present` members whose relative pose changes, exactly as the
 /// motion check certifies a sweep ([`check_pairs`]: samples refined until no present part
 /// moves more than [`MOTION_STEP_MM`] between two, every interval certified from its
 /// midpoint, contacts split at their plane). What the insertion search uses to thread a
 /// `rail_along` carriage in along its path from an end (a coordinate past the range, past
-/// the path's end even, where the frame runs straight on).
+/// the path's end even, where the frame runs straight on), or its track over it. The poses are
+/// read as `view` sees them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn travel_clearance(
     design: &Design,
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
     j: usize,
     (u0, u1): (f64, f64),
+    view: RunView,
     present: &[bool],
     include: &dyn Fn(usize, usize) -> bool,
 ) -> TravelClearance {
@@ -452,12 +497,17 @@ pub(crate) fn travel_clearance(
             _ => None,
         })
         .collect();
-    let at = |v: f64| placements_at(design, graph, &[(j, 0, v)]);
+    // A pose the mechanism does not close in is `None`.
+    let at = |v: f64| {
+        placements_at(design, graph, &[(j, 0, v)])
+            .0
+            .and_then(|p| view.see(&base_pl, p))
+    };
     let (mut qs, undersampled) = initial_samples(design, j, (u0, u1));
     if let Some(why) = undersampled {
         return indeterminate(why);
     }
-    let mut poses: Vec<(Option<Vec<Option<Transform>>>, crate::assembly::SolveResult)> = {
+    let mut poses: Vec<Option<Vec<Option<Transform>>>> = {
         use rayon::prelude::*;
         qs.par_iter().map(|&v| at(v)).collect()
     };
@@ -473,14 +523,14 @@ pub(crate) fn travel_clearance(
         }
         d
     };
-    refine(&mut qs, &mut poses, &at, &|a, b| travel(&a.0, &b.0));
-    if let Some(k) = poses.iter().position(|(p, _)| p.is_none()) {
+    refine(&mut qs, &mut poses, &at, &travel);
+    if let Some(k) = poses.iter().position(Option::is_none) {
         return indeterminate(format!(
             "the mechanism could not be posed at driver {:.4}",
             crate::mechanism::shown_value(design, j, qs[k])
         ));
     }
-    let pls: Vec<&Vec<Option<Transform>>> = poses.iter().filter_map(|(p, _)| p.as_ref()).collect();
+    let pls: Vec<&Vec<Option<Transform>>> = poses.iter().flatten().collect();
     let mut solved_at: std::collections::BTreeMap<u64, Option<Vec<Option<Transform>>>> =
         std::collections::BTreeMap::new();
     {
@@ -489,7 +539,7 @@ pub(crate) fn travel_clearance(
             .par_windows(2)
             .map(|w| {
                 let q = 0.5 * (w[0] + w[1]);
-                (q, at(q).0)
+                (q, at(q))
             })
             .collect();
         solved_at.extend(mids.into_iter().map(|(q, p)| (q.to_bits(), p)));
@@ -497,7 +547,7 @@ pub(crate) fn travel_clearance(
     let mut pose_at = |q: f64| {
         solved_at
             .entry(q.to_bits())
-            .or_insert_with(|| at(q).0)
+            .or_insert_with(|| at(q))
             .clone()
     };
     let nuts = PanelNuts {

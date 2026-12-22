@@ -3479,8 +3479,12 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   the straight run on, not every way out (a guide may end in a loading pocket): INDETERMINATE,
   not `E0737`. The instructions read
   "Thread `carriage` onto its guide on `track` …, in at the start of its path (s = 0mm) and along
-  the path to its seat at s = …": an end stop that closes that end goes in after it. A closed path
-  has no end: its carriage is never threaded.
+  the path to its seat at s = …": an end stop that closes that end goes in after it. A track whose
+  only connector left is the `rail_along` to a carriage still in leaves the same way, off its
+  carriage: "Thread `track` over `carriage` as its track …, the start of its path (s = 0mm) first,
+  until `carriage` is at its seat at s = …". While one is threaded the other parts stand still (but
+  for a pinion its rack turns), also those whose holder is out already. A closed path has no end:
+  its carriage is never threaded, nor its track.
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing

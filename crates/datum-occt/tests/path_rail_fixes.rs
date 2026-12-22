@@ -1,7 +1,7 @@
 //! `rail_along` on the kernel: a carriage threaded out past its path's end must be shown out of
 //! its guide (not merely clear of it along the way), a run-off is searched for until the
-//! carriage is clear of its track, and a path swept over whole laps must still be checked
-//! between them.
+//! carriage is clear of its track, a path swept over whole laps must still be checked
+//! between them, and a TRACK over a fixed carriage is threaded like the carriage on it is.
 use datum_core::assembly::{build_graph, solve, ClaimKind};
 use datum_core::discharge::Status;
 use datum_occt::OcctBackend;
@@ -405,4 +405,97 @@ fn a_loop_is_shown_captured_round_a_lap_however_far_back_its_range_starts() {
             assert!(detail.contains("is not shown at s = "), "{from}: {detail}");
         }
     }
+}
+
+/// `src` (a track #0, a carriage #1) with the CARRIAGE as the ground and the track over it.
+fn over_the_carriage(src: &str) -> String {
+    let out = src.replace("assembly(track, carriage)", "assembly(carriage, track)");
+    assert_ne!(out, src, "the ground was not swapped");
+    out
+}
+
+// A track that turns a quarter turn to the left (straight 30 mm at each end) with a wall across
+// its start, its carriage drawn at s = 15 mm and posed 15 mm before the path's end.
+const ELBOW: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let path = segment_path((0mm, 0mm, 0mm), 0deg, [path_line(30mm), path_turn(40mm, 90deg), path_line(30mm)]);
+    let len = path_length(path);
+    let body = sweep(rect_profile(14mm, 8mm), path);
+    let bore = sweep(circle_profile(4.5mm), path);
+    let slot = sweep(polygon_profile([(-1.7mm, 0mm), (1.7mm, 0mm), (1.7mm, 6mm), (-1.7mm, 6mm)]), path);
+    let wall = on_path(move(box(14mm, 14mm, 2mm), -7mm, -4mm, -1mm), path, 3mm);
+    let track = fuse(cut(body, fuse(bore, slot)), wall);
+    let pin = fuse(move(cylinder(4mm, 1mm, datum_z()), 0mm, 0mm, -0.5mm),
+                   move(box(2.4mm, 6mm, 1mm), -1.2mm, 0mm, -0.5mm));
+    let local = fuse(move(box(10mm, 3mm, 10mm), -5mm, 5mm, -5mm),
+                     move(pin, 0mm, 0mm, -3mm), move(pin, 0mm, 0mm, 3mm));
+    let carriage = on_path(local, path, 15mm);
+    let frame = on_path(cylinder(0.5mm, 0.5mm, datum_z()), path, 15mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, frame), path, 10mm, len - 10mm, len - 15mm);
+    let demo = assembly(carriage, track);
+    emit demo;
+}
+"#;
+
+#[test]
+fn a_track_threads_over_its_fixed_carriage() {
+    // Value: protects=a track captured on a carriage it hangs on alone is mounted along its path,
+    // from the end its carriage comes out of, and blocked where the carriage's own run is;
+    // fails_when=only carriages are ever threaded (a false E0737) or the end is the wrong one;
+    // why_new=as the verdicts'; seam=none
+    let track = |l: &str, r: &str| {
+        mounted(&over_the_carriage(
+            &LONG_GUIDE.replace("LEFT", l).replace("RIGHT", r),
+        ))
+    };
+    // Open at the path's start, and a turning track open at its end (a wall across its start):
+    // the carriage's arc lengths in it, whichever side goes in.
+    let elbow = design(ELBOW).path_rails[0].length();
+    for (order, entry, seat) in [
+        (track("150mm", "158mm"), 0.0, 30.0),
+        (mounted(ELBOW), elbow, elbow - 15.0),
+    ] {
+        let t = order.threadings.get(&1);
+        assert!(
+            order.is_ordered()
+                && t.is_some_and(|t| t.track == 1
+                    && t.entry == entry
+                    && (t.seat - seat).abs() < 1e-9),
+            "{order:#?}"
+        );
+    }
+    let order = track("52mm", "106mm");
+    assert!(order.has_no_order(), "{order:#?}");
+    let order = track("0mm", "158mm");
+    assert!(order.is_indeterminate(), "{order:#?}");
+    assert!(order.detail.contains("the track #1"), "{}", order.detail);
+}
+
+#[test]
+fn a_part_whose_holder_is_out_stays_where_it_is_while_a_carriage_is_threaded() {
+    // Value: protects=what is still in while a carriage is threaded out stands where it is, even
+    // when the part that would hold it to the carriage is out already; fails_when=the solver
+    // carries it along with the carriage, which then never comes clear of it (INDETERMINATE);
+    // why_new=no test took a joining part out before the carriage; seam=none
+    // (A key in a pocket of the track under the carriage's block, held to it by a clip on top.)
+    const KEY: &str = r#"
+    let host = cut(track, move(box(4mm, 3mm, 3mm), 28mm, 3mm, 1mm));
+    let key = move(box(3.8mm, 2.8mm, 3.4mm), 28.1mm, 3.1mm, 1.1mm);
+    let clip = move(box(4mm, 4mm, 2mm), 28mm, -2mm, 8mm);
+    let foot = move(cylinder(1mm, 1mm, datum_z()), 30mm, 0mm, 8mm);
+    let tip = move(cylinder(1mm, 1mm, datum_z()), 30mm, 4.5mm, 4.5mm);
+    glue(provide(carriage.top, Seat { d: 1mm }, foot), provide(clip.foot, Seat { d: 1mm }, foot));
+    glue(provide(clip.tip, Seat { d: 1mm }, tip), provide(key.tip, Seat { d: 1mm }, tip));
+    let demo = assembly(host, carriage, clip, key);"#;
+    let order = mounted(
+        &LONG_GUIDE
+            .replace("LEFT", "150mm")
+            .replace("RIGHT", "158mm")
+            .replace("\n    let demo = assembly(track, carriage);", KEY),
+    );
+    assert!(order.is_ordered(), "{order:#?}");
+    assert_eq!(order.order, [0, 3, 1, 2], "{order:#?}");
+    assert!(order.threadings.contains_key(&1), "{order:#?}");
 }

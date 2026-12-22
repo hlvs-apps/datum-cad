@@ -272,7 +272,7 @@ struct OrderRec {
     /// The pose the parts are put together in ([`datum_core::mounting_pose::MountingPose`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mounting_pose: Option<MountingPoseRec>,
-    /// The carriages threaded in along their paths
+    /// The carriages threaded in along their paths, the tracks threaded over theirs
     /// ([`datum_core::insertion::threading::Threading`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     threadings: Vec<ThreadingRec>,

@@ -405,8 +405,8 @@ pub struct InsertionOrder {
     /// paths above are those of that pose. `None`: the emitted pose.
     pub mounting_pose: Option<crate::mounting_pose::MountingPose>,
     /// THREADINGS of the located search, by member: a `rail_along` carriage that leaves
-    /// (goes in) only along its path, from an open end ([`threading::Threading`]). Empty
-    /// when none was needed.
+    /// (goes in) only along its path, from an open end, or the track over a carriage that holds
+    /// without it ([`threading::Threading`]). Empty when none was needed.
     pub threadings: BTreeMap<usize, threading::Threading>,
 }
 
@@ -1613,7 +1613,8 @@ fn solve_order_located_on(
             continue;
         }
         // Stuck along every straight way: a `rail_along` carriage threaded out along its
-        // path, from an open end (it goes in there when mounting). A threading that cannot be
+        // path, from an open end (it goes in there when mounting), or a track off its carriage.
+        // A threading that cannot be
         // decided belongs to THIS state: every later one asks again with the parts still in
         // then, so whatever is still undecided at the end is found there, and nothing older
         // (a carriage out by now, a part gone from its way) explains the parts left.

@@ -527,15 +527,31 @@ pub fn instructions(
             (Some(d), None, _) => format!(", moving {d}"),
             _ => String::new(),
         };
-        // A carriage threaded in along its path from an open end.
-        let moving = match order.threadings.get(&m) {
-            Some(th) => format!(
+        // A carriage threaded in along its path from an open end, or its track over it (`th`'s
+        // arc lengths are the carriage's in it).
+        let threaded = order.threadings.get(&m);
+        let over = threaded.filter(|th| th.track == m).and_then(|th| {
+            let e = graph.edges.iter().find(|e| e.connector == th.connector)?;
+            let ConnectorKind::PathRail { joint } = design.connectors.get(th.connector)?.kind
+            else {
+                return None;
+            };
+            Some((th.connector, name(e.b), joint))
+        });
+        let moving = match (threaded, &over) {
+            (Some(th), Some((_, carriage, _))) => format!(
+                ", the {} of its path (s = {}mm) first, until `{carriage}` is at its seat at s = {}mm",
+                if th.entry <= 0.0 { "start" } else { "end" },
+                fmt(th.entry),
+                fmt(th.seat)
+            ),
+            (Some(th), None) => format!(
                 ", in at the {} of its path (s = {}mm) and along the path to its seat at s = {}mm",
                 if th.entry <= 0.0 { "start" } else { "end" },
                 fmt(th.entry),
                 fmt(th.seat)
             ),
-            None => moving,
+            (None, _) => moving,
         };
         // The primary action: the strongest connector to a placed part.
         now.sort_by_key(|&(c, o)| (rank(design, c), c, o));
@@ -553,7 +569,14 @@ pub fn instructions(
             .map(|&(_, o)| o);
         for (i, &(c, o)) in now.iter().enumerate() {
             if i == 0 {
-                let text = action(design, graph, c, m, o, &name);
+                let text = match &over {
+                    Some((rail, carriage, joint)) if *rail == c => format!(
+                        "Thread `{}` over `{carriage}` as its track (`{carriage}` {})",
+                        name(m),
+                        range_words(design, *joint).trim_start_matches("it ")
+                    ),
+                    _ => action(design, graph, c, m, o, &name),
+                };
                 parts.push(format!("{text}{moving}."));
             } else if dovetail_onto == Some(o) && is_dovetail(c) {
                 continue;

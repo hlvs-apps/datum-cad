@@ -40,6 +40,7 @@ use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim, SolveResult, Tra
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::{Design, MechKind};
+use crate::motion_check::RunView;
 
 /// The largest spacing (mm of travel) of the capture stations.
 pub(super) const STATION_MM: f64 = 25.0;
@@ -283,6 +284,10 @@ pub(super) fn probe_travel(
     let mut hit: Option<(f64, usize)> = None;
     // Why the run past the end is not shown to end clear of the track, if so.
     let mut not_clear: Option<String> = None;
+    let view = RunView {
+        still: edge.a,
+        parked: &[],
+    };
     for past_end in [false, true] {
         let to = if past_end {
             let u_out = u_end + dir * (reach + 2.0);
@@ -291,6 +296,7 @@ pub(super) fn probe_travel(
                 graph,
                 backend,
                 j,
+                view,
                 (&moving, theirs),
                 (u_end, u_out, dir),
             )
@@ -310,6 +316,7 @@ pub(super) fn probe_travel(
             backend,
             j,
             (u_start, to),
+            view,
             &present,
             &|a, b| (mover(a) && still(b)) || (mover(b) && still(a)),
         );

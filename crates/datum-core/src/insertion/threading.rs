@@ -16,27 +16,39 @@
 //! first. Mounting reverses it: the carriage is threaded onto the track at that end and run
 //! along the path to its seat.
 //!
+//! A TRACK that hangs on its carriage alone (the carriage fixed to the base, everything the track
+//! carries already out) leaves it the same way: the same run, seen from the carriage — the
+//! coordinate is still the carriage's, so the end it leaves by is the path's end the carriage
+//! comes out of. Mounting threads the track over the carriage, that end first. Every carriage is
+//! tried before any track.
+//!
+//! Only the part that leaves moves, and what its travel turns (a pinion on the carriage rolls on
+//! the track's rack): a part still in whose holder is out stands where it is, wherever the
+//! design's own connectors would carry it.
+//!
 //! Deterministic (edge order, a fixed end order) and bounded (the sweep's sample caps).
 
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend};
 use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::motion_check::RunView;
 
-/// The gap (mm) the carriage's box keeps from every other present part's box where its run
+/// The gap (mm) the leaving part's box keeps from every other present part's box where its run
 /// out ends ([`run_clear`]).
 const CLEAR_MM: f64 = 1.0;
 
-/// How a carriage goes in along its path (see the module docs).
+/// How a carriage goes in along its path, or its track over it (see the module docs).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Threading {
     /// The `rail_along` connector.
     pub connector: usize,
-    /// The track's member.
+    /// The track's member (the member threaded itself, when the track goes over its carriage).
     pub track: usize,
-    /// The arc length of the path's end it goes in at (`0` or the path's length, mm).
+    /// The arc length of the path's end the carriage enters the track at (`0` or the path's
+    /// length, mm).
     pub entry: f64,
-    /// The arc length it runs to (its seat in the mounted pose, mm).
+    /// The arc length the carriage runs to in the track (its seat in the mounted pose, mm).
     pub seat: f64,
     /// The samples the certified sweep took.
     pub samples: usize,
@@ -52,8 +64,9 @@ pub(super) enum Thread {
     No,
 }
 
-/// The first carriage (in edge order) that can leave along its path with the `present`
-/// members: its `rail_along` its only present connector, an open path, the nearer end first.
+/// The first part that can leave along a `rail_along`'s path with the `present` members: its
+/// `rail_along` its only present connector, an open path, the nearer end first. The carriages
+/// (in edge order), then the tracks.
 pub(super) fn thread_out(
     design: &Design,
     graph: &AssemblyGraph,
@@ -63,15 +76,18 @@ pub(super) fn thread_out(
 ) -> Thread {
     let on = |m: usize| present.get(m).copied().unwrap_or(false);
     let mut unsure: Option<String> = None;
-    for e in &graph.edges {
+    for (e, takes_track) in [false, true]
+        .into_iter()
+        .flat_map(|t| graph.edges.iter().map(move |e| (e, t)))
+    {
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
         };
         let ConnectorKind::PathRail { joint } = conn.kind else {
             continue;
         };
-        let (m, track) = (e.b, e.a);
-        if m == 0 || !on(m) || !on(track) {
+        let (m, other) = if takes_track { (e.a, e.b) } else { (e.b, e.a) };
+        if m == 0 || !on(m) || !on(other) {
             continue;
         }
         // Everything it carries is out already: no other present connector.
@@ -82,6 +98,19 @@ pub(super) fn thread_out(
         if !alone {
             continue;
         }
+        let (who, how, from) = if takes_track {
+            (
+                format!("the track #{m}"),
+                format!("over its carriage #{other} along its path"),
+                "its carriage",
+            )
+        } else {
+            (
+                format!("the carriage #{m}"),
+                "along its path".to_string(),
+                "its guide",
+            )
+        };
         let Some(MechKind::PathRail { rail }) = design.mech_joints.get(joint).map(|j| j.kind)
         else {
             continue;
@@ -99,7 +128,7 @@ pub(super) fn thread_out(
             .unwrap_or(0.0);
         let s_b = spec.shown(u_b);
         let len = spec.length();
-        // The carriage's own reach: far enough past the end to be clear of the guide.
+        // The part's own reach: far enough past the end to be clear of the other side.
         let reach = match crate::geom::lower_with_placements_with_warnings(design, backend) {
             Ok(l) => graph
                 .parts
@@ -115,7 +144,7 @@ pub(super) fn thread_out(
             Err(_) => None,
         };
         let Some(reach) = reach else {
-            unsure = Some(format!("the carriage #{m} could not be measured"));
+            unsure = Some(format!("{who} could not be measured"));
             continue;
         };
         let mut ends = [(0.0, -1.0), (len, 1.0)];
@@ -129,6 +158,13 @@ pub(super) fn thread_out(
         let others: Vec<usize> = (0..graph.parts.len())
             .filter(|&k| k != m && on(k))
             .collect();
+        // What nothing still in holds to the other side does not move with either.
+        let joined = joined_without(graph, present, other, m);
+        let parked: Vec<usize> = others.iter().copied().filter(|&k| !joined[k]).collect();
+        let view = RunView {
+            still: other,
+            parked: &parked,
+        };
         for (entry, dir) in ends {
             let u_end = entry - spec.home;
             // On past the end until it is free of every other present part (its guide too).
@@ -137,6 +173,7 @@ pub(super) fn thread_out(
                 graph,
                 backend,
                 joint,
+                view,
                 (&[m], &others),
                 (u_end, u_end + dir * (reach + 2.0), dir),
             ) {
@@ -144,8 +181,8 @@ pub(super) fn thread_out(
                 Err(why) => {
                     unsure.get_or_insert_with(|| {
                         format!(
-                            "the carriage #{m}'s run out along its path at s = {entry:.4}mm is \
-                             not shown to leave its guide ({why})"
+                            "{who}'s run out {how} at s = {entry:.4}mm is not shown to leave \
+                             {from} ({why})"
                         )
                     });
                     continue;
@@ -158,6 +195,7 @@ pub(super) fn thread_out(
                     backend,
                     joint,
                     (u_b, to),
+                    view,
                     &mine,
                     &|_, _| true,
                 )
@@ -169,7 +207,7 @@ pub(super) fn thread_out(
                         m,
                         Threading {
                             connector: e.connector,
-                            track,
+                            track: e.a,
                             entry,
                             seat: s_b,
                             samples: r.samples,
@@ -179,8 +217,7 @@ pub(super) fn thread_out(
                 Status::Indeterminate => {
                     unsure.get_or_insert_with(|| {
                         format!(
-                            "the carriage #{m}'s run out along its path at s = {entry:.4}mm is not \
-                             certified ({})",
+                            "{who}'s run out {how} at s = {entry:.4}mm is not certified ({})",
                             r.worst.map(|p| p.detail).unwrap_or_default()
                         )
                     });
@@ -207,10 +244,9 @@ pub(super) fn thread_out(
                     let into = if hit.a == m { hit.b } else { hit.a };
                     unsure.get_or_insert_with(|| {
                         format!(
-                            "the carriage #{m}, run out along its path at s = {entry:.4}mm, {} and \
-                             straight on from there runs into part #{into} {past:.4}mm past the \
-                             path's end; another way out from there (a loading pocket) is not \
-                             searched",
+                            "{who}, run out {how} at s = {entry:.4}mm, {} and straight on from \
+                             there runs into part #{into} {past:.4}mm past the path's end; another \
+                             way out from there (a loading pocket) is not searched",
                             if shown_to_the_end {
                                 "comes clear to the path's end"
                             } else {
@@ -228,8 +264,29 @@ pub(super) fn thread_out(
     }
 }
 
-/// Where the `movers` (a carriage on `rail_along` joint `joint` and what is rigidly fixed to
-/// it), run out past the path's end `u_end` toward `dir` (`±1`), are FREE: the first coordinate
+/// The members joined to `from` by the connectors between `present` members other than `out`.
+fn joined_without(graph: &AssemblyGraph, present: &[bool], from: usize, out: usize) -> Vec<bool> {
+    let on = |m: usize| m != out && present.get(m).copied().unwrap_or(false);
+    let mut joined = vec![false; graph.parts.len()];
+    let mut stack = vec![from];
+    while let Some(m) = stack.pop() {
+        if !on(m) || std::mem::replace(&mut joined[m], true) {
+            continue;
+        }
+        for e in &graph.edges {
+            if e.a == m {
+                stack.push(e.b);
+            } else if e.b == m {
+                stack.push(e.a);
+            }
+        }
+    }
+    joined
+}
+
+/// Where the `movers` (one side of `rail_along` joint `joint` with what is rigidly fixed to it,
+/// as `view` sees it move past the other), run out past the path's end `u_end` toward `dir`
+/// (`±1`), are FREE: the first coordinate
 /// from `u_out` on where the box of each is clear (by [`CLEAR_MM`]) of the box of every one of
 /// the `others`. No part can hold or obstruct a body whose box is apart from it, so a carriage
 /// there has left its guide whatever the guide does past the path's end. Past the end the
@@ -245,6 +302,7 @@ pub(crate) fn run_clear(
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
     joint: usize,
+    view: RunView,
     (movers, others): (&[usize], &[usize]),
     (u_end, u_out, dir): (f64, f64, f64),
 ) -> Result<f64, String> {
@@ -272,12 +330,14 @@ pub(crate) fn run_clear(
         let (placed, _) = crate::assembly::walk_with(design, graph, &sol.coords);
         sol.converged
             .then(|| {
+                let seen = view.see(&base.placements, placed.placements)?;
                 members
                     .iter()
                     .zip(&local)
                     .map(|(&k, b)| {
-                        placed
-                            .placement(k)
+                        seen.get(k)
+                            .copied()
+                            .flatten()
                             .map(|t| crate::motion_check::moved_box(b, &t))
                     })
                     .collect::<Option<Vec<BBox>>>()
