@@ -3492,7 +3492,7 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   more than a sample resolves (0.25 mm, or a quarter of what the two show) it is INDETERMINATE.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
-  carriage with no connector left but its `rail_along` (what it carries is out first) is
+  carriage with no connector left but its `rail_along` is
   THREADED out along its path — from its pose to the nearer open end of the path and on, straight
   along the end tangent, until it is free — its box clear of every other part still in (a guide
   that runs on past the path's end holds it until then); a run whose free end cannot be shown is
@@ -3508,8 +3508,24 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   until `carriage` is at its seat at s = …". A part that rides several (a track over two shoes, a
   carriage between two tracks) is led along the path of each in turn, until one run comes clear
   of everything. While one is threaded the other parts stand still (but for a pinion its rack
-  turns), also those whose holder is out already, whatever a loop of connectors would move. A
+  turns), also those whose holder is out already, whatever a loop of connectors would move; the
+  bolts, washers and nuts that are in are obstacles too. A
   closed path has no end: its carriage is never threaded, nor its track.
+- **Mounting a loaded carriage.** What still hangs on the carriage (or the track) and cannot come
+  off it first — a pinion and its cap under a roof on the track — is threaded out TOGETHER with
+  it, as one unit: every part joined to it that nothing else holds, by whatever connector, a second
+  carriage on a track of its own included. Each of them is swept against every part that stays, over
+  the whole run, with the bolts and nuts that fasten them to each other; a pinion of the unit turns
+  as its rack rolls it, and is also swept against the rest of the unit. The unit must go together on
+  its own first, with only its own parts there and the carriage in place. The instructions then
+  pre-assemble it on the bench and thread it in: "Thread `carriage`, `pinion` and `cap` as one unit
+  onto its guide on `track` …", naming what nothing fastens and has to be kept in place on the way.
+  A carriage joined to the standing parts by anything but `rail_along`s is not threaded. A
+  unit that cannot be shown to go together on the bench (a snap or a keyed joint in it, a part that
+  has no straight way on), a pinion whose turn is tied back to the parts that stand (a gear train, a
+  second rack), or one blocked only by a carried part that could be put in its place before the
+  carriage, or moved on a joint of its own, is INDETERMINATE and says so; `E0737` / `NO-ORDER` only
+  where the carriage itself, or a part it cannot come out without, is in the way.
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing

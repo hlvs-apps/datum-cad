@@ -1377,7 +1377,9 @@ real teeth are checked against the rack's in the sweep. Put the home at a tooth 
 `r + offset` from the pitch point along the teeth's direction (`offset` ≤ half a module: the
 backlash). Capture the carriage in the groove (a round tenon on a narrower neck in a keyhole
 groove) and close the ends: an end wall fused to the track at one end, a stop glued on at the
-other AFTER the carriage is threaded in from it. The full program is
+other AFTER the carriage is threaded in from it. What cannot be put on the carriage inside the track
+(a pinion and its cap under a roof) is put on it on the bench, and the lot threaded in as one unit;
+leave that unit room along the whole way in, its bolt heads and nuts included. The full program is
 `examples/path_rail_drive.datum`:
 
 ```datum
