@@ -4285,16 +4285,25 @@ one `rail_along` must travel along the rack's path (the same path value), and ex
 `pivot` written BEFORE the `rack_drive` must have the gear's part on one side — a free pivot
 (no `at`) that no other `rack_drive` drives. On the assembled pose: the rack is part of the
 track's part and moved with the `rail_along`'s track solid (it is laid along the path the
-carriage travels); the gear's axis lies along the rack's face width (within 0.057°), on its
-pivot's axis (within 0.057° and 0.01 mm), its centre at the pitch point's `s` (within 0.01 mm
-along the path) and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
-within ± half a module (an outward offset is backlash); its face overlaps the rack's. Over the
+carriage travels); the gear's axis lies along the rack's face width, on its pivot's axis, its
+centre at the pitch point's `s` along the path — each within 0.001 mm, an angle counted by how far
+it moves the gear's farthest point (the tip circle over the face width: 0.008° on a 6 mm tip
+radius, 4 mm wide) — and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
+within ± half a module (an outward offset is backlash, an inward one takes `2 · offset · tan α`
+of the rack's own: `the pinion is pressed into the rack` once the flanks overlap); its face
+overlaps the rack's. Over the
 `rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
 stays on the rack's teeth, within half a tooth pitch (π·m/2) of its first and last tooth, measured
-by the rolling advance; a rack all round a loop holds any range. The drive's `rail_along` and
+by the rolling advance, on a loop in the rack's own lap (it may cross the path's seam). A rack
+all round a loop whose last tooth stands one pitch before its first holds any range; if it stands
+further off (`its teeth do not close`), every lap shifts the rack's teeth by the excess against the
+pinion's, and the range may cross the closure as long as they stay within half the backlash
+(`E0527`'s limit) in every lap it touches — an excess over the whole backlash, or a missing tooth,
+is the rack's end. The drive's `rail_along` and
 `pivot` must be in one emitted assembly: a deliverable holding only one of them is refused unless
 another assembly holds both. **Fix:** what the message names — extend `rack_along`'s `s0 .. s1`
-or shorten the `rail_along` range; emit the track, the carriage and the pinion in one
+or shorten the `rail_along` range; for a rack round a loop, size the loop so its pitch line rolls a
+whole number of tooth pitches a lap, or give the mesh more backlash; emit the track, the carriage and the pinion in one
 `assembly(..)`; for a misplaced pinion, place it with `on_path` at the carriage's `s`, its centre at
 `(x, y) + (r + offset)·(dx, dy)` of the rack's pitch point, its axis across the rack.
 
@@ -4303,7 +4312,7 @@ or shorten the `rail_along` range; emit the track, the carriage and the pinion i
 On the assembled pose the rack tooth nearest the pitch point sits further off the middle of the
 pinion's gap than half the backlash (`2 · offset · tan α` from the centre offset plus
 `rack_along`'s own `backlash`, shared by both flanks): the teeth would collide, at worst tooth
-on tooth. The rack's teeth are spaced by the pitch line's rolling advance from `s0`, the
+on tooth. On a loop that is the tooth of the rack's own lap, also past the path's seam. The rack's teeth are spaced by the pitch line's rolling advance from `s0`, the
 pinion's by its pitch; the message gives the error along the pitch line, as a fraction of a tooth pitch, and the turn of the pinion about its own axis (or
 the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by the stated angle
 (a half-tooth turn is `180° / teeth`), or put the carriage's home at a tooth station

@@ -3396,13 +3396,20 @@ the pivot turns by `±(λ(s) − λ(s_h)) / r` — `λ` the ROLLING ADVANCE of t
 pinion carried in the frame rolls without slip on the rack standing still; the rack's teeth are
 spaced by it), `r = module · teeth / 2` — in the sense that rolls it (read from the assembled
 pose). Proven on the assembled pose (`datum check`): the gear's axis lies along the rack's face
-width, on its pivot's axis, its centre at the pitch point's `s` and `r` (plus at most half a
-module of backlash offset) from the pitch line along the teeth's direction, its face over the
+width, on its pivot's axis, its centre at the pitch point's `s` — each within 0.001 mm, an angle
+by what it moves at the gear's farthest point — and `r` (plus at most half a
+module of backlash offset; closer only as far as the rack's own `backlash` keeps the flanks
+apart) from the pitch line along the teeth's direction, its face over the
 rack's (`E0526`); over the `rail_along`'s whole range the pinion stays on the rack's teeth, at
-most half a tooth pitch past its first and last tooth (a rack all round a loop holds any range),
+most half a tooth pitch past its first and last tooth,
 and the `rail_along` and the `pivot` are in one emitted assembly (both `E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
 within the backlash the centre offset and the rack's own `backlash` leave, else `E0527` (a tooth on a tooth), naming the turn
-that fixes it. Model the pinion at the carriage's home with a gap facing the rack at a tooth
+that fixes it. On a closed path the rack's teeth are read in the rack's own lap, which may cross
+the path's seam. A rack all round the loop closes with its last tooth a pitch before its first:
+size the loop so its pitch line rolls a whole number of pitches a lap (a little more, never
+less), and the rack holds any number of laps. Whatever it closes short by shifts its teeth by
+that much against the pinion's every lap, so the range may cross the closure only as often as
+the shift stays within the backlash (`E0526`). Model the pinion at the carriage's home with a gap facing the rack at a tooth
 station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1)[k]` and turn the
 `spur_gear` (tooth 0 on its `+X`) half a tooth so a gap points at the rack. In the motion sweep the
 pinion turns with the travel, so its real teeth are checked against the rack's at every sample.
