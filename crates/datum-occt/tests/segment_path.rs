@@ -216,6 +216,26 @@ fn a_path_that_folds_or_meets_itself_is_refused() {
 }
 
 #[test]
+fn a_path_of_many_short_pieces_is_one_sound_solid() {
+    // Value: protects=a path put together by a loop, down to the shortest piece allowed;
+    // fails_when=sewing loses a short wall, or neighbours but one under a wide section are
+    // taken for a crossing; no_claim=its time (66 s when every pair of pieces was measured,
+    // 0.5 s now)
+    let mut segments = vec!["path_line(1mm)"; 60];
+    segments.extend(["path_turn(60mm, 1deg)"; 60]);
+    segments.extend([
+        "path_line(0.0002mm)",
+        "path_turn(35mm, -0.001deg)",
+        "path_line(0.0002mm)",
+    ]);
+    let d = design(&segments.join(", "), "rect_profile(60mm, 8mm)", "p");
+    let (mut b, solid) = swept(&d);
+    let length = 60.0 + 60.0 * PI / 3.0 + 0.0004 + 35.0 * 0.001_f64.to_radians();
+    let (got, want) = (b.volume(solid).unwrap(), 480.0 * length);
+    assert!((got - want).abs() < 1e-9 * want, "{got} mm³, want {want}");
+}
+
+#[test]
 fn the_kernel_is_asked_for_the_authored_pieces() {
     // Value: protects=one piece per line and arc, three per eased curve; fails_when=a line or
     // an arc is sampled again; seam=the request the lowering makes (the stub records it)

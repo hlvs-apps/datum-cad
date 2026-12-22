@@ -6594,9 +6594,14 @@ static Handle(Geom_BSplineCurve) upright_guide(const Handle(Geom_BSplineCurve)& 
 // the EXACT distance (BRepExtrema) is taken between short sub-stretches covering just
 // those stations (`sub_stretch(i, a, b)`: the solid of stretch i between the stations a and
 // b) — sound, and cheap unless the path really comes close to itself.
+//
+// `turned`: how far the path has turned up to each cut, every bend added up. What holds for two
+// neighbours holds for any run of stretches that turns no more than two of them may (a path of
+// many short pieces): none of it meets the rest. Empty: only neighbours are known to.
 template <typename SubStretch>
 static void require_stretches_apart(const std::vector<SpineStation>& st,
-                                    const std::vector<std::size_t>& cuts, double reach_max,
+                                    const std::vector<std::size_t>& cuts,
+                                    const std::vector<double>& turned, double reach_max,
                                     bool closed, const SubStretch& sub_stretch) {
   const std::size_t np = cuts.size() - 1;
   std::vector<double> spacing(np, 0.0);
@@ -6612,6 +6617,9 @@ static void require_stretches_apart(const std::vector<SpineStation>& st,
   }
   for (std::size_t i = 0; i < np; ++i) {
     for (std::size_t j = i + 2; j < np; ++j) {
+      if (!turned.empty() && turned[j + 1] - turned[i] <= 2.0 * PP_PIECE_TURN) {
+        continue;
+      }
       if (closed && i == 0 && j == np - 1) {
         continue;  // the loop's last stretch shares the seam section with the first
       }
@@ -6997,7 +7005,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     for (const gp_XY& q : prof) {
       reach_max = std::max(reach_max, q.Modulus());
     }
-    require_stretches_apart(st, cuts, reach_max, closed_sweep,
+    require_stretches_apart(st, cuts, {}, reach_max, closed_sweep,
                             [&](std::size_t, std::size_t a, std::size_t b) {
                               double ga = 0.0, gb = 0.0;
                               guide_range(st[a].u, st[b].u, ga, gb);
@@ -7229,17 +7237,14 @@ std::size_t OcctCtx::sweep_segment_path(std::size_t profile, rust::Slice<const d
     // ---- stations and stretches: no piece's stretch turns more than PP_PIECE_TURN -----
     std::vector<SpineStation> st{pieces.front().start};
     std::vector<std::size_t> cuts{0};
+    std::vector<double> turned{0.0};
     std::vector<std::pair<std::size_t, double>> origin;  // stretch -> its piece, and that's u
     double before = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
       const SegmentPiece& pc = pieces[i];
+      // (A transition turns one way, by half a turn at most: the angle between its ends.)
       const double turn = pc.kind == SegmentPiece::Arc ? pc.angle : pc.start.T.Angle(pc.end.T);
-      double parts = std::ceil(turn / PP_PIECE_TURN - 1e-9);
-      if (pc.kind == SegmentPiece::Spline) {
-        // (Its tangent may have turned past half a turn: bounded by its spans, each <= 0.06.)
-        parts = std::ceil((pc.curve->NbKnots() - 1) * 0.06 / PP_PIECE_TURN);
-      }
-      const int np = std::max(1, static_cast<int>(parts));
+      const int np = std::max(1, static_cast<int>(std::ceil(turn / PP_PIECE_TURN - 1e-9)));
       const double step = std::max(0.25 * reach_max, total / 20000.0);
       const int per = std::max(4, static_cast<int>(std::ceil(pc.length / np / step)));
       for (int j = 0; j < np; ++j) {
@@ -7250,6 +7255,7 @@ std::size_t OcctCtx::sweep_segment_path(std::size_t profile, rust::Slice<const d
           st.push_back(s);
         }
         cuts.push_back(st.size() - 1);
+        turned.push_back(turned.back() + turn / np);
         origin.emplace_back(i, before);
       }
       before += pc.length;
@@ -7275,7 +7281,7 @@ std::size_t OcctCtx::sweep_segment_path(std::size_t profile, rust::Slice<const d
       s.u -= u0;
       return s;
     };
-    require_stretches_apart(st, cuts, reach_max, /*closed=*/false,
+    require_stretches_apart(st, cuts, turned, reach_max, /*closed=*/false,
                             [&](std::size_t i, std::size_t a, std::size_t b) {
                               return pieces[origin[i].first]
                                   .sweep(local(i, a), local(i, b), face, /*solid=*/true)

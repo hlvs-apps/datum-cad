@@ -659,15 +659,15 @@ mod tests {
             let (f, velocity, spin) = p.motion_at_param(u);
             let arm: V3 = std::array::from_fn(|k| f.point(q)[k] - f.origin[k]);
             let (a, b) = (p.frame_at_param(u - h), p.frame_at_param(u + h));
-            for k in 0..3 {
-                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                let want = velocity[k] + spin[i] * arm[j] - spin[j] * arm[i];
-                let got = (b.point(q)[k] - a.point(q)[k]) / (2.0 * h);
-                assert!(
-                    (got - want).abs() < 1e-6,
-                    "u = {u}, axis {k}: {got} for {want}"
-                );
-            }
+            let turned = [
+                spin[1] * arm[2] - spin[2] * arm[1],
+                spin[2] * arm[0] - spin[0] * arm[2],
+                spin[0] * arm[1] - spin[1] * arm[0],
+            ];
+            let (a, b) = (a.point(q), b.point(q));
+            let got: V3 = std::array::from_fn(|k| (b[k] - a[k]) / (2.0 * h));
+            let want = along(velocity, turned, 1.0);
+            assert!(dist(got, want) < 1e-6, "u = {u}: {got:?} for {want:?}");
         }
     }
 
