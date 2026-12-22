@@ -67,6 +67,17 @@ use crate::viewport::{Hit, Look, Marked, Snap, Viewport, ViewportOutput};
 /// Narrower than this, the side panels start closed.
 const NARROW: f32 = 900.0;
 
+/// Narrower than this there is no room beside the model at all, as on a phone held upright: the
+/// bar keeps only what one needs all the time, and the panels lie under the model.
+const SLIM: f32 = 600.0;
+
+/// Narrower than this the bar has no room for all its buttons once they are as large as a finger.
+const BRIEF: f32 = 720.0;
+
+/// Lower than this, as on a phone held sideways or with its keyboard out, the conversation is
+/// there only when it is asked for.
+const LOW: f32 = 480.0;
+
 /// A press and release longer than this, in seconds, is not a click any more.
 const CLICK: f64 = 0.8;
 
@@ -118,6 +129,8 @@ pub struct ViewerApp {
     arranged: Option<Arranged>,
     /// This connection is new: the server has not told the messages it has yet.
     reconnected: bool,
+    /// This page has heard of the messages at least once.
+    told: bool,
     /// Another design comes next: look at it afresh.
     reframe: bool,
 
@@ -154,12 +167,24 @@ pub struct ViewerApp {
     toasts: Toasts,
     left: Side,
     right: Side,
+    /// Which of the two was under the model last, and how high the user pulled it.
+    sheet: At,
+    sheet_height: Option<f32>,
     only: ModelOnly,
     /// Where cards may lie over the 3D view: all of it, or what is between the panels over it.
     room: Rect,
     /// Of every message, how many replies were in sight.
     read: BTreeMap<u64, usize>,
     narrow: Option<bool>,
+    /// The width that was found for, and whether for fingers.
+    sided: Option<(f32, bool)>,
+    /// The window is narrower than [`SLIM`], lower than [`LOW`].
+    slim: bool,
+    low: bool,
+    /// The bar on top has no room for everything, so the rest is in its menu.
+    brief: bool,
+    /// The window is used with fingers, see [`theme::fingers`].
+    fingers: bool,
     tab: Tab,
     /// Show the parameters as soon as there are any.
     open_params: bool,
@@ -303,6 +328,7 @@ impl ViewerApp {
             layout: None,
             arranged: None,
             reconnected: false,
+            told: false,
             reframe: false,
             look: Look::default(),
             shown: Vec::new(),
@@ -325,10 +351,17 @@ impl ViewerApp {
             toasts: Toasts::default(),
             left: Side::new(At::Left),
             right: Side::new(At::Right),
+            sheet: At::Left,
+            sheet_height: None,
             only: ModelOnly::default(),
             room: Rect::NOTHING,
             read: BTreeMap::new(),
             narrow: None,
+            sided: None,
+            slim: false,
+            low: false,
+            brief: false,
+            fingers: false,
             tab: Tab::Parts,
             open_params: false,
             problems: false,
@@ -340,6 +373,12 @@ impl ViewerApp {
             remembered: Default::default(),
             told_back: false,
         }
+    }
+
+    /// Whether what the user points with is a finger. It can change: a tablet gets a mouse.
+    pub fn use_fingers(&mut self, ctx: &egui::Context, on: bool) {
+        self.fingers = on;
+        theme::set_fingers(ctx, on);
     }
 
     /// The browser refused the clipboard after all.
@@ -441,6 +480,11 @@ impl ViewerApp {
             ServerMsg::Layout(l) => self.new_layout(l),
             ServerMsg::Messages { all } => {
                 self.reconnected = false;
+                if !std::mem::replace(&mut self.told, true) {
+                    // The page was just opened. What was said before is no news.
+                    let old = all.iter().map(|m| (m.id, m.replies.len()));
+                    self.read.extend(old);
+                }
                 for m in &all {
                     self.replied(m, 0);
                 }
@@ -505,7 +549,7 @@ impl ViewerApp {
         } else {
             self.refused.push(Refused { message, why });
             self.only.line = self.only.on;
-            self.only.talk = self.only.on;
+            self.only.talk = self.only.on || self.folded();
         }
     }
 
@@ -741,6 +785,10 @@ impl ViewerApp {
             return;
         }
         let mut out = Vec::new();
+        let window = ui.ctx().content_rect();
+        self.slim = window.width() < SLIM;
+        self.low = window.height() < LOW;
+        self.brief = self.slim || self.fingers && window.width() < BRIEF;
         screen::backspace_is_esc(ui.ctx());
         self.keyboard(ui, &mut out);
         self.sides(ui);
@@ -834,15 +882,66 @@ impl ViewerApp {
                         .inner_margin(egui::Margin::symmetric(8, 6)),
                 )
                 .show(ui, |ui| {
-                    self.with_messages(|draft, around, _| messages::show(ui, draft, around, out));
+                    let (folded, unread) = (self.folded(), self.unread());
+                    self.with_messages(|draft, around, only| match folded {
+                        true => {
+                            let talk = (&mut only.talk, unread);
+                            messages::line(ui, draft, around, talk, false, out);
+                        }
+                        false => messages::show(ui, draft, around, out),
+                    });
                 });
-            self.read_all();
+            if self.only.talk && !self.low {
+                // It comes back in the place of the panel under the model.
+                self.only.talk = false;
+                self.left.open &= !self.slim;
+                self.right.open &= !self.slim;
+            }
+            if self.talk_in_sight() {
+                self.read_all();
+            }
+        }
+        self.look.covered = Default::default();
+        if self.slim {
+            // With the keyboard of a phone out there is room for the model or for the panel, and
+            // who writes about something wants to see it.
+            let writing = ui.memory(|m| m.has_focus(messages::box_id()));
+            if self.low && writing {
+                // egui counts what is drawn, a panel that is away too. If one were missing, the
+                // view would be another one in the frame that ends the writing, and the very tap
+                // that ends it would be lost.
+                ui.skip_ahead_auto_ids(1);
+                return None;
+            }
+            return self.sheet(ui, out);
         }
         let most = panels::most(ui.available_width());
         let hovered = self.side(At::Left, ui, most, out);
         self.side(At::Right, ui, most, out);
-        self.look.covered = Default::default();
         hovered
+    }
+
+    /// Whether there is no room for the conversation unless one asks for it.
+    fn folded(&self) -> bool {
+        self.low || self.slim && (self.left.open || self.right.open)
+    }
+
+    /// The one of the panels that is open, under the model.
+    fn sheet(&mut self, ui: &mut Ui, out: &mut Vec<Action>) -> Option<u32> {
+        let mut open = self.left.open || self.right.open;
+        if open {
+            self.sheet = if self.left.open { At::Left } else { At::Right };
+        }
+        // While it goes away it still shows what it did.
+        let at = self.sheet;
+        let mut height = self.sheet_height;
+        let hovered = panels::sheet(ui, &mut open, &mut height, |ui| self.panel(at, ui, out));
+        self.sheet_height = height;
+        if !open {
+            self.left.open = false;
+            self.right.open = false;
+        }
+        hovered.flatten()
     }
 
     /// Say which builds the server must keep, when they are others than before.
@@ -884,7 +983,14 @@ impl ViewerApp {
         if self.only.on {
             return;
         }
-        let narrow = ui.available_width() < NARROW;
+        // A large phone held sideways is wide enough, but so low that the model would be a
+        // stamp between them. Only when the width changes: the keyboard makes a window low too.
+        let width = ui.available_width();
+        if self.sided == Some((width, self.fingers)) {
+            return;
+        }
+        self.sided = Some((width, self.fingers));
+        let narrow = width < NARROW || self.fingers && self.low;
         if self.narrow != Some(narrow) {
             self.narrow = Some(narrow);
             self.left.open = !narrow;
@@ -942,7 +1048,14 @@ impl ViewerApp {
     fn side(&mut self, at: At, ui: &mut Ui, most: f32, out: &mut Vec<Action>) -> Option<u32> {
         // Out of `self` while what is in it is drawn.
         let mut side = std::mem::replace(self.at(at), Side::new(at));
-        let hovered = side.show(ui, most, self.only.on, |ui| match at {
+        let hovered = side.show(ui, most, self.only.on, |ui| self.panel(at, ui, out));
+        *self.at(at) = side;
+        hovered.flatten()
+    }
+
+    /// What is in the panel, wherever that lies.
+    fn panel(&mut self, at: At, ui: &mut Ui, out: &mut Vec<Action>) -> Option<u32> {
+        match at {
             At::Left => {
                 ui.take_available_space();
                 self.left_panel(ui, out)
@@ -952,9 +1065,7 @@ impl ViewerApp {
                 area.show(ui, |ui| self.right_panel(ui, out));
                 None
             }
-        });
-        *self.at(at) = side;
-        hovered.flatten()
+        }
     }
 
     fn at(&mut self, at: At) -> &mut Side {
@@ -981,7 +1092,7 @@ impl ViewerApp {
                 inspector::show(ui, s, &self.selection, &hints, out);
             }
             None => {
-                ui.weak("Details of what you click appear here.");
+                ui.weak(words::keys(ui, "Details of what you click appear here."));
             }
         }
     }
@@ -1058,7 +1169,13 @@ impl ViewerApp {
         }
         self.look.section = self.section.plane();
         self.look.arrow = self.section.arrow();
-        self.look.covered.top = overlay::covered(&self.section);
+        self.look.covered.top = overlay::covered(ui, self.room.width(), &self.section);
+        self.look.cube_down = match overlay::under_the_cube(ui, self.room, &self.section) {
+            true => self.look.covered.top,
+            false => 0.0,
+        };
+        let card = self.measure.on && !self.in_sight(At::Right);
+        self.look.no_cube = card && overlay::on_the_cube(ui, self.room, self.look.cube_down);
         self.look.quiet = self.only.on && self.only.quiet;
         self.look_measured();
         if self.scene.as_ref().is_some_and(|s| !s.faces.is_empty()) {
@@ -1234,7 +1351,8 @@ impl ViewerApp {
         let view = self.view_state();
         self.selection.click(&scene, &click, view);
         // "Move this", click, "so it aligns with that", click: the sentence goes on.
-        if self.now - self.wrote < CLICK {
+        // Not with a keyboard that covers what one is about to look at.
+        if self.now - self.wrote < CLICK && !self.fingers {
             self.draft.focus = true;
         }
         if let Some(h) = &click.hit {
@@ -1283,7 +1401,7 @@ impl ViewerApp {
         // The numbers are in the panel on the right; over the model they would hide it.
         if self.measure.on && !self.in_sight(At::Right) {
             let around = self.around_measuring();
-            let top = overlay::covered(&self.section);
+            let top = overlay::covered(ui, rect.width(), &self.section);
             let hovered = card::floating(ui, rect, top, &self.measure, &around, out);
             self.measure.hovered = hovered.or(self.measure.hovered);
         }
@@ -1651,7 +1769,7 @@ impl ViewerApp {
             self.draft.text.clear();
             self.draft.kept.clear();
             self.draft.measured.clear();
-            self.draft.focus = !self.only.on;
+            self.draft.focus = !self.only.on && !self.fingers;
             if self.only.on {
                 self.only.line = false;
                 self.toasts.add(self.now, Tone::Good, self.sent_note());

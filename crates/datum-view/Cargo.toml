@@ -37,4 +37,4 @@ log = "0.4"
 # JavaScript half of what this crate compiles in. Change both together.
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["AddEventListenerOptions", "Document", "Element", "Event", "EventTarget", "HtmlCanvasElement", "HtmlDocument", "HtmlElement", "HtmlTextAreaElement", "KeyboardEvent", "Location", "MouseEvent", "Node", "PointerEvent", "Screen", "Storage", "WheelEvent", "Window"] }
+web-sys = { version = "0.3", features = ["AddEventListenerOptions", "CssStyleDeclaration", "Document", "Element", "Event", "EventTarget", "HtmlCanvasElement", "HtmlDocument", "HtmlElement", "HtmlTextAreaElement", "KeyboardEvent", "Location", "MediaQueryList", "MouseEvent", "Node", "PointerEvent", "Screen", "Storage", "VisualViewport", "WheelEvent", "Window"] }

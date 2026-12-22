@@ -6,9 +6,9 @@ use egui::{Align2, Rect, RichText, Ui};
 use super::board::{view_name, Ask, Choice};
 use super::{waits, Act, Entry, Measure, Run, Things, Trust, SNAPS};
 use crate::app::icons::{self, Icon};
-use crate::app::overlay::card;
-use crate::app::theme::tokens;
-use crate::app::{words, Action};
+use crate::app::overlay::{self, card};
+use crate::app::theme::{self, small_button, tokens};
+use crate::app::{words, Action, SLIM};
 use crate::viewport::Shape;
 
 /// What the panel has to know besides the tool.
@@ -19,6 +19,10 @@ pub struct Around {
     /// The model is cut open.
     pub cut: bool,
 }
+
+/// With less room than this the card would lie over the tools or say nothing. That is so on a small
+/// phone with the parts open and the model cut; what it says is one tap away.
+const LEAST: f32 = 64.0;
 
 /// Over the view, for when the panel on the right is not there. It hides some of the model, so the
 /// settings are put away until somebody wants them. `top`: so much of `view` has the tools. The
@@ -31,12 +35,18 @@ pub fn floating(
     around: &Around,
     out: &mut Vec<Action>,
 ) -> Option<usize> {
+    // Between the tools and the edge, with what is around the card itself.
+    let room = view.height() - top - 36.0;
+    if room < LEAST {
+        return None;
+    }
     let at = view.left_bottom() + egui::vec2(8.0, -8.0);
     let pivot = Align2::LEFT_BOTTOM;
     card(ui, view, "measure", "Measure", pivot, at, |ui| {
         ui.set_width(278.0);
-        // Below the tools, with what is around the card itself.
-        let room = (view.height() - top - 36.0).max(80.0);
+        // In a slim view it lies on the model and not beside it.
+        let share = if view.width() < SLIM { 0.42 } else { 1.0 };
+        let room = room.min(view.height() * share);
         egui::ScrollArea::vertical()
             .max_height(room)
             // The card is as high as what was in it. Left to itself the list takes what it finds,
@@ -73,7 +83,7 @@ pub fn kept(ui: &Ui, view: Rect, m: &Measure, out: &mut Vec<Action>) {
     card(ui, view, "kept", "Results of measuring", pivot, at, |ui| {
         ui.horizontal(|ui| {
             ui.label(words::some(m.entries.len(), "measurement"));
-            if ui.small_button("Show").clicked() {
+            if small_button(ui, "Show").clicked() {
                 out.push(Action::Measure(true));
             }
             let label = "Remove all measurements";
@@ -120,7 +130,28 @@ fn head(ui: &mut Ui, m: &Measure, out: &mut Vec<Action>) {
             }
         });
     });
-    ui.add(egui::Label::new(RichText::new(hint(m)).color(t.strong)).wrap());
+    let mut hint = words::keys(ui, hint(m));
+    if theme::fingers(ui.ctx()) {
+        hint = hint.replace("Enter ends the path", "Path again ends it");
+    }
+    let hint = egui::Label::new(RichText::new(hint).color(t.strong)).wrap();
+    let begun = m.busy() || m.things && m.half;
+    if !theme::fingers(ui.ctx()) || !begun {
+        ui.add(hint);
+        return;
+    }
+    // Without a keyboard there is no Esc.
+    ui.horizontal(|ui| {
+        let button = ui.spacing().interact_size.y + ui.spacing().item_spacing.x;
+        let room = ui.available_width() - button;
+        ui.scope(|ui| {
+            ui.set_width(room);
+            ui.add(hint);
+        });
+        if icons::button(ui, Icon::Reset, "One step back", "", false).clicked() {
+            out.push(Action::Measuring(Act::Back));
+        }
+    });
 }
 
 fn hint(m: &Measure) -> &'static str {
@@ -230,6 +261,9 @@ fn snaps(ui: &mut Ui, m: &Measure, out: &mut Vec<Action>) {
             }
         }
     });
+    if theme::fingers(ui.ctx()) {
+        return;
+    }
     let up = match ui.ctx().os().is_mac() {
         true => "⌘",
         false => "Ctrl",
@@ -253,7 +287,7 @@ fn grid(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>) {
             Choice::Auto => format!("{}, auto", b.name()),
             _ => b.name(),
         };
-        let choose = ui.menu_button(format!("{shown} ▾"), |ui| {
+        let planes = |ui: &mut Ui| {
             let r = ui.radio(b.choice == Choice::Auto, "Automatic");
             if r.on_hover_text("The one that faces you best").clicked() {
                 push(Act::Plane(Choice::Auto));
@@ -279,7 +313,8 @@ fn grid(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>) {
                     ui.close();
                 }
             }
-        });
+        };
+        let choose = ui.menu_button(format!("{shown} ▾"), |ui| overlay::menu(ui, planes));
         choose.response.on_hover_text("Which way the grid lies");
         let place = ui.menu_button("Place ▾", |ui| {
             if ui.button("Through a point…").clicked() {
@@ -355,7 +390,7 @@ pub fn results(ui: &mut Ui, m: &Measure, around: &Around, out: &mut Vec<Action>)
     }
     if m.entries.len() > 1 {
         ui.separator();
-        if ui.small_button("Remove all").clicked() {
+        if small_button(ui, "Remove all").clicked() {
             out.push(Action::ClearMeasures);
         }
     }
@@ -369,16 +404,16 @@ fn tools(ui: &mut Ui, e: &Entry, i: usize, around: &Around, out: &mut Vec<Action
     };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let r = ui.small_button("Copy").accessible_name("Copy number");
+        let r = small_button(ui, "Copy").accessible_name("Copy number");
         if r.on_hover_text(&number).clicked() {
             out.push(Action::Copy(number));
         }
         let line = e.line();
-        if ui.small_button("Copy all").on_hover_text(&line).clicked() {
+        if small_button(ui, "Copy all").on_hover_text(&line).clicked() {
             out.push(Action::Copy(line));
         }
         if !around.alone {
-            let r = ui.small_button("Add to message");
+            let r = small_button(ui, "Add to message");
             let tip = "The agent gets the number, both places and what they lie on";
             if r.on_hover_text(tip).clicked() {
                 out.push(Action::Measuring(Act::Attach(i)));

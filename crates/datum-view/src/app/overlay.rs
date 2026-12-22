@@ -8,8 +8,14 @@ use super::measure::Act;
 use super::params::{number_field, typed};
 use super::section::{Along, Ask, Section};
 use super::theme::tokens;
-use super::{screen, words, Action};
+use super::{screen, theme, words, Action, LOW, SLIM};
 use crate::scroll::Scrolling;
+
+/// How wide the number is that says where the cut is.
+const NUMBER: f32 = 84.0;
+
+/// So much of the view's corner has the view cube.
+const CUBE: f32 = 134.0;
 
 pub const VIEWS: [(NamedView, &str); 7] = [
     (NamedView::Iso, "From the corner"),
@@ -99,16 +105,58 @@ pub fn presence(ui: &Ui, id: &str, rect: Option<Rect>, wanted: bool) -> f32 {
 
 /// Where the area called `id` was in the last frame.
 pub fn place(ui: &Ui, id: &str) -> Option<Rect> {
-    ui.memory(|m| m.area_rect(egui::Id::unique(id)))
+    place_of(ui.ctx(), id)
 }
 
-/// How far down from the upper edge the tools reach.
-pub fn covered(section: &Section) -> f32 {
-    if section.on {
-        90.0
-    } else {
-        48.0
+pub fn place_of(ctx: &egui::Context, id: &str) -> Option<Rect> {
+    ctx.memory(|m| m.area_rect(egui::Id::unique(id)))
+}
+
+/// Whether the window is as narrow as a phone's.
+pub fn slim(ui: &Ui) -> bool {
+    ui.ctx().content_rect().width() < SLIM
+}
+
+/// Whether the tools have to do with less room in a view so wide: the colours are in the menu of
+/// the view, and the section card has its slider in a line of its own.
+fn tight(ui: &Ui, view: f32) -> bool {
+    slim(ui) || theme::fingers(ui.ctx()) && view < 440.0
+}
+
+/// How far down from the upper edge of a view so wide the tools reach.
+pub fn covered(ui: &Ui, view: f32, section: &Section) -> f32 {
+    let line = ui.spacing().interact_size.y;
+    let tools = 24.0 + line;
+    if !section.on {
+        return tools;
     }
+    let lines = if tight(ui, view) { 2.0 } else { 1.0 };
+    tools + 18.0 + line * lines + ui.spacing().item_spacing.y * (lines - 1.0)
+}
+
+/// Whether the tools were under the corner of the view in the last frame that the view cube is in.
+pub fn under_the_cube(ui: &Ui, view: Rect, section: &Section) -> bool {
+    let reach = |id| place(ui, id).is_some_and(|r| r.right() > view.right() - CUBE);
+    reach("toolbar") || section.on && reach("section")
+}
+
+/// Whether the card of the measuring tool, as it was in the last frame, reaches up to the view cube
+/// that is so far down.
+pub fn on_the_cube(ui: &Ui, view: Rect, down: f32) -> bool {
+    let at = view.right_top() + egui::vec2(-CUBE, down);
+    let cube = Rect::from_min_size(at, egui::Vec2::splat(CUBE));
+    place(ui, "measure").is_some_and(|card| card.intersects(cube))
+}
+
+/// The items of a menu. In a low window they do not all fit, and egui would let the last ones
+/// hang out of it.
+pub fn menu<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let window = ui.ctx().content_rect().height();
+    if window >= LOW {
+        return add(ui);
+    }
+    let area = egui::ScrollArea::vertical().max_height((window - 90.0).max(100.0));
+    area.show(ui, add).inner
 }
 
 pub struct Tools<'a> {
@@ -133,18 +181,21 @@ pub struct OnModel {
 
 /// Where the tools hang. The view cube has the right corner; where the middle is too near to it, go
 /// left. Without bars the state of the build is in the left one.
-fn hook(view: Rect, alone: bool) -> (Align2, egui::Pos2) {
+fn hook(ui: &Ui, view: Rect, alone: bool) -> (Align2, egui::Pos2) {
     if view.width() > 760.0 {
         (Align2::CENTER_TOP, view.center_top() + egui::vec2(0.0, 8.0))
     } else {
-        let left = if alone { 48.0 } else { 8.0 };
+        // In a slim one the dot is under the tools.
+        let beside = alone && !slim(ui);
+        let dot = 24.0 + ui.spacing().interact_size.y;
+        let left = if beside { dot } else { 8.0 };
         (Align2::LEFT_TOP, view.left_top() + egui::vec2(left, 8.0))
     }
 }
 
 /// There are no bars, and no model either: what is left of the tools.
 pub fn window_toolbar(ui: &Ui, view: Rect, on_model: &OnModel, out: &mut Vec<Action>) {
-    let (pivot, at) = hook(view, true);
+    let (pivot, at) = hook(ui, view, true);
     card(ui, view, "toolbar", "View tools", pivot, at, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -157,13 +208,17 @@ fn window_tools(ui: &mut Ui, on_model: &OnModel, out: &mut Vec<Action>) {
     if let Some(unread) = on_model.unread {
         message_button(ui, unread, on_model.writing, out);
     }
-    screen::button(ui);
+    // Else it is in the menu of the dot.
+    if !slim(ui) {
+        screen::button(ui, false);
+    }
     model_only_button(ui, true, out);
 }
 
 pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
     let wide = view.width() > 640.0 && tools.alone.is_none();
-    let (pivot, at) = hook(view, tools.alone.is_some());
+    let tight = tight(ui, view.width());
+    let (pivot, at) = hook(ui, view, tools.alone.is_some());
     let opacity = match &tools.alone {
         Some(on_model) => {
             let tell = on_model.unread.is_some_and(|n| n > 0);
@@ -199,50 +254,18 @@ pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
             let quiet = &mut ui.visuals_mut().widgets.inactive;
             quiet.weak_bg_fill = egui::Color32::TRANSPARENT;
             ui.menu_button("View ▾", |ui| {
-                for (i, (view, name)) in VIEWS.iter().enumerate() {
-                    let b = egui::Button::new(*name).shortcut_text((i + 1).to_string());
-                    if ui.add(b).accessible_name(*name).clicked() {
-                        out.push(Action::Look(*view));
-                        ui.close();
+                menu(ui, |ui| {
+                    view_menu(ui, tools, out);
+                    if tight {
+                        ui.separator();
+                        ui.weak("Colours");
+                        colors_menu(ui, tools.color_by, out);
                     }
-                }
-                ui.separator();
-                let mut on = tools.camera.is_some_and(|c| c.perspective);
-                let r = ui.add_enabled(
-                    tools.camera.is_some(),
-                    egui::Checkbox::new(&mut on, "Perspective"),
-                );
-                if r.changed() {
-                    out.push(Action::Perspective(on));
-                }
-                let mut grid = tools.grid;
-                let r = ui.checkbox(&mut grid, "Grid");
-                let tip = "Shown while you measure points. Tick this to keep it on";
-                if r.on_hover_text(tip).changed() {
-                    out.push(Action::Measuring(Act::KeepGrid(grid)));
-                }
-                ui.separator();
-                ui.weak("Scrolling");
-                for (how, name, tip) in SCROLLING {
-                    let r = ui.radio(tools.scrolling == how, name);
-                    if r.on_hover_text(tip).clicked() {
-                        out.push(Action::Scrolling(how));
-                        ui.close();
-                    }
-                }
+                });
             });
-            ui.menu_button("Colours ▾", |ui| {
-                for (by, name) in [
-                    (ColorBy::Part, "One per part"),
-                    (ColorBy::Feature, "One per step"),
-                    (ColorBy::Plain, "All the same"),
-                ] {
-                    if ui.radio(tools.color_by == by, name).clicked() {
-                        out.push(Action::Colors(by));
-                        ui.close();
-                    }
-                }
-            });
+            if !tight {
+                ui.menu_button("Colours ▾", |ui| colors_menu(ui, tools.color_by, out));
+            }
             if let Some(on_model) = &tools.alone {
                 ui.separator();
                 window_tools(ui, on_model, out);
@@ -252,8 +275,89 @@ pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
     if tools.section.on {
         let at = egui::pos2(at.x, bar.response.rect.max.y + 6.0);
         card(ui, view, "section", "Section", pivot, at, |ui| {
-            section(ui, tools, (view.width() - 450.0).clamp(60.0, 180.0), out);
+            if tight {
+                ui.set_width((view.width() - 30.0).min(360.0));
+            }
+            section(ui, tools, view.width(), out);
         });
+    }
+}
+
+fn view_menu(ui: &mut Ui, tools: &Tools, out: &mut Vec<Action>) {
+    // Seven lines as high as a finger are too many, and there are no keys to name.
+    let fingers = theme::fingers(ui.ctx());
+    let mut one = |ui: &mut Ui, i: usize| {
+        let (view, name) = VIEWS[i];
+        let mut b = egui::Button::new(name);
+        if !fingers {
+            b = b.shortcut_text((i + 1).to_string());
+        }
+        if ui.add(b).accessible_name(name).clicked() {
+            out.push(Action::Look(view));
+            ui.close();
+        }
+    };
+    if fingers {
+        ui.set_max_width(230.0);
+        one(ui, 0);
+        for pair in [1, 3, 5] {
+            ui.columns(2, |half| {
+                for (k, ui) in half.iter_mut().enumerate() {
+                    one(ui, pair + k);
+                }
+            });
+        }
+    } else {
+        (0..VIEWS.len()).for_each(|i| one(ui, i));
+    }
+    ui.separator();
+    let mut on = tools.camera.is_some_and(|c| c.perspective);
+    let r = ui.add_enabled(
+        tools.camera.is_some(),
+        egui::Checkbox::new(&mut on, "Perspective"),
+    );
+    if r.changed() {
+        out.push(Action::Perspective(on));
+    }
+    let mut grid = tools.grid;
+    let r = ui.checkbox(&mut grid, "Grid");
+    let tip = "Shown while you measure points. Tick this to keep it on";
+    if r.on_hover_text(tip).changed() {
+        out.push(Action::Measuring(Act::KeepGrid(grid)));
+    }
+    if fingers {
+        // They do not scroll the model.
+        return;
+    }
+    ui.separator();
+    ui.weak("Scrolling");
+    for (how, name, tip) in SCROLLING {
+        let r = ui.radio(tools.scrolling == how, name);
+        if r.on_hover_text(tip).clicked() {
+            out.push(Action::Scrolling(how));
+            ui.close();
+        }
+    }
+}
+
+fn colors_menu(ui: &mut Ui, color_by: ColorBy, out: &mut Vec<Action>) {
+    for (by, name) in [
+        (ColorBy::Part, "One per part"),
+        (ColorBy::Feature, "One per step"),
+        (ColorBy::Plain, "All the same"),
+    ] {
+        if ui.radio(color_by == by, name).clicked() {
+            out.push(Action::Colors(by));
+            ui.close();
+        }
+    }
+}
+
+/// The button that takes the panels away, in words.
+pub fn model_only_words(ui: &mut Ui, out: &mut Vec<Action>) {
+    let label = "Model only";
+    if icons::text_button(ui, Icon::ModelOnly, label, label, false).clicked() {
+        out.push(Action::ModelOnly(true));
     }
 }
 
@@ -276,95 +380,128 @@ fn message_button(ui: &mut Ui, unread: usize, on: bool, out: &mut Vec<Action>) {
         n => format!("{} of the agent not read yet (/)", words::replies(n)),
     };
     let r = icons::button(ui, Icon::Message, "Message", &tip, on);
-    if unread > 0 {
-        let t = tokens(ui);
-        let at = r.rect.right_top() + egui::vec2(-5.0, 6.0);
-        ui.painter().circle_filled(at, 6.5, t.accent);
-        let font = egui::FontId::proportional(10.0);
-        let n = unread.min(9).to_string();
-        (ui.painter()).text(at, Align2::CENTER_CENTER, n, font, t.on_accent);
-    }
+    count(ui, r.rect, unread);
     if r.clicked() {
         out.push(Action::Write(!on));
     }
 }
 
-fn section(ui: &mut Ui, tools: &mut Tools, slider: f32, out: &mut Vec<Action>) {
+/// So many things nobody has read, at the corner of a button.
+pub fn count(ui: &Ui, button: Rect, unread: usize) {
+    if unread == 0 {
+        return;
+    }
+    let t = tokens(ui);
+    let at = button.right_top() + egui::vec2(-5.0, 6.0);
+    ui.painter().circle_filled(at, 6.5, t.accent);
+    let font = egui::FontId::proportional(10.0);
+    let n = unread.min(9).to_string();
+    (ui.painter()).text(at, Align2::CENTER_CENTER, n, font, t.on_accent);
+}
+
+fn section(ui: &mut Ui, tools: &mut Tools, view: f32, out: &mut Vec<Action>) {
     let t = tokens(ui);
     let s = &mut *tools.section;
+    let tight = tight(ui, view);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (along, name) in [(Along::X, "X"), (Along::Y, "Y"), (Along::Z, "Z")] {
-            let r = ui.selectable_label(s.along == along && !s.follows, name);
-            if r.accessible_name(format!("Cut across {name}"))
-                .on_hover_text(format!("Cut across the {name} axis"))
-                .clicked()
-            {
-                out.push(Action::CutAcross(along));
-            }
-        }
-        let tip = "Cut into the part below the flat face you click, or through the axis of a bore";
-        let r = ui.selectable_label(s.along == Along::Face || s.follows, "Face");
-        if r.accessible_name("Cut along a face")
-            .on_hover_text(tip)
-            .clicked()
-        {
-            out.push(Action::CutFace);
-        }
-        ui.separator();
-        let (lo, hi) = s.range();
-        let before = s.value();
-        let mut value = before;
-        ui.spacing_mut().slider_width = slider;
-        ui.add(
-            egui::Slider::new(&mut value, lo..=hi)
-                .show_value(false)
-                .clamping(egui::SliderClamping::Never),
-        )
-        .accessible_name("Where the section is");
-        // As wide for `0.00` as for `-173.72`: the card is centred and would dance while one
-        // drags the slider.
-        let size = egui::vec2(84.0, ui.spacing().interact_size.y);
-        let number = egui::DragValue::new(&mut value)
-            .speed(((hi - lo) / 400.0).max(0.001))
-            .fixed_decimals(2)
-            .custom_formatter(|v, _| format!("{v:.2}"))
-            .suffix(" mm");
-        let (r, text) = number_field(ui, number, |ui, number| ui.add_sized(size, number));
-        r.accessible_name("Section position");
-        if let Some(number) = text.and_then(|text| typed(&text, "mm")) {
-            s.move_to(number, false);
-        } else if value != before {
-            s.move_to(value, true);
-        }
-        if icons::button(ui, Icon::Flip, "Keep the other side", "", false).clicked() {
-            s.flipped = !s.flipped;
-        }
-        if icons::button(
-            ui,
-            Icon::Close,
-            "Close the section",
-            "Close the section (S)",
-            false,
-        )
-        .clicked()
-        {
-            out.push(Action::Section(false));
+        across(ui, s, out);
+        if tight {
+            let end = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(end, |ui| {
+                close_section(ui, out);
+                flip(ui, s);
+            });
+        } else {
+            ui.separator();
+            position(ui, s, (view - 450.0).clamp(60.0, 180.0));
+            flip(ui, s);
+            close_section(ui, out);
         }
     });
+    if tight {
+        ui.horizontal(|ui| {
+            let rest = NUMBER + 2.0 * ui.spacing().item_spacing.x;
+            position(ui, s, (ui.available_width() - rest).max(60.0));
+        });
+    }
     if let Some(ask) = s.ask {
         let why = match ask {
             Ask::Click => "",
             Ask::Sphere => "A sphere has no flat side to cut along. ",
             Ask::FreeForm => "This face is curved freely, no plane goes along it. ",
         };
-        ui.colored_label(t.accent, format!("{why}Click a flat face or a bore."));
+        let ask = words::keys(ui, "Click a flat face or a bore.");
+        ui.colored_label(t.accent, format!("{why}{ask}"));
     }
     if s.misses() {
         ui.colored_label(
             t.warn,
             "The plane misses the model, so nothing is cut. Move the slider.",
         );
+    }
+}
+
+/// Which way the cut goes.
+fn across(ui: &mut Ui, s: &Section, out: &mut Vec<Action>) {
+    for (along, name) in [(Along::X, "X"), (Along::Y, "Y"), (Along::Z, "Z")] {
+        let r = ui.selectable_label(s.along == along && !s.follows, name);
+        if r.accessible_name(format!("Cut across {name}"))
+            .on_hover_text(format!("Cut across the {name} axis"))
+            .clicked()
+        {
+            out.push(Action::CutAcross(along));
+        }
+    }
+    let tip = "Cut into the part below the flat face you click, or through the axis of a bore";
+    let r = ui.selectable_label(s.along == Along::Face || s.follows, "Face");
+    if r.accessible_name("Cut along a face")
+        .on_hover_text(tip)
+        .clicked()
+    {
+        out.push(Action::CutFace);
+    }
+}
+
+/// Where the cut is: a slider so wide, and the number.
+fn position(ui: &mut Ui, s: &mut Section, slider: f32) {
+    let (lo, hi) = s.range();
+    let before = s.value();
+    let mut value = before;
+    ui.spacing_mut().slider_width = slider;
+    ui.add(
+        egui::Slider::new(&mut value, lo..=hi)
+            .show_value(false)
+            .clamping(egui::SliderClamping::Never),
+    )
+    .accessible_name("Where the section is");
+    // As wide for `0.00` as for `-173.72`: the card is centred and would dance while one
+    // drags the slider.
+    let size = egui::vec2(NUMBER, ui.spacing().interact_size.y);
+    let number = egui::DragValue::new(&mut value)
+        .speed(((hi - lo) / 400.0).max(0.001))
+        .fixed_decimals(2)
+        .custom_formatter(|v, _| format!("{v:.2}"))
+        .suffix(" mm");
+    let (r, text) = number_field(ui, number, |ui, number| ui.add_sized(size, number));
+    r.accessible_name("Section position");
+    if let Some(number) = text.and_then(|text| typed(&text, "mm")) {
+        s.move_to(number, false);
+    } else if value != before {
+        s.move_to(value, true);
+    }
+}
+
+fn flip(ui: &mut Ui, s: &mut Section) {
+    if icons::button(ui, Icon::Flip, "Keep the other side", "", false).clicked() {
+        s.flipped = !s.flipped;
+    }
+}
+
+fn close_section(ui: &mut Ui, out: &mut Vec<Action>) {
+    let (label, tip) = ("Close the section", "Close the section (S)");
+    if icons::button(ui, Icon::Close, label, tip, false).clicked() {
+        out.push(Action::Section(false));
     }
 }
 

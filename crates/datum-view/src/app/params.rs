@@ -215,7 +215,7 @@ pub fn show(
     }
     let mut done = false;
     ui.add_enabled_ui(around.online, |ui| {
-        let footer = 84.0;
+        let footer = 60.0 + ui.spacing().interact_size.y;
         egui::ScrollArea::vertical()
             .id_salt("params")
             .max_height((ui.available_height() - footer).max(80.0))

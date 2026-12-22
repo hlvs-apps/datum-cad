@@ -4,6 +4,7 @@
 //! blank page would leave the user and the agent with nothing to report.
 
 mod fullscreen;
+mod touch;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,6 +22,7 @@ use crate::app::ViewerApp;
 use crate::buttons::Buttons;
 use crate::scroll::{Reader, Wheel};
 use fullscreen::FullScreen;
+use touch::Fingers;
 
 /// Where the browser keeps, for this tab alone, what a page that has to start anew leaves to the
 /// next one.
@@ -83,6 +85,7 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
 
     let sources = Sources::default();
     watch_scrolling(&canvas, sources.clone()).map_err(|e| format!("{e:?}"))?;
+    touch::make_room_for_the_keyboard(&window, &canvas).map_err(|e| format!("{e:?}"))?;
 
     runner
         .start(
@@ -100,6 +103,7 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
                 let buttons = Rc::default();
                 watch_buttons(&window, &buttons, &cc.egui_ctx).map_err(|e| format!("{e:?}"))?;
                 let screen = FullScreen::watch(&window, &cc.egui_ctx);
+                let fingers = Fingers::watch(&window, &cc.egui_ctx);
                 let mut app = ViewerApp::new(cc, server);
                 if let Some(memory) = memory() {
                     if let Ok(Some(unsent)) = memory.get_item(UNSENT) {
@@ -112,6 +116,7 @@ async fn run(runner: &eframe::WebRunner) -> Result<(), String> {
                     sources,
                     buttons,
                     screen: screen.map_err(|e| format!("{e:?}"))?,
+                    fingers: fingers.map_err(|e| format!("{e:?}"))?,
                     frames: 0,
                 }))
             }),
@@ -238,6 +243,7 @@ struct Page {
     sources: Sources,
     buttons: Rc<RefCell<Buttons>>,
     screen: FullScreen,
+    fingers: Fingers,
     /// Drawn so far, counted up to [`Page::SEEN`].
     frames: u8,
 }
@@ -253,7 +259,9 @@ impl eframe::App for Page {
     /// releases that the browser reports.
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.buttons.borrow_mut().complete(ctx, &mut input.events);
-        let (esc, news) = self.screen.report(input);
+        let fingers = self.fingers.used();
+        self.app.use_fingers(ctx, fingers);
+        let (esc, news) = self.screen.report(input, fingers);
         self.app.screen(ctx, esc, news);
         let mut noted = self.sources.borrow_mut();
         let mut noted = noted.drain(..);

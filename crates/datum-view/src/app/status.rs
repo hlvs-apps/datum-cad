@@ -8,7 +8,7 @@ use egui::{Color32, RichText, Ui};
 
 use super::icons::{self, Icon};
 use super::link::LinkState;
-use super::theme::tokens;
+use super::theme::{self, tokens};
 use super::{overlay, screen, words, Action, ViewerApp};
 
 /// More than this and turning the model may stutter.
@@ -16,7 +16,13 @@ const MANY_TRIANGLES: u64 = 5_000_000;
 
 impl ViewerApp {
     pub(super) fn status_bar(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
-        let width = ui.available_width();
+        // What stands at the right end, and the build, took so much of the bar when they were
+        // drawn last. The title gets the rest: it is the only thing one can guess from its
+        // beginning.
+        let id = egui::Id::unique("widths in the bar");
+        let known: Option<[f32; 2]> = ui.data(|d| d.get_temp(id));
+        let [end, build] = known.unwrap_or_default();
+        let gap = ui.spacing().item_spacing.x;
         ui.horizontal(|ui| {
             let label = if self.left.open {
                 "Hide the parts"
@@ -31,31 +37,87 @@ impl ViewerApp {
             } else {
                 &self.title
             };
-            ui.label(RichText::new(title).color(tokens(ui).strong));
-            ui.separator();
-            self.build_chip(ui, out);
+            let line = if self.brief { 0.0 } else { 6.0 + gap };
+            let room = ui.available_width() - end - build - line - 2.0 * gap;
+            if room > 24.0 {
+                let title = RichText::new(title).color(tokens(ui).strong);
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(egui::Label::new(title).truncate());
+                });
+                if !self.brief {
+                    ui.separator();
+                }
+            }
+            // Beside the badge there is no room for more than how the build stands.
+            let brief = self.brief || self.overridden() && ui.ctx().content_rect().width() < 900.0;
+            let most = (ui.available_width() - end - gap).max(40.0);
+            let build = ui
+                .scope(|ui| {
+                    if self.brief {
+                        ui.set_max_width(most);
+                    }
+                    self.build_chip(ui, brief, out);
+                })
+                .response
+                .rect
+                .width();
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.right.open {
-                    "Hide the details"
-                } else {
-                    "Show the details"
-                };
-                if icons::button(ui, Icon::PanelRight, label, "", self.right.open).clicked() {
-                    self.toggle_right();
-                }
-                overlay::model_only_button(ui, false, out);
-                screen::button(ui);
-                theme_button(ui);
-                self.reload_button(ui, out);
-                ui.separator();
-                self.agent_chip(ui, width > 760.0);
-                if width > 1060.0 {
-                    self.coverage(ui);
-                }
-                self.override_badge(ui);
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            let end = ui.with_layout(right, |ui| {
+                self.end_of_the_bar(ui, out);
+                ui.min_rect().width()
             });
+            let now = [end.inner, build];
+            let as_known =
+                known.is_some_and(|known| (0..2).all(|k| (known[k] - now[k]).abs() < 0.5));
+            if !as_known {
+                ui.data_mut(|d| d.insert_temp(id, now));
+                ui.ctx().request_discard("the bar has other things in it");
+            }
         });
+    }
+
+    /// From the right to the left.
+    fn end_of_the_bar(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+        let label = if self.right.open {
+            "Hide the details"
+        } else {
+            "Show the details"
+        };
+        if icons::button(ui, Icon::PanelRight, label, "", self.right.open).clicked() {
+            self.toggle_right();
+        }
+        if self.brief {
+            let label = "More";
+            let open = egui::Popup::is_id_open(ui.ctx(), state_menu_id());
+            let r = icons::button(ui, Icon::More, label, "", open);
+            self.state_popup(&r, out);
+            self.agent_chip(ui, false);
+            return;
+        }
+        let width = ui.ctx().content_rect().width();
+        overlay::model_only_button(ui, false, out);
+        screen::button(ui, false);
+        theme_button(ui, false);
+        self.reload_button(ui, out);
+        ui.separator();
+        // The words of the agent are the first to go when there is little room.
+        let mut need = if self.fingers { 916.0 } else { 776.0 };
+        if self.overridden() {
+            need += 150.0;
+        }
+        self.agent_chip(ui, width > need);
+        if width > 1076.0 {
+            self.coverage(ui);
+        }
+        self.override_badge(ui);
+    }
+
+    /// The user holds a parameter, and the bar says so.
+    fn overridden(&self) -> bool {
+        let held = self.params.as_ref().map(|p| self.params_panel.pinned(p));
+        held.is_some_and(|n| n > 0)
     }
 
     /// The build and the agent as one dot, for over the model. Only what is wrong says so in
@@ -79,13 +141,13 @@ impl ViewerApp {
             t.ok
         };
         let loud = lost.is_some() || bad || ended;
-        let menu = egui::Popup::is_id_open(ui.ctx(), egui::Id::unique("state menu"));
+        let menu = egui::Popup::is_id_open(ui.ctx(), state_menu_id());
         // Beside the tools while there is room.
-        let room = view.width() > 1000.0 || !(loud || running);
+        let room = view.width() > 1000.0 || !(self.slim || loud || running);
         let down = if room {
             8.0
         } else {
-            8.0 + overlay::covered(&self.section)
+            overlay::covered(ui, view.width(), &self.section) + if self.slim { 0.0 } else { 8.0 }
         };
         let at = view.left_top() + egui::vec2(8.0, down);
         let wanted = !self.only.quiet || loud || running || menu || !self.toasts.missed.is_empty();
@@ -93,8 +155,8 @@ impl ViewerApp {
         let (pivot, name) = (egui::Align2::LEFT_TOP, (ID, "State"));
         overlay::faint_card(ui, view, opacity, name, pivot, at, |ui| {
             ui.horizontal(|ui| {
-                let (rect, r) =
-                    ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+                let side = egui::Vec2::splat(ui.spacing().interact_size.y);
+                let (rect, r) = ui.allocate_exact_size(side, egui::Sense::click());
                 let label = "The build and the agent";
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                 ui.painter().circle_filled(rect.center(), 5.0, color);
@@ -102,21 +164,18 @@ impl ViewerApp {
                     ui.painter()
                         .circle_stroke(rect.center(), 9.0, egui::Stroke::new(1.5, t.weak));
                 }
-                egui::Popup::menu(&r)
-                    .id(egui::Id::unique("state menu"))
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| self.state_menu(ui, out));
+                self.state_popup(&r, out);
                 r.on_hover_text(self.in_words());
                 if let Some((_, text)) = lost {
                     ui.label(RichText::new(text).color(t.strong));
-                    if ui.small_button("Try now").clicked() {
+                    if theme::small_button(ui, "Try now").clicked() {
                         self.link.retry_now();
                     }
                 } else if ended {
                     ui.label(RichText::new(self.ended()).color(t.strong));
                 }
                 if bad || running {
-                    self.build_chip(ui, out);
+                    self.build_chip(ui, self.slim, out);
                 }
             });
         });
@@ -153,20 +212,44 @@ impl ViewerApp {
         lines.join("\n")
     }
 
+    fn state_popup(&mut self, button: &egui::Response, out: &mut Vec<Action>) {
+        egui::Popup::menu(button)
+            .id(state_menu_id())
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(300.0);
+                overlay::menu(ui, |ui| self.state_menu(ui, out));
+            });
+    }
+
     /// All that the bar says and does.
     fn state_menu(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
-        ui.set_width(300.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&self.title).color(tokens(ui).strong));
-            self.build_chip(ui, out);
+            self.build_chip(ui, false, out);
         });
         self.agent_chip(ui, true);
         self.coverage(ui);
         self.override_badge(ui);
-        ui.horizontal(|ui| {
+        if self.brief {
+            // One below the other and with words: nothing says what an icon means when a finger
+            // cannot rest on it.
+            let before = out.len();
             self.reload_button(ui, out);
-            theme_button(ui);
-        });
+            theme_button(ui, true);
+            let screen = screen::button(ui, true);
+            if !self.only.on {
+                overlay::model_only_words(ui, out);
+            }
+            if screen || out.len() != before {
+                ui.close();
+            }
+        } else {
+            ui.horizontal(|ui| {
+                self.reload_button(ui, out);
+                theme_button(ui, false);
+            });
+        }
         if !self.toasts.is_empty() {
             ui.separator();
             egui::ScrollArea::vertical()
@@ -197,7 +280,8 @@ impl ViewerApp {
         }
     }
 
-    fn build_chip(&self, ui: &mut Ui, out: &mut Vec<Action>) {
+    /// How the build stands. `brief`: only that, there is little room.
+    fn build_chip(&self, ui: &mut Ui, brief: bool, out: &mut Vec<Action>) {
         let t = tokens(ui);
         let Some(build) = &self.build else {
             let text = match self.link.state {
@@ -209,11 +293,14 @@ impl ViewerApp {
             return;
         };
         let showing = match build.shown {
-            Some(n) if n != build.generation => format!(", showing build {n}"),
+            Some(n) if n != build.generation && !brief => format!(", showing build {n}"),
             _ => String::new(),
         };
         let problem = |ui: &mut Ui, color: Color32, text: String, out: &mut Vec<Action>| {
-            let b = egui::Button::selectable(self.problems, RichText::new(text).color(color));
+            let mut b = egui::Button::selectable(self.problems, RichText::new(text).color(color));
+            if brief {
+                b = b.truncate();
+            }
             if ui
                 .add(b)
                 .on_hover_text("Show or hide the details")
@@ -258,13 +345,19 @@ impl ViewerApp {
             } => {
                 let r = ui.colored_label(t.ok, format!("Build {n}"));
                 r.on_hover_text(format!("{} triangles", words::count(*triangles)));
-                ui.weak(words::seconds(*seconds));
+                if !brief {
+                    ui.weak(words::seconds(*seconds));
+                }
                 let here = |s: &Arc<Scene>| Some(s.generation) == build.shown && !self.outlived;
                 if !self.scene.as_ref().is_some_and(here) {
                     ui.add(egui::Spinner::new().size(13.0));
-                    ui.weak("receiving the model");
+                    ui.weak(if brief {
+                        "receiving"
+                    } else {
+                        "receiving the model"
+                    });
                 }
-                if *triangles > MANY_TRIANGLES {
+                if *triangles > MANY_TRIANGLES && !brief {
                     ui.colored_label(t.warn, "very detailed")
                         .on_hover_text(format!(
                             "{} triangles. Turning the model may be slow; hiding parts helps.",
@@ -440,13 +533,13 @@ impl ViewerApp {
                     .inner_margin(egui::Margin::symmetric(12, 5)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.colored_label(color, "●");
                     let r = ui.label(RichText::new(text).color(t.strong));
                     ui.ctx().accesskit_node_builder(r.id, |b| {
                         b.set_live(egui::accesskit::Live::Polite);
                     });
-                    if lost && ui.small_button("Try now").clicked() {
+                    if lost && theme::small_button(ui, "Try now").clicked() {
                         self.link.retry_now();
                         ui.ctx().request_repaint();
                     }
@@ -566,14 +659,22 @@ impl ViewerApp {
     }
 }
 
-fn theme_button(ui: &mut Ui) {
+fn state_menu_id() -> egui::Id {
+    egui::Id::unique("state menu")
+}
+
+fn theme_button(ui: &mut Ui, words: bool) {
     let dark = ui.visuals().dark_mode;
     let (icon, label) = if dark {
         (Icon::Sun, "Light colours")
     } else {
         (Icon::Moon, "Dark colours")
     };
-    if icons::button(ui, icon, label, "", false).clicked() {
+    let r = match words {
+        true => icons::text_button(ui, icon, label, label, false),
+        false => icons::button(ui, icon, label, "", false),
+    };
+    if r.clicked() {
         ui.ctx().set_theme(if dark {
             egui::Theme::Light
         } else {

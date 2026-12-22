@@ -85,3 +85,62 @@ fn shots() {
     let mut rig = Rig::new(server);
     shoot(&mut rig, "configure");
 }
+
+/// A phone and a tablet, held both ways.
+#[test]
+#[ignore = "draws pictures for people"]
+fn shots_of_touch_screens() {
+    for (name, size) in [
+        ("upright", [390.0, 760.0]),
+        ("small", [360.0, 600.0]),
+        ("sideways", [844.0, 390.0]),
+        ("tablet", [820.0, 1100.0]),
+    ] {
+        let fresh = || {
+            let mut server = FakeServer::with(demo::scene(12));
+            server.messages = messaging::conversation();
+            server.params = Some(parameters::params());
+            Rig::touched(server, size, egui::Theme::Light)
+        };
+        let mut rig = fresh();
+        shoot(&mut rig, &format!("{name}_ready"));
+        rig.hit("bore_hole", 2, "");
+        shoot(&mut rig, &format!("{name}_selected"));
+        rig.click("Show the details");
+        shoot(&mut rig, &format!("{name}_details"));
+        rig.click("Show the parts");
+        shoot(&mut rig, &format!("{name}_parts"));
+        rig.click("Parameters (1 set)");
+        shoot(&mut rig, &format!("{name}_params"));
+
+        let mut rig = fresh();
+        rig.click("Section");
+        rig.click("View ▾");
+        shoot(&mut rig, &format!("{name}_section_menu"));
+        let mut rig = fresh();
+        rig.click("Measure");
+        rig.hit("bore_hole", 0, "");
+        rig.hit("bore_hole", 2, "");
+        shoot(&mut rig, &format!("{name}_measure"));
+        if size[0] < 600.0 {
+            let mut rig = fresh();
+            rig.hit("bore_hole", 2, "");
+            rig.hit("2102_leg", 1, "shift");
+            rig.hit("2101_kopf", 0, "shift");
+            shoot(&mut rig, &format!("{name}_about_many"));
+            let mut rig = fresh();
+            rig.click("More");
+            shoot(&mut rig, &format!("{name}_more"));
+            rig.click("Model only");
+            shoot(&mut rig, &format!("{name}_only"));
+            rig.click("Show the parts");
+            shoot(&mut rig, &format!("{name}_only_parts"));
+        }
+        let server = FakeServer::state(states::rejected(), Some(demo::scene(12)));
+        let mut rig = Rig::touched(server, size, egui::Theme::Dark);
+        rig.server.get().down = true;
+        rig.server.get().hang_up();
+        rig.settle();
+        shoot(&mut rig, &format!("{name}_rejected_lost"));
+    }
+}

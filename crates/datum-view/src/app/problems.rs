@@ -111,7 +111,13 @@ pub fn show(ui: &mut Ui, trouble: &Trouble, out: &mut Vec<Action>) {
     let t = tokens(ui);
     ui.horizontal(|ui| {
         let color = if trouble.mild { t.warn } else { t.error };
-        ui.label(RichText::new(&trouble.title).heading().color(color));
+        // The buttons keep their room.
+        let room = ui.available_width() - 2.0 * ui.spacing().interact_size.y - 90.0;
+        ui.scope(|ui| {
+            ui.set_max_width(room.max(100.0));
+            let title = RichText::new(&trouble.title).heading().color(color);
+            ui.add(egui::Label::new(title).wrap());
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if icons::button(ui, Icon::Close, "Hide this list", "", false).clicked() {
                 out.push(Action::ShowProblems(false));

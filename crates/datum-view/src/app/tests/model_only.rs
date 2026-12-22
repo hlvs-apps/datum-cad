@@ -2,7 +2,6 @@
 
 use egui::{pos2, vec2, Event, Key, PointerButton, Pos2, Rect};
 
-use super::super::overlay;
 use super::super::screen::Esc;
 use super::*;
 use crate::viewport::{Pull, PullStep};
@@ -594,6 +593,6 @@ fn nothing_lies_over_anything_else_in_a_small_window() {
             assert!(!a.intersects(*b), "{} {a} and {} {b}", ids[i], ids[j]);
         }
     }
-    let top = overlay::covered(&rig.app().section);
+    let top = rig.app().look.covered.top;
     assert!(rects[2].bottom() <= rig.app().view_rect.top() + top + 2.0);
 }

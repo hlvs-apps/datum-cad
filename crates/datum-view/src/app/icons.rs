@@ -27,6 +27,7 @@ pub enum Icon {
     ModelOnly,
     Pin,
     Message,
+    More,
 }
 
 /// Paint `icon` into the middle of `rect`.
@@ -207,6 +208,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 (0.08, 0.14),
             ]);
         }
+        Icon::More => {
+            for y in [0.18, 0.5, 0.82] {
+                p.circle_filled(at(0.5, y), side * 0.1, color);
+            }
+        }
         // Two arrows, apart and towards each other. The four corners are `Fit`.
         Icon::FullScreen | Icon::LeaveFullScreen => {
             for d in [-1.0, 1.0] {
@@ -222,6 +228,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
     }
+}
+
+/// Where in a square button the icon is: under a finger the button grows, the icon does not.
+fn inside(square: Rect) -> Rect {
+    square.shrink(((square.width() - 18.0) / 2.0).max(6.0))
 }
 
 /// A square icon button. `label` names it for screen readers and, with `tip`, on hover.
@@ -253,7 +264,7 @@ fn paint_button(ui: &Ui, rect: Rect, r: &Response, icon: Icon, on: bool) {
     } else {
         ui.visuals().weak_text_color()
     };
-    paint(ui.painter(), rect.shrink(6.0), icon, color);
+    paint(ui.painter(), inside(rect), icon, color);
 }
 
 /// A button with an icon and its words.
@@ -279,7 +290,7 @@ pub fn text_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, on: bool) ->
             );
         }
         let square = Rect::from_min_size(rect.min, vec2(h, h));
-        paint(ui.painter(), square.shrink(6.0), icon, v.text_color());
+        paint(ui.painter(), inside(square), icon, v.text_color());
         let pos: Pos2 = Align2::LEFT_CENTER
             .align_size_within_rect(galley.size(), rect.with_min_x(rect.min.x + h))
             .min;
