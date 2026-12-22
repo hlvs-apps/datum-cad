@@ -366,7 +366,7 @@ fn pyramid(b: &mut OcctBackend, tip: bool, seam: bool) -> datum_core::geom::Hand
     b.brep_rebuild(&desc).expect("rebuild")
 }
 
-// Value: protects=a face whose boundary lacks an edge is either measured right or said not to be known; fails_when=what the boundary's ends leave open is passed over in silence (a cone without the edge at its tip lost its whole slope, 260 of 360 mm^2 here, "known to 1e-13"), or the line at the tip is added where that edge is there; why_new=every face measured before had all its edges; seam=OcctBackend::brep_rebuild (no import and no boolean was found that leaves such an edge out); no_claim=a missing hole.
+// Value: protects=a face whose boundary lacks an edge is either measured right or said not to be known; fails_when=what the boundary's ends leave open is passed over in silence (a cone without the edge at its tip lost its whole slope, 260 of 360 mm^2 here, "known to 1e-13"); why_new=every face measured before had all its edges; seam=OcctBackend::brep_rebuild (no import and no boolean was found that leaves such an edge out); no_claim=a missing hole, a face with a pole at both ends.
 #[test]
 fn a_boundary_without_an_edge_is_measured_right_or_not_known() {
     let mut b = OcctBackend::new();

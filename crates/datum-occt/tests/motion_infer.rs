@@ -242,7 +242,16 @@ fn a_tub_and_its_lid_name_the_same_corner_at_every_angle() {
         // Two corners stand level in y, too, where a side or a diagonal lies along x.
         let (x, y): (f64, f64) = (size.0 / 2.0 - size.2, size.1 / 2.0 - size.2);
         let diagonal = y.atan2(x).to_degrees();
-        let odd = [10.0, 22.5, 37.0, diagonal, -diagonal, 90.0 - diagonal];
+        // (Turned by -1e-4 deg, two corners differ by 5e-5 to 7e-5 mm in y: they stand level still.)
+        let odd = [
+            10.0,
+            22.5,
+            37.0,
+            diagonal,
+            -diagonal,
+            90.0 - diagonal,
+            -1e-4,
+        ];
         for degrees in (0..24).map(|i| 15.0 * f64::from(i)).chain(odd) {
             let [tub, lid] = [tub, lid].map(|part| turned_import(&mut b, part, degrees));
             // The lowest y, then the lowest x, of the four corners.
@@ -251,7 +260,7 @@ fn a_tub_and_its_lid_name_the_same_corner_at_every_angle() {
                 .map(|(x, y)| [cos * x - sin * y, sin * x + cos * y])
                 .into_iter()
                 .reduce(|a, c| {
-                    let level = (a[1] - c[1]).abs() < 1e-6;
+                    let level = (a[1] - c[1]).abs() < 1e-4;
                     let first = if level { c[0] < a[0] } else { c[1] < a[1] };
                     if first {
                         c
