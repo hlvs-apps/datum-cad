@@ -401,7 +401,8 @@ pub(crate) struct TravelClearance {
     pub status: Status,
     /// The first pair that is not clear, if any.
     pub worst: Option<PairMotion>,
-    /// Every measured pair (its `at`: the driver value of its first collision, shown).
+    /// Every measured pair (its `at`: the driver value of its first collision, shown). A member
+    /// past the last one is a piece of the view's hardware.
     pub pairs: Vec<PairMotion>,
     /// The samples taken.
     pub samples: usize,
@@ -540,8 +541,8 @@ pub(crate) fn seen_from(
 /// midpoint, contacts split at their plane). What the insertion search uses to thread a
 /// `rail_along` carriage in along its path from an end (a coordinate past the range, past
 /// the path's end even, where the frame runs straight on), or its track over it. The poses are
-/// read as `view` sees them; its hardware is swept as bodies of its own, a collision of one
-/// reported as its owner's.
+/// read as `view` sees them; its hardware is swept as bodies of its own, numbered on after the
+/// members.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn travel_clearance(
     design: &Design,
@@ -719,7 +720,7 @@ pub(crate) fn travel_clearance(
     };
     let mut names = crate::assembly::member_display_names(design, graph);
     names.extend(hardware.iter().map(|h| h.name.clone()));
-    let mut pairs = check_pairs(
+    let pairs = check_pairs(
         backend,
         &handles,
         &world_boxes,
@@ -735,9 +736,6 @@ pub(crate) fn travel_clearance(
         crate::mechanism::shown_value(design, j, 0.0),
         &include,
     );
-    for p in &mut pairs {
-        (p.a, p.b) = (owner(p.a), owner(p.b));
-    }
     let status = pairs
         .iter()
         .fold(Status::Pass, |st, p| crate::joint::worst(st, p.status));

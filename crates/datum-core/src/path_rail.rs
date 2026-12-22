@@ -336,16 +336,6 @@ impl RackDrive {
         Some((k, at - k * lap))
     }
 
-    /// Whether the pinion's contact is on the rack's teeth (as [`RackDrive::off_teeth`] reads it)
-    /// with the carriage at arc length `s`: there the rack holds the pinion, past them it is free.
-    pub(crate) fn on_teeth(&self, rail: &PathRailSpec, s: f64) -> bool {
-        let half = self.pitch() / 2.0 + ON_RACK_MM;
-        let at = |s: f64| self.contact(rail, s).map(|(_, at)| at);
-        at(s)
-            .zip(at(self.rack_s1))
-            .is_some_and(|(at, last)| (-half..=last + half).contains(&at))
-    }
-
     /// Whether the pinion's contact runs off the rack's teeth while the carriage travels its
     /// whole range `[lo, hi]` (absolute arc lengths), the pinion sitting on the rack as `mesh`
     /// reads it in the pose: the contact is the rack's pitch point at the carriage's `s` (`E0526`

@@ -9,12 +9,16 @@
 //! ([`crate::motion_check::travel_clearance`]: refined samples, every interval certified,
 //! contacts split at their plane), against every part still present and the bolts, washers and
 //! nuts that fasten two of them. A run whose free end
-//! cannot be shown is not certified (INDETERMINATE), never threaded. A collision while the
-//! carriage's frame is still on the path blocks that end for good; one only past the path's end
-//! blocks nothing but the straight run on from there — a guide may end in a loading pocket the
-//! carriage is lifted out of — and decides nothing (INDETERMINATE). The nearer end is tried
+//! cannot be shown is not certified (INDETERMINATE), never threaded. The nearer end is tried
 //! first. Mounting reverses it: the carriage is threaded onto the track at that end and run
 //! along the path to its seat.
+//!
+//! A collision blocks an end FOR GOOD only where the carriage's own body runs into its track's
+//! while its frame is still on the path: those two are one solid each, and that path is all that
+//! leads the one out of the other. Any other collision decides nothing (INDETERMINATE): a carried
+//! part could be put on at another station, held elsewhere on the way or fastened later; an end
+//! stop, or the base the track stands on, could be mounted after the threading; and past the
+//! path's end a guide may end in a loading pocket the carriage is lifted out of.
 //!
 //! A TRACK that hangs on its carriage alone (the carriage fixed to the base) leaves it the same
 //! way: the same run, seen from the carriage — the coordinate is still the carriage's, so the end
@@ -30,8 +34,8 @@
 //! Where none can leave alone, one leaves TOGETHER with what it still carries: a roof on the track
 //! may keep a pinion and its cap on the carriage. The GROUP is every part that would be left
 //! hanging on it ([`leaving`]) — joined to it by whatever connector and not to the standing
-//! side without it. A part joined to the standing side by anything but a `rail_along` does not
-//! leave, alone or loaded. The group runs as one: every part of it, with the bolts, washers and nuts
+//! side without it. A part joined to the standing side by anything but a `rail_along` or a `rest`
+//! does not leave, alone or loaded. The group runs as one: every part of it, with the bolts, washers and nuts
 //! that fasten them to each other, is swept against every part that stays, until all of it is free,
 //! and what moves within it — a pinion the standing rack rolls — against the rest of the group.
 //! Mounting puts it together on the bench first, on the threaded part ([`State::bench`]: a certified
@@ -39,11 +43,10 @@
 //! of the group); a part that has none shown (a snap, a keyed turn, a cap that cannot go on) leaves
 //! the threading undecided.
 //!
-//! A blocked group is blocked FOR GOOD only by what the threaded part cannot leave without
-//! ([`State::for_good`]). A plate that merely rests on the carriage could be put in its place first
-//! and the carriage run in under it, so a plate that hits something proves nothing about the
-//! machine: INDETERMINATE, as where a part in the way sits on a joint of its own. (That smaller
-//! group is not searched: the parts left behind would hang in the air, held by hand in a guide.)
+//! ENVIRONMENT geometry (`reference(…)`, imports) is never mounted, so nothing says when it goes on.
+//! What hangs on the leaving part or its group (a bought servo glued to the carriage) goes along
+//! on the run like a part of the group; one in the way leaves it undecided. What stands (the field,
+//! what is fixed to the standing side) is left out, as in the whole search.
 //!
 //! Only what leaves moves, and what its travel turns (a pinion on the carriage rolls on
 //! the track's rack): everything else still in stands where it is ([`RunView::Leaving`]). The
@@ -62,7 +65,7 @@ use crate::assembly::{
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::{ConnectorKind, Design, MechKind};
-use crate::motion_check::{Fastener, Leaving, PairMotion, RunView, Side, TravelClearance};
+use crate::motion_check::{Fastener, Leaving, PairMotion, RunView, Side};
 
 /// The gap (mm) the leaving part's box keeps from every other present part's box where its run
 /// out ends ([`run_clear`]).
@@ -105,24 +108,16 @@ pub(super) fn thread_out(
     maneuvers: &[super::Maneuver],
 ) -> Thread {
     let (design, graph) = (geom.design, geom.graph);
-    let handles: Option<Vec<Handle>> =
-        crate::geom::lower_with_placements_with_warnings(design, backend)
-            .ok()
-            .and_then(|l| {
-                let of = |p: &SubPart| crate::geom::placement_of(&l.placements, p.shape);
-                graph.parts.iter().map(of).collect()
-            });
-    let Some(handles) = handles else {
+    let Ok(lowered) = crate::geom::lower_with_placements_with_warnings(design, backend) else {
         return Thread::Unsure("the geometry could not be built".into());
     };
-    let members: Vec<_> = handles.iter().copied().map(Some).collect();
-    let hardware = advanced::hardware(design, graph, solved, &members, present, backend);
+    let of = |p: &SubPart| crate::geom::placement_of(&lowered.placements, p.shape);
+    let handles: Vec<_> = graph.parts.iter().map(of).collect();
     let state = State {
         geom,
         solved,
         now: &moved_aside(solved, maneuvers),
         handles: &handles,
-        hardware: hardware.as_deref(),
         present,
         fixed: 0,
     };
@@ -138,34 +133,41 @@ pub(super) fn thread_out(
 }
 
 /// What leaves when `m` is run along its path past `other`. Alone: `m`, where nothing but
-/// `rail_along`s joins it to a part that is in (`on`). `loaded`: `m` with all that would be left
-/// hanging on it — the parts joined to it, by whatever connector, and not to `other` or the member
-/// that is `fixed` without it (a carriage on a track it carries hangs on it by a `rail_along`).
-/// `None` where it holds to the standing side by anything but `rail_along`s, or carries nothing.
+/// `rail_along`s joins it to a part that is in (`on`) and leaves with it. `loaded`: `m` with all
+/// that would be left hanging on it — the parts joined to it, by whatever connector, and not to
+/// `other` or the member that is `fixed` without it (a carriage on a track it carries hangs on it by
+/// a `rail_along`). `None` where it holds to the standing side by anything but `rail_along`s and
+/// `rest`s (those hold nothing: the sweep decides), or carries nothing.
+///
+/// The environment geometry (`env`) that hangs on them comes along, and what hangs on them through
+/// it; what is fastened to the standing side stands there and ties nothing.
 fn leaving(
     design: &Design,
     graph: &AssemblyGraph,
-    on: &dyn Fn(usize) -> bool,
+    (on, env): (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> bool),
     fixed: usize,
     (m, other): (usize, usize),
     loaded: bool,
 ) -> Option<Vec<bool>> {
-    let guides = |e: &AssemblyEdge| {
-        let c = design.connectors.get(e.connector);
-        c.is_some_and(|c| matches!(c.kind, ConnectorKind::PathRail { .. }))
-    };
-    let several = |group: &[bool]| group.iter().filter(|g| **g).count() > 1;
-    // What is joined to it by anything else can only go where it goes.
-    let held = joined(graph, m, on, &|e| !guides(e));
-    if !loaded {
-        return (!several(&held)).then_some(held);
-    }
-    if held[other] || held[fixed] {
+    let kind = |e: &AssemblyEdge| design.connectors.get(e.connector).map(|c| c.kind);
+    let guides = |e: &AssemblyEdge| matches!(kind(e), Some(ConnectorKind::PathRail { .. }));
+    let ties =
+        |e: &AssemblyEdge| !guides(e) && !matches!(kind(e), Some(ConnectorKind::Rest { .. }));
+    let there = [other, fixed];
+    let held = joined(graph, &[m], on, &ties);
+    if there.iter().any(|&s| held[s]) {
         return None;
     }
-    let stands = [other, fixed].map(|s| joined(graph, s, &|k| on(k) && !held[k], &|_| true));
-    let hangs = |k: usize| on(k) && !stands.iter().any(|s| s[k]);
-    Some(joined(graph, m, &hangs, &|_| true)).filter(|group| several(group))
+    // What is joined to it by anything else can only go where it goes; the rest of what holds to
+    // the standing side stays.
+    let any = |k: usize| on(k) || env(k);
+    let fast = joined(graph, &there, &|k| any(k) && !held[k], &ties);
+    let held = joined(graph, &[m], &|k| any(k) && !fast[k], &ties);
+    let stands = joined(graph, &there, &|k| any(k) && !held[k], &|_| true);
+    let count = |e: &AssemblyEdge| loaded || !guides(e) || env(e.a) || env(e.b);
+    let group = joined(graph, &[m], &|k| any(k) && !stands[k], &count);
+    let several = (0..group.len()).filter(|&k| group[k] && on(k)).count() > 1;
+    (several == loaded).then_some(group)
 }
 
 /// The members that are in, where they stand: what a part is threaded out of.
@@ -176,9 +178,7 @@ struct State<'a, 'g> {
     /// Where every member stands ([`moved_aside`]).
     now: &'a SolveResult,
     /// The members' geometry at the solved pose.
-    handles: &'a [Handle],
-    /// The bolts, washers and nuts that are in; `None`: one could not be placed.
-    hardware: Option<&'a [Hardware]>,
+    handles: &'a [Option<Handle>],
     present: &'a [bool],
     /// The member that stays whatever leaves: the ground, or the base of a group on the bench.
     fixed: usize,
@@ -208,7 +208,9 @@ impl State<'_, '_> {
                 continue;
             }
             let on = |k: usize| self.on(k);
-            let Some(group) = leaving(design, graph, &on, self.fixed, (m, other), loaded) else {
+            let env = |k: usize| !on(k) && super::environment(design, graph.parts[k].shape);
+            let Some(group) = leaving(design, graph, (&on, &env), self.fixed, (m, other), loaded)
+            else {
                 continue;
             };
             if path_rail(design, joint).is_none_or(|spec| spec.closed()) {
@@ -223,22 +225,6 @@ impl State<'_, '_> {
         unsure.map_or(Thread::No, Thread::Unsure)
     }
 
-    /// The hardware that is in with the parts `group` on their way: what fastens two parts that
-    /// leave, or two that stand.
-    fn fasteners(&self, group: &[bool]) -> Option<Vec<Fastener>> {
-        let hardware = self.hardware?.iter();
-        let both = hardware.filter(|h| h.members.iter().all(|&m| self.on(m)));
-        Some(
-            both.filter(|h| group[h.members[0]] == group[h.members[1]])
-                .map(|h| Fastener {
-                    name: h.name.clone(),
-                    owner: h.owner,
-                    handle: h.solid.0,
-                })
-                .collect(),
-        )
-    }
-
     /// `m`'s run out along the path of `rail_along` joint `joint` (`edge`) with the rest of
     /// `group`, the nearer end first.
     fn run_out(
@@ -249,20 +235,24 @@ impl State<'_, '_> {
         group: &[bool],
     ) -> Thread {
         let (design, graph) = (self.geom.design, self.geom.graph);
+        let Some(spec) = path_rail(design, joint) else {
+            return Thread::No;
+        };
         let n = graph.parts.len();
-        let on_track = m == edge.a;
         let load: Vec<usize> = (0..n).filter(|&k| k != m && group[k]).collect();
-        let (mut who, how, from) = if on_track {
+        let (mut who, how, from, other) = if m == edge.a {
             (
                 format!("the track #{m}"),
                 format!("over its carriage #{} along its path", edge.b),
                 "its carriage",
+                edge.b,
             )
         } else {
             (
                 format!("the carriage #{m}"),
                 "along its path".to_string(),
                 "its guide",
+                edge.a,
             )
         };
         if !load.is_empty() {
@@ -270,41 +260,46 @@ impl State<'_, '_> {
         }
         // (The parts of a group are put together, and its hardware is measured, where the solved
         // pose has them.)
-        let aside = |k: usize| self.on(k) && self.now.placement(k) != self.solved.placement(k);
+        let aside = |k: usize| self.now.placement(k) != self.solved.placement(k);
         if !load.is_empty() && (0..n).any(|k| group[k] && aside(k)) {
             return Thread::Unsure(format!(
                 "{who}: a part of it was moved aside, and putting them together there is not searched"
             ));
         }
-        let run = match Run::new(
-            design,
-            graph,
-            self.now,
-            self.present,
-            (edge, joint),
-            (m, group),
-        ) {
+        // (The environment geometry on them is in for the run.)
+        let present: Vec<bool> = (0..n).map(|k| self.on(k) || group[k]).collect();
+        let edge_joint = (edge, joint);
+        let run = match Run::new(design, graph, self.now, &present, edge_joint, (m, group)) {
             Ok(run) => run,
             Err(why) => return Thread::Unsure(format!("{who}'s run out {how}: {why}")),
         };
-        let Some(spec) = path_rail(design, joint) else {
-            return Thread::No;
-        };
-        let u_b = run.u_b;
-        let s_b = spec.shown(u_b);
+        let s_b = spec.shown(run.u_b);
         let len = spec.length();
-        let Some(fasteners) = self.fasteners(group) else {
+        let solved = self.solved;
+        let Some(mut hardware) =
+            advanced::hardware(design, graph, solved, self.handles, &present, backend)
+        else {
             return Thread::Unsure(format!(
                 "{who}'s run out {how}: the bolts, washers and nuts in the machine could not be placed"
             ));
         };
+        // What fastens two parts that leave, or two that stand.
+        hardware.retain(|h| group[h.members[0]] == group[h.members[1]]);
+        let fasteners: Vec<Fastener> = hardware
+            .iter()
+            .map(|h| Fastener {
+                name: h.name.clone(),
+                owner: h.owner,
+                handle: h.solid.0,
+            })
+            .collect();
         // The group's own reach: far enough past the end to be clear of the other side.
         let owned = fasteners.iter().filter(|f| group[f.owner]);
         let boxes: Option<Vec<BBox>> = (0..n)
             .filter(|&k| group[k])
             .map(|k| self.handles[k])
-            .chain(owned.map(|f| f.handle))
-            .map(|h| backend.measure_bbox(h).ok())
+            .chain(owned.map(|f| Some(f.handle)))
+            .map(|h| backend.measure_bbox(h?).ok())
             .collect();
         let Some(boxes) = boxes else {
             return Thread::Unsure(format!("{who} could not be measured"));
@@ -319,12 +314,12 @@ impl State<'_, '_> {
             ends.swap(0, 1);
         }
         let movers: Vec<usize> = std::iter::once(m).chain(load.iter().copied()).collect();
-        let others: Vec<usize> = (0..n).filter(|&k| self.on(k) && !group[k]).collect();
+        let others: Vec<usize> = (0..n).filter(|&k| present[k] && !group[k]).collect();
         let mut unsure: Option<String> = None;
         for (entry, dir) in ends {
             let u_end = entry - spec.home;
             // On past the end until it is free of every other present part (its guide too).
-            let u_out = match run.seen(self.solved, &fasteners, |view| {
+            let u_out = match run.seen(solved, &fasteners, |view| {
                 run_clear(
                     design,
                     graph,
@@ -346,224 +341,108 @@ impl State<'_, '_> {
                     continue;
                 }
             };
-            let r = self.sweep(backend, &run, &fasteners, u_out);
-            match r.status {
-                Status::Pass => {
-                    let threading = Threading {
-                        connector: edge.connector,
-                        track: edge.a,
-                        entry,
-                        seat: s_b,
-                        samples: r.samples,
-                    };
-                    match self.bench(backend, m, group) {
-                        Ok((bench, mut threadings)) => {
-                            threadings.push((m, threading));
-                            return Thread::Out(Removal {
-                                base: m,
-                                bench,
-                                path: None,
-                                threadings,
-                            });
-                        }
-                        // (The same for the other end.)
-                        Err(why) => {
-                            return Thread::Unsure(format!(
-                                "{who} comes out {how} at s = {entry:.4}mm, but {why}"
-                            ))
-                        }
+            let r = run.seen(solved, &fasteners, |view| {
+                crate::motion_check::travel_clearance(
+                    design,
+                    graph,
+                    backend,
+                    joint,
+                    (run.u_b, u_out),
+                    view,
+                    &present,
+                    // (What stands still keeps the place it was found clear in.)
+                    &|a, b| run.moves(a) || run.moves(b),
+                )
+            });
+            if r.status == Status::Pass {
+                let own = (0..n).map(|k| group[k] && self.on(k)).collect();
+                // (The same for the other end.)
+                return match self.bench(backend, m, own, &hardware) {
+                    Ok((bench, mut threadings)) => {
+                        let threading = Threading {
+                            connector: edge.connector,
+                            track: edge.a,
+                            entry,
+                            seat: s_b,
+                            samples: r.samples,
+                        };
+                        threadings.push((m, threading));
+                        Thread::Out(Removal {
+                            base: m,
+                            bench,
+                            path: None,
+                            threadings,
+                        })
                     }
-                }
-                Status::Indeterminate => {
-                    unsure.get_or_insert_with(|| {
-                        format!(
-                            "{who}'s run out {how} at s = {entry:.4}mm is not certified ({})",
-                            r.worst.map(|p| p.detail).unwrap_or_default()
-                        )
-                    });
-                }
-                Status::Fail => {
-                    // The first collision along the run, and whether the carriage's frame is
-                    // still on the path there. A collision past the end hides nothing on the
-                    // path: that stretch is then swept alone.
-                    let first = |r: &TravelClearance| {
-                        r.pairs
-                            .iter()
-                            .filter(|p| p.status == Status::Fail)
-                            .filter_map(|p| Some((dir * (p.at? - entry), p.clone())))
-                            .min_by(|a, b| a.0.total_cmp(&b.0))
-                    };
-                    // (Blocked for good, unless a part moved aside could make way again, or what
-                    // is in the way is not held there.)
-                    let mut blocked = |backend: &mut _, r: &TravelClearance| {
-                        if (0..n).any(aside) {
-                            unsure.get_or_insert_with(|| {
-                                format!(
-                                    "{who} is blocked {how} at s = {entry:.4}mm with other parts \
-                                     moved aside; whether they could make way is not searched"
-                                )
-                            });
-                        } else if !self.for_good(backend, &run, (u_end, dir), &r.pairs) {
-                            let hit = first(r).map(|(_, p)| p.detail).unwrap_or_default();
-                            unsure.get_or_insert_with(|| {
-                                format!(
-                                    "{who} is blocked {how} at s = {entry:.4}mm ({hit}); whether \
-                                     one of the two could make way, or go in at another step, is \
-                                     not searched"
-                                )
-                            });
-                        }
-                    };
-                    let Some((past, hit)) = first(&r).filter(|(past, _)| *past > 1e-9) else {
-                        blocked(backend, &r);
-                        continue;
-                    };
-                    let on_path = ((u_b - u_end).abs() > 1e-9)
-                        .then(|| self.sweep(backend, &run, &fasteners, u_end));
-                    let shown_to_the_end = match on_path {
-                        Some(r) if r.status == Status::Fail => {
-                            blocked(backend, &r);
-                            continue;
-                        }
-                        Some(r) => r.status == Status::Pass,
-                        None => true,
-                    };
-                    let (it, into) = if group[hit.a] {
-                        (hit.a, hit.b)
-                    } else {
-                        (hit.b, hit.a)
-                    };
-                    let its = if it == m {
-                        String::new()
-                    } else {
-                        format!(" with #{it}")
-                    };
-                    unsure.get_or_insert_with(|| {
-                        format!(
-                            "{who}, run out {how} at s = {entry:.4}mm, {} and straight on from \
-                             there runs{its} into part #{into} {past:.4}mm past the path's end; \
-                             another way out from there (a loading pocket) is not searched",
-                            if shown_to_the_end {
-                                "comes clear to the path's end"
-                            } else {
-                                "is not certified clear up to the path's end"
-                            }
-                        )
-                    });
-                }
+                    Err(why) => Thread::Unsure(format!(
+                        "{who} comes out {how} at s = {entry:.4}mm, but {why}"
+                    )),
+                };
             }
+            // Each pair's first collision along the run, by how far past the path's end it is.
+            let hits: Vec<(f64, &PairMotion)> = r
+                .pairs
+                .iter()
+                .filter(|p| p.status == Status::Fail)
+                .filter_map(|p| Some((dir * (p.at? - entry), p)))
+                .collect();
+            // Closed for good (see the module docs)?
+            let pair = [m.min(other), m.max(other)];
+            if hits
+                .iter()
+                .any(|(past, p)| *past <= 1e-9 && [p.a, p.b] == pair)
+            {
+                continue;
+            }
+            let first = hits.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+            unsure.get_or_insert_with(|| {
+                let run = format!("{who}'s run out {how} at s = {entry:.4}mm");
+                let Some((past, hit)) = first else {
+                    let why = r.worst.map(|p| p.detail).unwrap_or_default();
+                    return format!("{run} is not certified ({why})");
+                };
+                // (A piece of hardware: the part it moves with, and the two it fastens.)
+                let of = |k: usize| k.checked_sub(n).map(|i| &hardware[i]);
+                let [a, b] = [hit.a, hit.b].map(|k| of(k).map_or(k, |h| h.owner));
+                let into = if group[a] { b } else { a };
+                let bodies = [hit.a, hit.b].map(|k| of(k).map_or([k; 2], |h| h.members));
+                let past_end = if past > 1e-9 {
+                    format!(" {past:.4}mm past the path's end")
+                } else {
+                    String::new()
+                };
+                let open = if let Some(e) = bodies.into_iter().flatten().find(|&k| !self.on(k)) {
+                    format!("part #{e} is environment geometry, never mounted: when it goes on is not known")
+                } else if past > 1e-9 {
+                    "another way out from there (a loading pocket) is not searched".to_string()
+                } else {
+                    "whether one of the two could go on at another place along the path, be held \
+                     elsewhere on the way or be mounted at another step is not searched"
+                        .to_string()
+                };
+                format!("{run} runs into part #{into}{past_end} ({}); {open}", hit.detail)
+            });
         }
         unsure.map_or(Thread::No, Thread::Unsure)
     }
 
-    /// The sweep of `run` from the seat to coordinate `to`.
-    fn sweep(
-        &self,
-        backend: &mut impl GeometryBackend,
-        run: &Run,
-        fasteners: &[Fastener],
-        to: f64,
-    ) -> TravelClearance {
-        run.seen(self.solved, fasteners, |view| {
-            crate::motion_check::travel_clearance(
-                self.geom.design,
-                self.geom.graph,
-                backend,
-                run.joint,
-                (run.u_b, to),
-                view,
-                self.present,
-                // (What stands still keeps the place it was found clear in.)
-                &|a, b| run.moves(a) || run.moves(b),
-            )
-        })
-    }
-
-    /// Whether what `whole` (the run of a part with all it carries, blocked by the collisions
-    /// `known`) runs into on the path, up to its end `u_end`, keeps that part in FOR GOOD. A
-    /// carried part could also be left where it is while the other goes in under it (a plate
-    /// resting on it), so only what the part cannot leave without counts: that, `with`, grows by the
-    /// carried parts the others of it run into where they stand. A part that is not held where the
-    /// run has it (on a joint of its own, a pinion off its rack's teeth) could make way, and a
-    /// bolt could be put in later: neither blocks anything for good.
-    fn for_good(
-        &self,
-        backend: &mut impl GeometryBackend,
-        whole: &Run,
-        (u_end, dir): (f64, f64),
-        known: &[PairMotion],
-    ) -> bool {
-        let (design, graph) = (self.geom.design, self.geom.graph);
-        let Some(spec) = path_rail(design, whole.joint) else {
-            return false;
-        };
-        let clusters = crate::retention::rigid_clusters_present(design, graph, self.present);
-        let fast = [whole.edge.a, whole.edge.b, self.fixed].map(|k| clusters[k]);
-        let held = |k: usize, at: f64| {
-            let rolled = |p: &Rolled| {
-                let on_teeth = |s| design.rack_drives[p.drive].on_teeth(spec, s);
-                p.joint == whole.joint
-                    && clusters[p.pinion] == clusters[k]
-                    && on_teeth(spec.shown(whole.u_b))
-                    && on_teeth(at)
-            };
-            fast.contains(&clusters[k]) || whole.pinions.iter().any(rolled)
-        };
-        let mut with = vec![false; graph.parts.len()];
-        with[whole.lead] = true;
-        loop {
-            let pairs = if with == whole.out && self.hardware.is_some_and(<[_]>::is_empty) {
-                known.to_vec()
-            } else {
-                let (edge, lead) = ((whole.edge, whole.joint), (whole.lead, &with[..]));
-                match Run::new(design, graph, self.now, self.present, edge, lead) {
-                    Ok(run) => self.sweep(backend, &run, &[], u_end).pairs,
-                    Err(_) => return false,
-                }
-            };
-            let mut more = Vec::new();
-            for p in pairs.iter().filter(|p| p.status == Status::Fail) {
-                let on_path = |at: f64| dir * (at - spec.shown(u_end)) <= 1e-9;
-                if !p
-                    .at
-                    .is_some_and(|at| on_path(at) && held(p.a, at) && held(p.b, at))
-                {
-                    continue;
-                }
-                let left = [p.a, p.b].into_iter().filter(|&k| whole.out[k] && !with[k]);
-                let before = more.len();
-                more.extend(left);
-                if more.len() == before {
-                    return true;
-                }
-            }
-            if more.is_empty() {
-                return false;
-            }
-            for k in more {
-                with[k] = true;
-            }
-        }
-    }
-
-    /// How `group` is put together on its own, on the bench: the way each part but `base` leaves
-    /// the others there, the last mounted one first, and the threadings of those that go onto a
-    /// `rail_along` of the group. `Err`: what could not be shown to go on.
+    /// How a group (the `present` parts of it) is put together on its own, on the bench: the way
+    /// each part but `base` leaves the others there, the last mounted one first, and the threadings
+    /// of those that go onto a `rail_along` of the group. `Err`: what could not be shown to go on.
     #[allow(clippy::type_complexity)]
     fn bench(
         &self,
         backend: &mut impl GeometryBackend,
         base: usize,
-        group: &[bool],
+        mut present: Vec<bool>,
+        hardware: &[Hardware],
     ) -> Result<(Vec<(usize, Option<Withdrawal>)>, Vec<(usize, Threading)>), String> {
-        let mut present = group.to_vec();
         let (mut bench, mut threadings) = (Vec::new(), Vec::new());
         loop {
             let left: Vec<usize> = advanced::remaining(&present, &[base]).collect();
             if left.is_empty() {
                 return Ok((bench, threadings));
             }
-            let hardware = self.hardware.unwrap_or_default();
             let step = advanced::bench_step(self.geom, backend, base, &present, hardware);
             let m = if let Some((m, way)) = step {
                 bench.push((m, Some(way)));
@@ -735,9 +614,12 @@ impl<'a> Run<'a> {
             {
                 continue;
             }
-            let body = joined(graph, pinion, &|k| on(k) && out[k] == out[pinion], &|e| {
-                !std::ptr::eq(e, pivot)
-            });
+            let body = joined(
+                graph,
+                &[pinion],
+                &|k| on(k) && out[k] == out[pinion],
+                &|e| !std::ptr::eq(e, pivot),
+            );
             let tied = body[post]
                 || graph.edges.iter().any(|e| {
                     on(e.a) && on(e.b) && out[e.a] != out[e.b] && (body[e.a] || body[e.b])
@@ -876,15 +758,15 @@ impl<'a> Run<'a> {
     }
 }
 
-/// The members joined to `from` through members that are `on`, by the edges that `count`.
+/// The members joined to one of `from` through members that are `on`, by the edges that `count`.
 fn joined(
     graph: &AssemblyGraph,
-    from: usize,
+    from: &[usize],
     on: &dyn Fn(usize) -> bool,
     count: &dyn Fn(&AssemblyEdge) -> bool,
 ) -> Vec<bool> {
     let mut joined = vec![false; graph.parts.len()];
-    let mut stack = vec![from];
+    let mut stack = from.to_vec();
     while let Some(m) = stack.pop() {
         if !on(m) || std::mem::replace(&mut joined[m], true) {
             continue;
@@ -1158,45 +1040,61 @@ fn main() {
     #[test]
     fn what_leaves_with_a_carriage_is_all_that_would_be_left_hanging_on_it() {
         // Value: protects=which parts are threaded as one: all that hangs on the leaving part by any
-        // connector, a carriage riding on it included, and none where it is held to the standing
-        // side; fails_when=a part is left hanging in the air (swept as if it stood), or a unit
-        // glued to the base is threaded off it; why_new=only a bare part was ever threaded;
-        // seam=leaving
-        let group = |more: &str, present: [bool; 5], (m, other): (usize, usize), loaded: bool| {
+        // connector, a carriage riding on it included, none where it is held to the standing side,
+        // and the environment geometry that hangs on them, never what stands; fails_when=a part is
+        // left hanging in the air (swept as if it stood), a unit glued to the base is threaded off
+        // it, one that merely rests on it is not, or an imported servo on the carriage is not swept;
+        // why_new=only a bare part was ever threaded; seam=leaving
+        // (`parts`: `x` is in, `e` environment, `.` out; what leaves is marked the same way.)
+        let group = |more: &str, parts: &str, (m, other): (usize, usize), loaded: bool| {
             let d = design_of(&PAIR.replace("MORE", more));
             let g = build_graph(&d);
-            leaving(&d, &g, &|k| present[k], 0, (m, other), loaded)
+            let is = |c: u8| move |k: usize| parts.as_bytes()[k] == c;
+            let group = leaving(&d, &g, (&is(b'x'), &is(b'e')), 0, (m, other), loaded)?;
+            let mark = |(c, leaves)| if leaves { c } else { '.' };
+            Some(parts.chars().zip(group).map(mark).collect::<String>())
         };
-        let all = [true; 5];
+        let is = |got: Option<String>, want: &str| assert_eq!(got.as_deref(), Some(want));
         const ON: &str =
-            "glue(provide(plate.b, Seat { d: 1mm }, a), provide(upper.b, Seat { d: 1mm }, b));";
+            "glue(provide(plate.b, Seat { d: 1mm }, b), provide(upper.b, Seat { d: 1mm }, b));";
+        let tie = |kind: &str, part: &str| {
+            format!("{kind}(provide(track.c, Seat {{ d: 1mm }}, c), provide({part}.c, Seat {{ d: 1mm }}, c));")
+        };
         // The plate turns on the carriage: it is no bare one, and takes the plate along.
-        assert_eq!(group("", all, (1, 0), false), None);
-        let with_the_plate = Some(vec![false, true, true, false, false]);
-        assert_eq!(group("", all, (1, 0), true), with_the_plate);
+        assert_eq!(group("", "xxxxx", (1, 0), false), None);
+        is(group("", "xxxxx", (1, 0), true), ".xx..");
         // Bare once the plate is out.
-        let bare = Some(vec![false, true, false, false, false]);
-        let out = [true, true, false, true, true];
-        assert_eq!(group("", out, (1, 0), false), bare);
-        assert_eq!(group("", out, (1, 0), true), None);
+        is(group("", "xx.xx", (1, 0), false), ".x...");
+        assert_eq!(group("", "xx.xx", (1, 0), true), None);
         // The upper track on the plate, its own carriage on that: they come along. The upper track
         // leaves that one with all it stands on, off the first track as well.
-        let on = ON.replace("a), provide(upper", "b), provide(upper");
-        let the_lot = Some(vec![false, true, true, true, true]);
-        assert_eq!(group(&on, all, (1, 0), true), the_lot);
-        assert_eq!(
-            group(&on, all, (4, 3), false),
-            Some(vec![false, false, false, false, true])
-        );
-        assert_eq!(
-            group(&on, all, (3, 4), true),
-            Some(vec![false, true, true, true, false])
-        );
-        // Glued to the track as well: held.
-        let tied = format!("{on} glue(provide(track.c, Seat {{ d: 1mm }}, c), provide(upper.c, Seat {{ d: 1mm }}, c));");
+        is(group(ON, "xxxxx", (1, 0), true), ".xxxx");
+        is(group(ON, "xxxxx", (4, 3), false), "....x");
+        is(group(ON, "xxxxx", (3, 4), true), ".xxx.");
+        // Glued to the track as well: held. Resting on it: not.
+        let tied = format!("{ON} {}", tie("glue", "upper"));
         for (m, other) in [(1, 0), (3, 4)] {
-            assert_eq!(group(&tied, all, (m, other), true), None, "#{m}");
+            assert_eq!(group(&tied, "xxxxx", (m, other), true), None, "#{m}");
         }
+        is(
+            group(&tie("rest", "carriage"), "xx.xx", (1, 0), false),
+            ".x...",
+        );
+        is(group(&tie("rest", "plate"), "xxxxx", (1, 0), true), ".xx..");
+        // The plate an environment part: it goes along with the bare carriage, unless it is glued
+        // to the track (then it stands), and brings what is glued to it.
+        is(group("", "xxexx", (1, 0), false), ".xe..");
+        is(
+            group(&tie("rest", "plate"), "xxexx", (1, 0), false),
+            ".xe..",
+        );
+        is(
+            group(&tie("glue", "plate"), "xxexx", (1, 0), false),
+            ".x...",
+        );
+        is(group(ON, "xxee.", (1, 0), false), ".xee.");
+        assert_eq!(group(ON, "xxexx", (1, 0), false), None);
+        is(group(ON, "xxexx", (1, 0), true), ".xexx");
     }
 
     #[test]

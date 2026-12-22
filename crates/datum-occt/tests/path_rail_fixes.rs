@@ -100,6 +100,104 @@ fn only_a_collision_on_the_path_blocks_its_end_for_good() {
     assert!(order.has_no_order(), "{order:#?}");
 }
 
+#[test]
+fn a_separate_part_in_a_carriages_way_never_proves_that_there_is_no_order() {
+    // Value: protects=a carriage that only a part of its own keeps in, one that could be mounted
+    // after the threading, is not called impossible to mount: an end stop under an arm of the
+    // carriage (set once the carriage has run past it), the base with a wall at each end of the
+    // track (the track set down on it with the carriage in); fails_when=a collision with any part
+    // that is fixed to the track reads as "no order" (E0737); why_new=every wall of the tests was
+    // the track's own; seam=none; no_claim=finding those orders
+    let open = LONG_GUIDE
+        .replace("LEFT", "150mm")
+        .replace("RIGHT", "158mm");
+    const STOP: &str = r#"
+    let host = cut(track, move(box(2.4mm, 2.4mm, 3mm), 4.8mm, 3.8mm, 2mm));
+    let stop = fuse(move(box(2mm, 10mm, 5mm), 5mm, -5mm, 4mm), move(box(2mm, 2mm, 2.5mm), 5mm, 4mm, 2.2mm));
+    let foot = move(cylinder(1mm, 1mm, datum_z()), 6mm, -4mm, 4mm);
+    glue(provide(host.stop, Seat { d: 1mm }, foot), provide(stop.foot, Seat { d: 1mm }, foot));
+    let demo = assembly(host, carriage, stop);"#;
+    let stopped = |at: &str| {
+        let src = open
+            .replace("
+    let demo = assembly(track, carriage);", STOP)
+            .replace(
+                "fuse(move(box(12mm, 10mm, 3mm), 24mm,",
+                "fuse(move(box(24mm, 4mm, 2mm), 2mm + AT, -2mm, 10mm), move(box(2mm, 4mm, 5mm), 24mm + AT, -2mm, 7mm), move(box(12mm, 10mm, 3mm), 24mm + AT,",
+            )
+            .replace("26.5mm", "26.5mm + AT")
+            .replace("32.5mm", "32.5mm + AT")
+            .replace("path, 30mm)", "path, 30mm + AT)")
+            .replace("20mm, 40mm", "20mm, 58mm");
+        assert_eq!(src.matches("AT").count(), 6, "{src}");
+        mounted(&src.replace("AT", at))
+    };
+    let order = stopped("26mm");
+    assert!(order.is_ordered(), "{order:#?}");
+    assert_eq!(order.order, [0, 1, 2]);
+    const BASE: &str = r#"
+    let end = move(box(2mm, 14mm, 20mm), -3mm, -7mm, -8mm);
+    let base = fuse(move(box(90mm, 14mm, 4mm), -15mm, -7mm, -8mm), end, move(end, 64mm, 0mm, 0mm));
+    let foot = move(cylinder(1mm, 1mm, datum_z()), 10mm, 0mm, -4mm);
+    glue(provide(base.track, Seat { d: 1mm }, foot), provide(track.foot, Seat { d: 1mm }, foot));
+    let demo = assembly(base, track, carriage);"#;
+    let on_a_base = open
+        .replace(
+            "fuse(cut(body, fuse(bore, slot)), walls), -50mm",
+            "cut(body, fuse(bore, slot)), 0mm",
+        )
+        .replace("box(160mm,", "box(60mm,")
+        .replace(
+            "
+    let demo = assembly(track, carriage);",
+            BASE,
+        );
+    for (order, hit) in [
+        (stopped("0mm"), "`carriage` and `stop` collide"),
+        (mounted(&on_a_base), "`base` and `carriage` collide"),
+    ] {
+        assert!(order.is_indeterminate(), "{order:#?}");
+        assert!(
+            order.detail.contains(hit) && order.detail.contains("mounted at another step"),
+            "{}",
+            order.detail
+        );
+    }
+}
+
+#[test]
+fn a_carriage_that_also_rests_on_its_track_is_threaded() {
+    // Value: protects=a `rest` on the track holds nothing: the sweep alone says whether the
+    // carriage comes out past what it rests on; fails_when=it counts as a tie and the machine reads
+    // "no order" (E0737), or it excuses a shoulder in the way; why_new=every threaded carriage was
+    // joined by `rail_along`s alone; seam=none
+    const FOOT: &str = r#"
+    let shoe = fuse(carriage, move(box(2mm, 2mm, 1.5mm), 29mm, 3mm, 4mm));
+    let sole = move(cylinder(1mm, 1mm, datum_z()), 30mm, 4mm, 4mm);
+    rest(provide(host.floor, Seat { d: 1mm }, sole), provide(shoe.sole, Seat { d: 1mm }, sole));
+    let demo = assembly(host, shoe);"#;
+    let resting = |host: &str| {
+        mounted(
+            &LONG_GUIDE
+                .replace("LEFT", "150mm")
+                .replace("RIGHT", "158mm")
+                .replace(
+                    "
+    let demo = assembly(track, carriage);",
+                    &format!(
+                        "
+    let host = {host};{FOOT}"
+                    ),
+                ),
+        )
+    };
+    let order = resting("fuse(track, move(box(1mm, 1mm, 1mm), 50mm, 6mm, 3.5mm))");
+    assert!(order.is_ordered(), "{order:#?}");
+    assert_eq!(order.threadings.keys().collect::<Vec<_>>(), [&1]);
+    let order = resting("fuse(track, move(box(1mm, 1mm, 1mm), 10mm, 3.5mm, 3.5mm), move(box(1mm, 1mm, 1mm), 50mm, 3.5mm, 3.5mm))");
+    assert!(order.has_no_order(), "{order:#?}");
+}
+
 /// [`LONG_GUIDE`] with a T-bolt turned into the groove at x = -30, in the carriage's way out on
 /// the left: its head lies across a chamber under the neck and its disc between two arcs, so it
 /// comes out only turned a quarter turn (part #2). And a plug sealed in a cell on the track's side, which

@@ -14,7 +14,7 @@ struct Seat { d: Length }
 fn main() {
     process fdm;
     let path = point_path([(0mm, 0mm, 0mm), (60mm, 0mm, 0mm), (120mm, 0mm, 0mm)], (0, 0, 1));
-    let hx = rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 2.0mm, 118.0mm)[12];
+    let hx = rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 2.0mm, 118.0mm)[STATION];
     let z = datum_z();
     let m = cylinder(1mm, 1mm, z);
     let side = rotate(m, 1, 0, 0, -90deg);
@@ -30,7 +30,7 @@ fn main() {
     let carriage = move(cut(block, holes), hx, 0mm, 0mm);
     rail_along(track, provide(carriage.rail, Seat { d: 4mm }, on_path(m, path, hx)), path, RANGE);
     let flat = fuse(move(box(12mm, 6mm, 2mm), -4mm, -11mm, 10mm), PIN);
-    let plate = move(cut(flat, move(cylinder(3.4mm, 9mm, z), 0mm, -8mm, 5mm)), hx, 0mm, 0mm);
+    let plate = LOOKS(move(cut(flat, move(cylinder(3.4mm, 9mm, z), 0mm, -8mm, 5mm)), hx, 0mm, LIFT));
     FASTEN(provide(carriage.top, Seat { d: 3mm }, move(cylinder(3mm, 1mm, z), hx, -8mm, 10mm)),
            provide(plate.foot, Seat { d: 3mm }, move(cylinder(3mm, 1mm, z), hx, -8mm, 10mm)) WITH);
     MORE
@@ -40,7 +40,10 @@ fn main() {
 "#;
 
 /// What stands for a capital of [`MACHINE`] where a test says nothing else.
-const PLAIN: [(&str, &str); 11] = [
+const PLAIN: [(&str, &str); 14] = [
+    ("STATION", "12"),
+    ("LOOKS", ""),
+    ("LIFT", "0mm"),
     ("FLOOR", ""),
     (
         "END",
@@ -159,28 +162,96 @@ fn a_track_is_threaded_over_its_carriage_with_a_load_of_its_own() {
 }
 
 #[test]
-fn a_blocked_unit_is_no_order_only_where_the_carriage_needs_what_is_blocked() {
+fn a_blocked_unit_is_no_order_only_where_its_carriage_runs_into_its_own_track() {
     // Value: protects=every part of a unit is swept past the standing ones, and a definite E0737
-    // only where nothing else could be done: the carriage takes a plate whose pin sits in it along
-    // whatever happens, but could go in under one that only lies on it; fails_when=only the
-    // carriage's own body is swept (the plate passes through the beam), a collision of any carried
-    // part reads as "no order", or none does; why_new=as a carriage's load; seam=none;
-    // no_claim=finding the order with the plate first
-    let beam = roof(", move(box(12mm, 36mm, 8.6mm), 6mm, -18mm, 11.2mm)");
-    let set = [("ROOF", beam.as_str()), BOLTED[0], BOLTED[1]];
-    let (order, _) = mounted(&set);
+    // only where nothing else could be done: a plate that meets a low arch could go on behind it,
+    // one that meets a bump be held higher on the way (each machine mounts with it drawn there);
+    // fails_when=only the carriage's own body is swept (the plate passes through the arch), or a
+    // collision that needs a carried part reads as "no order", or the carriage's own does not;
+    // why_new=as a carriage's load; seam=none; no_claim=finding those ways
+    // (A low arch over the mouth, an open stretch, then the roof.)
+    let arch = [
+        ("ROOF", ", move(box(80mm, 36mm, 3mm), 34mm, -18mm, 19.5mm), move(box(6mm, 36mm, 8.6mm), 4mm, -18mm, 11.2mm)"),
+        ("RANGE", "20mm, 80mm"),
+    ];
+    // (A bump on the wall under a tongue of the plate.)
+    let over = roof(", move(box(3mm, 1.6mm, 3mm), 20mm, -14.1mm, 7.5mm)");
+    let bump = [
+        ("ROOF", over.as_str()),
+        ("PIN", "move(cylinder(2mm, 8mm, z), 6mm, -8mm, 2.2mm), move(box(4mm, 3mm, 1mm), 0mm, -13.7mm, 10mm)"),
+    ];
+    for (set, mounts) in [(arch, ("STATION", "6")), (bump, ("LIFT", "1mm"))] {
+        let (order, _) = mounted(&[&set[..], &BOLTED].concat());
+        assert!(order.is_indeterminate(), "{order:#?}");
+        for why in [
+            "the carriage #1 (with #2 on it)'s run out along its path at s = 0.0000mm runs into part #0 (`track` and `plate` collide",
+            "be held elsewhere on the way or be mounted at another step is not searched",
+        ] {
+            assert!(order.detail.contains(why), "{}", order.detail);
+        }
+        let (order, _) = mounted(&[&[mounts], &set[..]].concat());
+        assert!(order.is_ordered(), "{order:#?}");
+    }
+    // A wall across the mouth too, that the carriage itself runs into.
+    let walls = "move(box(4mm, 28.4mm, 20mm), 117mm, -14.2mm, -0.2mm), move(box(4mm, 28.4mm, 20mm), 0mm, -14.2mm, -0.2mm)";
+    let (order, _) = mounted(&[("ROOF", &roof("")), ("END", walls), BOLTED[0], BOLTED[1]]);
     assert!(order.has_no_order(), "{order:#?}");
-    let flat = ("PIN", "move(box(1mm, 1mm, 2mm), 0mm, -11mm, 10mm)");
-    let (order, _) = mounted(&[set[0], set[1], set[2], flat]);
-    assert!(order.is_indeterminate(), "{order:#?}");
-    assert!(
-        order
-            .detail
-            .contains("the carriage #1 (with #2 on it) is blocked along its path at s = 0.0000mm")
-            && order.detail.contains("`track` and `plate` collide"),
-        "{}",
-        order.detail
-    );
+}
+
+#[test]
+fn what_hangs_on_a_threaded_part_is_in_its_way_though_it_is_never_mounted() {
+    // Value: protects=environment geometry (a bought servo, `reference(…)` or an import) on the
+    // carriage goes along on the way in, bare or loaded, with the bolts that hold it, and one that
+    // does not pass is named; what stands is no obstacle; fails_when=it is left out with the
+    // rest of the environment: the machine reads ORDERED although the servo cannot pass the way
+    // in, or it is taken for a proof that nothing can be done; why_new=every environment part of
+    // the threading tests was joined to nothing; seam=none; no_claim=how it gets on the carriage
+    let undecided = |order: &InsertionOrder, hit: &str, k: usize| {
+        assert!(order.is_indeterminate(), "{order:#?}");
+        for why in [
+            format!("runs into part #0 (`track` and `{hit}` collide"),
+            format!("part #{k} is environment geometry, never mounted"),
+        ] {
+            assert!(order.detail.contains(&why), "{}", order.detail);
+        }
+    };
+    // The plate a reference on a bare carriage, under a rib that meets it, or its bolt's head.
+    for (z, hit) in [("11.5mm", "plate"), ("14mm", "ISO 4762 M3x6")] {
+        let rib = format!(", move(box(3mm, 3mm, 8mm), 20mm, -9.5mm, {z})");
+        let bought = ("LOOKS", "reference");
+        undecided(
+            &mounted(&[("ROOF", &rib), bought, BOLTED[0], BOLTED[1]]).0,
+            hit,
+            2,
+        );
+    }
+    // Beside the plate of a unit: too high for an arch, low enough, or held to the track as well.
+    let arch = roof(", move(box(6mm, 18mm, 7.4mm), 4mm, -4mm, 12.4mm)");
+    let servo = |high: &str, more: &str| {
+        let servo = format!(
+            r#"let servo = reference(move(box(4mm, 4mm, {high}), hx - 2mm, 1mm, 10mm));
+    let foot = move(m, hx, 3mm, 10mm);
+    attach(provide(carriage.servo, Seat {{ d: 1mm }}, foot), provide(servo.foot, Seat {{ d: 1mm }}, foot));{more}"#
+        );
+        let order = ("ORDER", "track, carriage, plate, servo");
+        mounted(&[
+            ("ROOF", &arch),
+            ("MORE", &servo),
+            order,
+            BOLTED[0],
+            BOLTED[1],
+        ])
+        .0
+    };
+    let held = r#"
+    let up = move(m, hx, 3mm, 17mm);
+    attach(provide(track.roof, Seat { d: 1mm }, up), provide(servo.top, Seat { d: 1mm }, up));"#;
+    undecided(&servo("7mm", ""), "servo", 3);
+    for order in [servo("2mm", ""), servo("7mm", held)] {
+        assert!(order.is_ordered(), "{order:#?}");
+        assert_eq!(order.order, [0, 1, 2]);
+        assert_eq!(benches(&order), [[1, 2]]);
+    }
 }
 
 #[test]
@@ -334,7 +405,8 @@ fn a_pinion_of_the_unit_turns_on_the_way_past_the_track_and_the_unit_itself() {
     // Value: protects=the pinion on a loaded carriage is swept as the rack rolls it: past the
     // standing parts, and, further round than the range ever takes it, past its own carriage;
     // fails_when=only the carriage's own body is swept (the pinion passes through a rib, the unit
-    // goes in at the wrong end), or the flag on the pinion through the peg on the block;
+    // goes in at the wrong end), or the flag on the pinion through the peg on the block, or that
+    // reads as a proof (E0737) although the pinion only lies on its post and could be lifted past;
     // why_new=as a carriage's load; seam=none; no_claim=the poses (threading's own tests)
     // Open at both ends, the near one behind a rib that only the pinion's teeth meet.
     let rib = roof(", move(box(3mm, 3mm, 8mm), 20mm, -1.5mm, 12mm)");
@@ -359,5 +431,8 @@ fn a_pinion_of_the_unit_turns_on_the_way_past_the_track_and_the_unit_itself() {
             open,
         ],
     );
-    assert!(order.has_no_order(), "{order:#?}");
+    assert!(
+        order.is_indeterminate() && order.detail.contains("`carriage` and `pinion` collide"),
+        "{order:#?}"
+    );
 }
