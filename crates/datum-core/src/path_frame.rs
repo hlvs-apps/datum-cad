@@ -462,6 +462,18 @@ impl Rail {
         Some((s0.max(0.0), s1.min(self.len)))
     }
 
+    /// The stretch `[from, to]` moved by whole laps so that it starts inside a loop's first
+    /// one, `[0, length)` (a hair before the seam is the seam): the form a
+    /// [`Path::Sub`] stores and the kernel sweeps. An open rail's is itself.
+    pub fn into_first_lap(&self, from: f64, to: f64) -> (f64, f64) {
+        if !self.closed {
+            return (from, to);
+        }
+        let slack = 1e-9 * self.len.max(1.0);
+        let lap = ((from + slack) / self.len).floor() * self.len;
+        ((from - lap).max(0.0), to - lap)
+    }
+
     /// Whether `s` is a station of this rail (closed: any finite `s`; open: inside
     /// `[0, length]` with a hair of slack).
     pub fn accepts(&self, s: f64) -> bool {
@@ -1104,7 +1116,8 @@ impl From<RailError> for RackError {
     }
 }
 
-/// The rack, laid out: one swept band and the tooth GAPS to cut from it in one boolean.
+/// The rack, laid out: one swept band and the tooth GAPS to cut from it in one boolean (the
+/// last one on its own where the rack closes on itself: [`RackLayout::closing`]).
 #[derive(Clone, Debug)]
 pub struct RackLayout {
     /// The band's section in the profile plane (mm, counter-clockwise): root line minus
@@ -1126,9 +1139,28 @@ pub struct RackLayout {
     pub gaps: Vec<PathFrame>,
     /// The spine arc length of each gap's centre (same order).
     pub gap_stations: Vec<f64>,
+    /// How a rack all round its loop closes on itself (`None`: its end gaps lie apart).
+    pub closing: Option<Closing>,
     /// The tooth centres (spine arc lengths, mm).
     pub teeth: Vec<f64>,
 }
+
+/// Where a rack all round its loop closes on itself: its last gap lies over its first.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Closing {
+    /// The two are the same gap to [`RACK_CLOSED_MM`]: the band is the section swept once round
+    /// the whole loop, without ends, and the first gap serves for both.
+    Ring,
+    /// They lie further apart, the band's ends inside them: the outlines (in the gaps' own
+    /// frames) of the FIRST and the LAST gap's prism, each only on its own side of the band's
+    /// end there (and a little past it). Two whole prisms would stand on all but the same planes.
+    Halves([[(f64, f64); 4]; 2]),
+}
+
+/// How far apart (mm) the first and the last gap of a rack all round its loop may lie, short of
+/// a lap or past it, and still be one gap ([`Closing::Ring`]): the largest deviation datum
+/// accepts in a shape.
+pub const RACK_CLOSED_MM: f64 = 1e-3;
 
 /// The gaps' overshoot past the tip line and both width faces: `max(0.1 · module, 0.1 mm)`.
 fn rack_overshoot(module: f64) -> f64 {
@@ -1296,21 +1328,13 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
             (v + pz).clamp(0.0, rail.length())
         }
     };
-    let mut band_from = shift(gap_s[0].unwrap_or(0.0));
-    let mut band_to = shift(gap_s[gap_s.len() - 1].unwrap_or(rail.length()));
-    // On a loop the gap before the first tooth may lie before the seam: the band's stretch
-    // starts inside the first lap (a stretch runs up to one lap past its start).
-    if rail.is_closed() && band_from < 0.0 {
-        band_from += rail.length();
-        band_to += rail.length();
-    }
-    if rail.is_closed() && band_to - band_from > rail.length() + 1e-9 {
-        return Err(RackError::Range(format!(
-            "the rack ({} teeth) is longer than the loop ({:.4} mm): give a shorter tooth range",
-            teeth.len(),
-            rail.length()
-        )));
-    }
+    // On a loop the gap before the first tooth may lie before the seam, or its band (a pitch
+    // point `z` ahead) past it: the band's stretch starts inside the first lap (it runs up to
+    // one lap past its start).
+    let (band_from, mut band_to) = rail.into_first_lap(
+        shift(gap_s[0].unwrap_or(0.0)),
+        shift(gap_s[gap_s.len() - 1].unwrap_or(rail.length())),
+    );
     // The band section: root line minus the backing .. tip line, across the face width.
     let corner = |b: f64, c: f64| (px + d.0 * b + w.0 * c, py + d.1 * b + w.1 * c);
     let (b0, b1) = (-(1.25 * m + spec.backing), m);
@@ -1366,6 +1390,24 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
         };
         gaps.push(frame.compose(&tooth_plane));
     }
+    // On a loop the last gap may be the first again, a lap on.
+    let ends = (gaps[0], gaps[gaps.len() - 1]);
+    let ring = rail.is_closed()
+        && gaps.len() > 2
+        && band_to - band_from > 0.5 * rail.length()
+        && norm(sub(ends.0.origin, ends.1.origin)) <= RACK_CLOSED_MM;
+    if ring {
+        band_to = band_from + rail.length();
+    }
+    if rail.is_closed() && band_to - band_from > rail.length() + 1e-9 {
+        return Err(RackError::Range(format!(
+            "the rack ({} teeth) is {:.4} mm longer than the loop ({:.4} mm): give a shorter \
+             tooth range",
+            teeth.len(),
+            band_to - band_from - rail.length(),
+            rail.length()
+        )));
+    }
     // Neighbouring gaps (and the next but one) must leave a tooth between them.
     let prisms: Vec<Convex> = gaps
         .iter()
@@ -1390,6 +1432,61 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
             }
         }
     }
+    // Where the band's end face at `s` stands in an end gap's frame, along the path: in the
+    // gap's middle, but for a pitch point off the profile plane on a curve, where the band ends
+    // in the frame at `s + z` and the gap stands `z` along the one at `s`.
+    let end_face = |gap: &PathFrame, s: f64| -> Result<(f64, f64), RailError> {
+        let f = rail.frame(s)?;
+        let mut span = (f64::INFINITY, f64::NEG_INFINITY);
+        for b in [-1.25 * m, m] {
+            for c in [c0, c1] {
+                let (x, y) = corner(b, c);
+                let at = dot(sub(f.point([x, y, 0.0]), gap.origin), gap.x);
+                span = (span.0.min(at), span.1.max(at));
+            }
+        }
+        Ok(span)
+    };
+    let from = end_face(&ends.0, band_from)?;
+    let to = end_face(&ends.1, band_to)?;
+    // It must end inside the gap, or it cuts the last tooth short or stands on past the gap
+    // (an open path's own end may cut it short).
+    let root = hw(yr);
+    for (g, (lo, hi)) in [(gap_s[0], from), (gap_s[gap_s.len() - 1], to)] {
+        let Some(s) = g.filter(|&s| {
+            pz != 0.0 && !ring && (rail.is_closed() || (0.0..=rail.length()).contains(&(s + pz)))
+        }) else {
+            continue;
+        };
+        if lo < -root || hi > root {
+            return Err(RackError::TooTight {
+                s,
+                why: format!(
+                    "the rack's band (its section swept {pz} mm further along, the pitch point's \
+                     offset) ends {:.4} mm off the middle of the rack's end gap there, outside it \
+                     (± {root:.4} mm at its root): over {pz} mm the path turns too much for an \
+                     offset pitch point this far off it — keep the pitch point in the profile \
+                     plane (z = 0: put the carriage's station at the pinion)",
+                    hi.max(-lo)
+                ),
+            });
+        }
+    }
+    let closing = if ring {
+        Some(Closing::Ring)
+    } else if rail.is_closed()
+        && prisms.len() > 2
+        && separation(&prisms[0], &prisms[prisms.len() - 1]) <= 0.0
+    {
+        // Each cuts all the band there is on its side of the gap.
+        let (from, to) = ((from.0 - e).max(-root), (to.1 + e).min(root));
+        Some(Closing::Halves([
+            [(from, yr), (hw(yr), yr), (hw(yt), yt), (from, yt)],
+            [(-hw(yr), yr), (to, yr), (to, yt), (-hw(yt), yt)],
+        ]))
+    } else {
+        None
+    };
     // The band itself must not fold (its section reaching past a bend's centre).
     for &(bx, by) in &band {
         if let Some((s, near)) = rail.first_fold([bx, by, 0.0], band_from, band_to, 1e-6)? {
@@ -1417,6 +1514,7 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
         gap_z,
         gaps,
         gap_stations: stations,
+        closing,
         teeth,
     })
 }
@@ -1693,6 +1791,96 @@ mod tests {
             rack_layout(&rail, &spec(-0.1)),
             Err(RackError::Spec(_))
         ));
+    }
+
+    /// Where a rack all round its loop closes on itself the first and the last gap are one: a
+    /// ring where they lie within 1e-3 mm (a hair short of a lap or past it), else each prism
+    /// keeps its own side of the band's end, and the two meet past it. Any other rack's end gaps
+    /// are whole.
+    #[test]
+    fn a_rack_that_closes_on_its_loop_halves_its_end_gaps() {
+        // The pitch line on radius 50.01: 100 teeth and 0.063 mm.
+        let rail = Rail::points(&ring_spec(72, 58.01)).unwrap();
+        let spec = |s1: f64| RackSpec {
+            module: 1.0,
+            pressure_angle: 20f64.to_radians(),
+            width: 4.0,
+            pitch_point: (8.0, 6.0),
+            pitch_z: 0.0,
+            dir: (-1.0, 0.0),
+            s0: 0.0,
+            s1,
+            backing: 3.0,
+            backlash: 0.1,
+        };
+        let round = rack_layout(&rail, &spec(rail.length() - 1.0)).unwrap();
+        assert_eq!(round.teeth.len(), 100);
+        let Some(Closing::Halves([first, last])) = round.closing else {
+            panic!("closes by halves, got {:?}", round.closing);
+        };
+        let whole = round.gap_outline;
+        assert_eq!((first[1], first[2]), (whole[1], whole[2]));
+        assert_eq!((last[0], last[3]), (whole[0], whole[3]));
+        // 0.1 mm past the middle, over the 0.063 mm the rack leaves open.
+        for (x, want) in [
+            (first[0].0, -0.1),
+            (first[3].0, -0.1),
+            (last[1].0, 0.1),
+            (last[2].0, 0.1),
+        ] {
+            assert!((x - want).abs() < 1e-9, "{x}, want {want}");
+        }
+        let one_less = rack_layout(&rail, &spec(rail.length() - 5.0)).unwrap();
+        assert_eq!((one_less.teeth.len(), one_less.closing), (99, None));
+        // 100 teeth on radius 50: the spline through the points is 2.5e-5 mm short of it.
+        for r in [58.0, 58.00003] {
+            let rail = Rail::points(&ring_spec(72, r)).unwrap();
+            let ring = rack_layout(&rail, &spec(rail.length() - 1.0)).unwrap();
+            assert_eq!(ring.closing, Some(Closing::Ring), "R = {r}");
+            assert!((ring.band_to - ring.band_from - rail.length()).abs() < 1e-12);
+        }
+        // Short by 0.006 mm: no ring, and the message says by how much.
+        let short = Rail::points(&ring_spec(72, 57.999)).unwrap();
+        match rack_layout(&short, &spec(short.length() - 1.0)) {
+            Err(RackError::Range(m)) => assert!(m.contains("0.0073 mm longer"), "{m}"),
+            other => panic!("expected the rack too long, got {other:?}"),
+        }
+    }
+
+    /// A pitch point `z` along the frame on a curve: the band ends in the frame at `s + z`, off
+    /// the end gap's middle. The closing halves part at that end, not in the middle; a band that
+    /// ends outside the gap (the tooth beside it cut short) is refused.
+    #[test]
+    fn an_offset_band_ends_inside_its_end_gaps() {
+        let spec = |x: f64, z: f64, s1: f64| RackSpec {
+            module: 1.0,
+            pressure_angle: 20f64.to_radians(),
+            width: 4.0,
+            pitch_point: (x, 6.0),
+            pitch_z: z,
+            dir: (-1.0, 0.0),
+            s0: 0.0,
+            s1,
+            backing: 3.0,
+            backlash: 0.0,
+        };
+        let rail = Rail::points(&ring_spec(72, 58.3)).unwrap();
+        // The band turns by 0.6 / 58.3 on radius 28.3: it ends 0.309 before the gap's middle
+        // there, 0.33 at the tips and 0.29 at the root.
+        let round = rack_layout(&rail, &spec(30.0, 0.6, rail.length() - 5.0)).unwrap();
+        let Some(Closing::Halves([first, last])) = round.closing else {
+            panic!("closes by halves, got {:?}", round.closing);
+        };
+        // (The first may not reach past the root's half width, 0.330.)
+        assert!((first[0].0 + 0.3304).abs() < 1e-3, "{first:?}");
+        assert!((last[1].0 + 0.19).abs() < 0.03, "{last:?}");
+        // On radius 20 of 100 a millimetre of z ends the band 0.8 mm off: outside the gap.
+        let rail = Rail::points(&ring_spec(72, 100.0)).unwrap();
+        match rack_layout(&rail, &spec(80.0, 1.0, 60.0)) {
+            Err(RackError::TooTight { why, .. }) => assert!(why.contains("end gap"), "{why}"),
+            other => panic!("expected the band's end refused, got {other:?}"),
+        }
+        assert!(rack_layout(&rail, &spec(0.0, 1.0, 60.0)).is_ok());
     }
 
     /// A pitch point `z` along the frame (a pinion ahead of the carriage's station): on a

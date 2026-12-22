@@ -13216,28 +13216,45 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         self.spend(span)?;
-        let len = |v: f64| Quantity::new(v, crate::units::Dimension::Length);
+        // The base's own frames: a sub-path's start may lie past the seam of its closed base.
+        let whole = self.path_rail(name, base, span)?;
         let mark = self.ir_mark();
-        let id = self.design.add_path(crate::ir::Path::Sub {
-            base,
-            from: len(offset + a),
-            to: len(offset + b),
-        });
+        let id = self.add_stretch(base, &whole, offset + a, offset + b);
         self.bind_since(mark, Sym::Untracked, span);
         Ok(Value::Path(id))
+    }
+
+    /// The stretch `from .. to` (arc lengths of the point path `base`, whose frames are
+    /// `whole`) as a path: on a closed base it starts inside the first lap, as
+    /// [`crate::ir::Path::Sub`] promises.
+    fn add_stretch(
+        &mut self,
+        base: PathId,
+        whole: &crate::path_frame::Rail,
+        from: f64,
+        to: f64,
+    ) -> PathId {
+        let (from, to) = whole.into_first_lap(from, to);
+        let len = |v: f64| Quantity::new(v, crate::units::Dimension::Length);
+        self.design.add_path(crate::ir::Path::Sub {
+            base,
+            from: len(from),
+            to: len(to),
+        })
     }
 
     /// `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1
     /// [, backing])`: one swept band with every tooth GAP cut from it in a single boolean
     /// ([`crate::path_frame::rack_layout`]) — ordinary IR (a `sub_path` sweep, a gap prism
-    /// placed per gap, their `union`, one `cut`).
+    /// placed per gap, their `union`, one `cut`; a rack that closes on its loop a second one,
+    /// of its last gap).
     fn eval_rack_along(
         &mut self,
         name: &str,
         argv: &[(Value, Span)],
         span: Span,
     ) -> EvalOut<Value> {
-        use crate::path_frame::{rack_layout, RackError, RackSpec};
+        use crate::path_frame::{rack_layout, Closing, RackError, RackSpec};
         use crate::units::Dimension as D;
         let path = self.arg_path(name, argv, 0, span)?;
         let module = self.arg_number(name, argv, 1, span)?.value;
@@ -13326,38 +13343,60 @@ impl<'a> Evaluator<'a> {
             8 + 3 * layout.gaps.len() as u64 + layout.teeth.len() as u64,
             span,
         )?;
+        let whole = self.path_rail(name, base, argv[0].1)?;
         let mark = self.ir_mark();
         let len = |v: f64| Quantity::new(v, D::Length);
         let band_profile = geom_stub::polygon_profile(
             &mut self.design,
             layout.band.iter().map(|&(x, y)| (len(x), len(y))).collect(),
         );
-        let band_path = self.design.add_path(crate::ir::Path::Sub {
-            base,
-            from: len(offset + layout.band_from),
-            to: len(offset + layout.band_to),
-        });
+        // Closed on itself, the band has no ends: the section once round the closed path.
+        let ring = matches!(layout.closing, Some(Closing::Ring));
+        let band_path = if ring {
+            path
+        } else {
+            self.add_stretch(
+                base,
+                &whole,
+                offset + layout.band_from,
+                offset + layout.band_to,
+            )
+        };
         let band = geom_stub::sweep(&mut self.design, band_profile, band_path, span);
-        let gap_profile = geom_stub::polygon_profile(
-            &mut self.design,
-            layout
-                .gap_outline
-                .iter()
-                .map(|&(x, y)| (len(x), len(y)))
-                .collect(),
-        );
         let axis = geom_stub::datum_z(&mut self.design, span);
         let (z0, z1) = layout.gap_z;
-        let prism = geom_stub::extrude(&mut self.design, gap_profile, len(z1 - z0), axis, span);
-        let prism =
-            geom_stub::translate_shape(&mut self.design, prism, len(0.0), len(0.0), len(z0), span);
-        let gaps: Vec<ShapeId> = layout
-            .gaps
-            .iter()
-            .map(|f| self.place_in_frame(prism, f, span))
-            .collect();
+        let prism = |me: &mut Self, outline: &[(f64, f64)]| {
+            let outline = outline.iter().map(|&(x, y)| (len(x), len(y))).collect();
+            let profile = geom_stub::polygon_profile(&mut me.design, outline);
+            let prism = geom_stub::extrude(&mut me.design, profile, len(z1 - z0), axis, span);
+            geom_stub::translate_shape(&mut me.design, prism, len(0.0), len(0.0), len(z0), span)
+        };
+        let whole_gap = prism(self, &layout.gap_outline);
+        let mut gaps: Vec<ShapeId> = Vec::with_capacity(layout.gaps.len());
+        // Where the rack closes on itself its first and last gap are one: cut once from a whole
+        // ring, else each cuts its half, the last after the others (united they would share all
+        // but the same planes).
+        let mut last = None;
+        for (k, frame) in layout.gaps.iter().enumerate() {
+            let is_last = k + 1 == layout.gaps.len();
+            match &layout.closing {
+                Some(Closing::Ring) if is_last => {}
+                Some(Closing::Halves([first, _])) if k == 0 => {
+                    let half = prism(self, first);
+                    gaps.push(self.place_in_frame(half, frame, span));
+                }
+                Some(Closing::Halves([_, end])) if is_last => {
+                    let half = prism(self, end);
+                    last = Some(self.place_in_frame(half, frame, span));
+                }
+                _ => gaps.push(self.place_in_frame(whole_gap, frame, span)),
+            }
+        }
         let tool = geom_stub::union(&mut self.design, &gaps, span);
-        let id = geom_stub::cut(&mut self.design, band, tool, span);
+        let mut id = geom_stub::cut(&mut self.design, band, tool, span);
+        if let Some(last) = last {
+            id = geom_stub::cut(&mut self.design, id, last, span);
+        }
         self.bind_since(mark, Sym::Untracked, span);
         let toothed = match (layout.teeth.first(), layout.teeth.last()) {
             (Some(a), Some(b)) => b - a,
