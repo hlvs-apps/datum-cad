@@ -570,6 +570,7 @@ impl Rail {
         let b = self.base_s(s);
         match &self.spine {
             Spine::Points(r) => r.param_at_arc(b),
+            Spine::Segments(p) => p.snapped(b),
             _ => b,
         }
     }
@@ -1289,6 +1290,7 @@ impl Rail {
         let b = self.from + s;
         match &self.spine {
             Spine::Points(r) => r.param_at_arc(b),
+            Spine::Segments(p) => p.snapped(b),
             _ => b,
         }
     }

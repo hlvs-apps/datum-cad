@@ -38,9 +38,12 @@ const NO_ARC: f64 = 1e-9;
 const SLIVER: f64 = 1e-5;
 const SLIVER_TURN: f64 = 1e-8;
 
-/// A stretch of a transition shorter than this (mm) is swept as the arc between its ends: over
-/// so little the two are the same, and the kernel's guided pipe fails on it.
+/// A stretch of a transition shorter than this (mm) is swept as the arc between its ends, on
+/// which the kernel's guided pipe fails ...
 const SHORT_SPLINE: f64 = 1e-3;
+/// ... where the two are the same: they part by about a sixth of its length times its turn (rad),
+/// which has to stay inside the kernel's sewing tolerance (1e-6 mm).
+const SHORT_SPLINE_BOW: f64 = 1e-6;
 
 /// One piece of the spine.
 #[derive(Clone, Debug)]
@@ -207,6 +210,17 @@ impl SegmentPath {
         self.pieces.len() + self.samples
     }
 
+    /// `s`, or the joint it only misses by rounding: `path_length(p) - 20mm` IS where the last
+    /// 20 mm start, and what a stretch reads at its ends may not come from the piece beside it.
+    pub fn snapped(&self, s: f64) -> f64 {
+        let near = 1e-9_f64.max(1e-13 * self.length());
+        let k = self.pieces.partition_point(|p| p.s0 < s);
+        let joint = |i: usize| self.pieces.get(i).map(|p| p.s0);
+        let beside = [k.checked_sub(1).and_then(joint), joint(k)];
+        let hit = beside.into_iter().flatten().find(|j| (j - s).abs() <= near);
+        hit.unwrap_or(s)
+    }
+
     /// The piece holding arc length `s` and how far into it that is (clamped into the path). At
     /// a joint: the piece that starts there, or (`before`) the one that ends.
     fn locate(&self, s: f64, before: bool) -> (&Piece, f64) {
@@ -287,8 +301,10 @@ impl SegmentPath {
             };
             let [x, _, _] = upright(p.heading, p.grade);
             if matches!(p.curve, PieceCurve::Clothoid(_)) && b - a < SHORT_SPLINE {
-                spec.pieces.push(short_arc(&first, &p.frame(b), b - a));
-                continue;
+                if let Some(arc) = short_arc(&first, &p.frame(b), b - a) {
+                    spec.pieces.push(arc);
+                    continue;
+                }
             }
             spec.pieces.push(match &p.curve {
                 PieceCurve::Line => SweepPiece::Line,
@@ -308,8 +324,9 @@ impl SegmentPath {
 }
 
 /// The arc (no turn worth one: the line) of length `len` from the frame `a` to the frame `b`,
-/// which turn about one axis of both.
-fn short_arc(a: &PathFrame, b: &PathFrame, len: f64) -> SweepPiece {
+/// which turn about one axis of both. `None` where the clothoid is another curve
+/// ([`SHORT_SPLINE_BOW`]).
+fn short_arc(a: &PathFrame, b: &PathFrame, len: f64) -> Option<SweepPiece> {
     let across = |axis: V3| (0..3).map(|i| b.z[i] * axis[i]).sum::<f64>();
     // The turn to the left and the turn up: a transition has only one of them.
     let (left, up) = (across(a.x), across(a.y));
@@ -319,14 +336,17 @@ fn short_arc(a: &PathFrame, b: &PathFrame, len: f64) -> SweepPiece {
         (up, a.y, a.x.map(|v| -v))
     };
     if turn.abs() < 1e-9 {
-        return SweepPiece::Line;
+        return Some(SweepPiece::Line);
+    }
+    if turn.abs() * len > SHORT_SPLINE_BOW {
+        return None;
     }
     let angle = turn.asin();
-    SweepPiece::Arc {
+    Some(SweepPiece::Arc {
         centre: along(a.origin, toward, len / angle),
         axis: axis.map(|v| v * angle.signum()),
         angle: angle.abs(),
-    }
+    })
 }
 
 struct Builder {
@@ -740,6 +760,21 @@ mod tests {
     }
 
     #[test]
+    fn a_short_transition_of_a_tiny_radius_stays_a_spline() {
+        // Value: protects=a transition of 1e-3 mm into a radius it is not small beside; fails_when=
+        // it is swept as an arc that misses the next joint by over 1e-6 mm (E0443); seam=none
+        let p = path(&[line(5.0), turn(0.05, -1.396, 0.00099), line(5.0)]);
+        let splines = |p: &SegmentPath| {
+            let spec = p.sweep_spec(0.0, p.length());
+            let spline = |s: &&SweepPiece| matches!(s, SweepPiece::Spline { .. });
+            spec.pieces.iter().filter(spline).count()
+        };
+        assert_eq!(splines(&p), 2);
+        let p = path(&[line(5.0), turn(5.0, -1.396, 0.00099), line(5.0)]);
+        assert_eq!(splines(&p), 0);
+    }
+
+    #[test]
     fn a_plain_curve_too_small_to_build_is_refused_not_dropped() {
         // Value: protects=the direction the author asked for; fails_when=a tiny arc is taken for
         // what rounding leaves between two transitions, and its 90 degrees vanish; seam=none
@@ -768,6 +803,25 @@ mod tests {
         );
         let folds = rail.first_fold(inside, 0.0, 20.5, 1e-6).unwrap();
         assert!((folds.unwrap().0 - 20.0).abs() < 1e-9);
+        // Computed, both joints are missed by a rounding step or two.
+        for off in [-4e-15, 4e-15, -3e-12, 3e-12] {
+            let (before, after) = (20.0 + off, round + off);
+            assert_eq!(
+                rail.first_fold(inside, 0.0, before, 1e-6),
+                Ok(None),
+                "{off}"
+            );
+            assert_eq!(
+                rail.first_fold(inside, after, rail.length(), 1e-6),
+                Ok(None),
+                "{off}"
+            );
+            // On the bend's own centre a point would stall there.
+            let centre = [10.0, 0.0, 0.0];
+            let own = rail.locus(centre, 0.0, before).map(|t| t.length());
+            assert!(own.is_ok_and(|l| (l - 20.0).abs() < 1e-9), "{off}");
+            assert!(rail.locus(centre, after, rail.length()).is_ok(), "{off}");
+        }
     }
 
     #[test]
