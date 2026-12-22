@@ -469,7 +469,7 @@ fn main() {
 "#;
 
 /// The program's design for each `emit`, in order.
-fn ring(path: &str, lo: &str, hi: &str, emit: &str) -> Vec<datum_core::ir::Design> {
+fn pin_ring(path: &str, lo: &str, hi: &str, emit: &str) -> Vec<datum_core::ir::Design> {
     let src = PIN_RING
         .replace("PATH", path)
         .replace("LO", lo)
@@ -508,12 +508,12 @@ fn an_open_path_that_repeats_its_own_geometry_is_still_seen_to_move() {
         )
     };
     let emit = "let demo = assembly(track, carriage); emit demo;";
-    let report = motion(&ring(&open(18), "1.25 * lap", "17.25 * lap", emit)[0]);
+    let report = motion(&pin_ring(&open(18), "1.25 * lap", "17.25 * lap", emit)[0]);
     assert_eq!(report.sweeps.len(), 1);
     assert_eq!(report.sweeps[0].pairs.len(), 1, "{report:#?}");
     assert_eq!(report.status(), Status::Indeterminate, "{report:#?}");
     // One lap of the closed ring starts from the 17 samples it always did.
-    let report = motion(&ring("ring", "0mm", "lap", emit)[0]);
+    let report = motion(&pin_ring("ring", "0mm", "lap", emit)[0]);
     assert_eq!(report.sweeps[0].samples, 17, "{report:#?}");
 }
 
@@ -523,7 +523,7 @@ fn only_an_assembly_that_holds_the_joint_is_told_its_sweep_is_not_resolved() {
     // many laps long for the sweep's samples puts an INDETERMINATE pair (#0 / #0) on every
     // emitted assembly, one without the joint too, and that one cannot pass; why_new=the
     // undersampled sweep fell back to members 0 and 0 when no edge held the joint; seam=none
-    let d = ring(
+    let d = pin_ring(
         "ring",
         "0mm",
         "5000.0 * lap",
