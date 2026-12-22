@@ -878,7 +878,7 @@ on the frame's +Z line — every 25 mm of the range and on to the stop) and ever
 stations, where the walls that hold it are followed through the guide from one to the next. A
 station without that certificate leaves the claim `INDETERMINATE` (``its capture in its guide across
 the path is not shown at s = …``), and so does an opening between two stations that the carriage fits
-through, however short: the line names an `s` inside it, or the stretch (`between s = … and …`)
+through: the line names an `s` inside it, or the stretch (`between s = … and …`)
 whose walls do not carry on. Close the opening there, or give the carriage a second pin that is still
 held while the first one crosses. A closed path has no end, so it needs no stop, but nothing stops it at its range's
 ends either, so its capture is shown over one whole lap of the loop. A TRACK that travels over a

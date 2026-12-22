@@ -12,8 +12,8 @@
 //!   frame, some way behind the farther face of the two ([`DEPTHS_MM`]).
 //! - STRANDS. As the carriage travels, `Q` runs along a curve in the world. Between two
 //!   coordinates it is replaced by its chord, the STRAND. One exact ray along it says where it
-//!   meets a face; between two such places it is all material or none, so one more ray, from the
-//!   centre out to one point of each part, says which ([`whole`]). All of them inside: the whole
+//!   meets a face; between two such places it is all material or none, so more rays, from the
+//!   centre out to points of each part, say which ([`whole`]). All of them inside: the whole
 //!   strand is the guide's material.
 //! - DRIFT. In the section at any coordinate between, the strand passes within `eps` of `Q`: read
 //!   off the path's frames at steps along it, and between two steps bounded by the path's own
@@ -39,7 +39,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::{crossings, groove, scale2, GROOVE_MARGIN_MM, GROOVE_RAYS};
+use super::{crossings, groove, material_hits, scale2, GROOVE_MARGIN_MM, GROOVE_RAYS};
 use crate::assembly::Transform;
 use crate::geom::{GeometryBackend, Handle};
 use crate::path_rail::PathRailSpec;
@@ -56,6 +56,13 @@ const DEPTHS_TRIED: usize = 3;
 /// The longest strand (mm): a wall that widens gently enough to leave it at a grazing angle does
 /// not go far in this length.
 const LONGEST_MM: f64 = 6.5;
+/// How much more (rad) than the path's turning says its frame may turn: beside a cusp that much can
+/// hide ([`crate::path_frame::Rail::turning`]), on a path that reads straight next to nothing.
+const HIDDEN_RAD: f64 = 1e-4;
+const STILL_RAD: f64 = 1e-6;
+/// How much longer (mm) than the difference of two arc lengths the way between them may be (the
+/// path's lengths are good to 1e-8 of themselves and 1e-7 mm).
+const RUN_SLACK_MM: f64 = 1e-4;
 /// The most strands one after the other in one stretch.
 const MAX_CHORDS: usize = 64;
 /// The most steps the drift along one strand is read in.
@@ -66,9 +73,15 @@ const SHORTEST_MM: f64 = 0.05;
 /// halving may never meet an opening narrower than itself (a slit across the guide, which the
 /// next pin bridges).
 const SEARCHED_MM: f64 = 1.0;
-/// The most stretches one capture may take, and the most exact rays along its strands.
+/// The most stretches one capture may take, and the most exact rays between its stations.
 const MAX_STRETCHES: usize = 1024;
 const MAX_RAYS: usize = 500_000;
+/// The most parts the faces on its way may cut a strand in, and how far apart (mm) the points are
+/// at most that each part is looked at in. One would do if the ray met every face; along a face of
+/// many spline spans the kernel can miss both sides of an opening. One it steps over is then
+/// shorter than this, and no carriage whose tenon is as long as this leaves through it.
+const MOST_PARTS: usize = 16;
+const POINTS_MM: f64 = 1.0;
 /// The most centres tried on one stretch.
 const MAX_WITNESSES: usize = 8;
 /// A chain is first tried with every such-and-such wall only: a strand costs two exact rays.
@@ -215,7 +228,8 @@ impl Way<'_> {
             .frames
             .0
             .turning(self.rail.shown(u0), self.rail.shown(u1))?;
-        Some(t * crate::motion_check::TURN_SLACK).filter(|t| t.is_finite())
+        let more = if t > STILL_RAD { HIDDEN_RAD } else { STILL_RAD };
+        Some(t * crate::motion_check::TURN_SLACK + more).filter(|t| t.is_finite())
     }
 
     /// The carriage's frame within `chord` whose section `dz` along its +Z holds the world point
@@ -292,7 +306,8 @@ impl Way<'_> {
             let (mut worst, mut past) = (0.0_f64, 0.0_f64);
             for m in 1..=n {
                 let next = first(&self.frame(at(m))?)?;
-                let (run, turn) = (at(m) - at(m - 1), self.turning(at(m - 1), at(m))?);
+                let run = at(m) - at(m - 1) + RUN_SLACK_MM;
+                let turn = self.turning(at(m - 1), at(m))?;
                 for ((a, b), s) in last.iter().zip(&next).zip(&strands) {
                     let swing = turn * s.3;
                     let lean = a.2.min(b.2) + turn;
@@ -559,7 +574,7 @@ fn distinct(by: Vec<Witness>) -> Vec<Witness> {
 }
 
 /// What is NOT shown of each job's stretch by its witness, the walls followed at the `depth`-th of
-/// the depths that close ([`plan`]). `rays` counts the exact rays along the strands.
+/// the depths that close ([`plan`]). `rays` counts the exact rays.
 fn show(
     way: &Way,
     backend: &mut impl GeometryBackend,
@@ -573,7 +588,8 @@ fn show(
         .iter()
         .flat_map(|&(w, (a, b))| [(w, a), (w, b)])
         .collect();
-    read_fans(way, backend, handles, fans, dirs, &wanted).ok_or(Lost::Unmeasured)?;
+    let read = read_fans(way, backend, handles, fans, dirs, &wanted);
+    *rays += read.ok_or(Lost::Unmeasured)?;
     let plans: Vec<Option<Plan>> = jobs
         .iter()
         .map(|&(w, (a, b))| {
@@ -596,11 +612,6 @@ fn show(
                 asked.extend(walls.iter().map(|&(k, at)| (i, c, k, at)));
             }
         }
-        // (One along each, one to its middle at least.)
-        *rays += 2 * asked.len();
-        if *rays > MAX_RAYS {
-            return Err(Lost::TooMany);
-        }
         let strands: Option<Vec<(usize, Strand)>> = asked
             .iter()
             .map(|&(i, c, _, at)| {
@@ -608,9 +619,8 @@ fn show(
                 Some((w.guide, strand(way, w, at, chord)?))
             })
             .collect();
-        let whole = strands
-            .and_then(|s| whole(way, backend, handles, &s))
-            .ok_or(Lost::Unmeasured)?;
+        let strands = strands.ok_or(Lost::Unmeasured)?;
+        let whole = whole(way, backend, handles, &strands, rays)?;
         for ((i, c, k, at), whole) in asked.into_iter().zip(whole) {
             if whole {
                 held[i][c].push((k, at));
@@ -712,49 +722,70 @@ fn towards(a: [f64; 3], b: [f64; 3]) -> Option<([f64; 3], f64)> {
 
 /// Whether each `(guide, strand)` runs in the guide's material all along. The faces it meets on
 /// the way cut it in parts that are each inside or outside as a whole, so one point of every part
-/// must be inside (a hit that is none only cuts it once more): seen from the section's centre,
-/// which lies in the carriage and so outside the guide, behind an odd number of faces. That ray
-/// meets the wall squarely where the strand runs along it, and asks nothing of what lies further
-/// out.
+/// must be inside (a hit that is none only cuts it once more), and as the ray may miss a face, one
+/// every [`POINTS_MM`]: seen from the section's centre, behind an odd number of faces. That ray meets the wall squarely where the strand runs along it.
+/// The centre itself must be outside the guide (an even number of faces in all): it lies in the
+/// carriage, but where nothing shows the carriage clear of the guide (a closed path past its
+/// range) it can be in material. A strand cut in more than [`MOST_PARTS`] is given up.
 fn whole(
     way: &Way,
     backend: &mut impl GeometryBackend,
     handles: &[Option<Handle>],
     strands: &[(usize, Strand)],
-) -> Option<Vec<bool>> {
+    rays: &mut usize,
+) -> Result<Vec<bool>, Lost> {
+    let mut spend = |n: usize| {
+        *rays += n;
+        (*rays <= MAX_RAYS).then_some(()).ok_or(Lost::TooMany)
+    };
+    spend(strands.len())?;
     let hits = by_guide(handles, strands, |guide, mine| {
         let rays: Vec<[f64; 6]> = mine.iter().map(|s| s.ray).collect();
-        backend.ray_hits(guide, &rays).ok()
-    })?;
-    // One point of each part, seen from the centre: the strand it is of, the ray, how far.
+        material_hits(backend, guide, &rays)
+    })
+    .ok_or(Lost::Unmeasured)?;
+    // The points of each part, seen from the centre: the strand it is of, the ray, how far.
     let mut parts: Vec<(usize, (usize, [f64; 6], f64))> = Vec::with_capacity(strands.len());
+    let mut whole = vec![true; strands.len()];
     for (n, ((guide, s), h)) in strands.iter().zip(&hits).enumerate() {
         let mut at = vec![0.0];
-        at.extend(crossings(h).into_iter().filter(|t| *t < s.len));
+        at.extend(h.iter().copied().filter(|t| *t < s.len));
         at.push(s.len);
-        for w in at.windows(2) {
-            let t = 0.5 * (w[0] + w[1]);
+        if at.len() > MOST_PARTS + 1 {
+            whole[n] = false;
+            continue;
+        }
+        let points = at.windows(2).flat_map(|w| {
+            let n = ((w[1] - w[0]) / POINTS_MM).ceil().max(1.0);
+            (0..n as usize).map(move |k| w[0] + (w[1] - w[0]) * (k as f64 + 0.5) / n)
+        });
+        for t in points {
             let x: [f64; 3] = std::array::from_fn(|i| s.ray[i] + t * s.ray[i + 3]);
-            let o = way.section_of(x, s.centre[2], s.chord)?.apply(s.centre);
-            let (d, len) = towards(o, x)?;
+            let frame = way.section_of(x, s.centre[2], s.chord);
+            let o = frame.ok_or(Lost::Unmeasured)?.apply(s.centre);
+            let (d, len) = towards(o, x).ok_or(Lost::Unmeasured)?;
             parts.push((*guide, (n, [o[0], o[1], o[2], d[0], d[1], d[2]], len)));
         }
     }
+    spend(parts.len())?;
     let inside = by_guide(handles, &parts, |guide, mine| {
         let rays: Vec<[f64; 6]> = mine.iter().map(|p| p.1).collect();
-        let hits = backend.ray_hits(guide, &rays).ok()?;
-        let before = |h: &Vec<f64>, len: f64| crossings(h).iter().filter(|t| **t < len).count();
-        let odd = hits.iter().zip(mine).map(|(h, p)| before(h, p.2) % 2 == 1);
-        Some(odd.collect())
-    })?;
-    let mut whole = vec![true; strands.len()];
+        let hits = material_hits(backend, guide, &rays)?;
+        let before = |h: &Vec<f64>, len: f64| h.iter().filter(|t| **t < len).count();
+        let seen = hits.iter().zip(mine);
+        Some(
+            seen.map(|(h, p)| h.len().is_multiple_of(2) && before(h, p.2) % 2 == 1)
+                .collect(),
+        )
+    })
+    .ok_or(Lost::Unmeasured)?;
     for ((_, (n, ..)), inside) in parts.into_iter().zip(inside) {
         whole[n] &= inside;
     }
-    Some(whole)
+    Ok(whole)
 }
 
-/// Reads the fans `wanted` that are not known yet.
+/// Reads the fans `wanted` that are not known yet; the number of rays that took.
 pub(super) fn read_fans(
     way: &Way,
     backend: &mut impl GeometryBackend,
@@ -762,7 +793,7 @@ pub(super) fn read_fans(
     fans: &mut Fans,
     dirs: &[[f64; 2]],
     wanted: &[(&Witness, f64)],
-) -> Option<()> {
+) -> Option<usize> {
     let mut todo: Vec<(usize, (&Witness, f64))> = Vec::new();
     for &(w, u) in wanted {
         let new =
@@ -789,13 +820,14 @@ pub(super) fn read_fans(
         .collect();
     let hits = by_guide(handles, &rays, |guide, mine| {
         let all: Vec<[f64; 6]> = mine.iter().flat_map(|r| r.iter().copied()).collect();
-        let hits = backend.ray_hits(guide, &all).ok()?;
+        let hits = material_hits(backend, guide, &all)?;
         Some(hits.chunks(dirs.len()).map(<[_]>::to_vec).collect())
     })?;
+    let read = todo.len() * dirs.len();
     for ((_, (w, u)), h) in todo.into_iter().zip(hits) {
         fans.insert(w.at(u), Fan::read(&h).map(Rc::new));
     }
-    Some(())
+    Some(read)
 }
 
 /// Every job's answer from its guide member's body, one kernel batch per member (it prepares a
@@ -827,7 +859,7 @@ fn by_guide<J, A>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::{PathUp, PointPathSpec};
+    use crate::geom::{GeometryResult, PathUp, PointPathSpec};
     use crate::path_frame::Rail;
     use crate::path_rail::RailFrames;
 
@@ -1042,5 +1074,262 @@ mod tests {
         assert_eq!(walls.len(), 1, "{walls:?}");
         assert_eq!(walls[0].0, 0);
         assert!((walls[0].1[0] - 2.55).abs() < 1e-12);
+    }
+
+    /// A kernel whose only body is the points `.1` holds (world coordinates), met by rays to 1e-6 mm
+    /// where it is thicker and wider than 0.05 mm, out to `.2` such steps; a ray along `.3` misses
+    /// every face.
+    struct Solid<F: Fn([f64; 3]) -> bool>(crate::geom::StubBackend, F, u32, [f64; 3]);
+
+    impl<F: Fn([f64; 3]) -> bool> GeometryBackend for Solid<F> {
+        fn ray_hits(&mut self, _: Handle, rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {
+            const STEP: f64 = 0.05;
+            let at = |r: &[f64; 6], t: f64| (self.1)(std::array::from_fn(|i| r[i] + t * r[i + 3]));
+            let hits = rays.iter().map(|r| {
+                let mut out = Vec::new();
+                if (0..3).map(|i| r[i + 3] * self.3[i]).sum::<f64>() > 0.9 {
+                    return out;
+                }
+                let mut last = at(r, 0.0);
+                for k in 1..=self.2 {
+                    let (mut lo, mut hi) = (f64::from(k - 1) * STEP, f64::from(k) * STEP);
+                    let now = at(r, hi);
+                    if now != last {
+                        while hi - lo > 1e-6 {
+                            let mid = 0.5 * (lo + hi);
+                            if at(r, mid) == last {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        out.push(0.5 * (lo + hi));
+                    }
+                    last = now;
+                }
+                out
+            });
+            Ok(hits.collect())
+        }
+        fn solids_of(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
+            Ok(vec![h])
+        }
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.0.cylinder(d, h)
+        }
+        fn cone(&mut self, d0: f64, d1: f64, h: f64) -> GeometryResult<Handle> {
+            self.0.cone(d0, d1, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.0.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.0.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.0.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
+            self.0.translate(h, x, y, z)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.0.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.0.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.0.common_volume(a, b)
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.0.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<f64> {
+            self.0.bounding_extent(h, x, y, z)
+        }
+        fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
+            self.0.write_step(h, path)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.0.write_stl(h, p, d)
+        }
+    }
+
+    /// A round tenon of radius 2 mm about the frame's origin.
+    fn tenon() -> Witness {
+        let spokes = directions().into_iter().map(|d| (d, 1.999)).collect();
+        Witness {
+            guide: 0,
+            dz: 0.0,
+            centre: [0.0, 0.0],
+            spokes: Rc::new(spokes),
+        }
+    }
+
+    /// The straight path along +X from 0 to 100, and a coordinate `x` on it as the joint counts.
+    fn straight() -> PathRailSpec {
+        through(
+            (0..=4).map(|i| (25.0 * f64::from(i), 0.0, 0.0)),
+            PathUp::Fixed((0.0, 0.0, 1.0)),
+        )
+    }
+
+    /// Follows [`tenon`] from x = 10 to 30 mm of [`straight`] through the body `solid(x, side,
+    /// up)`; a search captures it wherever the walls there do, or `blindly` everywhere. `misses`:
+    /// the kernel sees no face along the path.
+    fn through_body(
+        solid: impl Fn(f64, f64, f64) -> bool,
+        (blindly, misses): (bool, bool),
+    ) -> Result<(), Lost> {
+        let rail = straight();
+        let way = way(&rail);
+        let back = way.base.inverse();
+        let body = |p| {
+            let q = back.apply(p);
+            solid(q[0], q[1], q[2])
+        };
+        let along = if misses { 1.0 } else { 0.0 };
+        let along = way.base.apply_dir([along, 0.0, 0.0]);
+        let mut kernel = Solid(crate::geom::StubBackend::new(), body, 600, along);
+        let handles = [Some(kernel.box3(1.0, 1.0, 1.0).unwrap())];
+        let (w, dirs) = (tenon(), directions());
+        let stretch = Stretch {
+            from: 10.0 - rail.home,
+            to: 30.0 - rail.home,
+            by: vec![w.clone()],
+            searched: false,
+        };
+        follow(
+            &way,
+            &mut kernel,
+            &handles,
+            &mut Fans::new(),
+            vec![stretch],
+            &mut |kernel, fans, wanted: &[Wanted]| {
+                let us: Vec<(&Witness, f64)> = wanted.iter().map(|v| (&w, v.u)).collect();
+                read_fans(&way, kernel, &handles, fans, &dirs, &us).unwrap();
+                us.iter()
+                    .map(|(w, u)| {
+                        let fan = fans[&w.at(*u)].as_ref();
+                        let holds = fan.is_some_and(|f| f.captures(&w.spokes, &dirs));
+                        Some(vec![(*w).clone(); usize::from(holds || blindly)])
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    /// A 14 x 8 mm guide with a 4.5 mm bore under a 3.4 mm neck.
+    fn keyhole(side: f64, up: f64) -> bool {
+        let bore = side.hypot(up) < 2.25;
+        let neck = side.abs() < 1.7 && up > 0.0;
+        side.abs() < 7.0 && up.abs() < 4.0 && !bore && !neck
+    }
+
+    // Value: protects=an opening on the way is never taken for wall: not where plugs stand in the
+    // bore in it (seen from inside one, the open side is behind one face too), not where the
+    // kernel misses its faces along the path, and not because a search claims the carriage
+    // captured there; fails_when=the centre is taken to be outside the guide unasked, a strand is
+    // judged by its ray alone, or a stretch passes on its search alone; why_new=review of issue
+    // #43 (an imported guide with one long spline face at its neck passed); seam=none;
+    // no_claim=an opening shorter than 1 mm whose faces the kernel misses
+    #[test]
+    fn an_opening_is_no_wall_whatever_the_kernel_sees_of_it() {
+        for misses in [false, true] {
+            let whole = through_body(|_, s, u| keyhole(s, u), (false, misses));
+            assert_eq!(whole, Ok(()), "{misses}");
+        }
+        // The roof gone from 15.6 to 17.4 mm (within one strand), and that with two plugs in the
+        // bore, clear of the walls: just where the open side is looked at from.
+        let open = |x: f64, s: f64, u: f64| keyhole(s, u) && !(u > 0.0 && x > 15.6 && x < 17.4);
+        let plugs = |x: f64, s: f64, u: f64| {
+            let in_one = (x - 16.05).abs() < 0.06 || (x - 16.95).abs() < 0.06;
+            open(x, s, u) || in_one && s.abs() < 1.5 && u.abs() < 1.5
+        };
+        for how in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(through_body(open, how).is_err(), "{how:?}");
+            assert!(through_body(plugs, how).is_err(), "{how:?}, plugs");
+        }
+        // (The search that sees nothing there says where.)
+        let Err(Lost::At { u, measured }) = through_body(open, (false, false)) else {
+            panic!("not lost at a station");
+        };
+        let x = u + straight().home;
+        assert!(measured && (15.6..=17.4).contains(&x), "x = {x}");
+    }
+
+    // Value: protects=what the kernel cannot answer, and what takes too long, is never shown;
+    // fails_when=an error or a spent budget ends the search as if nothing were left open;
+    // why_new=review of issue #43; seam=none; no_claim=how long it takes
+    #[test]
+    fn what_is_not_answered_or_not_settled_is_never_shown() {
+        let rail = straight();
+        let way = way(&rail);
+        let stretches = |n: usize| -> Vec<Stretch> {
+            let from = |k: usize| 20.0 * k as f64 - rail.home;
+            (0..n)
+                .map(|k| Stretch {
+                    from: from(k),
+                    to: from(k + 1),
+                    by: vec![tenon()],
+                    searched: false,
+                })
+                .collect()
+        };
+        let always = |wanted: &[Wanted]| vec![Some(vec![tenon()]); wanted.len()];
+        // A kernel without rays.
+        let mut stub = crate::geom::StubBackend::new();
+        let handles = [Some(stub.box3(1.0, 1.0, 1.0).unwrap())];
+        let got = follow(
+            &way,
+            &mut stub,
+            &handles,
+            &mut Fans::new(),
+            stretches(1),
+            &mut |_, _, wanted: &[Wanted]| always(wanted),
+        );
+        assert_eq!(got, Err(Lost::Unmeasured));
+        // Solid all through (no fan has a wall), the search claims a hold everywhere:
+        // one stretch is halved to the shortest, four take too many.
+        let mut fog = Solid(
+            crate::geom::StubBackend::new(),
+            |_: [f64; 3]| true,
+            1,
+            [0.0; 3],
+        );
+        for (n, want) in [(1, false), (4, true)] {
+            let got = follow(
+                &way,
+                &mut fog,
+                &handles,
+                &mut Fans::new(),
+                stretches(n),
+                &mut |_, _, wanted: &[Wanted]| always(wanted),
+            );
+            match got {
+                Err(Lost::Between { from, to }) => assert!(!want && to - from <= SHORTEST_MM),
+                Err(Lost::TooMany) => assert!(want),
+                other => panic!("{n}: {other:?}"),
+            }
+        }
+        // A search that cannot tell.
+        let got = follow(
+            &way,
+            &mut fog,
+            &handles,
+            &mut Fans::new(),
+            stretches(1),
+            &mut |_, _, wanted: &[Wanted]| vec![None; wanted.len()],
+        );
+        assert!(
+            matches!(
+                got,
+                Err(Lost::At {
+                    measured: false,
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
     }
 }

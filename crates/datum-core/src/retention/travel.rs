@@ -46,7 +46,9 @@ use std::rc::Rc;
 use super::follow::{
     directions, follow, read_fans, Fan, Fans, Lost, Stretch, Wanted, Way, Witness,
 };
-use super::{crossings, scale2, Probe, GROOVE_CENTRE_DEPTH_MM, GROOVE_MARGIN_MM, GROOVE_RAYS};
+use super::{
+    crossings, material_hits, scale2, Probe, GROOVE_CENTRE_DEPTH_MM, GROOVE_MARGIN_MM, GROOVE_RAYS,
+};
 use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim, SolveResult, Transform};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
@@ -727,12 +729,12 @@ impl Capture<'_> {
                 }
             }
             Err(lost) => {
-                let at = match *lost {
-                    Lost::At { u, .. } => Some(u),
-                    Lost::Between { from, .. } => Some(from),
-                    Lost::TooMany | Lost::Unmeasured => None,
+                // (Filed under the stretch it lies in; one that names no place is asked again.)
+                let hit = |e: &&(f64, f64)| match *lost {
+                    Lost::At { u, .. } => e.0 < u && u < e.1,
+                    Lost::Between { from, to } => e.0 <= from && to <= e.1,
+                    Lost::TooMany | Lost::Unmeasured => false,
                 };
-                let hit = |e: &&(f64, f64)| at.is_none_or(|u| e.0 <= u && u <= e.1);
                 if let Some(&e) = ends.iter().find(hit) {
                     shared.followed.insert(key(e), result.clone());
                 }
@@ -1040,9 +1042,11 @@ fn capture_batched(
         let z = wb.z_axis();
         let reach = 1000.0;
         let from: [f64; 3] = std::array::from_fn(|i| wb.trans[i] - z[i] * reach);
-        let along = backend
-            .ray_hits(carriage, &[[from[0], from[1], from[2], z[0], z[1], z[2]]])
-            .ok()?;
+        let along = material_hits(
+            backend,
+            carriage,
+            &[[from[0], from[1], from[2], z[0], z[1], z[2]]],
+        )?;
         let mut offsets = vec![0.0_f64];
         let mut ends: Vec<f64> = Vec::new();
         if let Some(hits) = along.first() {
@@ -1141,11 +1145,11 @@ fn capture_sections(
     let mut carriage_seeds: Vec<Option<Vec<Vec<f64>>>> = Vec::with_capacity(secs.len());
     for sec in secs {
         carriage_seeds.push(match sec {
-            Some(sec) => Some(
-                backend
-                    .ray_hits(sec.carriage, &sec.fan([0.0, 0.0], dirs))
-                    .ok()?,
-            ),
+            Some(sec) => Some(material_hits(
+                backend,
+                sec.carriage,
+                &sec.fan([0.0, 0.0], dirs),
+            )?),
             None => None,
         });
     }
@@ -1154,7 +1158,7 @@ fn capture_sections(
         .flatten()
         .flat_map(|sec| sec.fan([0.0, 0.0], dirs))
         .collect();
-    let guide_seed_hits = backend.ray_hits(guide, &seed_rays).ok()?;
+    let guide_seed_hits = material_hits(backend, guide, &seed_rays)?;
     if guide_seed_hits.len() != seed_rays.len() {
         return None;
     }
@@ -1226,7 +1230,7 @@ fn capture_sections(
         let mut chords: Vec<(f64, [f64; 2])> = Vec::new();
         if !from.is_empty() {
             let rays: Vec<[f64; 6]> = from.iter().flat_map(|&g| sec.fan(g, dirs)).collect();
-            let hits = backend.ray_hits(sec.carriage, &rays).ok()?;
+            let hits = material_hits(backend, sec.carriage, &rays)?;
             for (n, h) in hits.chunks(GROOVE_RAYS).enumerate() {
                 for (k, hk) in h.iter().enumerate() {
                     let c = crossings(hk);
@@ -1274,7 +1278,7 @@ fn capture_sections(
     let guide_hits = if fan_rays.is_empty() {
         Vec::new()
     } else {
-        backend.ray_hits(guide, &fan_rays).ok()?
+        material_hits(backend, guide, &fan_rays)?
     };
     if guide_hits.len() != fan_rays.len() {
         return None;
@@ -1295,7 +1299,7 @@ fn capture_sections(
         let carriage_hits = if rays.is_empty() {
             Vec::new()
         } else {
-            backend.ray_hits(sec.carriage, &rays).ok()?
+            material_hits(backend, sec.carriage, &rays)?
         };
         if carriage_hits.len() != rays.len() {
             return None;

@@ -23,6 +23,14 @@ fn claims(src: &str) -> [(Status, String); 2] {
     found.try_into().expect("a claim at either end")
 }
 
+/// [`claims`] of every case's design, all at once.
+fn each<C: Sync>(cases: &[C], src: impl Fn(&C) -> String + Sync) -> Vec<[(Status, String); 2]> {
+    std::thread::scope(|s| {
+        let runs: Vec<_> = cases.iter().map(|c| s.spawn(|| claims(&src(c)))).collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    })
+}
+
 /// The arc length a verdict says the capture is not shown at.
 fn lost_at(detail: &str) -> f64 {
     let (_, at) = detail
@@ -80,7 +88,7 @@ fn an_opening_between_two_stations_lets_the_carriage_out() {
     // stations; fails_when=an opening the carriage fits through between two of them (at 40 and
     // 60 mm) reads "captured in its guide on the way"; why_new=issue #43; seam=none;
     // no_claim=a carriage that leaves its path in a wider groove
-    for (what, cuts, pins, open) in [
+    let cases = [
         // (Both pins are free for s = 47 .. 53, ... 49.9 .. 50.1, 43.95 .. 44.05 only.)
         ("wide", roof(43.5, 13.0), TWO, (47.0, 53.0)),
         ("barely", roof(46.4, 7.2), TWO, (49.9, 50.1)),
@@ -92,8 +100,10 @@ fn an_opening_between_two_stations_lets_the_carriage_out() {
             TWO,
             (48.0, 52.0),
         ),
-    ] {
-        for (status, detail) in claims(&guide(&cuts, pins)) {
+    ];
+    let got = each(&cases, |(_, cuts, pins, _)| guide(cuts, pins));
+    for ((what, _, _, open), got) in cases.iter().zip(got) {
+        for (status, detail) in got {
             assert_eq!(status, Indeterminate, "{what}: {detail}");
             let at = lost_at(&detail);
             // (Where the pins' middles are out: a little more than where they are whole.)
@@ -116,7 +126,7 @@ fn an_opening_the_carriage_bridges_does_no_harm() {
         format!("move(rotate(cylinder({d}mm, 10mm, datum_z()), 1, 0, 0, -90deg), 50mm, 0mm, 0mm)")
     };
     let slit = "move(box(0.02mm, 20mm, 20mm), 47.3mm, -10mm, -3mm)";
-    for (what, cuts, pins) in [
+    let cases = [
         ("no opening", String::new(), TWO),
         ("no opening, one tenon", String::new(), ONE),
         ("one pin at a time", roof(47.5, 5.0), TWO),
@@ -137,8 +147,10 @@ fn an_opening_the_carriage_bridges_does_no_harm() {
                 .to_string(),
             TWO,
         ),
-    ] {
-        for (status, detail) in claims(&guide(&cuts, pins)) {
+    ];
+    let got = each(&cases, |(_, cuts, pins)| guide(cuts, pins));
+    for ((what, ..), got) in cases.iter().zip(got) {
+        for (status, detail) in got {
             assert_eq!(status, Pass, "{what}: {detail}");
             assert!(
                 detail.contains("captured in its guide on the way")
@@ -207,17 +219,10 @@ fn the_walls_are_followed_round_a_bend() {
             -0.5 * len
         )
     };
-    let run = |cuts: &str| claims(&LOOP.replace(" CUTS", cuts));
-    let (whole, bridged, out) = std::thread::scope(|s| {
-        let whole = s.spawn(|| run(""));
-        let bridged = s.spawn(|| run(&open(5.0)));
-        let out = s.spawn(|| run(&open(8.0)));
-        (
-            whole.join().unwrap(),
-            bridged.join().unwrap(),
-            out.join().unwrap(),
-        )
-    });
+    let cuts = [String::new(), open(5.0), open(8.0)];
+    let [whole, bridged, out] = each(&cuts, |c| LOOP.replace(" CUTS", c))
+        .try_into()
+        .unwrap();
     for (status, detail) in whole.into_iter().chain(bridged) {
         assert_eq!(status, Pass, "{detail}");
         assert!(
@@ -278,5 +283,61 @@ fn a_split_guide_is_followed_on_either_side_of_its_joint() {
         assert_eq!(status, Indeterminate, "{detail}");
         let at = lost_at(&detail);
         assert!((54.0..=56.5).contains(&at), "s = {at}");
+    }
+}
+
+#[test]
+fn an_imported_track_of_two_solids_reads_as_the_material_it_is() {
+    // Value: protects=a track of several solids (a STEP file's) captures by its material: where
+    // they overlap it is one wall, and an opening through both is an opening; fails_when=the faces
+    // of all its solids are counted together along a ray; why_new=review of issue #43; seam=none;
+    // no_claim=the straight `rail`'s groove
+    let dir = tempfile::tempdir().unwrap();
+    let run = |cuts: &str| {
+        // The guide in two solids that overlap from x = 40 to 60 mm, the second one wider and
+        // deeper: a ray out through both meets three faces.
+        let whole = guide(cuts, TWO);
+        let line = whole
+            .lines()
+            .find(|l| l.contains("let track = "))
+            .expect("the track");
+        let halves = line
+            .replace("let track = fuse(cut(body, ", "let hollow = ")
+            .replace(")), walls);", ");");
+        assert!(halves.contains("let hollow = fuse("), "{halves}");
+        let made = whole.replace(
+            line,
+            &format!(
+                "{halves}
+    let left = fuse(cut(move(box(60mm, 14mm, 8mm), 0mm, -7mm, -4mm), hollow), move(box(2mm, 14mm, 8mm), 0mm, -7mm, 4mm));
+    let right = fuse(cut(move(box(60mm, 20mm, 10mm), 40mm, -10mm, -6mm), hollow), move(box(2mm, 14mm, 8mm), 98mm, -7mm, 4mm));
+    emit union(left, right);
+}}
+fn unused() {{"
+            ),
+        );
+        let made = &made[..made.find("fn unused()").unwrap()];
+        let design = datum_core::pipeline::compile(made);
+        let design = design
+            .design
+            .unwrap_or_else(|| panic!("{made}\n{:?}", design.diagnostics));
+        let mut kernel = OcctBackend::new();
+        let body = datum_core::geom::lower(&design, &mut kernel).unwrap();
+        let file = dir.path().join(format!("track{}.step", cuts.len()));
+        datum_core::geom::GeometryBackend::write_step(&mut kernel, body, &file).unwrap();
+        format!(
+            "import_geometry track {file:?};\n{}",
+            whole.replace(line, "")
+        )
+    };
+    let cases = [
+        ("whole", run(""), Pass),
+        ("an opening", run(&roof(43.5, 13.0)), Indeterminate),
+    ];
+    let got = each(&cases, |(_, src, _)| src.clone());
+    for ((what, _, want), got) in cases.iter().zip(got) {
+        for (status, detail) in got {
+            assert_eq!(status, *want, "{what}: {detail}");
+        }
     }
 }

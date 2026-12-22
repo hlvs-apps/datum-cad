@@ -1948,6 +1948,54 @@ fn crossings(hits: &[f64]) -> Vec<f64> {
     t
 }
 
+/// Where each of `rays` enters and leaves the MATERIAL of `h` (as [`crossings`]; an odd number:
+/// it starts inside), `None` when the kernel cannot answer. A body of several solids (a `union`) is
+/// asked solid by solid and their stretches joined: solids that overlap or share a face make the
+/// faces along a ray no guide to what is inside.
+fn material_hits(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    rays: &[[f64; 6]],
+) -> Option<Vec<Vec<f64>>> {
+    let mark = backend.arena_mark();
+    let solids = backend.solids_of(h).unwrap_or_else(|_| vec![h]);
+    let out = if solids.len() < 2 {
+        let hits = backend.ray_hits(h, rays).ok();
+        hits.map(|hits| hits.iter().map(|h| crossings(h)).collect())
+    } else {
+        let each: Option<Vec<Vec<Vec<f64>>>> = solids
+            .iter()
+            .map(|&s| {
+                backend
+                    .ray_hits(s, rays)
+                    .ok()
+                    .filter(|v| v.len() == rays.len())
+            })
+            .collect();
+        each.map(|each| {
+            let of = |n: usize| joined(each.iter().map(|hits| crossings(&hits[n])));
+            (0..rays.len()).map(of).collect()
+        })
+    };
+    let _ = backend.arena_truncate(mark);
+    out
+}
+
+/// The crossings of a ray with several solids together, from its crossings with each.
+fn joined(each: impl Iterator<Item = Vec<f64>>) -> Vec<f64> {
+    let mut spans = Vec::new();
+    let mut inside = false;
+    for mut c in each {
+        if c.len() % 2 == 1 {
+            inside = true;
+            c.insert(0, 0.0);
+        }
+        spans.extend(c.as_chunks::<2>().0.iter().map(|s| (s[0], s[1])));
+    }
+    let ends = merge_spans(spans).into_iter().flat_map(|(a, b)| [a, b]);
+    ends.skip(usize::from(inside)).collect()
+}
+
 fn scale2(d: [f64; 2], s: f64) -> [f64; 2] {
     [d[0] * s, d[1] * s]
 }
@@ -3328,6 +3376,31 @@ mod tests {
         loose.loose[0].reason = LooseReason::PendingRetention;
         apply_retention(&mut loose, &lift);
         assert_eq!(loose.loose[0].reason, LooseReason::Unretained);
+    }
+
+    // Value: protects=a ray through overlapping, touching or nested solids of one body reads their
+    // material once, whatever faces they share; fails_when=the crossings of all of them are
+    // counted together (two rings with one inner face read as material inside the ring);
+    // why_new=review of issue #43; seam=none; no_claim=the straight `rail`'s groove
+    #[test]
+    fn a_ray_through_several_solids_reads_their_material_once() {
+        for (each, want) in [
+            // (Apart, overlapping, sharing the first face, touching, nested.)
+            (
+                vec![vec![1.0, 2.0], vec![3.0, 4.0]],
+                vec![1.0, 2.0, 3.0, 4.0],
+            ),
+            (vec![vec![1.0, 3.0], vec![2.0, 4.0]], vec![1.0, 4.0]),
+            (vec![vec![1.0, 2.0], vec![1.0, 3.0]], vec![1.0, 3.0]),
+            (vec![vec![1.0, 2.0], vec![2.0, 3.0]], vec![1.0, 3.0]),
+            (vec![vec![1.0, 9.0], vec![2.0, 3.0]], vec![1.0, 9.0]),
+            // (Starting inside one, both, none that it meets.)
+            (vec![vec![2.0], vec![1.0, 3.0]], vec![3.0]),
+            (vec![vec![2.0, 5.0, 6.0], vec![4.0]], vec![4.0, 5.0, 6.0]),
+            (vec![vec![], vec![]], vec![]),
+        ] {
+            assert_eq!(joined(each.clone().into_iter()), want, "{each:?}");
+        }
     }
 
     #[test]
