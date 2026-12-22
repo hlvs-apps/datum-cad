@@ -3468,7 +3468,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   path show that the guide goes on where the walls must be, within a drift bounded by the path's own
   turning. An opening the carriage fits through is INDETERMINATE wherever it lies, and the report
   names an `s` inside it; one it bridges (a screw hole, a gap one of its two pins has passed) does no
-  harm. Openings within about 0.5 mm of what the carriage bridges may read INDETERMINATE too. What
+  harm. Openings within about 0.5 mm of what the carriage bridges may read INDETERMINATE too, and one
+  shorter than 1 mm along the path can stay unseen in a guide whose walls are long spline faces. What
   is shown is the capture of a carriage ON its path: in a groove that widens into a second one
   beside it (a siding), nothing is said of a carriage that has left the path for the other.
   Where the carriage holds without its track (it is fixed to the base and the TRACK travels over it),

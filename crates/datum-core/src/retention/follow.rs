@@ -73,15 +73,20 @@ const SHORTEST_MM: f64 = 0.05;
 /// halving may never meet an opening narrower than itself (a slit across the guide, which the
 /// next pin bridges).
 const SEARCHED_MM: f64 = 1.0;
-/// The most stretches one capture may take, and the most exact rays between its stations.
-const MAX_STRETCHES: usize = 1024;
-const MAX_RAYS: usize = 500_000;
+/// The most stretches one capture may take, and the most exact rays between its stations: along the
+/// strands, in the fans and in the searches.
+const MAX_STRETCHES: usize = 2048;
+pub(super) const MAX_RAYS: usize = 500_000;
+/// The most coordinates searched before the rays are counted again.
+const SEARCHED_AT_ONCE: usize = 16;
 /// The most parts the faces on its way may cut a strand in, and how far apart (mm) the points are
 /// at most that each part is looked at in. One would do if the ray met every face; along a face of
 /// many spline spans the kernel can miss both sides of an opening. One it steps over is then
 /// shorter than this, and no carriage whose tenon is as long as this leaves through it.
 const MOST_PARTS: usize = 16;
 const POINTS_MM: f64 = 1.0;
+/// Two faces this close (mm) are met at one place.
+const SAME_MM: f64 = 1e-6;
 /// The most centres tried on one stretch.
 const MAX_WITNESSES: usize = 8;
 /// A chain is first tried with every such-and-such wall only: a strand costs two exact rays.
@@ -101,7 +106,7 @@ pub(super) fn directions() -> Vec<[f64; 2]> {
 #[derive(Debug)]
 pub(super) struct Fan {
     /// Per direction the guide's first stretch of material `[from, to]` (mm from the centre);
-    /// `None` where there is none or the crossings do not pair up.
+    /// `None` where there is none, the crossings do not pair up or the ray cannot be read.
     walls: Vec<Option<[f64; 2]>>,
 }
 
@@ -109,12 +114,12 @@ impl Fan {
     /// `hits` is one ray per direction; `None` when the centre is not shown outside the guide: at
     /// least 7/8 of the rays must cross it an even number of times (one that grazes an edge may
     /// count a touch).
-    pub(super) fn read(hits: &[Vec<f64>]) -> Option<Fan> {
+    pub(super) fn read(hits: &[Option<Vec<f64>>]) -> Option<Fan> {
         let mut outside = 0;
         let walls = hits
             .iter()
             .map(|h| {
-                let c = crossings(h);
+                let c = h.as_ref()?;
                 if !c.len().is_multiple_of(2) {
                     return None;
                 }
@@ -437,6 +442,32 @@ pub(super) enum Lost {
     Unmeasured,
 }
 
+impl Lost {
+    /// Whether it was lost between the coordinates of `stretch` (what names no place: nowhere).
+    pub(super) fn lies_in(&self, stretch: (f64, f64)) -> bool {
+        match *self {
+            Lost::At { u, .. } => stretch.0 < u && u < stretch.1,
+            Lost::Between { from, to } => stretch.0 <= from && to <= stretch.1,
+            Lost::TooMany | Lost::Unmeasured => false,
+        }
+    }
+}
+
+/// The exact rays cast, and the most there may be.
+struct Purse {
+    spent: usize,
+    most: usize,
+}
+
+impl Purse {
+    /// Whether `more` may still be cast.
+    fn holds(&self, more: usize) -> Result<(), Lost> {
+        (self.spent + more <= self.most)
+            .then_some(())
+            .ok_or(Lost::TooMany)
+    }
+}
+
 /// A stretch of the way still to be shown, and what captures the carriage at its ends.
 pub(super) struct Stretch {
     pub from: f64,
@@ -459,14 +490,16 @@ pub(super) type Fans = BTreeMap<([u64; 4], u64), Option<Rc<Fan>>>;
 
 /// Shows the carriage captured at every coordinate of `stretches` (each with the witnesses of its
 /// ends), or says where not. `find` searches each of the coordinates given it for witnesses: none
-/// where nothing captures the carriage, `None` where that cannot be told.
+/// where nothing captures the carriage, `None` where that cannot be told; it counts the exact rays
+/// it casts. `most`: how many there may be in all ([`MAX_RAYS`]).
 pub(super) fn follow<B: GeometryBackend>(
     way: &Way,
     backend: &mut B,
     handles: &[Option<Handle>],
     fans: &mut Fans,
     stretches: Vec<Stretch>,
-    find: &mut impl FnMut(&mut B, &mut Fans, &[Wanted]) -> Vec<Option<Vec<Witness>>>,
+    most: usize,
+    find: &mut impl FnMut(&mut B, &mut Fans, &[Wanted], &mut usize) -> Vec<Option<Vec<Witness>>>,
 ) -> Result<(), Lost> {
     let dirs = directions();
     let mut open: Vec<Stretch> = stretches
@@ -478,7 +511,7 @@ pub(super) fn follow<B: GeometryBackend>(
         })
         .collect();
     let mut count = open.len();
-    let mut rays = 0;
+    let mut purse = Purse { spent: 0, most };
     while !open.is_empty() {
         // What no witness has shown yet, by stretch.
         let mut left: Vec<Vec<(f64, f64)>> = open.iter().map(|s| vec![(s.from, s.to)]).collect();
@@ -490,7 +523,7 @@ pub(super) fn follow<B: GeometryBackend>(
             if asked.is_empty() {
                 continue;
             }
-            let jobs: Vec<(&Witness, (f64, f64))> = asked
+            let jobs: Vec<Job> = asked
                 .iter()
                 .map(|&(i, ends)| (&open[i].by[n], ends))
                 .collect();
@@ -501,7 +534,7 @@ pub(super) fn follow<B: GeometryBackend>(
                 fans,
                 &dirs,
                 (&jobs, depth),
-                &mut rays,
+                &mut purse,
             )?;
             left.iter_mut().zip(&open).for_each(|(l, s)| {
                 if s.by.len() > n {
@@ -532,11 +565,11 @@ pub(super) fn follow<B: GeometryBackend>(
                 every: to - from <= SEARCHED_MM && !open[i].searched,
             })
             .collect();
-        let found = if mids.is_empty() {
-            Vec::new()
-        } else {
-            find(backend, fans, &mids)
-        };
+        let mut found = Vec::with_capacity(mids.len());
+        for some in mids.chunks(SEARCHED_AT_ONCE) {
+            found.extend(find(backend, fans, some, &mut purse.spent));
+            purse.holds(0)?;
+        }
         let mut next = Vec::with_capacity(2 * halves.len());
         for (((i, from, to), Wanted { u, every }), found) in halves.into_iter().zip(mids).zip(found)
         {
@@ -573,23 +606,27 @@ fn distinct(by: Vec<Witness>) -> Vec<Witness> {
     out
 }
 
+/// A stretch to be shown with one witness.
+type Job<'a> = (&'a Witness, (f64, f64));
+
 /// What is NOT shown of each job's stretch by its witness, the walls followed at the `depth`-th of
-/// the depths that close ([`plan`]). `rays` counts the exact rays.
+/// the depths that close ([`plan`]). `purse` counts the exact rays.
 fn show(
     way: &Way,
     backend: &mut impl GeometryBackend,
     handles: &[Option<Handle>],
     fans: &mut Fans,
     dirs: &[[f64; 2]],
-    (jobs, depth): (&[(&Witness, (f64, f64))], usize),
-    rays: &mut usize,
+    (jobs, depth): (&[Job], usize),
+    purse: &mut Purse,
 ) -> Result<Vec<Vec<(f64, f64)>>, Lost> {
     let wanted: Vec<(&Witness, f64)> = jobs
         .iter()
         .flat_map(|&(w, (a, b))| [(w, a), (w, b)])
         .collect();
-    let read = read_fans(way, backend, handles, fans, dirs, &wanted);
-    *rays += read.ok_or(Lost::Unmeasured)?;
+    purse.holds(wanted.len() * dirs.len())?;
+    let spent = &mut purse.spent;
+    read_fans(way, backend, handles, fans, dirs, &wanted, spent).ok_or(Lost::Unmeasured)?;
     let plans: Vec<Option<Plan>> = jobs
         .iter()
         .map(|&(w, (a, b))| {
@@ -620,7 +657,7 @@ fn show(
             })
             .collect();
         let strands = strands.ok_or(Lost::Unmeasured)?;
-        let whole = whole(way, backend, handles, &strands, rays)?;
+        let whole = whole(way, backend, handles, &strands, purse)?;
         for ((i, c, k, at), whole) in asked.into_iter().zip(whole) {
             if whole {
                 held[i][c].push((k, at));
@@ -720,6 +757,13 @@ fn towards(a: [f64; 3], b: [f64; 3]) -> Option<([f64; 3], f64)> {
     (len > 1e-6).then(|| (d.map(|v| v / len), len))
 }
 
+/// A look from a section's centre at a point of a strand, `len` along the ray.
+struct Look {
+    strand: usize,
+    ray: [f64; 6],
+    len: f64,
+}
+
 /// Whether each `(guide, strand)` runs in the guide's material all along. The faces it meets on
 /// the way cut it in parts that are each inside or outside as a whole, so one point of every part
 /// must be inside (a hit that is none only cuts it once more), and as the ray may miss a face, one
@@ -732,60 +776,75 @@ fn whole(
     backend: &mut impl GeometryBackend,
     handles: &[Option<Handle>],
     strands: &[(usize, Strand)],
-    rays: &mut usize,
+    purse: &mut Purse,
 ) -> Result<Vec<bool>, Lost> {
-    let mut spend = |n: usize| {
-        *rays += n;
-        (*rays <= MAX_RAYS).then_some(()).ok_or(Lost::TooMany)
-    };
-    spend(strands.len())?;
+    purse.holds(strands.len())?;
+    // (Every face of every solid of the guide: where two of them meet it is only cut once more.)
+    purse.spent += strands.len();
     let hits = by_guide(handles, strands, |guide, mine| {
         let rays: Vec<[f64; 6]> = mine.iter().map(|s| s.ray).collect();
-        material_hits(backend, guide, &rays)
+        backend.ray_hits(guide, &rays).ok()
     })
     .ok_or(Lost::Unmeasured)?;
-    // The points of each part, seen from the centre: the strand it is of, the ray, how far.
-    let mut parts: Vec<(usize, (usize, [f64; 6], f64))> = Vec::with_capacity(strands.len());
+    // The points each part is looked at in: which strand's, how far along it.
     let mut whole = vec![true; strands.len()];
-    for (n, ((guide, s), h)) in strands.iter().zip(&hits).enumerate() {
+    let mut points: Vec<(usize, f64)> = Vec::with_capacity(strands.len());
+    for (n, ((_, s), h)) in strands.iter().zip(&hits).enumerate() {
         let mut at = vec![0.0];
-        at.extend(h.iter().copied().filter(|t| *t < s.len));
+        at.extend(crossings(h).into_iter().filter(|t| *t < s.len));
         at.push(s.len);
+        at.dedup_by(|b, a| *b - *a <= SAME_MM);
         if at.len() > MOST_PARTS + 1 {
             whole[n] = false;
             continue;
         }
-        let points = at.windows(2).flat_map(|w| {
-            let n = ((w[1] - w[0]) / POINTS_MM).ceil().max(1.0);
-            (0..n as usize).map(move |k| w[0] + (w[1] - w[0]) * (k as f64 + 0.5) / n)
-        });
-        for t in points {
-            let x: [f64; 3] = std::array::from_fn(|i| s.ray[i] + t * s.ray[i + 3]);
-            let frame = way.section_of(x, s.centre[2], s.chord);
-            let o = frame.ok_or(Lost::Unmeasured)?.apply(s.centre);
-            let (d, len) = towards(o, x).ok_or(Lost::Unmeasured)?;
-            parts.push((*guide, (n, [o[0], o[1], o[2], d[0], d[1], d[2]], len)));
+        for w in at.windows(2) {
+            let parts = ((w[1] - w[0]) / POINTS_MM).ceil().max(1.0);
+            points.extend((0..parts as usize).map(|k| {
+                let t = w[0] + (w[1] - w[0]) * (k as f64 + 0.5) / parts;
+                (n, t)
+            }));
         }
     }
-    spend(parts.len())?;
-    let inside = by_guide(handles, &parts, |guide, mine| {
-        let rays: Vec<[f64; 6]> = mine.iter().map(|p| p.1).collect();
-        let hits = material_hits(backend, guide, &rays)?;
-        let before = |h: &Vec<f64>, len: f64| h.iter().filter(|t| **t < len).count();
+    purse.holds(points.len())?;
+    // Each seen from the centre of its section.
+    let mut looks: Vec<(usize, Look)> = Vec::with_capacity(points.len());
+    for (n, t) in points {
+        let (guide, s) = &strands[n];
+        let x: [f64; 3] = std::array::from_fn(|i| s.ray[i] + t * s.ray[i + 3]);
+        let frame = way.section_of(x, s.centre[2], s.chord);
+        let o = frame.ok_or(Lost::Unmeasured)?.apply(s.centre);
+        let (d, len) = towards(o, x).ok_or(Lost::Unmeasured)?;
+        let ray = [o[0], o[1], o[2], d[0], d[1], d[2]];
+        looks.push((
+            *guide,
+            Look {
+                strand: n,
+                ray,
+                len,
+            },
+        ));
+    }
+    let spent = &mut purse.spent;
+    let inside = by_guide(handles, &looks, |guide, mine| {
+        let rays: Vec<[f64; 6]> = mine.iter().map(|l| l.ray).collect();
+        let hits = material_hits(backend, guide, &rays, spent)?;
+        let before = |h: &[f64], len: f64| h.iter().filter(|t| **t < len).count();
+        let behind = |h: &[f64], len: f64| h.len().is_multiple_of(2) && before(h, len) % 2 == 1;
         let seen = hits.iter().zip(mine);
         Some(
-            seen.map(|(h, p)| h.len().is_multiple_of(2) && before(h, p.2) % 2 == 1)
+            seen.map(|(h, l)| h.as_ref().is_some_and(|h| behind(h, l.len)))
                 .collect(),
         )
     })
     .ok_or(Lost::Unmeasured)?;
-    for ((_, (n, ..)), inside) in parts.into_iter().zip(inside) {
-        whole[n] &= inside;
+    for ((_, look), inside) in looks.into_iter().zip(inside) {
+        whole[look.strand] &= inside;
     }
     Ok(whole)
 }
 
-/// Reads the fans `wanted` that are not known yet; the number of rays that took.
+/// Reads the fans `wanted` that are not known yet.
 pub(super) fn read_fans(
     way: &Way,
     backend: &mut impl GeometryBackend,
@@ -793,7 +852,8 @@ pub(super) fn read_fans(
     fans: &mut Fans,
     dirs: &[[f64; 2]],
     wanted: &[(&Witness, f64)],
-) -> Option<usize> {
+    spent: &mut usize,
+) -> Option<()> {
     let mut todo: Vec<(usize, (&Witness, f64))> = Vec::new();
     for &(w, u) in wanted {
         let new =
@@ -820,14 +880,13 @@ pub(super) fn read_fans(
         .collect();
     let hits = by_guide(handles, &rays, |guide, mine| {
         let all: Vec<[f64; 6]> = mine.iter().flat_map(|r| r.iter().copied()).collect();
-        let hits = material_hits(backend, guide, &all)?;
+        let hits = material_hits(backend, guide, &all, spent)?;
         Some(hits.chunks(dirs.len()).map(<[_]>::to_vec).collect())
     })?;
-    let read = todo.len() * dirs.len();
     for ((_, (w, u)), h) in todo.into_iter().zip(hits) {
         fans.insert(w.at(u), Fan::read(&h).map(Rc::new));
     }
-    Some(read)
+    Some(())
 }
 
 /// Every job's answer from its guide member's body, one kernel batch per member (it prepares a
@@ -1176,10 +1235,11 @@ mod tests {
 
     /// Follows [`tenon`] from x = 10 to 30 mm of [`straight`] through the body `solid(x, side,
     /// up)`; a search captures it wherever the walls there do, or `blindly` everywhere. `misses`:
-    /// the kernel sees no face along the path.
+    /// the kernel sees no face along the path. `most`: the rays there may be.
     fn through_body(
         solid: impl Fn(f64, f64, f64) -> bool,
         (blindly, misses): (bool, bool),
+        most: usize,
     ) -> Result<(), Lost> {
         let rail = straight();
         let way = way(&rail);
@@ -1205,9 +1265,10 @@ mod tests {
             &handles,
             &mut Fans::new(),
             vec![stretch],
-            &mut |kernel, fans, wanted: &[Wanted]| {
+            most,
+            &mut |kernel, fans, wanted: &[Wanted], spent: &mut usize| {
                 let us: Vec<(&Witness, f64)> = wanted.iter().map(|v| (&w, v.u)).collect();
-                read_fans(&way, kernel, &handles, fans, &dirs, &us).unwrap();
+                read_fans(&way, kernel, &handles, fans, &dirs, &us, spent).unwrap();
                 us.iter()
                     .map(|(w, u)| {
                         let fan = fans[&w.at(*u)].as_ref();
@@ -1236,7 +1297,7 @@ mod tests {
     #[test]
     fn an_opening_is_no_wall_whatever_the_kernel_sees_of_it() {
         for misses in [false, true] {
-            let whole = through_body(|_, s, u| keyhole(s, u), (false, misses));
+            let whole = through_body(|_, s, u| keyhole(s, u), (false, misses), MAX_RAYS);
             assert_eq!(whole, Ok(()), "{misses}");
         }
         // The roof gone from 15.6 to 17.4 mm (within one strand), and that with two plugs in the
@@ -1247,11 +1308,14 @@ mod tests {
             open(x, s, u) || in_one && s.abs() < 1.5 && u.abs() < 1.5
         };
         for how in [(false, false), (true, false), (false, true), (true, true)] {
-            assert!(through_body(open, how).is_err(), "{how:?}");
-            assert!(through_body(plugs, how).is_err(), "{how:?}, plugs");
+            assert!(through_body(open, how, MAX_RAYS).is_err(), "{how:?}");
+            assert!(
+                through_body(plugs, how, MAX_RAYS).is_err(),
+                "{how:?}, plugs"
+            );
         }
         // (The search that sees nothing there says where.)
-        let Err(Lost::At { u, measured }) = through_body(open, (false, false)) else {
+        let Err(Lost::At { u, measured }) = through_body(open, (false, false), MAX_RAYS) else {
             panic!("not lost at a station");
         };
         let x = u + straight().home;
@@ -1286,7 +1350,8 @@ mod tests {
             &handles,
             &mut Fans::new(),
             stretches(1),
-            &mut |_, _, wanted: &[Wanted]| always(wanted),
+            MAX_RAYS,
+            &mut |_, _, wanted: &[Wanted], _: &mut usize| always(wanted),
         );
         assert_eq!(got, Err(Lost::Unmeasured));
         // Solid all through (no fan has a wall), the search claims a hold everywhere:
@@ -1304,7 +1369,8 @@ mod tests {
                 &handles,
                 &mut Fans::new(),
                 stretches(n),
-                &mut |_, _, wanted: &[Wanted]| always(wanted),
+                MAX_RAYS,
+                &mut |_, _, wanted: &[Wanted], _: &mut usize| always(wanted),
             );
             match got {
                 Err(Lost::Between { from, to }) => assert!(!want && to - from <= SHORTEST_MM),
@@ -1319,7 +1385,8 @@ mod tests {
             &handles,
             &mut Fans::new(),
             stretches(1),
-            &mut |_, _, wanted: &[Wanted]| vec![None; wanted.len()],
+            MAX_RAYS,
+            &mut |_, _, wanted: &[Wanted], _: &mut usize| vec![None; wanted.len()],
         );
         assert!(
             matches!(
@@ -1331,5 +1398,40 @@ mod tests {
             ),
             "{got:?}"
         );
+    }
+
+    // Value: protects=the exact rays are bounded in all, and a spent budget refuses; fails_when=
+    // the rays of the fans, the strands or the looks at them are not counted, or a sound guide
+    // passes unproven once they are spent; why_new=review of issue #43; seam=the budget is a
+    // parameter; no_claim=the searches' own rays (counted by the caller)
+    #[test]
+    fn a_spent_budget_refuses_a_sound_guide() {
+        let sound = |most| through_body(|_, s, u| keyhole(s, u), (false, false), most);
+        // (Two fans, 15 walls in 4 strands of 5 mm, each looked at from 6 points.)
+        for most in [0, 127, 150, 500] {
+            assert_eq!(sound(most), Err(Lost::TooMany), "{most}");
+        }
+        assert_eq!(sound(600), Ok(()));
+    }
+
+    // Value: protects=a failure is kept for the stretch it lies in, so the claim the other way is
+    // not refused for one that is not its own; fails_when=one at a stretch's end is filed under
+    // its neighbour, or one that names no place under any; why_new=review of issue #43;
+    // seam=none; no_claim=none
+    #[test]
+    fn a_failure_lies_in_its_own_stretch() {
+        let (before, own) = ((0.0, 25.0), (25.0, 50.0));
+        let at = |u| Lost::At { u, measured: true };
+        let between = |from, to| Lost::Between { from, to };
+        for (lost, want) in [
+            (at(37.5), true),
+            (between(25.0, 25.04), true),
+            (between(49.96, 50.0), true),
+            (Lost::TooMany, false),
+            (Lost::Unmeasured, false),
+        ] {
+            assert_eq!(lost.lies_in(own), want, "{lost:?}");
+            assert!(!lost.lies_in(before), "{lost:?}");
+        }
     }
 }

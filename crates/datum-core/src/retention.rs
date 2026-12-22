@@ -1949,39 +1949,70 @@ fn crossings(hits: &[f64]) -> Vec<f64> {
 }
 
 /// Where each of `rays` enters and leaves the MATERIAL of `h` (as [`crossings`]; an odd number:
-/// it starts inside), `None` when the kernel cannot answer. A body of several solids (a `union`) is
-/// asked solid by solid and their stretches joined: solids that overlap or share a face make the
-/// faces along a ray no guide to what is inside.
+/// it starts inside); a ray that cannot be read is `None`, all of it when the kernel cannot
+/// answer. `spent` counts the kernel's rays.
+///
+/// A body of several solids (a moved `union`, a STEP file's) is asked solid by solid and their
+/// stretches joined: solids that overlap or share a face make the faces along a ray no guide to
+/// what is inside. Whether a ray starts inside ONE of them is not for that ray to say (one that
+/// only touches a corner crosses it an odd number of times too, and would make all the void up to
+/// there material): the rays from one point say it together, 7 of 8 of them, and one that says
+/// otherwise is not read.
 fn material_hits(
     backend: &mut impl GeometryBackend,
     h: Handle,
     rays: &[[f64; 6]],
-) -> Option<Vec<Vec<f64>>> {
+    spent: &mut usize,
+) -> Option<Vec<Option<Vec<f64>>>> {
     let mark = backend.arena_mark();
     let solids = backend.solids_of(h).unwrap_or_else(|_| vec![h]);
-    let out = if solids.len() < 2 {
-        let hits = backend.ray_hits(h, rays).ok();
-        hits.map(|hits| hits.iter().map(|h| crossings(h)).collect())
-    } else {
-        let each: Option<Vec<Vec<Vec<f64>>>> = solids
-            .iter()
-            .map(|&s| {
-                backend
-                    .ray_hits(s, rays)
-                    .ok()
-                    .filter(|v| v.len() == rays.len())
-            })
-            .collect();
-        each.map(|each| {
-            let of = |n: usize| joined(each.iter().map(|hits| crossings(&hits[n])));
-            (0..rays.len()).map(of).collect()
+    *spent += rays.len() * solids.len().max(1);
+    let bodies = if solids.len() < 2 { vec![h] } else { solids };
+    let each: Option<Vec<Vec<Vec<f64>>>> = bodies
+        .iter()
+        .map(|&s| {
+            let hits = backend.ray_hits(s, rays).ok()?;
+            (hits.len() == rays.len()).then(|| hits.iter().map(|h| crossings(h)).collect())
         })
-    };
+        .collect();
     let _ = backend.arena_truncate(mark);
-    out
+    let mut each = each?;
+    if let [_] = each[..] {
+        return Some(each.remove(0).into_iter().map(Some).collect());
+    }
+    let mut out = Vec::with_capacity(rays.len());
+    for fan in rays.chunk_by(|a, b| a[..3] == b[..3]) {
+        let of = out.len()..out.len() + fan.len();
+        let starts: Vec<Option<bool>> = each
+            .iter()
+            .map(|hits| starts_inside(&hits[of.clone()]))
+            .collect();
+        out.extend(of.map(|n| {
+            let agree = |(hits, inside): (&Vec<Vec<f64>>, &Option<bool>)| {
+                *inside == Some(hits[n].len() % 2 == 1)
+            };
+            let read = each.iter().zip(&starts).all(agree);
+            read.then(|| joined(each.iter().map(|hits| hits[n].clone())))
+        }));
+    }
+    Some(out)
 }
 
-/// The crossings of a ray with several solids together, from its crossings with each.
+/// Whether the point a fan of rays starts from lies inside a solid, from the crossings of each with
+/// it: at least 7/8 of them must agree.
+fn starts_inside(fan: &[Vec<f64>]) -> Option<bool> {
+    let odd = fan.iter().filter(|h| h.len() % 2 == 1).count();
+    if 8 * odd >= 7 * fan.len() {
+        Some(true)
+    } else if 8 * odd <= fan.len() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The crossings of a ray with several solids together, from its crossings with each (an odd
+/// number: it starts inside that one).
 fn joined(each: impl Iterator<Item = Vec<f64>>) -> Vec<f64> {
     let mut spans = Vec::new();
     let mut inside = false;
@@ -3400,6 +3431,32 @@ mod tests {
             (vec![vec![], vec![]], vec![]),
         ] {
             assert_eq!(joined(each.clone().into_iter()), want, "{each:?}");
+        }
+    }
+
+    // Value: protects=where a fan of rays starts is said by the fan, not by one ray of it: one
+    // that touches a corner does not start inside; fails_when=a single odd count decides (the void
+    // up to a grazed corner reads as material: a tenon thinner than its neck held by a plate's
+    // corner); why_new=review of issue #43; seam=none; no_claim=none
+    #[test]
+    fn a_grazed_corner_does_not_start_a_ray_inside() {
+        let fan = |odd: usize, of: usize| -> Vec<Vec<f64>> {
+            (0..of)
+                .map(|k| vec![1.0; 1 + usize::from(k >= odd)])
+                .collect()
+        };
+        for (odd, of, want) in [
+            (64, 64, Some(true)),
+            (56, 64, Some(true)),
+            (55, 64, None),
+            (9, 64, None),
+            (8, 64, Some(false)),
+            (2, 64, Some(false)),
+            (0, 64, Some(false)),
+            (1, 1, Some(true)),
+            (0, 1, Some(false)),
+        ] {
+            assert_eq!(starts_inside(&fan(odd, of)), want, "{odd} of {of}");
         }
     }
 

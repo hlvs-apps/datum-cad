@@ -44,7 +44,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::follow::{
-    directions, follow, read_fans, Fan, Fans, Lost, Stretch, Wanted, Way, Witness,
+    directions, follow, read_fans, Fan, Fans, Lost, Stretch, Wanted, Way, Witness, MAX_RAYS,
 };
 use super::{
     crossings, material_hits, scale2, Probe, GROOVE_CENTRE_DEPTH_MM, GROOVE_MARGIN_MM, GROOVE_RAYS,
@@ -100,6 +100,8 @@ pub(super) struct TravelShared {
     known: BTreeMap<(usize, usize), Vec<Witness>>,
     /// Each connector's exact fans of its guide ([`super::follow`]).
     fans: BTreeMap<usize, Fans>,
+    /// The exact rays its stations and searches took.
+    rays: usize,
     /// Each connector's stretches between two stations, followed from one to the other.
     followed: BTreeMap<(usize, u64, u64), Result<(), Lost>>,
 }
@@ -567,7 +569,8 @@ impl Capture<'_> {
             if todo.is_empty() {
                 break;
             }
-            let found = capture_stations(self, backend, (guide, sections), &todo, false);
+            let search = (guide, sections, false);
+            let found = capture_stations(self, backend, search, &todo, &mut shared.rays);
             for (u, found) in todo.into_iter().zip(found) {
                 let found = found.map(|by| by.into_iter().next());
                 if let Some(Some(w)) = &found {
@@ -605,9 +608,19 @@ impl Capture<'_> {
                 .map(|&u| (&w, u))
                 .collect();
             let fans = shared.fans.entry(self.connector).or_default();
+            let rays = &mut shared.rays;
             // (A fan that cannot be read settles nothing: the search says so.)
             if todo.is_empty()
-                || read_fans(&self.way, backend, self.handles, fans, &self.dirs, &todo).is_none()
+                || read_fans(
+                    &self.way,
+                    backend,
+                    self.handles,
+                    fans,
+                    &self.dirs,
+                    &todo,
+                    rays,
+                )
+                .is_none()
             {
                 continue;
             }
@@ -670,11 +683,17 @@ impl Capture<'_> {
 
     /// Everything that captures the carriage at `u`: on every member of the guide, in every
     /// section.
-    fn every(&self, backend: &mut impl GeometryBackend, u: f64) -> Vec<Witness> {
+    fn every(
+        &self,
+        backend: &mut impl GeometryBackend,
+        shared: &mut TravelShared,
+        u: f64,
+    ) -> Vec<Witness> {
         let mut out = Vec::new();
         for &guide in &self.guides {
             for sections in [Sections::Usual, Sections::Ends] {
-                let found = capture_stations(self, backend, (guide, sections), &[u], true);
+                let search = (guide, sections, true);
+                let found = capture_stations(self, backend, search, &[u], &mut shared.rays);
                 out.extend(found.into_iter().flatten().flatten());
             }
         }
@@ -706,19 +725,23 @@ impl Capture<'_> {
             self.handles,
             &mut fans,
             todo,
-            &mut |backend, fans, wanted: &[Wanted]| {
+            MAX_RAYS,
+            &mut |backend, fans, wanted: &[Wanted], spent| {
+                let before = shared.rays;
                 shared.fans.insert(self.connector, std::mem::take(fans));
                 let us: Vec<f64> = wanted.iter().map(|w| w.u).collect();
                 let found = self.by_any(backend, shared, &us);
-                *fans = shared.fans.remove(&self.connector).unwrap_or_default();
                 let all = found.into_iter().zip(wanted).map(|(found, w)| {
                     let mut by: Vec<Witness> = found?.into_iter().collect();
                     if w.every && !by.is_empty() {
-                        by.extend(self.every(backend, w.u));
+                        by.extend(self.every(backend, shared, w.u));
                     }
                     Some(by)
                 });
-                all.collect()
+                let all = all.collect();
+                *fans = shared.fans.remove(&self.connector).unwrap_or_default();
+                *spent += shared.rays - before;
+                all
             },
         );
         shared.fans.insert(self.connector, fans);
@@ -730,12 +753,7 @@ impl Capture<'_> {
             }
             Err(lost) => {
                 // (Filed under the stretch it lies in; one that names no place is asked again.)
-                let hit = |e: &&(f64, f64)| match *lost {
-                    Lost::At { u, .. } => e.0 < u && u < e.1,
-                    Lost::Between { from, to } => e.0 <= from && to <= e.1,
-                    Lost::TooMany | Lost::Unmeasured => false,
-                };
-                if let Some(&e) = ends.iter().find(hit) {
+                if let Some(&e) = ends.iter().find(|&&e| lost.lies_in(e)) {
                     shared.followed.insert(key(e), result.clone());
                 }
             }
@@ -933,9 +951,9 @@ fn capture_along(
 fn capture_stations(
     capture: &Capture,
     backend: &mut impl GeometryBackend,
-    (guide_member, sections): (usize, Sections),
+    (guide_member, sections, every): (usize, Sections, bool),
     stations: &[f64],
-    every: bool,
+    spent: &mut usize,
 ) -> Vec<Option<Vec<Witness>>> {
     let none = vec![None; stations.len()];
     let member = capture.edge.b;
@@ -955,6 +973,7 @@ fn capture_stations(
         (sections, every),
         capture.bboxes[guide_member].zip(capture.bboxes[member]),
         stations,
+        spent,
     );
     let _ = backend.arena_truncate(mark);
     if crate::ride_assembly::profiling() {
@@ -1007,6 +1026,7 @@ fn capture_batched(
     (sections, every): (Sections, bool),
     bounds: Option<(BBox, BBox)>,
     stations: &[f64],
+    spent: &mut usize,
 ) -> Option<Vec<Option<Vec<Witness>>>> {
     let (dirs, edge) = (&capture.dirs, capture.edge);
     // Every station's carriage and its sections: the plane through its frame's origin, and
@@ -1042,11 +1062,8 @@ fn capture_batched(
         let z = wb.z_axis();
         let reach = 1000.0;
         let from: [f64; 3] = std::array::from_fn(|i| wb.trans[i] - z[i] * reach);
-        let along = material_hits(
-            backend,
-            carriage,
-            &[[from[0], from[1], from[2], z[0], z[1], z[2]]],
-        )?;
+        let ray = [from[0], from[1], from[2], z[0], z[1], z[2]];
+        let along = carriage_hits(backend, carriage, &[ray], spent)?;
         let mut offsets = vec![0.0_f64];
         let mut ends: Vec<f64> = Vec::new();
         if let Some(hits) = along.first() {
@@ -1115,7 +1132,7 @@ fn capture_batched(
             break;
         }
         let these: Vec<Option<Section>> = picked.iter().map(|&(_, n)| secs[n]).collect();
-        let got = capture_sections(backend, (guide_member, guide), &these, dirs)?;
+        let got = capture_sections(backend, (guide_member, guide), &these, dirs, spent)?;
         for ((k, _), found) in picked.into_iter().zip(got) {
             match (found, &mut by_station[k]) {
                 (Some(w), Some(by)) => by.extend(w),
@@ -1126,6 +1143,17 @@ fn capture_batched(
     Some(by_station)
 }
 
+/// [`material_hits`] of the carriage: a ray that cannot be read shows none of it.
+fn carriage_hits(
+    backend: &mut impl GeometryBackend,
+    carriage: Handle,
+    rays: &[[f64; 6]],
+    spent: &mut usize,
+) -> Option<Vec<Vec<f64>>> {
+    let hits = material_hits(backend, carriage, rays, spent)?;
+    Some(hits.into_iter().map(Option::unwrap_or_default).collect())
+}
+
 /// The plane capture certificate of each section ([`capture_stations`]): its candidate
 /// centres from the seeds, their fans, the chain. `None`: the kernel could not answer.
 fn capture_sections(
@@ -1133,6 +1161,7 @@ fn capture_sections(
     (guide_member, guide): (usize, Handle),
     secs: &[Option<Section>],
     dirs: &[[f64; 2]],
+    spent: &mut usize,
 ) -> Option<Vec<Found>> {
     let witness = |sec: &Section, centre: [f64; 2], spokes: Spokes| Witness {
         guide: guide_member,
@@ -1145,11 +1174,10 @@ fn capture_sections(
     let mut carriage_seeds: Vec<Option<Vec<Vec<f64>>>> = Vec::with_capacity(secs.len());
     for sec in secs {
         carriage_seeds.push(match sec {
-            Some(sec) => Some(material_hits(
-                backend,
-                sec.carriage,
-                &sec.fan([0.0, 0.0], dirs),
-            )?),
+            Some(sec) => {
+                let fan = sec.fan([0.0, 0.0], dirs);
+                Some(carriage_hits(backend, sec.carriage, &fan, spent)?)
+            }
             None => None,
         });
     }
@@ -1158,7 +1186,7 @@ fn capture_sections(
         .flatten()
         .flat_map(|sec| sec.fan([0.0, 0.0], dirs))
         .collect();
-    let guide_seed_hits = material_hits(backend, guide, &seed_rays)?;
+    let guide_seed_hits = material_hits(backend, guide, &seed_rays, spent)?;
     if guide_seed_hits.len() != seed_rays.len() {
         return None;
     }
@@ -1189,7 +1217,7 @@ fn capture_sections(
         let mut gaps: Vec<(f64, usize, [f64; 2])> = Vec::new();
         for k in 0..GROOVE_RAYS {
             let c = crossings(&ch[k]);
-            let g = crossings(&gh[k]);
+            let g = gh[k].clone().unwrap_or_default();
             let mut bounds = if c.len() % 2 == 1 {
                 vec![0.0]
             } else {
@@ -1230,7 +1258,7 @@ fn capture_sections(
         let mut chords: Vec<(f64, [f64; 2])> = Vec::new();
         if !from.is_empty() {
             let rays: Vec<[f64; 6]> = from.iter().flat_map(|&g| sec.fan(g, dirs)).collect();
-            let hits = material_hits(backend, sec.carriage, &rays)?;
+            let hits = carriage_hits(backend, sec.carriage, &rays, spent)?;
             for (n, h) in hits.chunks(GROOVE_RAYS).enumerate() {
                 for (k, hk) in h.iter().enumerate() {
                     let c = crossings(hk);
@@ -1278,7 +1306,7 @@ fn capture_sections(
     let guide_hits = if fan_rays.is_empty() {
         Vec::new()
     } else {
-        material_hits(backend, guide, &fan_rays)?
+        material_hits(backend, guide, &fan_rays, spent)?
     };
     if guide_hits.len() != fan_rays.len() {
         return None;
@@ -1296,16 +1324,16 @@ fn capture_sections(
             continue;
         };
         let rays: Vec<[f64; 6]> = c.iter().flat_map(|&p| sec.fan(p, dirs)).collect();
-        let carriage_hits = if rays.is_empty() {
+        let hits = if rays.is_empty() {
             Vec::new()
         } else {
-            material_hits(backend, sec.carriage, &rays)?
+            carriage_hits(backend, sec.carriage, &rays, spent)?
         };
-        if carriage_hits.len() != rays.len() {
+        if hits.len() != rays.len() {
             return None;
         }
         let mut captured: Option<Witness> = None;
-        for (chh, &p) in carriage_hits.chunks(GROOVE_RAYS).zip(c) {
+        for (chh, &p) in hits.chunks(GROOVE_RAYS).zip(c) {
             let gh = guide_fans.next()?;
             if captured.is_none() {
                 captured = captured_at(sec, chh, gh, dirs, debug).map(|s| witness(sec, p, s));
@@ -1332,7 +1360,7 @@ type Spokes = Vec<([f64; 2], f64)>;
 fn captured_at(
     sec: &Section,
     chh: &[Vec<f64>],
-    gh: &[Vec<f64>],
+    gh: &[Option<Vec<f64>>],
     dirs: &[[f64; 2]],
     debug: bool,
 ) -> Option<Spokes> {
@@ -1362,13 +1390,13 @@ fn captured_at(
         let odd: Vec<usize> = gh
             .iter()
             .enumerate()
-            .filter(|(_, h)| crossings(h).len() % 2 == 1)
+            .filter(|(_, h)| h.as_ref().is_none_or(|h| h.len() % 2 == 1))
             .map(|(k, _)| k)
             .collect();
         let none: Vec<usize> = gh
             .iter()
             .enumerate()
-            .filter(|(_, h)| crossings(h).is_empty())
+            .filter(|(_, h)| h.as_ref().is_some_and(Vec::is_empty))
             .map(|(k, _)| k)
             .collect();
         eprintln!(
