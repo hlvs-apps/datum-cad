@@ -1468,7 +1468,6 @@ fn solve_order_located_on(
     let mut maneuvers: Vec<Maneuver> = Vec::new();
     let mut rigid_paths = BTreeMap::new();
     let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
-    let mut thread_unsure: Option<String> = None;
     let mut subassemblies = Vec::new();
     let clusters = crate::retention::rigid_clusters(design, graph);
     // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
@@ -1614,7 +1613,11 @@ fn solve_order_located_on(
             continue;
         }
         // Stuck along every straight way: a `rail_along` carriage threaded out along its
-        // path, from an open end (it goes in there when mounting).
+        // path, from an open end (it goes in there when mounting). A threading that cannot be
+        // decided belongs to THIS state: every later one asks again with the parts still in
+        // then, so whatever is still undecided at the end is found there, and nothing older
+        // (a carriage out by now, a part gone from its way) explains the parts left.
+        let mut thread_unsure: Option<String> = None;
         if chain.is_empty() && !design.path_rails.is_empty() {
             let t_th = std::time::Instant::now();
             let found = threading::thread_out(design, graph, solved, backend, &present);
@@ -1634,7 +1637,7 @@ fn solve_order_located_on(
                     continue;
                 }
                 threading::Thread::Unsure(why) => {
-                    thread_unsure.get_or_insert(why);
+                    thread_unsure = Some(why);
                 }
                 threading::Thread::No => {}
             }

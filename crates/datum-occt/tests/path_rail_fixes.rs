@@ -98,6 +98,56 @@ fn only_a_collision_on_the_path_blocks_its_end_for_good() {
     assert!(order.has_no_order(), "{order:#?}");
 }
 
+/// [`LONG_GUIDE`] with a T-bolt turned into the groove at x = -30, in the carriage's way out on
+/// the left: its head lies across a chamber under the neck and its disc between two arcs, so it
+/// comes out only turned a quarter turn (part #2). And a plug sealed in a cell on the track's side, which
+/// never comes out (part #3).
+fn with_a_bolt_and_a_sealed_plug(left: &str, right: &str) -> String {
+    const PARTS: &str = r#"
+    let ring = cut(move(cylinder(9mm, 1mm, datum_z()), -30mm, 0mm, 3.9mm),
+                   fuse(move(cylinder(6.6mm, 3mm, datum_z()), -30mm, 0mm, 3mm), move(box(12mm, 3.4mm, 3mm), -36mm, -1.7mm, 3mm)));
+    let cell = cut(move(box(10mm, 10mm, 8mm), 0mm, 6mm, -4mm), move(box(4.2mm, 4.2mm, 2.2mm), 2.9mm, 8.9mm, -1.1mm));
+    let chamber = move(cylinder(8mm, 3mm, datum_z()), -30mm, 0mm, -1.5mm);
+    let host = fuse(cut(track, chamber), ring, cell);
+    let bolt = fuse(move(cylinder(6mm, 0.6mm, datum_z()), -30mm, 0mm, 4.2mm),
+                    move(cylinder(2mm, 4.5mm, datum_z()), -30mm, 0mm, 0mm),
+                    move(box(3mm, 7mm, 2mm), -31.5mm, -3.5mm, -1mm));
+    let plug = move(box(4mm, 4mm, 2mm), 3mm, 9mm, -1mm);
+    let a = move(cylinder(1mm, 1mm, datum_z()), -30mm, 0mm, 4.2mm);
+    let b = move(cylinder(1mm, 1mm, datum_z()), 5mm, 11mm, -1mm);
+    glue(provide(host.a, Seat { d: 1mm }, a), provide(bolt.a, Seat { d: 1mm }, a));
+    glue(provide(host.b, Seat { d: 1mm }, b), provide(plug.b, Seat { d: 1mm }, b));
+    let demo = assembly(host, carriage, bolt, plug);"#;
+    LONG_GUIDE
+        .replace("LEFT", left)
+        .replace("RIGHT", right)
+        .replace("\n    let demo = assembly(track, carriage);", PARTS)
+}
+
+#[test]
+fn an_undecided_threading_counts_only_for_the_state_it_was_met_in() {
+    // Value: protects=the verdict on the parts left at the end is about those parts: a threading
+    // that could not be decided while another part was in its way, and was certified once that
+    // one was out, leaves a sealed part trapped for certain (E0737); fails_when=the undecided
+    // threading of an earlier state is kept and the end reads INDETERMINATE; why_new=every
+    // undecided threading of the tests was met in the last state; seam=none
+    // (Its right end is closed by a wall on the path itself, at x = 56.)
+    let order = mounted(&with_a_bolt_and_a_sealed_plug("104mm", "106mm"));
+    assert!(order.has_no_order(), "{order:#?}");
+    assert_eq!(order.blocked, [3], "{}", order.detail);
+    assert!(order.detail.contains("are trapped"), "{}", order.detail);
+    // With a wall across the left end too the carriage is still undecided at the end: that one
+    // does explain the parts left, and the verdict stays INDETERMINATE.
+    let order = mounted(&with_a_bolt_and_a_sealed_plug("0mm", "106mm"));
+    assert!(order.is_indeterminate(), "{order:#?}");
+    assert_eq!(order.blocked, [1, 3], "{}", order.detail);
+    assert!(
+        order.detail.contains("the carriage #1") && order.detail.contains("part #0"),
+        "{}",
+        order.detail
+    );
+}
+
 /// Every retention claim's direction (whether it points along +X), status and detail on the
 /// kernel.
 fn claims(src: &str) -> Vec<(bool, Status, String)> {
