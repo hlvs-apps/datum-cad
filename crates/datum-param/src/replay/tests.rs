@@ -113,8 +113,8 @@ fn a_point_outside_the_model_is_an_error_not_a_build() {
     assert!(stub.nodes().is_empty(), "nothing built");
 }
 
-/// A pipe along a path of `segments` (a line, then optionally an arc).
-fn pipe(arc_too: bool) -> ParamModel {
+/// A pipe along a line of 20 mm, then an arc through `arc` (its mid and end point), if any.
+fn pipe(arc: Option<[(&str, &str); 2]>) -> ParamModel {
     let mut b = ModelBuilder::new("pipe");
     b.param("d", mm(6.0)).unwrap();
     let c = b.component("pipe", ComponentRole::Made);
@@ -123,10 +123,10 @@ fn pipe(arc_too: bool) -> ParamModel {
     let mut segments = vec![Segment::Line {
         to: b.p2("0mm", "20mm").unwrap(),
     }];
-    if arc_too {
+    if let Some([mid, to]) = arc {
         segments.push(Segment::Arc {
-            mid: b.p2("3mm", "27mm").unwrap(),
-            to: b.p2("10mm", "30mm").unwrap(),
+            mid: b.p2(mid.0, mid.1).unwrap(),
+            to: b.p2(to.0, to.1).unwrap(),
             radius: None,
         });
     }
@@ -161,7 +161,7 @@ fn pipe(arc_too: bool) -> ParamModel {
 #[test]
 fn a_sweep_along_one_line_is_an_extrude_along_its_tangent() {
     let mut stub = StubBackend::new();
-    let r = replay(&pipe(false), &BTreeMap::new(), &Scope::Assembly, &mut stub).unwrap();
+    let r = replay(&pipe(None), &BTreeMap::new(), &Scope::Assembly, &mut stub).unwrap();
     let h = r.components[0].shape.unwrap();
     // The line runs along +Z from the origin: the canonical frame is the identity, so the
     // section is extruded straight up by the line's 20 mm.
@@ -169,9 +169,49 @@ fn a_sweep_along_one_line_is_an_extrude_along_its_tangent() {
 }
 
 #[test]
+fn a_chain_of_tangent_curves_is_one_segment_path_sweep() {
+    // A quarter turn on 10 mm toward +X, tangent to the line.
+    let bend = [
+        ("10mm - 10mm * cos(45deg)", "20mm + 10mm * sin(45deg)"),
+        ("10mm", "30mm"),
+    ];
+    let mut stub = StubBackend::new();
+    let model = pipe(Some(bend));
+    let r = replay(&model, &BTreeMap::new(), &Scope::Assembly, &mut stub).unwrap();
+    let Some(StubNode::SegmentPathSweep { path, .. }) = stub.node(r.components[0].shape.unwrap())
+    else {
+        panic!("{:?}", stub.nodes())
+    };
+    let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-12);
+    let joints = [
+        ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, 20.0], [0.0, 0.0, 1.0]),
+        ([10.0, 0.0, 30.0], [1.0, 0.0, 0.0]),
+    ];
+    assert_eq!(path.joints.len(), joints.len());
+    for (f, (origin, tangent)) in path.joints.iter().zip(joints) {
+        // The section turns about the plane's normal only: one of its axes stays put.
+        assert!(close(f.origin, origin) && close(f.z, tangent), "{f:?}");
+        assert!(close(f.y, path.joints[0].y) && close(f.x, frame::cross(f.y, f.z)));
+    }
+    let [SweepPiece::Line, SweepPiece::Arc {
+        centre,
+        axis,
+        angle,
+    }] = path.pieces.as_slice()
+    else {
+        panic!("{:?}", path.pieces)
+    };
+    assert!(close(*centre, [10.0, 0.0, 20.0]) && close(*axis, [0.0, 1.0, 0.0]));
+    assert!((angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+}
+
+#[test]
 fn a_feature_the_backend_cannot_build_is_an_error_naming_it() {
     let mut stub = StubBackend::new();
-    let e = replay(&pipe(true), &BTreeMap::new(), &Scope::Assembly, &mut stub).unwrap_err();
+    // Not quite tangent to the line.
+    let model = pipe(Some([("3mm", "27mm"), ("10mm", "30mm")]));
+    let e = replay(&model, &BTreeMap::new(), &Scope::Assembly, &mut stub).unwrap_err();
     match &e {
         ReplayError::Feature {
             site,
@@ -180,7 +220,10 @@ fn a_feature_the_backend_cannot_build_is_an_error_naming_it() {
         } => {
             assert_eq!(site, "pipe/sweep");
             assert_eq!(*construct, Construct::Sweep);
-            assert!(message.contains("2 segments"), "{message}");
+            assert!(
+                message.contains("a corner where segment 1 starts"),
+                "{message}"
+            );
         }
         other => panic!("{other}"),
     }
