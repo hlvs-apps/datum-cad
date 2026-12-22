@@ -3536,14 +3536,14 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   machine: under a roof its tool may be reported `OBSTRUCTED` there.
 - **Reference geometry on a threaded part.** `reference(…)` geometry and imports are never mounted
   (below), so no step says when they go on. What HANGS on the threaded carriage, track or unit —
-  joined to it by any connector, directly or through other reference geometry, and not fastened to
-  the standing side as well — goes along on the whole way with the bolts that hold it, and is swept
-  like a part of the unit; a carriage that carries any is always led along its path, also where a
-  straight guide would let it out straight. When it is in the way the result is INDETERMINATE and
-  names it. What STANDS is ignored as everywhere in the insertion order: the field, workpieces,
-  whatever is joined to the parts that stay (also where the part threaded past it is the track) or to
-  nothing. Not checked: how a reference gets onto the carriage, and whether it is in the way of a
-  part that goes straight onto the unit on the bench.
+  joined to it by any connector (a workpiece drawn resting on it, too), directly or through other
+  reference geometry, and not fastened to the standing side as well — goes along on the whole way
+  with the bolts that hold it, and is swept like a part of the unit; a carriage that carries any is
+  always led along its path, also where a straight guide would let it out straight. When it is in the
+  way the result is INDETERMINATE and names it. What STANDS is ignored as everywhere in the insertion
+  order: the field, the workpieces on it, whatever is joined to the parts that stay (also where the
+  part threaded past it is the track) or to nothing. Not checked: how a reference gets onto the
+  carriage, and whether it is in the way of a part that goes straight onto the unit on the bench.
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing
