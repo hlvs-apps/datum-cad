@@ -4,6 +4,51 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.32.0.0] - 2026-12-22
+
+### Added
+
+- **Let the track travel over a fixed carriage.** Fix the carriage to the base and move the
+  `rail_along` track over it: `datum assembly` now proves that the track is stopped before it
+  runs off either end and stays captured on the way, and tells you how to thread it over the
+  carriage. A track over several fixed shoes, or a carriage between two tracks, can be mounted
+  too. Before, such a machine was left undecided or refused.
+- **Close a rack on its loop.** A `rack_along` whose teeth go all the way round builds as one ring
+  when the loop fits a whole number of teeth, and `rack_drive` lets the pinion cross the joint as
+  often as the backlash covers.
+
+### Changed
+
+- **Volumes and areas are exact on curved and twisted parts.** They were off by up to 5.5 % on
+  imported threads and by up to 300 mm³ on a banked rail. A `volume`, `mass` or `weight`
+  obligation close to its limit can now decide differently, and the numbers in a Fusion export
+  change in their last digits.
+- A volume that means nothing decides nothing: `volume`, `mass` and `weight` obligations on an
+  import with an open surface, or on a STEP file made of triangles only, are INDETERMINATE.
+- Cutting an imported STL is an error (`E0417`). It used to write an open, unprintable shape as
+  if all were well. Import the part as STEP instead.
+- `rack_drive` places the pinion to 0.001 mm instead of 0.01 mm, and refuses one pressed deeper
+  into the rack than its backlash or its tip clearance allows (`E0526`).
+- A `rail_along` range that turns too often to be sampled (about 45 full turns, a very long
+  helix) is INDETERMINATE.
+
+### Fixed
+
+- **Designs that passed and should not have.** `datum assembly` missed a collision on a path that
+  traces the same circle again and again, or ripples in step with the check's samples; it read a
+  guide as closed where only the track had moved; and a part could slide through a loose surface
+  of an import unnoticed. All of these are found or left undecided now.
+- Mounting steps move only the part that is being mounted. A part whose holder was already out
+  was carried along, so a way that was blocked could look free.
+- `fuse` and `cut` of a banked rail no longer fail with "the geometry kernel returned a wrong
+  solid" (`E0417`) although the result was right, and a small dovetail on such a rail is proven.
+- A part held only by another part that is itself unproven is INDETERMINATE, not loose (`E0366`),
+  and so is a carriage whose guide leads it on to a stop past the end of its path.
+- A `sub_path` or rack that starts past the seam of a closed path builds, and the pinion is
+  checked against the tooth that really stands there.
+- A `rack_along` with a pitch point far off the path no longer loses part of its end tooth without
+  a word (`E0524`).
+
 ## [0.31.0.0] - 2026-12-21
 
 ### Added
