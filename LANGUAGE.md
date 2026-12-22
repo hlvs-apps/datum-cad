@@ -2161,6 +2161,8 @@ never a number; so is one on
 - solids whose shared volume the kernel gets wrong, which curved solids nearly in one place or two
   rings above each other can make it do: what it returns is held against the solids along lines
   through both (as for `interference` and the collision checks);
+- a part that holds a union below a `move`, whose members connectors place in one emitted deliverable
+  and not, or elsewhere, in another;
 - an import with an open surface (a sheet, a mesh with a hole), which encloses no volume;
 - a mesh with a surface that faces inwards and is no cavity, or whose bodies overlap at an edge they
   share (bodies that only touch there are told apart): export them apart, or as STEP.
