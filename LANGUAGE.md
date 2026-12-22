@@ -1873,7 +1873,8 @@ holds); see the tag catalog in §8.3.
     the middle of the gap before the first tooth to the middle of the gap after the last (an open
     path's end cuts it short; that end gap is carried straight on) — and every tooth GAP cut
     from it in ONE boolean (disjoint gap prisms reaching past the tip line and both width faces,
-    so no face is coplanar). Fuse the band into a wall it sits in. A point path (or a `sub_path`
+    so no face is coplanar; where a rack all round a loop closes on itself, its first and last gap
+    are one, and each cuts its own half of it). Fuse the band into a wall it sits in. A point path (or a `sub_path`
     of one) only (`E0520`); a bad module, pressure angle (`0° … 32.1°`), width, direction or
     backing is `E0523`; a curve too tight for the tooth form — two gaps leaving less than
     `0.1 · module` of tooth between them, or the band reaching past a bend's centre — is

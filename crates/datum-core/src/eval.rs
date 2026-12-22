@@ -13246,7 +13246,8 @@ impl<'a> Evaluator<'a> {
     /// `rack_along(path, module, pressure_angle, width, (x, y), (dx, dy), s0, s1
     /// [, backing])`: one swept band with every tooth GAP cut from it in a single boolean
     /// ([`crate::path_frame::rack_layout`]) — ordinary IR (a `sub_path` sweep, a gap prism
-    /// placed per gap, their `union`, one `cut`).
+    /// placed per gap, their `union`, one `cut`; a rack that closes on its loop a second one,
+    /// of its last gap).
     fn eval_rack_along(
         &mut self,
         name: &str,
@@ -13356,26 +13357,37 @@ impl<'a> Evaluator<'a> {
             offset + layout.band_to,
         );
         let band = geom_stub::sweep(&mut self.design, band_profile, band_path, span);
-        let gap_profile = geom_stub::polygon_profile(
-            &mut self.design,
-            layout
-                .gap_outline
-                .iter()
-                .map(|&(x, y)| (len(x), len(y)))
-                .collect(),
-        );
         let axis = geom_stub::datum_z(&mut self.design, span);
         let (z0, z1) = layout.gap_z;
-        let prism = geom_stub::extrude(&mut self.design, gap_profile, len(z1 - z0), axis, span);
-        let prism =
-            geom_stub::translate_shape(&mut self.design, prism, len(0.0), len(0.0), len(z0), span);
-        let gaps: Vec<ShapeId> = layout
-            .gaps
-            .iter()
-            .map(|f| self.place_in_frame(prism, f, span))
-            .collect();
+        let prism = |me: &mut Self, outline: &[(f64, f64)]| {
+            let outline = outline.iter().map(|&(x, y)| (len(x), len(y))).collect();
+            let profile = geom_stub::polygon_profile(&mut me.design, outline);
+            let prism = geom_stub::extrude(&mut me.design, profile, len(z1 - z0), axis, span);
+            geom_stub::translate_shape(&mut me.design, prism, len(0.0), len(0.0), len(z0), span)
+        };
+        let whole_gap = prism(self, &layout.gap_outline);
+        let mut gaps: Vec<ShapeId> = Vec::with_capacity(layout.gaps.len());
+        // Where the rack closes on itself its first and last gap are one: each cuts its half,
+        // the last after the others (united they would share all but the same planes).
+        let mut last = None;
+        for (k, frame) in layout.gaps.iter().enumerate() {
+            match layout.closing {
+                Some([first, _]) if k == 0 => {
+                    let half = prism(self, &first);
+                    gaps.push(self.place_in_frame(half, frame, span));
+                }
+                Some([_, end]) if k + 1 == layout.gaps.len() => {
+                    let half = prism(self, &end);
+                    last = Some(self.place_in_frame(half, frame, span));
+                }
+                _ => gaps.push(self.place_in_frame(whole_gap, frame, span)),
+            }
+        }
         let tool = geom_stub::union(&mut self.design, &gaps, span);
-        let id = geom_stub::cut(&mut self.design, band, tool, span);
+        let mut id = geom_stub::cut(&mut self.design, band, tool, span);
+        if let Some(last) = last {
+            id = geom_stub::cut(&mut self.design, id, last, span);
+        }
         self.bind_since(mark, Sym::Untracked, span);
         let toothed = match (layout.teeth.first(), layout.teeth.last()) {
             (Some(a), Some(b)) => b - a,

@@ -601,6 +601,35 @@ fn a_rack_on_a_loop_may_start_at_its_seam() {
 }
 
 #[test]
+fn a_rack_all_round_a_loop_closes_on_itself() {
+    // Value: protects=a rack whose last tooth stands a little over a pitch before its first
+    // builds, with all its teeth alike; fails_when=the two end gaps, one all but on the other,
+    // are united into one tool and the kernel leaves a face in the gap (E0417); why_new=no
+    // test closed a rack on its loop; seam=none; no_claim=the drive over the closure
+    // (datum-core's path_rail_review_fixes.rs)
+    // The pitch line on radius 50 + x rolls 100 teeth and 2π·x a lap: a closure of 0.0002
+    // and of 0.05 mm.
+    for x in [0.00003_f64, 0.008] {
+        let (mut b, h) = build(&format!(
+            "let p = closed_point_path([({r}mm * cos(i * 5deg), {r}mm * sin(i * 5deg), 0mm) for i in 0..72], (0, 0, 1));\n\
+             return rack_along(p, 1.0mm, 20deg, 4.0mm, (8.0mm, 6.0mm), (-1, 0), 0mm, path_length(p) - 1mm, 3mm);",
+            r = 58.0 + x
+        ));
+        assert!(b.valid_single_solid(h).unwrap(), "x = {x}");
+        // 100 pitches of the band's ring (from 4.25 mm under the pitch line to 1 mm over it,
+        // 4 mm wide) less 100 gaps of 13.32 mm³, each 0.04 less where its flat section ends at
+        // the round tip. One gap left uncut, or one tooth lost, is over 13.
+        let ring = PI * ((51.0 + x).powi(2) - (45.75 + x).powi(2)) * 4.0;
+        let gap =
+            4.0 * 2.0 * (PI / 4.0 * 2.25 + 20f64.to_radians().tan() * (1.0 - 1.5625_f64) / 2.0);
+        let want = ring * 50.0 / (50.0 + x) - 100.0 * gap;
+        let got = b.volume(h).unwrap();
+        assert!((got - want).abs() < 6.0, "x = {x}: {got} mm³, want {want}");
+        eprintln!("[path-frame] closed rack, x = {x}: {got:.3} mm³ for {want:.3}");
+    }
+}
+
+#[test]
 fn segment_path_wall_follows_track_at_the_transitions() {
     let source = r#"
         fn main() {
