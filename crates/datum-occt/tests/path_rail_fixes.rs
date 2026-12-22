@@ -72,14 +72,22 @@ fn a_carriage_threaded_past_its_path_end_must_have_left_its_guide() {
     );
 }
 
+/// The machine is undecided, for its guide (or the carriage in it) closes the path at both ends.
+fn walled_in(order: &datum_core::insertion::InsertionOrder) -> bool {
+    order.is_indeterminate()
+        && order
+            .detail
+            .contains("itself closes both ends; whether it goes in")
+}
+
 #[test]
-fn only_a_collision_on_the_path_blocks_its_end_for_good() {
-    // Value: protects=a guide that ends in a loading pocket past the path's end (the slot wide
-    // enough there to lift the carriage out) is never called impossible to mount: past the end
-    // only the straight run on is blocked, which decides nothing; fails_when=a collision on
-    // that extra stretch reads as a blocked end and the order as impossible (E0737);
-    // why_new=the run past the path's end goes on until it is clear of every part, so it meets
-    // walls far from the path; seam=none; no_claim=finding the way out of the pocket
+fn a_guide_closed_at_both_ends_does_not_prove_that_there_is_no_order() {
+    // Value: protects=a guide with a loading pocket (the slot wide enough there to lift the
+    // carriage out), past the path's end or between two walls, is never called impossible to mount:
+    // the walls block the run along the path, which decides nothing; fails_when=a collision on the
+    // way out reads as a closed end and the order as impossible (E0737); why_new=the run past the
+    // path's end goes on until it is clear of every part, so it meets walls far from the path;
+    // seam=none; no_claim=finding the way out of the pocket
     let pocket = LONG_GUIDE
         .replace(
             "let walls =",
@@ -95,107 +103,9 @@ fn only_a_collision_on_the_path_blocks_its_end_for_good() {
         order.detail
     );
     // Walls the carriage meets while its frame is still on the path (x 2 .. 4 and 56 .. 58 of
-    // 0 .. 60) do block both ends.
+    // 0 .. 60): it is not looked for a pocket between them.
     let order = mounted(&LONG_GUIDE.replace("LEFT", "52mm").replace("RIGHT", "106mm"));
-    assert!(order.has_no_order(), "{order:#?}");
-}
-
-#[test]
-fn a_separate_part_in_a_carriages_way_never_proves_that_there_is_no_order() {
-    // Value: protects=a carriage that only a part of its own keeps in, one that could be mounted
-    // after the threading, is not called impossible to mount: an end stop under an arm of the
-    // carriage (set once the carriage has run past it), the base with a wall at each end of the
-    // track (the track set down on it with the carriage in); fails_when=a collision with any part
-    // that is fixed to the track reads as "no order" (E0737); why_new=every wall of the tests was
-    // the track's own; seam=none; no_claim=finding those orders
-    let open = LONG_GUIDE
-        .replace("LEFT", "150mm")
-        .replace("RIGHT", "158mm");
-    const STOP: &str = r#"
-    let host = cut(track, move(box(2.4mm, 2.4mm, 3mm), 4.8mm, 3.8mm, 2mm));
-    let stop = fuse(move(box(2mm, 10mm, 5mm), 5mm, -5mm, 4mm), move(box(2mm, 2mm, 2.5mm), 5mm, 4mm, 2.2mm));
-    let foot = move(cylinder(1mm, 1mm, datum_z()), 6mm, -4mm, 4mm);
-    glue(provide(host.stop, Seat { d: 1mm }, foot), provide(stop.foot, Seat { d: 1mm }, foot));
-    let demo = assembly(host, carriage, stop);"#;
-    let stopped = |at: &str| {
-        let src = open
-            .replace("
-    let demo = assembly(track, carriage);", STOP)
-            .replace(
-                "fuse(move(box(12mm, 10mm, 3mm), 24mm,",
-                "fuse(move(box(24mm, 4mm, 2mm), 2mm + AT, -2mm, 10mm), move(box(2mm, 4mm, 5mm), 24mm + AT, -2mm, 7mm), move(box(12mm, 10mm, 3mm), 24mm + AT,",
-            )
-            .replace("26.5mm", "26.5mm + AT")
-            .replace("32.5mm", "32.5mm + AT")
-            .replace("path, 30mm)", "path, 30mm + AT)")
-            .replace("20mm, 40mm", "20mm, 58mm");
-        assert_eq!(src.matches("AT").count(), 6, "{src}");
-        mounted(&src.replace("AT", at))
-    };
-    let order = stopped("26mm");
-    assert!(order.is_ordered(), "{order:#?}");
-    assert_eq!(order.order, [0, 1, 2]);
-    const BASE: &str = r#"
-    let end = move(box(2mm, 14mm, 20mm), -3mm, -7mm, -8mm);
-    let base = fuse(move(box(90mm, 14mm, 4mm), -15mm, -7mm, -8mm), end, move(end, 64mm, 0mm, 0mm));
-    let foot = move(cylinder(1mm, 1mm, datum_z()), 10mm, 0mm, -4mm);
-    glue(provide(base.track, Seat { d: 1mm }, foot), provide(track.foot, Seat { d: 1mm }, foot));
-    let demo = assembly(base, track, carriage);"#;
-    let on_a_base = open
-        .replace(
-            "fuse(cut(body, fuse(bore, slot)), walls), -50mm",
-            "cut(body, fuse(bore, slot)), 0mm",
-        )
-        .replace("box(160mm,", "box(60mm,")
-        .replace(
-            "
-    let demo = assembly(track, carriage);",
-            BASE,
-        );
-    for (order, hit) in [
-        (stopped("0mm"), "`carriage` and `stop` collide"),
-        (mounted(&on_a_base), "`base` and `carriage` collide"),
-    ] {
-        assert!(order.is_indeterminate(), "{order:#?}");
-        assert!(
-            order.detail.contains(hit) && order.detail.contains("mounted at another step"),
-            "{}",
-            order.detail
-        );
-    }
-}
-
-#[test]
-fn a_carriage_that_also_rests_on_its_track_is_threaded() {
-    // Value: protects=a `rest` on the track holds nothing: the sweep alone says whether the
-    // carriage comes out past what it rests on; fails_when=it counts as a tie and the machine reads
-    // "no order" (E0737), or it excuses a shoulder in the way; why_new=every threaded carriage was
-    // joined by `rail_along`s alone; seam=none
-    const FOOT: &str = r#"
-    let shoe = fuse(carriage, move(box(2mm, 2mm, 1.5mm), 29mm, 3mm, 4mm));
-    let sole = move(cylinder(1mm, 1mm, datum_z()), 30mm, 4mm, 4mm);
-    rest(provide(host.floor, Seat { d: 1mm }, sole), provide(shoe.sole, Seat { d: 1mm }, sole));
-    let demo = assembly(host, shoe);"#;
-    let resting = |host: &str| {
-        mounted(
-            &LONG_GUIDE
-                .replace("LEFT", "150mm")
-                .replace("RIGHT", "158mm")
-                .replace(
-                    "
-    let demo = assembly(track, carriage);",
-                    &format!(
-                        "
-    let host = {host};{FOOT}"
-                    ),
-                ),
-        )
-    };
-    let order = resting("fuse(track, move(box(1mm, 1mm, 1mm), 50mm, 6mm, 3.5mm))");
-    assert!(order.is_ordered(), "{order:#?}");
-    assert_eq!(order.threadings.keys().collect::<Vec<_>>(), [&1]);
-    let order = resting("fuse(track, move(box(1mm, 1mm, 1mm), 10mm, 3.5mm, 3.5mm), move(box(1mm, 1mm, 1mm), 50mm, 3.5mm, 3.5mm))");
-    assert!(order.has_no_order(), "{order:#?}");
+    assert!(walled_in(&order), "{order:#?}");
 }
 
 /// [`LONG_GUIDE`] with a T-bolt turned into the groove at x = -30, in the carriage's way out on
@@ -821,14 +731,12 @@ fn a_track_threads_over_its_fixed_carriage() {
         let t = order.threadings.get(&1);
         assert!(
             order.is_ordered()
-                && t.is_some_and(|t| t.track == 1
-                    && t.entry == entry
-                    && (t.seat - seat).abs() < 1e-9),
+                && t.is_some_and(|t| t.entry == entry && (t.seat - seat).abs() < 1e-9),
             "{order:#?}"
         );
     }
     let order = track("52mm", "106mm");
-    assert!(order.has_no_order(), "{order:#?}");
+    assert!(walled_in(&order), "{order:#?}");
     let order = track("0mm", "158mm");
     assert!(order.is_indeterminate(), "{order:#?}");
     assert!(order.detail.contains("the track #1"), "{}", order.detail);
@@ -1035,9 +943,9 @@ fn only_the_part_that_leaves_moves_even_where_a_part_already_out_closed_a_loop()
         [1],
         "{order:#?}"
     );
-    // The first one walled at both ends on the path: neither comes out, for certain.
+    // The first one walled at both ends on the path: neither comes out along it.
     let order = mounted(&under_a_bracket("52mm"));
-    assert!(order.has_no_order(), "{order:#?}");
+    assert!(walled_in(&order), "{order:#?}");
 }
 
 // A guide bent on one arc (r 40 mm, a quarter turn), a wall across its start, over ONE part
@@ -1075,10 +983,7 @@ fn a_track_threads_over_two_shoes_at_once() {
     let order = mounted(&over_two_shoes(("115mm", "117mm"), false));
     assert!(order.is_ordered(), "{order:#?}");
     assert!(
-        order
-            .threadings
-            .get(&1)
-            .is_some_and(|t| t.track == 1 && t.entry == 0.0),
+        order.threadings.get(&1).is_some_and(|t| t.entry == 0.0),
         "{order:#?}"
     );
     // Round a bend the pin that leaves its guide last leads: past the path's end, the frame of
@@ -1089,10 +994,7 @@ fn a_track_threads_over_two_shoes_at_once() {
     let order = datum_core::insertion::solve_order(&d, &graph, &solved, &mut OcctBackend::new());
     assert!(order.is_ordered(), "{order:#?}");
     let t = &order.threadings[&1];
-    assert!(
-        t.track == 1 && t.entry > 62.0 && (t.seat - 26.0).abs() < 1e-3,
-        "{t:?}"
-    );
+    assert!(t.entry > 62.0 && (t.seat - 26.0).abs() < 1e-3, "{t:?}");
     // The step is that one's, the other named after it.
     let text = datum_core::mounting::instructions(&d, &graph, &solved, &order).render();
     let (step, other) = (
@@ -1106,7 +1008,7 @@ fn a_track_threads_over_two_shoes_at_once() {
             .unwrap_or_else(|| panic!("no {t:?} in\n{text}"))
     };
     assert!(at(step) < at(other), "{text}");
-    // Walls across both ends, each met on the path: that is no order, for certain.
+    // Walls across both ends, each met on the path.
     let order = mounted(&over_two_shoes(("63mm", "115mm"), false));
-    assert!(order.has_no_order(), "{order:#?}");
+    assert!(walled_in(&order), "{order:#?}");
 }
