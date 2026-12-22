@@ -17,6 +17,8 @@
 //! `E0417`. The rails at the end of this file measure the volumes, the check, and the wrong
 //! solids OCCT really makes of one.
 
+use std::path::Path;
+
 use datum_core::geom::{lower, BooleanOp, GeometryBackend, GeometryResult, Handle};
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
@@ -401,6 +403,13 @@ fn rail(roll: Angle, level: Length, turns: Dimensionless) -> Solid {
         [(sin(bank(i, roll, level, turns)), 0.0, cos(bank(i, roll, level, turns))) for i in 0..121]);
     return sweep(polygon_profile([(0mm, 0mm), (6mm, 0mm), (6mm, 10mm), (0mm, 10mm)]), path);
 }
+fn curved(roll: Angle, turns: Dimensionless) -> Solid {
+    let path = point_path(
+        [(300mm * smooth(i / 120.0), 10.0mm * i, 100mm * smooth(i / 120.0)) for i in 0..121],
+        [(sin(bank(i * 113.0 / 120.0, roll, 0mm, turns)), 0.0,
+          cos(bank(i * 113.0 / 120.0, roll, 0mm, turns))) for i in 0..121]);
+    return sweep(polygon_profile([(0mm, 0mm), (6mm, 0mm), (6mm, 10mm), (0mm, 10mm)]), path);
+}
 fn block() -> Solid { return move(box(10mm, 10mm, 10mm), 40mm, 0mm, 0mm); }
 fn half() -> Solid { return move(box(100mm, 600mm, 100mm), -50mm, 570mm, -50mm); }
 fn hole() -> Solid { return move(cylinder(3mm, 40mm, datum_z()), -3mm, 500mm, -20mm); }
@@ -437,6 +446,74 @@ fn a_banked_rail_fuses_with_a_part_beside_it() {
             );
         }
     }
+}
+
+// Value: protects=a rail whose path curves welds with a part that stands clear of it, wherever that part stands, and its volume adds up over a cut; fails_when=the volume of a shape depends on the point it is taken about, because its faces meet at an edge only to within a tolerance (a gear pulled that point along the rail: 0.12 to 0.16 mm^3 of the 0.08 allowed, a spurious E0417), or an error leaves that out; why_new=the rails above run straight, and their walls meet exactly; seam=OcctBackend::volume_error; no_claim=the volume of such a rail against a closed form (it has none).
+#[test]
+fn a_curved_rail_fuses_with_a_part_wherever_it_stands() {
+    for (turns, teeth, at) in [
+        ("2.0", 40, "190mm, 600mm, 110mm"),
+        ("2.0", 40, "150mm, 600mm, 120mm"),
+        ("2.0", 20, "40mm, 0mm, 110mm"),
+        ("1.0", 40, "200mm, 0mm, 100mm"),
+    ] {
+        let mut b = backend();
+        let rail = build(&mut b, RAIL, &format!("curved(15deg, {turns})"));
+        let gear = format!("move(spur_gear(1mm, {teeth}, 20deg, 6mm), {at})");
+        let gear = build(&mut b, RAIL, &gear);
+        let sum = b.volume(rail).unwrap() + b.volume(gear).unwrap();
+        for (p, q) in [(rail, gear), (gear, rail)] {
+            let both = b.fuse(p, q).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            close(b.volume(both).unwrap(), sum, 1e-9, at);
+            assert!(b.volume_error(both).unwrap() < 1e-9 * sum, "{at}");
+        }
+    }
+    let mut b = backend();
+    let rail = build(&mut b, RAIL, "curved(15deg, 2.0)");
+    let half = build(&mut b, RAIL, "move(half(), 150mm, 0mm, 0mm)");
+    let left = b.cut(rail, half).expect("cut");
+    let taken = b.intersect(rail, half).expect("intersect");
+    let sum = b.volume(left).unwrap() + b.volume(taken).unwrap();
+    close(sum, b.volume(rail).unwrap(), 1e-7, "the halves");
+}
+
+// Value: protects=a large group (a banked rail and 60 threads) weighs the sum of its parts, with an error as small as theirs; fails_when=the points a measure may take are counted over the whole shape, so that the group is left to a rule of the kernel that is off on the rail and takes minutes on others (a fuse with 24 imported M5 threads did not end in 10 minutes); why_new=the groups measured elsewhere are small; seam=OcctBackend::volume_error; no_claim=a single face too dense to refine (its error says so).
+#[test]
+fn a_large_group_weighs_the_sum_of_its_parts() {
+    let (rail, thread) = (ROLLS[0], "printed_thread(6mm, 1mm, 20mm)");
+    let mut b = backend();
+    let [one, other] = [rail, thread].map(|part| build(&mut b, RAIL, part));
+    let all = format!(
+        "union({rail}, move(linear_pattern({thread}, 60, 30mm, datum_z()), 50mm, 0mm, 0mm))"
+    );
+    let all = build(&mut b, RAIL, &all);
+    let sum = b.volume(one).unwrap() + 60.0 * b.volume(other).unwrap();
+    close(b.volume(all).unwrap(), sum, 1e-10, "the group");
+    assert!(b.volume_error(all).unwrap() < 1e-9 * sum);
+}
+
+/// `solid_and_sheet.step`: a 20 mm cube at the origin and, 60 mm along +X, half the wall of a
+/// O30 x 20 cylinder, a face that belongs to no solid.
+// Value: protects=a boolean on an import that brought a sheet along beside its solid is not refused over the sheet; fails_when=the volume check counts the flux through an open face, which changes with the point it is taken about (the pocket moved that point: a spurious E0417); why_new=every other operand is made of solids; seam=none; no_claim=the volume of a sheet (it has none), booleans on the sheet itself.
+#[test]
+fn a_sheet_beside_a_solid_is_no_volume_to_compare() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/solid_and_sheet.step"
+    );
+    let mut b = OcctBackend::new();
+    let (part, _) = b.import_step(Path::new(file)).expect("import");
+    let tool = b.box3(10.0, 10.0, 8.5).expect("tool");
+    let tool = b.translate(tool, 5.0, 5.0, 12.0).expect("place the tool");
+    let pocket = b.cut(part, tool).expect("cut");
+    let solids = b.solids_of(pocket).expect("solids");
+    assert_eq!(solids.len(), 1);
+    close(
+        b.volume(solids[0]).unwrap(),
+        8000.0 - 800.0,
+        1e-12,
+        "pocket",
+    );
 }
 
 // Value: protects=the volume and area of a banked rail, whole and cut, are those of its geometry: every obligation, mass and verdict reads them; fails_when=a face is integrated without ending at its knots (the halves missed the whole by 0.5 to 30 mm^3), or a boundary is left out; why_new=volumes were compared to closed forms on untwisted parts only; seam=none; no_claim=centre of mass and inertia (still OCCT's rule).

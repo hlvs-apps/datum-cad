@@ -536,7 +536,9 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   closed surface inside another, such as a cavity) makes `interference` / `clearance` wherever it
   meets another body INDETERMINATE (exit `3`), never a pass.
 - **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
-  untouched and the *result* of the boolean is your own editable solid.
+  untouched and the *result* of the boolean is your own editable solid. An STL is a surface without a
+  solid: a `cut` or `intersect` that meets it leaves the surface open, which is `E0417`. Bring a
+  part you want to cut as STEP.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
   graph, never x/y/z.
 - **Reference-against-able** — its mating feature can be named (`.mate_*`, §8.3) so a pocket and
@@ -2143,7 +2145,8 @@ obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 
 ```
 
 A sum of separate parts is one `assembly(...)` / `union(...)` of them. Without the kernel (the
-dependency-free stub) every such obligation is INDETERMINATE (exit `3`), never a number. The
+dependency-free stub) every such obligation is INDETERMINATE (exit `3`), never a number; so is one
+on an import with an open surface (a sheet, a mesh with a hole), which encloses no volume. The
 determinism band is RELATIVE (one part in a million of the threshold). The mass is that of the
 SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only an
 upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in

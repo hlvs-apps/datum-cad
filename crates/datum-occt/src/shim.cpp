@@ -2366,8 +2366,28 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
   }
 }
 
-// Whether the boxes of two solids of `s` meet, so that its volume may count material twice.
-static bool solids_meet(const TopoDS_Shape& s) {
+// Whether the faces of `faces` bound a volume (defined with `edge_balance`).
+static bool bounds_volume(const TopoDS_Shape& faces);
+
+// Whether the faces of `s` outside its solids leave a surface open: a sheet in an imported file, or
+// what a cut leaves of a mesh. The surface of a mesh itself is closed.
+static bool has_open_surface(const TopoDS_Shape& s) {
+  BRep_Builder builder;
+  TopoDS_Compound loose;
+  builder.MakeCompound(loose);
+  for (TopExp_Explorer ex(s, TopAbs_FACE, TopAbs_SOLID); ex.More(); ex.Next()) {
+    builder.Add(loose, ex.Current());
+  }
+  return loose.NbChildren() > 0 && !bounds_volume(loose);
+}
+
+// Whether the volume of `s` is no measure of its material: an open surface encloses nothing and
+// counts by where the volume is taken about, and two solids whose boxes meet may count material
+// twice.
+static bool bounds_nothing(const TopoDS_Shape& s) {
+  if (has_open_surface(s)) {
+    return true;
+  }
   std::vector<Bnd_Box> boxes;
   for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
     Bnd_Box box;
@@ -2386,8 +2406,8 @@ static bool solids_meet(const TopoDS_Shape& s) {
 // a - b <= v <= a for cut, the largest <= v <= the sum for fuse, and 0 <= v <= the smallest for
 // common. Throws `WrongBoolean` when it lies further outside than the integrals may be off, and
 // an error of its own when they are not known closely enough to say. A volume that could not be
-// measured (NaN), is not positive (an inside-out operand) or counts shared material twice
-// (`solids_meet`) bounds nothing.
+// measured (NaN), is not positive (an inside-out operand) or is none of the material
+// (`bounds_nothing`) bounds nothing.
 static void require_volume(BooleanKind kind, const char* name, const std::vector<Integral>& volumes,
                            const Integral& v) {
   double sum = 0.0, largest = 0.0, smallest = std::numeric_limits<double>::infinity();
@@ -2413,7 +2433,7 @@ static void require_volume(BooleanKind kind, const char* name, const std::vector
                                                   : smallest;
   const double tol = BOOLEAN_VOLUME_REL * sum;
   const double outside = std::max(low - v.value, v.value - high) - tol;
-  char buf[320];
+  char buf[360];
   if (outside > off) {
     std::snprintf(buf, sizeof(buf),
                   "E0417: %s: the geometry kernel returned a wrong solid: its volume is %.6g "
@@ -2421,13 +2441,18 @@ static void require_volume(BooleanKind kind, const char* name, const std::vector
                   name, v.value, low, high);
     throw WrongBoolean(buf);
   }
-  if (outside > 0.0 || !(off <= tol)) {
-    std::snprintf(buf, sizeof(buf),
-                  "%s: the result cannot be compared with its operands: its volume, %.6g mm^3 of "
-                  "the %.6g to %.6g mm^3 they allow, is known only to within %.2g mm^3",
-                  name, v.value, low, high, off);
-    throw std::runtime_error(buf);
+  if (outside <= 0.0 && off <= tol) {
+    return;
   }
+  char known[64] = "cannot be integrated with a known error";
+  if (std::isfinite(off)) {
+    std::snprintf(known, sizeof(known), "is known only to within %.2g mm^3", off);
+  }
+  std::snprintf(buf, sizeof(buf),
+                "%s: the result cannot be compared with its operands: its volume, %.6g mm^3 of "
+                "the %.6g to %.6g mm^3 they allow, %s",
+                name, v.value, low, high, known);
+  throw std::runtime_error(buf);
 }
 
 // TESTS: `require_volume` of a boolean (0 cut, 1 fuse, 2 common) on volumes and errors given as
@@ -2517,8 +2542,19 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
       return NOT_MEASURED;  // whoever asks for it gets the error
     }
   };
+  if (std::none_of(operands.begin(), operands.end(), has_open_surface) &&
+      has_open_surface(out.shape)) {
+    const bool mesh = std::any_of(operands.begin(), operands.end(), [](const TopoDS_Shape& s) {
+      return TopExp_Explorer(s, TopAbs_FACE, TopAbs_SOLID).More();
+    });
+    throw WrongBoolean("E0417: " + std::string(name) +
+                       ": the geometry kernel returned a wrong solid: an open surface" +
+                       (mesh ? ". An operand is the surface of a mesh (an STL has no solid), which "
+                               "the kernel cuts and does not close: import that part as STEP"
+                             : ""));
+  }
   out.volume = measured([&] { return volume_of(out.shape); });
-  if (std::none_of(operands.begin(), operands.end(), solids_meet)) {
+  if (std::none_of(operands.begin(), operands.end(), bounds_nothing)) {
     std::vector<Integral> volumes;
     volumes.reserve(handles.size());
     for (const std::size_t h : handles) {
@@ -10719,6 +10755,16 @@ static Integral volume_of(const TopoDS_Shape& shape) {
 
 double OcctCtx::volume(std::size_t h) const { return measured_volume(h).value; }
 
+double OcctCtx::volume_error(std::size_t h) const { return measured_volume(h).error; }
+
+bool OcctCtx::open_surface(std::size_t h) const {
+  try {
+    return has_open_surface(at(h));
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT open_surface: ") + e.GetMessageString());
+  }
+}
+
 Integral OcctCtx::measured_volume(std::size_t h) const {
   try {
     const TopoDS_Shape& shape = at(h);
@@ -11346,6 +11392,8 @@ static bool bounds_volume(const EdgeBalance& b) {
   return b.any && b.free == 0 && b.unbalanced == 0;
 }
 
+static bool bounds_volume(const TopoDS_Shape& faces) { return bounds_volume(edge_balance(faces)); }
+
 // The solids that the faces of the non-solid shapes `group` bound (an imported STL: a
 // compound of triangle faces): the faces split into edge-connected surfaces, each closed into
 // a solid oriented to hold its material inside. None, with `why`, when they bound nothing
@@ -11360,7 +11408,7 @@ static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const ch
   if (faces.IsEmpty()) {
     return {};
   }
-  if (!bounds_volume(edge_balance(group))) {
+  if (!bounds_volume(group)) {
     why = "an open or incoherently oriented surface (it bounds no volume)";
     return {};
   }

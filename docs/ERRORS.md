@@ -4158,19 +4158,24 @@ disambiguation.
   reporting a failure, and its result contradicts its operands. Every boolean is compared with them:
   - **Volume.** `cut(a, b)`: between a − b and a. `fuse`: between the largest operand and the sum.
     `intersect`: at most the smallest operand. Allowed error: 1e-6 of the operands' volumes together, and
-    whatever the measured volumes may be off by (normally less than 1e-10 of them, on a banked sweep
+    whatever the measured volumes may be off by (normally less than 1e-9 of them, on a banked sweep
     too). A result whose volumes are not known closely enough to tell is an error without a code:
-    `the result cannot be compared with its operands: …`.
+    `the result cannot be compared with its operands: …`. An operand with an open surface beside its solids
+    (a sheet in an imported STEP file) has no volume to compare; the faces of its solids are still checked.
   - **Faces.** The kernel splits the operands' faces where they meet and keeps or drops each piece. A piece
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
     so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
     their surface.
 
-  The message names the boolean and the volume, or the operand and a point on the face. It has two causes:
+  A result that is an open surface is no solid either, unless an operand was one.
+
+  The message names the boolean and the volume, or the operand and a point on the face. It has three causes:
   - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
     each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
     group returned without it. The message then says so and names the operand. **Fix:** weld the group with
     `fuse` first. A group of separate solids is fine.
+  - **An operand is an STL mesh.** It is a surface without a solid. The kernel removes the triangles inside
+    the tool and closes nothing. **Fix:** import the part as STEP.
   - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
     coincide. **Fix:** change how the operands meet, so that their walls no longer run almost into each
     other: let them overlap further, end one at the other's end face instead of a little inside it, or make

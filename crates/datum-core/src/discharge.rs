@@ -2865,7 +2865,7 @@ impl VolumeMemo {
     }
 
     /// The exact kernel volume (mm³) of `shape`, lowered on its own (a volume does not
-    /// depend on the placement).
+    /// depend on the placement). An open surface has none.
     fn volume(
         &mut self,
         design: &Design,
@@ -2880,7 +2880,15 @@ impl VolumeMemo {
             return hit.clone();
         }
         let measured = match crate::geom::lower_shape_to(design, backend, shape) {
-            Ok((h, _)) => backend.volume(h).map_err(|e| e.message),
+            Ok((h, _)) => match backend.has_open_surface(h) {
+                Ok(false) => backend.volume(h).map_err(|e| e.message),
+                Ok(true) => Err(
+                    "it has an open surface (a sheet, or a mesh with a hole), which \
+                                 encloses no volume"
+                        .to_string(),
+                ),
+                Err(e) => Err(e.message),
+            },
             Err(diags) => Err(diags
                 .first()
                 .map(|d| d.message.clone())

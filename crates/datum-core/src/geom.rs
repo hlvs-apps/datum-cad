@@ -2503,12 +2503,21 @@ pub trait GeometryBackend {
     /// density`), so it can search a design param for the lightest / least-material
     /// feasible value.
     ///
-    /// The OCCT backend integrates it over the exact faces, from knot to knot (the shim's
-    /// `measure.cpp`, like [`GeometryBackend::common_volume`]). A backend that cannot measure
+    /// The OCCT backend integrates it over the exact faces, from knot to knot, and closes the
+    /// gaps they leave at their edges (the shim's `measure.cpp`, like
+    /// [`GeometryBackend::common_volume`]). A backend that cannot measure
     /// (the dependency-free [`StubBackend`]) returns an `Err`, which the optimizer must
     /// treat as the mass being UNAVAILABLE / indeterminate — never a fabricated
     /// number. The returned value is guaranteed finite and non-negative.
     fn volume(&mut self, h: Handle) -> GeometryResult<f64>;
+
+    /// Whether `h` has an OPEN surface beside its solids or instead of one: a sheet that an import
+    /// brought along, a mesh with a hole. It encloses nothing, and what
+    /// [`GeometryBackend::volume`] reads for it depends on where that volume is taken about. The
+    /// default is for backends whose shapes are solids.
+    fn has_open_surface(&mut self, _h: Handle) -> GeometryResult<bool> {
+        Ok(false)
+    }
 
     /// The total face area (mm²) of shape `h`, over the exact faces (as
     /// [`GeometryBackend::volume`]), no meshing. The retained-joint ATTACHMENT proof reads the

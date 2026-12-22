@@ -649,6 +649,8 @@ mod ffi {
         ) -> Result<Vec<f64>>;
         /// READS the context only (measurement batches).
         fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
+        fn volume_error(self: &OcctCtx, h: usize) -> Result<f64>;
+        fn open_surface(self: &OcctCtx, h: usize) -> Result<bool>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn bounding_extent(
@@ -1170,6 +1172,13 @@ pub struct OcctBackend {
 }
 
 impl OcctBackend {
+    /// TESTS: how far (mm³) `volume` of `h` may be off, which the check of every boolean adds to
+    /// its bound (infinite: not known).
+    #[doc(hidden)]
+    pub fn volume_error(&self, h: Handle) -> GeometryResult<f64> {
+        self.ctx.volume_error(h.0).map_err(err)
+    }
+
     /// Per face of `h` meshed for collision at `deflection`: `[kind (0 no proven bound, 1
     /// planar, 2 curved), BRepMesh's figure, the own sampled measure (surface against the
     /// triangle's plane), the proven bound (-1: none), the dense-sampled same-parameter
@@ -4159,6 +4168,10 @@ impl GeometryBackend for OcctBackend {
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.volume(h.0).map_err(err)
+    }
+
+    fn has_open_surface(&mut self, h: Handle) -> GeometryResult<bool> {
+        self.ctx.open_surface(h.0).map_err(err)
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
