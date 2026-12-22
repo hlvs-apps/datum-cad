@@ -873,10 +873,26 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P3
 **Depends on:** None
 
+## Deferred from the local Fusion push (2026-12-22)
+
+### Cloud push: check that a part edited in place keeps its link to the parameters
+
+**Priority:** P2
+**Issue:** [#60](https://github.com/hlvs-apps/datum-cad/issues/60)
+
+**What:** Edit a part in place through the cloud and read its derive feature's
+`documentReference`. When it says `reference not found`, open the part before the parameters
+document there too, as `--local` does (`edit_part`, `lost_link` in `fusion_push.rs`).
+
+**Why:** In a desktop Fusion such a part silently lost its link: a parameter changed in Fusion no
+longer reached it, and a push rebuilt it only after waiting two minutes (FUSION.md §13.7). The cloud runs the same Fusion and still uses the old order. It could not be
+measured on 2026-12-22, because the cloud refused every call (HTTP 429).
+
 ## Completed
 
 - **[P2] [#37](https://github.com/hlvs-apps/datum-cad/issues/37) Decide whether to try
-  editing a part before building it in a scratch document.** The folder scan and
+  editing a part before building it in a scratch document.** — **Completed:** v0.35.0.0
+  (2026-12-22). The folder scan and
   readable build supply group counts and feature kinds. See [Fusion §14.3](docs/targets/FUSION.md#143-rebuilding-a-part-in-its-own-document).
 - **[P2] A lighter `rail_along` case in the kernel-vs-mesh collision equivalence test (#41)** — **Completed:** v0.32.0.0 (2026-12-22). A small curved track with a rack and pinion in `cli_mesh_collision.rs`, passing and colliding, plus a test that pins the mesh bound and the window clips. `path_rail_drive` stays out of the kernel-only list.
 - **[P2] Prove the run-off of a track that travels over a fixed carriage (#42)** — **Completed:** v0.32.0.0 (2026-12-22). The stop and the capture are proven from the track's side, and the track is threaded over its carriage, or over several fixed shoes, in the mounting order.
