@@ -377,17 +377,20 @@ fn a_sliver_between_two_solids_may_be_nothing() {
     }
 }
 
+/// A ring about Z: a circle of radius `tube` whose centre runs at `radius`.
+fn torus(b: &mut OcctBackend, radius: f64, tube: f64) -> Handle {
+    let circle = datum_core::geom::circle_outline((radius, 0.0), tube).to_vec();
+    let face = b.profile_outline(&circle).expect("circle");
+    b.revolve_profile(face, ProfileAxis::Y, std::f64::consts::TAU)
+        .expect("ring")
+}
+
 /// Two solids by name, and the volume they share (mm³), known without the kernel.
 fn crossing_pairs(b: &mut OcctBackend) -> Vec<(&'static str, Handle, Handle, f64)> {
     let turn = |b: &mut OcctBackend, h: Handle, axis: [f64; 3], degrees: f64, by: [f64; 3]| {
         b.locate(h, axis, degrees.to_radians(), by).expect("placed")
     };
-    let ring = {
-        let circle = datum_core::geom::circle_outline((8.0, 0.0), 3.0).to_vec();
-        let face = b.profile_outline(&circle).expect("circle");
-        b.revolve_profile(face, ProfileAxis::Y, std::f64::consts::TAU)
-            .expect("ring")
-    };
+    let ring = torus(b, 8.0, 3.0);
     // (Turned by a degree they share a little more than upright: 311.4.)
     let above = turn(b, ring, [1.0, 0.0, 0.0], 1.0, [0.0, 0.0, 4.0]);
     let rod = b.cylinder(8.0, 14.0).expect("cylinder");
@@ -439,8 +442,8 @@ fn curved_solids_that_cross_are_never_apart() {
 // believed; fails_when=the kernel splits only some of the faces (a ball with a hollow, in a cone:
 // the hollow's part of it counts as material), or gives a corner a tolerance of 1 mm instead of an
 // end to a wall (two rods side by side: 30.5 of 34.1 mm³), and only half an operand's volume is asked
-// about; why_new=the pairs above lose all they share; seam=contradicts_lines and open_in_tolerances
-// in checked_common; no_claim=a part much smaller than the box the two reach into
+// about; why_new=the pairs above lose all they share; seam=contradicts_lines and hidden_in_gaps in
+// checked_common; no_claim=a part much smaller than the box the two reach into
 #[test]
 fn a_common_with_a_part_wrong_is_not_believed() {
     let mut b = OcctBackend::new();
@@ -474,9 +477,10 @@ fn a_common_with_a_part_wrong_is_not_believed() {
 }
 
 // Value: protects=the check of a common leaves tight fits as they were decided; fails_when=walls in
-// one place, a line contact or a clearance of a hundredth reads as a contradiction; why_new=the
-// check asks near the faces, where these differ least; seam=contradicts_lines; no_claim=threads
-// (printed_thread.rs)
+// one place, a line contact or a clearance of a hundredth reads as a contradiction, or an edge that
+// the kernel calls good to 0.27 mm, and that is closed to 0.1, counts as open by the former;
+// why_new=the check asks near the faces, where these differ least; seam=contradicts_lines,
+// hidden_in_gaps; no_claim=threads (printed_thread.rs)
 #[test]
 fn tight_curved_fits_stay_decided() {
     let mut b = OcctBackend::new();
@@ -508,4 +512,9 @@ fn tight_curved_fits_stay_decided() {
     }
     let gap = b.separation(plate, loose).expect("separation");
     assert!((gap - 0.01).abs() < 1e-6, "{gap}");
+    let ring = torus(&mut b, 6.0, 2.0);
+    let ring = b.translate(ring, -3.25, -7.0, 3.0).expect("moved");
+    let ball = b.sphere(8.0).expect("sphere");
+    let v = b.common_volume(ring, ball).expect("a loose edge");
+    assert!((v - 34.876).abs() < 0.05, "{v}");
 }

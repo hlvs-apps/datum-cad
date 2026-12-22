@@ -870,10 +870,10 @@ must lie in both operands): OCCT's exact boolean can return a whole operand as "
 when B-spline faces meet in a hard configuration (a post's pegs entering a swept track).
 Every common of solids with curved faces, an empty one too, is held against its operands
 along 16 lines per axis through both (`contradicts_lines`): OCCT can lose the line in which two
-curved faces cross and return nothing, or a part. One that it closed only by a tolerance of a
-millimetre is none either (`open_in_tolerances`). The proof that two solids are apart
-(`apart_by`, `separation`) asks the same lines, because the extrema find no gap of 0 between
-faces that cross in a ring within both.
+curved faces cross and return nothing, or a part. One whose faces end so far from their edges
+that the gaps may hide a hundredth of it is none either (`hidden_in_gaps`). The proof that two
+solids are apart (`apart_by`, `separation`) asks the same lines, because the extrema find no gap
+of 0 between faces that cross in a ring within both.
 An inconsistent common is recomputed with a fuzzy value of 1e-5 / 1e-4 mm and verified
 again; still inconsistent is an error (INDETERMINATE), never a confident collision.
 Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs`.
