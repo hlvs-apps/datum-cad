@@ -1073,6 +1073,9 @@ The generated scripts are the same. What differs, measured with Fusion 2707.1.38
   the parameters document open, opens the part before it; a resumed rebuild closes the
   parameters document first; and a part whose link is lost already is rebuilt, which derives
   anew. Right after opening, `documentReferences` is empty also for a part whose link is whole.
+- A German Fusion spells a number with an exponent `-2.35E-10 mm` while the document is open and
+  `-2,35E-10 mm` after it was closed and opened again. The signature that tells whether somebody
+  edited a document (§14.1) reads both as the same.
 - A part whose save went through but whose reply was lost is found in its folder, not made a
   second time. The parameter checks wait for the upload of what a step saved before the next one
   reads it, and every step closes what it opens in a call of its own first.

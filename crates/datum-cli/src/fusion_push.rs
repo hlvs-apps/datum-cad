@@ -2273,17 +2273,20 @@ fn retry<T>(
 /// derive feature and an occurrence by kind only — their names carry the referenced document's
 /// name and version), its user and model
 /// parameters' expressions and its counts. Equal to the one datum stamped when it saved the
-/// document = nobody edited it in Fusion since.
+/// document = nobody edited it in Fusion since. A number with an exponent is read with a point:
+/// a Fusion in German writes `-2.35E-10 mm` while the document is open and `-2,35E-10 mm` once
+/// it was closed and opened again (measured 2026-12-22).
 const SIG_JS: &str = "function datumSig(d: any, row?: any): string { const s: string[] = []; \
+     const point = (e: string) => e.replace(/([0-9]),([0-9]+E[-+]?[0-9])/g, '$1.$2'); \
      const kinds: any = { ExtrudeFeature: 'E', RevolveFeature: 'R', SweepFeature: 'S', \
      LoftFeature: 'L', ThreadFeature: 'T', DeriveFeature: 'D' }; let layout = ''; const tl = \
      d.timeline; for (let i = 0; i < tl.count; i++) { const t = tl.item(i); const e: any = t.entity; \
      const ty = e ? e.objectType : ''; \
      if (row && ty) layout += kinds[ty.slice(ty.lastIndexOf(':') + 1)] || ''; s.push((ty.indexOf('DeriveFeature') >= 0 || \
      ty.indexOf('Occurrence') >= 0 ? '' : t.name) + '|' + ty + '|' + (t.isSuppressed ? 1 : 0)); } if (row) row.layout = layout; const ups = d.userParameters; for (let i = 0; i < \
-     ups.count; i++) { const p = ups.item(i); s.push('u ' + p.name + '=' + p.expression); } const mps = \
+     ups.count; i++) { const p = ups.item(i); s.push('u ' + p.name + '=' + point(p.expression)); } const mps = \
      d.rootComponent.modelParameters; for (let i = 0; i < mps.count; i++) { const p = mps.item(i); \
-     s.push('m ' + p.name + '=' + p.expression); } const r = d.rootComponent; s.push('o' + \
+     s.push('m ' + p.name + '=' + point(p.expression)); } const r = d.rootComponent; s.push('o' + \
      r.occurrences.count + ' j' + r.joints.count + ' b' + r.bRepBodies.count + ' jo' + \
      r.jointOrigins.count); const t = s.join('\\n'); let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i \
      = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0; h2 \
@@ -5378,6 +5381,19 @@ mod tests {
             seen[5]
         );
         assert!(!seen[5].contains("documents.add("), "{}", seen[5]);
+    }
+
+    // Value: protects=a part nobody touched is not refused as edited in Fusion (E0929) because
+    // Fusion spells a tiny number another way once the file was closed (a comma in a German
+    // one, measured 2026-12-22); seam=script text; no_claim=Fusion's spelling.
+    #[test]
+    fn the_signature_reads_a_number_with_a_comma_as_with_a_point() {
+        let js = super::SIG_JS;
+        assert!(js.contains("e.replace(/([0-9]),([0-9]+E[-+]?[0-9])/g, '$1.$2')"));
+        assert_eq!(js.matches("point(p.expression)").count(), 2);
+        assert_eq!(js.matches("p.expression").count(), 2, "one read as it is");
+        // the recipe stays: a document stamped before is compared as before
+        assert!(js.contains("SIG_V = '2:'"));
     }
 
     // Value: protects=a part whose reference Fusion has not loaded (`documentReferences` is empty
