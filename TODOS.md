@@ -865,6 +865,19 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P1
 **Depends on:** None
 
+### `volume`, `mass` and `weight` count overlapping solids of a union twice
+
+**What:** Do not decide a `volume`, `mass` or `weight` obligation on a part whose solids overlap by adding their volumes.
+
+**Why:** A false pass on a lower bound. A `union` of two 10 mm boxes that overlap by half holds 1500 mm³ and reads 2000 mm³, so `volume(u) >= 1900 mm³` passes. `fuse` of the same boxes fails, as it should. An imported STEP with two interpenetrating solids does the same.
+
+**Context:** `VolumeMemo::volume` in `crates/datum-core/src/discharge.rs` asks for an open surface and for the measuring error, but not whether the solids of one part share material. The kernel's boolean check knows the case (`bounds_nothing` in `shim.cpp`), by boxes only. Report INDETERMINATE (or the volume of the union) when solids of one part really share volume; boxes that merely meet must not be enough. Older than v0.32.0.0; found by its last review (2026-12-22).
+
+**Effort:** S
+**Issue:** #49
+**Priority:** P1
+**Depends on:** None
+
 ### Thread a carriage together with what it still carries
 
 **What:** Thread a `rail_along` carriage (or track) together with what it still carries, as one group: in the insertion search, the order and the mounting instructions.

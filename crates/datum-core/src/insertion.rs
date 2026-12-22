@@ -5981,7 +5981,11 @@ fn slide_clip(
         return Err(());
     }
     if v <= 1e-12 {
-        return Ok(None);
+        // (An open surface has no volume, and is still in the way.)
+        return match backend.has_open_surface(cut) {
+            Ok(false) => Ok(None),
+            _ => Err(()),
+        };
     }
     let b = backend.measure_bbox(cut).map_err(|_| ())?;
     Ok(Some((cut, trusted_box(&b).ok_or(())?)))

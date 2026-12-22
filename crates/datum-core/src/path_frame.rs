@@ -339,7 +339,8 @@ const TURN_BACK: f64 = 1e-4;
 const TURN_BACK_RAD: f64 = 1e-7;
 /// ... or while one quarter of it turns less than this share of what another does, and all of it
 /// more than [`TURN_BACK_RAD`]: the turning slows to nothing inside it or beside it, where it may
-/// turn round, and a turn back between two quarter points shows in no sum over them.
+/// turn round, and a turn back between two quarter points shows in no sum over them. (Within a
+/// quarter beside a cusp some 1e-4 rad can still hide: 0.1 mm on an arm of a metre.)
 const TURN_EVEN: f64 = 0.4;
 const TURN_HALVINGS: usize = 24;
 
