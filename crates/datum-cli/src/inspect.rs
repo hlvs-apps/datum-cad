@@ -149,6 +149,8 @@ fn open_parts_text(o: &datum_core::inspect::OpenParts) -> String {
 pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
     // The kernel's own threshold for "no volume" (the centroid then comes from the area).
     let no_volume = s.volume.abs() <= 1e-12;
+    // Half of the last digit printed: a number known to that is printed as it is.
+    let digits: f64 = 5e-5;
     let mut out = if no_volume && !s.open.is_empty() {
         vec![format!(
             "  volume none — {}   area {} mm²   area centroid {}",
@@ -158,9 +160,10 @@ pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
         )]
     } else {
         vec![format!(
-            "  volume {} mm³   area {} mm²   centroid {}",
+            "  volume {} mm³   area {} mm²   {}centroid {}",
             f4(s.volume),
             f4(s.area),
+            if no_volume { "area " } else { "" },
             p3(s.centroid)
         )]
     };
@@ -171,8 +174,8 @@ pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
         ));
     }
     let off: Vec<String> = [
-        ("volume", s.volume_error, 1e-6 * s.volume, "mm³"),
-        ("area", s.area_error, 1e-6 * s.area, "mm²"),
+        ("volume", s.volume_error, digits.max(1e-6 * s.volume), "mm³"),
+        ("area", s.area_error, digits.max(1e-6 * s.area), "mm²"),
         ("centroid", s.centroid_error, 1e-4, "mm"),
     ]
     .iter()
@@ -1002,6 +1005,7 @@ mod tests {
             volume_error: 0.0,
             area_error: 1e-12,
             centroid_error: 1e-12,
+            inertia_error: 0.0,
         };
         let closed = survey_lines(&body(1.0, OpenParts::default()));
         assert_eq!(
@@ -1030,6 +1034,14 @@ mod tests {
              edge, 2 misoriented / non-manifold edges)"
         );
         assert_eq!(partly.len(), 4, "{partly:?}");
+        let mut flat = body(0.0, OpenParts::default());
+        flat.volume_error = 3e-13;
+        let flat = survey_lines(&flat);
+        assert_eq!(
+            flat[0],
+            "  volume 0.0000 mm³   area 6.0000 mm²   area centroid (0.5000, 0.5000, 0.5000)"
+        );
+        assert_eq!(flat.len(), 3, "{flat:?}");
     }
 
     // Value: protects=a volume, area or centroid the kernel does not know closely is not printed as
@@ -1057,9 +1069,12 @@ mod tests {
                 volume_error,
                 area_error,
                 centroid_error,
+                inertia_error: 0.0,
             })
         };
         assert_eq!(lines([1e-7, 1e-7, 1e-5]).len(), 3);
+        // Less than the digits printed show, though a flat body's volume is all error.
+        assert_eq!(lines([4e-5, 4e-5, 1e-5]).len(), 3);
         for (errors, want) in [
             (
                 [0.02, 1e-7, 0.003],

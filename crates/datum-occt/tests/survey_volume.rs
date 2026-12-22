@@ -389,6 +389,45 @@ fn a_boundary_without_an_edge_is_measured_right_or_not_known() {
     }
 }
 
+// Value: protects=a flat closed body has no volume and takes its centroid and inertia from its area, wherever it lies; fails_when=the rounding of its place counts as a volume (2e-12 mm^3 two metres from the origin, so that its centroid was "off by an unknown amount"); why_new=the bodies above enclose something or are open; seam=none; no_claim=a body that is only thin.
+#[test]
+fn a_flat_body_has_the_centroid_of_its_area_wherever_it_lies() {
+    let dir = scratch("flat");
+    // A slanted parallelogram, two triangles there and two back, along the other diagonal.
+    let (along, over) = ([6.228, 8.304, 13.84], [-7.28, 5.46, 0.0]);
+    for (k, at) in [[0.1, -0.2, 0.3], [1000.1, -2000.2, 333.3]]
+        .into_iter()
+        .enumerate()
+    {
+        let corner = |s: f64, t: f64| -> [f64; 3] {
+            std::array::from_fn(|i| at[i] + s * along[i] + t * over[i])
+        };
+        let p = [
+            corner(0.0, 0.0),
+            corner(1.0, 0.0),
+            corner(1.0, 1.0),
+            corner(0.0, 1.0),
+        ];
+        let mut stl = String::from("solid flat\n");
+        for triangle in [[0, 1, 2], [0, 2, 3], [1, 0, 3], [1, 3, 2]] {
+            stl.push_str("facet normal 0 0 0\n outer loop\n");
+            for v in triangle.map(|i: usize| p[i]) {
+                stl.push_str(&format!("  vertex {} {} {}\n", v[0], v[1], v[2]));
+            }
+            stl.push_str(" endloop\nendfacet\n");
+        }
+        stl.push_str("endsolid flat\n");
+        let path = dir.join(format!("flat{k}.stl"));
+        std::fs::write(&path, stl).expect("write STL");
+        let s = &surveys(&path)[0];
+        assert_eq!(s.volume, 0.0, "{s:?}");
+        assert!(s.volume_error < 1e-9, "{s:?}");
+        assert!(s.centroid_error < 1e-9 && s.inertia_error < 1e-6, "{s:?}");
+        near(s.centroid, corner(0.5, 0.5), 1e-9);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Value: protects=a mesh wound inside out has the centroid and the (positive) moments of its box, like its volume; fails_when=the sign of the volume is dropped and that of the moments is not (they read negative, the largest first); why_new=the volume alone was made positive; seam=none; no_claim=a body of which one part is inside out.
 #[test]
 fn an_inside_out_body_has_the_moments_of_the_body() {

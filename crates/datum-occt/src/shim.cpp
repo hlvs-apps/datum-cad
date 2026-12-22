@@ -11469,12 +11469,12 @@ static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const ch
 
 // [volume, area, centroid(3), moments(3) ascending, their axes(3 x 3), box min(3), box max(3),
 //  solids, shells, faces, edges, faces per GeomAbs_SurfaceType (11), open shells, open loose
-//  faces, free edges, other unbalanced edges, errors of volume, area and centroid] — 45 values.
-// Unit density; a shape without volume (an open shell) takes its centroid and inertia from its area.
-// The four before the errors say what was LEFT OUT of the volume because it bounds none: the
-// shells, the faces outside any shell (when together they bound none, else 0) and, over those, the
-// free and the other unbalanced edges (`edge_balance`) — so a report never shows a bare 0 for an
-// open body. The errors are infinite where unknown.
+//  faces, free edges, other unbalanced edges, errors of volume, area, centroid and inertia] — 46
+// values. Unit density; a shape without volume (an open shell, a flat body) takes its centroid and
+// inertia from its area. The four before the errors say what was LEFT OUT of the volume because it
+// bounds none: the shells, the faces outside any shell (when together they bound none, else 0) and,
+// over those, the free and the other unbalanced edges (`edge_balance`) — so a report never shows a
+// bare 0 for an open body. The errors are infinite where unknown.
 rust::Vec<double> OcctCtx::survey(std::size_t h) {
   try {
     const TopoDS_Shape& s = at(h);
@@ -11521,9 +11521,15 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
       }
     }
     const Integral area = surface_area_of(s);
-    const MassProperties enclosed = volume_properties(closed);
-    const double vol = enclosed.mass.value;
-    const MassProperties body = std::abs(vol) > 1e-12 ? enclosed : area_properties(s);
+    MassProperties body = volume_properties(closed);
+    Integral enclosed = body.mass;
+    // A volume that may as well be 0 is none (a flat body's is the rounding of its place). One that
+    // could only be measured by the kernel's rule may be anything, and is still the best there is.
+    if (std::abs(enclosed.value) <= 1e-12 ||
+        (std::isfinite(enclosed.error) && std::abs(enclosed.value) <= enclosed.error)) {
+      enclosed = {0.0, enclosed.error + std::abs(enclosed.value)};
+      body = area_properties(s);
+    }
     const gp_XYZ& c = body.centre;
     // The principal moments (those of an inside-out body like its volume: of the body) and axes.
     math_Matrix inertia(1, 3, 1, 3);
@@ -11564,7 +11570,7 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
       kinds[(t >= 0 && t < 11) ? t : 10] += 1.0;
     }
     rust::Vec<double> out;
-    for (double v : {std::abs(vol), area.value, c.X(), c.Y(), c.Z()}) {
+    for (double v : {std::abs(enclosed.value), area.value, c.X(), c.Y(), c.Z()}) {
       out.push_back(v);
     }
     for (int k : order) {
@@ -11588,7 +11594,7 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
     for (std::size_t n : {open_shells, open_loose, free_edges, unbalanced_edges}) {
       out.push_back(static_cast<double>(n));
     }
-    for (double error : {enclosed.mass.error, area.error, body.centre_error}) {
+    for (double error : {enclosed.error, area.error, body.centre_error, body.inertia_error}) {
       out.push_back(error);
     }
     return out;

@@ -4374,7 +4374,7 @@ impl GeometryBackend for OcctBackend {
 
     fn survey(&mut self, h: Handle) -> GeometryResult<datum_core::inspect::Survey> {
         let v = self.ctx.pin_mut().survey(h.0).map_err(err)?;
-        if v.len() != 45 {
+        if v.len() != 46 {
             return Err(GeometryError::new(
                 "survey: the kernel answered a malformed record",
             ));
@@ -4406,6 +4406,7 @@ impl GeometryBackend for OcctBackend {
             volume_error: v[42],
             area_error: v[43],
             centroid_error: v[44],
+            inertia_error: v[45],
         })
     }
 
