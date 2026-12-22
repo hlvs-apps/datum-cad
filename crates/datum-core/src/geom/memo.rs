@@ -65,8 +65,8 @@
 use std::collections::BTreeMap;
 
 use crate::ir::{
-    Design, FilletRadii, Path, PathId, PointPathUp, Profile, ProfileId, Quantity, Shape, ShapeId,
-    ShapeKind, SubShapeKind, SubShapeRef,
+    Design, FilletRadii, Path, PathId, PointPathUp, Profile, ProfileId, Quantity, SegmentShape,
+    Shape, ShapeId, ShapeKind, SubShapeKind, SubShapeRef,
 };
 use crate::units::Dimension;
 
@@ -904,6 +904,27 @@ fn path_atoms(design: &Design, id: PathId, k: &mut Vec<Atom>) -> Option<()> {
                     for (x, y, z) in ups {
                         quantities(k, &[x, y, z]);
                     }
+                }
+            }
+        }
+        Path::Segments {
+            start: (x, y, z),
+            heading,
+            segments,
+        } => {
+            k.push(Atom::Tag("path.segments"));
+            quantities(k, &[x, y, z, heading]);
+            k.push(Atom::Int(segments.len() as u64));
+            for s in segments {
+                let (tag, rest) = match &s.shape {
+                    SegmentShape::Line => ("line", None),
+                    SegmentShape::Turn { angle, transition } => ("turn", Some((angle, transition))),
+                    SegmentShape::Bend { angle, transition } => ("bend", Some((angle, transition))),
+                };
+                k.push(Atom::Tag(tag));
+                quantities(k, &[&s.size]);
+                if let Some((angle, transition)) = rest {
+                    quantities(k, &[angle, transition]);
                 }
             }
         }

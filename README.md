@@ -1,5 +1,7 @@
 # datum cad
 
+> **Early, work in progress.** The language, the commands and the output formats can still change.
+
 **A compiler-style CAD DSL.** Geometry is described as deterministic source code
 in a small, C/Rust-flavored language. A real compiler front end **parses,
 type-checks composition, and statically *rejects* malformed designs with
@@ -407,4 +409,4 @@ M10+ roadmap toward producing real parts with no human in the loop.
 
 See [`TODOS.md`](TODOS.md) for known issues and planned improvements.
 
-License: MIT OR Apache-2.0.
+License: [MIT](LICENSE).

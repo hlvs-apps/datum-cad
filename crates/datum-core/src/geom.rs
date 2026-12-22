@@ -573,6 +573,92 @@ pub struct PointPathSpec {
     pub up: PathUp,
 }
 
+/// A resolved SEGMENT-PATH sweep request ([`crate::segment_path::SegmentPath::sweep_spec`]):
+/// the exact pieces of the spine between consecutive `joints`, each joint the frame the
+/// profile is seated in there (local `+Z` along the tangent). Consumed by
+/// [`GeometryBackend::sweep_segment_path`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SegmentSweepSpec {
+    /// The section frames at both ends of every piece: one more than the pieces.
+    pub joints: Vec<crate::path_frame::PathFrame>,
+    /// The pieces, in order.
+    pub pieces: Vec<SweepPiece>,
+}
+
+/// One piece of a [`SegmentSweepSpec`], from its joint to the next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SweepPiece {
+    /// Straight: the section is carried along without turning.
+    Line,
+    /// A circular arc: the section turns as a rigid body about the axis through `centre`.
+    Arc {
+        /// The arc's centre (mm).
+        centre: [f64; 3],
+        /// The unit axis; the turn is right-handed about it.
+        axis: [f64; 3],
+        /// The angle turned (rad, positive).
+        angle: f64,
+    },
+    /// A stretch of the C2 cubic through `points` at the parameters `params` with the unit
+    /// tangents `tangents` at its ends, kept upright (`+Z`).
+    Spline {
+        /// The points (mm).
+        points: Vec<[f64; 3]>,
+        /// Their parameters, ascending from `0`.
+        params: Vec<f64>,
+        /// The curve's derivative at its first and last point.
+        tangents: [[f64; 3]; 2],
+        /// The stretch's start (a parameter).
+        from: f64,
+        /// The stretch's end (a parameter).
+        to: f64,
+    },
+}
+
+impl SegmentSweepSpec {
+    /// What is malformed in the request, if anything: both backends run this first.
+    pub fn defect(&self) -> Option<&'static str> {
+        if self.pieces.is_empty() || self.joints.len() != self.pieces.len() + 1 {
+            return Some("a segment path needs one piece between every two joints");
+        }
+        let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
+        let framed = self
+            .joints
+            .iter()
+            .all(|f| finite(&f.origin) && finite(&f.x) && finite(&f.y) && finite(&f.z));
+        let sound = self.pieces.iter().all(|p| match p {
+            SweepPiece::Line => true,
+            SweepPiece::Arc {
+                centre,
+                axis,
+                angle,
+            } => {
+                finite(centre)
+                    && finite(axis)
+                    && *angle > 0.0
+                    && *angle <= std::f64::consts::TAU + 1e-9
+            }
+            SweepPiece::Spline {
+                points,
+                params,
+                tangents,
+                from,
+                to,
+            } => {
+                points.len() >= 2
+                    && points.len() == params.len()
+                    && points.iter().all(|p| finite(p))
+                    && tangents.iter().all(|t| finite(t))
+                    && params.windows(2).all(|w| w[1] > w[0])
+                    && params[0] <= *from
+                    && from < to
+                    && *to <= params[params.len() - 1]
+            }
+        });
+        (!(framed && sound)).then_some("a segment path's piece is degenerate")
+    }
+}
+
 /// One sample of a point-path spine (see
 /// [`GeometryBackend::sample_point_path_spine`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1140,6 +1226,13 @@ pub fn measure_jobs<B: GeometryBackend + ?Sized>(
             })
         })
         .collect()
+}
+
+/// Whether NOTHING of a body is left in `h`, what an intersection with it made. No volume alone does
+/// not say so: a sheet that an import brought along has none either, and is still in the way.
+/// `false` where it could not be told.
+pub(crate) fn holds_nothing(backend: &mut impl GeometryBackend, h: Handle) -> bool {
+    backend.volume(h).is_ok_and(|v| v == 0.0) && backend.has_open_surface(h).is_ok_and(|open| !open)
 }
 
 /// A kernel-agnostic geometry backend.
@@ -2080,6 +2173,27 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// SEGMENT-PATH sweep: drag the planar profile FACE `profile` (a single outline in the
+    /// `Z = 0` plane, no holes) through the frames of `path` (see [`SegmentSweepSpec`]). The
+    /// faces along a line are those of a prism and round an arc those of a solid of revolution
+    /// — true planes, cylinders, cones and tori where the outline is lines and arcs; only a
+    /// spline piece is approximated as [`sweep_point_path`](Self::sweep_point_path)'s walls
+    /// are. One solid, capped at both ends, with a seam at every joint.
+    ///
+    /// Errors (prefixed `sweep_segment_path:`) in the words of
+    /// [`sweep_point_path`](Self::sweep_point_path): `the sweep folds on itself near …`, `the
+    /// swept solid intersects itself near …`, a bad profile or handle, a kernel failure; plus a
+    /// malformed request ([`SegmentSweepSpec::defect`]). The default errors.
+    fn sweep_segment_path(
+        &mut self,
+        _profile: Handle,
+        _path: &SegmentSweepSpec,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not sweep along segment paths (sweep_segment_path unimplemented)",
+        ))
+    }
+
     /// Sweep sections at equally spaced angles on an analytic arc or helix.
     fn analytic_sweep_sections(
         &mut self,
@@ -2503,16 +2617,30 @@ pub trait GeometryBackend {
     /// density`), so it can search a design param for the lightest / least-material
     /// feasible value.
     ///
-    /// The OCCT backend measures it with `BRepGProp::VolumeProperties` +
-    /// `GProp_GProps::Mass` (a finiteness-guarded, exception-safe shim call, like
-    /// [`GeometryBackend::common_volume`]). A backend that cannot measure (the
-    /// dependency-free [`StubBackend`]) returns an `Err`, which the optimizer must
+    /// The OCCT backend integrates it over the exact faces, from knot to knot, and closes the
+    /// gaps they leave at their edges (the shim's `measure.cpp`, like
+    /// [`GeometryBackend::common_volume`]). A backend that cannot measure
+    /// (the dependency-free [`StubBackend`]) returns an `Err`, which the optimizer must
     /// treat as the mass being UNAVAILABLE / indeterminate — never a fabricated
     /// number. The returned value is guaranteed finite and non-negative.
     fn volume(&mut self, h: Handle) -> GeometryResult<f64>;
 
-    /// The total face area (mm²) of shape `h` — exact (`BRepGProp::SurfaceProperties`
-    /// in the OCCT backend), no meshing. The retained-joint ATTACHMENT proof reads the
+    /// Whether `h` has an OPEN surface beside its solids or instead of one: a sheet that an import
+    /// brought along, a mesh with a hole. It encloses nothing, and what
+    /// [`GeometryBackend::volume`] reads for it depends on where that volume is taken about. The
+    /// default is for backends whose shapes are solids.
+    fn has_open_surface(&mut self, _h: Handle) -> GeometryResult<bool> {
+        Ok(false)
+    }
+
+    /// How far (mm³) [`GeometryBackend::volume`] of `h` may be off; infinite where the backend could
+    /// measure it but not say how well. The default is for backends whose volumes are exact.
+    fn volume_error(&mut self, _h: Handle) -> GeometryResult<f64> {
+        Ok(0.0)
+    }
+
+    /// The total face area (mm²) of shape `h`, over the exact faces (as
+    /// [`GeometryBackend::volume`]), no meshing. The retained-joint ATTACHMENT proof reads the
     /// contact area of a feature with the rest of its part from it (`(A(f) + A(rest) −
     /// A(part)) / 2`). A backend that cannot measure returns an `Err` (the default; the
     /// [`StubBackend`] inherits it) — mapped to *indeterminate*, never a fabricated area.
@@ -2520,13 +2648,6 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not support area measurement (surface_area unimplemented)",
         ))
-    }
-
-    /// Volume and area for the exchange check on long point-path sweeps.
-    /// A backend with fixed-order quadrature can override this to integrate
-    /// adaptively over trimmed spline surfaces.
-    fn sweep_exchange_measures(&mut self, h: Handle) -> GeometryResult<(f64, f64)> {
-        Ok((self.volume(h)?, self.surface_area(h)?))
     }
 
     /// The number of separate PIECES of material in `h`: solids that overlap or share a
@@ -3060,6 +3181,11 @@ pub enum StubNode {
         inner: Handle,
         path_points: usize,
         closed: bool,
+    },
+    /// `sweep_segment_path(profile, path)`: the request, as asked.
+    SegmentPathSweep {
+        inner: Handle,
+        path: SegmentSweepSpec,
     },
     /// One profile at each authored point, on its tangent/up frame.
     SweepSections {
@@ -3808,6 +3934,23 @@ impl GeometryBackend for StubBackend {
             inner: profile,
             path_points: path.points.len(),
             closed: false,
+        }))
+    }
+
+    fn sweep_segment_path(
+        &mut self,
+        profile: Handle,
+        path: &SegmentSweepSpec,
+    ) -> GeometryResult<Handle> {
+        self.require(profile)?;
+        if let Some(why) = path.defect() {
+            return Err(GeometryError::new(format!(
+                "stub backend: sweep_segment_path: {why}"
+            )));
+        }
+        Ok(self.push(StubNode::SegmentPathSweep {
+            inner: profile,
+            path: path.clone(),
         }))
     }
 
@@ -5236,9 +5379,9 @@ fn path_wire(path: &crate::ir::Path, span: Span) -> Result<PathSpec, Diagnostic>
             span,
         )
         .with_code("E0440")),
-        Path::Sub { .. } => Err(Diagnostic::error(
-            "a sub_path can only be swept with `sweep` (one profile along it), not with \
-             `sweep_sections`",
+        Path::Sub { .. } | Path::Segments { .. } => Err(Diagnostic::error(
+            "a sub_path or segment_path can only be swept with `sweep` (one profile along it), \
+             not with `sweep_sections`",
             span,
         )
         .with_code("E0520")),
@@ -8349,11 +8492,35 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             // E0495/E0496/E0443 — see `crate::modeling`).
             // A `sub_path`: the stretch of its base point path's own spine between two arc
             // lengths, mapped to spine parameters by the kernel-exact route.
+            // A segment path, or a stretch of one: its own exact pieces.
+            let (whole, stretch) = match path {
+                crate::ir::Path::Sub { base, from, to } => {
+                    (design.paths.get(base.0), Some((from.value, to.value)))
+                }
+                _ => (Some(path), None),
+            };
+            if let Some(crate::ir::Path::Segments {
+                start,
+                heading,
+                segments,
+            }) = whole
+            {
+                let spine = crate::segment_path::SegmentPath::new(start, heading, segments)
+                    .map_err(|e| {
+                        Diagnostic::error(format!("segment_path {e}"), span).with_code("E0528")
+                    })?;
+                let (from, to) = stretch.unwrap_or((0.0, spine.length()));
+                let face = self.profile_face(profile_id, span, "the sweep profile face")?;
+                return self
+                    .backend
+                    .sweep_segment_path(face, &spine.sweep_spec(from, to))
+                    .map_err(|e| crate::modeling::point_path_kernel_error(e, span));
+            }
             if let crate::ir::Path::Sub { base, from, to } = path {
                 let Some(crate::ir::Path::Points { points, closed, up }) = design.paths.get(base.0)
                 else {
                     return Err(Diagnostic::error(
-                        "internal error: a sub_path whose base is not a point path",
+                        "internal error: a sub_path whose base is not a point or segment path",
                         span,
                     )
                     .with_code("E0440"));
@@ -12711,6 +12878,7 @@ mod tests {
                 StubNode::Sphere { .. } => "sphere",
                 StubNode::RevolveProfile { .. } => "revolve_profile",
                 StubNode::PointPathSweep { .. } => "sweep_point_path",
+                StubNode::SegmentPathSweep { .. } => "sweep_segment_path",
                 StubNode::SweepSections { .. } => "sweep_sections",
                 StubNode::Cut { .. } => "cut",
                 StubNode::Fuse { .. } => "fuse",

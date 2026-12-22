@@ -405,8 +405,8 @@ pub struct InsertionOrder {
     /// paths above are those of that pose. `None`: the emitted pose.
     pub mounting_pose: Option<crate::mounting_pose::MountingPose>,
     /// THREADINGS of the located search, by member: a `rail_along` carriage that leaves
-    /// (goes in) only along its path, from an open end ([`threading::Threading`]). Empty
-    /// when none was needed.
+    /// (goes in) only along its path, from an open end, or the track over a carriage that holds
+    /// without it ([`threading::Threading`]). Empty when none was needed.
     pub threadings: BTreeMap<usize, threading::Threading>,
 }
 
@@ -1468,7 +1468,6 @@ fn solve_order_located_on(
     let mut maneuvers: Vec<Maneuver> = Vec::new();
     let mut rigid_paths = BTreeMap::new();
     let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
-    let mut thread_unsure: Option<String> = None;
     let mut subassemblies = Vec::new();
     let clusters = crate::retention::rigid_clusters(design, graph);
     // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
@@ -1614,10 +1613,15 @@ fn solve_order_located_on(
             continue;
         }
         // Stuck along every straight way: a `rail_along` carriage threaded out along its
-        // path, from an open end (it goes in there when mounting).
+        // path, from an open end (it goes in there when mounting), or a track off its carriage.
+        // A threading that cannot be
+        // decided belongs to THIS state: every later one asks again with the parts still in
+        // then, so whatever is still undecided at the end is found there, and nothing older
+        // (a carriage out by now, a part gone from its way) explains the parts left.
+        let mut thread_unsure: Option<String> = None;
         if chain.is_empty() && !design.path_rails.is_empty() {
             let t_th = std::time::Instant::now();
-            let found = threading::thread_out(design, graph, solved, backend, &present);
+            let found = threading::thread_out(design, graph, solved, backend, &present, &maneuvers);
             crate::ride_assembly::note("  structure: threading along a path", t_th);
             match found {
                 threading::Thread::Out(m, th) => {
@@ -1634,7 +1638,7 @@ fn solve_order_located_on(
                     continue;
                 }
                 threading::Thread::Unsure(why) => {
-                    thread_unsure.get_or_insert(why);
+                    thread_unsure = Some(why);
                 }
                 threading::Thread::No => {}
             }
@@ -5977,7 +5981,11 @@ fn slide_clip(
         return Err(());
     }
     if v <= 1e-12 {
-        return Ok(None);
+        // (An open surface has no volume, and is still in the way.)
+        return match backend.has_open_surface(cut) {
+            Ok(false) => Ok(None),
+            _ => Err(()),
+        };
     }
     let b = backend.measure_bbox(cut).map_err(|_| ())?;
     Ok(Some((cut, trusted_box(&b).ok_or(())?)))

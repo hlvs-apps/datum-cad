@@ -2865,7 +2865,7 @@ impl VolumeMemo {
     }
 
     /// The exact kernel volume (mm³) of `shape`, lowered on its own (a volume does not
-    /// depend on the placement).
+    /// depend on the placement). An open surface has none.
     fn volume(
         &mut self,
         design: &Design,
@@ -2880,7 +2880,19 @@ impl VolumeMemo {
             return hit.clone();
         }
         let measured = match crate::geom::lower_shape_to(design, backend, shape) {
-            Ok((h, _)) => backend.volume(h).map_err(|e| e.message),
+            Ok((h, _)) => match backend.has_open_surface(h) {
+                Ok(false) => match (backend.volume(h), backend.volume_error(h)) {
+                    (Ok(v), Ok(off)) if off <= PHYSICAL_RELATIVE_EPSILON * v => Ok(v),
+                    (Ok(_), Ok(_)) => Err("it could not be measured closely enough".to_string()),
+                    (Err(e), _) | (_, Err(e)) => Err(e.message),
+                },
+                Ok(true) => Err(
+                    "it has an open surface (a sheet, or a mesh with a hole), which \
+                                 encloses no volume"
+                        .to_string(),
+                ),
+                Err(e) => Err(e.message),
+            },
             Err(diags) => Err(diags
                 .first()
                 .map(|d| d.message.clone())
@@ -3269,6 +3281,8 @@ mod tests {
         /// A scripted `volume` (B14) and how often it was asked.
         volume: Option<f64>,
         volume_calls: usize,
+        /// How far that volume may be off.
+        volume_error: f64,
     }
 
     impl FakeBackend {
@@ -3279,6 +3293,7 @@ mod tests {
                 common_volume: None,
                 volume: None,
                 volume_calls: 0,
+                volume_error: 0.0,
             }
         }
         fn with_common_volume(volume: f64) -> Self {
@@ -3288,6 +3303,7 @@ mod tests {
                 common_volume: Some(volume),
                 volume: None,
                 volume_calls: 0,
+                volume_error: 0.0,
             }
         }
         fn with_volume(volume: f64) -> Self {
@@ -3297,6 +3313,7 @@ mod tests {
                 common_volume: None,
                 volume: Some(volume),
                 volume_calls: 0,
+                volume_error: 0.0,
             }
         }
     }
@@ -3337,6 +3354,9 @@ mod tests {
                 Some(v) => Ok(v),
                 None => self.inner.volume(h),
             }
+        }
+        fn volume_error(&mut self, _h: Handle) -> GeometryResult<f64> {
+            Ok(self.volume_error)
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, dx, dy, dz)
@@ -3729,6 +3749,31 @@ mod tests {
         ));
         let report = discharge(&d, &mut FakeBackend::with_volume(1000.0004));
         assert_eq!(report.results[0].status, Status::Indeterminate);
+    }
+
+    // Value: protects=a volume the kernel could not bound decides no obligation; fails_when=the
+    // error it reports beside the volume (infinite where a face fell back to the fixed rule) is
+    // dropped and the number is compared as if it were exact; why_new=only the check of a boolean
+    // read that error; seam=GeometryBackend::volume_error; no_claim=which faces fall back
+    #[test]
+    fn a_volume_of_unknown_error_decides_nothing() {
+        let d = design_of(&mass_program(
+            "1.0",
+            "obligation(volume(b) <= 2000 * 1mm * 1mm * 1mm, fdm);
+             obligation(mass(b) <= hold / standard_gravity(), fdm);",
+        ));
+        let with = |volume_error: f64| {
+            let mut b = FakeBackend::with_volume(1000.0);
+            b.volume_error = volume_error;
+            discharge(&d, &mut b).results
+        };
+        assert!(with(1e-4).iter().all(|r| r.status == Status::Pass));
+        for off in [0.1, f64::INFINITY] {
+            for r in with(off) {
+                assert_eq!(r.status, Status::Indeterminate, "{off}: {r:?}");
+                assert!(r.detail.contains("closely enough"), "{}", r.detail);
+            }
+        }
     }
 
     // Value: protects=the rule of which obligations a mechanism may measure on its superset

@@ -217,6 +217,40 @@ fn sled() -> Part {
     }
 }
 
+#[test]
+fn a_pose_too_many_laps_out_to_be_told_apart_is_e0773() {
+    // Value: protects=on a loop the carriage's home is the pose it is modeled in on whichever
+    // lap the range names; fails_when=the lap is added to an arc length so long that its digits
+    // run out (16 mm at 1e17 mm) and the machine is checked with the carriage somewhere else;
+    // why_new=no test put a range further out than a lap; seam=none
+    let ring = |lo: &str, hi: &str| {
+        format!(
+            "struct Seat {{ d: Length }}\n\
+             fn main() {{ process fdm; emit machine(); }}\n\
+             fn machine() -> Part {{\n\
+             let ring = closed_point_path([(60mm * cos(i * 15deg), 60mm * sin(i * 15deg), 0mm) for i in 0..24], (0, 0, 1));\n\
+             let pin = on_path(cylinder(4mm, 1mm, datum_z()), ring, 40mm);\n\
+             let frame = on_path(cylinder(0.5mm, 0.5mm, datum_z()), ring, 40mm);\n\
+             let track = box(10mm, 10mm, 10mm);\n\
+             rail_along(track, provide(pin.rail, Seat {{ d: 4mm }}, frame), ring, {lo}, {hi});\n\
+             return assembly(track, pin);\n}}\n"
+        )
+    };
+    // A million laps out the pose is still the modeled one.
+    let d = design(&ring("376988726mm", "376989200mm"));
+    let rail = &d.path_rails[0];
+    assert!(rail.home > 3.7e8 && close(&rail.motion(0.0), &Transform::IDENTITY, 1e-5));
+    let e = rejected(
+        &ring("100000000000000000mm", "100000000000000400mm"),
+        "E0773",
+    );
+    assert!(
+        e.message.contains("too many laps") && e.message.contains("s = 40mm on the first lap"),
+        "{}",
+        e.message
+    );
+}
+
 /// The carriage fixed as the base and the TRACK travelling over it: the track still owes its
 /// run-off proof (a `Travel` claim on its own side), never counted as fully held.
 #[test]

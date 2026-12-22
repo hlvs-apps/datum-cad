@@ -12,6 +12,7 @@
 !examples/vendor/*.step
 !examples/vendor/*.stp
 !examples/vendor/*.stl
+!crates/datum-occt/tests/fixtures/*.step
 
 # insta pending snapshots (crates/datum-cli/tests/golden_check.rs); bless with
 # INSTA_UPDATE=always instead of committing these.

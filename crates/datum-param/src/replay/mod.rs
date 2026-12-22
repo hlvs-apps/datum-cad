@@ -16,7 +16,8 @@
 //! - extrude → [`GeometryBackend::extrude`]; revolve → [`GeometryBackend::revolve_profile`]
 //!   (its re-seated result turned back onto the model axis); sweep along ONE arc →
 //!   [`GeometryBackend::sweep`] (datum's canonical `arc_path` frame, moved onto the path's
-//!   start), along one line → an extrude; loft → [`GeometryBackend::loft`];
+//!   start), along one line → an extrude, along a chain of tangent lines and arcs →
+//!   [`GeometryBackend::sweep_segment_path`]; loft → [`GeometryBackend::loft`];
 //! - primitives → `box3` / `cylinder` / `cone` / `sphere`; combine → `fuse_many` / `cut` /
 //!   `intersect`; move → `translate` / `rotate`; mirror → `mirror`; fillet / chamfer →
 //!   `fillet` / `chamfer` (all edges) or `fillet_edges` / `chamfer_edges` (keys); shell →
@@ -53,9 +54,10 @@ use std::fmt;
 
 use datum_core::geom::{
     arc_through, GeometryBackend, GeometryError, Handle, OutlinePoint, PathSpec, PathSpecKind,
-    ProfileAxis, MAX_PATTERN_COPIES, PATH_ARC_SEGMENTS_PER_QUARTER,
+    ProfileAxis, SegmentSweepSpec, SweepPiece, MAX_PATTERN_COPIES, PATH_ARC_SEGMENTS_PER_QUARTER,
 };
 use datum_core::param::ExprEval;
+use datum_core::path_frame::PathFrame;
 
 use crate::model::*;
 use crate::target::Scope;
@@ -394,12 +396,28 @@ enum Layout {
     Circular { axis: usize, angle: f64 },
 }
 
-/// The shape of a sweep path, in datum's canonical `arc_path` frame (start at the origin,
-/// tangent `+Z`, an arc bending toward `+X`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The shape of a sweep path.
+#[derive(Clone, Debug, PartialEq)]
 enum PathShape {
-    Arc { radius: f64, angle: f64 },
-    Line { length: f64 },
+    /// One arc or line, in datum's canonical `arc_path` frame (start at the origin, tangent
+    /// `+Z`, an arc bending toward `+X`).
+    Arc {
+        radius: f64,
+        angle: f64,
+    },
+    Line {
+        length: f64,
+    },
+    /// Several, in the component's frame.
+    Chain(SegmentSweepSpec),
+}
+
+/// One segment of a sweep path at the point: where it ends in the path's plane, its unit
+/// tangents at both ends and what the backend sweeps along.
+struct PathPiece {
+    end: (f64, f64),
+    tangents: [Vec3; 2],
+    sweep: SweepPiece,
 }
 
 /// The replay's evaluation + backend.
@@ -549,45 +567,103 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
             }
             _ => return Err(format!("sketch #{} is not a path (one open curve)", fid.0)),
         };
-        let seg = match segments.as_slice() {
-            [seg] => seg,
-            segs => {
-                return Err(format!(
-                    "the backend sweeps along ONE arc or line; this path chains {} segments",
-                    segs.len()
-                ))
-            }
-        };
         let s = self.p2(start)?;
         let ps = pf.point(s);
+        let mut at = s;
+        let mut pieces: Vec<PathPiece> = Vec::with_capacity(segments.len());
+        for (i, seg) in segments.iter().enumerate() {
+            let piece = self.path_piece(&pf, at, seg)?;
+            if let Some(before) = pieces.last() {
+                if norm(sub(before.tangents[1], piece.tangents[0])) > 1e-9 {
+                    return Err(format!(
+                        "the path has a corner where segment {i} starts: the backend sweeps \
+                         along tangent joins only"
+                    ));
+                }
+            }
+            at = piece.end;
+            pieces.push(piece);
+        }
+        let first = pieces.first().ok_or("a path without segments")?;
+        let t = first.tangents[0];
+        // The seat at a joint: `z` the tangent, `y` against the plane's normal all along.
+        let across = |t: Vec3| unit(cross(t, pf.n)).ok_or("internal: a path leaves its plane");
+        match pieces.as_slice() {
+            [PathPiece {
+                sweep: SweepPiece::Arc { centre, angle, .. },
+                ..
+            }] => {
+                let to_centre = sub(*centre, ps);
+                let x = unit(to_centre).ok_or("a degenerate path arc")?;
+                let shape = PathShape::Arc {
+                    radius: norm(to_centre),
+                    angle: *angle,
+                };
+                Ok((Frame::new(ps, x, cross(t, x)), shape))
+            }
+            [_] => {
+                let x = across(t)?;
+                let length = norm(sub(pf.point(at), ps));
+                Ok((Frame::new(ps, x, cross(t, x)), PathShape::Line { length }))
+            }
+            many => {
+                let seat = |p: (f64, f64), z: Vec3| -> Result<PathFrame, String> {
+                    let x = across(z)?;
+                    Ok(PathFrame {
+                        origin: pf.point(p),
+                        x,
+                        y: cross(z, x),
+                        z,
+                    })
+                };
+                let mut joints = vec![seat(s, t)?];
+                for piece in many {
+                    joints.push(seat(piece.end, piece.tangents[1])?);
+                }
+                let start = Frame::new(ps, joints[0].x, joints[0].y);
+                let pieces = pieces.into_iter().map(|p| p.sweep).collect();
+                let spec = SegmentSweepSpec { joints, pieces };
+                Ok((start, PathShape::Chain(spec)))
+            }
+        }
+    }
+
+    /// Segment `seg` of a path in the plane `pf`, from its point `s`.
+    fn path_piece(
+        &mut self,
+        pf: &Frame,
+        s: (f64, f64),
+        seg: &Segment,
+    ) -> Result<PathPiece, String> {
+        let dir = |d: (f64, f64)| unit(frame::add(scale(pf.u, d.0), scale(pf.v, d.1)));
         match *seg {
             Segment::Line { to } => {
-                let pe = pf.point(self.p2(to)?);
-                let d = sub(pe, ps);
-                let t = unit(d).ok_or("the path line has zero length")?;
-                let x = unit(cross(t, pf.n)).ok_or("internal: the path line leaves its plane")?;
-                Ok((
-                    Frame::new(ps, x, cross(t, x)),
-                    PathShape::Line { length: norm(d) },
-                ))
+                let e = self.p2(to)?;
+                let t = dir((e.0 - s.0, e.1 - s.1)).ok_or("the path line has zero length")?;
+                Ok(PathPiece {
+                    end: e,
+                    tangents: [t, t],
+                    sweep: SweepPiece::Line,
+                })
             }
             Segment::Arc { mid, to, .. } => {
                 let (m, e) = (self.p2(mid)?, self.p2(to)?);
-                let (c, r, _, sweep) = arc_through(s, m, e)
+                let (c, _, _, sweep) = arc_through(s, m, e)
                     .ok_or("a degenerate path arc (its three points are collinear)")?;
-                let x = unit(sub(pf.point(c), ps)).ok_or("a degenerate path arc")?;
-                // The start tangent: the radius turned a quarter in the arc's sense.
+                // A tangent: the radius turned a quarter in the arc's sense.
                 let sign = if sweep >= 0.0 { 1.0 } else { -1.0 };
-                let t2 = (-(s.1 - c.1) / r * sign, (s.0 - c.0) / r * sign);
-                let t = unit(frame::add(scale(pf.u, t2.0), scale(pf.v, t2.1)))
-                    .ok_or("a degenerate path arc")?;
-                Ok((
-                    Frame::new(ps, x, cross(t, x)),
-                    PathShape::Arc {
-                        radius: r,
+                let tangent = |p: (f64, f64)| {
+                    dir(((c.1 - p.1) * sign, (p.0 - c.0) * sign)).ok_or("a degenerate path arc")
+                };
+                Ok(PathPiece {
+                    end: e,
+                    tangents: [tangent(s)?, tangent(e)?],
+                    sweep: SweepPiece::Arc {
+                        centre: pf.point(c),
+                        axis: scale(pf.n, sign),
                         angle: sweep.abs(),
                     },
-                ))
+                })
             }
         }
     }
@@ -1175,6 +1251,10 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
             }
             PathShape::Line { length } => {
                 self.region(&mapped, |b, face| kernel(b.extrude(face, length)))?
+            }
+            // (Its joints are in the component's frame already.)
+            PathShape::Chain(spec) => {
+                return self.region(&mapped, |b, face| kernel(b.sweep_segment_path(face, &spec)));
             }
         };
         place(&mut *self.backend, solid, &fc.pose())

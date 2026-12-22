@@ -839,45 +839,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the path rails ship review (2026-12-21)
 
-### Exact lines and arcs in `segment_path`
-
-**What:** Build `segment_path`'s lines and untransitioned turns/bends as exact geometry (lines, circular arcs) and sample only the clothoid transitions, instead of interpolating the whole path as one C2 spline through samples.
-
-**Why:** Round is round: a plain `path_turn` today is a spline approximating an arc, so STEP and Fusion get a spline where the design asked for a circle.
-
-**Context:** `crates/datum-core/src/eval/segments.rs` samples every segment into one `Path::Points`. Needs a composite exact path in the IR (line / arc / clothoid pieces), a kernel wire of those edges for `sweep`, `path_frame::Rail` frames across the pieces (tangent and up continuity), and the Fusion export of the composite spine. Clothoids have no exact kernel curve, so they stay sampled. Owner decision 2026-12-21: ship the sampled version now, build this as its own feature.
-
-**Effort:** L
-**Issue:** #40
-**Priority:** P1
-**Depends on:** None
-
-### A lighter `rail_along` case in the kernel-vs-mesh collision equivalence test
-
-**What:** Add a small `rail_along` + `rack_drive` example (short path, few teeth) to `cli_mesh_collision.rs`'s kernel-only equivalence list.
-
-**Why:** `path_rail_drive` is skipped there (`KERNEL_ONLY_TOO_HEAVY`: about 11 000 CPU-s kernel-only), so nothing compares the new curved-face mesh bound and the windowed kernel clips with the exact kernel on path-rail geometry end to end.
-
-**Context:** Owner kept the skip on 2026-12-21. `cli_path_rail.rs` pins the mesh verdicts only.
-
-**Effort:** S
-**Issue:** #41
-**Priority:** P2
-**Depends on:** None
-
-### Prove the run-off of a track that travels over a fixed carriage
-
-**What:** Drive a `rail_along` from the track's side when the carriage holds without it (carriage fixed to the base, track moving), and prove the track is stopped and captured.
-
-**Why:** Such a design is now honestly INDETERMINATE (`retention/travel.rs`: "it is the track of a `rail_along` whose carriage holds without it"); it cannot pass yet.
-
-**Context:** `probe_travel` and `insertion/threading.rs` assume the carriage is the moving side; the claim is now made from the moving side (`assembly.rs`, like a rail's `bore_side_proves`).
-
-**Effort:** M
-**Issue:** #42
-**Priority:** P2
-**Depends on:** None
-
 ### Certify a carriage's capture between stations of one guide member
 
 **What:** Prove the capture between the 25 mm stations of one guide member, not only at them.
@@ -891,33 +852,50 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P1
 **Depends on:** None
 
-### Kernel volume bounds on twisted B-spline sweeps
+### `volume`, `mass` and `weight` count overlapping solids of a union twice
 
-**What:** Make the kernel's 1e-6 relative volume checks (cut/fuse measures) robust to OCCT's fixed-order quadrature error on twisted (banked) B-spline sweeps.
+**What:** Do not decide a `volume`, `mass` or `weight` obligation on a part whose solids overlap by adding their volumes.
 
-**Why:** On a banked rail the fixed-order volume is off by 5–30 mm³: a `fuse` of a rail and a separate part fails lowering with a spurious `E0417`, a cut that measures too large is INDETERMINATE without trying the dovetail's local clip, and some clips still miss the bound.
+**Why:** A false pass on a lower bound. A `union` of two 10 mm boxes that overlap by half holds 1500 mm³ and reads 2000 mm³, so `volume(u) >= 1900 mm³` passes. `fuse` of the same boxes fails, as it should. An imported STEP with two interpenetrating solids does the same.
 
-**Context:** Found while testing the dovetail local-clip fallback (`crates/datum-occt/tests/dovetail.rs`). The Fusion exchange check already uses adaptive integration (`sweep_exchange_measures`); the kernel's own boolean checks do not.
+**Context:** `VolumeMemo::volume` in `crates/datum-core/src/discharge.rs` asks for an open surface and for the measuring error, but not whether the solids of one part share material. The kernel's boolean check knows the case (`bounds_nothing` in `shim.cpp`), by boxes only. Report INDETERMINATE (or the volume of the union) when solids of one part really share volume; boxes that merely meet must not be enough. Older than v0.32.0.0; found by its last review (2026-12-22).
+
+**Effort:** S
+**Issue:** #49
+**Priority:** P1
+**Depends on:** None
+
+### Thread a carriage together with what it still carries
+
+**What:** Thread a `rail_along` carriage (or track) together with what it still carries, as one group: in the insertion search, the order and the mounting instructions.
+
+**Why:** A part is only threaded once everything it carries is out. If a roof on the track keeps the carriage's pinion and cap in, `datum assembly` reports a definite `NO-ORDER` (`E0737`) although the machine can be mounted: a false failure, never a false pass.
+
+**Context:** `insertion/threading.rs` (`thread_out`: nothing but `rail_along`s may still hold the leaving part). The mirrored design (the track over the fixed carriage) already passes with the pinion and cap in. The motion bound (`motion_check/along.rs`) and the run (`threading::Run`) already pose one leaving part and the pinions it rolls; a group needs the same for several members rigid or jointed to it. Found while building #42 (2026-12-22).
 
 **Effort:** M
-**Issue:** #44
+**Issue:** #47
 **Priority:** P2
 **Depends on:** None
 
-### Smaller path-rail follow-ups from the ship review
+### FEM region areas, centroids and inertia on faces with many spline spans
 
-**What:** (1) Reset `thread_unsure` per disassembly state in `insertion.rs` (a stale Unsure turns a later Blocked into INDETERMINATE). (2) A `prove_retention` test of the track-side `rail_along` guard (today only the claim is tested). (3) A part nested on a track that travels over a fixed carriage reads E0366 instead of INDETERMINATE (the track's claims are INDETERMINATE, so it never counts as a retained blocker). (4) A `sub_path` / `rack_along` band starting past the seam of a closed base is refused by the kernel with a misleading error; wrap `from` into `[0, L)`. (5) The rack phase check on a loop can be off by a lap when the rack crosses the seam. (6) `rack_drive`'s E0526 placement checks accept 0.01 mm (10× the 1e-3 mm maximum); tighten or justify. (7) `configure`'s default target now follows `let` bindings, so `let a = g(); emit a; emit f();` defaults to `g`; confirm no existing design relied on the old default. (8) An open path's run-off search ends one carriage length past the path's end: a guide that carries on past the path to a stop further out reads as a run-off (`E0366`), a false failure (never a false pass). (9) The motion sweep skips a pair whose samples all land on one pose: an OPEN path that repeats its own geometry (e.g. a point path tracing the same circle 16 times) can still alias its samples like whole laps did. (10) A closed path's whole-lap capture computes `lo + L` in home-relative coordinates: an absurd range (`0mm..1e20mm`) loses the precision to separate the stations; compute lap-local. (11) An undersampled closed-path sweep adds an INDETERMINATE pair even to an emitted assembly that holds no such joint. (12) A rack all round a loop counts as all round only within 1e-6 mm, and a partial rack on a loop shifted by a lap can be refused (false E0526); use the backlash allowance and the rack's own lap. (13) Threading's run past the path end now goes on to clear every part's box; a collision on that extra stretch (a guide ending in a loading pocket) becomes E0737, though only that straight run is blocked; return Unsure there.
+**What:** Move the last measures that still use OCCT's fixed-order rule to the knot-to-knot integration (`crates/datum-occt/src/measure.cpp`): the areas of FEM regions (`faces_in_region` and the region overlap in `shim.cpp`), centroids and moments of inertia.
 
-**Why:** Each is a small correctness or diagnostic gap found by the ship review of the path rails; none passes an unproven claim.
+**Why:** The fixed rule takes at most 61 points per boundary edge, however many spline spans a face has. Volumes and surface areas were off by up to 5.5 % on imported threads and by up to 300 mm³ on a banked rail before #44. A FEM region on such a face can carry a wrong area, and so a wrong pressure or traction.
 
-**Context:** Review notes 2026-12-21 (pass 2 and Step 11), all below the blocking floor.
+**Context:** #44 moved volumes, surface areas, common volumes and the boolean check. Not measured yet: whether any real FEM region lies on a face with several spline spans. Start with that. Found in the review of #44 (2026-12-22).
 
-**Effort:** S each
-**Issue:** #45
+**Effort:** S
+**Issue:** #48
 **Priority:** P3
 **Depends on:** None
 
 ## Completed
+- **[P2] A lighter `rail_along` case in the kernel-vs-mesh collision equivalence test (#41)** — **Completed:** v0.32.0.0 (2026-12-22). A small curved track with a rack and pinion in `cli_mesh_collision.rs`, passing and colliding, plus a test that pins the mesh bound and the window clips. `path_rail_drive` stays out of the kernel-only list.
+- **[P2] Prove the run-off of a track that travels over a fixed carriage (#42)** — **Completed:** v0.32.0.0 (2026-12-22). The stop and the capture are proven from the track's side, and the track is threaded over its carriage, or over several fixed shoes, in the mounting order.
+- **[P2] Kernel volume bounds on twisted B-spline sweeps (#44)** — **Completed:** v0.32.0.0 (2026-12-22). Volumes and areas are integrated from knot to knot over a closed surface (`measure.cpp`); the boolean check counts the error the measure reports.
+- **[P3] Smaller path-rail follow-ups from the ship review (#45)** — **Completed:** v0.32.0.0 (2026-12-22). All 13 items. Item (7) was a check: no design relied on `configure`'s old default target.
 - **[P2] A lid with an unproven rest must not certify another part** — **Completed:** v0.13.1.0 (2026-11-30). A part whose `rest` contact is not proven, and any part fixed to it (unless that body is fixed to ground), is no stop for a lift or spin retention claim and is never re-admitted by the fixpoint (`retention.rs`); the claim it alone would hold FAILs beside `E0786`, is INDETERMINATE beside `W0786` or when the probe could not be measured everywhere. An axial claim on its pin still holds.
 - **[P2] Motion: untraced screwed parts must not be box-skipped** — **Completed:** v0.13.1.0 (2026-11-30). A moving pair with a `W0771` part whose boxes are apart over the whole sweep is listed INDETERMINATE (`motion_check.rs` `check_pairs`), so the motion line is no PASS.
 - **[P2] Slides and rails: bound the slide-off limit by the real guide** — **Completed:** v0.13.0.0 (2026-11-29). A rod inside the carriage's bore and a tenon held in a groove bound the limit; an unmeasurable guide makes a stop inside the locators INDETERMINATE.

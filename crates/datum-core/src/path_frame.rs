@@ -13,6 +13,10 @@
 //!   section in exactly that frame at every stretch boundary and guides the pipe between them
 //!   with an auxiliary spine displaced along the same projected `up` (normal-plane mode), so
 //!   the swept section follows it everywhere (`datum-occt/tests/path_frame.rs` measures it).
+//! - **Segment paths** (`segment_path`, and a `sub_path` of one): the same upright frame with
+//!   `up` = `+Z` on the exact lines and arcs of [`crate::segment_path::SegmentPath`] (a
+//!   transition's on its spline), carried along each line and round each arc as a rigid body,
+//!   which is how the kernel sweeps it.
 //! - **Arc paths**: the arc in the X-Z plane from the origin, tangent `+Z`, turning toward
 //!   `+X`; the kernel sweeps it in Frenet mode, i.e. the profile turns about the `+Y` axis
 //!   through the centre `(radius, 0, 0)`: local `X = (cos θ, 0, −sin θ)`, `Y = +Y`, `Z` the
@@ -34,6 +38,7 @@
 use crate::geom::{PathUp, PointPathSpec, MAX_POINT_PATH_POINTS};
 use crate::ir::{Design, Path, PathId};
 use crate::route::{Route, RouteError};
+use crate::segment_path::SegmentPath;
 
 /// A 3-vector (mm or unit-less).
 pub type V3 = [f64; 3];
@@ -198,6 +203,13 @@ pub fn axis_angle(m: &[[f64; 3]; 3]) -> (V3, f64) {
     (scale(v, 1.0 / sn), 2.0 * sn.atan2(w))
 }
 
+/// The angle (rad, in `[0, π]`) of the rotation from the axes `a` to the axes `b` ([`PathFrame::matrix`]).
+fn matrix_angle(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> f64 {
+    let r: [[f64; 3]; 3] =
+        std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[k][i] * b[k][j]).sum()));
+    axis_angle(&r).1
+}
+
 /// Why a path's frames, locus or stations cannot be evaluated.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RailError {
@@ -284,6 +296,8 @@ enum Spine {
     /// A point path: the kernel's spine and `up` field. The parameter is the route's. SHARED:
     /// a window ([`Rail::window`], a `sub_path`) reads its base's route, it does not copy it.
     Points(std::sync::Arc<Route>),
+    /// A segment path. The parameter is the arc length. SHARED like a point path's route.
+    Segments(std::sync::Arc<SegmentPath>),
     /// An arc of `radius` through `angle` (rad). The parameter is the arc length.
     Arc { radius: f64, angle: f64 },
     /// A helix. The parameter is the arc length.
@@ -291,7 +305,7 @@ enum Spine {
 }
 
 /// A path's frames by arc length: a whole path, or a `sub_path` window `[from, to]` of a
-/// point path's spine (its `s = 0` at `from`). See the module docs.
+/// point or segment path's spine (its `s = 0` at `from`). See the module docs.
 #[derive(Debug)]
 pub struct Rail {
     spine: Spine,
@@ -304,7 +318,38 @@ pub struct Rail {
     /// The WORK done so far: frames evaluated (plus the points of every trial spline a
     /// trace fits). Deterministic — the evaluator charges fuel by it ([`Rail::work`]).
     work: std::sync::atomic::AtomicU64,
+    /// A point path's cumulative turning, built once when first asked ([`Rail::turning`]).
+    turned: std::sync::OnceLock<Option<TurnTable>>,
 }
+
+/// How far a point path's frame has turned from the rail's start at stations along it
+/// ([`Rail::turning`]): between two of them it turns one way, by little.
+#[derive(Debug)]
+struct TurnTable {
+    /// Arc lengths (mm, ascending from `0` to the rail's length).
+    s: Vec<f64>,
+    /// The frame's axes there.
+    frame: Vec<[[f64; 3]; 3]>,
+    /// The turning up to each (rad, `turn[0] = 0`, never falling).
+    turn: Vec<f64>,
+}
+
+/// The pieces each stretch between two breakpoints is first read in for its turning, each at its
+/// quarter points ([`Rail::turning`]). Between two points the tangent of a cubic turns less than
+/// half a turn and the `up` blend runs from one direction to the next, so none hides a whole turn.
+const TURN_PIECES: usize = 2;
+/// A piece is halved (at most [`TURN_HALVINGS`] times) while it turns further than this (rad) ...
+const TURN_PIECE_RAD: f64 = 0.1;
+/// ... or while its quarters add up to more than the angle between its ends by more than this
+/// share of it (and [`TURN_BACK_RAD`]): it bends back, or about another axis, on the way.
+const TURN_BACK: f64 = 1e-4;
+const TURN_BACK_RAD: f64 = 1e-7;
+/// ... or while one quarter of it turns less than this share of what another does, and all of it
+/// more than [`TURN_BACK_RAD`]: the turning slows to nothing inside it or beside it, where it may
+/// turn round, and a turn back between two quarter points shows in no sum over them. (Within a
+/// quarter beside a cusp some 1e-4 rad can still hide: 0.1 mm on an arm of a metre.)
+const TURN_EVEN: f64 = 0.4;
+const TURN_HALVINGS: usize = 24;
 
 /// The parameter a frame's finite difference steps by, relative to the parameter range.
 const FD_REL: f64 = 1e-5;
@@ -329,6 +374,18 @@ impl Rail {
                 let spec = crate::modeling::point_path_spec(points, *closed, up);
                 Rail::points(&spec)
             }
+            Some(Path::Segments {
+                start,
+                heading,
+                segments,
+            }) => {
+                let spine =
+                    SegmentPath::new(start, heading, segments).map_err(|e| RailError::Invalid {
+                        code: "E0528",
+                        message: format!("invalid segment path: {e}"),
+                    })?;
+                Ok(Rail::segments(std::sync::Arc::new(spine)))
+            }
             Some(Path::Sub { base, from, to }) => {
                 let whole = Rail::from_design(design, *base)?;
                 whole.window(from.value, to.value)
@@ -346,7 +403,20 @@ impl Rail {
             from: 0.0,
             len,
             work: Default::default(),
+            turned: Default::default(),
         })
+    }
+
+    /// The rail of a segment path.
+    pub fn segments(spine: std::sync::Arc<SegmentPath>) -> Rail {
+        Rail {
+            from: 0.0,
+            len: spine.length(),
+            spine: Spine::Segments(spine),
+            closed: false,
+            work: Default::default(),
+            turned: Default::default(),
+        }
     }
 
     /// The rail of `arc_path(radius, angle)` (radians).
@@ -369,6 +439,7 @@ impl Rail {
             len: radius * angle,
             closed: (angle - std::f64::consts::TAU).abs() < 1e-12,
             work: Default::default(),
+            turned: Default::default(),
         })
     }
 
@@ -390,19 +461,20 @@ impl Rail {
             len: per_turn * turns,
             closed: false,
             work: Default::default(),
+            turned: Default::default(),
         })
     }
 
-    /// The window `[from, to]` (this rail's arc lengths) of a POINT-path rail as a rail of
-    /// its own. An untrimmed closed loop accepts any `from` (wrapped) and `to` up to one lap
+    /// The window `[from, to]` (this rail's arc lengths) of a POINT- or SEGMENT-path rail as a
+    /// rail of its own. An untrimmed closed loop accepts any `from` (wrapped) and `to` up to one lap
     /// past it; anything else must lie inside `[0, length]`. Arc and helix rails have no
     /// windows (`E0440` here; the evaluator reports its own code first). The window SHARES
     /// this rail's spine: it costs O(1) to build and to keep, whatever the base's points.
     pub fn window(&self, from: f64, to: f64) -> Result<Rail, RailError> {
-        if !matches!(self.spine, Spine::Points(_)) {
+        if !matches!(self.spine, Spine::Points(_) | Spine::Segments(_)) {
             return Err(RailError::Invalid {
                 code: "E0440",
-                message: "only a point path has sub-paths".into(),
+                message: "only a point path or a segment path has sub-paths".into(),
             });
         }
         let (a, b) = self.normalize_range(from, to).ok_or(RailError::Invalid {
@@ -415,6 +487,7 @@ impl Rail {
             len: b - a,
             closed: false,
             work: Default::default(),
+            turned: Default::default(),
         })
     }
 
@@ -462,6 +535,18 @@ impl Rail {
         Some((s0.max(0.0), s1.min(self.len)))
     }
 
+    /// The stretch `[from, to]` moved by whole laps so that it starts inside a loop's first
+    /// one, `[0, length)` (a hair before the seam is the seam): the form a
+    /// [`Path::Sub`] stores and the kernel sweeps. An open rail's is itself.
+    pub fn into_first_lap(&self, from: f64, to: f64) -> (f64, f64) {
+        if !self.closed {
+            return (from, to);
+        }
+        let slack = 1e-9 * self.len.max(1.0);
+        let lap = ((from + slack) / self.len).floor() * self.len;
+        ((from - lap).max(0.0), to - lap)
+    }
+
     /// Whether `s` is a station of this rail (closed: any finite `s`; open: inside
     /// `[0, length]` with a hair of slack).
     pub fn accepts(&self, s: f64) -> bool {
@@ -485,6 +570,7 @@ impl Rail {
         let b = self.base_s(s);
         match &self.spine {
             Spine::Points(r) => r.param_at_arc(b),
+            Spine::Segments(p) => p.snapped(b),
             _ => b,
         }
     }
@@ -503,6 +589,7 @@ impl Rail {
         match &self.spine {
             Spine::Points(r) if !r.is_closed() => Some((0.0, r.param_length())),
             Spine::Points(_) => None,
+            Spine::Segments(p) => Some((0.0, p.length())),
             Spine::Arc { radius, angle } => {
                 if (angle - std::f64::consts::TAU).abs() < 1e-12 {
                     None
@@ -526,6 +613,9 @@ impl Rail {
     /// The breakpoints (where the spine or `up` blend is only C1/C2) strictly inside
     /// `(ua, ub)` (unwrapped), ascending.
     fn breaks(&self, ua: f64, ub: f64) -> Vec<f64> {
+        if let Spine::Segments(p) = &self.spine {
+            return p.breaks(ua, ub);
+        }
         let mut out = Vec::new();
         if let Spine::Points(r) = &self.spine {
             let knots = r.point_params();
@@ -565,6 +655,7 @@ impl Rail {
                     z: f.tangent,
                 })
             }
+            Spine::Segments(p) => Ok(p.frame(u)),
             Spine::Arc { radius, .. } => {
                 let t = u / radius;
                 let (s, c) = t.sin_cos();
@@ -601,14 +692,172 @@ impl Rail {
         self.frame_u(self.u_of(s))
     }
 
+    /// The angle (rad) the frame TURNS THROUGH between arc lengths `s0` and `s1` (in either
+    /// order): every bend, climb and bank on the way added up, whether or not a later one undoes
+    /// it. Not the angle between the two frames ([`Rail::angle`], never more than this) — that is
+    /// `0` a lap of a loop apart, and a whole number of laps along an open path that traces one
+    /// circle again and again. Past an open path's ends the frame runs straight on (no turning);
+    /// on a loop laps add up. `None` where it cannot be read.
+    ///
+    /// A point path's is added up over stations close enough that the frame turns one way
+    /// between two (to [`TURN_BACK`] of it; closer and closer where it turns round, down to
+    /// [`TURN_BACK_RAD`] in all), from the frames at `s0` and `s1` themselves.
+    pub fn turning(&self, s0: f64, s1: f64) -> Option<f64> {
+        if !(s0.is_finite() && s1.is_finite()) {
+            return None;
+        }
+        let (a, b) = (s0.min(s1), s0.max(s1));
+        let on = |s: f64| {
+            if self.closed {
+                s
+            } else {
+                s.clamp(0.0, self.len)
+            }
+        };
+        let (a, b) = (on(a), on(b));
+        let evenly = match &self.spine {
+            Spine::Arc { radius, .. } => Some(*radius),
+            Spine::Helix { radius, pitch } => Some(radius.hypot(pitch / std::f64::consts::TAU)),
+            Spine::Points(_) | Spine::Segments(_) => None,
+        };
+        if let Some(radius) = evenly {
+            return Some((b - a) / radius).filter(|t| t.is_finite());
+        }
+        let table = self.turned.get_or_init(|| self.turn_table()).as_ref()?;
+        let last = table.s.len() - 1;
+        // The lap of `s`, and where on it.
+        let place = |s: f64| {
+            let lap = if self.closed {
+                (s / self.len).floor()
+            } else {
+                0.0
+            };
+            (lap, (s - lap * self.len).clamp(0.0, self.len))
+        };
+        // The first station from `a` on, the last one up to `b`.
+        let ((lap_a, at_a), (lap_b, at_b)) = (place(a), place(b));
+        let ka = table.s.partition_point(|&x| x < at_a).min(last);
+        let kb = table.s.partition_point(|&x| x <= at_b).max(1) - 1;
+        let (fa, fb) = (self.frame(a).ok()?.matrix(), self.frame(b).ok()?.matrix());
+        // Of a piece that turns too little to say where it turns round, all it turns.
+        let whole = |end: usize| -> f64 {
+            match table.turn.get(end.wrapping_sub(1)..=end) {
+                Some(&[from, to]) if to - from <= TURN_BACK_RAD => to - from,
+                _ => 0.0,
+            }
+        };
+        let t = if lap_a < lap_b || (lap_a == lap_b && ka <= kb) {
+            whole(ka)
+                + matrix_angle(&fa, &table.frame[ka])
+                + (lap_b - lap_a) * table.turn[last]
+                + (table.turn[kb] - table.turn[ka])
+                + matrix_angle(&table.frame[kb], &fb)
+                + whole(kb + 1)
+        } else {
+            matrix_angle(&fa, &fb) + whole(ka)
+        };
+        t.is_finite().then_some(t.max(0.0))
+    }
+
+    /// The angle (rad, up to half a turn) between the frames at arc lengths `s0` and `s1`.
+    pub fn angle(&self, s0: f64, s1: f64) -> Option<f64> {
+        if !(s0.is_finite() && s1.is_finite()) {
+            return None;
+        }
+        let (a, b) = (self.frame(s0).ok()?, self.frame(s1).ok()?);
+        Some(matrix_angle(&a.matrix(), &b.matrix())).filter(|t| t.is_finite())
+    }
+
+    /// The cumulative turning over the whole rail ([`TurnTable`]). `None`: a frame is undefined.
+    fn turn_table(&self) -> Option<TurnTable> {
+        let (ua, ub) = (self.u_of(0.0), {
+            let u = self.u_of(self.len);
+            // (A whole lap's end is its start a parameter period on.)
+            match &self.spine {
+                Spine::Points(r) if self.closed && u <= self.u_of(0.0) => u + r.param_length(),
+                _ => u,
+            }
+        });
+        let mut knots = vec![ua];
+        knots.extend(self.breaks(ua, ub));
+        knots.push(ub);
+        let at = |u: f64| Some(self.frame_u(u).ok()?.matrix());
+        let first = at(ua)?;
+        let mut table = TurnTable {
+            s: vec![0.0],
+            frame: vec![first],
+            turn: vec![0.0],
+        };
+        let mut sum = 0.0;
+        let mut last = first;
+        for w in knots.windows(2) {
+            for i in 0..TURN_PIECES {
+                let u = |k: usize| w[0] + (w[1] - w[0]) * k as f64 / TURN_PIECES as f64;
+                // The pieces still to be read, the next one last: `(from, to, frame at to, halvings)`.
+                let mut open = vec![(u(i), u(i + 1), at(u(i + 1))?, 0)];
+                while let Some((u0, u1, end, halvings)) = open.pop() {
+                    let q = |k: f64| u0 + (u1 - u0) * k;
+                    let mid = at(q(0.5))?;
+                    let four = [at(q(0.25))?, mid, at(q(0.75))?, end];
+                    let mut turn = 0.0;
+                    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+                    let mut from = last;
+                    for f in &four {
+                        let quarter = matrix_angle(&from, f);
+                        turn += quarter;
+                        (least, most) = (least.min(quarter), most.max(quarter));
+                        from = *f;
+                    }
+                    if !turn.is_finite() {
+                        return None;
+                    }
+                    let back = turn - matrix_angle(&last, &end);
+                    if halvings < TURN_HALVINGS
+                        && (turn > TURN_PIECE_RAD
+                            || back > TURN_BACK * turn + TURN_BACK_RAD
+                            || (turn > TURN_BACK_RAD && least < TURN_EVEN * most))
+                    {
+                        open.push((q(0.5), u1, end, halvings + 1));
+                        open.push((u0, q(0.5), mid, halvings + 1));
+                        continue;
+                    }
+                    sum += turn;
+                    table.s.push(self.s_of(u1));
+                    table.frame.push(end);
+                    table.turn.push(sum);
+                    last = end;
+                }
+            }
+        }
+        Some(table)
+    }
+
     /// The world point of the frame-fixed `p` at arc length `s`.
     pub fn locus_point(&self, p: V3, s: f64) -> Result<V3, RailError> {
         Ok(self.frame(s)?.point(p))
     }
 
     /// `(frame, d origin/du, d q/du)` at parameter `u` for the frame-fixed `p`, the
-    /// derivatives by a second-order finite difference (one-sided at an open spine's end).
+    /// derivatives by a second-order finite difference (one-sided at an open spine's end) — on
+    /// a segment path exact: its curvature jumps at a joint, which no difference may straddle.
     fn frame_d(&self, u: f64, p: V3) -> Result<(PathFrame, V3, V3), RailError> {
+        self.frame_d_beside(u, p, false)
+    }
+
+    /// [`Rail::frame_d`], at a segment path's joint of the piece that ends there (`before`) or
+    /// of the one that starts.
+    fn frame_d_beside(
+        &self,
+        u: f64,
+        p: V3,
+        before: bool,
+    ) -> Result<(PathFrame, V3, V3), RailError> {
+        if let Spine::Segments(path) = &self.spine {
+            self.add_work(1);
+            let (f, d_o, turn) = path.motion(u, before);
+            let d_q = add(d_o, cross(turn, sub(f.point(p), f.origin)));
+            return Ok((f, d_o, d_q));
+        }
         let h = FD_REL * self.u_scale();
         let f0 = self.frame_u(u)?;
         let (lo, hi) = self
@@ -729,7 +978,7 @@ impl Rail {
             let n = (((w[1] - w[0]) / (0.5 * FOLD_STEP)).ceil() as usize).clamp(1, 1 << 20);
             for i in 0..=n {
                 let u = w[0] + (w[1] - w[0]) * i as f64 / n as f64;
-                let (f, d_o, d_q) = self.frame_d(u, p)?;
+                let (f, d_o, d_q) = self.frame_d_beside(u, p, i == n)?;
                 let speed = norm(d_o);
                 if speed.is_nan() || speed <= 0.0 {
                     continue;
@@ -1041,6 +1290,7 @@ impl Rail {
         let b = self.from + s;
         match &self.spine {
             Spine::Points(r) => r.param_at_arc(b),
+            Spine::Segments(p) => p.snapped(b),
             _ => b,
         }
     }
@@ -1104,7 +1354,8 @@ impl From<RailError> for RackError {
     }
 }
 
-/// The rack, laid out: one swept band and the tooth GAPS to cut from it in one boolean.
+/// The rack, laid out: one swept band and the tooth GAPS to cut from it in one boolean (the
+/// last one on its own where the rack closes on itself: [`RackLayout::closing`]).
 #[derive(Clone, Debug)]
 pub struct RackLayout {
     /// The band's section in the profile plane (mm, counter-clockwise): root line minus
@@ -1126,9 +1377,28 @@ pub struct RackLayout {
     pub gaps: Vec<PathFrame>,
     /// The spine arc length of each gap's centre (same order).
     pub gap_stations: Vec<f64>,
+    /// How a rack all round its loop closes on itself (`None`: its end gaps lie apart).
+    pub closing: Option<Closing>,
     /// The tooth centres (spine arc lengths, mm).
     pub teeth: Vec<f64>,
 }
+
+/// Where a rack all round its loop closes on itself: its last gap lies over its first.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Closing {
+    /// The two are the same gap to [`RACK_CLOSED_MM`]: the band is the section swept once round
+    /// the whole loop, without ends, and the first gap serves for both.
+    Ring,
+    /// They lie further apart, the band's ends inside them: the outlines (in the gaps' own
+    /// frames) of the FIRST and the LAST gap's prism, each only on its own side of the band's
+    /// end there (and a little past it). Two whole prisms would stand on all but the same planes.
+    Halves([[(f64, f64); 4]; 2]),
+}
+
+/// How far apart (mm) the first and the last gap of a rack all round its loop may lie, short of
+/// a lap or past it, and still be one gap ([`Closing::Ring`]): the largest deviation datum
+/// accepts in a shape.
+pub const RACK_CLOSED_MM: f64 = 1e-3;
 
 /// The gaps' overshoot past the tip line and both width faces: `max(0.1 · module, 0.1 mm)`.
 fn rack_overshoot(module: f64) -> f64 {
@@ -1296,21 +1566,13 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
             (v + pz).clamp(0.0, rail.length())
         }
     };
-    let mut band_from = shift(gap_s[0].unwrap_or(0.0));
-    let mut band_to = shift(gap_s[gap_s.len() - 1].unwrap_or(rail.length()));
-    // On a loop the gap before the first tooth may lie before the seam: the band's stretch
-    // starts inside the first lap (a stretch runs up to one lap past its start).
-    if rail.is_closed() && band_from < 0.0 {
-        band_from += rail.length();
-        band_to += rail.length();
-    }
-    if rail.is_closed() && band_to - band_from > rail.length() + 1e-9 {
-        return Err(RackError::Range(format!(
-            "the rack ({} teeth) is longer than the loop ({:.4} mm): give a shorter tooth range",
-            teeth.len(),
-            rail.length()
-        )));
-    }
+    // On a loop the gap before the first tooth may lie before the seam, or its band (a pitch
+    // point `z` ahead) past it: the band's stretch starts inside the first lap (it runs up to
+    // one lap past its start).
+    let (band_from, mut band_to) = rail.into_first_lap(
+        shift(gap_s[0].unwrap_or(0.0)),
+        shift(gap_s[gap_s.len() - 1].unwrap_or(rail.length())),
+    );
     // The band section: root line minus the backing .. tip line, across the face width.
     let corner = |b: f64, c: f64| (px + d.0 * b + w.0 * c, py + d.1 * b + w.1 * c);
     let (b0, b1) = (-(1.25 * m + spec.backing), m);
@@ -1366,11 +1628,44 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
         };
         gaps.push(frame.compose(&tooth_plane));
     }
+    // On a loop the last gap may be the first again, a lap on: how far past the last one that lies,
+    // rolled along the path (negative: before it). Infinite where the two do not meet — and where
+    // they only meet in space, a loop that crosses itself with the rest of it untoothed.
+    let ends = (gaps[0], gaps[gaps.len() - 1]);
+    let prism = |f: &PathFrame| Convex::prism(f, &gap_outline, gap_z.0, gap_z.1);
+    let left = match (gap_s[0], gap_s[gap_s.len() - 1]) {
+        (Some(first), Some(last))
+            if rail.is_closed()
+                && gaps.len() > 2
+                && separation(&prism(&ends.0), &prism(&ends.1)) <= 0.0 =>
+        {
+            let next = first + rail.length();
+            let rolled = |a: f64, b: f64| rail.rolling(p, a, b).map(|t| t.length());
+            if (next - last).abs() <= 1e-9 * rail.length() {
+                0.0
+            } else if next > last {
+                rolled(last, next).unwrap_or(f64::INFINITY)
+            } else {
+                -rolled(next, last).unwrap_or(f64::INFINITY)
+            }
+        }
+        _ => f64::INFINITY,
+    };
+    let ring = left.abs() <= RACK_CLOSED_MM;
+    if ring {
+        band_to = band_from + rail.length();
+    }
+    if rail.is_closed() && band_to - band_from > rail.length() + 1e-9 {
+        return Err(RackError::Range(format!(
+            "the rack ({} teeth) is {:.4} mm longer than the loop ({:.4} mm): give a shorter \
+             tooth range",
+            teeth.len(),
+            band_to - band_from - rail.length(),
+            rail.length()
+        )));
+    }
     // Neighbouring gaps (and the next but one) must leave a tooth between them.
-    let prisms: Vec<Convex> = gaps
-        .iter()
-        .map(|f| Convex::prism(f, &gap_outline, gap_z.0, gap_z.1))
-        .collect();
+    let prisms: Vec<Convex> = gaps.iter().map(prism).collect();
     for i in 0..prisms.len() {
         for j in (i + 1)..(i + 3).min(prisms.len()) {
             let sep = separation(&prisms[i], &prisms[j]);
@@ -1390,6 +1685,58 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
             }
         }
     }
+    // Where the band's end face at `s` stands in an end gap's frame, along the path: in the
+    // gap's middle, but for a pitch point off the profile plane on a curve, where the band ends
+    // in the frame at `s + z` and the gap stands `z` along the one at `s`.
+    let end_face = |gap: &PathFrame, s: f64| -> Result<(f64, f64), RailError> {
+        let f = rail.frame(s)?;
+        let mut span = (f64::INFINITY, f64::NEG_INFINITY);
+        for b in [-1.25 * m, m] {
+            for c in [c0, c1] {
+                let (x, y) = corner(b, c);
+                let at = dot(sub(f.point([x, y, 0.0]), gap.origin), gap.x);
+                span = (span.0.min(at), span.1.max(at));
+            }
+        }
+        Ok(span)
+    };
+    let from = end_face(&ends.0, band_from)?;
+    let to = end_face(&ends.1, band_to)?;
+    // It must end inside the gap, or it cuts the last tooth short or stands on past the gap
+    // (an open path's own end may cut it short).
+    let root = hw(yr);
+    for (g, (lo, hi)) in [(gap_s[0], from), (gap_s[gap_s.len() - 1], to)] {
+        let Some(s) = g.filter(|&s| {
+            pz != 0.0 && !ring && (rail.is_closed() || (0.0..=rail.length()).contains(&(s + pz)))
+        }) else {
+            continue;
+        };
+        if lo < -root || hi > root {
+            return Err(RackError::TooTight {
+                s,
+                why: format!(
+                    "the rack's band (its section swept {pz} mm further along, the pitch point's \
+                     offset) ends {:.4} mm off the middle of the rack's end gap there, outside it \
+                     (± {root:.4} mm at its root): over {pz} mm the path turns too much for an \
+                     offset pitch point this far off it — keep the pitch point in the profile \
+                     plane (z = 0: put the carriage's station at the pinion)",
+                    hi.max(-lo)
+                ),
+            });
+        }
+    }
+    let closing = if ring {
+        Some(Closing::Ring)
+    } else if left < std::f64::consts::PI * m {
+        // Each cuts all the band there is on its side of the gap.
+        let (from, to) = ((from.0 - e).max(-root), (to.1 + e).min(root));
+        Some(Closing::Halves([
+            [(from, yr), (hw(yr), yr), (hw(yt), yt), (from, yt)],
+            [(-hw(yr), yr), (to, yr), (to, yt), (-hw(yt), yt)],
+        ]))
+    } else {
+        None
+    };
     // The band itself must not fold (its section reaching past a bend's centre).
     for &(bx, by) in &band {
         if let Some((s, near)) = rail.first_fold([bx, by, 0.0], band_from, band_to, 1e-6)? {
@@ -1417,6 +1764,7 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
         gap_z,
         gaps,
         gap_stations: stations,
+        closing,
         teeth,
     })
 }
@@ -1595,6 +1943,190 @@ mod tests {
     }
 
     #[test]
+    fn turning_adds_up_every_bend_even_where_the_frame_comes_back() {
+        // Value: protects=how far a path really turns between two stations, whatever the angle
+        // between the two frames there; fails_when=a lap, a repeated circle or a bend and its
+        // counter-bend read as no turning; why_new=the motion sweep spaces its samples by it;
+        // seam=none
+        let tau = std::f64::consts::TAU;
+        // (The spline through 24 points of a circle turns within 1e-2 rad of the circle.)
+        // A loop: a lap is a whole turn, laps add up, either order.
+        let ring = Rail::points(&ring_spec(24, 60.0)).unwrap();
+        let lap = ring.length();
+        for (a, b, turns) in [
+            (0.0, lap, 1.0),
+            (0.25 * lap, 16.25 * lap, 16.0),
+            (0.5 * lap, 0.0, 0.5),
+            (-0.5 * lap, 0.25 * lap, 0.75),
+        ] {
+            let t = ring.turning(a, b).unwrap();
+            assert!((t - turns * tau).abs() < 1e-2, "{a} .. {b}: {t}");
+        }
+        // The same circle traced three times by an open path, and a window of it.
+        let spec = PointPathSpec {
+            points: (0..=72)
+                .map(|i| {
+                    let a = tau * f64::from(i) / 24.0;
+                    (60.0 * a.cos(), 60.0 * a.sin(), 0.0)
+                })
+                .collect(),
+            closed: false,
+            up: PathUp::Fixed((0.0, 0.0, 1.0)),
+        };
+        let open = Rail::points(&spec).unwrap();
+        let t = open.turning(0.5 * lap, 2.5 * lap).unwrap();
+        assert!((t - 2.0 * tau).abs() < 1e-2, "{t}");
+        // Past its ends the frame runs straight on.
+        let whole = open.turning(-1e3, open.length() + 1e3).unwrap();
+        assert!(
+            (whole - open.turning(0.0, open.length()).unwrap()).abs() < 1e-12
+                && (whole - 3.0 * tau).abs() < 1e-2,
+            "{whole}"
+        );
+        let part = open.window(0.5 * lap, 2.5 * lap).unwrap();
+        assert!((part.turning(0.0, part.length()).unwrap() - t).abs() < 1e-3);
+        // A zigzag comes back to one direction at every crest: its bends add up. A straight one
+        // whose `up` rolls once round turns once.
+        let wave = |n: usize, up: PathUp| {
+            Rail::points(&PointPathSpec {
+                points: (0..=n)
+                    .map(|i| {
+                        let y = if i % 2 == 0 { 0.0 } else { 5.0 };
+                        (10.0 * i as f64, y, 0.0)
+                    })
+                    .collect(),
+                closed: false,
+                up,
+            })
+            .unwrap()
+        };
+        let zigzag = wave(8, PathUp::Fixed((0.0, 0.0, 1.0)));
+        assert!(zigzag.turning(0.0, zigzag.length()).unwrap() > 7.0 * 0.7);
+        let rolled = Rail::points(&PointPathSpec {
+            points: (0..=8).map(|i| (10.0 * f64::from(i), 0.0, 0.0)).collect(),
+            closed: false,
+            up: PathUp::PerPoint(
+                (0..=8)
+                    .map(|i| {
+                        let a = tau * f64::from(i) / 8.0;
+                        (0.0, a.cos(), a.sin())
+                    })
+                    .collect(),
+            ),
+        })
+        .unwrap();
+        let t = rolled.turning(0.0, rolled.length()).unwrap();
+        assert!((t - tau).abs() < 1e-3, "{t}");
+        // An arc and a helix turn evenly.
+        let arc = Rail::arc(20.0, 1.5).unwrap();
+        assert!((arc.turning(0.0, arc.length()).unwrap() - 1.5).abs() < 1e-12);
+        let helix = Rail::helix(20.0, 5.0, 40.0).unwrap();
+        assert!((helix.turning(0.0, helix.length()).unwrap() - 40.0 * tau).abs() < 1e-9);
+        assert!(ring.turning(0.0, f64::NAN).is_none());
+    }
+
+    #[test]
+    fn a_path_turns_as_far_as_its_frames_do_step_by_step_wherever_a_stretch_starts() {
+        // Value: protects=the turning over ANY stretch is what its frames turn through in small
+        // steps, inside a sharp corner as well as across it; fails_when=it is spread evenly over
+        // a coarse table piece (a stretch beside a corner reads as turning, one in it as turning
+        // less than it does) or a bend and its counter-bend inside one piece cancel out;
+        // why_new=the motion check bounds how far a body swings between two samples by it;
+        // seam=none
+        // Straight, a sharp S, straight; the S's points are 1 mm apart.
+        let spec = PointPathSpec {
+            points: vec![
+                (0.0, 0.0, 0.0),
+                (20.0, 0.0, 0.0),
+                (21.0, 0.0, 0.0),
+                (22.0, 1.0, 0.0),
+                (23.0, 1.0, 0.0),
+                (40.0, 1.0, 2.0),
+            ],
+            closed: false,
+            up: PathUp::Fixed((0.0, 0.0, 1.0)),
+        };
+        let rail = Rail::points(&spec).unwrap();
+        let len = rail.length();
+        let stepped = |a: f64, b: f64| -> f64 {
+            const N: usize = 4000;
+            (0..N)
+                .map(|i| {
+                    let s = |i: usize| a + (b - a) * i as f64 / N as f64;
+                    rail.angle(s(i), s(i + 1)).unwrap()
+                })
+                .sum()
+        };
+        for i in 0..40 {
+            for width in [0.05, 0.4, 3.0, 25.0] {
+                let a = (len - width) * f64::from(i) / 39.0;
+                let (t, want) = (rail.turning(a, a + width).unwrap(), stepped(a, a + width));
+                assert!(
+                    (t - want).abs() <= 1e-3 * want + 1e-5,
+                    "{a} + {width}: {t} for {want}"
+                );
+                assert!(t >= rail.angle(a, a + width).unwrap() - 1e-12);
+            }
+        }
+        // (It does bend to and fro there: far more than its two ends show.)
+        let (t, shown) = (rail.turning(0.0, len), rail.angle(0.0, len));
+        assert!(t.unwrap() > shown.unwrap() + 1.0, "{t:?} {shown:?}");
+    }
+
+    #[test]
+    fn a_stretch_across_an_inflection_turns_no_less_than_its_frames_do() {
+        // Value: protects=the turning over a short stretch is never read smaller than it is (by more
+        // than the 1 % its users allow for), which bounds how far an arm swings between two
+        // samples; fails_when=a table piece holds an inflection between two of its quarter points,
+        // so a stretch across it reads as the angle between its two ends, all but nothing;
+        // why_new=the test above allows a fixed 1e-5 rad and hits no such stretch; seam=none
+        let (s60, c60) = 60f64.to_radians().sin_cos();
+        let specs = [
+            vec![
+                (0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0),
+                (1.0 + c60, -s60, 0.0),
+                (2.4396926, -0.5240053, 0.0),
+            ],
+            // Waves, and a bend that runs out into a straight.
+            (0..13)
+                .map(|i| {
+                    (
+                        f64::from(i),
+                        0.3 * f64::from(i).cos(),
+                        0.1 * f64::from(i).sin(),
+                    )
+                })
+                .collect(),
+            vec![
+                (0.0, 0.0, 0.0),
+                (5.0, 0.0, 0.0),
+                (9.0, 2.0, 0.0),
+                (30.0, 12.5, 0.0),
+            ],
+        ];
+        for points in specs {
+            let rail = Rail::points(&PointPathSpec {
+                points,
+                closed: false,
+                up: PathUp::Fixed((0.0, 0.0, 1.0)),
+            })
+            .unwrap();
+            let len = rail.length();
+            for width in [0.004 * len, 0.02 * len, 0.1 * len] {
+                for i in 0..400 {
+                    let a = (len - width) * f64::from(i) / 399.0;
+                    const N: usize = 48;
+                    let at = |k: usize| a + width * k as f64 / N as f64;
+                    let want: f64 = (0..N).map(|k| rail.angle(at(k), at(k + 1)).unwrap()).sum();
+                    let t = rail.turning(a, a + width).unwrap();
+                    assert!(1.01 * t >= want - 1e-9, "{a} + {width}: {t} for {want}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stations_space_the_locus_not_the_spine() {
         // A planar ring of radius 100 (counter-clockwise, up +Z): local +X = up × tangent
         // points INTO the ring, so (20, 0, 0) runs on radius 80.
@@ -1693,6 +2225,154 @@ mod tests {
             rack_layout(&rail, &spec(-0.1)),
             Err(RackError::Spec(_))
         ));
+    }
+
+    /// Where a rack all round its loop closes on itself the first and the last gap are one: a
+    /// ring where they lie within 1e-3 mm (a hair short of a lap or past it), else each prism
+    /// keeps its own side of the band's end, and the two meet past it. Any other rack's end gaps
+    /// are whole.
+    #[test]
+    fn a_rack_that_closes_on_its_loop_halves_its_end_gaps() {
+        // The pitch line on radius 50.01: 100 teeth and 0.063 mm.
+        let rail = Rail::points(&ring_spec(72, 58.01)).unwrap();
+        let spec = |s1: f64| RackSpec {
+            module: 1.0,
+            pressure_angle: 20f64.to_radians(),
+            width: 4.0,
+            pitch_point: (8.0, 6.0),
+            pitch_z: 0.0,
+            dir: (-1.0, 0.0),
+            s0: 0.0,
+            s1,
+            backing: 3.0,
+            backlash: 0.1,
+        };
+        let round = rack_layout(&rail, &spec(rail.length() - 1.0)).unwrap();
+        assert_eq!(round.teeth.len(), 100);
+        let Some(Closing::Halves([first, last])) = round.closing else {
+            panic!("closes by halves, got {:?}", round.closing);
+        };
+        let whole = round.gap_outline;
+        assert_eq!((first[1], first[2]), (whole[1], whole[2]));
+        assert_eq!((last[0], last[3]), (whole[0], whole[3]));
+        // 0.1 mm past the middle, over the 0.063 mm the rack leaves open.
+        for (x, want) in [
+            (first[0].0, -0.1),
+            (first[3].0, -0.1),
+            (last[1].0, 0.1),
+            (last[2].0, 0.1),
+        ] {
+            assert!((x - want).abs() < 1e-9, "{x}, want {want}");
+        }
+        let one_less = rack_layout(&rail, &spec(rail.length() - 5.0)).unwrap();
+        assert_eq!((one_less.teeth.len(), one_less.closing), (99, None));
+        // 100 teeth on radius 50: the spline through the points is 2.5e-5 mm short of it.
+        for r in [58.0, 58.00003] {
+            let rail = Rail::points(&ring_spec(72, r)).unwrap();
+            let ring = rack_layout(&rail, &spec(rail.length() - 1.0)).unwrap();
+            assert_eq!(ring.closing, Some(Closing::Ring), "R = {r}");
+            assert!((ring.band_to - ring.band_from - rail.length()).abs() < 1e-12);
+        }
+        // Short by 0.006 mm: no ring, and the message says by how much.
+        let short = Rail::points(&ring_spec(72, 57.999)).unwrap();
+        match rack_layout(&short, &spec(short.length() - 1.0)) {
+            Err(RackError::Range(m)) => assert!(m.contains("0.0073 mm longer"), "{m}"),
+            other => panic!("expected the rack too long, got {other:?}"),
+        }
+    }
+
+    /// A loop that crosses itself brings the ends of a rack together with a whole lobe of it
+    /// untoothed: no ring, and no closing gap.
+    #[test]
+    fn a_rack_whose_ends_meet_at_a_crossing_of_the_loop_does_not_close() {
+        // A figure of eight, one lobe 40 mm wide and one 15, crossing itself in the origin.
+        let n = 48;
+        let points = (0..n)
+            .map(|i| {
+                let (sin, cos) = (std::f64::consts::TAU * f64::from(i) / f64::from(n)).sin_cos();
+                let r = if 2 * i <= n { 40.0 } else { 15.0 };
+                (r * sin, r * sin * cos, 0.0)
+            })
+            .collect();
+        let rail = Rail::points(&PointPathSpec {
+            points,
+            closed: true,
+            up: PathUp::Fixed((0.0, 0.0, 1.0)),
+        })
+        .unwrap();
+        let off = |s: f64| norm(rail.frame(s).unwrap().origin);
+        // Where the path comes back to the crossing, the wide lobe behind it.
+        let near = (400..950)
+            .map(|k| rail.length() * f64::from(k) / 1000.0)
+            .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+            .unwrap();
+        let (mut lo, mut hi) = (near - 0.2, near + 0.2);
+        for _ in 0..80 {
+            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if off(a) < off(b) {
+                hi = b;
+            } else {
+                lo = a;
+            }
+        }
+        let back = 0.5 * (lo + hi);
+        assert!(off(back) < 1e-6 && back > 0.6 * rail.length());
+        // 160 teeth from the crossing to the crossing, the gaps at both ends in it.
+        let pitch = back / 160.0;
+        let spec = RackSpec {
+            module: pitch / std::f64::consts::PI,
+            pressure_angle: 20f64.to_radians(),
+            width: 2.0,
+            pitch_point: (0.0, 0.0),
+            pitch_z: 0.0,
+            dir: (0.0, 1.0),
+            s0: 0.5 * pitch,
+            s1: back - 0.4 * pitch,
+            backing: 1.0,
+            backlash: 0.0,
+        };
+        let rack = rack_layout(&rail, &spec).unwrap();
+        assert_eq!(rack.teeth.len(), 160);
+        let (first, last) = (rack.gaps[0], rack.gaps[160]);
+        assert!(norm(sub(first.origin, last.origin)) < RACK_CLOSED_MM);
+        assert_eq!(rack.closing, None);
+        assert!((rack.band_to - rack.band_from - back).abs() < 1e-3);
+    }
+
+    /// A pitch point `z` along the frame on a curve: the band ends in the frame at `s + z`, off
+    /// the end gap's middle. The closing halves part at that end, not in the middle; a band that
+    /// ends outside the gap (the tooth beside it cut short) is refused.
+    #[test]
+    fn an_offset_band_ends_inside_its_end_gaps() {
+        let spec = |x: f64, z: f64, s1: f64| RackSpec {
+            module: 1.0,
+            pressure_angle: 20f64.to_radians(),
+            width: 4.0,
+            pitch_point: (x, 6.0),
+            pitch_z: z,
+            dir: (-1.0, 0.0),
+            s0: 0.0,
+            s1,
+            backing: 3.0,
+            backlash: 0.0,
+        };
+        let rail = Rail::points(&ring_spec(72, 58.3)).unwrap();
+        // The band turns by 0.6 / 58.3 on radius 28.3: it ends 0.309 before the gap's middle
+        // there, 0.33 at the tips and 0.29 at the root.
+        let round = rack_layout(&rail, &spec(30.0, 0.6, rail.length() - 5.0)).unwrap();
+        let Some(Closing::Halves([first, last])) = round.closing else {
+            panic!("closes by halves, got {:?}", round.closing);
+        };
+        // (The first may not reach past the root's half width, 0.330.)
+        assert!((first[0].0 + 0.3304).abs() < 1e-3, "{first:?}");
+        assert!((last[1].0 + 0.19).abs() < 0.03, "{last:?}");
+        // On radius 20 of 100 a millimetre of z ends the band 0.8 mm off: outside the gap.
+        let rail = Rail::points(&ring_spec(72, 100.0)).unwrap();
+        match rack_layout(&rail, &spec(80.0, 1.0, 60.0)) {
+            Err(RackError::TooTight { why, .. }) => assert!(why.contains("end gap"), "{why}"),
+            other => panic!("expected the band's end refused, got {other:?}"),
+        }
+        assert!(rack_layout(&rail, &spec(0.0, 1.0, 60.0)).is_ok());
     }
 
     /// A pitch point `z` along the frame (a pinion ahead of the carriage's station): on a

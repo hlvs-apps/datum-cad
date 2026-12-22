@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "rust/cxx.h"
+#include "src/measure.h"
 
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
@@ -132,13 +133,14 @@ struct OcctCtx {
   // Per-slot volume once measured (NaN: not yet), behind `volumes_lock` (the batches measure
   // from several threads). A boolean needs its operands' volumes and measures its own, and its
   // caller asks for both again.
-  mutable std::vector<double> volumes;
+  mutable std::vector<Integral> volumes;
   mutable std::mutex volumes_lock;
   // Per-slot handle of the shape this one is a rigid copy of: their volumes are the same but
   // for rounding, which is all a bound needs (`bound_volume`).
   std::vector<std::size_t> moved_from;
   std::size_t push_moved(const TopoDS_Shape& s, std::size_t from, FaceHist hist = FaceHist());
-  double bound_volume(std::size_t h) const;
+  Integral bound_volume(std::size_t h) const;
+  Integral measured_volume(std::size_t h) const;
   // Per-slot face history, released with the slot.
   std::vector<FaceHist> hists;
   // Advances once per (non-empty) `arena_truncate`; new slots are stamped with it.
@@ -552,6 +554,17 @@ struct OcctCtx {
                                bool closed, rust::Slice<const double> up_dirs, double u_from,
                                double u_to);
 
+  // Sweep the z = 0 `profile` along a segment path (datum-core's SegmentSweepSpec): `joints`
+  // holds 9 numbers per section frame (origin, local +X, tangent), one more than `kinds`;
+  // `kinds` each piece between two joints, its numbers in `data` in order: 0 a line (none);
+  // 1 an arc (centre, unit axis, angle); 2 a spline (point count, its stretch from / to, the
+  // derivatives at both ends, then parameter + point each). A line's walls are a prism's and
+  // an arc's a solid of revolution's (exact), a spline's a guided pipe's, sewn on the shared
+  // sections. Throws like sweep_point_path.
+  std::size_t sweep_segment_path(std::size_t profile, rust::Slice<const double> joints,
+                                 rust::Slice<const std::size_t> kinds,
+                                 rust::Slice<const double> data);
+
   // SAMPLE the spine sweep_point_path fits for these points (W6 cross-check of the pure-Rust
   // route): [x, y, z, dx/du, dy/du, dz/du] at each spine parameter in `params` (chord length,
   // 0..U). Read-only. Throws for a malformed point list, a parameter outside the spine, or a
@@ -707,9 +720,12 @@ struct OcctCtx {
   // Volume of a single solid (M5 mass objective). Finite and non-negative. `const`
   // (measurement batches): reads the arena and the shape only.
   double volume(std::size_t h) const;
-  void sweep_exchange_measures(std::size_t h, double& volume, double& area) const;
-  // Total face area of shape `h` (mm^2; BRepGProp::SurfaceProperties on the exact
-  // geometry — no triangulation, so the shape is not touched). Finite and
+  // Whether shape `h` has an open surface outside its solids, whose `volume` is none.
+  bool open_surface(std::size_t h) const;
+  // TESTS: how far (mm^3) `volume` may be off (infinite: not known).
+  double volume_error(std::size_t h) const;
+  // Total face area of shape `h` (mm^2, on the exact geometry: no triangulation, so the
+  // shape is not touched). Finite and
   // non-negative; the FEM automatic mesh size uses volume / area (W4b).
   double surface_area(std::size_t h);
   // The number of separate PIECES of material in shape `h` (the retained-joint
@@ -837,6 +853,8 @@ void set_common_reference(bool on);
 // TESTS: `false` runs this thread's booleans without the section lines `boolean_of` draws
 // into twisted walls: the kernel's own, wrong, result then meets the consistency check.
 void set_imprint_crossings(bool on);
+void check_boolean_volume(std::uint8_t kind, rust::Slice<const double> values,
+                          rust::Slice<const double> errors);
 // TESTS: how many booleans on this thread left their inverted-solid check to the facts.
 std::uint64_t common_checks_skipped();
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.

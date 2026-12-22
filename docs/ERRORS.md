@@ -852,6 +852,9 @@ member that is ground or anchored to ground WITHOUT the part (never the pocket's
 must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
 The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
 is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
+A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end)
+holds nothing, but does not leave the nested part loose either: that claim is `INDETERMINATE`,
+naming the part, until the other one is decided.
 
 Likewise a `pivot` / `slide` / `rail` does not hold its parts along the axis: each part on it — the
 hub / carriage, and equally a part that carries the PIN turning in a bore of the base or of a part
@@ -864,18 +867,23 @@ off its pin / guide`).
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
 its range it — with what is rigidly fixed to it — is driven on along the path (and past its end,
-straight on; certified like the motion sweep) until something of its track's rigid body is in the
-way; a stop met while its frame is still on the path holds it, one met
-only past the path's end is `INDETERMINATE`, none at all is this error (``part #1 can run off the
-end of its path: its `rail_along` on part #0 leaves it free to travel on along …``; the `LOOSE:` line
+straight on, until its box is clear of its track's rigid body; certified like the motion sweep)
+until something of that body is in the way; a stop met while its frame is still on the path holds
+it, one met only past the path's end (a guide that carries on past the path to a wall further
+out) is `INDETERMINATE`, none at all is this error (``part #1 can run off the
+end of its path: its `rail_along` with part #0 leaves it free to travel on along …``; the `LOOSE:` line
 reads `free to slide off its pin / guide`). It must also be CAPTURED in its guide across the path
 (exact rays in the path frame's sections — through the frame and through the carriage's material
 on the frame's +Z line — every 25 mm of the range and on to the stop): a station without that
 certificate leaves the claim `INDETERMINATE` (between two stations of one guide part the capture is
 not measured). A closed path has no end, so it needs no stop, but nothing stops it at its range's
-ends either, so its capture is shown over one whole lap of the loop. A track that travels over a carriage holding without it
-is not proven (`INDETERMINATE`): ground the track and let the carriage travel. **Fix:** an
-end wall or a stop on the track, mounted after the carriage is threaded in.
+ends either, so its capture is shown over one whole lap of the loop. A TRACK that travels over a
+carriage holding without it (fixed to the base) owes the same: it runs off its carriage where nothing
+of the carriage's rigid body — the base it is fixed to included — is in its way before the
+carriage's frame leaves the path (``nothing stops it from running off its carriage this way …``, the
+direction the track's own). It is retained only where that carriage is: stopped and captured on one
+that is not proven held itself, it is `INDETERMINATE`. **Fix:** an end wall or a stop on the track,
+mounted after the two are threaded together.
 
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
 measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
@@ -1522,9 +1530,11 @@ part thick enough around it.
 
 #### E0773 — bad mechanism-joint range or pose (eval)
 `pivot` / `slide` / `rail` / `rail_along` / `rest` / `flexure_joint` got the wrong arity (a `rail_along` with the wrong arity is `E0525`), a range with `lo ≥ hi`, a pivot range
-over one turn, a pose `at` outside its range, a number of the wrong dimension, or a range that
-does not hold the modeled pose (coordinate 0) while no `at` is given. **Fix:** give `lo < hi`
-around the pose, or the pose as `at`.
+over one turn, a pose `at` outside its range, a number of the wrong dimension, a range that
+does not hold the modeled pose (coordinate 0) while no `at` is given, or a `rail_along` pose so
+many laps round its closed path that the rounded arc length puts the carriage more than 0.001 mm
+from where it is modeled. **Fix:** give `lo < hi` around the pose, or the pose as `at`; count a
+loop's range from a lap near the path's start.
 
 #### E0774 — a bore is not larger than its pin / guide (eval)
 The hub / carriage interface's diameter (its signature's `d`, else its locator cylinder) is not
@@ -3565,7 +3575,7 @@ disambiguation.
 | E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
 | E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
 | E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
-| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) |
+| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
@@ -3600,7 +3610,7 @@ disambiguation.
 | E0493 | — | (geom) `cannot revolve the profile: the profile crosses the revolve axis …` — a `revolve(profile, angle[, axis_offset])` whose profile reaches **both sides** of its axis (it would sweep through itself); also a non-finite `axis_offset` |
 | E0494 | — | (eval) `invalid point_path: …` / `invalid closed_point_path: …` — a **degenerate point path**: too few points (open 2, closed 3) or more than 10000, two consecutive points coincide (incl. a loop repeating its first point), a closed loop whose points are all collinear, a zero/non-finite `up`, a per-point `up` list whose length ≠ the point count, or two consecutive `up`s more than 90° apart |
 | E0495 | — | (geom) `cannot sweep the profile along the point path: the path runs parallel to `up` near (x, y, z) …` / `… the `up` directions turn too fast near …` — the sweep frame degenerates where the path runs along `up` |
-| E0496 | — | (geom) `cannot sweep the profile along the point path: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
+| E0496 | — | (geom) `cannot sweep the profile along the point path` (or `segment path`)`: the sweep folds on itself near …` / `… the swept solid intersects itself near …` / `… the spine has a cusp …` — the swept solid would self-intersect |
 | E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
 | E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` / `… a clearance of … mm is more than a quarter of the … mm pitch …` / `… (clearance … mm) … does not engage … with the tested clearances it engages by … mm: give the … a clearance of at most … mm` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, a clearance (4th argument) past a quarter pitch, or a printed pair that does not engage |
@@ -3700,7 +3710,8 @@ disambiguation.
 - **`E0442` (geom): too few or too many loft profiles.** A `loft(profiles, …)` or `loft_sections(sections)` with fewer than 2 profiles
   (nothing to blend between) or more than 256 (the runaway guard — the section list is an untrusted input
   that drives a non-fuel-limited lowering loop). For `sweep_sections`, the section count must also match the number of authored points on
-  a point path. **Fix:** pass 2 to 256 profiles and use one per point for a point-path sweep.
+  a point path; a `segment_path` has no points to put sections at. **Fix:** pass 2 to 256 profiles and use one per point for a point-path
+  sweep; in place of a `segment_path`, a `point_path` through the stations you want (`path_point(p, s)`).
 - **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
   lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
   bends tighter than the section, a `helix_path` sweep whose profile reaches the helix axis or is taller
@@ -4130,7 +4141,7 @@ disambiguation.
   that collapses between two points. Fires at `build`/`verify`/`export`. **Fix:** give `up` one direction
   PER POINT that turns with the path — e.g. on a climb at angle φ in the X-Z plane use
   `(-sin(φ), 0, cos(φ))`, so `up` stays perpendicular to the travel — and add points where it turns.
-- **`E0496` (geom): the point-path sweep would self-intersect.** `the sweep folds on itself near
+- **`E0496` (geom): the sweep along a point path or `segment_path` would self-intersect.** `the sweep folds on itself near
   (x, y, z): the path bends at radius R mm there but the profile reaches E mm toward the bend` (a bend
   tighter than the section), `the swept solid intersects itself near …` (two non-adjacent stretches of
   the sweep touch or overlap — a figure-eight, a coil whose turns are closer than the section), or `the
@@ -4147,17 +4158,25 @@ disambiguation.
 - **`E0417` (geom): the geometry kernel returned a wrong solid.** A `cut`, `fuse` or `intersect` ran without
   reporting a failure, and its result contradicts its operands. Every boolean is compared with them:
   - **Volume.** `cut(a, b)`: between a − b and a. `fuse`: between the largest operand and the sum.
-    `intersect`: at most the smallest operand. Allowed error: 1e-6 of the operands' volumes together.
+    `intersect`: at most the smallest operand. Allowed error: 1e-6 of the operands' volumes together, and
+    whatever the measured volumes may be off by (normally less than 1e-9 of them, on a banked sweep
+    too). A result whose volumes are not known closely enough to tell is an error without a code:
+    `the result cannot be compared with its operands: …`. An operand with an open surface beside its solids
+    (a sheet in an imported STEP file) has no volume to compare; the faces of its solids are still checked.
   - **Faces.** The kernel splits the operands' faces where they meet and keeps or drops each piece. A piece
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
     so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
     their surface.
 
-  The message names the boolean and the volume, or the operand and a point on the face. It has two causes:
+  A result that is an open surface is no solid either, unless an operand was one.
+
+  The message names the boolean and the volume, or the operand and a point on the face. It has three causes:
   - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
     each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
     group returned without it. The message then says so and names the operand. **Fix:** weld the group with
     `fuse` first. A group of separate solids is fine.
+  - **An operand is an STL mesh.** It is a surface without a solid. The kernel removes the triangles inside
+    the tool and closes nothing. **Fix:** import the part as STEP.
   - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
     coincide. **Fix:** change how the operands meet, so that their walls no longer run almost into each
     other: let them overlap further, end one at the other's end face instead of a little inside it, or make
@@ -4215,8 +4234,8 @@ An arc length `s` off an open path (`on_path` needs `0 <= s <= path_length(path)
 closed path wraps), a range `[s0, s1]` that does not lie on the path (`0 <= s0 <= s1 <= length`;
 on a closed path `s1` at most one lap past `s0`), `trace_path` with `s1 <= s0` or a frame-fixed
 point that moves less than 0.001 mm, a non-positive `path_stations` pitch, a `sub_path` shorter
-than 0.001 mm, a `sub_path` / `rack_along` of an `arc_path` / `helix_path` (only a point path has
-stretches: build the arc with the angle you need), `sweep_sections` along a `sub_path` (lowering), or a
+than 0.001 mm, a `sub_path` / `rack_along` of an `arc_path` / `helix_path` (only a point path or a
+`segment_path` has stretches: build the arc with the angle you need), `sweep_sections` along a `sub_path` (lowering), or a
 `rack_along` tooth range longer than its closed loop. **Fix:** keep the arc lengths inside
 `[0, path_length(path)]`, give `s1 > s0` and a positive pitch, or use a point path.
 
@@ -4260,7 +4279,8 @@ band swept `z` further along; where the path's frame turns over `z` (a curve, a 
 with a fixed `up`) that band stands off the gaps set in the frame at their stations — a gap off
 it along the teeth or across the face width, or turned from it, by more than three quarters of
 what the gaps reach past it would cut a shallow pocket or nothing. The message names the `s`
-and how far off it is. **Fix:** keep `z = 0` (put the carriage's reference station at the
+and how far off it is. So does a band that ends outside the rack's first or last gap (a pitch
+point far off the path as well): it would cut the end tooth short. **Fix:** keep `z = 0` (put the carriage's reference station at the
 pinion's pitch point), or keep the offset rack to straight stretches.
 
 ### E0525 — a `rail_along` carriage is not on its path, or its range leaves the path
@@ -4285,16 +4305,27 @@ one `rail_along` must travel along the rack's path (the same path value), and ex
 `pivot` written BEFORE the `rack_drive` must have the gear's part on one side — a free pivot
 (no `at`) that no other `rack_drive` drives. On the assembled pose: the rack is part of the
 track's part and moved with the `rail_along`'s track solid (it is laid along the path the
-carriage travels); the gear's axis lies along the rack's face width (within 0.057°), on its
-pivot's axis (within 0.057° and 0.01 mm), its centre at the pitch point's `s` (within 0.01 mm
-along the path) and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
-within ± half a module (an outward offset is backlash); its face overlaps the rack's. Over the
+carriage travels); the gear's axis lies along the rack's face width, on its pivot's axis, its
+centre at the pitch point's `s` along the path — each within 0.001 mm, an angle counted by how far
+it moves the gear's farthest point (the tip circle over the face width: 0.008° on a 6 mm tip
+radius, 4 mm wide) — and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
+at most half a module outward (that is backlash) or a quarter of the module inward (the room
+between tips and roots), an inward offset taking `2 · offset · tan α` of the rack's own backlash:
+`the pinion is pressed into the rack` past either; its face
+overlaps the rack's. Over the
 `rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
 stays on the rack's teeth, within half a tooth pitch (π·m/2) of its first and last tooth, measured
-by the rolling advance; a rack all round a loop holds any range. The drive's `rail_along` and
+by the rolling advance, on a loop in the rack's own lap (it may cross the path's seam). A rack
+all round a loop whose last tooth stands one pitch before its first holds any range; if it stands
+further off (`its teeth do not close`), every lap shifts the rack's teeth by the excess against the
+pinion's, and the range may cross the closure as long as they stay within half the backlash
+(`E0527`'s limit, read at the pitch line; `datum assembly`'s motion sweep checks the real teeth
+over the closure) in every lap it touches — an excess over the whole backlash, or a missing tooth,
+is the rack's end. The drive's `rail_along` and
 `pivot` must be in one emitted assembly: a deliverable holding only one of them is refused unless
 another assembly holds both. **Fix:** what the message names — extend `rack_along`'s `s0 .. s1`
-or shorten the `rail_along` range; emit the track, the carriage and the pinion in one
+or shorten the `rail_along` range; for a rack round a loop, size the loop so its pitch line rolls a
+whole number of tooth pitches a lap, or give the mesh more backlash; emit the track, the carriage and the pinion in one
 `assembly(..)`; for a misplaced pinion, place it with `on_path` at the carriage's `s`, its centre at
 `(x, y) + (r + offset)·(dx, dy)` of the rack's pitch point, its axis across the rack.
 
@@ -4303,7 +4334,7 @@ or shorten the `rail_along` range; emit the track, the carriage and the pinion i
 On the assembled pose the rack tooth nearest the pitch point sits further off the middle of the
 pinion's gap than half the backlash (`2 · offset · tan α` from the centre offset plus
 `rack_along`'s own `backlash`, shared by both flanks): the teeth would collide, at worst tooth
-on tooth. The rack's teeth are spaced by the pitch line's rolling advance from `s0`, the
+on tooth. On a loop that is the tooth of the rack's own lap, also past the path's seam. The rack's teeth are spaced by the pitch line's rolling advance from `s0`, the
 pinion's by its pitch; the message gives the error along the pitch line, as a fraction of a tooth pitch, and the turn of the pinion about its own axis (or
 the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by the stated angle
 (a half-tooth turn is `180° / teeth`), or put the carriage's home at a tooth station
@@ -4316,8 +4347,9 @@ Use a positive length for `path_line` and a positive radius with a nonzero signe
 360° for `path_turn` and `path_bend`. The optional transition length may range from zero to
 the radius times the absolute angle in radians. A turn must be level. Use `path_bend` to bring
 the grade back to zero before turning, keeping it strictly between −89° and 89° throughout.
-Shorten the segment list if it would generate over 10,000 points. The resulting spline is
-also checked as a point path (`E0494`).
+No line or arc may be shorter than 0.0001 mm, no transition shorter than 0.0004 mm; where the
+transitions leave a shorter arc between them, make them take up the whole curve. Shorten the segment list if it has over
+2,500 lines, arcs and transitions, or transitions of over 10,000 points in all.
 
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
 
