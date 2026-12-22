@@ -1040,8 +1040,12 @@ fn threading_line(
              (s = {entry}mm) and along the path to its seat at s = {seat}mm."
         )
     };
-    // What only lies, turns or slides on the others stays where it is by hand.
-    let fixed = crate::retention::rigid_clusters(design, graph);
+    // What only lies, turns or slides on the others stays where it is by hand, also where a part
+    // that goes in later fastens it.
+    let here: Vec<bool> = (0..graph.parts.len())
+        .map(|k| members.contains(&k))
+        .collect();
+    let fixed = crate::retention::rigid_clusters_present(design, graph, &here);
     let loose: Vec<String> = members
         .iter()
         .zip(names)
@@ -1519,6 +1523,65 @@ fn main() {
         );
         assert!(
             lines[1].contains("`cover`") && lines[1].contains("nothing holds it until step 5."),
+            "{text}"
+        );
+    }
+
+    // Value: protects=the step that threads a unit names every part nothing in the unit fastens;
+    // fails_when=a clamp that goes in LATER, glued to the plate and the carriage, counts: the plate
+    // only turns on its pin on the way in and the instruction does not say to hold it;
+    // why_new=every loose part of the tests stayed loose; seam=none; no_claim=that the search finds
+    // this order (the lines alone, kernel-free, on a hand-made order)
+    #[test]
+    fn a_part_that_is_fastened_only_later_is_held_while_its_unit_is_threaded() {
+        let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let path = point_path([(0mm, 0mm, 0mm), (60mm, 0mm, 0mm)], (0, 0, 1));
+    let track = move(box(60mm, 10mm, 2mm), 0mm, -5mm, -4mm);
+    let carriage = move(box(20mm, 10mm, 4mm), 20mm, -5mm, 0mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 1mm }, on_path(m, path, 30mm)), path, 20mm, 40mm);
+    let plate = move(box(4mm, 4mm, 4mm), 28mm, -2mm, 4mm);
+    pivot(provide(carriage.a, Seat { d: 1mm }, move(m, 30mm, 0mm, 4mm)), provide(plate.a, Seat { d: 1.2mm }, move(m, 30mm, 0mm, 4mm)));
+    let clamp = move(box(4mm, 4mm, 4mm), 32mm, -2mm, 4mm);
+    glue(provide(plate.c, Seat { d: 1mm }, move(m, 32mm, 0mm, 5mm)), provide(clamp.p, Seat { d: 1mm }, move(m, 32mm, 0mm, 5mm)));
+    glue(provide(carriage.c, Seat { d: 1mm }, move(m, 34mm, 0mm, 4mm)), provide(clamp.c, Seat { d: 1mm }, move(m, 34mm, 0mm, 4mm)));
+    emit assembly(track, carriage, plate, clamp);
+}
+"#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let up = Some([0.0, 0.0, 1.0]);
+        let order = InsertionOrder {
+            order: vec![0, 1, 2, 3],
+            withdrawals: vec![None, None, up, up],
+            withdrawal_pre: vec![None; 4],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![1, 2],
+                axis: [0.0; 3],
+            }],
+            threadings: std::collections::BTreeMap::from([(
+                1,
+                crate::insertion::threading::Threading {
+                    connector: 0,
+                    track: 0,
+                    entry: 0.0,
+                    seat: 30.0,
+                    samples: 2,
+                },
+            )]),
+            ..Default::default()
+        };
+        let text = instructions(&d, &g, &solved, &order).render();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[3].starts_with("4. Thread `carriage` and `plate` as one unit onto its guide")
+                && lines[3].ends_with(
+                    " Keep `plate` in place on the way: nothing fastens it to the others."
+                ),
             "{text}"
         );
     }
