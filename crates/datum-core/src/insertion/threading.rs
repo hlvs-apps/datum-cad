@@ -751,6 +751,26 @@ mod tests {
             &p[1].expect("placed"),
             &solved.placement(1).expect("placed")
         ));
+        // What the pinion turns is held to the standing carriage as well: neither may be posed.
+        let glue = *g
+            .edges
+            .iter()
+            .find(|e| (e.a, e.b) == (2, 3))
+            .expect("the flag's glue");
+        let mut tied = build_graph(&d);
+        tied.edges.push(AssemblyEdge { a: 0, ..glue });
+        let rail = tied.edges.iter().find(|e| (e.a, e.b) == (1, 0));
+        let why = Run::new(
+            &d,
+            &tied,
+            &solved,
+            &all,
+            (rail.expect("the rail_along"), 0),
+            1,
+        )
+        .err()
+        .expect("no run");
+        assert!(why.contains("tied back"), "{why}");
         // The track lifted off its carriage is on no path of it.
         let off = Maneuver {
             members: vec![1],

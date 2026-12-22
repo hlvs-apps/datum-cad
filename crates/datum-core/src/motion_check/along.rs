@@ -904,5 +904,16 @@ fn main() {
             let turned = rail.frames.0.angle(rail.shown(0.0), rail.shown(u)).unwrap();
             assert!(turned > 0.1, "{u}: {turned}");
         }
+        // The slide driven, the carriage towed along the path by the link: the path is no
+        // driver's own then, and the same waves are read off where the carriage sits on it.
+        let path = PathSweep::of_mechanism(&d, &g, (&base, &boxes), &coords, 3, &held, false);
+        assert!(path.loose && path.driven.is_none() && path.dependents.len() == 1);
+        let at = |us: &[f64]| {
+            let poses: Vec<_> = us.iter().map(|&u| posed(&d, &g, &[(0, 0, u)]).0).collect();
+            path.unresolved(us, &poses.iter().map(Some).collect::<Vec<_>>(), &boxes)
+        };
+        let why = at(&crests).expect("not resolved");
+        assert!(why.contains("bends to and fro"), "{why}");
+        assert_eq!(at(&fine), None);
     }
 }

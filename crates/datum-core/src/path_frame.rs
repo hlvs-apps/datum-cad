@@ -337,7 +337,11 @@ const TURN_PIECE_RAD: f64 = 0.1;
 /// share of it (and [`TURN_BACK_RAD`]): it bends back, or about another axis, on the way.
 const TURN_BACK: f64 = 1e-4;
 const TURN_BACK_RAD: f64 = 1e-7;
-const TURN_HALVINGS: usize = 12;
+/// ... or while one quarter of it turns less than this share of what another does, and all of it
+/// more than [`TURN_BACK_RAD`]: the turning slows to nothing inside it or beside it, where it may
+/// turn round, and a turn back between two quarter points shows in no sum over them.
+const TURN_EVEN: f64 = 0.4;
+const TURN_HALVINGS: usize = 24;
 
 /// The parameter a frame's finite difference steps by, relative to the parameter range.
 const FD_REL: f64 = 1e-5;
@@ -646,7 +650,8 @@ impl Rail {
     /// on a loop laps add up. `None` where it cannot be read.
     ///
     /// A point path's is added up over stations close enough that the frame turns one way
-    /// between two (to [`TURN_BACK`] of it), from the frames at `s0` and `s1` themselves.
+    /// between two (to [`TURN_BACK`] of it; closer and closer where it turns round, down to
+    /// [`TURN_BACK_RAD`] in all), from the frames at `s0` and `s1` themselves.
     pub fn turning(&self, s0: f64, s1: f64) -> Option<f64> {
         if !(s0.is_finite() && s1.is_finite()) {
             return None;
@@ -684,13 +689,22 @@ impl Rail {
         let ka = table.s.partition_point(|&x| x < at_a).min(last);
         let kb = table.s.partition_point(|&x| x <= at_b).max(1) - 1;
         let (fa, fb) = (self.frame(a).ok()?.matrix(), self.frame(b).ok()?.matrix());
+        // Of a piece that turns too little to say where it turns round, all it turns.
+        let whole = |end: usize| -> f64 {
+            match table.turn.get(end.wrapping_sub(1)..=end) {
+                Some(&[from, to]) if to - from <= TURN_BACK_RAD => to - from,
+                _ => 0.0,
+            }
+        };
         let t = if lap_a < lap_b || (lap_a == lap_b && ka <= kb) {
-            matrix_angle(&fa, &table.frame[ka])
+            whole(ka)
+                + matrix_angle(&fa, &table.frame[ka])
                 + (lap_b - lap_a) * table.turn[last]
                 + (table.turn[kb] - table.turn[ka])
                 + matrix_angle(&table.frame[kb], &fb)
+                + whole(kb + 1)
         } else {
-            matrix_angle(&fa, &fb)
+            matrix_angle(&fa, &fb) + whole(ka)
         };
         t.is_finite().then_some(t.max(0.0))
     }
@@ -736,9 +750,12 @@ impl Rail {
                     let mid = at(q(0.5))?;
                     let four = [at(q(0.25))?, mid, at(q(0.75))?, end];
                     let mut turn = 0.0;
+                    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
                     let mut from = last;
                     for f in &four {
-                        turn += matrix_angle(&from, f);
+                        let quarter = matrix_angle(&from, f);
+                        turn += quarter;
+                        (least, most) = (least.min(quarter), most.max(quarter));
                         from = *f;
                     }
                     if !turn.is_finite() {
@@ -746,7 +763,9 @@ impl Rail {
                     }
                     let back = turn - matrix_angle(&last, &end);
                     if halvings < TURN_HALVINGS
-                        && (turn > TURN_PIECE_RAD || back > TURN_BACK * turn + TURN_BACK_RAD)
+                        && (turn > TURN_PIECE_RAD
+                            || back > TURN_BACK * turn + TURN_BACK_RAD
+                            || (turn > TURN_BACK_RAD && least < TURN_EVEN * most))
                     {
                         open.push((q(0.5), u1, end, halvings + 1));
                         open.push((u0, q(0.5), mid, halvings + 1));
@@ -1885,6 +1904,59 @@ mod tests {
         // (It does bend to and fro there: far more than its two ends show.)
         let (t, shown) = (rail.turning(0.0, len), rail.angle(0.0, len));
         assert!(t.unwrap() > shown.unwrap() + 1.0, "{t:?} {shown:?}");
+    }
+
+    #[test]
+    fn a_stretch_across_an_inflection_turns_no_less_than_its_frames_do() {
+        // Value: protects=the turning over a short stretch is never read smaller than it is (by more
+        // than the 1 % its users allow for), which bounds how far an arm swings between two
+        // samples; fails_when=a table piece holds an inflection between two of its quarter points,
+        // so a stretch across it reads as the angle between its two ends, all but nothing;
+        // why_new=the test above allows a fixed 1e-5 rad and hits no such stretch; seam=none
+        let (s60, c60) = 60f64.to_radians().sin_cos();
+        let specs = [
+            vec![
+                (0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0),
+                (1.0 + c60, -s60, 0.0),
+                (2.4396926, -0.5240053, 0.0),
+            ],
+            // Waves, and a bend that runs out into a straight.
+            (0..13)
+                .map(|i| {
+                    (
+                        f64::from(i),
+                        0.3 * f64::from(i).cos(),
+                        0.1 * f64::from(i).sin(),
+                    )
+                })
+                .collect(),
+            vec![
+                (0.0, 0.0, 0.0),
+                (5.0, 0.0, 0.0),
+                (9.0, 2.0, 0.0),
+                (30.0, 12.5, 0.0),
+            ],
+        ];
+        for points in specs {
+            let rail = Rail::points(&PointPathSpec {
+                points,
+                closed: false,
+                up: PathUp::Fixed((0.0, 0.0, 1.0)),
+            })
+            .unwrap();
+            let len = rail.length();
+            for width in [0.004 * len, 0.02 * len, 0.1 * len] {
+                for i in 0..400 {
+                    let a = (len - width) * f64::from(i) / 399.0;
+                    const N: usize = 48;
+                    let at = |k: usize| a + width * k as f64 / N as f64;
+                    let want: f64 = (0..N).map(|k| rail.angle(at(k), at(k + 1)).unwrap()).sum();
+                    let t = rail.turning(a, a + width).unwrap();
+                    assert!(1.01 * t >= want - 1e-9, "{a} + {width}: {t} for {want}");
+                }
+            }
+        }
     }
 
     #[test]
