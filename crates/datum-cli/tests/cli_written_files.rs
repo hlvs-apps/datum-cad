@@ -1,0 +1,150 @@
+//! A file datum writes holds what the design is, on every way out of datum; and where that cannot
+//! be, there is an error at the part and no file. Requires the default `occt` feature.
+
+use std::path::Path;
+use std::process::Command;
+
+/// A plate and a lid on it. Their walls are extruded from the offset of an ellipse, which the
+/// kernel's STEP writer has no word for.
+const LID_ON_PLATE: &str = "struct Seat { d: Length }
+fn main() { process fdm; emit box_with_lid(); }
+fn marker(z: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), 0mm, 0mm, z); }
+fn wall(grown: Length, h: Length) -> Solid {
+    return extrude(offset_profile(ellipse_profile(40mm, 24mm), grown), h, datum_z());
+}
+fn plate() -> Solid {
+    let p = wall(2mm, 10mm);
+    provide(p.top, Seat { d: 2mm }, marker(10mm));
+    return p;
+}
+fn lid() -> Solid {
+    let l = wall(3mm, 4mm);
+    provide(l.under, Seat { d: 2mm }, marker(0mm));
+    return l;
+}
+fn box_with_lid() -> Part {
+    let plate = plate();
+    let lid = lid();
+    glue(plate.top, lid.under);
+    return assembly(plate, lid);
+}
+";
+
+/// Runs datum in `dir`: the exit code, and everything it said.
+fn datum(dir: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .env("DATUM_GATE_CACHE", "off")
+        .output()
+        .expect("run datum");
+    let said = [out.stdout, out.stderr].concat();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&said).into_owned(),
+    )
+}
+
+fn design(source: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a directory");
+    std::fs::write(dir.path().join("d.datum"), source).expect("write the design");
+    dir
+}
+
+/// How many solids and faces the STEP `file` holds, each written copy once.
+fn bodies(file: &Path) -> (usize, usize) {
+    let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{file:?}: {e}"));
+    let count = |word: &str| text.matches(word).count();
+    (count("MANIFOLD_SOLID_BREP("), count("ADVANCED_FACE("))
+}
+
+// Value: protects=each way a STEP leaves datum (`build -o`, `assembly -o`, the parts of `export`) has every body with every wall; fails_when=one of the three writers hands the kernel an offset curve; why_new=`build -o` wrote a file without a solid and exited 0; seam=none; no_claim=the shape of the walls (datum-occt's step_holds_the_part).
+#[test]
+fn every_way_out_writes_the_extruded_offset_of_an_ellipse() {
+    let dir = design(LID_ON_PLATE);
+    let parts = vec![("parts/plate.step", 1), ("parts/lid.step", 1)];
+    let runs = [
+        (["build", "whole.step"], vec![("whole.step", 2)]),
+        (["assembly", "machine.step"], vec![("machine.step", 2)]),
+        (["export", "parts"], parts),
+    ];
+    for ([command, to], files) in runs {
+        let (code, said) = datum(dir.path(), &[command, "d.datum", "-o", to]);
+        assert_eq!(code, Some(0), "{command}:\n{said}");
+        for (file, solids) in files {
+            // The kernel offsets an ellipse in four pieces: a wall each, and the two ends.
+            let holds = bodies(&dir.path().join(file));
+            assert_eq!(holds, (solids, 6 * solids), "{file}");
+        }
+    }
+}
+
+/// A STEP file with a line in it, and nothing else.
+const ONLY_A_LINE: &str = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('a line'),'2;1');
+FILE_NAME('line','2026-12-23T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#1 = APPLICATION_CONTEXT('automotive design');
+#2 = PRODUCT_CONTEXT('',#1,'mechanical');
+#3 = PRODUCT('line','line','',(#2));
+#4 = PRODUCT_DEFINITION_FORMATION('','',#3);
+#5 = PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+#6 = PRODUCT_DEFINITION('design','',#4,#5);
+#7 = PRODUCT_DEFINITION_SHAPE('','',#6);
+#8 = SHAPE_DEFINITION_REPRESENTATION(#7,#9);
+#9 = GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#10),#14);
+#10 = GEOMETRIC_CURVE_SET('',(#11));
+#11 = POLYLINE('',(#12,#13));
+#12 = CARTESIAN_POINT('',(0.,0.,0.));
+#13 = CARTESIAN_POINT('',(10.,0.,0.));
+#14 = ( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#18))
+  GLOBAL_UNIT_ASSIGNED_CONTEXT((#15,#16,#17)) REPRESENTATION_CONTEXT('','') );
+#15 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );
+#16 = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );
+#17 = ( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );
+#18 = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#15,'','');
+ENDSEC;
+END-ISO-10303-21;
+";
+
+// Value: protects=a part without a face or a triangle is an error at the part, in every format, with no file left behind and the old one unchanged; fails_when=an empty STEP or STL is reported OK, or the error has no code or no place in the source; why_new=the kernel's writer calls an empty file written; seam=none; no_claim=which imports hold no part.
+#[test]
+fn nothing_to_write_is_an_error_at_the_part_and_leaves_no_file() {
+    let source = "import_geometry line \"line.step\";
+fn main() { process fdm; emit wire(); }
+fn wire() -> Solid {
+    return move(line, 5mm, 0mm, 0mm);
+}
+";
+    let dir = design(source);
+    std::fs::write(dir.path().join("line.step"), ONLY_A_LINE).expect("write the line");
+    std::fs::write(dir.path().join("old.step"), "before").expect("write the old file");
+    let before = || {
+        let entries = std::fs::read_dir(dir.path()).expect("list");
+        let mut names: Vec<_> = entries.map(|e| e.expect("entry").file_name()).collect();
+        names.sort();
+        names
+    };
+    let files = before();
+    for args in [
+        ["build", "d.datum", "-o", "new.step"],
+        ["build", "d.datum", "-o", "new.stl"],
+        ["build", "d.datum", "-o", "old.step"],
+        ["export", "d.datum", "-o", "parts"],
+    ] {
+        let (code, said) = datum(dir.path(), &args);
+        assert_eq!(code, Some(1), "{args:?}:\n{said}");
+        assert!(said.contains("[E0518]"), "{args:?}:\n{said}");
+        assert!(
+            said.contains("d.datum:4:12"),
+            "{args:?}: not at the part:\n{said}"
+        );
+        assert_eq!(files, before(), "{args:?} left something behind");
+    }
+    let old = std::fs::read_to_string(dir.path().join("old.step")).expect("the old file");
+    assert_eq!(old, "before");
+}

@@ -5702,7 +5702,11 @@ fn export(
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let to_diag = |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
+    let made_at = (emitted.shape)
+        .map(|root| design.shapes[root.0].span)
+        .or_else(|| emitted.purchased(design).map(|part| part.span));
+    let made_at = made_at.unwrap_or(datum_core::Span::new(0, 0));
+    let to_diag = |e: GeometryError| vec![e.into_diagnostic(made_at)];
     // A STEP carries the ISO 68-1 basic thread (LANGUAGE.md §11.4), unless
     // `--printed-threads`: the deliverable is lowered from the export view of the design.
     let step = matches!(ext.as_str(), "step" | "stp");

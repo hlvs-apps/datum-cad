@@ -1694,6 +1694,8 @@ holds); see the tag catalog in §8.3.
   offset keeps convex corners sharp. `0mm` is the identity. An inward offset deeper than the
   outline's narrowest half-width — the outline **collapses** or **splits** into several loops — is
   `E0487` (lowering). Example: `offset_profile(outline, 0.4mm)` — a clearance pocket section.
+  The offset of an ellipse or of a spline is exact in datum; a STEP file holds it as a spline within
+  1e-4 mm.
 - `fillet_profile(profile, radius)` rounds the profile's **sharp corners** with exact tangent arcs.
   `radius` is either one `Length` (**every** sharp corner; straight-through vertices are skipped)
   or a `[Length]` with **one radius per corner** in order — `polygon_profile`: authored point

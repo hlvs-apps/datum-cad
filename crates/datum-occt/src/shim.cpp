@@ -9,7 +9,9 @@
 #include "src/shim.h"
 
 #include "src/boolean.h"
+#include "src/meshed.h"
 #include "src/moved.h"
+#include "src/step_file.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -227,7 +229,6 @@
 #include <Geom_ToroidalSurface.hxx>
 #include <Geom_BezierSurface.hxx>
 #include <Geom_BSplineSurface.hxx>
-#include <GeomConvert_ApproxCurve.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep_Algo.hxx>
@@ -3776,10 +3777,10 @@ std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz)
 }
 
 // Replace every edge of `w` whose 3D curve is a Geom_OffsetCurve (BRepOffsetAPI_MakeOffset
-// emits them for the offset of a B-spline segment) by a B-spline approximation within
-// 1e-6 mm, keeping the edge order. OCCT's STEP writer cannot translate offset curves (it
-// writes null references and reports a failed write), so a cutter built on them would
-// carve a part that can never be exported. Lines and arcs are kept as they are.
+// emits them for the offset of a B-spline segment) by a B-spline (`spline_of`), keeping the
+// edge order. OCCT's STEP writer has no word for an offset curve, so every part a cutter
+// built on them carves would be written with such splines, each time anew. Lines and arcs are
+// kept as they are.
 static TopoDS_Wire offset_curves_to_bsplines(const TopoDS_Wire& w) {
   bool any = false;
   BRepBuilderAPI_MakeWire mkw;
@@ -3798,15 +3799,10 @@ static TopoDS_Wire offset_curves_to_bsplines(const TopoDS_Wire& w) {
       continue;
     }
     any = true;
-    Handle(Geom_Curve) piece = new Geom_TrimmedCurve(c, f, l);
     if (!loc.IsIdentity()) {
-      piece = Handle(Geom_Curve)::DownCast(piece->Transformed(loc.Transformation()));
+      c = Handle(Geom_Curve)::DownCast(c->Transformed(loc.Transformation()));
     }
-    GeomConvert_ApproxCurve appr(piece, 1e-6, GeomAbs_C2, 200, 8);
-    if (!appr.HasResult() || appr.MaxError() > 1e-5) {
-      throw std::runtime_error("could not convert an offset silhouette edge to a B-spline");
-    }
-    Handle(Geom_BSplineCurve) bs = appr.Curve();
+    const Handle(Geom_BSplineCurve) bs = spline_of(c, f, l).curve;
     if (e.Orientation() == TopAbs_REVERSED) {
       bs->Reverse();
     }
@@ -15117,7 +15113,8 @@ void OcctCtx::write_step(std::size_t h, rust::Str path) {
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
     STEPControl_Writer writer;
     // Rigid copies among the members are written once and placed (instancing).
-    if (writer.Transfer(instance_rigid_copies(at(h)), STEPControl_AsIs) != IFSelect_RetDone) {
+    const TopoDS_Shape shape = StepShapes().writable(instance_rigid_copies(at(h)));
+    if (writer.Transfer(shape, STEPControl_AsIs) != IFSelect_RetDone) {
       throw std::runtime_error("STEP transfer failed");
     }
     // Byte-deterministic: pin the header exactly like the assembly export does, and
@@ -15301,6 +15298,11 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
         distinct.push_back(i);
       }
     }
+    // Only now, with the copies found: they are compared by their exact geometry.
+    StepShapes step_shapes;
+    for (const std::size_t k : distinct) {
+      info[k].shape = step_shapes.writable(info[k].shape);
+    }
     static const double PALETTE[][3] = {
         {76, 114, 176}, {221, 132, 82}, {85, 168, 104},  {196, 78, 82},
         {129, 114, 179}, {147, 120, 96}, {218, 139, 195}, {140, 140, 140},
@@ -15465,6 +15467,7 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
     Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
     Handle(XCAFDoc_ColorTool) colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
     const std::string top = to_std(top_name);
+    StepShapes step_shapes;
     TDF_Label top_label = shapes->NewShape();
     TDataStd_Name::Set(top_label, TCollection_ExtendedString(top.c_str(), Standard_True));
     for (std::size_t i = 0; i < n; ++i) {
@@ -15480,7 +15483,7 @@ void OcctCtx::write_step_assembly(rust::Slice<const std::size_t> handles, rust::
       const std::string instance_name = tab == std::string::npos ? full : full.substr(tab + 1);
       const TCollection_ExtendedString nm(product_name.c_str(), Standard_True);
       const TCollection_ExtendedString inm(instance_name.c_str(), Standard_True);
-      TDF_Label part = shapes->AddShape(s, Standard_False);
+      TDF_Label part = shapes->AddShape(step_shapes.writable(s), Standard_False);
       TDataStd_Name::Set(part, nm);
       colors->SetColor(part, Quantity_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2],
                                             Quantity_TOC_RGB),
@@ -15732,19 +15735,10 @@ std::size_t OcctCtx::write_stl(std::size_t h, rust::Str path, double deflection)
     // Mesh the shape in place (adds triangulations to its faces), every face within
     // `deflection` of its surface.
     mesh_for_export(shape, deflection);
+    const std::size_t triangles = triangles_of(shape);
     StlAPI_Writer writer; // ASCII mode by default
     if (!writer.Write(shape, to_std(path).c_str())) {
       throw std::runtime_error("STL write failed");
-    }
-    // Count triangles across all meshed faces.
-    std::size_t triangles = 0;
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-      TopLoc_Location loc;
-      Handle(Poly_Triangulation) tri =
-          BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc);
-      if (!tri.IsNull()) {
-        triangles += static_cast<std::size_t>(tri->NbTriangles());
-      }
     }
     return triangles;
   } catch (const Standard_Failure& e) {
@@ -15774,6 +15768,7 @@ void OcctCtx::triangulate(std::size_t h, double deflection,
     // Mesh the shape in place (adds triangulations to its faces) — exactly the
     // `mesh_for_export` pass write_stl runs, so this mesh matches the STL export.
     mesh_for_export(shape, deflection);
+    triangles_of(shape);
 
     // Walk every face's triangulation IN KERNEL INDEX ORDER (TopExp over faces;
     // node/triangle 1-based index order within each face). This is deterministic for
@@ -15781,7 +15776,6 @@ void OcctCtx::triangulate(std::size_t h, double deflection,
     // face's local node list is rebased onto the growing global vertex buffer, the
     // face's TopLoc_Location transform is applied to every node, and a REVERSED face
     // has its triangle winding flipped so all outward normals stay consistent.
-    std::size_t total_triangles = 0;
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
       const TopoDS_Face face = TopoDS::Face(ex.Current());
       TopLoc_Location loc;
@@ -15822,14 +15816,6 @@ void OcctCtx::triangulate(std::size_t h, double deflection,
         out_indices.push_back(base + static_cast<std::uint32_t>(n2 - 1));
         out_indices.push_back(base + static_cast<std::uint32_t>(n3 - 1));
       }
-      total_triangles += static_cast<std::size_t>(nb_tris);
-    }
-
-    // No meshable faces at all -> an empty mesh is useless to the viewport; surface a
-    // clean Err (matching how write_stl gates a failed write), never an empty result.
-    if (total_triangles == 0 || out_positions.empty()) {
-      throw std::runtime_error(
-          "triangulate: the shape produced no triangles (no meshable faces)");
     }
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT triangulate: ") +

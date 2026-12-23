@@ -4418,7 +4418,7 @@ transitions leave a shorter arc between them, make them take up the whole curve.
 | code | meaning | exit |
 |---|---|---|
 | E0501 | `-o` is not a `.step` / `.stp` path (the assembled export is STEP only) | 2 |
-| E0502 | the STEP writer failed (kernel / XCAF / file-system error), or this backend cannot write one | 1 |
+| E0502 | the STEP writer failed (kernel / XCAF / file-system error), the file would not hold every body of the assembly (as E0518), or this backend cannot write one | 1 |
 | E0503 | a member has no derived pose (no connector path to ground) or did not build — the file is NOT written | 1 |
 | E0504 | a bolted fastener's envelope could not be placed. Check the mate frame and the clamped part's extent along the bolt axis. A located washer needs bearing material under its annular footprint. | 1 |
 | E0507 | a `panel_mount(hole, part, nut)` nut could not be placed (the hole's mate frame, or the nut's own extent, is unmeasurable / the nut solid did not build) | 1 |
@@ -4438,6 +4438,7 @@ a partial directory.
 | code | meaning | exit |
 |---|---|---|
 | E0517 | a STEP should carry the ISO 68-1 basic thread (LANGUAGE.md §11.4) but a printed thread's recorded construction is not its builder's, so it cannot be rewritten in place (a compiler bug, never a source error) — nothing is written (`build -o`, `export`, `assembly -o`). **Fix:** write the printed geometry with `--printed-threads`, and report it | 1 |
+| E0518 | a STEP or STL (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, or the file system refused. No file is written, and one that was there before is unchanged | 1 |
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
@@ -4447,7 +4448,10 @@ a partial directory.
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
 **Fix (E0510):** make the directory writable / remove what blocks the named output file, then
-re-run. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
+re-run; an E0518 above it says what is wrong with the part itself. **Fix (E0518):** a part without a
+face comes from an import that holds only curves: import the file that has the solid. For a face the
+kernel leaves out, `datum inspect <design>` lists the faces by kind: rebuild the one that is `other`,
+or report it. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
 `union`, close open shells; a finer `--deflection` does not repair an invalid solid. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.

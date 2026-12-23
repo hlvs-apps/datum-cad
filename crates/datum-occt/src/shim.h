@@ -807,6 +807,9 @@ struct OcctCtx {
 
   // Export.
   void write_step(std::size_t h, rust::Str path);
+  // How much a STEP file of shape `h` has to hold: its solids, their shells, faces and outlines of
+  // faces (`datum_core::step_count::Contents`), copies counted one by one (step_file.cpp).
+  rust::Vec<std::uint64_t> step_contents(std::size_t h) const;
   // Assembled multi-body STEP (XCAF): one named, coloured product per handle under a
   // top assembly product; header pinned for byte-determinism.
   void write_step_assembly(rust::Slice<const std::size_t> handles, rust::Str names,

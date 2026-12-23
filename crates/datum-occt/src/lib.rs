@@ -31,9 +31,11 @@ mod measure_batch;
 mod pair_batch;
 pub mod shared_meshes;
 mod viewer;
+mod written;
 
 pub use display_meshes::DisplayMeshStats;
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
+pub use written::not_written;
 
 /// The XCAF documents open in this process's OCCT application session. Every STEP inspect,
 /// `#product` import and named / assembly STEP write opens one and closes it again, also
@@ -792,6 +794,8 @@ mod ffi {
             offset: f64,
         ) -> Result<Vec<f64>>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
+        // How much a STEP file of shape `h` has to hold: solids, shells, faces, outlines.
+        fn step_contents(self: &OcctCtx, h: usize) -> Result<Vec<u64>>;
         // One assembled STEP (XCAF): a named, coloured product per handle (names
         // '\n'-joined, 3 RGB doubles per handle) under a `top_name` assembly product;
         // the FILE_NAME header is pinned so the bytes are deterministic.
@@ -4221,10 +4225,8 @@ impl GeometryBackend for OcctBackend {
         let names: Vec<String> = names.into_iter().map(|n| n.replace('\n', " ")).collect();
         path.to_str()
             .ok_or_else(|| GeometryError::new("STEP path is not valid UTF-8"))?;
-        write_atomically(path, |staged| {
-            self.ctx
-                .pin_mut()
-                .write_step_named(h.0, &counts, &names.join("\n"), path_str(staged)?)
+        self.write_whole_step(&[h.0], path, |ctx, staged| {
+            ctx.write_step_named(h.0, &counts, &names.join("\n"), path_str(staged)?)
                 .map_err(err)
         })
     }
@@ -4759,11 +4761,8 @@ impl GeometryBackend for OcctBackend {
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
         path_str(path)?;
-        write_atomically(path, |staged| {
-            self.ctx
-                .pin_mut()
-                .write_step(h.0, path_str(staged)?)
-                .map_err(err)
+        self.write_whole_step(&[h.0], path, |ctx, staged| {
+            ctx.write_step(h.0, path_str(staged)?).map_err(err)
         })
     }
 
@@ -4781,17 +4780,15 @@ impl GeometryBackend for OcctBackend {
             .map(|i| i.name.replace(['\n', '\r'], " "))
             .collect();
         let rgb: Vec<f64> = items.iter().flat_map(|i| i.rgb).collect();
-        write_atomically(path, |staged| {
-            self.ctx
-                .pin_mut()
-                .write_step_assembly(
-                    &handles,
-                    &names.join("\n"),
-                    &rgb,
-                    top_name,
-                    path_str(staged)?,
-                )
-                .map_err(err)?;
+        self.write_whole_step(&handles, path, |ctx, staged| {
+            ctx.write_step_assembly(
+                &handles,
+                &names.join("\n"),
+                &rgb,
+                top_name,
+                path_str(staged)?,
+            )
+            .map_err(err)?;
             // The XCAF writer lists colour styles in a memory-address order; rewrite that
             // block canonically so the file is byte-deterministic.
             let text = std::fs::read_to_string(staged)
@@ -4812,10 +4809,8 @@ impl GeometryBackend for OcctBackend {
         linear_deflection: f64,
     ) -> GeometryResult<usize> {
         path_str(path)?;
-        write_atomically(path, |staged| {
-            self.ctx
-                .pin_mut()
-                .write_stl(h.0, path_str(staged)?, linear_deflection)
+        self.write_whole_stl(path, |ctx, staged| {
+            ctx.write_stl(h.0, path_str(staged)?, linear_deflection)
                 .map_err(err)
         })
     }
