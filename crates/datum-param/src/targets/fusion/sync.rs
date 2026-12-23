@@ -1006,11 +1006,21 @@ function datumShape(f: any): any[][] | null {
   } catch (e) { return null; }
   return rows.length ? rows : null;
 }
-// Whether p and q are the same rows in any order: measures to 1e-7 of their size, lengths to
-// 1e-6 cm, other numbers to 1e-9.
-function datumSameShape(p: any[][], q: any[][]): boolean {
+// The faces of design d's finished bodies, a row like datumShape's by kind, area and centroid only:
+// both designs hold the same features, so a face can only be another one by where it lies.
+function datumFaces(d: any): any[][] {
+  const rows: any[][] = [], bodies = d.rootComponent.bRepBodies;
+  for (let n = 0; n < bodies.count; n++) for (let k = 0, fs = bodies.item(n).faces; k < fs.count; k++) {
+    const q = fs.item(k), c = q.centroid;
+    rows.push([n + ' ' + q.geometry.objectType, q.area, [c.x, c.y, c.z], []]);
+  }
+  return rows;
+}
+// Whether p and q are the same rows in any order: measures to `size` of their size, lengths to
+// `length` cm, other numbers to 1e-9.
+function datumSameShape(p: any[][], q: any[][], size = 1e-7, length = 1e-6): boolean {
   const near = (a: number[], b: number[], t: number) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= t);
-  const same = (a: any[], b: any[]) => a[0] === b[0] && Math.abs(a[1] - b[1]) <= 1e-7 * Math.max(1, Math.abs(b[1])) && near(a[2], b[2], 1e-6) && near(a[3], b[3], 1e-9);
+  const same = (a: any[], b: any[]) => a[0] === b[0] && Math.abs(a[1] - b[1]) <= size * Math.max(1, Math.abs(b[1])) && near(a[2], b[2], length) && near(a[3], b[3], 1e-9);
   const left = p.slice();
   return p.length === q.length && q.every((r) => { const j = left.findIndex((x) => same(x, r)); if (j >= 0) left.splice(j, 1); return j >= 0; });
 }
@@ -1091,19 +1101,16 @@ function datumEdit(T: any, S: any): any {
   const ba = T.rootComponent.bRepBodies, bb = S.rootComponent.bRepBodies;
   if (ba.count !== bb.count) bad('another number of bodies');
   for (let k = 0; k < bb.count; k++) if (ba.item(k).name !== bb.item(k).name) ba.item(k).name = bb.item(k).name;
-  // Everything followed: every sketch point where the new build has it, the bodies made of a
-  // frozen one with the new build's volume and area.
-  const va = (f: any) => { let v = 0, s = 0; for (let k = 0; k < f.bodies.count; k++) { v += f.bodies.item(k).volume; s += f.bodies.item(k).area; } return [v, s]; };
+  // Everything followed: every sketch point where the new build has it, and every face of the
+  // finished bodies (to 1e-4 mm). What a fillet, a chamfer or a shell TAKES is no value this edit
+  // sets: moved to an equal corner it keeps volume, area and box.
   for (let i = 0; i < n; i++) {
     const x = a[i], y = b[i];
-    if (x.objectType === BF) {
-      const p = va(x), q = va(y);
-      if (Math.abs(p[0] - q[0]) > 1e-9 * Math.max(1, q[0]) || Math.abs(p[1] - q[1]) > 1e-9 * Math.max(1, q[1])) bad('the body made of ' + y.name + ' does not follow its new values');
-    }
     if (x.objectType !== SK) continue;
     for (let k = 0; k < y.sketchPoints.count; k++)
       if (far(off(x.sketchPoints.item(k), y.sketchPoints.item(k)))) bad('sketch ' + y.name + ' does not follow its new values');
   }
+  if (!datumSameShape(datumFaces(T), datumFaces(S), 1e-5, 1e-5)) bad('the finished part has a face elsewhere than the new build');
   return { dimensions: changed.slice(0, 40), changed: changed.length, points: moved, ...(compared ? { frozen_compared: compared } : {}) };
 }
 "#;

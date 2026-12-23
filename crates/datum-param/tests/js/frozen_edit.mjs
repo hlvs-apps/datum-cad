@@ -235,6 +235,13 @@ test('every number that defines a face or an edge is compared', () => {
   }
   assert.equal(editing('datumShape(A)', { A: { sourceBodies: [{ volume: 1, faces: collection([{ geometry: named('core', 'EllipticalCone') }]) }] } }), null);
 });
+test('a feature that takes another corner, everything set alike: refused', () => {
+  // (the finished plate of S has its hole elsewhere, made by no value and no frozen body)
+  const T = design('base', '12 mm'), S = design('base', '14 mm'), same = design('base', '14 mm');
+  S.rootComponent.bRepBodies.item(0).faces = design('hole', '14 mm').rootComponent.bRepBodies.item(0).faces;
+  assert.throws(() => edit(T, S), /^Error: datum: not editable: the finished part has a face elsewhere/);
+  assert.equal(edit(design('base', '12 mm'), same).changed, 1);
+});
 test('no stamp and no source bodies: refused', () => {
   const T = older(design('base', '12 mm'));
   delete T.plate.sourceBodies;

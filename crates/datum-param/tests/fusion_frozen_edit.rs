@@ -312,6 +312,22 @@ fn the_edit_and_the_update_compare_the_exact_geometry_of_a_frozen_body() {
     assert!(!none.contains("checkFrozen"), "{none}");
 }
 
+// Value: protects=an edit in place never keeps a feature on the entity it took before: once
+// everything is set, every face of the finished part is compared with the new build's (a fillet
+// moved to an equal corner keeps volume, area and box, and was stamped current in Fusion);
+// fails_when=the comparison is dropped or runs before the last recompute; why_new=reproduced in a
+// desktop Fusion on 2026-12-23; seam=the script's text (its behaviour: the ignored test below);
+// no_claim=Fusion's own centroids
+#[test]
+fn the_edit_compares_every_face_of_the_finished_part() {
+    let m = part(HOLE, "8mm", "12mm");
+    let edit = sync::part_edit_script(&m, ComponentId(0), "teil", "x").expect("an edit");
+    let check = "if (!datumSameShape(datumFaces(T), datumFaces(S), 1e-5, 1e-5)) bad(";
+    let at = edit.find(check).unwrap_or_else(|| panic!("{edit}"));
+    assert!(edit.rfind("T.computeAll();").expect("recomputed") < at);
+    assert!(at < edit.find("return { dimensions:").expect("the reply"));
+}
+
 /// The parameter check of `param` on `m`, where datum builds `there`: what its steps do and their
 /// scripts. Both are measured alike, as a hole moved inside a plate is.
 fn param_check(m: &ParamModel, there: &ParamModel, param: &str) -> Vec<(String, String)> {

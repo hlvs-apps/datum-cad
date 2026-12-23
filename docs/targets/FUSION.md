@@ -1282,8 +1282,11 @@ constraints, dimensions and profiles, features with the same bodies and dimensio
 and role). The same structure: it sets in the existing document every user parameter's and
 dimension's expression, moves every sketch point to the new build's position, sets every
 circle's radius and every free move's transform that differ, renames sketches and bodies as the
-new build names them, recomputes and checks that every sketch point followed and the bodies made
-of a frozen one have the new build's volume and area (`datum: not editable: …` otherwise);
+new build names them, recomputes and checks that every sketch point followed and that every face
+of the finished bodies lies where the new build has it (kind, area and centroid, to 1e-4 mm;
+`datum: not editable: …` otherwise: what a fillet, a chamfer or a shell takes is no value the edit
+sets, and moved to an equal corner it keeps solids, volume, area and box — v0.36.0.0 stamped such a
+part current with the fillet at the old corner, measured 2026-12-23);
 then the datum check (§12); every joint origin the edit carried to datum's frame (1e-4 mm) is
 renamed and stamped by its key, only one missing or elsewhere re-pointed (each re-point rolls the
 timeline twice: 25 joint origins re-pointed on the Verschalung's head ran over the 240 s a call
