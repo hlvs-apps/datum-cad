@@ -213,6 +213,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/rays.h",
     "src/shim.cpp",
     "src/shim.h",
+    "src/splines.cpp",
+    "src/splines.h",
     "src/viewer.h",
     "src/viewer.rs",
     "src/viewer_closest.cpp",
@@ -256,6 +258,7 @@ fn main() {
         .file("src/measure.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
+        .file("src/splines.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_faces.cpp")
         .file("src/viewer_mesh.cpp")

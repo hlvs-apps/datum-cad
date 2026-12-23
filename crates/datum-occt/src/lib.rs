@@ -225,6 +225,7 @@ mod ffi {
         include!("src/shim.h");
         include!("src/boolean.h");
         include!("src/cone_crossing.h");
+        include!("src/splines.h");
 
         type OcctCtx;
         /// Shapes moved out of one context's arena, on their way into another's.
@@ -257,6 +258,7 @@ mod ffi {
         fn outer_shells_known() -> u64;
         fn boolean_witnesses() -> u64;
         fn cone_crossings_end() -> bool;
+        fn spline_counts(ctx: &OcctCtx, h: usize) -> Result<Vec<usize>>;
         fn boolean_volume_allowed(kind: u8, values: &[f64], errors: &[f64]) -> Result<bool>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
@@ -2486,6 +2488,14 @@ impl OcctBackend {
     /// bit. An error for a shape that does not read back exactly.
     pub fn exact_brep_bytes(&mut self, h: Handle) -> GeometryResult<Vec<u8>> {
         self.ctx.brep_bytes(h.0).map_err(err)
+    }
+
+    /// TESTS: how many splines shape `h` holds, and how many of them would still write into
+    /// themselves when they are first used (`src/splines.cpp`).
+    #[doc(hidden)]
+    pub fn spline_counts(&self, h: Handle) -> GeometryResult<(usize, usize)> {
+        let counts = ffi::spline_counts(&self.ctx, h.0).map_err(err)?;
+        Ok((counts[0], counts[1]))
     }
 }
 

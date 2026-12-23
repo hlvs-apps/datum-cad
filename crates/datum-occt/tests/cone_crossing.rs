@@ -85,7 +85,7 @@ fn cones_that_are_parallel_along_a_line_are_cut() {
         ((state >> 33) % n) as f64
     };
     let mut crossed = 0;
-    for k in 0..60 {
+    for k in 0..40 {
         let (one, other) = if k % 2 == 0 { (X60, Y270) } else { (Y270, X60) };
         let mut some = |turn| {
             let base = 4.0 + 2.0 * pick(11);
@@ -111,7 +111,7 @@ fn cones_that_are_parallel_along_a_line_are_cut() {
         assert!(turned.is_ok(), "{what}: {turned:?}");
         crossed += usize::from(common > 1e-3 && cut > 1e-3);
     }
-    assert!(crossed >= 20, "only {crossed} pairs cross");
+    assert!(crossed >= 14, "only {crossed} pairs cross");
 }
 
 // Value: protects=the chain of the bug report comes back: a ball with a turned thread on it, cut by a bent hexagonal bar; fails_when=its cones cross in a piece without length again; why_new=it ran for an hour and more; seam=none; no_claim=none

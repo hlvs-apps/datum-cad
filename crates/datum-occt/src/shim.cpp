@@ -9,6 +9,7 @@
 #include "src/shim.h"
 
 #include "src/boolean.h"
+#include "src/splines.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -525,6 +526,12 @@ static bool carries_mesh(const TopoDS_Shape& s);
 std::size_t OcctCtx::push(const TopoDS_Shape& s, FaceHist hist) {
   if (shapes.size() >= HANDLE_SLOT_MASK) {
     throw std::runtime_error("the shape arena is full (2^32 shapes)");
+  }
+  // Any thread may read the shape from here on. The splines of an arena shape are settled, so
+  // those of its pieces, of a compound of such shapes and of a placed one are too.
+  if (hist.kind != FaceHist::Piece && hist.kind != FaceHist::Shared &&
+      !(hist.kind == FaceHist::Same && s.IsPartner(at(hist.of)))) {
+    settle_splines(s);
   }
   shapes.push_back(s);
   gens.push_back(epoch);
@@ -15694,6 +15701,9 @@ double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parall
   if (!std::isfinite(deflection) || deflection <= 0.0) {
     throw std::runtime_error("mesh: linear deflection must be positive and finite");
   }
+  if (parallel) {
+    settle_splines(shape);
+  }
   IMeshTools_Parameters params = mesh_parameters(deflection, parallel);
   double deviation = 0.0;
   for (int round = 0; round < 8; ++round) {
@@ -16932,6 +16942,7 @@ static void refine_collision_strip(const TopoDS_Face& face) {
 // cylinder's interior by its own rule and leaves a cone a few hundredths off its facets
 // however fine the deflection asked for.
 static void mesh_for_collision(const TopoDS_Shape& shape, double deflection) {
+  settle_splines(shape);
   IMeshTools_Parameters params;
   params.Deflection = deflection;
   params.Angle = 0.5;
