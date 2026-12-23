@@ -463,20 +463,21 @@ impl Measure {
 
     // ---- things --------------------------------------------------------------------------
 
-    /// The next thing picked: the second end of the open measurement, or a new one.
-    pub fn pick(&mut self, scene: &Scene, target: Target) {
+    /// The next thing picked: the second end of the open measurement, or a new one. `node`: what
+    /// it belongs to.
+    pub fn pick(&mut self, scene: &Scene, target: Target, node: u32) {
         self.made += 1;
         let id = self.made;
         match self.entries.last_mut() {
             Some(Entry::Things(e)) if self.half => {
                 // The same thing twice is still one thing.
                 if e.a != target {
-                    e.to(scene, id, target);
+                    e.to(scene, id, target, node);
                     self.half = false;
                 }
             }
             _ => {
-                let things = Things::new(scene, id, target);
+                let things = Things::new(scene, id, target, node);
                 self.entries.push(Entry::Things(Box::new(things)));
                 self.half = true;
             }

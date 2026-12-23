@@ -1,0 +1,418 @@
+//! How the assemblies of a scene are mounted: the answer to [`datum_view_proto::Query::Mounting`].
+//!
+//! ```text
+//!  design.json ─► compile again ─► the same source and the same bodies? ─► settle the order
+//!  sources.json ─────────────────────┘             │                       (Orders, as `datum
+//!  members.json ───────────────────────────────────┘                        assembly` does)
+//!                                                                                 │
+//!  Mountings ◄── node by node ◄── order, instructions, which node every body is ◄─┘
+//! ```
+//!
+//! The search needs none of the shapes the build saved: it lowers the design itself, mostly from
+//! the geometry cache. What the build knew of the scene is compared before anything is said about
+//! it, so whatever does not fit is refused and never shown as a wrong motion.
+
+use std::path::{Path, PathBuf};
+
+use datum_core::assembly::{gear_train_diagnostics, member_display_names, solve, AssemblyGraph};
+use datum_core::assembly_export::hardware;
+use datum_core::insertion::{InsertionOrder, OrderOutcome};
+use datum_core::ir::{Design, ShapeId};
+use datum_core::mounting_pose::{set_back, Deliverable};
+use datum_core::spring_pose::resolve_poses;
+use datum_view_proto::{Mounting, Mountings, NoOrder, QueryError, Scene};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::build::{compile, BuildArgs};
+use super::protocol::{DESIGN_FILE, MEMBERS_FILE, SOURCES_FILE};
+use super::ways::Placed;
+use crate::mounting_pose::Orders;
+use crate::serve::Sources;
+
+/// What the scene was built from.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Made {
+    pub design: PathBuf,
+    pub args: BuildArgs,
+}
+
+/// Which node of the scene everything is that can be mounted.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Members {
+    /// How many nodes the scene has.
+    pub nodes: u32,
+    /// One for each of [`datum_view_proto::Scene::assemblies`], in the same order.
+    pub assemblies: Vec<Assembled>,
+}
+
+/// One assembly of the scene as the build knew it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Assembled {
+    /// Its group.
+    pub node: u32,
+    /// The shape it was emitted from, a [`ShapeId`].
+    pub shape: usize,
+    /// As [`names`] gives them.
+    pub names: Vec<String>,
+    /// `false`: its bolts, nuts and springs could not be placed, so the scene has none.
+    pub whole: bool,
+    pub placed: Placed,
+}
+
+impl Members {
+    pub fn of(scene: &Scene, assemblies: Vec<Assembled>) -> Self {
+        Members {
+            nodes: scene.nodes.len() as u32,
+            assemblies,
+        }
+    }
+}
+
+/// What the parts, bolts, washers and nuts of a deliverable are called, in the order of its graph:
+/// as long as these are the same, member 3 is still what it was.
+pub(super) fn names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
+    let members = member_display_names(design, graph);
+    let named = hardware(design, graph, members.clone());
+    let fasteners = named.fasteners.into_iter().map(|f| f.name);
+    let nuts = named.nuts.into_iter().map(|n| n.name);
+    members.into_iter().chain(fasteners).chain(nuts).collect()
+}
+
+/// The answer about the build in `dir`.
+pub(super) fn answer(dir: &Path) -> Result<Mountings, QueryError> {
+    let made: Made = read(dir, DESIGN_FILE)?;
+    let known: Members = read(dir, MEMBERS_FILE)?;
+    let sources: Sources = read(dir, SOURCES_FILE)?;
+    search(&made, &known, &sources, |orders, i| orders.settled(i))
+}
+
+fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T, QueryError> {
+    let bytes = std::fs::read(dir.join(name)).map_err(|e| e.to_string());
+    let read = bytes.and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()));
+    read.map_err(|e| internal(format!("`{name}` of the build cannot be read: {e}")))
+}
+
+fn internal(why: String) -> QueryError {
+    QueryError::Kernel {
+        why: format!("internal: {why}"),
+    }
+}
+
+/// `settled`: the order of the emitted shape with this number.
+fn search(
+    made: &Made,
+    known: &Members,
+    sources: &Sources,
+    settled: impl Fn(&Orders<'_>, usize) -> Option<InsertionOrder>,
+) -> Result<Mountings, QueryError> {
+    if known.assemblies.is_empty() {
+        return Err(QueryError::OnePart);
+    }
+    let unchanged = || match sources.changed() {
+        Some(_) => Err(QueryError::SourceChanged),
+        None => Ok(()),
+    };
+    unchanged()?;
+    let compiled = compile(&made.design, &made.args);
+    // An edit that was undone again leaves no trace on the disk, only in what was read.
+    let read = compiled.sources(&made.design, made.args.wrapper.as_deref());
+    let what = |s: &Sources| -> Vec<_> {
+        let files = s.files.iter();
+        files.map(|f| (f.path.clone(), f.content.clone())).collect()
+    };
+    if what(&read) != what(sources) {
+        return Err(QueryError::SourceChanged);
+    }
+    let Some((design, shapes)) = compiled.emitted() else {
+        return Err(internal("the design compiles no more".to_string()));
+    };
+    let (joints, gate) = crate::gate_verdict(design, &shapes);
+    let orders = Orders::new(design, &shapes, &joints, &gate);
+    let mut assemblies = Vec::with_capacity(known.assemblies.len());
+    for assembled in &known.assemblies {
+        let root = ShapeId(assembled.shape);
+        let index = orders.index(Some(root));
+        let index = index.ok_or_else(|| internal("an assembly is emitted no more".to_string()))?;
+        let emitted = Deliverable::new(design, Some(root));
+        same_bodies(assembled, &emitted)?;
+        if let Some(none) = unplaced(assembled, &emitted) {
+            assemblies.push(without_order(assembled, none));
+            continue;
+        }
+        let order = settled(&orders, index)
+            .ok_or_else(|| internal("an assembly has no search".to_string()))?;
+        eprintln!("{}: {}", order.outcome.label(), order.detail);
+        assemblies.push(if order.is_ordered() {
+            let mounted = mounted_as(design, &shapes, &emitted, &order);
+            let instructions = datum_core::mounting::instructions(
+                &emitted.design,
+                &emitted.graph,
+                &emitted.solved,
+                &order,
+            );
+            steps(&Settled {
+                assembled,
+                emitted: &emitted,
+                mounted: mounted.as_ref(),
+                order: &order,
+                instructions: &instructions,
+            })
+        } else {
+            without_order(assembled, no_order(assembled, &order))
+        });
+    }
+    unchanged()?;
+    let out = Mountings {
+        nodes: known.nodes,
+        assemblies,
+    };
+    // Whoever gets it draws it as it is.
+    out.check()
+        .map_err(|e| internal(format!("the mounting does not fit the scene: {e}")))?;
+    Ok(out)
+}
+
+/// The numbers of the build must mean the same bodies here.
+fn same_bodies(assembled: &Assembled, here: &Deliverable<'_>) -> Result<(), QueryError> {
+    let sites = || {
+        let poses = resolve_poses(&here.design, &here.graph, &here.solved);
+        let coils = poses.elements.iter().map(|p| p.site.0);
+        let others = poses.general.iter().map(|p| p.site.0);
+        coils.chain(others).collect::<Vec<_>>()
+    };
+    let placed = &assembled.placed;
+    let edges = here.graph.edges.len();
+    let same = names(&here.design, &here.graph) == assembled.names
+        && placed.members.len() == here.graph.parts.len()
+        && placed.fasteners.iter().all(|f| f.edge < edges)
+        && (placed.nuts.iter()).all(|n| n.connector < here.design.connectors.len())
+        && (placed.springs.is_empty() || {
+            let sites = sites();
+            placed.springs.iter().all(|s| sites.contains(&s.site))
+        });
+    match same {
+        true => Ok(()),
+        false => Err(internal(
+            "the design now has other parts than the model on screen. Show it again".to_string(),
+        )),
+    }
+}
+
+/// Why nothing is searched for: the model on screen is not the assembly that would be mounted.
+fn unplaced(assembled: &Assembled, here: &Deliverable<'_>) -> Option<NoOrder> {
+    let why = if !assembled.whole {
+        "its bolts, nuts and springs could not be placed, so nobody knows how they go in"
+            .to_string()
+    } else {
+        // The solver has put the wheels of such a train one onto another.
+        gear_train_diagnostics(&here.design, &here.graph)
+            .first()?
+            .message
+            .clone()
+    };
+    Some(NoOrder {
+        why,
+        stuck: Vec::new(),
+    })
+}
+
+/// What the search says of an order it has not found, with the parts it could not bring in.
+fn no_order(assembled: &Assembled, order: &InsertionOrder) -> NoOrder {
+    let what = match order.outcome {
+        OrderOutcome::Blocked => {
+            "datum found no order in which all parts go in without a collision"
+        }
+        _ => "datum could not find out in which order the parts go in",
+    };
+    let why = match order.chain_diagnostics.first() {
+        Some(d) => format!("{what}: {}", d.message),
+        None => format!("{what}. `datum assembly` says more"),
+    };
+    let members = &assembled.placed.members;
+    // All of them, the base too: then none was tried, and none is stuck more than another.
+    let tried = order.blocked.len() < members.len();
+    let stuck = order.blocked.iter().filter(|_| tried);
+    NoOrder {
+        why,
+        stuck: stuck
+            .filter_map(|m| members.get(*m).copied().flatten())
+            .collect(),
+    }
+}
+
+fn without_order(assembled: &Assembled, none: NoOrder) -> Mounting {
+    Mounting {
+        assembly: assembled.node,
+        no_order: Some(none),
+        ..Mounting::default()
+    }
+}
+
+/// The deliverable in the pose its parts are put together in, when that is not the pose it is
+/// emitted in. Member for member the same bodies.
+fn mounted_as<'d>(
+    design: &'d Design,
+    shapes: &[ShapeId],
+    emitted: &Deliverable<'_>,
+    order: &InsertionOrder,
+) -> Option<Deliverable<'d>> {
+    let pose = order.mounting_pose.as_ref()?;
+    match pose.emitted {
+        Some(number) => {
+            let there = shapes.get(number.checked_sub(1)?)?;
+            Some(Deliverable::new(design, Some(*there)))
+        }
+        None => {
+            let back = set_back(&emitted.design, pose.joint, pose.at);
+            let solved = solve(&back, &emitted.graph);
+            Some(Deliverable {
+                design: std::borrow::Cow::Owned(back),
+                graph: emitted.graph.clone(),
+                solved,
+            })
+        }
+    }
+}
+
+/// An assembly with a proven order: all that its steps are written from.
+#[expect(dead_code, reason = "the steps are not written from it yet")]
+pub(super) struct Settled<'a> {
+    /// Which node everything is.
+    pub assembled: &'a Assembled,
+    /// As the scene shows it.
+    pub emitted: &'a Deliverable<'a>,
+    /// As it is while it is mounted, when that is another pose ([`InsertionOrder::mounting_pose`]).
+    pub mounted: Option<&'a Deliverable<'a>>,
+    /// Its directions and paths are those of `mounted`.
+    pub order: &'a InsertionOrder,
+    /// What to do, step by step.
+    pub instructions: &'a datum_core::mounting::Mounting,
+}
+
+/// The steps of a proven order as the viewer shows them: words, bodies and motion.
+fn steps(settled: &Settled<'_>) -> Mounting {
+    let none = NoOrder {
+        why: format!(
+            "datum has proven an order with {} steps, but this version cannot show them yet. \
+             `datum assembly` prints them",
+            settled.instructions.steps.len()
+        ),
+        stuck: Vec::new(),
+    };
+    without_order(settled.assembled, none)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::build::{construct, Outcome};
+    use super::*;
+
+    const PAIR: &str = "\
+fn plate() -> Solid { return box(20mm, 20mm, 5mm); }
+fn post() -> Solid { return move(box(5mm, 5mm, 9mm), 5mm, 5mm, 5mm); }
+fn main() { process fdm; emit union(plate(), post()); }
+";
+
+    /// What a build has left for the search.
+    struct Left {
+        dir: tempfile::TempDir,
+        made: Made,
+        known: Members,
+        sources: Sources,
+    }
+
+    fn built(source: &str) -> Left {
+        let dir = tempfile::tempdir().unwrap();
+        // Its own project file, so one further up is not looked for.
+        std::fs::write(dir.path().join("datum.toml"), "").unwrap();
+        let design = dir.path().join("pair.datum");
+        std::fs::write(&design, source).unwrap();
+        let args = BuildArgs::default();
+        let compiled = compile(&design, &args);
+        let sources = compiled.sources(&design, None);
+        let Outcome::Built(built) = construct(&design, &args, compiled) else {
+            panic!("it is a good design")
+        };
+        Left {
+            dir,
+            known: Members::of(&built.scene, built.assembled),
+            made: Made { design, args },
+            sources,
+        }
+    }
+
+    impl Left {
+        /// `during`: what happens to the design while the order is looked for.
+        fn search(&self, during: impl Fn(&Path)) -> Result<Mountings, QueryError> {
+            search(&self.made, &self.known, &self.sources, |_, _| {
+                during(&self.dir.path().join("pair.datum"));
+                Some(InsertionOrder {
+                    outcome: OrderOutcome::Blocked,
+                    order: vec![0],
+                    blocked: vec![1],
+                    ..InsertionOrder::default()
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn a_stuck_part_is_named_by_its_node() {
+        let left = built(PAIR);
+        let found = left.search(|_| {}).unwrap();
+        assert_eq!(found.nodes, left.known.nodes);
+        let of = &left.known.assemblies[0];
+        let mounting = found.of(of.node).unwrap();
+        let none = mounting.no_order.as_ref().unwrap();
+        assert_eq!(none.stuck, [of.placed.members[1].unwrap()]);
+        assert!(none.why.contains("found no order"), "{}", none.why);
+
+        // Where nothing could be tried no part is to blame.
+        let untried = InsertionOrder {
+            outcome: OrderOutcome::Indeterminate,
+            blocked: vec![0, 1],
+            ..InsertionOrder::default()
+        };
+        assert!(no_order(of, &untried).stuck.is_empty());
+    }
+
+    #[test]
+    fn an_edit_during_the_search_is_noticed() {
+        let left = built(PAIR);
+        let edit = |to: &str| {
+            let to = to.to_string();
+            left.search(move |design| std::fs::write(design, &to).unwrap())
+        };
+        assert_eq!(
+            edit(&PAIR.replace("9mm", "8mm")),
+            Err(QueryError::SourceChanged)
+        );
+        // From now on it is another source than the build's.
+        assert_eq!(left.search(|_| {}), Err(QueryError::SourceChanged));
+        // Saved again as it was: the same source.
+        std::fs::write(left.dir.path().join("pair.datum"), PAIR).unwrap();
+        assert!(edit(PAIR).is_ok());
+    }
+
+    /// Whatever the build says of the bodies must be so here, or their numbers mean others.
+    #[test]
+    fn other_bodies_than_the_build_had_are_refused() {
+        let left = built(PAIR);
+        let refused = |change: &dyn Fn(&mut Assembled)| {
+            let mut known = left.known.clone();
+            change(&mut known.assemblies[0]);
+            let order = |_: &Orders<'_>, _| Some(InsertionOrder::default());
+            match search(&left.made, &known, &left.sources, order) {
+                Err(QueryError::Kernel { why }) => why.starts_with("internal"),
+                _ => false,
+            }
+        };
+        assert!(!refused(&|_| {}));
+        assert!(refused(&|a| a.names[1] = "lid".into()));
+        assert!(refused(&|a| a.names.push("ISO 4762 M4x12".into())));
+        assert!(refused(&|a| a.placed.members.truncate(1)));
+        assert!(refused(&|a| a.shape = 0));
+        assert!(refused(&|a| a.node = 999));
+    }
+}

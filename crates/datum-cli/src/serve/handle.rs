@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use datum_view_proto::{
-    AgentLink, Answer, BuildStatus, Camera, ColorBy, Layout, MessageRecord, NamedView, Params,
-    Query, QueryError, Scene, SectionPlane, ViewerMessage,
+    AgentLink, Answer, BuildStatus, Camera, ColorBy, Explode, Layout, MessageRecord, NamedView,
+    Params, Query, QueryError, Scene, SectionPlane, ViewerMessage,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -67,6 +67,17 @@ pub struct LayoutRequest {
     pub highlight: Vec<String>,
     pub color_by: ColorBy,
     pub section: Option<SectionPlane>,
+    pub apart: Option<ApartRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApartRequest {
+    Explode(Explode),
+    /// Step `step`, from 0, of the mounting of the assembly `of`; without a name of the first.
+    Step {
+        of: Option<String>,
+        step: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

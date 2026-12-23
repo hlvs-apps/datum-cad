@@ -7,7 +7,7 @@
 //! or taken twice. The cut view counts on that: where a line of sight leaves the material below
 //! the plane once more than it enters it, it started inside, and the pixel shows cut material.
 
-use datum_view_proto::{Camera, NodeRole, Scene, SectionPlane};
+use datum_view_proto::{Arrangement, Camera, NodeRole, Pose, Scene, SectionPlane};
 
 use super::math::{cross, dot, norm, sub};
 use super::paint::NOTHING;
@@ -114,6 +114,8 @@ pub(super) struct Model<'a> {
     /// The triangles of every body, the largest body first: of two that overlap in a cut the
     /// smaller one (a pin in its block) shows, as in the viewer.
     triangles: Vec<(u32, Vec<u32>)>,
+    /// Per node where it was moved to; empty when everything is in its place.
+    poses: Vec<Option<Pose>>,
     /// What counts as ON the cut plane, as in the viewer, mm.
     on_plane: f64,
     /// Faces nearer to each other than this lie on each other: the mesh is rounded to `f32`.
@@ -158,8 +160,31 @@ impl<'a> Model<'a> {
             scene,
             body,
             triangles: triangles.into_iter().map(|(b, _, t)| (b, t)).collect(),
+            poses: Vec::new(),
             on_plane: (all.diagonal() * 2e-6).max(1e-6),
             hair: (all.farthest() * 2e-7).max(1e-7),
+        }
+    }
+
+    /// With its bodies where `arrangement` has them.
+    pub fn standing(self, arrangement: &Arrangement) -> Self {
+        let poses = match arrangement.displaces() {
+            true => arrangement.by_node(self.scene),
+            false => Vec::new(),
+        };
+        Model { poses, ..self }
+    }
+
+    /// Whether anything is away from its place.
+    pub fn displaced(&self) -> bool {
+        !self.poses.is_empty()
+    }
+
+    /// Where a point of `node` stands.
+    pub fn place(&self, node: u32, p: [f64; 3]) -> [f64; 3] {
+        match self.poses.get(node as usize) {
+            Some(Some(pose)) => pose.point(p),
+            _ => p,
         }
     }
 
@@ -207,7 +232,7 @@ impl<'a> Model<'a> {
                     continue;
                 }
                 let points = scene.mesh.triangles[*t as usize]
-                    .map(|v| scene.mesh.positions[v as usize].map(f64::from));
+                    .map(|v| self.place(*body, scene.mesh.positions[v as usize].map(f64::from)));
                 let over = |p| cut.map_or(-1.0, |(n, offset)| dot(n, p) - offset);
                 // A face IN the plane stays when its material is below and goes when it was above.
                 let lies = cut.is_some_and(|(n, _)| {

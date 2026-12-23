@@ -3,6 +3,8 @@
 //! viewer server (`fixtures/fake_datum.sh`), so they need no kernel; one uses the real one.
 #![cfg(unix)]
 
+#[path = "cli_mcp/apart.rs"]
+mod apart;
 #[path = "../src/mcp/sample.rs"]
 mod sample;
 // The viewer's own camera, to say where a point of the model is in the user's view.

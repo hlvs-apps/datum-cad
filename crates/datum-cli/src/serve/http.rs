@@ -1,5 +1,6 @@
 //! The browser's side: the page at `/` and one WebSocket per tab at `/ws`.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io::Write;
 use std::sync::{Arc, OnceLock};
@@ -19,7 +20,7 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, Semaphore};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use super::handle::{SessionError, SessionHandle};
 use super::outbox::{Frame, Outbox};
@@ -212,6 +213,8 @@ async fn greet(stream: &mut SplitStream<WebSocket>) -> Result<(), Vec<ServerMsg>
 /// The exact questions of one tab. They go with it: the worker skips what nobody waits for.
 struct Questions {
     open: JoinSet<()>,
+    /// By the page's number.
+    by_request: BTreeMap<u64, AbortHandle>,
     room: Arc<Semaphore>,
 }
 
@@ -219,6 +222,7 @@ impl Questions {
     fn new() -> Self {
         Questions {
             open: JoinSet::new(),
+            by_request: BTreeMap::new(),
             room: Arc::new(Semaphore::new(MOST_QUESTIONS)),
         }
     }
@@ -233,6 +237,7 @@ impl Questions {
         query: Query,
     ) {
         while self.open.try_join_next().is_some() {}
+        self.by_request.retain(|_, task| !task.is_finished());
         let Ok(place) = self.room.clone().try_acquire_owned() else {
             let why = format!(
                 "{MOST_QUESTIONS} questions of this page are still open; ask again when some are \
@@ -243,12 +248,19 @@ impl Questions {
         };
         let answer = session.query(Some(generation), query);
         let outbox = outbox.clone();
-        self.open.spawn(async move {
+        let task = self.open.spawn(async move {
             let result = answer.await.map(|a| a.answer);
             // Whoever has the answer may ask the next one.
             drop(place);
             outbox.event(ServerMsg::Answer { request, result });
         });
+        self.by_request.insert(request, task);
+    }
+
+    fn cancel(&mut self, request: u64) {
+        if let Some(task) = self.by_request.remove(&request) {
+            task.abort();
+        }
     }
 }
 
@@ -315,6 +327,7 @@ async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, ms
             generation,
             query,
         } => questions.ask(session, outbox, request, generation, query),
+        ClientMsg::Cancel { request } => questions.cancel(request),
         // The refused rows carry their reasons; there is no need to say it twice.
         ClientMsg::SetParams { pins } => {
             if let Err(e) = session.set_params(pins).await {

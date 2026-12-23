@@ -777,6 +777,40 @@ fn a_step_hides_what_is_not_in_yet_and_marks_what_moves() {
     assert!(differ(s.color(&p, right), ground) < 4.0);
 }
 
+/// A corner that was picked is marked where it is seen, though it is told where it belongs. Two
+/// parts that touch have a corner in the same place: only the node says whose it is.
+#[test]
+fn a_marked_point_is_painted_on_the_part_it_belongs_to() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let (right, ground) = (s.node("right"), s.node("ground"));
+    let shift = [4.0, -8.0, 30.0];
+    let (corner, seen) = ([30.0, 15.0, 0.0], [34.0, 7.0, 30.0]);
+    s.view
+        .set_arrangement(&moved(&[(right, Pose::shifted(shift))]));
+    let plain = s.shoot(&Look::default());
+    let mut painted = |node| {
+        let look = Look {
+            selected: vec![Marked::PointOn { node, at: corner }],
+            ..Look::default()
+        };
+        let p = s.shoot(&look);
+        [seen, corner].map(|at| differ(s.color(&p, at), s.color(&plain, at)) > 15.0)
+    };
+    assert_eq!(painted(right), [true, false]);
+    assert_eq!(painted(ground), [false, true]);
+    s.view.set_arrangement(&Arrangement::default());
+    let plain = s.shoot(&Look::default());
+    let look = Look {
+        selected: vec![Marked::PointOn {
+            node: right,
+            at: corner,
+        }],
+        ..Look::default()
+    };
+    let p = s.shoot(&look);
+    assert!(differ(s.color(&p, corner), s.color(&plain, corner)) > 15.0);
+}
+
 /// A cut and a measurement speak of the design: where the parts are not there is neither.
 #[test]
 fn a_cut_and_measurements_are_not_drawn_on_displaced_parts() {

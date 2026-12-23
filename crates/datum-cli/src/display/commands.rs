@@ -5,12 +5,13 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use datum_view_proto::{ColorBy, Diagnostic, QueryError, SectionPlane};
+use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, SectionPlane};
 
 use super::build::{build, compile, construct, BuildArgs, Built, Outcome};
+use super::mounting::{self, Made, Members};
 use super::protocol::{
-    Ask, Legend, RenderSpec, Reply, SavedBody, BODIES_FILE, DIAGNOSTICS_FILE, MISSING_FILE,
-    SCENE_FILE, SOURCES_FILE, SUMMARY_FILE,
+    Ask, Legend, Missing, RenderSpec, Reply, SavedBody, BODIES_FILE, DESIGN_FILE, DIAGNOSTICS_FILE,
+    MEMBERS_FILE, MISSING_FILE, SCENE_FILE, SOURCES_FILE, SUMMARY_FILE,
 };
 use super::query::Exact;
 use super::{
@@ -29,6 +30,7 @@ pub(crate) fn run(command: DisplayCommand) -> ExitCode {
     let done = match command {
         DisplayCommand::Build(a) => display_build(&a),
         DisplayCommand::Query { dir } => display_query(&dir),
+        DisplayCommand::Mounting { dir } => display_mounting(&dir),
         DisplayCommand::Render(a) => display_render(&a),
         DisplayCommand::Lookup(a) => run_lookup(&a),
         DisplayCommand::Draw(a) => run_draw(&a),
@@ -117,11 +119,17 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
             write(&a.out.join(DIAGNOSTICS_FILE), &json(&diagnostics)?)?;
             Ok(ExitCode::FAILURE)
         }
-        Outcome::Built(built) => save(*built, &a.out).map(|()| ExitCode::SUCCESS),
+        Outcome::Built(built) => {
+            let made = Made {
+                design: a.design.clone(),
+                args,
+            };
+            save(*built, &made, &a.out).map(|()| ExitCode::SUCCESS)
+        }
     }
 }
 
-fn save(mut built: Built, dir: &Path) -> Result<(), Failed> {
+fn save(mut built: Built, made: &Made, dir: &Path) -> Result<(), Failed> {
     use datum_core::geom::GeometryBackend;
     let started = datum_core::profile::Stamp::now();
     let mut saved = Vec::with_capacity(built.bodies.len());
@@ -142,6 +150,9 @@ fn save(mut built: Built, dir: &Path) -> Result<(), Failed> {
         .map_err(|e| usage(format!("internal: {e}")))?;
     write(&dir.join(BODIES_FILE), &json(&saved)?)?;
     write(&dir.join(MISSING_FILE), &json(&built.missing)?)?;
+    let members = Members::of(&built.scene, built.assembled);
+    write(&dir.join(DESIGN_FILE), &json(made)?)?;
+    write(&dir.join(MEMBERS_FILE), &json(&members)?)?;
     write(&dir.join(SCENE_FILE), &scene)?;
     write(&dir.join(SUMMARY_FILE), &json(&built.summary)?)?;
     datum_core::ride_assembly::note("display: write the shapes and the scene", started);
@@ -149,15 +160,35 @@ fn save(mut built: Built, dir: &Path) -> Result<(), Failed> {
 }
 
 fn display_query(dir: &Path) -> Result<ExitCode, Failed> {
-    let mut out = own_stdout()?;
+    let out = own_stdout()?;
     let mut exact = Exact::load(dir).map_err(usage)?;
+    let missing = exact.missing.clone();
+    answer_all(out, &missing, |query| exact.answer(query))
+}
+
+fn display_mounting(dir: &Path) -> Result<ExitCode, Failed> {
+    let out = own_stdout()?;
+    answer_all(out, &[], |query| match query {
+        Query::Mounting => mounting::answer(dir).map(Answer::Mounting),
+        _ => Err(QueryError::Kernel {
+            why: "this process knows only how things are mounted".to_string(),
+        }),
+    })
+}
+
+/// Answer the questions on stdin until it ends. `missing`: what no answer knows of.
+fn answer_all(
+    mut out: File,
+    missing: &[Missing],
+    mut answer: impl FnMut(&Query) -> Result<Answer, QueryError>,
+) -> Result<ExitCode, Failed> {
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| usage(format!("cannot read stdin: {e}")))?;
         let reply = match serde_json::from_str::<Ask>(&line) {
             Ok(ask) => Reply {
                 request: ask.request,
-                result: exact.answer(&ask.query),
-                missing: exact.missing.clone(),
+                result: answer(&ask.query),
+                missing: missing.to_vec(),
             },
             // Answered too: the parent counts on one line for each of its own.
             Err(e) => Reply {

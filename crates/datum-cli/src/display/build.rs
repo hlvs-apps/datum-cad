@@ -28,7 +28,9 @@ use datum_core::units::Quantity;
 use datum_core::{Severity, Span};
 use datum_occt::OcctBackend;
 use datum_view_proto::{BBox, Curve, Diagnostic, Edge, Face, NodeRole, Scene, Surface};
+use serde::{Deserialize, Serialize};
 
+use super::mounting::{self, Assembled};
 use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, joined, Tree};
@@ -36,7 +38,7 @@ use super::ways::{self, Placed, PlacedFastener, PlacedNut, PlacedSpring};
 use crate::serve::sources::{name, Folder, Source, Sources};
 
 /// What to build.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct BuildArgs {
     /// One chord tolerance for every part, mm; `None`: by the size of each ([`deflection`]).
     pub deflection: Option<f64>,
@@ -60,6 +62,8 @@ pub(crate) struct Built {
     pub summary: Summary,
     pub bodies: Vec<Body>,
     pub missing: Vec<Missing>,
+    /// One for each of [`Scene::assemblies`].
+    pub assembled: Vec<Assembled>,
     pub backend: OcctBackend,
 }
 
@@ -149,6 +153,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
             },
             bodies: Vec::new(),
             missing: Vec::new(),
+            assembled: Vec::new(),
             backend: OcctBackend::new(),
         }));
     }
@@ -177,6 +182,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         own_boxes: BTreeMap::new(),
         deflection: args.deflection,
         missing: Vec::new(),
+        assembled: Vec::new(),
         unmeshed: Vec::new(),
     };
     let mut part_names = std::collections::BTreeSet::new();
@@ -201,6 +207,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         backend,
         own_boxes,
         missing,
+        assembled,
         mut unmeshed,
         ..
     } = scene;
@@ -222,6 +229,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         summary,
         bodies,
         missing,
+        assembled,
         backend,
     }))
 }
@@ -235,6 +243,13 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
+    /// The design and the shapes it emits. `None` for one with errors.
+    pub(crate) fn emitted(&self) -> Option<(&Design, Vec<ShapeId>)> {
+        let is_error = |d: &datum_core::Diagnostic| d.severity == Severity::Error;
+        let design = (self.design.as_ref()).filter(|_| !self.diagnostics.iter().any(is_error))?;
+        Some((design, self.emits.iter().filter_map(|e| e.shape).collect()))
+    }
+
     /// Every file the build depends on, absolute: what the loader read, and the STEP and STL
     /// files the kernel will. Ask before the kernel runs.
     pub(crate) fn sources(&self, design: &Path, wrapper: Option<&Path>) -> Sources {
@@ -474,6 +489,7 @@ struct Assembling {
     own_boxes: BTreeMap<u32, BBox>,
     deflection: Option<f64>,
     missing: Vec<Missing>,
+    assembled: Vec<Assembled>,
     /// Why each [`Missing::Part`] is.
     unmeshed: Diagnostics,
 }
@@ -580,6 +596,15 @@ impl Assembling {
         if let Some(group) = top.group {
             let started = Stamp::now();
             let assembly = ways::assembly(tree, group, &graph, &solved, &placed);
+            if assembly.is_some() {
+                self.assembled.push(Assembled {
+                    node: group,
+                    shape: root.0,
+                    names: mounting::names(tree.design(), &graph),
+                    whole: !no_hardware,
+                    placed,
+                });
+            }
             self.scene.assemblies.extend(assembly);
             note("display: which way every body comes off", started);
         }

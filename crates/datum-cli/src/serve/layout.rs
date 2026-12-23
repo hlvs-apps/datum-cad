@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use datum_view_proto::{CameraSpec, ChainStep, Layout, Node, NodeRole, Scene, SourceRef};
+use datum_view_proto::{
+    ApartSpec, CameraSpec, ChainStep, Layout, Node, NodeRole, Scene, SourceRef,
+};
 
-use super::handle::{CameraRequest, LayoutRequest};
+use super::handle::{ApartRequest, CameraRequest, LayoutRequest};
 
 /// An id from an earlier answer, `node:7@3`: node 7 of build 3.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,7 +69,11 @@ pub(super) fn ids(request: &LayoutRequest, scene: &Scene) -> Ids {
         Some(CameraRequest::Named { fit, .. }) => fit,
         _ => &[],
     };
-    let names = [&request.hide[..], &request.highlight[..], fit].concat();
+    let of: &[String] = match &request.apart {
+        Some(ApartRequest::Step { of, .. }) => of.as_slice(),
+        _ => &[],
+    };
+    let names = [&request.hide[..], &request.highlight[..], fit, of].concat();
     let mut found = names
         .into_iter()
         .filter_map(|name| Some((Id::parse(&name)?.node(scene)?, name)))
@@ -136,9 +142,27 @@ pub(super) fn resolve(wanted: &Wanted, scene: &Scene) -> (Layout, Vec<String>) {
         highlight: nodes(&request.highlight),
         color_by: request.color_by,
         section: request.section,
-        apart: None,
+        apart: request.apart.as_ref().and_then(|apart| match apart {
+            ApartRequest::Explode(explode) => {
+                (!scene.assemblies.is_empty()).then_some(ApartSpec::Explode(*explode))
+            }
+            ApartRequest::Step { of, step } => {
+                let among = of.as_ref().map(|name| nodes(std::slice::from_ref(name)));
+                let assembly = assembly_in(scene, among.as_deref())?;
+                Some(ApartSpec::Step {
+                    assembly,
+                    step: *step,
+                })
+            }
+        }),
     };
     (layout, unknown)
+}
+
+/// The first assembly of the scene that is one of the nodes `among`, or the first of all.
+pub(crate) fn assembly_in(scene: &Scene, among: Option<&[u32]>) -> Option<u32> {
+    let mut all = scene.assemblies.iter().map(|a| a.node);
+    all.find(|node| among.is_none_or(|nodes| nodes.contains(node)))
 }
 
 /// The nodes a name means, without those below another hit (a layout acts on whole trees).
