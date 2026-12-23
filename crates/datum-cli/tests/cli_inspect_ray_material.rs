@@ -128,3 +128,69 @@ fn a_tangent_line_through_a_mesh_is_classified_by_parity() {
         "{out}"
     );
 }
+
+// Value: protects=on a wall that is one long spline face, the stretch of a line in an opening is
+// void and the wall behind the opening is material; fails_when=the stretches are told by the
+// kernel's own classifier (both ends of the opening are touches and all 100 mm are material), or
+// the wall is missed (a line across it "only touches the body"); why_new=issue #53, found in
+// review; seam=none; no_claim=none
+#[test]
+fn a_line_through_an_opening_in_a_long_spline_wall_is_void_there() {
+    // The fixture: `jaw` of datum-occt's tests/ray_hits.rs, x = 0 to 100, y from the wall to 7,
+    // z = 6 to 8. The wall stands at y = 1.7 and has 100 spans; the poles from x = 61.4 to 63.8
+    // are 0.6 mm higher.
+    let dir = unique_tmp("opening");
+    let step = dir.join("jaw.step");
+    let mut gz = flate2::read::GzDecoder::new(&include_bytes!("fixtures/long_wall.step.gz")[..]);
+    let mut file = std::fs::File::create(&step).expect("the STEP file");
+    std::io::copy(&mut gz, &mut file).expect("unpack the fixture");
+    let (code, out, err) = run(&[
+        "inspect",
+        step.to_str().expect("utf-8"),
+        "--ray=-10,1.9,6.313:1,0,0",
+        "--ray=62.5,-1,6.313:0,1,0",
+    ]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    // (The spline stands at 1.9 for x = 61.2725 and 63.7275, and at x = 62.5 at 2.275.)
+    assert!(
+        out.contains(
+            ": 4 crossings\n\
+             \x20   t 10.0000  at (0.0000, 1.9000, 6.3130)\n\
+             \x20   t 71.2725  at (61.2725, 1.9000, 6.3130)\n\
+             \x20   t 73.7275  at (63.7275, 1.9000, 6.3130)\n\
+             \x20   t 110.0000  at (100.0000, 1.9000, 6.3130)\n\
+             \x20   in material: 10.0000..71.2725 (61.2725), 73.7275..110.0000 (36.2725)\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("in material: 3.2750..8.0000 (4.7250)\n"),
+        "{out}"
+    );
+}
+
+// Value: protects=a line that only touches a free-form face is answered as the reference says, as
+// one right beside it; fails_when=the hit is reported as a crossing, or the line as undecided;
+// why_new=AGENTS.md promised a `touch` for every tangency; seam=none; no_claim=which side is taken
+#[test]
+fn a_line_that_touches_a_free_form_face_is_read_as_one_beside_it() {
+    let dir = unique_tmp("oval");
+    let oval = "fn main() { process fdm; emit part(); }
+fn part() -> Solid { return extrude(ellipse_profile(16mm, 6mm), 8mm, datum_z()); }
+";
+    let f = write(&dir, "oval.datum", oval);
+    let (code, out, err) = run(&["inspect", &f, "--ray=-20,3,4:1,0,0", "--ray=-20,0,4:1,0,0"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let touching = out
+        .split("  ray ")
+        .find(|l| l.starts_with("(-20.0000, 3.0000"))
+        .expect("the line");
+    assert!(
+        touching.contains("misses the body") || touching.contains(": 2 crossings\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("in material: 12.0000..28.0000 (16.0000)\n"),
+        "{out}"
+    );
+}

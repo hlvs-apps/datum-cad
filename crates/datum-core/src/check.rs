@@ -18,6 +18,10 @@
 //!  - `obligation(pred, target)` — RECORDED as deferred (we do NOT fail M0 on
 //!    it); the checker reports "N obligation(s) deferred to post-build".
 //!
+//! And it holds the primitives of each deliverable to the value rules of the lowering
+//! (a `box` or `cylinder` with a side that is not positive), so that `check` does not accept
+//! what `build` must reject.
+//!
 //! Determinism: the IR uses only `Vec`/`BTreeMap`, so every iteration here is in
 //! a stable (source / key) order. No `HashMap` in any output path.
 
@@ -72,18 +76,19 @@ pub fn check_design_for_roots(
         design,
         diagnostics: Vec::new(),
     };
+    let mut visited = BTreeSet::new();
+    let roots: Vec<_> = roots
+        .into_iter()
+        .filter(|root| visited.insert(*root))
+        .collect();
     cx.check_datum_wellformedness();
     cx.check_requirements();
     cx.check_ensures();
+    cx.check_dimensions(&roots);
     cx.check_connections();
     if cx.diagnostics.is_empty()
         && (!design.spring_sites.is_empty() || crate::spring_statics::requested(design))
     {
-        let mut visited = BTreeSet::new();
-        let roots: Vec<_> = roots
-            .into_iter()
-            .filter(|root| visited.insert(*root))
-            .collect();
         let statics = crate::spring_statics::check_roots(design, &roots);
         cx.diagnostics.extend(statics.diagnostics);
         if !design.spring_sites.is_empty() {
@@ -392,6 +397,24 @@ impl Checker<'_> {
                     e.span,
                     "E0403",
                 );
+            }
+        }
+    }
+
+    // -- (f) primitive dimensions ------------------------------------------
+
+    /// Reject a primitive that no build could make, a `cylinder` of negative height among
+    /// them: the rule the lowering applies ([`crate::geom::check_dimensions`]), asked without
+    /// a kernel. Only what `roots` are BUILT from is judged, as a build does: a shape that a
+    /// design computes and then leaves out may be degenerate. A call that makes several shapes
+    /// (a list, a helper called twice) is reported once.
+    fn check_dimensions(&mut self, roots: &[ShapeId]) {
+        for id in crate::dfm::reachable(self.design, roots) {
+            let shape = &self.design.shapes[id.0];
+            if let Err(d) = crate::geom::check_dimensions(&shape.kind, shape.span) {
+                if !self.diagnostics.contains(&d) {
+                    self.diagnostics.push(d);
+                }
             }
         }
     }

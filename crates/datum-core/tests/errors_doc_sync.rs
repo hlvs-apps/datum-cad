@@ -39,6 +39,9 @@
 //! ERRORS.md section whose `## ` heading contains `Non-codes and gaps` (§9). Prose in
 //! that section is neither documentation nor the unused list.
 //!
+//! **Function names.** Where the prose names a function of the geometry lowering
+//! (`lower_…`), that function must exist: [`errors_doc_sync_names_only_existing_lowering_functions`].
+//!
 //! Run it with `cargo test -p datum-core errors_doc_sync`.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -557,5 +560,52 @@ Prose here mentions `E0352`–`E0354` and `D0001` but lists nothing.
     assert_eq!(
         u,
         ["E0115", "E0333", "E0334", "E0335"].into_iter().collect()
+    );
+}
+
+/// Every `lower_…` name in `doc` that no `fn` of `sources` defines, as `(name, line)`.
+fn unknown_lowering_functions(doc: &str, sources: &[String]) -> Vec<(String, usize)> {
+    let definition = Regex::new(r"\bfn\s+(lower_[a-z0-9_]+)").expect("definition regex");
+    let mention = Regex::new(r"\blower_[a-z0-9_]+").expect("mention regex");
+    let defined: BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|s| definition.captures_iter(s))
+        .map(|c| c.get(1).expect("the name group").as_str())
+        .collect();
+    let mut unknown = Vec::new();
+    for (idx, line) in doc.lines().enumerate() {
+        for m in mention.find_iter(line) {
+            if !defined.contains(m.as_str()) {
+                unknown.push((m.as_str().to_string(), idx + 1));
+            }
+        }
+    }
+    unknown
+}
+
+// Value: protects=ERRORS.md explains a code with a lowering function that exists;
+// fails_when=a `lower_…` function is renamed or removed and ERRORS.md still names it, as the
+// entry of E0469 did; why_new=errors_doc_sync compares codes only, not the prose; seam=none;
+// no_claim=what the prose says about the function is right
+#[test]
+fn errors_doc_sync_names_only_existing_lowering_functions() {
+    let sample = ["impl L { fn lower_cut(&self) {} }".to_string()];
+    assert_eq!(
+        unknown_lowering_functions("`lower_cut` measures.\n`lower_gone` rejects.", &sample),
+        [("lower_gone".to_string(), 2)],
+        "the scan itself"
+    );
+
+    let root = workspace_root();
+    let doc = std::fs::read_to_string(root.join("docs/ERRORS.md")).expect("read docs/ERRORS.md");
+    let sources: Vec<String> = production_sources(&root)
+        .iter()
+        .map(|p| std::fs::read_to_string(p).expect("read a production source"))
+        .collect();
+    let unknown = unknown_lowering_functions(&doc, &sources);
+    assert!(
+        unknown.is_empty(),
+        "docs/ERRORS.md names lowering functions that do not exist (name, line): {unknown:?} — \
+         say what is rejected instead, or name the function that does it now"
     );
 }

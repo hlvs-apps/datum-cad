@@ -809,18 +809,27 @@ pub fn part_reads(model: &ParamModel, c: ComponentId) -> Vec<(String, String, f6
 /// [`DOC_ID_MARK`]): its references brought to the latest PARAMETERS document (each parameter
 /// it reads must then have its value at `model`'s defaults — `datum: reference not updated`
 /// otherwise, the runner tries again), recomputed, checked against datum's build
-/// (`checkPart`, 1e-4 mm) and its joint origins against datum's frames (`checkJointOrigins`),
-/// stamped with `identity`. It is not saved: the runner stamps and saves it. A `datum check:`
-/// failure means the document does not follow by an update — the runner rebuilds it.
+/// (`checkPart`, 1e-4 mm), its frozen bodies against the stamps `frozen` of the ones datum builds
+/// (`checkFrozen`, `writer::DocumentCalls::frozen`) and its joint origins against datum's frames
+/// (`checkJointOrigins`), stamped with `identity`. It is not saved: the runner stamps and saves it.
+/// A `datum check:` failure means the document does not follow by an update — the runner rebuilds
+/// it, edited in place first.
 pub fn part_update_script(
     model: &ParamModel,
     c: ComponentId,
     name: &str,
     identity: &str,
     marks: &[String],
+    frozen: &[String],
 ) -> String {
     use super::writer::js;
     let marks_js: Vec<String> = marks.iter().map(|h| js(h)).collect();
+    let stamps: Vec<String> = frozen.iter().map(|h| js(h)).collect();
+    let stamps = if stamps.is_empty() {
+        String::new()
+    } else {
+        format!("  checkFrozen({}, [{}]);\n", js(name), stamps.join(", "))
+    };
     let row = model
         .components
         .get(c.0)
@@ -879,6 +888,7 @@ pub fn part_update_script(
          \x20   if (Math.abs(p.value - e) > 1e-9 * Math.max(1, Math.abs(e))) throw new Error('datum: \
          reference not updated: ' + {n} + ' reads ' + dn + ' = ' + p.value + ', expected ' + e);\n\
          \x20 }}\n\
+         {stamps}\
          \x20 DESIGN.computeAll();\n\
          \x20 checkHealth();\n\
          \x20 const COMMENTED = setComments(DESIGN, COMMENTS);\n\
@@ -920,6 +930,11 @@ pub const SCRATCH_MARK: &str = "@datum-scratch@";
 /// `T` — Fusion carries every face along, as for a parameter change, so a joint made outside
 /// on a raw face keeps it. Anything else differs: `datum: not editable: …` (the runner
 /// rebuilds the document).
+///
+/// A frozen body has no values to set: its exact geometry must be the new build's already, by the
+/// stamp on its base feature (`brep::frozen_stamp`). In a document of an older export without
+/// that stamp the bodies the two base features hold are compared (`datumShape`: the numbers that
+/// define every face and edge, points to 1e-5 mm) and the stamp is added.
 const EDIT_JS: &str = r#"
 function datumTimeline(d: any): any[] {
   const tl = d.timeline; let end = -1;
@@ -947,6 +962,68 @@ function datumSketchSig(s: any): string {
   return [s.sketchPoints.count, c.sketchLines.count, c.sketchCircles.count, c.sketchArcs.count, c.sketchEllipses.count,
     c.sketchFittedSplines.count, c.sketchFixedSplines.count, s.geometricConstraints.count, s.sketchDimensions.count, s.profiles.count].join(',');
 }
+// The numbers that define surface or curve g: its lengths (points and radii, cm) and the others
+// (directions, angles, degrees, knots, weights). A line has none (the ends of its edge), a plane
+// its normal (and its face's centroid). Another kind than a frozen body is built of, or one Fusion
+// does not give: thrown.
+function datumDefinition(g: any): number[][] {
+  const flat = (v: any): number[] => (typeof v === 'number' || typeof v === 'boolean' ? [Number(v)] : typeof v.x === 'number' ? [v.x, v.y, v.z] : Array.from(v as any[]).flatMap(flat));
+  const kind = g.objectType.split('::').pop();
+  if (kind === 'NurbsCurve3D' || kind === 'NurbsSurface') {
+    const [ok, ...data] = g.getData(), poles = (v: any) => v.length > 0 && typeof v[0].x === 'number';
+    if (ok !== true || !data.some(poles)) throw new Error('no definition');
+    return [flat(data.filter(poles)), flat(data.filter((v: any) => !poles(v)))];
+  }
+  const kinds: any = {
+    Line3D: [[], []], Circle3D: [['center', 'radius'], ['normal']],
+    Arc3D: [['center', 'radius'], ['normal', 'referenceVector', 'startAngle', 'endAngle']],
+    Plane: [[], ['normal']], Cylinder: [['origin', 'radius'], ['axis']], Cone: [['origin', 'radius'], ['axis', 'halfAngle']],
+    Sphere: [['origin', 'radius'], []], Torus: [['origin', 'majorRadius', 'minorRadius'], ['axis']],
+  };
+  if (!kinds[kind]) throw new Error('a ' + kind);
+  return kinds[kind].map((names: string[]) => names.flatMap((n) => flat(g[n])));
+}
+// The exact geometry of the bodies base feature f holds (its SOURCE bodies: what datum put in,
+// whatever later features made of them), a row [what, measure, lengths, other numbers] per
+// volume, face and edge: its measure alone does not tell a face from its mirror image. null:
+// Fusion does not give it.
+function datumShape(f: any): any[][] | null {
+  const rows: any[][] = [], pt = (p: any): number[] => [p.x, p.y, p.z];
+  try {
+    const bodies: any = f.sourceBodies;
+    for (let n = 0; n < bodies.length; n++) {
+      const b = bodies[n];
+      rows.push(['body ' + n, b.volume, [], []]);
+      for (let k = 0; k < b.faces.count; k++) {
+        const q = b.faces.item(k), g = q.geometry, [len, num] = datumDefinition(g);
+        rows.push([n + ' ' + g.objectType, q.area, [...pt(q.centroid), ...len], [Number(q.isParamReversed), ...num]]);
+      }
+      for (let k = 0; k < b.edges.count; k++) {
+        const e = b.edges.item(k), g = e.geometry, [len, num] = datumDefinition(g);
+        rows.push([n + ' ' + g.objectType, e.length, [...pt(e.startVertex.geometry), ...pt(e.endVertex.geometry), ...len], num]);
+      }
+    }
+  } catch (e) { return null; }
+  return rows.length ? rows : null;
+}
+// The faces of design d's finished bodies, a row like datumShape's by kind, area and centroid only:
+// both designs hold the same features, so a face can only be another one by where it lies.
+function datumFaces(d: any): any[][] {
+  const rows: any[][] = [], bodies = d.rootComponent.bRepBodies;
+  for (let n = 0; n < bodies.count; n++) for (let k = 0, fs = bodies.item(n).faces; k < fs.count; k++) {
+    const q = fs.item(k), c = q.centroid;
+    rows.push([n + ' ' + q.geometry.objectType, q.area, [c.x, c.y, c.z], []]);
+  }
+  return rows;
+}
+// Whether p and q are the same rows in any order: measures to `size` of their size, lengths to
+// `length` cm, other numbers to 1e-9.
+function datumSameShape(p: any[][], q: any[][], size = 1e-7, length = 1e-6): boolean {
+  const near = (a: number[], b: number[], t: number) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= t);
+  const same = (a: any[], b: any[]) => a[0] === b[0] && Math.abs(a[1] - b[1]) <= size * Math.max(1, Math.abs(b[1])) && near(a[2], b[2], length) && near(a[3], b[3], 1e-9);
+  const left = p.slice();
+  return p.length === q.length && q.every((r) => { const j = left.findIndex((x) => same(x, r)); if (j >= 0) left.splice(j, 1); return j >= 0; });
+}
 function datumEdit(T: any, S: any): any {
   const bad = (why: string) => { throw new Error('datum: not editable: ' + why); };
   const a = datumTimeline(T), b = datumTimeline(S), n = a.length;
@@ -960,6 +1037,21 @@ function datumEdit(T: any, S: any): any {
     let nx = -1, ny = -1;
     try { nx = x.bodies.count; ny = y.bodies.count; } catch (e) { /* no bodies */ }
     if (nx !== ny) bad('timeline item ' + i + ' makes another number of bodies');
+  }
+  // Before anything is set: every frozen body (datum's exact B-rep, no values to set) is the new
+  // build's.
+  let compared = 0;
+  for (let i = 0; i < n; i++) {
+    const x = a[i], y = b[i];
+    if (x.objectType !== BF) continue;
+    const old = x.attributes.itemByName('datum', 'frozen'), now = y.attributes.itemByName('datum', 'frozen');
+    if (!now) bad('the new build of ' + y.name + ' carries no stamp of its geometry');
+    if (old) { if (old.value !== now.value) bad('frozen body ' + y.name + ' changed'); continue; }
+    const p = datumShape(x), q = datumShape(y);
+    if (!p || !q) bad('frozen body ' + y.name + ' was saved without a stamp of its geometry, which Fusion does not give');
+    if (!datumSameShape(p!, q!)) bad('frozen body ' + y.name + ' changed (saved without a stamp: compared face by face)');
+    x.attributes.add('datum', 'frozen', now.value);
+    compared++;
   }
   const da = datumDims(T, n), db = datumDims(S, n);
   const ka = Object.keys(da).sort().join(';'), kb = Object.keys(db).sort().join(';');
@@ -1009,20 +1101,17 @@ function datumEdit(T: any, S: any): any {
   const ba = T.rootComponent.bRepBodies, bb = S.rootComponent.bRepBodies;
   if (ba.count !== bb.count) bad('another number of bodies');
   for (let k = 0; k < bb.count; k++) if (ba.item(k).name !== bb.item(k).name) ba.item(k).name = bb.item(k).name;
-  // Everything followed: every sketch point where the new build has it, every frozen body
-  // (datum's exact B-rep, no values to set) what the new build has.
-  const va = (f: any) => { let v = 0, s = 0; for (let k = 0; k < f.bodies.count; k++) { v += f.bodies.item(k).volume; s += f.bodies.item(k).area; } return [v, s]; };
+  // Everything followed: every sketch point where the new build has it, and every face of the
+  // finished bodies (to 1e-4 mm). What a fillet, a chamfer or a shell TAKES is no value this edit
+  // sets: moved to an equal corner it keeps volume, area and box.
   for (let i = 0; i < n; i++) {
     const x = a[i], y = b[i];
-    if (x.objectType === BF) {
-      const p = va(x), q = va(y);
-      if (Math.abs(p[0] - q[0]) > 1e-9 * Math.max(1, q[0]) || Math.abs(p[1] - q[1]) > 1e-9 * Math.max(1, q[1])) bad('frozen body ' + y.name + ' changed');
-    }
     if (x.objectType !== SK) continue;
     for (let k = 0; k < y.sketchPoints.count; k++)
       if (far(off(x.sketchPoints.item(k), y.sketchPoints.item(k)))) bad('sketch ' + y.name + ' does not follow its new values');
   }
-  return { dimensions: changed.slice(0, 40), changed: changed.length, points: moved };
+  if (!datumSameShape(datumFaces(T), datumFaces(S), 1e-5, 1e-5)) bad('the finished part has a face elsewhere than the new build');
+  return { dimensions: changed.slice(0, 40), changed: changed.length, points: moved, ...(compared ? { frozen_compared: compared } : {}) };
 }
 "#;
 
@@ -1508,6 +1597,7 @@ mod tests {
             "plate",
             "x",
             &["aa".into(), "bb".into()],
+            &[],
         );
         assert!(u.contains("checkJointOrigins(root, [['datum:achse'"), "{u}");
         assert!(u.contains("const H = ['aa', 'bb']"), "{u}");
@@ -1529,7 +1619,7 @@ mod tests {
             group: None,
             declared_at: None,
         });
-        let u = part_update_script(&m, ComponentId(0), "plate", "x", &[]);
+        let u = part_update_script(&m, ComponentId(0), "plate", "x", &[], &[]);
         assert!(u.contains(&format!("['{w}', 'Breite – neu")), "{u}");
         assert!(u.contains("setComments(DESIGN, COMMENTS)"), "{u}");
         assert!(
