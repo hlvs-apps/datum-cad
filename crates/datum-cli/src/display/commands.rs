@@ -284,6 +284,17 @@ fn good(design: &Path, outcome: Outcome) -> Result<Built, Failed> {
     }
 }
 
+/// Why a sheet has no order that is known to be that of its parts.
+fn no_order(why: QueryError) -> Failed {
+    match why {
+        QueryError::SourceChanged => unmeasured(
+            "the design or a file it imports changed while the sheet was drawn: the order may be \
+             that of other parts. Nothing was written, draw it again",
+        ),
+        why => unmeasured(&why.to_string()),
+    }
+}
+
 fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     let format = SheetFormat::of(&a.output).map_err(usage)?;
     let mut out = own_stdout()?;
@@ -296,6 +307,8 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
         Ok((design, emit))
     });
     let emit = emit.transpose()?;
+    // The kernel reads the imported files for the drawing, and once more for the order.
+    let mut sources = compiled.sources(&a.file, None);
     let mut built = good(&a.file, construct(&a.file, &args, &compiled))?;
     let Some((design, emit)) = emit else {
         return Err(usage("internal: a design with errors was built"));
@@ -325,8 +338,10 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
             emit.name
         )));
     }
-    let mountings = mounting::settle(&compiled, &members, &|orders, i| orders.settled(i))
-        .map_err(|e| unmeasured(&e.to_string()))?;
+    mounting::followed(&sources).map_err(no_order)?;
+    let mountings =
+        mounting::settle(&compiled, &members, &|orders, i| orders.settled(i)).map_err(no_order)?;
+    mounting::unchanged_since(&mut sources).map_err(no_order)?;
     if !mountings.fits(&built.scene) {
         return Err(unmeasured("internal: the mounting does not fit the design"));
     }

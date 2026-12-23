@@ -137,10 +137,7 @@ fn search(
         return Err(QueryError::SourceChanged);
     }
     let out = settle(&compiled, known, &settled)?;
-    unchanged(sources)?;
-    if read.written_meanwhile() {
-        return Err(QueryError::SourceChanged);
-    }
+    unchanged_since(&mut read)?;
     Ok(out)
 }
 
@@ -151,18 +148,31 @@ fn unchanged(sources: &Sources) -> Result<(), QueryError> {
                    (`DATUM_…`, `CSF_…`). Show the design again";
         return Err(QueryError::Kernel { why: why.into() });
     }
-    if let Some((file, why)) = sources.unfollowed() {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        return Err(QueryError::Kernel {
-            why: format!(
-                "`{name}` {why}, so nobody can say whether the model is still made of the same \
-                 files"
-            ),
-        });
-    }
+    followed(sources)?;
     match sources.changed() {
         Some(_) => Err(QueryError::SourceChanged),
         None => Ok(()),
+    }
+}
+
+/// Whether it is known at all which files the kernel reads.
+pub(super) fn followed(sources: &Sources) -> Result<(), QueryError> {
+    let Some((file, why)) = sources.unfollowed() else {
+        return Ok(());
+    };
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    Err(QueryError::Kernel {
+        why: format!(
+            "`{name}` {why}, so nobody can say whether the model is still made of the same files"
+        ),
+    })
+}
+
+/// The same when the kernel has read the imported files again since `read` was listed.
+pub(super) fn unchanged_since(read: &mut Sources) -> Result<(), QueryError> {
+    match read.written_meanwhile() {
+        true => Err(QueryError::SourceChanged),
+        false => unchanged(read),
     }
 }
 

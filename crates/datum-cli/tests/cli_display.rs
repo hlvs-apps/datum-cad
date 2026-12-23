@@ -16,6 +16,8 @@ use datum_view_proto::{
 #[path = "../src/display/protocol.rs"]
 mod protocol;
 use protocol::{Ask, Legend, RenderSpec, Reply, Summary};
+#[cfg(unix)]
+mod external_step;
 
 // The points the viewer finds in the browser, to hold against the kernel's.
 #[allow(dead_code)]
@@ -1288,6 +1290,68 @@ fn a_design_without_an_order_has_a_sheet_that_says_so() {
     );
     let svg = std::fs::read_to_string(sheet).expect("the sheet");
     assert!(svg.contains("not proven: no mounting order found"), "{svg}");
+}
+
+/// The kernel reads an imported file for the picture, and minutes later once more for the order.
+#[cfg(unix)]
+#[test]
+fn a_sheet_of_a_file_that_changed_meanwhile_is_not_written() {
+    let dir = Dir::new("sheet-changed");
+    let (main, part) = (dir.join("main.stp"), dir.join("extpart.stp"));
+    let assembly = external_step::assembly_step("document_file");
+    std::fs::write(&main, &assembly).expect("the assembly");
+    let design = dir.write(
+        "design.datum",
+        "import_geometry g \"main.stp#asm\";\n\
+         fn main() { process fdm; emit union(g, move(box(5mm, 5mm, 5mm), 40mm, 0mm, 0mm)); }\n",
+    );
+    let design = design.to_string_lossy();
+    let sheet = dir.join("sheet.svg");
+    let draw = || {
+        run(&[
+            "draw",
+            &design,
+            "--exploded",
+            "-o",
+            &sheet.to_string_lossy(),
+        ])
+    };
+    external_step::write_part(&dir.join(""), 10);
+    let small = std::fs::read(&part).expect("the part");
+    let said = draw();
+    assert_eq!(said.status.code(), Some(0), "{}", text(&said.stderr));
+    std::fs::remove_file(&sheet).expect("the sheet");
+
+    external_step::write_part(&dir.join(""), 30);
+    let real = dir.join("real.stp");
+    std::fs::rename(&part, &real).expect("the longer part");
+    // The kernel waits at the component until somebody writes it: the picture gets the short one.
+    let pipe = Command::new("mkfifo").arg(&part).status().expect("mkfifo");
+    assert!(pipe.success());
+    let swap = std::thread::spawn(move || {
+        let mut pipe = std::fs::File::options()
+            .write(true)
+            .open(&part)
+            .expect("a reader");
+        std::fs::rename(&real, &part).expect("the longer part");
+        pipe.write_all(&small).expect("the short part");
+    });
+    let said = draw();
+    swap.join().expect("the kernel has read the pipe");
+    let why = text(&said.stderr);
+    assert_eq!(said.status.code(), Some(3), "{why}");
+    assert!(why.contains("changed while"), "{why}");
+    assert!(!sheet.exists());
+
+    // `ă.stp` in ISO 8859-2, which datum cannot read: it cannot watch that file either.
+    std::fs::rename(dir.join("extpart.stp"), dir.join("ă.stp")).expect("the part");
+    let assembly = assembly.replace("extpart.stp", r"\PB\\S\c.stp");
+    std::fs::write(&main, assembly).expect("the assembly");
+    let said = draw();
+    let why = text(&said.stderr);
+    assert_eq!(said.status.code(), Some(3), "{why}");
+    assert!(why.contains("`main.stp` names"), "{why}");
+    assert!(!sheet.exists());
 }
 
 #[test]
