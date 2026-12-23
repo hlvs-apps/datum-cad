@@ -43,7 +43,8 @@
 //! geometry + its placement relative to the link COMPOSED ALONG ITS CONNECTORS — the closed
 //! forms the solve places it by — so links carrying identical but distinct collar / paddle
 //! parts are one kind, bit-exactly, wherever they sit; never the rounded world placements), and
-//! the bolts and nuts between them. The kind sequence's minimal period `m` is used as the span
+//! the bolts and nuts between them, each with the two parts it holds. The kind sequence's minimal
+//! period `m` is used as the span
 //! ([`MotionSpan::PatternPeriod`]: joint 0 advances to where joint `m` was) only when it is
 //! a proper divisor of the link count — then every configuration of the span repeats (the
 //! same kinds at the same places, the tensioner at the same travel, the static structure
@@ -755,23 +756,29 @@ pub(crate) fn link_kinds(
         // identical constructions give bit-identical keys wherever the links sit (never
         // the rounded world placements).
         let rels = group_relatives(design, graph, setup, carriers, k);
+        let part = |m: usize| -> Option<String> {
+            let (_, rel) = rels.iter().find(|(x, _)| *x == m)?;
+            Some(format!(
+                "{}@{:?}",
+                canon.id(graph.parts[m].shape)?,
+                bits(rel)
+            ))
+        };
         for (o, c) in carriers.iter().enumerate() {
             if *c != Carrier::Link(k) || o == m {
                 continue;
             }
-            let Some(rel) = rels.iter().find(|(x, _)| *x == o).map(|(_, t)| *t) else {
-                ok = false;
-                break;
-            };
-            match canon.id(graph.parts[o].shape) {
-                Some(id) => carried.push(format!("{id}@{:?}", bits(&rel))),
+            match part(o) {
+                Some(p) => carried.push(p),
                 None => {
                     ok = false;
                     break;
                 }
             }
         }
-        // The bolts and nuts on it: parts alike but fastened otherwise are no longer alike.
+        // The bolts and nuts on it: parts alike but fastened otherwise are no longer alike. Both
+        // members count: a bolt's head bears on the one it clamps, wherever its thread is, and a
+        // bolt into a reference is not in yet when the chain is put in.
         for e in &graph.edges {
             let on_link = |m: usize| carriers.get(m) == Some(&Carrier::Link(k));
             if !(on_link(e.a) && on_link(e.b)) {
@@ -783,11 +790,13 @@ pub(crate) fn link_kinds(
             let conn = &design.connectors[e.connector];
             let frame =
                 crate::assembly::interface_member_frame(design, conn.a, graph.parts[e.a].shape);
-            let rel = rels.iter().find(|(x, _)| *x == e.a).map(|(_, t)| *t);
-            match (rel, frame) {
-                (Some(rel), Ok(Some(f))) => {
-                    carried.push(format!("{hardware}@{:?}", bits(&rel.compose(&f))))
-                }
+            // (The ground is there from the start, whatever it is.)
+            let late = [e.a, e.b].map(|m| m != 0 && design.is_environment(graph.parts[m].shape));
+            match (part(e.a), part(e.b), frame) {
+                (Some(a), Some(b), Ok(Some(f))) => carried.push(format!(
+                    "{hardware}@{:?} of {a} on {b}, late {late:?}",
+                    bits(&f)
+                )),
                 _ => ok = false,
             }
         }

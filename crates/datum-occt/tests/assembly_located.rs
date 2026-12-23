@@ -699,7 +699,8 @@ fn both_searches_agree_on_the_hardware() {
 // Value: protects=the bolts of a design with a ride: what a link carries is bolted on the bench,
 // before the cap over the bolt; a bolt in the way of the chain goes in after it; and there is no
 // order when a bolt has no room of its own, hits another link of the closed chain, or is all that
-// tells its link from one that fits through; one into a `reference(…)` on a link waits for the chain; fails_when=bolts are judged past their own link
+// tells its link from one that fits through (by its washer, by the part it clamps, by going in
+// before the chain); one into a `reference(…)` on a link waits for the chain; fails_when=bolts are judged past their own link
 // alone, or with everything a link ever carries already on it, or links alike but for their bolts
 // share one verdict, or the circulation moves the chain without its bolts; why_new=no design had
 // both a ride and a bolt; seam=none; no_claim=how a carried part without a bolt gets onto its
@@ -707,12 +708,13 @@ fn both_searches_agree_on_the_hardware() {
 #[test]
 fn bolts_on_and_beside_a_rides_chain() {
     let good = include_str!("../../datum-cli/tests/fixtures/mounting/bolted_chain.datum");
-    let edited = |edits: &[(&str, &str)]| {
-        edits.iter().fold(good.to_string(), |src, (from, to)| {
+    let edit = |src: &str, edits: &[(&str, &str)]| {
+        edits.iter().fold(src.to_string(), |src, (from, to)| {
             assert!(src.contains(from), "the fixture changed: {from}");
             src.replace(from, to)
         })
     };
+    let edited = |edits: &[(&str, &str)]| edit(good, edits);
     // Two links alike, a roof just over their bolts, and a washer under one of these.
     let one_washer = edited(&[
         ("b1, arm1, pad1, a2", "b1, a2"),
@@ -727,6 +729,50 @@ fn bolts_on_and_beside_a_rides_chain() {
             "bolt(b5.hole, tag5.hole, cap_screw(M3, 8), plain_washer(M3)",
         ),
     ]);
+    // A washer under both, but one of the tags is bought: its bolt is not in yet when the chain is
+    // pulled in.
+    let one_waits = edit(
+        &one_washer,
+        &[
+            ("let tag7 = tag(top)", "let tag7 = reference(tag(top))"),
+            (
+                "bolt(b7.hole, tag7.hole, cap_screw(M3, 8)",
+                "bolt(b7.hole, tag7.hole, cap_screw(M3, 8), plain_washer(M3)",
+            ),
+        ],
+    );
+    // Every ball link with the same tag, cap and bolt. That of `b1` holds the cap and stands on
+    // it, the others hold the tag and are under the cap: were they one kind, two pitches would
+    // stand for the whole way round, and `b1` is not under the roof in these.
+    let one_over_its_cap = {
+        let src = edited(&[
+            (
+                "b1, arm1, pad1, a2, b3,",
+                "b1, tag1, cap1, a2, b3, tag3, cap3,",
+            ),
+            ("b7, tag7", "b7, tag7, cap7"),
+            ("roof(top + 11mm", "roof(top + 9.5mm"),
+            (
+                "    let body = cut(hood, move(box(8mm, 8mm, 4mm), 9mm, -4mm, top + 3mm));\n",
+                "    let shank = move(cylinder(3.4mm, 9mm, datum_z()), 13mm, 0mm, top);
+    let body = cut(cut(hood, move(box(8mm, 8mm, 4mm), 9mm, -4mm, top + 3mm)), shank);
+    provide(body.hole, Hole { d: 3mm }, move(cylinder(3mm, 1mm, datum_z()), 13mm, 0mm, top));
+    provide(body.pin, Hole { d: 1mm }, move(pin(), 10mm, 0mm, top));\n",
+            ),
+        ]);
+        let (before, rest) = src.split_once("    let arm1 =").expect("the carried parts");
+        let (_, after) = rest.split_once("    let floor =").expect("the structure");
+        let carried = [(1, "cap"), (3, "tag"), (5, "tag"), (7, "tag")].map(|(k, held)| {
+            format!(
+                "    let tag{k} = tag(top);
+    let cap{k} = cap(top);
+    glue(b{k}.pin, tag{k}.pin);
+    glue(b{k}.pin, cap{k}.pin);
+    bolt(b{k}.hole, {held}{k}.hole, cap_screw(M3, 12));\n"
+            )
+        });
+        format!("{before}{}    let floor ={after}", carried.concat())
+    };
     let no_order = [
         (
             edited(&[("cylinder(2.5mm, 4mm", "cylinder(2.5mm, 1mm")]),
@@ -741,6 +787,10 @@ fn bolts_on_and_beside_a_rides_chain() {
         ),
         (
             one_washer.clone(),
+            "link 5's tag5 collides with cover while threaded along the path",
+        ),
+        (
+            one_waits,
             "link 5's tag5 collides with cover while threaded along the path",
         ),
         // (Under the roof there is no room for its tool then.)
@@ -809,18 +859,20 @@ fn bolts_on_and_beside_a_rides_chain() {
             assert!(closed.is_some() && closed < bolt, "{steps:#?}");
         });
         // Round and round, only the higher bolt meets the roof.
-        s.spawn(|| {
-            let design = design_of(&one_washer);
-            let graph = build_graph(&design);
-            let names = member_display_names(&design, &graph);
-            let motion = check_rides(&design, &graph, &mut OcctBackend::new()).remove(0);
-            let pairs = motion.expect("a ride").clearance.expect("measured").pairs;
-            let hit: Vec<_> = pairs
-                .iter()
-                .filter(|p| p.status != Status::Pass)
-                .map(|p| (names[p.a].as_str(), names[p.b].as_str()))
-                .collect();
-            assert_eq!(hit, [("tag5", "cover")]);
-        });
+        for (src, higher) in [(&one_washer, "tag5"), (&one_over_its_cap, "cap1")] {
+            s.spawn(move || {
+                let design = design_of(src);
+                let graph = build_graph(&design);
+                let names = member_display_names(&design, &graph);
+                let motion = check_rides(&design, &graph, &mut OcctBackend::new()).remove(0);
+                let pairs = motion.expect("a ride").clearance.expect("measured").pairs;
+                let hit: Vec<_> = pairs
+                    .iter()
+                    .filter(|p| p.status != Status::Pass)
+                    .map(|p| (names[p.a].as_str(), names[p.b].as_str()))
+                    .collect();
+                assert_eq!(hit, [(higher, "cover")]);
+            });
+        }
     });
 }
