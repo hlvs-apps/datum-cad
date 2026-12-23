@@ -55,6 +55,17 @@ fn steps() -> Mounting {
     }
 }
 
+/// The lid does not go in.
+fn blocked() -> Mounting {
+    Mounting {
+        no_order: Some(NoOrder {
+            why: "datum found no order".into(),
+            stuck: vec![5],
+        }),
+        ..Mounting::default()
+    }
+}
+
 /// An agent with this scene on screen; the tab has it.
 async fn showing(scene: &Scene) -> (Agent, Tab) {
     let agent = Agent::new().await;
@@ -356,15 +367,11 @@ async fn values_that_make_no_sense_are_refused_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_an_order_the_agent_hears_why() {
     let (agent, _tab) = showing(&tower()).await;
-    let blocked = Mounting {
-        no_order: Some(NoOrder {
-            why: "datum found no order".into(),
-            stuck: vec![5],
-        }),
-        ..Mounting::default()
-    };
     for (result, needed) in [
-        (Err(QueryError::SourceChanged), "Call show, then layout"),
+        (
+            Err(QueryError::SourceChanged),
+            "Once show has built the new one, call layout again",
+        ),
         (
             Err(QueryError::TimeLimit { seconds: 1800.0 }),
             "it took longer than 1800 s",
@@ -379,7 +386,7 @@ async fn without_an_order_the_agent_hears_why() {
             }),
             "it fell over",
         ),
-        (Ok(blocked), "datum found no order. Stuck: lid."),
+        (Ok(blocked()), "datum found no order. Stuck: lid."),
     ] {
         agent.found(result);
         let why = agent.refused("layout", json!({"step": 1})).await;
@@ -388,6 +395,121 @@ async fn without_an_order_the_agent_hears_why() {
             "{why}"
         );
     }
+    agent.close().await;
+}
+
+// Value: protects=the agent is not sent to make a sound source mountable: what is said of the steps
+// and of the parts that come apart is about the values the user tries, and says so first, in the
+// data too; fails_when=layout answers without a word about them; why_new=seen in a review; seam=fake
+// child, real server and reading of the source; no_claim=the order itself
+#[tokio::test(flavor = "multi_thread")]
+async fn a_layout_about_tried_values_says_so() {
+    let agent = Agent::new().await;
+    agent.put("plate.datum", MACHINE);
+    agent.scene(&tower());
+    let (mut tab, _) = agent.open().await;
+    let step = json!({"step": 2});
+    let all = [
+        (step.clone(), "step 2 of 2"),
+        (json!({"explode": 0.5}), "exploded by 50 %"),
+    ];
+    agent.found(Ok(steps()));
+    tab.tries(&[("c.tb", "4mm")]).await;
+    for (args, needed) in all.clone() {
+        let (said, data) = agent.ok("layout", args).await;
+        assert!(
+            said.starts_with("TRIED VALUES: build 2") && said.contains(needed),
+            "{said}"
+        );
+        assert_eq!(
+            (&data["tried"][0]["to"], &data["build"]),
+            (&json!("4mm"), &json!(2))
+        );
+        assert_eq!(
+            (&data["stale"], &data["applied"]),
+            (&json!(false), &json!(true))
+        );
+    }
+    // Where nothing depends on the values nothing is said of them.
+    let (said, data) = agent.ok("layout", json!({"highlight": ["lid"]})).await;
+    assert!(
+        said.starts_with("The user's view") && data["tried"].is_null(),
+        "{said}"
+    );
+
+    // With other values nothing goes together any more, and then the same without any.
+    agent.found(Ok(blocked()));
+    tab.tries(&[("c.tb", "5mm")]).await;
+    let refused = async |args: &Value| {
+        let result = agent.call("layout", args.clone()).await;
+        assert_eq!(result.is_error, Some(true));
+        (text(&result), result.structured_content.unwrap())
+    };
+    let not_judged = "The source was not judged";
+    let (said, data) = refused(&step).await;
+    assert!(
+        said.starts_with("TRIED VALUES: build 3") && said.contains(not_judged),
+        "{said}"
+    );
+    assert!(said.contains("datum found no order. Stuck: lid."), "{said}");
+    assert_eq!(
+        (&data["tried"][0]["to"], &data["applied"]),
+        (&json!("5mm"), &json!(false))
+    );
+    assert_eq!(tab.tries(&[]).await.generation, 4);
+    let (said, data) = refused(&step).await;
+    assert!(
+        said.starts_with("nothing was changed") && !said.contains(not_judged),
+        "{said}"
+    );
+    assert_eq!(data["tried"], json!([]));
+
+    // Values that do not build leave the last good one, and nothing to fix.
+    agent.found(Ok(steps()));
+    tab.tries(&[("c.tb", "4mm")]).await;
+    agent.build("echo '[]' > \"$out/diagnostics.json\"; exit 1");
+    tab.tries_in_vain("c.tb", "9mm").await;
+    for (args, needed) in all {
+        let (said, data) = agent.ok("layout", args).await;
+        for needed in [
+            "nothing to fix in the source",
+            "\nTRIED VALUES: build 5",
+            needed,
+        ] {
+            assert!(said.contains(needed), "`{needed}` is missing in:\n{said}");
+        }
+        assert!(said.starts_with("TRIED VALUES FAIL: build 6"), "{said}");
+        assert_eq!(data["tried_and_failed"][0]["to"], "9mm");
+        assert_eq!(data["tried"][0]["to"], "4mm");
+    }
+    agent.close().await;
+}
+
+// Value: protects=an agent whose source was just rejected hears what to do from layout as from every
+// other tool; fails_when=it is told to call show, which it has just done; why_new=seen in a review;
+// seam=fake child; no_claim=when the search says that the source has changed (display/mounting.rs)
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_rejected_source_layout_says_what_every_tool_says() {
+    let (agent, _tab) = showing(&tower()).await;
+    agent.put("query.sh", "answer");
+    agent.found(Err(QueryError::SourceChanged));
+    agent.put("plate.datum", "fn main() { let }\n");
+    agent.build("echo '[]' > \"$out/diagnostics.json\"; exit 1");
+    agent.refused("show", json!({})).await;
+    let (stale, first) = agent.stale().await;
+    assert!(
+        stale && first.ends_with("Fix the errors and call show."),
+        "{first}"
+    );
+    let result = agent.call("layout", json!({"step": 1})).await;
+    let said = text(&result);
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(said.lines().next(), Some(&*first));
+    assert!(
+        said.contains("the steps of that build cannot be worked out"),
+        "{said}"
+    );
+    assert_eq!(result.structured_content.unwrap()["stale"], true);
     agent.close().await;
 }
 

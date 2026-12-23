@@ -220,16 +220,17 @@ impl Tools {
         let mut notes = Vec::new();
         if let Some(layout) = &args.layout {
             // The design is open and the user needs the link, whatever became of the layout.
-            match apply_layout(&handle, layout, false).await {
-                Ok((said, data, all_found)) => {
-                    notes.push(if all_found {
-                        said
-                    } else {
-                        format!("About the layout: {said}")
+            let now = on_screen(&handle).await;
+            match apply_layout(&handle, layout, now.as_ref(), false).await {
+                Ok(set) => {
+                    let said = set.text;
+                    notes.push(match set.all_found {
+                        true => said,
+                        false => format!("About the layout: {said}"),
                     });
-                    reply.data["layout"] = data;
+                    reply.data["layout"] = set.data;
                 }
-                Err(why) => {
+                Err(NotSet::Refused(why) | NotSet::OfThisBuild(why)) => {
                     notes.push(format!("The layout was not applied: {why}."));
                     reply.data["layout"] = json!({"applied": false, "why": why});
                 }
@@ -498,15 +499,31 @@ impl Tools {
 
     pub async fn layout(&self, args: LayoutArgs) -> Result<Reply, Refused> {
         check_layout(&args)?;
-        let Session { handle, .. } = self.session().await?;
-        let (text, data, ok) = apply_layout(&handle, &args, true).await?;
-        Ok(Reply {
-            text,
-            data,
-            failed: !ok,
-            pictures: Vec::new(),
-            messages: None,
-        })
+        let session = self.session().await?;
+        let now = on_screen(&session.handle).await;
+        let set = apply_layout(&session.handle, &args, now.as_ref(), true).await;
+        // How the parts come apart follows from the values, and so does whether they do.
+        let (build, text, data, failed) = match set {
+            Ok(set) => {
+                let Some(build) = set.build.filter(|_| set.apart) else {
+                    let failed = !set.all_found;
+                    let reply = Reply::ok(set.text, set.data);
+                    return Ok(Reply { failed, ..reply });
+                };
+                let tried = tried_with(&session.handle, build).await;
+                ((build, tried), set.text, set.data, !set.all_found)
+            }
+            Err(NotSet::Refused(why)) => return Err(why),
+            Err(NotSet::OfThisBuild(why)) => {
+                let Some(Current { scene, tried }) = now else {
+                    return Err(why);
+                };
+                let data = json!({"applied": false, "why": why});
+                ((scene.generation, tried), why, data, true)
+            }
+        };
+        let reply = self.answer(&session, build, text, data).await;
+        Ok(Reply { failed, ..reply })
     }
 
     // -----------------------------------------------------------------------
@@ -994,14 +1011,23 @@ struct Current {
 }
 
 async fn current_scene(session: &Session) -> Result<Current, Refused> {
-    let Some(scene) = session.handle.scene().await else {
-        return Err(no_scene(session).await);
-    };
+    match on_screen(&session.handle).await {
+        Some(current) => Ok(current),
+        None => Err(no_scene(session).await),
+    }
+}
+
+async fn on_screen(handle: &SessionHandle) -> Option<Current> {
+    let scene = handle.scene().await?;
     // Now, not after the answer: a user who drags a slider makes many builds meanwhile.
-    let build = scene.generation;
-    let tried = session.handle.tried(vec![build]).await.remove(&build);
-    let tried = tried.unwrap_or_default();
-    Ok(Current { scene, tried })
+    let tried = tried_with(handle, scene.generation).await;
+    Some(Current { scene, tried })
+}
+
+/// The values the user tries that this build was made with.
+async fn tried_with(handle: &SessionHandle, build: u64) -> Vec<ParamChange> {
+    let tried = handle.tried(vec![build]).await.remove(&build);
+    tried.unwrap_or_default()
 }
 
 /// Resolve a target and check that an id is of this build and exists.
@@ -1344,22 +1370,57 @@ fn check_layout(args: &LayoutArgs) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Hand the layout to the session. The text, the data, and whether every name was found.
-/// `patient`: a step of the mounting is looked up first, however long the search for the order
-/// takes.
+/// A layout the session has.
+struct Set {
+    text: String,
+    data: Value,
+    /// Every name in it.
+    all_found: bool,
+    /// The build it was worked out for; none before the first good one.
+    build: Option<u64>,
+    /// It pulls the parts apart, or shows a step of the mounting.
+    apart: bool,
+}
+
+/// Why a layout was not taken.
+enum NotSet {
+    Refused(Refused),
+    /// The model on screen has nothing like that, which another one may have.
+    OfThisBuild(String),
+}
+
+impl From<Refused> for NotSet {
+    fn from(why: Refused) -> Self {
+        NotSet::Refused(why)
+    }
+}
+
+/// Hand the layout to the session. `now`: what is on screen. `patient`: a step of the mounting is
+/// looked up first, however long the search for the order takes.
 async fn apply_layout(
     handle: &SessionHandle,
     args: &LayoutArgs,
+    now: Option<&Current>,
     patient: bool,
-) -> Result<(String, Value, bool), Refused> {
-    let scene = handle.scene().await;
+) -> Result<Set, NotSet> {
+    let scene = now.map(|now| &*now.scene);
     let mut unknown = Vec::new();
     let apart = args.apart()?;
     let mut step = None;
-    if let (Some(request), Some(scene)) = (&apart, &scene) {
-        apart::fits(request, scene)?;
+    if let (Some(request), Some(now)) = (&apart, now) {
+        apart::fits(request, &now.scene).map_err(NotSet::OfThisBuild)?;
         if let (ApartRequest::Step { of, step: nth }, true) = (request, patient) {
-            step = Some(apart::step(handle, scene, of.as_deref(), *nth).await?);
+            let found = apart::step(
+                handle,
+                &now.scene,
+                !now.tried.is_empty(),
+                of.as_deref(),
+                *nth,
+            );
+            step = Some(found.await.map_err(|why| match why {
+                Some(why) => NotSet::OfThisBuild(why),
+                None => rebuilt("layout").into(),
+            })?);
         }
     }
     let lines = |names: &[String]| -> Vec<String> {
@@ -1370,20 +1431,19 @@ async fn apply_layout(
     };
     let mut hide = lines(&args.hide);
     if !args.only.is_empty() {
-        let Some(scene) = &scene else {
-            return Err(
-                "`only` needs a scene to know what the other parts are, and no build has \
-                 succeeded yet. Call layout after a good show"
-                    .to_string(),
-            );
+        let Some(scene) = scene else {
+            let why = "`only` needs a scene to know what the other parts are, and no build has \
+                       succeeded yet. Call layout after a good show";
+            return Err(why.to_string().into());
         };
         let (parts, missing) = names::others(scene, &args.only);
         (hide, unknown) = (names::names_of(scene, &parts), missing);
         if unknown.len() == args.only.len() {
-            return Err(format!(
+            let why = format!(
                 "nothing was changed, since none of the names in `only` exist:\n{}",
                 unknown_text(scene, &unknown)
-            ));
+            );
+            return Err(why.into());
         }
     }
     let camera = match (&args.camera, args.view, args.frame.is_empty()) {
@@ -1404,7 +1464,7 @@ async fn apply_layout(
         apart: apart.clone(),
     };
     // The step is one of this build. The next one may have replaced it since the search ended.
-    let set = match (&step, &scene) {
+    let set = match (&step, scene) {
         (Some(_), Some(scene)) => handle.set_layout_of(scene.generation, request).await,
         _ => handle.set_layout(request).await,
     };
@@ -1420,7 +1480,7 @@ async fn apply_layout(
         let found: Vec<String> = names
             .iter()
             .filter(|n| !unknown.contains(n))
-            .map(|n| scene.as_ref().map_or(n.clone(), |s| names::shown(s, n)))
+            .map(|n| scene.map_or(n.clone(), |s| names::shown(s, n)))
             .collect();
         (!found.is_empty()).then(|| found.join(", "))
     };
@@ -1437,7 +1497,7 @@ async fn apply_layout(
     if let Some(p) = &section {
         said.push(format!("cut open at {}", text::cut(p)));
     }
-    said.extend(apart.map(|a| apart::applied(&a, step.as_ref())));
+    said.extend((apart.as_ref()).map(|a| apart::applied(a, step.as_ref())));
     let said = if said.is_empty() {
         "everything visible, nothing marked".to_string()
     } else {
@@ -1450,7 +1510,7 @@ async fn apply_layout(
     };
     let mut text = format!("{when}: {said}.");
     if !unknown.is_empty() {
-        let list = match &scene {
+        let list = match scene {
             Some(scene) => unknown_text(scene, &unknown),
             None => unknown.join("\n"),
         };
@@ -1460,7 +1520,13 @@ async fn apply_layout(
     if let Some(s) = step {
         data["step"] = json!({"step": s.number, "of": s.of, "text": s.text});
     }
-    Ok((text, data, unknown.is_empty()))
+    Ok(Set {
+        text,
+        data,
+        all_found: unknown.is_empty(),
+        build: result.layout.map(|l| l.generation),
+        apart: apart.is_some(),
+    })
 }
 
 fn unknown_text(scene: &Scene, unknown: &[String]) -> String {

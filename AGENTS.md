@@ -272,11 +272,14 @@ what is left out, and `first = 9` gets the next.
 `layout(explode = 0.6)` pulls the parts of an assembly apart, each along the way it goes in; with
 `explode_by = "groups"` the groups the source makes come apart first and then open.
 `layout(step = 3)` shows step 3 of the mounting and tells you its text and how many there are. The
-first `step` after a build waits for the search for the mounting order, which takes minutes for a big assembly and is stopped
-after six times the `--build-timeout` (30 minutes without the option). A client that gives up waiting does not stop it: call `layout` again later. `show` never searches, and `explode` does not wait: it starts along the connectors and takes over
-the proven ways when they are known. When there is no order the answer names the stuck parts, and
-only `explode` works. A message from such a view says so: which step and its text, or how far
-exploded and whether the ways are proven. Its positions are those of the assembled design, not
+first `step` after a build waits for the search for the mounting order, which takes minutes for a
+big assembly and is stopped after six times the `--build-timeout` (30 minutes without the option). A
+client that gives up waiting does not stop it: call `layout` again later. `show` never searches, and
+`explode` does not wait: it starts along the connectors and takes over the proven ways when they are
+known. When there is no order the answer names the stuck parts, and only `explode` works; with
+values the user tries that is said of the model with those, and the source was not judged. A message
+from such a view says so: which step and its text, or how far exploded and whether the ways are
+proven, or still those of an earlier build. Its positions are those of the assembled design, not
 where the user saw them, while `user_view` draws the parts where the user saw them.
 
 Name things by part (`cover`), construction step (`blank`), source line (`plates.datum:16`) or id.
@@ -312,11 +315,11 @@ changes by that, and there is no button for it: you write the values they want t
   are `parameters`. Write them into the source, call `show`, then `reply`.
 - **`TRIED VALUES: build 7 was made with …`** at the start of an answer (`tried` in the data): the
   build has values the source does not have. The numbers are right for what the user sees, and not
-  for the source. `show`, `lookup`, `measure`, `section`, `render` and `user_view` say it, and a
-  message says it of the builds it is about: what the user selected, and what they looked at when
-  they sent it. "This plate is too thick" may be about a thickness the source does not have. Do not
-  write such values into the source unasked. To see the source alone, ask the user to press
-  "Reset all".
+  for the source. `show`, `lookup`, `measure`, `section`, `render`, `user_view`, and `layout` with
+  `explode` or `step` say it, and a message says it of the builds it is about: what the user
+  selected, and what they looked at when they sent it. "This plate is too thick" may be about a
+  thickness the source does not have. Do not write such values into the source unasked. To see the
+  source alone, ask the user to press "Reset all".
 - **`TRIED VALUES FAIL: build 8 failed with …`** at the start of an answer
   (`tried_and_failed` in the data): the last good build was made from the source as it is now, and
   only the values the user tries break it. There is nothing for you to fix. The answer names them,
