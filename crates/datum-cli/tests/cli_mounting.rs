@@ -151,6 +151,33 @@ fn without_an_order_the_stuck_part_is_named() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("NO-ORDER"));
 }
 
+// Value: protects=a model whose bolts could not be placed is not the assembly somebody would
+// mount: it has no order and says why, with no part to blame; fails_when=the search is asked all
+// the same, and its order or its stuck parts are shown; why_new=no test reached that answer;
+// seam=none; no_claim=what the scene shows of them.
+#[test]
+fn what_could_not_be_placed_has_no_order() {
+    // Holes of 6 mm under washers of 5 mm: the bolts have nothing to sit on.
+    let edits = [
+        ("cap_screw(M2, 6))", "cap_screw(M2, 6), plain_washer(M2))"),
+        ("2.4mm, 4.0mm", "6mm, 4.0mm"),
+    ];
+    let loose = edits
+        .iter()
+        .fold(example("glued_assembly.datum"), |source, (from, to)| {
+            assert!(source.contains(from), "the example changed: {from}");
+            source.replace(from, to)
+        });
+    let found = Built::new(&loose, &[]).mountings();
+    let [m] = &found.assemblies[..] else {
+        panic!("{found:?}")
+    };
+    let none = m.no_order.as_ref().expect("no order");
+    let why = "its bolts, nuts and springs could not be placed";
+    assert!(none.why.contains(why), "{}", none.why);
+    assert!(none.stuck.is_empty() && m.steps.is_empty(), "{m:?}");
+}
+
 /// Bolts and nuts are bodies of the scene; the search must find the same ones.
 #[test]
 fn an_assembly_with_bolts_is_recognised() {
