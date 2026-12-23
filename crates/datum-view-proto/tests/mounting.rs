@@ -489,6 +489,53 @@ fn groups_move_first_and_open_then() {
     assert!(gone(&open, 6)[2] > gone(&closed, 6)[2]);
 }
 
+/// Two assemblies beside each other and a loose part between them: what opens where it stands gets
+/// out of the way of what stands there, and of what the other one opens.
+#[test]
+fn groups_that_stay_open_clear_of_each_other() {
+    let part = |parent, bbox| node(Some(parent), NodeRole::Part, "part", Some(bbox));
+    let group = |parent| node(parent, NodeRole::Group, "group", None);
+    let mut scene = Scene::default();
+    for x in [0.0, 50.0] {
+        let top = scene.nodes.len() as u32;
+        scene.nodes.extend([
+            group(None),
+            group(Some(top)),
+            part(top + 1, [[x, 0.0, 0.0], [x + 20.0, 20.0, 5.0]]),
+            // In a hole of the other one.
+            part(top + 1, [[x + 2.0, 2.0, 0.0], [x + 18.0, 18.0, 5.0]]),
+        ]);
+        // Towards each other.
+        let out = [if x == 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0];
+        scene.assemblies.push(Assembly {
+            node: top,
+            ways: vec![way(top + 2, None, None), way(top + 3, top + 2, out)],
+            groups: vec![Group {
+                node: top + 1,
+                bodies: vec![top + 2, top + 3],
+            }],
+            references: vec![],
+        });
+    }
+    let loose = scene.nodes.len() as u32;
+    let bbox = BBox {
+        min: [25.0, 0.0, 0.0],
+        max: [30.0, 20.0, 10.0],
+    };
+    scene.nodes.push(Node {
+        bbox: Some(bbox),
+        ..node(None, NodeRole::Part, "loose", None)
+    });
+    let bodies: Vec<u32> = scene.bodies().collect();
+    assert_eq!(bodies.len(), 5);
+    for by in [Units::Parts, Units::Groups] {
+        let apart = explode(&scene, None, Explode { amount: 1.0, by }, 1.0, &everything);
+        assert_eq!(apart.moved.len(), 2, "the bases and the loose part stay");
+        assert!(apart.pose(loose).is_none());
+        assert_eq!(overlap(&boxes(&scene, &apart, &bodies)), [], "{by:?}");
+    }
+}
+
 #[test]
 fn a_note_says_what_nobody_has_checked() {
     let scene = machine();

@@ -199,8 +199,17 @@ impl Explosion {
         let mut checked = true;
         let mut within = vec![Leg::default(); ways.len()];
         let mut inner = vec![NOWHERE; ways.len()];
+        // Those that stay are in each other's way, and what stands about is in theirs. A base never
+        // moves, so all of them come first.
+        let mut around = Room::new(gap, &others);
+        around.taken.extend(bases.iter().flat_map(|b| &boxes[*b]));
         for lump in &lumps {
-            let mut room = Room::new(gap, &[]);
+            let mut alone = Room::new(gap, &[]);
+            let room = if lump.way.is_none() {
+                &mut around
+            } else {
+                &mut alone
+            };
             for (k, &i) in lump.bodies.iter().enumerate() {
                 let onto = starts[i].onto.filter(|o| lump.bodies.contains(o));
                 let from = onto.map_or(NOWHERE, |o| inner[o]);
