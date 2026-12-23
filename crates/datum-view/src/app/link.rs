@@ -2,8 +2,11 @@
 
 use std::ops::ControlFlow;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 
-use datum_view_proto::{decode_scene, ClientMsg, ProtoError, Scene, ServerMsg, PROTO_VERSION};
+use datum_view_proto::{
+    Arrived, Assembler, ClientMsg, Early, ProtoError, Scene, ServerMsg, Shape, PROTO_VERSION,
+};
 
 /// What arrives on a socket.
 #[derive(Debug)]
@@ -30,8 +33,8 @@ pub fn dial() -> Dial {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         let options = ewebsock::Options {
-            // A scene is one frame, and a big machine is a big scene. The browser has no
-            // limit; natively the WebSocket library still stops at 64 MiB a message.
+            // A body is one frame, and there may be big ones. The browser has no limit; natively
+            // the WebSocket library still stops at 64 MiB a message.
             max_incoming_frame_size: usize::MAX,
             ..Default::default()
         };
@@ -98,7 +101,13 @@ pub enum LinkEvent {
     /// The server said hello; its whole state follows.
     Online,
     Msg(Box<ServerMsg>),
-    Scene(Box<Scene>),
+    Scene(Arc<Scene>),
+    /// [`Arrived::Early`]
+    Early {
+        generation: u64,
+        body: Early,
+        shape: Box<Shape>,
+    },
     Lost,
     /// A frame that makes no sense although the versions agree.
     Garbage(String),
@@ -115,6 +124,7 @@ pub struct Link {
     pub ever_online: bool,
     /// Why the last try failed, if the system said.
     pub why: String,
+    scenes: Assembler,
 }
 
 /// Seconds to wait before try `n` (from 0).
@@ -132,7 +142,13 @@ impl Link {
             tries: 0,
             ever_online: false,
             why: String::new(),
+            scenes: Assembler::default(),
         }
+    }
+
+    /// The scene that is on its way will not be shown any more.
+    pub fn forget_scene(&mut self) {
+        self.scenes.stop();
     }
 
     pub fn online(&self) -> bool {
@@ -183,13 +199,25 @@ impl Link {
         while let Some(event) = self.wire.as_mut().and_then(|w| w.poll()) {
             match event {
                 WireEvent::Opened => {
+                    let holds = self.scenes.holds();
                     self.write(&ClientMsg::Hello {
                         proto: PROTO_VERSION,
+                        holds,
                     });
                 }
                 WireEvent::Text(text) => self.text(&text, &mut out),
-                WireEvent::Binary(bytes) => match decode_scene(&bytes) {
-                    Ok(scene) => out.push(LinkEvent::Scene(Box::new(scene))),
+                WireEvent::Binary(bytes) => match self.scenes.take(bytes) {
+                    Ok(None) => {}
+                    Ok(Some(Arrived::Scene(scene))) => out.push(LinkEvent::Scene(scene)),
+                    Ok(Some(Arrived::Early {
+                        generation,
+                        body,
+                        shape,
+                    })) => out.push(LinkEvent::Early {
+                        generation,
+                        body,
+                        shape,
+                    }),
                     Err(ProtoError::Version { .. }) => self.outdated(),
                     Err(e) => out.push(LinkEvent::Garbage(e.to_string())),
                 },
@@ -228,6 +256,7 @@ impl Link {
             out.push(LinkEvent::Lost);
         }
         self.wire = None;
+        self.scenes.stop();
         self.why = why;
         self.state = LinkState::Waiting {
             until: now + pause(self.tries),

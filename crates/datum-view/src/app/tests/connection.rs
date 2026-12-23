@@ -389,7 +389,10 @@ fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
             let text = serde_json::to_string(&hello).unwrap();
             ws.send(tungstenite::Message::Text(text)).unwrap();
             let scene = encode_scene(&demo::scene(generation)).unwrap();
-            ws.send(tungstenite::Message::Binary(scene)).unwrap();
+            for frame in frames(&scene).unwrap() {
+                let frame = tungstenite::Message::Binary(frame.to_vec());
+                ws.send(frame).unwrap();
+            }
             heard.send(ws.read().unwrap().into_text().unwrap()).unwrap();
             // Dropped without a goodbye, as when a process dies.
         }
@@ -407,10 +410,16 @@ fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
         }
         events.clear();
     };
+    // It comes in one piece, which the original does not say.
+    let is_it = |s: &Scene, generation| {
+        let bodies = s.bodies.clone();
+        let original = demo::scene(generation);
+        *s == Scene { bodies, ..original }
+    };
     for generation in [1, 2] {
         until(
             &mut link,
-            &|e| matches!(e, LinkEvent::Scene(s) if **s == demo::scene(generation)),
+            &|e| matches!(e, LinkEvent::Scene(s) if is_it(s, generation)),
         );
         assert_eq!(link.state, LinkState::Online);
         assert!(link.send(&ClientMsg::Reload));
@@ -422,11 +431,12 @@ fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
         .iter()
         .map(|t| serde_json::from_str(&t).unwrap())
         .collect();
-    let hello = ClientMsg::Hello {
-        proto: PROTO_VERSION,
+    // The second time it says what it has: the table and the one body.
+    let hello = |n: usize, m: &ClientMsg| match m {
+        ClientMsg::Hello { proto, holds } => (*proto, holds.len()) == (PROTO_VERSION, n),
+        _ => false,
     };
-    assert_eq!(
-        parsed,
-        [hello.clone(), ClientMsg::Reload, hello, ClientMsg::Reload]
-    );
+    assert_eq!(parsed.len(), 4);
+    assert!(hello(0, &parsed[0]) && hello(2, &parsed[2]), "{parsed:?}");
+    assert_eq!([&parsed[1], &parsed[3]], [&ClientMsg::Reload; 2]);
 }

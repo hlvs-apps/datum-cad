@@ -474,7 +474,7 @@ fn a_model_that_goes_away_takes_the_arrow_along() {
     let mut empty = rig.scene().as_ref().clone();
     empty.faces.clear();
     empty.generation += 1;
-    rig.h.state_mut().new_scene(empty);
+    rig.h.state_mut().new_scene(empty.into());
     rig.settle();
     assert!(!rig.app().section.held());
 }

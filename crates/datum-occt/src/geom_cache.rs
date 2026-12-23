@@ -36,9 +36,9 @@
 //! counted in the statistics, which stay the lowering's), each kind under its own key domain
 //! so no two kinds can meet: the collision meshes' measured REFUSALS
 //! (`crate::shared_meshes::refusal_key` — a mesh's content key, the SHA-256 of its shape's
-//! exact bytes, together with what was meshed, the deflection and the acceptance bound) and
-//! the collision phase's exact pairs (`OcctBackend::exact_pairs_on` — the separation and
-//! common volume of two placed shapes' contents). They share the entry format, the salt and
+//! exact bytes, together with what was meshed, the deflection and the acceptance bound), the
+//! collision phase's exact pairs (`OcctBackend::exact_pairs_on` — the separation and common
+//! volume of two placed shapes' contents) and the viewer's meshes (`display_meshes`). They share the entry format, the salt and
 //! the eviction (least recently used, a hit refreshing an entry's time); work done once is
 //! not done again for nothing, and the results are the same either way.
 //!
@@ -69,6 +69,7 @@ const SHIM_SOURCE_HASH: &str = env!("DATUM_OCCT_SHIM_SOURCE_HASH");
 const OTHER_SOURCES: &[(&str, &[u8])] = &[
     ("src/brep.rs", include_bytes!("brep.rs")),
     ("src/display.rs", include_bytes!("display.rs")),
+    ("src/display_meshes.rs", include_bytes!("display_meshes.rs")),
     ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
     ("src/measure_batch.rs", include_bytes!("measure_batch.rs")),
     ("src/pair_batch.rs", include_bytes!("pair_batch.rs")),

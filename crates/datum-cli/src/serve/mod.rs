@@ -29,6 +29,7 @@ mod messages;
 mod numbers;
 mod outbox;
 mod panel;
+mod parcel;
 mod query;
 mod render;
 mod session;
@@ -42,7 +43,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use handle::{
-    Answered, CameraRequest, LayoutRequest, Open, Panel, SessionError, SessionHandle,
+    Answered, CameraRequest, LayoutRequest, NotTaken, Open, Panel, SessionError, SessionHandle,
 };
 pub use session::Claim;
 

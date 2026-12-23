@@ -1,10 +1,13 @@
 //! How the viewer server and its child processes talk.
 //!
 //! ```text
-//! datum __display-build <design> --out <dir> [--deflection <mm>]
+//! datum __display-build <design> --out <dir> [--early] [--deflection <mm>]
 //!                       [--wrapper <file>] [--fn <part>] [--set <name>=<value>]…
 //!   first    <dir>/sources.json, as soon as the source is read: it is there however the
 //!            build ends
+//!   --early  as soon as a body is finished, its chunk in <dir>/<name of the chunk>.chunk and
+//!            then a line on stdout: an Early as JSON. In any order. It promises nothing about
+//!            how the build ends
 //!   exit 0   <dir>/scene.bin, <dir>/summary.json and the shapes the query child reads
 //!   exit 1   <dir>/diagnostics.json: the source was rejected. A part function that is gone or
 //!            cannot be tuned any more is the source's fault too
@@ -24,13 +27,17 @@
 //! None of them writes anything else to stdout. All log to stderr.
 
 use datum_view_proto::{
-    Answer, CameraSpec, ChainStep, ColorBy, Diagnostic, Query, QueryError, Scene, SectionPlane,
-    SourceRef,
+    Answer, CameraSpec, ChainStep, ChunkId, ColorBy, Diagnostic, Query, QueryError, Scene,
+    SectionPlane, SourceRef,
 };
 use serde::{Deserialize, Serialize};
 
 /// The scene as [`datum_view_proto::encode_scene`] wrote it, with generation 0.
 pub const SCENE_FILE: &str = "scene.bin";
+/// The file of a body that is finished before the scene.
+pub fn chunk_file(chunk: ChunkId) -> String {
+    format!("{chunk}.chunk")
+}
 /// The files the build depends on, as they were when it read them ([`crate::serve::Sources`]):
 /// the design with everything it imports, the project file and its name registry, STEP and STL
 /// files.

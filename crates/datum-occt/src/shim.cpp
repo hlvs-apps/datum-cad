@@ -14977,68 +14977,88 @@ static bool sweep_strip(const Handle(Geom_Surface)& surf) {
   return !bs.IsNull() && std::max(bs->UDegree(), bs->VDegree()) >= 4;
 }
 
-// How far (mm) the triangulation of `shape`'s faces lies from their exact surfaces, MEASURED:
-// on every triangle, the surface at its parametric centre and at its three edge midpoints
-// against the triangle's plane (the samples datum's collision meshes are judged by). A face
-// without a triangulation, parameters or surface contributes nothing (0 for a bare shape).
-static double export_mesh_deviation(const TopoDS_Shape& shape, double limit) {
-  double total = 0.0;
-  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-    const TopoDS_Face face = TopoDS::Face(ex.Current());
-    TopLoc_Location loc;
-    Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
-    TopLoc_Location sloc;
-    Handle(Geom_Surface) surf = BRep_Tool::Surface(face, sloc);
-    if (tri.IsNull() || !tri->HasUVNodes() || surf.IsNull()) {
-      continue;
+// How far (mm) the triangulation of `face` lies from its exact surface, MEASURED: on every
+// triangle, the surface at its parametric centre and at its three edge midpoints against the
+// triangle's plane (the samples datum's collision meshes are judged by). Triangles over `limit` are
+// split at their inner sides until they keep it: those of a sweep, or with `split_any` of every
+// surface. A face without a triangulation, parameters or surface
+// contributes nothing (0).
+double face_mesh_deviation(const TopoDS_Face& face, double limit, bool split_any) {
+  TopLoc_Location loc;
+  Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+  TopLoc_Location sloc;
+  Handle(Geom_Surface) surf = BRep_Tool::Surface(face, sloc);
+  if (tri.IsNull() || !tri->HasUVNodes() || surf.IsNull()) {
+    return 0.0;
+  }
+  for (int pass = 0; ; ++pass) {
+    std::vector<int> bad;
+    double deviation = 0.0;
+    const gp_Trsf& trsf = loc.Transformation();
+    const gp_Trsf& strsf = sloc.Transformation();
+    for (int i = 1; i <= tri->NbTriangles(); ++i) {
+      int n1 = 0, n2 = 0, n3 = 0;
+      tri->Triangle(i).Get(n1, n2, n3);
+      const gp_Pnt a = tri->Node(n1).Transformed(trsf);
+      const gp_Pnt b = tri->Node(n2).Transformed(trsf);
+      const gp_Pnt c = tri->Node(n3).Transformed(trsf);
+      const gp_Vec nrm = gp_Vec(a, b).Crossed(gp_Vec(a, c));
+      const double len = nrm.Magnitude();
+      if (!(len > 1e-300)) {
+        continue;  // a degenerate triangle has no plane (and no area to stray)
+      }
+      const gp_Pnt2d u1 = tri->UVNode(n1), u2 = tri->UVNode(n2), u3 = tri->UVNode(n3);
+      const double uv[4][2] = {
+          {(u1.X() + u2.X() + u3.X()) / 3.0, (u1.Y() + u2.Y() + u3.Y()) / 3.0},
+          {0.5 * (u1.X() + u2.X()), 0.5 * (u1.Y() + u2.Y())},
+          {0.5 * (u2.X() + u3.X()), 0.5 * (u2.Y() + u3.Y())},
+          {0.5 * (u3.X() + u1.X()), 0.5 * (u3.Y() + u1.Y())},
+      };
+      double worst = 0.0;
+      for (const auto& q : uv) {
+        const gp_Pnt sp = surf->Value(q[0], q[1]).Transformed(strsf);
+        const double d = std::fabs(gp_Vec(a, sp).Dot(nrm) / len);
+        if (!std::isfinite(d)) {
+          throw std::runtime_error("mesh: non-finite surface sample");
+        }
+        worst = std::max(worst, d);
+      }
+      deviation = std::max(deviation, worst);
+      if (worst > limit) bad.push_back(i);
     }
-    for (int pass = 0; ; ++pass) {
-      std::vector<int> bad;
-      double deviation = 0.0;
-      const gp_Trsf& trsf = loc.Transformation();
-      const gp_Trsf& strsf = sloc.Transformation();
-      for (int i = 1; i <= tri->NbTriangles(); ++i) {
-        int n1 = 0, n2 = 0, n3 = 0;
-        tri->Triangle(i).Get(n1, n2, n3);
-        const gp_Pnt a = tri->Node(n1).Transformed(trsf);
-        const gp_Pnt b = tri->Node(n2).Transformed(trsf);
-        const gp_Pnt c = tri->Node(n3).Transformed(trsf);
-        const gp_Vec nrm = gp_Vec(a, b).Crossed(gp_Vec(a, c));
-        const double len = nrm.Magnitude();
-        if (!(len > 1e-300)) {
-          continue;  // a degenerate triangle has no plane (and no area to stray)
-        }
-        const gp_Pnt2d u1 = tri->UVNode(n1), u2 = tri->UVNode(n2), u3 = tri->UVNode(n3);
-        const double uv[4][2] = {
-            {(u1.X() + u2.X() + u3.X()) / 3.0, (u1.Y() + u2.Y() + u3.Y()) / 3.0},
-            {0.5 * (u1.X() + u2.X()), 0.5 * (u1.Y() + u2.Y())},
-            {0.5 * (u2.X() + u3.X()), 0.5 * (u2.Y() + u3.Y())},
-            {0.5 * (u3.X() + u1.X()), 0.5 * (u3.Y() + u1.Y())},
-        };
-        double worst = 0.0;
-        for (const auto& q : uv) {
-          const gp_Pnt sp = surf->Value(q[0], q[1]).Transformed(strsf);
-          const double d = std::fabs(gp_Vec(a, sp).Dot(nrm) / len);
-          if (!std::isfinite(d)) {
-            throw std::runtime_error("mesh: non-finite surface sample");
-          }
-          worst = std::max(worst, d);
-        }
-        deviation = std::max(deviation, worst);
-        if (worst > limit) bad.push_back(i);
+    if (bad.empty() || pass >= 6 || tri->NbTriangles() > 1500000 ||
+        !(split_any || sweep_strip(surf)) || !refine_interior(tri, trsf, surf, strsf, bad)) {
+      if (deviation > limit && std::getenv("DATUM_MESH_DEBUG")) {
+        std::fprintf(stderr, "[mesh-debug]   export residual %.6f at %d, type %s, %d triangles\n",
+                     deviation, pass, surf->DynamicType()->Name(), tri->NbTriangles());
       }
-      if (bad.empty() || pass >= 6 || tri->NbTriangles() > 1500000 ||
-          !sweep_strip(surf) || !refine_interior(tri, trsf, surf, strsf, bad)) {
-        if (deviation > limit && std::getenv("DATUM_MESH_DEBUG")) {
-          std::fprintf(stderr, "[mesh-debug]   export residual %.6f at %d, type %s, %d triangles\n",
-                       deviation, pass, surf->DynamicType()->Name(), tri->NbTriangles());
-        }
-        total = std::max(total, deviation);
-        break;
-      }
+      return deviation;
     }
   }
-  return total;
+}
+
+// `face_mesh_deviation` of the worst face of `shape`.
+static double export_mesh_deviation(const TopoDS_Shape& shape, double limit) {
+  double worst = 0.0;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    worst = std::max(worst, face_mesh_deviation(TopoDS::Face(ex.Current()), limit));
+  }
+  return worst;
+}
+
+// What BRepMesh is asked for when a mesh has to lie within `deflection` mm of the surface:
+// 0.5 rad, and its surface control on for every surface kind.
+IMeshTools_Parameters mesh_parameters(double deflection, bool parallel) {
+  IMeshTools_Parameters params;
+  params.Deflection = deflection;
+  params.Angle = 0.5;
+  params.DeflectionInterior = deflection;
+  params.AngleInterior = 0.5;
+  params.Relative = Standard_False;
+  params.InParallel = parallel;
+  params.ControlSurfaceDeflection = Standard_True;
+  params.EnableControlSurfaceDeflectionAllSurfaces = Standard_True;
+  return params;
 }
 
 // Mesh `shape` IN PLACE for an exported mesh (STL, 3MF): every face's triangulation within
@@ -15050,20 +15070,12 @@ static double export_mesh_deviation(const TopoDS_Shape& shape, double limit) {
 // over the bound has every face interior meshed finer (then the boundary edges too) and the
 // whole shape meshed again, a fixed number of times — deterministic. Returns the measured
 // deviation; a bound it cannot reach is an error, never a coarser mesh. `parallel` spreads the
-// faces over OCCT's threads: the same mesh (tests/viewer.rs), for a shape nobody else meshes.
+// faces over OCCT's threads: the same mesh, for a shape nobody else meshes.
 double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parallel) {
   if (!std::isfinite(deflection) || deflection <= 0.0) {
     throw std::runtime_error("mesh: linear deflection must be positive and finite");
   }
-  IMeshTools_Parameters params;
-  params.Deflection = deflection;
-  params.Angle = 0.5;
-  params.DeflectionInterior = deflection;
-  params.AngleInterior = 0.5;
-  params.Relative = Standard_False;
-  params.InParallel = parallel;
-  params.ControlSurfaceDeflection = Standard_True;
-  params.EnableControlSurfaceDeflectionAllSurfaces = Standard_True;
+  IMeshTools_Parameters params = mesh_parameters(deflection, parallel);
   double deviation = 0.0;
   for (int round = 0; round < 8; ++round) {
     BRepMesh_IncrementalMesh mesher(shape, params);

@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::serve::build::{Built, Finished, Outcome};
+use crate::serve::panel::PanelState;
+use crate::serve::parcel::Parcel;
 use crate::serve::session::{Cmd, Ended, Session};
 use crate::serve::sources::{Folder, Source};
 use crate::serve::workdir::Workdir;
@@ -90,7 +92,7 @@ async fn a_result_that_comes_after_a_newer_request_is_dropped() {
     let (opened, _) = tokio::sync::oneshot::channel();
     session.handle(Cmd::Open {
         design: bench.path("design.datum"),
-        panel: None,
+        panel: Box::new(PanelState::of_design()),
         reply: opened,
     });
     for _ in 0..2 {
@@ -103,7 +105,10 @@ async fn a_result_that_comes_after_a_newer_request_is_dropped() {
             finished: Finished {
                 outcome: Outcome::Done(Box::new(Built {
                     scene: std::sync::Arc::new(scene("late")),
-                    frame: Default::default(),
+                    parcel: std::sync::Arc::new(Parcel {
+                        word: Default::default(),
+                        chunks: vec![],
+                    }),
                     summary: Summary::default(),
                     seconds: 0.0,
                     dir: std::sync::Arc::new(files.generation(generation).unwrap()),

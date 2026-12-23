@@ -1,52 +1,105 @@
-//! The parameter panel: which parameters the shown part function has, the user's pins, and
-//! what both come to.
+//! The parameter panel: which numbers of the design, or of one part function, the user can try,
+//! the values they hold ("pins"), and what both come to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use datum_core::configure::{display_unit, parse_value, render_value, ArgModel, ArgRow};
+use datum_core::diag::SourceMap;
+use datum_core::span::Span;
+use datum_core::tune::{self, TuneRow};
 use datum_core::units::Quantity;
-use datum_view_proto::{ParamRow, Params, ParamsOf};
+use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf, SourceRef};
 use tokio::sync::{oneshot, Mutex};
 
-use super::handle::Panel;
+use super::handle::{NotTaken, Panel};
 use crate::configure;
+use crate::display::source::Places;
 
 /// Pins as typed.
 pub(super) type Pins = BTreeMap<String, String>;
 
+/// Whose numbers they are.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Of {
+    /// The design as `fn main` builds it.
+    Design,
+    /// One part function, shown alone.
+    Function {
+        /// `part` or `alias::part`.
+        name: String,
+        /// The wrapper Save writes.
+        output: PathBuf,
+    },
+}
+
+/// One number that can be tried.
+struct Row {
+    /// Its key is its name in the panel, and what the build takes a value for it under.
+    tune: TuneRow,
+    /// The heading, and its name there. The arguments of a single function have none.
+    group: Option<(String, String)>,
+    /// The expression that sets it.
+    source: Option<SourceRef>,
+    /// What the source alone sets it to.
+    own: Option<Quantity>,
+}
+
 pub(super) struct PanelState {
-    /// `part` or `alias::part`.
-    pub function: String,
-    output: PathBuf,
-    model: ArgModel,
+    pub of: Of,
+    /// As the source had them for the build on screen; empty before there is one of a design.
+    rows: Vec<Row>,
     /// The pins every build uses.
     pins: Pins,
     /// The last change when it was refused: what was typed, and why not, by name.
     refused: Option<(Pins, BTreeMap<String, String>)>,
     /// Every parameter's value in the build on screen.
     values: BTreeMap<String, Quantity>,
+    /// The pins the agent has in a message.
+    received: BTreeSet<String>,
+    /// Those it had when it called `show`. They are no pins any more, and nobody has told it yet
+    /// which of them the source has.
+    given: Vec<ParamChange>,
+    /// The rows are from before that `show`.
+    unread: bool,
     /// What an earlier wrapper held and could not be taken over.
     pub lost: Option<String>,
 }
 
-/// The part function as the source has it at one moment.
+/// The rows as the source has them at one moment, and what they come to.
 pub(super) struct Reading {
-    model: ArgModel,
+    rows: Vec<Row>,
     values: BTreeMap<String, Quantity>,
+    /// The pins there is a parameter for.
+    pub pins: Pins,
 }
 
 /// What a build needs to read the panel again and to pass on.
 #[derive(Clone)]
 pub(super) struct PanelJob {
     pub design: PathBuf,
-    pub function: String,
-    pub output: PathBuf,
-    pins: Pins,
+    pub of: Of,
+    pub pins: Pins,
 }
 
 impl PanelState {
+    /// The panel of a whole design. Nothing is read here, or opening it would take longer: the
+    /// first build brings the rows.
+    pub fn of_design() -> Self {
+        PanelState {
+            of: Of::Design,
+            rows: Vec::new(),
+            pins: Pins::new(),
+            refused: None,
+            values: BTreeMap::new(),
+            received: BTreeSet::new(),
+            given: Vec::new(),
+            unread: true,
+            lost: None,
+        }
+    }
+
     /// Find the function and check the pins. `Err`: the report `datum configure` prints.
     pub async fn open(compiler: &Compiler, design: &Path, panel: Panel) -> Result<Self, String> {
         let design = design.to_path_buf();
@@ -57,29 +110,45 @@ impl PanelState {
                 configure::earlier(&panel.output, &target.model).map_err(|e| e.to_string())?;
             let mut pins = adopt(&target.model, &earlier.pins);
             pins.extend(panel.pins);
-            check(&target.model, &pins).map_err(|errors| {
+            for name in pins.keys() {
+                if !target.model.rows.iter().any(|row| row.name == *name) {
+                    let of = &target.model.fn_name;
+                    return Err(format!(
+                        "[E0477] `{name}` is not a tunable argument of `{of}`"
+                    ));
+                }
+            }
+            let reading = Reading::of_function(&design, &target, &pins);
+            quantities(&reading.rows, &pins).map_err(|errors| {
                 let all: Vec<String> = errors.into_values().collect();
                 format!("[E0477] {}", all.join("; "))
             })?;
             Ok(PanelState {
-                function: target.model.callee.clone(),
+                of: Of::Function {
+                    name: target.model.callee.clone(),
+                    output: panel.output.clone(),
+                },
                 lost: earlier.lost(&panel.output, &target),
-                output: panel.output,
-                values: evaluate(&target, &pins),
-                model: target.model,
-                pins,
-                refused: None,
+                values: reading.values,
+                pins: without_effect(&reading.rows, pins),
+                rows: reading.rows,
+                ..Self::of_design()
             })
         };
         compiler.run(open).await?
     }
 
     /// Replace the pins. Refused as a whole when one is wrong: the old ones stay in force and
-    /// the rows show what was typed and why not.
-    pub fn set(&mut self, pins: Pins) -> Result<(), String> {
-        match check(&self.model, &pins) {
-            Ok(()) => {
-                self.pins = pins;
+    /// the rows show what was typed and why not. Pins the source has no parameter for are left
+    /// out: the page that sent them has not heard yet that it is gone.
+    pub fn set(&mut self, mut pins: Pins) -> Result<(), String> {
+        pins.retain(|name, _| self.row(name).is_some());
+        match quantities(&self.rows, &pins) {
+            Ok(_) => {
+                let pins = without_effect(&self.rows, pins);
+                let old = std::mem::replace(&mut self.pins, pins);
+                let same = |name: &String| self.pins.get(name) == old.get(name);
+                self.received.retain(same);
                 self.refused = None;
                 Ok(())
             }
@@ -91,133 +160,331 @@ impl PanelState {
         }
     }
 
+    /// Whether there is anything to try.
+    pub fn is_empty(&self) -> bool {
+        self.of == Of::Design && self.rows.is_empty()
+    }
+
+    fn row(&self, key: &str) -> Option<&Row> {
+        self.rows.iter().find(|row| row.tune.key == key)
+    }
+
+    /// Those in force.
+    pub fn pins(&self) -> &Pins {
+        &self.pins
+    }
+
     /// For the next build.
     pub fn job(&self, design: &Path) -> PanelJob {
         PanelJob {
             design: design.to_path_buf(),
-            function: self.function.clone(),
-            output: self.output.clone(),
+            of: self.of.clone(),
             pins: self.pins.clone(),
         }
     }
 
-    /// A build with this reading is on screen now. Pins of parameters the source no longer
-    /// has are dropped and returned.
+    /// A build with this reading is on screen now. Pins the source has itself since then go
+    /// quietly. Those of parameters it no longer has are dropped and returned.
     pub fn built(&mut self, reading: Reading) -> Vec<String> {
-        self.model = reading.model;
+        self.unread = false;
+        let before = std::mem::replace(&mut self.rows, reading.rows);
         self.values = reading.values;
-        let gone: Vec<String> = self
-            .pins
-            .iter()
-            .filter(|(name, value)| configure::parse_pin(&self.model, name, value).is_err())
+        let gone: Vec<String> = (self.pins.iter())
+            .filter(|(name, value)| self.row(name).is_none_or(|row| row.parse(value).is_err()))
             .map(|(name, _)| name.clone())
             .collect();
         self.pins.retain(|name, _| !gone.contains(name));
+        self.pins = without_effect(&self.rows, std::mem::take(&mut self.pins));
+        // A formula that gives the value since the last edit has it too. But it follows the other
+        // pins, so only when all of them are like that is the picture the same without them.
+        let gives = |rows: &[Row], name: &String, value: &String| {
+            let row = rows.iter().find(|row| row.tune.key == *name);
+            row.is_some_and(|row| row.comes_to(value))
+        };
+        let new = |(name, value)| gives(&self.rows, name, value) && !gives(&before, name, value);
+        if self.pins.iter().all(new) {
+            self.pins.clear();
+        }
+        self.received.retain(|name| self.pins.contains_key(name));
         gone
+    }
+
+    /// The agent has got these values, or its client has thrown the answer away that held them.
+    pub fn received(&mut self, changes: &[ParamChange], arrived: bool) {
+        for change in changes {
+            if !arrived {
+                self.received.remove(&change.name);
+            } else if self.pins.get(&change.name) == Some(&change.to) {
+                self.received.insert(change.name.clone());
+            }
+        }
+    }
+
+    /// The agent shows its source: from here on that is the truth about the values it has got.
+    pub fn agent_shows(&mut self) {
+        self.unread = true;
+        for name in std::mem::take(&mut self.received) {
+            let Some(value) = self.pins.remove(&name) else {
+                continue;
+            };
+            self.given.retain(|change| change.name != name);
+            let row = self.rows.iter().find(|row| row.tune.key == name);
+            self.given.extend(row.map(|row| row.change(&value)));
+        }
+    }
+
+    /// The values the agent had got before it called `show` that the source on screen has not.
+    /// Said once.
+    pub fn not_taken(&mut self) -> Vec<NotTaken> {
+        if self.unread {
+            return Vec::new();
+        }
+        let given = std::mem::take(&mut self.given);
+        let has = |change: &ParamChange| {
+            let row = self.row(&change.name);
+            row.is_some_and(|row| row.comes_to(&change.to))
+        };
+        let missing = given.into_iter().filter(|change| !has(change));
+        missing
+            .map(|change| {
+                let row = self.row(&change.name);
+                NotTaken {
+                    gone: row.is_none(),
+                    has: row.and_then(|row| Some(row.spelled(row.own.as_ref()?))),
+                    source: row.and_then(|row| row.source.clone()),
+                    name: change.name,
+                    wanted: change.to,
+                }
+            })
+            .collect()
+    }
+
+    /// What `pins` change, as far as the rows are known.
+    pub fn changes(&self, pins: &Pins) -> Vec<ParamChange> {
+        changes(&self.rows, pins)
     }
 
     /// Why the pins on screen cannot be saved.
     pub fn unsaveable(&self) -> Option<String> {
+        if self.of == Of::Design {
+            let why = "only the values of a single part function can be saved into a file";
+            return Some(why.to_string());
+        }
         let (_, errors) = self.refused.as_ref()?;
         Some(errors.values().cloned().collect::<Vec<_>>().join("; "))
     }
 
-    /// The panel as the tabs show it.
-    pub fn wire(&self) -> Params {
+    /// The panel as a tab shows it of which `heard` changes were taken; `None` for a design
+    /// without parameters.
+    pub fn wire(&self, heard: u64) -> Option<Params> {
+        if self.is_empty() {
+            return None;
+        }
         let none = BTreeMap::new();
         let (pins, errors) = match &self.refused {
             Some((typed, errors)) => (typed, errors),
             None => (&self.pins, &none),
         };
-        Params {
-            of: ParamsOf::Function {
-                function: self.function.clone(),
-                output: self.output.display().to_string(),
+        let rows = self.rows.iter().map(|row| {
+            let value = self.values.get(&row.tune.key).or(row.own.as_ref());
+            let [value, own] = [value, row.own.as_ref()].map(|q| q.map(|q| row.number(q)));
+            ParamRow {
+                name: row.tune.key.clone(),
+                group: row.group.clone(),
+                source: row.source.clone(),
+                doc: row.tune.arg.description.clone(),
+                dimension: row.tune.arg.dim.type_name().into_owned(),
+                unit: display_unit(row.tune.arg.dim).spelling.to_string(),
+                value,
+                own,
+                pin: pins.get(&row.tune.key).cloned(),
+                formula: row.tune.arg.formula.clone(),
+                range: range(own, value),
+                error: errors.get(&row.tune.key).cloned(),
+            }
+        });
+        Some(Params {
+            of: match &self.of {
+                Of::Design => ParamsOf::Design,
+                Of::Function { name, output } => ParamsOf::Function {
+                    function: name.clone(),
+                    output: output.display().to_string(),
+                },
             },
-            rows: self
-                .model
-                .rows
-                .iter()
-                .map(|row| {
-                    let unit = display_unit(row.dim);
-                    // Without the noise of the conversion (90.00000000000001°).
-                    let shown = |q: &Quantity| (unit.from_canonical(q.value) * 1e9).round() / 1e9;
-                    let value = self.values.get(&row.name).or(row.default.as_ref());
-                    ParamRow {
-                        name: row.name.clone(),
-                        group: None,
-                        source: None,
-                        doc: row.description.clone(),
-                        dimension: row.dim.type_name().into_owned(),
-                        unit: unit.spelling.to_string(),
-                        value: value.map(shown),
-                        pin: pins.get(&row.name).cloned(),
-                        formula: row.formula.clone(),
-                        range: range(row.default.as_ref().map(shown), value.map(shown)),
-                        error: errors.get(&row.name).cloned(),
-                    }
-                })
-                .collect(),
+            rows: rows.collect(),
+            heard,
+        })
+    }
+}
+
+impl Row {
+    fn parse(&self, value: &str) -> Result<Quantity, String> {
+        self.tune.parse(value)
+    }
+
+    /// In the unit it is shown in, without the noise of the conversion (90.00000000000001°).
+    fn number(&self, q: &Quantity) -> f64 {
+        (display_unit(self.tune.arg.dim).from_canonical(q.value) * 1e9).round() / 1e9
+    }
+
+    fn spelled(&self, q: &Quantity) -> String {
+        format!(
+            "{}{}",
+            self.number(q),
+            display_unit(self.tune.arg.dim).spelling
+        )
+    }
+
+    /// Whether the source alone gives this value, whatever it writes there.
+    fn comes_to(&self, value: &str) -> bool {
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs());
+        match (&self.own, self.parse(value)) {
+            (Some(own), Ok(q)) => same(own.value, q.value),
+            _ => false,
+        }
+    }
+
+    fn change(&self, to: &str) -> ParamChange {
+        ParamChange {
+            name: self.tune.key.clone(),
+            source: self.source.clone(),
+            from: self.own.as_ref().map(|q| self.spelled(q)),
+            to: to.to_string(),
+            formula: self.tune.arg.formula.clone(),
         }
     }
 }
 
+impl Reading {
+    /// The whole design. `None` when it cannot be read: then the build fails on the same source
+    /// and says why.
+    fn of_design(design: &Path, pins: &Pins) -> Option<Self> {
+        let loaded = datum_core::module::load(design);
+        if loaded.has_errors() {
+            return None;
+        }
+        let model = tune::discover(&loaded);
+        let own = tune::resolve(&loaded, &model, &BTreeMap::new());
+        let name = design.display().to_string();
+        let sources = SourceMap::new(name, loaded.source.clone(), loaded.files.clone());
+        let mut places = Places::new(&sources, design);
+        let rows = model.rows.iter().map(|row| Row {
+            tune: row.clone(),
+            group: Some((row.group.clone(), row.arg.name.clone())),
+            source: places.at(row.at),
+            own: own.get(&row.key).copied(),
+        });
+        let rows: Vec<Row> = rows.collect();
+        let resolve = |pins: &_| tune::resolve(&loaded, &model, pins);
+        Some(Self::with(rows, own, pins, resolve))
+    }
+
+    /// One part function.
+    fn of_function(design: &Path, target: &configure::Target, pins: &Pins) -> Self {
+        let evaluate = |pins: &_| {
+            datum_core::eval::evaluate_for_configure_calibrated(
+                &target.program,
+                &target.symbol,
+                pins,
+                &target.calibration,
+            )
+            .resolved_args
+        };
+        let own = evaluate(&BTreeMap::new());
+        let mut places = Places::new(&target.sources, design);
+        let rows = target.model.rows.iter().map(|row| {
+            let at = row.set_at.or(row.declared_at).unwrap_or(Span::new(0, 0));
+            Row {
+                tune: TuneRow {
+                    key: row.name.clone(),
+                    group: String::new(),
+                    arg: row.clone(),
+                    at,
+                },
+                group: None,
+                source: places.at(at),
+                own: own.get(&row.name).copied().or(row.default),
+            }
+        });
+        let rows = rows.collect();
+        Self::with(rows, own, pins, evaluate)
+    }
+
+    fn with(
+        rows: Vec<Row>,
+        own: BTreeMap<String, Quantity>,
+        pins: &Pins,
+        resolve: impl Fn(&BTreeMap<String, Quantity>) -> BTreeMap<String, Quantity>,
+    ) -> Self {
+        let mut pins = pins.clone();
+        let row = |name: &String| rows.iter().find(|row| row.tune.key == *name);
+        pins.retain(|name, value| row(name).is_some_and(|row| row.parse(value).is_ok()));
+        let values = match quantities(&rows, &pins) {
+            Ok(pins) if !pins.is_empty() => resolve(&pins),
+            _ => own,
+        };
+        Reading { rows, values, pins }
+    }
+
+    /// What its pins change.
+    pub fn changes(&self) -> Vec<ParamChange> {
+        changes(&self.rows, &self.pins)
+    }
+}
+
 impl PanelJob {
-    /// The function as the source has it now. `None` when it cannot be read: then the build
-    /// fails on the same source and says why.
-    pub async fn read(&self, compiler: &Compiler) -> Option<(Reading, Vec<(String, String)>)> {
+    /// The source as it is now.
+    pub async fn read(&self, compiler: &Compiler) -> Option<Reading> {
         let job = self.clone();
-        let read = move || {
-            let target = configure::load(&job.design, Some(&job.function), &job.output).ok()?;
-            let usable: Pins = job
-                .pins
-                .into_iter()
-                .filter(|(name, value)| configure::parse_pin(&target.model, name, value).is_ok())
-                .collect();
-            let reading = Reading {
-                values: evaluate(&target, &usable),
-                model: target.model,
-            };
-            Some((reading, usable.into_iter().collect()))
+        let read = move || match &job.of {
+            Of::Design => Reading::of_design(&job.design, &job.pins),
+            Of::Function { name, output } => {
+                let target = configure::load(&job.design, Some(name), output).ok()?;
+                Some(Reading::of_function(&job.design, &target, &job.pins))
+            }
         };
         compiler.run(read).await.ok().flatten()
     }
 
-    /// The pins as they are, when the source could not be read.
-    pub fn pins(&self) -> Vec<(String, String)> {
-        self.pins.clone().into_iter().collect()
-    }
-
     /// Write the wrapper as `datum configure --headless` does for these pins.
     pub async fn save(self, compiler: &Compiler) -> Result<PathBuf, String> {
+        let Of::Function { name, output } = self.of else {
+            return Err("a whole design has no wrapper".to_string());
+        };
         let save = move || {
-            let target = configure::load(&self.design, Some(&self.function), &self.output)
+            let target =
+                configure::load(&self.design, Some(&name), &output).map_err(|fail| plain(&fail))?;
+            let mut pins = BTreeMap::new();
+            for (name, value) in &self.pins {
+                let q = configure::parse_pin(&target.model, name, value)?;
+                pins.insert(name.clone(), q);
+            }
+            configure::replaceable(&output, &target).map_err(|e| e.to_string())?;
+            configure::write_wrapper(&self.design, &output, &target, &pins)
                 .map_err(|fail| plain(&fail))?;
-            let pins = quantities(&target.model, &self.pins)
-                .map_err(|errors| errors.into_values().collect::<Vec<_>>().join("; "))?;
-            configure::replaceable(&self.output, &target).map_err(|e| e.to_string())?;
-            configure::write_wrapper(&self.design, &self.output, &target, &pins)
-                .map_err(|fail| plain(&fail))?;
-            Ok(self.output)
+            Ok(output)
         };
         compiler.run(save).await?
     }
 }
 
-/// The values of all pins, or what is wrong with each bad one.
+/// The values of all pins, or what is wrong with each bad one. Every one has a row.
 fn quantities(
-    model: &ArgModel,
+    rows: &[Row],
     pins: &Pins,
 ) -> Result<BTreeMap<String, Quantity>, BTreeMap<String, String>> {
     let mut good = BTreeMap::new();
     let mut bad = BTreeMap::new();
-    for (name, value) in pins {
-        match configure::parse_pin(model, name, value) {
+    for row in rows {
+        let Some(value) = pins.get(&row.tune.key) else {
+            continue;
+        };
+        match row.parse(value) {
             Ok(q) => {
-                good.insert(name.clone(), q);
+                good.insert(row.tune.key.clone(), q);
             }
             Err(why) => {
-                bad.insert(name.clone(), why);
+                bad.insert(row.tune.key.clone(), why);
             }
         }
     }
@@ -228,19 +495,22 @@ fn quantities(
     }
 }
 
-fn check(model: &ArgModel, pins: &Pins) -> Result<(), BTreeMap<String, String>> {
-    quantities(model, pins).map(|_| ())
+/// `pins` without those the source has as they are. One that stands in the place of a formula
+/// stays also where both come to the same: the formula would follow the others.
+fn without_effect(rows: &[Row], mut pins: Pins) -> Pins {
+    let row = |name: &String| rows.iter().find(|row| row.tune.key == *name);
+    pins.retain(|name, value| {
+        !row(name).is_some_and(|row| row.tune.arg.formula.is_none() && row.comes_to(value))
+    });
+    pins
 }
 
-fn evaluate(target: &configure::Target, pins: &Pins) -> BTreeMap<String, Quantity> {
-    let pins = quantities(&target.model, pins).unwrap_or_default();
-    datum_core::eval::evaluate_for_configure_calibrated(
-        &target.program,
-        &target.symbol,
-        &pins,
-        &target.calibration,
-    )
-    .resolved_args
+/// What the pins change, in the order of the rows.
+fn changes(rows: &[Row], pins: &Pins) -> Vec<ParamChange> {
+    let pinned = rows
+        .iter()
+        .filter_map(|row| Some((row, pins.get(&row.tune.key)?)));
+    pinned.map(|(row, value)| row.change(value)).collect()
 }
 
 /// The pins of an earlier wrapper as the user would type them. A wrapper also holds the

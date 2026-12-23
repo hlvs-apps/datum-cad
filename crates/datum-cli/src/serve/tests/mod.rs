@@ -7,6 +7,7 @@ mod messages;
 mod params;
 mod queries;
 mod render;
+mod scenes;
 mod tabs;
 
 use std::collections::BTreeMap;

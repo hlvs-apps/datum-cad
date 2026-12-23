@@ -55,7 +55,8 @@ impl Messages {
                 message.text.len()
             ));
         }
-        if message.text.trim().is_empty() {
+        // The values from the parameter panel say all there is to say.
+        if message.text.trim().is_empty() && message.parameters.is_empty() {
             return Err("the text is empty".into());
         }
         let id = self.all.len() as u64 + 1;
@@ -141,6 +142,11 @@ impl Messages {
         entry.record.replies.push(text);
         entry.record.state = MessageState::Answered;
         Ok(entry.record.clone())
+    }
+
+    /// The id of the last one, 0 without any.
+    pub fn newest(&self) -> u64 {
+        self.all.len() as u64
     }
 
     pub fn all(&self) -> Vec<MessageRecord> {

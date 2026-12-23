@@ -8,8 +8,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use datum_view_proto::{
-    decode_scene, AgentLink, Answer, BuildState, BuildStatus, ClientMsg, Query, Scene, ServerMsg,
-    Surface, Target, PROTO_VERSION,
+    AgentLink, Answer, Arrived, Assembler, BuildState, BuildStatus, ClientMsg, Query, Scene,
+    ServerMsg, Surface, Target, PROTO_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -98,16 +98,23 @@ enum Got {
     Scene(Box<Scene>),
 }
 
-struct Tab(
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-);
+struct Tab {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    scenes: Assembler,
+}
 
 impl Tab {
     async fn connect(url: &str) -> Self {
         let url = format!("{}ws", url.replace("http", "ws"));
-        let mut tab = Tab(tokio_tungstenite::connect_async(url).await.unwrap().0);
+        let mut tab = Tab {
+            socket: tokio_tungstenite::connect_async(url).await.unwrap().0,
+            scenes: Assembler::default(),
+        };
         tab.say(ClientMsg::Hello {
             proto: PROTO_VERSION,
+            holds: vec![],
         })
         .await;
         tab
@@ -115,18 +122,19 @@ impl Tab {
 
     async fn say(&mut self, msg: ClientMsg) {
         let text = serde_json::to_string(&msg).unwrap();
-        self.0.send(Message::text(text)).await.unwrap();
+        self.socket.send(Message::text(text)).await.unwrap();
     }
 
-    /// The next frame.
+    /// The next message or scene.
     async fn next(&mut self) -> Got {
         let limit = Duration::from_secs(120);
         loop {
-            let next = tokio::time::timeout(limit, self.0.next()).await;
+            let next = tokio::time::timeout(limit, self.socket.next()).await;
             let text = match next.expect("nothing came").expect("hung up").unwrap() {
-                Message::Binary(bytes) => {
-                    return Got::Scene(Box::new(decode_scene(&bytes).unwrap()))
-                }
+                Message::Binary(bytes) => match self.scenes.take(bytes.to_vec()).unwrap() {
+                    Some(Arrived::Scene(scene)) => return Got::Scene(Box::new((*scene).clone())),
+                    _ => continue,
+                },
                 Message::Text(text) => text,
                 _ => continue,
             };
@@ -229,6 +237,45 @@ async fn a_part_is_tuned_in_the_viewer() {
         .unwrap();
     assert!(headless.status.success(), "{headless:?}");
     assert_eq!(saved, std::fs::read_to_string(&wrapper).unwrap());
+}
+
+// Value: protects=a drag against the real compiler and kernel ends at the value they let go at, with
+// every picture on the way true to a value that was sent; fails_when=an older build overtakes a newer
+// one or the last value is never built; why_new=live values wait for builds; seam=none;
+// no_claim=how many pictures there are on the way
+#[tokio::test]
+async fn a_drag_ends_at_the_last_value() {
+    let viewer = Viewer::start();
+    let mut tab = Tab::connect(&viewer.url).await;
+    let first = tab.scene().await.generation;
+    let widths = [21, 24, 27, 30, 33, 36];
+    for w in widths {
+        let pins = [("w".to_string(), format!("{w}mm"))].into();
+        let live = w != 36;
+        tab.say(ClientMsg::SetParams { pins, live }).await;
+    }
+    loop {
+        let scene = tab.scene().await;
+        let bore = scene.faces.iter().find_map(|f| match f.surface {
+            Surface::Cylinder {
+                radius,
+                internal: true,
+                ..
+            } => Some(2.0 * radius),
+            _ => None,
+        });
+        let w = 4.0 * bore.unwrap();
+        assert!(scene.generation > first);
+        assert!(
+            widths
+                .iter()
+                .any(|sent| (f64::from(*sent) - w).abs() < 1e-6),
+            "{w}"
+        );
+        if (w - 36.0).abs() < 1e-6 {
+            break;
+        }
+    }
 }
 
 /// `--bind` on a port that something else has.

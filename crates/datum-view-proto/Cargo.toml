@@ -6,6 +6,17 @@ license.workspace = true
 repository.workspace = true
 description = "The wire contract between the datum viewer (wasm) and the datum viewer server."
 
+[features]
+# Making scenes, which a browser only reads: zstd (C) packs, SHA-256 names the chunks.
+pack = ["dep:sha2", "dep:zstd"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# Unpacks in the browser: Rust alone, about 70 KB of the viewer's module.
+ruzstd = { version = "0.9", default-features = false }
+sha2 = { version = "0.10", optional = true }
+zstd = { version = "0.13", default-features = false, optional = true }
+
+[dev-dependencies]
+datum-view-proto = { path = ".", features = ["pack"] }

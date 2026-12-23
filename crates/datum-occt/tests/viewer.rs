@@ -3,12 +3,77 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::geom::display::{
-    DisplayMesh, EdgeCurve, FaceSurface, IdColored, PointRule, RenderView, SubShape,
+    DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface, IdColored, PlacedMesh, PointRule, RenderView,
+    SubShape,
 };
-use datum_core::geom::{GeometryBackend, Handle, ProfileAxis};
+use datum_core::geom::{GeometryBackend, GeometryResult, Handle, ProfileAxis};
 use datum_occt::OcctBackend;
 
 type V3 = [f64; 3];
+
+/// A mesh where its body stands, as the browser puts it there.
+fn in_place(m: &PlacedMesh) -> DisplayMesh {
+    let mut out = DisplayMesh::clone(&m.mesh);
+    let at = &m.at;
+    let (point, turn) = (
+        |p: &mut V3| *p = at.apply(*p),
+        |d: &mut V3| *d = at.apply_dir(*d),
+    );
+    let drawn = |p: &mut [f32; 3]| *p = at.apply(p.map(f64::from)).map(|v| v as f32);
+    out.positions.iter_mut().for_each(drawn);
+    for n in &mut out.normals {
+        *n = at.apply_dir(n.map(f64::from)).map(|v| v as f32);
+    }
+    for (f, b) in out.faces.iter_mut().zip(&m.boxes) {
+        (f.bbox_min, f.bbox_max) = (b.min, b.max);
+        point(&mut f.centroid);
+        match &mut f.surface {
+            FaceSurface::Plane {
+                origin,
+                normal: axis,
+            }
+            | FaceSurface::Cylinder { origin, axis, .. }
+            | FaceSurface::Cone { origin, axis, .. }
+            | FaceSurface::Torus {
+                center: origin,
+                axis,
+                ..
+            } => {
+                point(origin);
+                turn(axis);
+            }
+            FaceSurface::Sphere { center, .. } => point(center),
+            FaceSurface::Other { .. } => {}
+        }
+    }
+    for e in &mut out.edges {
+        e.points.iter_mut().for_each(drawn);
+        match &mut e.curve {
+            EdgeCurve::Line { direction } => turn(direction),
+            EdgeCurve::Circle { center, axis, .. } => {
+                point(center);
+                turn(axis);
+            }
+            // The kernel tells no ends of an edge that is a point.
+            EdgeCurve::Other { kind } if kind == "point" => continue,
+            EdgeCurve::Other { .. } => {}
+        }
+        e.ends.iter_mut().for_each(point);
+    }
+    out
+}
+
+trait Mesher {
+    fn display_mesh(&mut self, h: Handle, deflection: f64) -> GeometryResult<DisplayMesh>;
+}
+
+impl Mesher for OcctBackend {
+    /// The mesh of one body where it stands.
+    fn display_mesh(&mut self, h: Handle, deflection: f64) -> GeometryResult<DisplayMesh> {
+        let made = self.display_meshes(&[h], &|_| deflection).remove(0)?;
+        Ok(in_place(&made))
+    }
+}
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -28,6 +93,14 @@ fn len(a: V3) -> f64 {
 }
 fn close(a: V3, b: V3, tol: f64) -> bool {
     len(sub(a, b)) <= tol
+}
+
+/// A vertex or normal of a mesh, which is in single precision.
+fn wide(p: [f32; 3]) -> V3 {
+    p.map(f64::from)
+}
+fn line(e: &DisplayEdge) -> Vec<V3> {
+    e.points.iter().map(|p| wide(*p)).collect()
 }
 
 fn fixture(name: &str) -> std::path::PathBuf {
@@ -51,9 +124,16 @@ fn torus(b: &mut OcctBackend) -> Handle {
 }
 
 fn threaded(b: &mut OcctBackend) -> Handle {
-    let src = "fn main() { process fdm; emit t(); }\n\
-               fn t() -> Solid { return printed_thread(8mm, 1.25mm, 10mm); }\n";
-    let design = datum_core::pipeline::compile(src);
+    lowered(b, "printed_thread(8mm, 1.25mm, 10mm)")
+}
+
+/// The solid a source expression describes.
+fn lowered(b: &mut OcctBackend, solid: &str) -> Handle {
+    let src = format!(
+        "fn main() {{ process fdm; emit t(); }}\n\
+         fn t() -> Solid {{ return {solid}; }}\n"
+    );
+    let design = datum_core::pipeline::compile(&src);
     assert!(design.accepted(), "{:?}", design.diagnostics);
     datum_core::geom::lower(design.design.as_ref().expect("a design"), b).expect("lowers")
 }
@@ -131,18 +211,18 @@ fn check(name: &str, b: &mut OcctBackend, h: Handle, m: &DisplayMesh, deflection
     let mut meshed = vec![0.0; m.faces.len()];
     let mut volume = 0.0;
     for (t, &f) in m.tris.iter().zip(&m.tri_face) {
-        let p = t.map(|v| m.positions[v as usize]);
+        let p = t.map(|v| wide(m.positions[v as usize]));
         let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
         meshed[f as usize] += 0.5 * len(n);
         volume += dot(p[0], cross(p[1], p[2])) / 6.0;
         for v in t {
             let was = owner[*v as usize].replace(f);
             assert!(was.is_none_or(|w| w == f), "{name}: faces share a vertex");
-            let normal = m.normals[*v as usize];
-            assert!((len(normal) - 1.0).abs() < 1e-9, "{name}: {normal:?}");
+            let normal = wide(m.normals[*v as usize]);
+            assert!((len(normal) - 1.0).abs() < 1e-6, "{name}: {normal:?}");
             assert!(
                 dot(normal, n) > 0.0,
-                "{name}: face {f} has a normal inwards"
+                "{name}: face {f} has a normal inwards: {normal:?} on {p:?}"
             );
         }
     }
@@ -160,15 +240,15 @@ fn check(name: &str, b: &mut OcctBackend, h: Handle, m: &DisplayMesh, deflection
     );
 
     // An edge's line runs through vertices of every face it bounds.
-    let mut corners: Vec<BTreeSet<[u64; 3]>> = vec![BTreeSet::new(); m.faces.len()];
+    let mut corners: Vec<BTreeSet<[u32; 3]>> = vec![BTreeSet::new(); m.faces.len()];
     for (p, f) in m.positions.iter().zip(&owner) {
-        corners[f.expect("used") as usize].insert(p.map(f64::to_bits));
+        corners[f.expect("used") as usize].insert(p.map(f32::to_bits));
     }
     for (k, e) in m.edges.iter().enumerate() {
         for f in &e.faces {
             for p in &e.points {
                 assert!(
-                    corners[*f as usize].contains(&p.map(f64::to_bits)),
+                    corners[*f as usize].contains(&p.map(f32::to_bits)),
                     "{name}: edge {k} leaves the mesh of face {f} at {p:?}"
                 );
             }
@@ -177,9 +257,11 @@ fn check(name: &str, b: &mut OcctBackend, h: Handle, m: &DisplayMesh, deflection
             assert_eq!(e.faces.len(), 1, "{name}: edge {k} is not drawn");
             continue;
         }
-        let drawn: f64 = e.points.windows(2).map(|w| len(sub(w[1], w[0]))).sum();
+        let drawn: f64 = (line(e).windows(2)).map(|w| len(sub(w[1], w[0]))).sum();
+        // Of the single precision, some 100 mm from the origin.
+        let rounding = 1e-5 * e.points.len() as f64;
         assert!(
-            drawn <= e.length * (1.0 + 1e-9) && drawn > 0.95 * e.length - deflection,
+            drawn <= e.length + rounding && drawn > 0.95 * e.length - deflection,
             "{name}: edge {k} is {} mm, its line {drawn}",
             e.length
         );
@@ -359,7 +441,21 @@ fn a_display_mesh_is_the_same_in_another_process() {
         println!("{line}");
         return;
     }
-    let out = std::process::Command::new(std::env::current_exe().expect("this test"))
+    let test = std::env::current_exe().expect("this test");
+    // On a single processor, where the system can do that: the threads are as many.
+    let allowed = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let one = (allowed.lines())
+        .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
+        .and_then(|l| l.trim().split([',', '-']).next());
+    let mut child = match one {
+        Some(cpu) => {
+            let mut pinned = std::process::Command::new("taskset");
+            pinned.args(["-c", cpu]).arg(&test);
+            pinned
+        }
+        None => std::process::Command::new(&test),
+    };
+    let out = child
         .args([
             "--exact",
             "--nocapture",
@@ -373,29 +469,375 @@ fn a_display_mesh_is_the_same_in_another_process() {
 }
 
 /// Meshed side by side, each shape has the mesh it has alone, and the one that fails fails
-/// alone. A fine mesh on several threads is the one an export makes on one.
+/// alone.
 #[test]
 fn many_threads_make_the_same_meshes() {
     let mut b = OcctBackend::new();
     let shapes = shapes(&mut b);
-    let mut asked: Vec<(Handle, f64)> = shapes.iter().map(|(_, h)| (*h, 0.02)).collect();
-    asked.insert(3, (Handle(9999), 0.02));
-    let mut together = b.display_meshes(&asked);
+    let mut asked: Vec<Handle> = shapes.iter().map(|(_, h)| *h).collect();
+    asked.insert(3, Handle(9999));
+    let mut together = b.display_meshes(&asked, &|_| 0.02);
     assert!(together.remove(3).is_err());
     for ((name, h), mesh) in shapes.into_iter().zip(together) {
-        let mesh = mesh.expect(name);
+        let mesh = in_place(&mesh.expect(name));
         assert_eq!(mesh, b.display_mesh(h, 0.02).expect(name), "{name}");
-        if name.starts_with("the plate") {
-            continue; // placing a copy rounds its points differently
+    }
+}
+
+/// A backend that keeps its display meshes in `dir`.
+fn keeping(dir: &std::path::Path) -> OcctBackend {
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(Some(dir.to_path_buf()));
+    // Nothing but display meshes.
+    b.set_geom_cache_min_build(std::time::Duration::MAX);
+    b
+}
+
+/// The files of a cache in `dir`, by name.
+fn entries(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let own = dir.join(datum_occt::GEOM_CACHE_ENTRY_DIR);
+    let mut files: Vec<_> = (std::fs::read_dir(own).expect("a cache"))
+        .map(|e| e.expect("entry").path())
+        .collect();
+    files.sort();
+    files
+}
+
+fn meshes(b: &mut OcctBackend, of: &[(&'static str, Handle)]) -> Vec<PlacedMesh> {
+    let bodies: Vec<Handle> = of.iter().map(|(_, h)| *h).collect();
+    let made = b.display_meshes(&bodies, &|_| 0.05);
+    (made.into_iter().zip(of))
+        .map(|(m, (name, _))| m.expect(name))
+        .collect()
+}
+
+// Value: protects=a kept mesh is the mesh made anew, whatever is in the cache; fails_when=a field
+// is lost or rounded on the way to disk, a damaged entry or one under a wrong name is served, or
+// nothing is kept at all; why_new=display meshes were never kept; seam=display_meshes;
+// no_claim=an entry forged with its key and checksum.
+#[test]
+fn a_kept_display_mesh_is_the_one_made_anew() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut plain = OcctBackend::new();
+    plain.set_geom_cache_dir(None);
+    let of = shapes(&mut plain);
+    let want = meshes(&mut plain, &of);
+    assert_eq!(meshes(&mut plain, &of), want);
+    let anew = plain.display_mesh_stats();
+    assert_eq!((anew.kept, anew.made % 2), (0, 0), "{anew:?}");
+
+    let from_cache = |kept: bool, why: &str| {
+        let mut b = keeping(dir.path());
+        let of = shapes(&mut b);
+        assert_eq!(meshes(&mut b, &of), want, "{why}");
+        let stats = b.display_mesh_stats();
+        assert_eq!(
+            (stats.kept > 0, stats.made > 0),
+            (kept, !kept),
+            "{why}: {stats:?}"
+        );
+    };
+    from_cache(false, "an empty cache");
+    from_cache(true, "a full one");
+
+    // Every entry gets the bytes of its neighbour: sound, but another shape's.
+    let files = entries(dir.path());
+    assert!(files.len() > 8, "{}", files.len());
+    let whole: Vec<Vec<u8>> = files
+        .iter()
+        .map(|f| std::fs::read(f).expect("read"))
+        .collect();
+    for (file, other) in files.iter().zip(whole.iter().cycle().skip(1)) {
+        std::fs::write(file, other).expect("write");
+    }
+    from_cache(false, "entries of other shapes");
+    for file in &files {
+        let bytes = std::fs::read(file).expect("read");
+        std::fs::write(file, &bytes[..bytes.len() / 2]).expect("write");
+    }
+    from_cache(false, "entries cut short");
+    from_cache(true, "entries written again");
+}
+
+/// Every line between two triangles is there once in each direction: no gap, no overlap, and no
+/// corner of one face in the middle of another one's side.
+fn watertight(name: &str, m: &DisplayMesh) {
+    let mut lines: BTreeMap<[[u32; 3]; 2], i32> = BTreeMap::new();
+    for t in &m.tris {
+        // Without the sign of a zero.
+        let p = t.map(|v| m.positions[v as usize].map(|c| (c + 0.0).to_bits()));
+        for k in 0..3 {
+            let (a, b) = (p[k], p[(k + 1) % 3]);
+            assert_ne!(a, b, "{name}: a side without length");
+            let (line, way) = if a < b { ([a, b], 1) } else { ([b, a], -1) };
+            *lines.entry(line).or_default() += way;
         }
-        let exported = b.triangulate(h, 0.02).expect(name);
-        let points =
-            |of: &[V3]| -> BTreeSet<[u64; 3]> { of.iter().map(|p| p.map(f64::to_bits)).collect() };
+    }
+    let open = lines.values().filter(|n| **n != 0).count();
+    assert_eq!(open, 0, "{name}: open lines of {}", lines.len());
+}
+
+/// How far the middle and the middles of the sides of every `step`th triangle are from the face
+/// they stand for, at most.
+fn off_the_surface(b: &mut OcctBackend, h: Handle, m: &DisplayMesh, step: usize) -> f64 {
+    let mut worst: f64 = 0.0;
+    for (t, f) in m.tris.iter().zip(&m.tri_face).step_by(step) {
+        let p = t.map(|v| wide(m.positions[v as usize]));
+        let mid = |of: &[V3]| -> V3 {
+            std::array::from_fn(|i| of.iter().map(|q| q[i]).sum::<f64>() / of.len() as f64)
+        };
+        for at in [mid(&p), mid(&p[..2]), mid(&p[1..]), mid(&[p[0], p[2]])] {
+            let c = b.closest_points(SubShape::Face(h, *f), SubShape::Point(at));
+            worst = worst.max(c.expect("measured").distance);
+        }
+    }
+    worst
+}
+
+// Value: protects=every face lies within the tolerance it is asked for, and neighbours meet without
+// a gap; fails_when=a face is meshed with border points of its own, or what BRepMesh leaves over
+// the tolerance is not split (the pointed cone at 0.01 mm is then refused);
+// why_new=the display had the export's meshes; seam=viewer_faces.cpp mesh_face; no_claim=points of
+// a triangle other than its middle and the middles of its sides
+#[test]
+fn every_face_keeps_the_tolerance_and_meets_its_neighbours() {
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    for (name, h) in shapes(&mut b) {
+        let mut before = 0;
+        for deflection in [0.2, 0.05, 0.01] {
+            let m = b.display_mesh(h, deflection).expect(name);
+            let name = format!("{name} at {deflection}");
+            check(&name, &mut b, h, &m, deflection);
+            watertight(&name, &m);
+            let step = 1 + m.tris.len() / 150;
+            let off = off_the_surface(&mut b, h, &m, step);
+            assert!(off <= deflection, "{name}: {off} mm off");
+            assert!(m.tris.len() >= before, "{name}: coarser");
+            before = m.tris.len();
+        }
+    }
+}
+
+// Value: protects=an edited part is meshed only where it was edited, and has bit for bit the mesh
+// made from nothing, whichever faces of whichever parts were kept; fails_when=a face is known by
+// where it stands, a kept face is taken for another one, or a face's points on the border come
+// with it instead of from its edges (a gap); why_new=any change used to mesh the whole part again;
+// seam=viewer_faces.cpp local_face, OcctBackend::make_bodies; no_claim=a face whose own geometry
+// comes out of a boolean anew (it is made again, which is right as well)
+#[test]
+fn an_edited_part_keeps_the_meshes_of_its_other_faces() {
+    // A block with a threaded hole at (15, `y`), a bore of `d` mm and a rounded pin.
+    let part = |b: &mut OcctBackend, y: f64, d: f64| {
+        let block = b.box3(60.0, 40.0, 9.0).expect("block");
+        let hole = lowered(b, "printed_thread_hole(8mm, 1.25mm, 12mm)");
+        let hole = b.translate(hole, 15.0, y, -1.0).expect("placed");
+        let drill = b.cylinder(d, 12.0).expect("drill");
+        let drill = b.translate(drill, 45.0, 20.0, -1.0).expect("placed");
+        let block = b.cut(block, hole).expect("threaded");
+        b.cut(block, drill).expect("drilled")
+    };
+    let mesh = |b: &mut OcctBackend, y: f64, d: f64| {
+        let h = part(b, y, d);
+        let made = b.display_mesh_stats().faces_made;
+        let m = b.display_meshes(&[h], &|_| 0.05).remove(0).expect("mesh");
+        (m, b.display_mesh_stats().faces_made - made)
+    };
+    let anew = |y: f64, d: f64| {
+        let mut b = OcctBackend::new();
+        b.set_geom_cache_dir(None);
+        mesh(&mut b, y, d)
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Each time as another process would: nothing at hand but the cache.
+    let kept = |y: f64, d: f64| mesh(&mut keeping(dir.path()), y, d);
+    let (first, all) = kept(20.0, 8.0);
+    assert_eq!((&first, all), (&anew(20.0, 8.0).0, anew(20.0, 8.0).1));
+    let faces = first.mesh.faces.len() as u64;
+    assert!(all > 15 && all <= faces, "{all} of {faces}");
+    for (y, d, most, why) in [
+        // The wall of the bore, and top and bottom, which have its rims.
+        (20.0, 8.4, 3, "a wider bore"),
+        // The turns of the thread go along, but for those that top and bottom cut.
+        (20.3, 8.4, 25, "the threaded hole 0.3 mm further"),
+        (20.0, 8.0, 0, "back again"),
+    ] {
+        let (there, made) = kept(y, d);
+        let (want, _) = anew(y, d);
+        assert_eq!(there, want, "{why}");
+        assert!(made <= most, "{why}: {made} of {faces} faces made");
+        assert_eq!(made == 0, most == 0, "{why}");
+        watertight(why, &there.mesh);
+    }
+    // What other parts left behind changes nothing, and neither does losing half of it.
+    for file in entries(dir.path()).iter().step_by(2) {
+        std::fs::write(file, b"lost").expect("write");
+    }
+    assert_eq!(kept(20.3, 8.0).0, anew(20.3, 8.0).0);
+}
+
+/// Every fact of `a` is that of `b`, up to rounding; their triangles may differ.
+fn same_facts(name: &str, a: &DisplayMesh, b: &DisplayMesh) {
+    let near = |a: V3, b: V3, what: &str| assert!(close(a, b, 1e-6), "{name}: {what} {a:?} {b:?}");
+    assert_eq!(
+        (a.faces.len(), a.edges.len()),
+        (b.faces.len(), b.edges.len())
+    );
+    for (f, g) in a.faces.iter().zip(&b.faces) {
+        near(f.centroid, g.centroid, "centroid");
+        near(f.bbox_min, g.bbox_min, "box");
+        near(f.bbox_max, g.bbox_max, "box");
+        assert!((f.area - g.area).abs() < 1e-6 * g.area, "{name}: area");
+        let frame = |s: &FaceSurface| match *s {
+            FaceSurface::Plane { origin, normal } => (0, origin, normal, [0.0; 2], false),
+            FaceSurface::Cylinder {
+                origin,
+                axis,
+                radius,
+                internal,
+            } => (1, origin, axis, [radius, 0.0], internal),
+            FaceSurface::Cone {
+                origin,
+                axis,
+                radius,
+                semi_angle,
+                internal,
+            } => (2, origin, axis, [radius, semi_angle], internal),
+            FaceSurface::Sphere {
+                center,
+                radius,
+                internal,
+            } => (3, center, [0.0; 3], [radius, 0.0], internal),
+            FaceSurface::Torus {
+                center,
+                axis,
+                major_radius,
+                minor_radius,
+            } => (4, center, axis, [major_radius, minor_radius], false),
+            FaceSurface::Other { .. } => (5, [0.0; 3], [0.0; 3], [0.0; 2], false),
+        };
+        let (f, g) = (frame(&f.surface), frame(&g.surface));
+        near(f.1, g.1, "origin");
+        near(f.2, g.2, "axis");
+        assert_eq!((f.0, f.4), (g.0, g.4), "{name}: surface");
         assert!(
-            points(&mesh.positions).is_subset(&points(&exported.positions)),
-            "{name}"
+            (0..2).all(|i| (f.3[i] - g.3[i]).abs() < 1e-9),
+            "{name}: radius"
         );
     }
+    for (e, g) in a.edges.iter().zip(&b.edges) {
+        near(e.ends[0], g.ends[0], "end");
+        near(e.ends[1], g.ends[1], "end");
+        assert!((e.length - g.length).abs() < 1e-6, "{name}: length");
+        assert_eq!((&e.faces, e.smooth), (&g.faces, g.smooth), "{name}: edge");
+        match (&e.curve, &g.curve) {
+            (EdgeCurve::Line { direction: d }, EdgeCurve::Line { direction: f }) => {
+                near(*d, *f, "direction")
+            }
+            (
+                EdgeCurve::Circle {
+                    center,
+                    axis,
+                    radius,
+                    full,
+                },
+                EdgeCurve::Circle {
+                    center: c,
+                    axis: a,
+                    radius: r,
+                    full: f,
+                },
+            ) => {
+                near(*center, *c, "center");
+                near(*axis, *a, "axis");
+                assert!((radius - r).abs() < 1e-9 && full == f, "{name}: circle");
+            }
+            (e, g) => assert_eq!(e, g, "{name}: curve"),
+        }
+    }
+}
+
+// Value: protects=a body that only stands elsewhere has the mesh of the body that did not move,
+// with the facts of the place where it stands; fails_when=a move changes the key or the
+// triangles, a fact is left behind in the own frame, turned twice or a turned box is taken for the
+// box of the turned face; why_new=meshes used to be made where the body stands;
+// seam=OcctBackend::own_frame, PlacedMesh::placed; no_claim=a shape saved and read back, which has
+// no history (its own frame is where it stands).
+#[test]
+fn a_moved_body_keeps_its_mesh_and_has_the_facts_of_its_place() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    for (name, h) in shapes(&mut b) {
+        let home = b.display_meshes(&[h], &|_| 0.05).remove(0).expect(name);
+        let shifted = b.translate(h, 0.1, -7.3, 1.013).expect("moved");
+        let turned = b.rotate_z(h, quarter).expect("turned");
+        let tipped = b.rotate(turned, 1.0, 0.0, 0.0, -quarter).expect("turned");
+        let anyhow = b.rotate(h, 0.3, -0.5, 0.8, 0.45).expect("turned");
+        let anyhow = b.translate(anyhow, 30.0, 0.7, -11.0).expect("moved");
+        let located = b
+            .locate(anyhow, [0.1, 0.9, 0.2], 1.1, [3.0, 2.0, 1.0])
+            .expect("located");
+        for (how, placed) in [
+            ("shifted", shifted),
+            ("turned", turned),
+            ("tipped", tipped),
+            ("anyhow", anyhow),
+            ("located", located),
+        ] {
+            let name = format!("{name}, {how}");
+            let there = b
+                .display_meshes(&[placed], &|_| 0.05)
+                .remove(0)
+                .expect(&name);
+            assert_eq!(there.key, home.key, "{name}");
+            assert_eq!(there.mesh, home.mesh, "{name}");
+            assert_ne!(there.at, home.at, "{name}");
+            let there = in_place(&there);
+            check(&name, &mut b, placed, &there, 0.05);
+            // Read back, it is a shape that never stood anywhere else.
+            let path = dir.path().join("placed.shape");
+            b.save_shape(placed, &path).expect(&name);
+            let mut other = OcctBackend::new();
+            other.set_geom_cache_dir(None);
+            let back = other.load_shape(&path).expect(&name);
+            same_facts(&name, &there, &other.display_mesh(back, 0.05).expect(&name));
+        }
+    }
+}
+
+// Value: protects=equal parts are meshed once and anything that changes a mesh changes its key;
+// fails_when=each body is meshed for itself, or the shape or the deflection is left out of the
+// key; why_new=new keys; seam=DisplayMeshStats, PlacedMesh::key; no_claim=none
+#[test]
+fn equal_parts_share_a_mesh_and_different_ones_do_not() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut b = keeping(dir.path());
+    let plates: Vec<Handle> = (0..4)
+        .map(|k| {
+            let plate = plate_with_bore(&mut b);
+            b.translate(plate, 0.0, 0.0, 10.1 * f64::from(k))
+                .expect("placed")
+        })
+        .collect();
+    let mut seen = b.display_meshes(&plates, &|_| 0.05);
+    assert_eq!(b.display_mesh_stats().made, 1);
+    let first = seen.remove(0).expect("mesh");
+    for m in seen {
+        assert_eq!(m.expect("mesh").key, first.key);
+    }
+    let drill = b.cylinder(8.001, 10.0).expect("drill");
+    let drill = b.translate(drill, 20.0, 15.0, -2.0).expect("placed");
+    let plate = b.box3(40.0, 30.0, 6.0).expect("plate");
+    let wider = b.cut(plate, drill).expect("drilled");
+    let mut key = |h: Handle, deflection: f64| {
+        let m = b.display_meshes(&[h], &|_| deflection).remove(0);
+        m.expect("mesh").key
+    };
+    assert_ne!(key(wider, 0.05), first.key);
+    assert_ne!(key(plates[0], 0.02), first.key);
+    assert_eq!(key(plates[0], 0.05), first.key);
 }
 
 #[test]
@@ -443,7 +885,13 @@ fn the_closest_points_of_curved_walls_are_exact() {
     for wall in walls {
         let m = b.display_mesh(wall, 0.05).expect("mesh");
         for k in (0..m.positions.len()).step_by(m.positions.len() / 12) {
-            let (p, n) = (m.positions[k], m.normals[k]);
+            // The vertex on the wall itself, not as rounded for drawing.
+            let near = SubShape::Point(wide(m.positions[k]));
+            let at = m.tris.iter().position(|t| t.contains(&(k as u32)));
+            let face = m.tri_face[at.expect("used")];
+            let on = (b.closest_points(SubShape::Face(wall, face), near)).expect("measured");
+            let (p, n) = (on.a, wide(m.normals[k]));
+            let n = n.map(|v| v / len(n));
             let at = [0, 1, 2].map(|i| p[i] + n[i] * 0.27);
             let placed = b.locate(ball, [0.3, 0.5, 0.8], 0.9, at).expect("placed");
             let c = b
@@ -939,7 +1387,7 @@ fn edges_know_their_exact_ends() {
                 continue;
             }
             for (end, drawn) in e.ends.iter().zip([e.points.first(), e.points.last()]) {
-                let drawn = *drawn.expect("a point");
+                let drawn = wide(*drawn.expect("a point"));
                 // The polyline may run the other way round.
                 let other = if close(*end, e.ends[0], 0.0) {
                     e.ends[1]
@@ -947,7 +1395,7 @@ fn edges_know_their_exact_ends() {
                     e.ends[0]
                 };
                 assert!(
-                    close(*end, drawn, 1e-7) || close(other, drawn, 1e-7),
+                    close(*end, drawn, 1e-4) || close(other, drawn, 1e-4),
                     "edge {k}"
                 );
             }
@@ -1009,7 +1457,7 @@ fn points_of_free_form_faces_and_edges_are_exact() {
             .expect("a middle");
         assert!(off(&mut b, middle) < 1e-9);
         // Each crossing of the polyline with the plane stands for one of the curve.
-        for w in e.points.windows(2) {
+        for w in line(e).windows(2) {
             let h = [0, 1].map(|i| dot(w[i], normal) - offset);
             if h[0] * h[1] >= 0.0 {
                 continue;
@@ -1047,7 +1495,7 @@ fn points_of_free_form_faces_and_edges_are_exact() {
             .filter(|(_, f)| **f == k as u32)
             .step_by(40)
         {
-            let c = t.map(|v| m.positions[v as usize]);
+            let c = t.map(|v| wide(m.positions[v as usize]));
             let mid: V3 = std::array::from_fn(|i| (c[0][i] + c[1][i] + c[2][i]) / 3.0);
             // A plane through the middle of the triangle cuts the face there.
             let offset = dot(mid, normal);
@@ -1080,7 +1528,7 @@ fn points_of_free_form_faces_and_edges_are_exact() {
                 .closest_points(on, SubShape::Point(mid))
                 .expect("measured")
                 .a;
-            let n = m.normals[t[0] as usize];
+            let n = wide(m.normals[t[0] as usize]);
             let off: V3 = std::array::from_fn(|i| up[i] + 0.05 * n[i]);
             let foot = b
                 .closest_points(on, SubShape::Point(off))
@@ -1124,9 +1572,7 @@ fn crossing_edges_meet_where_they_cross() {
         b.display_mesh(disc, 0.1).expect("mesh"),
     );
     let edge = |m: &DisplayMesh, at: &dyn Fn(V3) -> bool| {
-        let all = |e: &datum_core::geom::display::DisplayEdge| {
-            !e.points.is_empty() && e.points.iter().all(|p| at(*p))
-        };
+        let all = |e: &DisplayEdge| !e.points.is_empty() && line(e).iter().all(|p| at(*p));
         m.edges.iter().position(all).expect("the edge") as u32
     };
     let side = edge(&mp, &|p| {

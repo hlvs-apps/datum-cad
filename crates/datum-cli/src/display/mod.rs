@@ -17,6 +17,8 @@ mod commands;
 #[cfg(feature = "occt")]
 mod lookup;
 mod math;
+#[cfg(feature = "occt")]
+mod packing;
 mod paint;
 #[cfg(feature = "occt")]
 mod picture;
@@ -25,8 +27,7 @@ pub mod protocol;
 mod query;
 mod raster;
 mod same;
-#[cfg(feature = "occt")]
-mod source;
+pub(crate) mod source;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "occt")]
@@ -64,6 +65,9 @@ pub(crate) struct DisplayBuildArgs {
     /// The folder to write into (created if missing).
     #[arg(long)]
     out: PathBuf,
+    /// Write each body as soon as it is finished too, and say so on stdout.
+    #[arg(long)]
+    early: bool,
     /// One chord tolerance (mm) for every part, instead of one by the size of each.
     #[arg(long, value_parser = crate::parse_deflection)]
     deflection: Option<f64>,
@@ -73,8 +77,9 @@ pub(crate) struct DisplayBuildArgs {
     /// Build this part function alone, as the parameter panel does.
     #[arg(long = "fn")]
     function: Option<String>,
-    /// One of its arguments, `name=value`. Repeatable.
-    #[arg(long = "set", requires = "function")]
+    /// Build with another value, `name=value`: of one of its arguments, or without `--fn` of
+    /// a parameter of the design (`c.tb=4mm`). Repeatable.
+    #[arg(long = "set")]
     set: Vec<String>,
 }
 

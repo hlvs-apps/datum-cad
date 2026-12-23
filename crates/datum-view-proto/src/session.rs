@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BBox, ChainStep, Curve, Face, NodeRole, SourceRef, Surface};
+use crate::{BBox, ChainStep, ChunkId, Curve, Face, NodeRole, SourceRef, Surface};
 
 // ---------------------------------------------------------------------------
 // Viewer to server
@@ -15,8 +15,13 @@ use crate::{BBox, ChainStep, Curve, Face, NodeRole, SourceRef, Surface};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
     /// The first frame of every connection. The server answers with its own
-    /// [`ServerMsg::Hello`] and then the whole current state.
-    Hello { proto: u8 },
+    /// [`ServerMsg::Hello`] and then the whole current state. `holds`: the chunks of scenes the
+    /// viewer has from an earlier connection ([`crate::Assembler::holds`]); they are not sent.
+    Hello {
+        proto: u8,
+        #[serde(default)]
+        holds: Vec<ChunkId>,
+    },
     /// The Reload button: build the opened design again.
     Reload,
     /// The user pressed Send.
@@ -319,7 +324,7 @@ pub enum NamedView {
 // Server to viewer
 // ---------------------------------------------------------------------------
 
-/// The scene itself is not here: it comes as a binary frame ([`crate::codec`]).
+/// The scene itself is not here: it comes in binary frames ([`crate::codec`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
@@ -617,6 +622,9 @@ pub enum QueryError {
 pub struct Params {
     pub of: ParamsOf,
     pub rows: Vec<ParamRow>,
+    /// So many [`ClientMsg::SetParams`] and [`ClientMsg::ResetParams`] of this connection are in
+    /// these rows, so an answer to an earlier one is not taken for one to the last.
+    pub heard: u64,
 }
 
 /// Whose parameters the panel shows.
@@ -665,6 +673,8 @@ pub struct ParamRow {
     pub unit: String,
     /// The value in the current build, in `unit`.
     pub value: Option<f64>,
+    /// What the source alone sets it to, in `unit`; `None`: nothing does, or it cannot be told.
+    pub own: Option<f64>,
     /// The user's pin as typed (`62.5mm`); `None`: the default or formula decides.
     pub pin: Option<String>,
     /// The default is a formula over other parameters.

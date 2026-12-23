@@ -24,6 +24,7 @@ use shared_meshes::MeshOf;
 
 mod brep;
 mod display;
+mod display_meshes;
 mod fem;
 mod geom_cache;
 mod measure_batch;
@@ -31,6 +32,7 @@ mod pair_batch;
 pub mod shared_meshes;
 mod viewer;
 
+pub use display_meshes::DisplayMeshStats;
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
 
 /// The XCAF documents open in this process's OCCT application session. Every STEP inspect,
@@ -1179,6 +1181,8 @@ pub struct OcctBackend {
     /// The collision meshes (`datum_core::collide`) by handle: `None` for a handle that
     /// could not be meshed (not retried). A handle moved from a meshed one shares its mesh.
     meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::MeshInstance>>,
+    /// What each moved shape was moved from, and how (`display_meshes`, *The own frame*).
+    moves: std::collections::BTreeMap<usize, (Handle, datum_core::assembly::Transform)>,
     /// Whether this backend takes part in the process-wide mesh share (`shared_meshes`,
     /// while `DATUM_SHARED_MESHES` is on): true unless a test isolates it.
     share_meshes: bool,
@@ -1187,6 +1191,7 @@ pub struct OcctBackend {
     mesh_memo_stats: CollisionMemoStats,
     /// The exact pairs' memo's counters on this backend ([`Self::exact_pairs_on`]).
     pair_memo_stats: CollisionMemoStats,
+    display_mesh_stats: DisplayMeshStats,
     /// The solids-only collision meshes (`GeometryBackend::solids_collision_mesh`) by handle:
     /// `None` for a handle that has none (not retried).
     solid_meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::SolidsMesh>>,
@@ -1660,9 +1665,11 @@ impl OcctBackend {
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
             meshes: std::collections::BTreeMap::new(),
+            moves: std::collections::BTreeMap::new(),
             share_meshes: true,
             mesh_memo_stats: CollisionMemoStats::default(),
             pair_memo_stats: CollisionMemoStats::default(),
+            display_mesh_stats: DisplayMeshStats::default(),
             solid_meshes: std::collections::BTreeMap::new(),
             lowering: datum_core::geom::LoweringMemo::default(),
             origins: datum_core::geom::origin::OriginStore::default(),
@@ -2376,6 +2383,11 @@ impl OcctBackend {
     /// the pairs it answered and the pairs it recorded.
     pub fn pair_memo_stats(&self) -> CollisionMemoStats {
         self.pair_memo_stats
+    }
+
+    /// The counters of the viewer's meshes so far ([`GeometryBackend::display_meshes`]).
+    pub fn display_mesh_stats(&self) -> DisplayMeshStats {
+        self.display_mesh_stats
     }
 
     /// The persistent geometry cache's counters so far (hits, misses, stores).
@@ -3126,7 +3138,7 @@ impl GeometryBackend for OcctBackend {
             .translate(h.0, dx, dy, dz)
             .map(Handle)
             .map_err(err)?;
-        self.alias_mesh(
+        self.note_move(
             h,
             out,
             Some(datum_core::assembly::Transform::translation(dx, dy, dz)),
@@ -3141,7 +3153,7 @@ impl GeometryBackend for OcctBackend {
             .rotate_z(h.0, angle)
             .map(Handle)
             .map_err(err)?;
-        self.alias_mesh(
+        self.note_move(
             h,
             out,
             datum_core::assembly::Transform::rotation(0.0, 0.0, 1.0, angle),
@@ -3172,7 +3184,7 @@ impl GeometryBackend for OcctBackend {
         let t = rot.map(|r| {
             datum_core::assembly::Transform::translation(trans[0], trans[1], trans[2]).compose(&r)
         });
-        self.alias_mesh(h, out, t);
+        self.note_move(h, out, t);
         Ok(out)
     }
 
@@ -3190,7 +3202,7 @@ impl GeometryBackend for OcctBackend {
             .rotate(h.0, ax, ay, az, angle)
             .map(Handle)
             .map_err(err)?;
-        self.alias_mesh(
+        self.note_move(
             h,
             out,
             datum_core::assembly::Transform::rotation(ax, ay, az, angle),
@@ -3817,6 +3829,7 @@ impl GeometryBackend for OcctBackend {
         // Released slots: their meshes go too (a reused slot has a new generation, so a
         // stale entry could never be hit — this only frees the memory).
         self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.moves.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.solid_meshes
             .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.origins.release(|h| (h.0 & 0xFFFF_FFFF) < mark.len);
@@ -3862,6 +3875,7 @@ impl GeometryBackend for OcctBackend {
             .map_err(err)?;
         // The released slots' meshes go too, as on `arena_truncate`.
         self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.moves.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.solid_meshes
             .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         let handles: Vec<Handle> = handles.into_iter().map(Handle).collect();
@@ -4741,19 +4755,13 @@ impl GeometryBackend for OcctBackend {
         })
     }
 
-    fn display_mesh(
+    fn display_meshes_as_made(
         &mut self,
-        h: Handle,
-        deflection: f64,
-    ) -> GeometryResult<datum_core::geom::display::DisplayMesh> {
-        viewer::display_mesh(&self.ctx, h.0, deflection)
-    }
-
-    fn display_meshes(
-        &mut self,
-        shapes: &[(Handle, f64)],
-    ) -> Vec<GeometryResult<datum_core::geom::display::DisplayMesh>> {
-        viewer::display_meshes(&self.ctx, shapes)
+        bodies: &[Handle],
+        deflection: &dyn Fn(f64) -> f64,
+        made: &(dyn Fn(usize, GeometryResult<datum_core::geom::display::PlacedMesh>) + Sync),
+    ) {
+        self.make_display_meshes(bodies, deflection, made);
     }
 
     fn closest_points(

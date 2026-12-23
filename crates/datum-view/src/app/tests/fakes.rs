@@ -9,7 +9,9 @@ use crate::app::link::{Dial, Wire, WireEvent};
 use crate::app::view::View3d;
 use crate::scroll::Scrolling;
 use crate::viewport::palette;
-use crate::viewport::{Click, Hit, Look, Marked, Pull, PullStep, Snap, ViewportOutput};
+use crate::viewport::{
+    Click, EarlyBodies, Hit, Look, Marked, Pull, PullStep, Snap, ViewportOutput,
+};
 
 // ---- the server ------------------------------------------------------------------------
 
@@ -23,6 +25,8 @@ pub struct FakeServer {
     pub messages: Vec<MessageRecord>,
     pub agent: AgentLink,
     pub params: Option<Params>,
+    /// So many changes of them came over this connection.
+    pub changes: u64,
     /// Messages arrive but are never confirmed.
     pub mute: bool,
     /// Nobody answers the door.
@@ -66,6 +70,7 @@ impl FakeServer {
             messages: vec![],
             agent: AgentLink::Polling,
             params: None,
+            changes: 0,
             mute: false,
             down: false,
             heard: vec![],
@@ -120,8 +125,58 @@ impl FakeServer {
     pub fn rebuilt(&mut self, scene: Scene) {
         self.build = done(scene.generation);
         self.say(ServerMsg::Build(self.build.clone()));
-        self.push(WireEvent::Binary(encode_scene(&scene).unwrap()));
+        self.send_scene(&scene);
         self.scene = Some(scene);
+    }
+
+    /// A build for changed parameters has started.
+    pub fn tuning(&mut self) {
+        let old = self.build.clone();
+        self.status(BuildStatus {
+            generation: old.generation + 1,
+            state: BuildState::Running {
+                trigger: Trigger::Params,
+            },
+            ..old
+        });
+    }
+
+    /// It has come to its end, so well.
+    pub fn tuned(&mut self) {
+        self.rebuilt(super::demo::scene(self.build.generation));
+    }
+
+    /// It has failed.
+    pub fn failed(&mut self) {
+        self.status(BuildStatus {
+            state: super::states::rejected(),
+            finished: Some(self.build.generation),
+            ..self.build.clone()
+        });
+    }
+
+    /// All of it, as to a page that holds nothing.
+    fn send_scene(&mut self, scene: &Scene) {
+        let file = encode_scene(scene).unwrap();
+        for frame in frames(&file).unwrap() {
+            self.push(WireEvent::Binary(frame.to_vec()));
+        }
+    }
+
+    /// A finished body of the build that runs.
+    pub fn early(&mut self, part: &str, shape: &Shape) {
+        let Packed { id, bytes } = shape.pack().unwrap();
+        let word = SceneWord::Early {
+            generation: self.build.generation,
+            body: Early {
+                part: part.into(),
+                chunk: id,
+                placement: Placement::HERE,
+            },
+        };
+        for frame in [Frame::Chunk(id, &bytes), Frame::Word(word)] {
+            self.push(WireEvent::Binary(frame.bytes().unwrap()));
+        }
     }
 
     /// The agent opens another design in the running session.
@@ -143,7 +198,15 @@ impl FakeServer {
         self.build = build;
     }
 
+    /// The rows as they are after all it has heard.
     pub fn set_params(&mut self, p: Params) {
+        let heard = self.changes;
+        self.set_params_after(p, heard);
+    }
+
+    /// The rows after so many changes.
+    pub fn set_params_after(&mut self, p: Params, heard: u64) {
+        let p = Params { heard, ..p };
         self.say(ServerMsg::Params {
             params: Some(p.clone()),
         });
@@ -170,8 +233,7 @@ impl FakeServer {
         });
         self.say(ServerMsg::Build(self.build.clone()));
         if let Some(s) = &self.scene {
-            let frame = encode_scene(s).unwrap();
-            self.push(WireEvent::Binary(frame));
+            self.send_scene(&s.clone());
         }
         if let Some(l) = self.layout.clone() {
             self.say(ServerMsg::Layout(l));
@@ -188,7 +250,11 @@ impl FakeServer {
     fn hear(&mut self, m: ClientMsg) {
         self.heard.push(m.clone());
         match m {
-            ClientMsg::Hello { .. } => self.everything(),
+            ClientMsg::Hello { .. } => {
+                self.changes = 0;
+                self.everything();
+            }
+            ClientMsg::SetParams { .. } | ClientMsg::ResetParams => self.changes += 1,
             ClientMsg::Send(message) if !self.mute => {
                 let known = |r: &MessageRecord| r.message.client_id == message.client_id;
                 if self.messages.iter().any(known) {
@@ -231,13 +297,19 @@ impl FakeServer {
     }
 
     pub fn pins(&self) -> Vec<BTreeMap<String, String>> {
-        let mut out = Vec::new();
-        for m in &self.heard {
-            if let ClientMsg::SetParams { pins, .. } = m {
-                out.push(pins.clone());
-            }
-        }
-        out
+        self.changes_of_pins().map(|(pins, _)| pins).collect()
+    }
+
+    /// Which of them came while the user was dragging.
+    pub fn live(&self) -> Vec<bool> {
+        self.changes_of_pins().map(|(_, live)| live).collect()
+    }
+
+    fn changes_of_pins(&self) -> impl Iterator<Item = (BTreeMap<String, String>, bool)> + '_ {
+        self.heard.iter().filter_map(|m| match m {
+            ClientMsg::SetParams { pins, live } => Some((pins.clone(), *live)),
+            _ => None,
+        })
     }
 }
 
@@ -294,7 +366,8 @@ impl Drop for FakeWire {
 
 #[derive(Default)]
 pub struct Seen {
-    scene: Option<Arc<Scene>>,
+    pub scene: Option<Arc<Scene>>,
+    pub early: Option<EarlyBodies>,
     /// What the pointer does in the next frame.
     next: Option<ViewportOutput>,
     /// What they do with the arrow of the cut, until they let go.
@@ -357,6 +430,14 @@ impl View {
 }
 
 impl View {
+    /// The pointer is on this one of the early bodies, or clicks it.
+    pub fn on_early(&self, node: u32, clicked: bool) {
+        self.get().next = Some(ViewportOutput {
+            early: Some((node, clicked)),
+            ..Default::default()
+        });
+    }
+
     /// The user does this with the arrow of the cut.
     pub fn pull(&self, pull: Pull) {
         self.get().pull = Some(pull);
@@ -381,6 +462,11 @@ impl View3d for FakeView {
             });
         }
         v.scene = Some(scene);
+        v.early = None;
+    }
+
+    fn set_early(&mut self, bodies: Option<EarlyBodies>) {
+        self.0.get().early = bodies;
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput {

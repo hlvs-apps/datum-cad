@@ -4,8 +4,11 @@
 //! generation only: ids shift when the source changes, so nothing keeps one across builds.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
+
+use crate::{ChunkId, FaceShape, Placement, ProtoError, Shape};
 
 /// One successful display build.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -20,6 +23,61 @@ pub struct Scene {
     pub edges: Vec<Edge>,
     #[serde(skip)]
     pub mesh: Mesh,
+    /// The bodies, one after another: together they are all of the lists above but the nodes.
+    /// Empty where nobody cut the scene into bodies; then it is sent as one.
+    #[serde(skip)]
+    pub bodies: Vec<Body>,
+}
+
+/// One body: a run of each of the scene's lists.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Body {
+    /// The part it is.
+    pub node: u32,
+    /// The name of its geometry. Two bodies of the same name in the same place are equal but
+    /// for their nodes, also in two builds.
+    pub chunk: ChunkId,
+    pub placement: Placement,
+    pub faces: Range<u32>,
+    pub edges: Range<u32>,
+    /// In [`Mesh::positions`] and [`Mesh::normals`].
+    pub vertices: Range<u32>,
+    pub triangles: Range<u32>,
+    /// In [`Mesh::edge_points`].
+    pub points: Range<u32>,
+}
+
+/// What a scene says of a body besides its [`Shape`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Placed {
+    pub chunk: ChunkId,
+    /// [`Body::node`].
+    pub node: u32,
+    #[serde(default, skip_serializing_if = "Placement::is_here")]
+    pub placement: Placement,
+    /// The nodes of its faces, in runs.
+    pub faces: Vec<FaceRun>,
+    /// The boxes of its faces, where the placement does not [keep](Placement::keeps_boxes) those
+    /// of the shape; else empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<BBox>,
+}
+
+/// So many faces in a row with this [`Face::node`] and [`Face::exact`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FaceRun(pub u32, pub bool, pub u32);
+
+impl FaceRun {
+    pub fn of(faces: impl IntoIterator<Item = (u32, bool)>) -> Vec<FaceRun> {
+        let mut runs: Vec<FaceRun> = Vec::new();
+        for (node, exact) in faces {
+            match runs.last_mut() {
+                Some(FaceRun(n, e, count)) if (*n, *e) == (node, exact) => *count += 1,
+                _ => runs.push(FaceRun(node, exact, 1)),
+            }
+        }
+        runs
+    }
 }
 
 /// A place in the source.
@@ -208,6 +266,137 @@ pub struct Mesh {
 }
 
 impl Scene {
+    /// Put a body behind the others: the one place where a scene gets its geometry, on every side
+    /// of every connection, so that it is the same everywhere.
+    pub fn add(&mut self, shape: Shape, placed: &Placed) -> Result<(), ProtoError> {
+        let boxes = match placed.placement.keeps_boxes() {
+            true => 0,
+            false => shape.faces.len(),
+        };
+        if placed.boxes.len() != boxes {
+            let why = "the number of a body's boxes out of range";
+            return Err(ProtoError::Decode(why.into()));
+        }
+        let shape = shape.placed(&placed.placement, &placed.boxes);
+        self.append(shape, placed)
+    }
+
+    /// The same with a body of the build before that has not changed: as [`Scene::add`] of its
+    /// shape, which need not be unpacked for that.
+    pub(crate) fn take_over(
+        &mut self,
+        from: &Scene,
+        body: &Body,
+        placed: &Placed,
+    ) -> Result<(), ProtoError> {
+        self.append(from.cut_out(body), placed)
+    }
+
+    /// `shape` is where the scene has it.
+    fn append(&mut self, shape: Shape, placed: &Placed) -> Result<(), ProtoError> {
+        let faces = placed.faces.iter().map(|r| u64::from(r.2)).sum::<u64>();
+        if faces != shape.faces.len() as u64 {
+            let why = "a body has more or fewer faces than nodes for them";
+            return Err(ProtoError::Decode(why.into()));
+        }
+        let end = |n: usize| {
+            u32::try_from(n).map_err(|_| {
+                ProtoError::Decode("the design has more than the viewer can count".into())
+            })
+        };
+        let (m, new) = (&mut self.mesh, shape.mesh);
+        let first = Body {
+            node: placed.node,
+            chunk: placed.chunk,
+            placement: placed.placement,
+            faces: end(self.faces.len())?..end(self.faces.len() + shape.faces.len())?,
+            edges: end(self.edges.len())?..end(self.edges.len() + shape.edges.len())?,
+            vertices: end(m.positions.len())?..end(m.positions.len() + new.positions.len())?,
+            triangles: end(m.triangles.len())?..end(m.triangles.len() + new.triangles.len())?,
+            points: end(m.edge_points.len())?..end(m.edge_points.len() + new.edge_points.len())?,
+        };
+        let nodes = placed.faces.iter();
+        let nodes = nodes.flat_map(|r| std::iter::repeat_n((r.0, r.1), r.2 as usize));
+        let faces = shape.faces.into_iter().zip(nodes);
+        self.faces.extend(faces.map(|(f, (node, exact))| Face {
+            node,
+            exact,
+            surface: f.surface,
+            area: f.area,
+            centroid: f.centroid,
+            bbox: f.bbox,
+        }));
+        let (face, vertex, point) = (first.faces.start, first.vertices.start, first.points.start);
+        self.edges.extend(shape.edges.into_iter().map(|mut e| {
+            e.points += point;
+            e.faces.iter_mut().for_each(|f| *f += face);
+            e
+        }));
+        m.positions.extend(new.positions);
+        m.normals.extend(new.normals);
+        let triangles = new.triangles.iter().map(|t| t.map(|v| v + vertex));
+        m.triangles.extend(triangles);
+        m.triangle_face
+            .extend(new.triangle_face.iter().map(|f| f + face));
+        m.edge_points.extend(new.edge_points);
+        m.edge_ends.extend(new.edge_ends);
+        self.bodies.push(first);
+        Ok(())
+    }
+
+    /// The part of the scene that is `body`, where it is there. Its runs must be of this scene.
+    pub(crate) fn cut_out(&self, body: &Body) -> Shape {
+        fn run<'a, T>(list: &'a [T], r: &Range<u32>) -> &'a [T] {
+            list.get(r.start as usize..r.end as usize).unwrap_or(&[])
+        }
+        let m = &self.mesh;
+        let mut edge_points = Vec::with_capacity(body.points.len());
+        let edges = run(&self.edges, &body.edges).iter().map(|e| {
+            let points = edge_points.len() as u32;
+            let all = e.points..e.points.saturating_add(e.count);
+            edge_points.extend_from_slice(run(&m.edge_points, &all));
+            Edge {
+                points,
+                count: edge_points.len() as u32 - points,
+                faces: e
+                    .faces
+                    .iter()
+                    .map(|f| f.wrapping_sub(body.faces.start))
+                    .collect(),
+                ..e.clone()
+            }
+        });
+        let edges = edges.collect();
+        let of_vertex = |t: &[u32; 3]| t.map(|v| v.wrapping_sub(body.vertices.start));
+        let of_face = |f: &u32| f.wrapping_sub(body.faces.start);
+        Shape {
+            faces: run(&self.faces, &body.faces)
+                .iter()
+                .map(|f| FaceShape {
+                    surface: f.surface.clone(),
+                    area: f.area,
+                    centroid: f.centroid,
+                    bbox: f.bbox,
+                })
+                .collect(),
+            edges,
+            mesh: Mesh {
+                positions: run(&m.positions, &body.vertices).to_vec(),
+                normals: run(&m.normals, &body.vertices).to_vec(),
+                triangles: run(&m.triangles, &body.triangles)
+                    .iter()
+                    .map(of_vertex)
+                    .collect(),
+                triangle_face: run(&m.triangle_face, &body.triangles)
+                    .iter()
+                    .map(of_face)
+                    .collect(),
+                edge_points,
+                edge_ends: run(&m.edge_ends, &body.edges).to_vec(),
+            },
+        }
+    }
+
     /// A name for every node that means the same thing in the next build, where its index may
     /// be another: the names down to it, counting equal ones.
     pub fn keys(&self) -> Vec<String> {

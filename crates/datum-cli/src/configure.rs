@@ -45,7 +45,7 @@ impl Fail {
 /// A part function ready to be tuned.
 pub(crate) struct Target {
     pub program: Program,
-    sources: SourceMap,
+    pub sources: SourceMap,
     filename: String,
     /// The function's name in `program` (mangled for an imported module).
     pub symbol: String,

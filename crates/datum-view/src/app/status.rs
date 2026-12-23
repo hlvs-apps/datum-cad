@@ -113,10 +113,11 @@ impl ViewerApp {
         self.override_badge(ui);
     }
 
-    /// The user holds a parameter, and the bar says so.
+    /// The picture has other values than the source, or the user holds some, and the bar says so.
     fn overridden(&self) -> bool {
         let held = self.params.as_ref().map(|p| self.params_panel.pinned(p));
-        held.is_some_and(|n| n > 0)
+        let shown = self.build.as_ref().is_some_and(|b| !b.tried.is_empty());
+        shown || held.is_some_and(|n| n > 0)
     }
 
     /// The build and the agent as one dot, for over the model. Only what is wrong says so in
@@ -130,6 +131,7 @@ impl ViewerApp {
             self.build.as_ref().map(|b| &b.state),
             Some(BuildState::Running { .. })
         );
+        let running = running && !self.calm();
         let ended = self.agent == Some(AgentLink::Ended);
         let warns = self.trouble().is_some() || self.agent == Some(AgentLink::NotListening);
         let color = if bad || ended || !self.toasts.missed.is_empty() {
@@ -282,7 +284,16 @@ impl ViewerApp {
     /// How the build stands. `brief`: only that, there is little room. How much of it was cut off.
     fn build_chip(&self, ui: &mut Ui, brief: bool, out: &mut Vec<Action>) -> f32 {
         let t = tokens(ui);
-        let Some(build) = &self.build else {
+        let calm = self.calm();
+        let build = match calm {
+            true => self.ended.as_ref().or(self.build.as_ref()),
+            false => self.build.as_ref(),
+        };
+        if calm {
+            let left = self.build_since + super::params::CALM - self.now;
+            ui.ctx().request_repaint_after_secs(left.max(0.0) as f32);
+        }
+        let Some(build) = build else {
             let text = match self.link.state {
                 LinkState::Connecting { .. } => "Connecting",
                 LinkState::Online => "Connected",
@@ -329,13 +340,22 @@ impl ViewerApp {
                     Trigger::Params => "Built because a parameter changed",
                 };
                 let r = ui.label(format!("Building… {}", time.replace(".0", "")));
+                let new = self.early.as_ref().map_or(0, |e| e.count());
                 r.on_hover_text(format!(
                     "{why}.{}",
-                    match build.shown {
-                        Some(n) => format!(" You see build {n} meanwhile."),
-                        None => String::new(),
+                    match (build.shown, new) {
+                        (Some(n), 0) => format!(" You see build {n} meanwhile."),
+                        (Some(n), new) => format!(
+                            " You see build {n} meanwhile, but for {} of this one. What is new \
+                             can be picked when the build is done.",
+                            words::some(new, "part")
+                        ),
+                        (None, _) => String::new(),
                     }
                 ));
+                if new > 0 && !brief {
+                    ui.weak(format!("{} here", words::some(new, "new part")));
+                }
                 ui.ctx().request_repaint_after_secs(1.0);
             }
             BuildState::Done {
@@ -350,7 +370,9 @@ impl ViewerApp {
                     ui.weak(words::seconds(*seconds));
                 }
                 let here = |s: &Arc<Scene>| Some(s.generation) == build.shown && !self.outlived;
-                if !self.scene.as_ref().is_some_and(here) {
+                // One for a slider comes at once, and then the next.
+                let soon = self.tuned && self.now - self.build_since < super::params::CALM;
+                if !calm && !soon && !self.scene.as_ref().is_some_and(here) {
                     ui.add(egui::Spinner::new().size(13.0));
                     ui.weak(if brief {
                         "receiving"
@@ -467,20 +489,35 @@ impl ViewerApp {
         ui.add_space(6.0);
     }
 
+    /// What the picture has and the source has not, or is about to have.
     fn override_badge(&mut self, ui: &mut Ui) {
-        let Some(n) = self.params.as_ref().map(|p| self.params_panel.pinned(p)) else {
-            return;
-        };
-        if n == 0 {
+        if !self.overridden() {
             return;
         }
         let t = tokens(ui);
-        let b = egui::Button::new(RichText::new("parameters overridden").small().color(t.warn));
-        let tip = format!(
-            "You hold {}. Every build uses your values until you reset them.",
-            words::some(n, "parameter")
-        );
-        if ui.add(b).on_hover_text(tip).clicked() {
+        let shown = self.build.iter().flat_map(|b| &b.tried);
+        let list: Vec<String> = shown
+            .map(|c| {
+                let from = c.from.as_deref().map(words::value);
+                let from = from.map_or(String::new(), |v| format!(" instead of {v}"));
+                format!("{} = {}{from}", c.name, words::value(&c.to))
+            })
+            .collect();
+        let tip = match list.is_empty() {
+            true => "The picture with your values is still to come.".to_owned(),
+            false => format!(
+                "The picture shows values you try, not the source's:\n{}",
+                list.join("\n")
+            ),
+        };
+        let words = RichText::new("values not in the source")
+            .small()
+            .color(t.warn);
+        if ui
+            .add(egui::Button::new(words))
+            .on_hover_text(tip)
+            .clicked()
+        {
             self.show_params();
         }
     }

@@ -101,7 +101,7 @@ fn is_drawn(model: &Model, face: u32, p: Vec3, up: Vec3) -> bool {
     };
     let shear = Shear::new(ray.dir);
     let (mut found, mut left) = (false, 2.0 * reach);
-    model.triangle_bvh.cast(&ray, &mut left, |i, left| {
+    model.cast(&ray, &mut left, |i, left| {
         let hit = || shear.hit(ray.origin, model.corners(i));
         if model.triangle_face[i as usize] == face
             && hit().is_some_and(|t| (0.0..=2.0 * reach).contains(&t))
