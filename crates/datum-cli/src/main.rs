@@ -698,7 +698,7 @@ enum Command {
             num_args = 0..=1,
             require_equals = true,
             default_missing_value = "parts",
-            conflicts_with_all = ["section", "color", "color_by"]
+            conflicts_with_all = ["section", "color", "color_by", "legend"]
         )]
         exploded: Option<display::ExplodedArg>,
     },

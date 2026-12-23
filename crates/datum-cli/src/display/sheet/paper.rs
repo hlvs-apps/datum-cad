@@ -83,6 +83,10 @@ const SIZES: usize = 12;
 const SMALL: f64 = 4.0;
 const LARGER: usize = 1;
 
+/// The size from which on a balloon with no place left near its part goes further off: a longer
+/// line is better than paper larger than A0.
+const LARGEST: usize = 4;
+
 /// Put the picture on the smallest sheet that has room for it. `title`: the rows of the title
 /// block for a scale. `None`: there is no room on any.
 pub(super) fn layout(picture: &Picture, title: impl Fn(f64) -> [String; 4]) -> Option<SheetLayout> {
@@ -108,13 +112,15 @@ pub(super) fn layout(picture: &Picture, title: impl Fn(f64) -> [String; 4]) -> O
         if step < LARGER && placed.smallest(picture) < SMALL {
             continue;
         }
-        let Some(balloons) = placed.balloons(picture, inner, radius, step + 1) else {
+        let Some(balloons) = placed.balloons(picture, inner, radius, step) else {
             continue;
         };
         let mut sections = vec![placed.view(picture)];
         sections.extend(balloons.into_iter().map(|(n, b)| balloon(n, b, radius)));
         sections.push(placed.table.section(picture, &notes, placed.list));
-        sections.push(title_block(this, title(placed.scale)));
+        let room = inner.w - 6.0;
+        let title = title(placed.scale).map(|row| cut_off(row, room));
+        sections.push(title_block(this, title));
         return Some(SheetLayout {
             sheet_w: this.0,
             sheet_h: this.1,
@@ -271,13 +277,14 @@ impl Placed {
         }
     }
 
-    /// One for every row that has something to point at, with its number.
+    /// One for every row that has something to point at, with its number. `size`: of the sheet;
+    /// the larger it is the more rings of balloons there may be around the parts.
     fn balloons(
         &self,
         picture: &Picture,
         area: Rect,
         radius: f64,
-        rings: usize,
+        size: usize,
     ) -> Option<Vec<(usize, Balloon)>> {
         let mut leads: Vec<Leads> = vec![Leads::new(); picture.rows.len()];
         for (at, body) in self.bodies.iter().enumerate() {
@@ -296,8 +303,9 @@ impl Placed {
             outlines: &self.outlines,
             ways: &ways,
             radius,
+            anywhere: size >= LARGEST,
         };
-        let placed = balloons::place(&field, &leads, rings)?;
+        let placed = balloons::place(&field, &leads, size + 1)?;
         Some(numbers.into_iter().zip(placed).collect())
     }
 }
@@ -475,6 +483,19 @@ impl Table {
 /// The height of a row with so many lines.
 fn high(lines: usize) -> f64 {
     lines.max(1) as f64 * LINE + PAD
+}
+
+/// As much of a line of the title block as has `room`, mm.
+fn cut_off(row: String, room: f64) -> String {
+    let fits = |s: &str| text_width(s, TEXT) <= room;
+    if fits(&row) {
+        return row;
+    }
+    let mut out = row;
+    while !out.is_empty() && !fits(&format!("{out}...")) {
+        out.pop();
+    }
+    format!("{out}...")
 }
 
 /// The words in lines of so many letters at most; a longer word is broken.

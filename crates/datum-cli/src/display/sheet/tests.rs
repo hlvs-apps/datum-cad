@@ -335,6 +335,13 @@ fn a_group_stays_closed_and_says_what_is_in_it() {
     let mut turned = proven.proven(turned);
     let other = "not proven: not every group goes in as one";
     assert_eq!(proof(&turned.sheet(Units::Groups)), other);
+
+    // A way with turns is only shown where it leads, and that is no matter of groups.
+    for w in turned.mountings.assemblies[0].ways.iter_mut().skip(1) {
+        w.checked = false;
+    }
+    let other = "not proven: not every part goes in the way it leaves here";
+    assert_eq!(proof(&turned.sheet(Units::Parts)), other);
 }
 
 /// A block of 8 x 8 x 6 mm below a plate, 20 mm in from its front corner. `cover`: with walls and
@@ -461,6 +468,60 @@ fn many_parts_get_a_larger_sheet_and_every_balloon_its_own_place() {
         }
         assert_eq!(paper::layout(&picture, title).unwrap(), layout);
     }
+}
+
+/// Sixty parts at one end of a long rail: there are not enough places near them for as many
+/// balloons, however large the sheet.
+#[test]
+fn a_crowd_in_a_corner_gets_no_sheet_larger_than_a0() {
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let [a, b, c, d]: [Point; 4] = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        vec![[a, b], [b, c], [c, d], [d, a]]
+    };
+    let shown = |i: usize, seen| Shown {
+        piece: Some((i, 0)),
+        seen,
+        hidden: Vec::new(),
+    };
+    let small = (1..61).map(|i| {
+        let (x, y) = (2.2 * (i % 10) as f64, 2.2 * (i / 10) as f64);
+        shown(i, rect(x, 40.0 + y, 2.0, 2.0))
+    });
+    let rows = (0..61).map(|i| Row {
+        name: format!("p{i}"),
+        count: 1,
+    });
+    let picture = Picture {
+        bodies: std::iter::once(shown(0, rect(0.0, 0.0, 3000.0, 30.0)))
+            .chain(small)
+            .collect(),
+        ways: Vec::new(),
+        rows: rows.collect(),
+    };
+    let title = |_: f64| std::array::from_fn(|_| String::new());
+    let layout = paper::layout(&picture, title).unwrap();
+    assert!(layout.sheet_w < 1190.0, "{}", layout.sheet_w);
+    let balloons = balloons(&layout);
+    assert_eq!(balloons.len(), 61);
+    for (i, (number, c, _)) in balloons.iter().enumerate() {
+        for (other, d, _) in &balloons[i + 1..] {
+            let apart = plane::length([(c.x, c.y), (d.x, d.y)]);
+            assert!(apart > c.r + d.r, "{number} is on {other}");
+        }
+    }
+    assert_eq!(paper::layout(&picture, title).unwrap(), layout);
+}
+
+#[test]
+fn a_title_too_long_for_the_sheet_is_cut_off() {
+    let long = "a_deliverable_with_a_long_name_".repeat(10);
+    let title = |_: f64| [long.clone(), String::new(), "ä".repeat(400), "short".into()];
+    let layout = paper::layout(&crowd(2), title).unwrap();
+    fits(&layout);
+    let rows = super::tests::title(&layout);
+    let begins = rows[0].strip_suffix("...").unwrap();
+    assert!(begins.len() > 80 && long.starts_with(begins), "{begins}");
+    assert_eq!(rows[3], "short");
 }
 
 #[test]

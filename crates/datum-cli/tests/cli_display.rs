@@ -1284,6 +1284,7 @@ fn main() { process fdm; emit screw(); }
             2,
             "has no groups to move apart",
         ),
+        (&[&stack, "--exploded", "--legend", "x.json"], 2, "--legend"),
         (&[&two, "--exploded"], 2, "2 `emit`s"),
         (&["missing.datum", "--exploded"], 2, "cannot read"),
         (&[&single, "--exploded"], 1, "E0785"),

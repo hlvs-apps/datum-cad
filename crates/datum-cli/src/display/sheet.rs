@@ -155,7 +155,10 @@ fn proof(subject: &Subject<'_>, standing: Standing) -> &'static str {
     } else if standing == Standing::Proven {
         "mounting order proven: every part leaves the way it goes in"
     } else {
-        "not proven: not every group goes in as one"
+        match subject.by {
+            Units::Parts => "not proven: not every part goes in the way it leaves here",
+            Units::Groups => "not proven: not every group goes in as one",
+        }
     }
 }
 

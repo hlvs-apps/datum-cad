@@ -33,6 +33,8 @@ pub(super) struct Field<'a> {
     pub ways: &'a [Line],
     /// Of a balloon.
     pub radius: f64,
+    /// One with no place left near its part may have any other.
+    pub anywhere: bool,
 }
 
 /// The lines one balloon may lead to, those of each body with the number of the body.
@@ -62,14 +64,21 @@ struct Choice {
 /// `None`: there are too few places.
 pub(super) fn place(field: &Field<'_>, leads: &[Leads], rings: usize) -> Option<Vec<Balloon>> {
     let places = places(field, rings);
-    let options: Vec<Vec<Choice>> = (leads.iter()).map(|l| options(field, &places, l)).collect();
-    let mut taken = vec![false; places.len()];
+    let none = vec![false; places.len()];
+    let near = |l: &Leads| options(field, &places, &none, l);
+    let mut options_of: Vec<Vec<Choice>> = leads.iter().map(near).collect();
+    let mut taken = none.clone();
     let mut chosen: Vec<usize> = Vec::with_capacity(leads.len());
-    for options in &options {
-        let free = options.iter().position(|o| !taken[o.place])?;
-        taken[options[free].place] = true;
+    for (own, leads) in options_of.iter_mut().zip(leads) {
+        let free = |all: &[Choice]| all.iter().position(|o| !taken[o.place]);
+        if field.anywhere && free(own).is_none() {
+            own.extend(options(field, &places, &taken, leads));
+        }
+        let free = free(own)?;
+        taken[own[free].place] = true;
         chosen.push(free);
     }
+    let options = options_of;
     improve(field, &options, &mut chosen);
     let at = |(options, c): (&Vec<Choice>, usize)| options[c].balloon;
     Some(options.iter().zip(chosen).map(at).collect())
@@ -102,8 +111,8 @@ fn places(field: &Field<'_>, rings: usize) -> Vec<Point> {
         .collect()
 }
 
-/// The best places for one balloon, the best first.
-fn options(field: &Field<'_>, places: &[Point], leads: &Leads) -> Vec<Choice> {
+/// The best places for one balloon that are not `taken`, the best first.
+fn options(field: &Field<'_>, places: &[Point], taken: &[bool], leads: &Leads) -> Vec<Choice> {
     struct End {
         at: Point,
         own: usize,
@@ -131,6 +140,7 @@ fn options(field: &Field<'_>, places: &[Point], leads: &Leads) -> Vec<Choice> {
         }
     };
     let mut near: Vec<(f64, usize, &End)> = (places.iter().enumerate())
+        .filter(|(i, _)| !taken[*i])
         .filter_map(|(i, p)| {
             let far = |e: &End| length([*p, e.at]) + doubt(e);
             let of = ends.iter().map(|e| (far(e), i, e));
