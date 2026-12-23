@@ -784,17 +784,15 @@ fn an_explosion_outlives_a_rebuild_and_asks_for_the_new_one() {
     assert_eq!(rig.asked().1, 14);
 }
 
-/// Several assemblies: each has its own steps, and while one is mounted the other is away.
-#[test]
-fn one_of_several_assemblies_is_chosen() {
-    let mut scene = machine(12);
-    let mut b = Build { scene };
+/// The machine, and beside it a foot with a pin that does not go in.
+fn two_machines() -> (Scene, Mountings) {
+    let mut b = Build { scene: machine(12) };
     let two = b.node(None, NodeRole::Group, "kopf_assembly", "assembly");
     let foot = b.node(Some(two), NodeRole::Part, "2200_foot", "box");
     b.cuboid(foot, [200.0, 0.0, 0.0], [220.0, 20.0, 5.0]);
     let pin = b.node(Some(two), NodeRole::Part, "2201_pin", "box");
     b.cuboid(pin, [205.0, 5.0, 5.0], [215.0, 15.0, 30.0]);
-    scene = b.scene;
+    let mut scene = b.scene;
     scene.assemblies.push(Assembly {
         node: two,
         ways: vec![
@@ -820,6 +818,13 @@ fn one_of_several_assemblies_is_chosen() {
         }),
         ..Mounting::default()
     });
+    (scene, known)
+}
+
+/// Several assemblies: each has its own steps, and while one is mounted the other is away.
+#[test]
+fn one_of_several_assemblies_is_chosen() {
+    let (scene, known) = two_machines();
     let mut rig = Rig::new(FakeServer::with(scene));
     rig.click("Mounting");
     rig.answer(Ok(known));
@@ -836,6 +841,36 @@ fn one_of_several_assemblies_is_chosen() {
     // One of them without an order is enough to say so.
     rig.click("Explode");
     rig.must_say("Not proven: no mounting order found");
+}
+
+/// What was chosen in one design says nothing about the next, which may not even have it.
+#[test]
+fn another_design_begins_with_its_first_assembly_and_with_parts() {
+    let (scene, known) = two_machines();
+    let mut rig = Rig::new(FakeServer::with(scene));
+    rig.click("Explode");
+    rig.click("Groups");
+    rig.click("Mounting");
+    rig.answer(Ok(known));
+    rig.click("kopf_assembly (1) ▾");
+    rig.click("kopf_assembly (2)");
+
+    let mut other = machine(13);
+    other.title = "other.datum".into();
+    other.assemblies[0].groups.clear();
+    rig.server.get().open("other.datum");
+    rig.settle();
+    rig.server.get().rebuilt(other);
+    rig.settle();
+    rig.click("Mounting");
+    rig.found();
+    rig.must_say("4 steps. Press play, or choose one.");
+    rig.click("Explode");
+    assert!(!rig.says("Groups"));
+    let all = rig.up("2101_kopf");
+    rig.slide(0.5);
+    let half = rig.up("2101_kopf");
+    assert!(0.4 * all < half && half < 0.6 * all, "{half} of {all}");
 }
 
 // ---------------------------------------------------------------------------
