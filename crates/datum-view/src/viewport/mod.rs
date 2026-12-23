@@ -14,7 +14,8 @@
 //!
 //! | Input | Does |
 //! |---|---|
-//! | right drag, one finger on a touch screen | turn around the point under the pointer |
+//! | right drag | turn as in Rhino: freely about the axes of the screen, around the middle of the picture |
+//! | Shift + right drag, one finger on a touch screen | turn as in Fusion: around the point under the pointer, Z stays up (Firefox keeps the first for itself, see [`crate::buttons`]) |
 //! | middle drag, Shift + left drag | move |
 //! | left drag | nothing, and it is no click |
 //! | two fingers on a touchpad | move |
@@ -22,6 +23,7 @@
 //! | wheel, pinch | zoom to the pointer |
 //! | Shift + wheel | move |
 //! | two fingers on a touch screen | move and zoom |
+//! | finger held on something | a click with Shift |
 //! | click on the view cube | look from that face, edge or corner |
 //! | drag on the view cube | turn around the middle of the picture |
 //! | drag on the arrow of the cut | move the plane; with Shift finely, Esc puts it back |
@@ -110,6 +112,10 @@ pub struct Look {
     /// So many points along the edges are under the app's tools and panels. Whatever is framed
     /// stays clear of them, and so does the view cube of the panels.
     pub covered: Covered,
+    /// So far under the upper edge the view cube is, to be clear of the app's tools.
+    pub cube_down: f32,
+    /// There is no room for it between the app's cards.
+    pub no_cube: bool,
     /// The view cube fades while nobody needs it.
     pub quiet: bool,
 }
@@ -119,6 +125,13 @@ impl Look {
     fn open(&self, view: Rect) -> Rect {
         let Covered { left, right, .. } = self.covered;
         Rect::from_x_y_ranges(view.left() + left..=view.right() - right, view.y_range())
+    }
+
+    /// Where the view cube goes, in its corner.
+    fn beside_the_tools(&self, view: Rect) -> Rect {
+        let mut open = self.open(view);
+        open.min.y += self.cube_down;
+        open
     }
 
     /// Whether the faces, edges and caps get the same colours and marks.
@@ -256,6 +269,9 @@ const ZOOM_PER_POINT: f64 = if cfg!(target_arch = "wasm32") {
     1.0 / 220.0
 };
 
+/// For so many seconds after a pinch a tap is the first one: longer than egui waits for a second.
+const AFTER_PINCH: f64 = 0.4;
+
 /// The 3D view: keeps the camera, the GPU buffers and the pick structure of one scene.
 pub struct Viewport {
     gpu: Option<Gpu>,
@@ -269,11 +285,16 @@ pub struct Viewport {
     framing: Framing,
     /// Everything was framed, and nobody has moved the camera since.
     fitted: bool,
+    middle: Option<Middle>,
     /// Of the widget in points, once it was shown.
     size: Option<[f64; 2]>,
     /// Where the widget and the whole window were in the last frame.
     place: Option<(Rect, Rect)>,
     drag: Option<Drag>,
+    /// Two fingers were on the touch screen since the first one came down.
+    several: bool,
+    /// When that was so last, seconds.
+    pinched: f64,
     /// The left button is, or was last, held as the right one: pressed with Ctrl on a Mac.
     ctrl_press: bool,
     /// What the user says they scroll with.
@@ -314,8 +335,36 @@ enum Framing {
 
 #[derive(Clone, Copy)]
 enum Drag {
-    Orbit { pivot: Vec3 },
-    Pan { grabbed: Vec3 },
+    /// Around the point under the pointer.
+    Orbit {
+        pivot: Vec3,
+    },
+    /// Freely around the middle of the picture.
+    Tumble {
+        pivot: Vec3,
+    },
+    Pan {
+        grabbed: Vec3,
+    },
+}
+
+/// What a drag of the view is to do.
+#[derive(Clone, Copy)]
+enum Hold {
+    Orbit,
+    Tumble,
+    Pan,
+}
+
+/// How deep the point lies that the model turns around in the middle of the picture. As Rhino's
+/// camera target it is the middle of what was framed, stays the same from one turn to the next,
+/// and is looked for anew once something else has moved the camera.
+#[derive(Clone, Copy)]
+struct Middle {
+    /// It holds as long as the camera is this one.
+    camera: View,
+    /// As deep as this.
+    deep: Vec3,
 }
 
 /// What follows from the scene and the look.
@@ -361,9 +410,12 @@ impl Viewport {
             motion: None,
             framing: Framing::Never,
             fitted: false,
+            middle: None,
             size: None,
             place: None,
             drag: None,
+            several: false,
+            pinched: f64::NEG_INFINITY,
             ctrl_press: false,
             scrolling: Scrolling::Auto,
             gestures: Gestures::default(),
@@ -405,6 +457,9 @@ impl Viewport {
             self.trouble = gpu.renderer.set_model(&model).err();
         }
         self.scene_count += 1;
+        // The next build is where the last one was. Another model may be somewhere else, and must
+        // not swing around a point outside of it.
+        self.middle = self.middle.filter(|m| model.bounds.holds(m.deep));
         self.seen = None;
         self.hover = None;
         self.aimed = None;
@@ -428,7 +483,8 @@ impl Viewport {
         self.size = Some(size);
         if let Framing::Wanted(view, points) = &self.framing {
             let mut view = *view;
-            view.frame(points, size, look.covered);
+            let deep = view.frame(points, size, look.covered);
+            self.middle = deep.map(|deep| Middle { camera: view, deep });
             self.camera = view;
             self.motion = None;
             self.framing = Framing::Done;
@@ -461,7 +517,7 @@ impl Viewport {
         }
 
         // The cube lies over the picture, so it is asked first.
-        let cube = gizmo::area(look.open(rect));
+        let cube = gizmo::area(look.beside_the_tools(rect)).filter(|_| !look.no_cube);
         let mut zone = None;
         if let Some(area) = cube {
             let r = ui.interact(area, response.id.with("view cube"), Sense::click_and_drag());
@@ -477,7 +533,7 @@ impl Viewport {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         let mut to = self.goal().looking_from(gizmo::direction(z));
-                        to.frame(&self.corners_shown(&[], look), size, look.covered);
+                        self.frame(&mut to, &self.corners_shown(&[], look), size, look);
                         self.travel(to, By::User);
                         self.fitted = true;
                         out.camera_moved = true;
@@ -507,15 +563,32 @@ impl Viewport {
         }
         if pulling {
             // A wheel that turns meanwhile is heard, and does nothing with a button held.
-            self.scroll(ui, None, size);
+            self.scroll(ui, None, size, look.covered);
         } else {
-            out.camera_moved |= self.navigate(ui, &response, size, &at);
+            out.camera_moved |= self.navigate(ui, &response, size, look.covered, &at);
         }
         self.place_arrow(ui, rect, size, look);
 
         let clicked = response.interact_pointer_pos().map(at);
         let on_arrow = pulling || clicked.is_some_and(|p| self.stand.grabs(p));
-        if response.clicked_by(PointerButton::Primary) && !self.ctrl_press && !on_arrow {
+        // A touch screen has no Shift. While points are measured there is nothing to add.
+        // And a finger that rests while another one zooms means nothing by it, to the end.
+        let (several, touching) = ui.input(|i| {
+            (
+                i.multi_touch().is_some(),
+                i.any_touches() || i.pointer.any_down(),
+            )
+        });
+        let several = several || self.several;
+        self.several = several && touching;
+        if several {
+            self.pinched = now;
+        }
+        // egui counts what the resting finger did as a click, the first of two.
+        let double = response.double_clicked() && now - self.pinched > AFTER_PINCH;
+        let held = response.long_touched() && look.pointing.is_none();
+        let click = (response.clicked_by(PointerButton::Primary) || held) && !several;
+        if click && !self.ctrl_press && !on_arrow {
             let modifiers = ui.input(|i| i.modifiers);
             let hit = clicked.and_then(|p| self.pick(p, size));
             let label = (response.interact_pointer_pos()).and_then(|p| self.label_at(p, look));
@@ -529,9 +602,9 @@ impl Viewport {
                 spot: found,
                 label,
                 alt: modifiers.alt,
-                shift: modifiers.shift,
+                shift: modifiers.shift || held,
                 command: modifiers.command,
-                double: response.double_clicked(),
+                double,
             });
             // What the click changes is drawn in the next frame.
             ui.ctx().request_repaint();
@@ -672,6 +745,18 @@ impl Viewport {
         let Some(view) = View::from_camera(&camera) else {
             return;
         };
+        // Seen in perspective, or no longer so, from the same place: nothing has moved.
+        let now = self.goal();
+        let perspective = camera.perspective;
+        let there = Camera {
+            perspective,
+            ..now.to_camera()
+        };
+        if let Some(m) = self.middle.as_mut().filter(|m| m.camera == now) {
+            if there == camera {
+                m.camera = view;
+            }
+        }
         self.fitted = false;
         if self.size.is_some() && matches!(self.framing, Framing::Done) {
             self.travel(view, By::App);
@@ -688,7 +773,7 @@ impl Viewport {
         let points = self.corners_shown(nodes, look);
         match self.size {
             Some(size) if matches!(self.framing, Framing::Done) => {
-                to.frame(&points, size, look.covered);
+                self.frame(&mut to, &points, size, look);
                 self.travel(to, By::App);
                 self.fitted = nodes.is_empty();
             }
@@ -703,7 +788,7 @@ impl Viewport {
         if let (Some(size), Framing::Done) = (self.size, &self.framing) {
             let points = self.corners_shown(nodes, look);
             let mut to = self.goal();
-            to.frame(&points, size, look.covered);
+            self.frame(&mut to, &points, size, look);
             self.travel(to, By::App);
             self.fitted = nodes.is_empty();
         }
@@ -740,8 +825,13 @@ impl Viewport {
         let a_line = window == old_window && old.x_range() == rect.x_range() && little;
         if a_line {
             let d = rect.center() - old.center();
-            let stay = |view: &mut View| {
+            let mut middle = self.middle;
+            let mut stay = |view: &mut View| {
+                let known = middle.as_mut().filter(|m| m.camera == *view);
                 view.stay_put(from, to, [f64::from(d.x), f64::from(d.y)]);
+                if let Some(m) = known {
+                    m.camera = *view;
+                }
             };
             stay(&mut self.camera);
             if let Some((motion, by)) = self.motion {
@@ -749,6 +839,7 @@ impl Viewport {
                 stay(&mut goal);
                 self.motion = Some((Motion::new(self.camera, goal), by));
             }
+            self.middle = middle;
         }
         let mut goal = self.goal();
         let mut fitted = goal;
@@ -756,7 +847,7 @@ impl Viewport {
         // Parts may have been hidden meanwhile: then it is not what one sees.
         let fitted = self.fitted && !a_line && held && goal.is_about(&fitted);
         if fitted || held && !goal.holds(&points, to) {
-            goal.frame(&points, to, look.covered);
+            self.frame(&mut goal, &points, to, look);
         }
         let all_panels = window == old_window && !a_line && (0..2).all(|k| from[k] != to[k]);
         if all_panels {
@@ -768,6 +859,16 @@ impl Viewport {
         }
         if goal != self.goal() || all_panels {
             self.motion = Some((Motion::new(self.camera, goal), By::App));
+        }
+    }
+
+    /// Let `view` show `points`, to go there.
+    fn frame(&mut self, view: &mut View, points: &[Vec3], size: [f64; 2], look: &Look) {
+        if let Some(deep) = view.frame(points, size, look.covered) {
+            self.middle = Some(Middle {
+                camera: *view,
+                deep,
+            });
         }
     }
 
@@ -900,6 +1001,7 @@ impl Viewport {
         ui: &egui::Ui,
         response: &egui::Response,
         size: [f64; 2],
+        covered: Covered,
         at: &impl Fn(Pos2) -> [f64; 2],
     ) -> bool {
         let before = self.camera;
@@ -930,19 +1032,20 @@ impl Viewport {
             let pos = origin.or(response.interact_pointer_pos()).map(at);
             let left = response.drag_started_by(PointerButton::Primary);
             let right = response.drag_started_by(PointerButton::Secondary);
-            let turn = if right || (left && self.ctrl_press) {
-                Some(true)
+            let hold = if right || (left && self.ctrl_press) {
+                // With Shift it is what two fingers do with Shift.
+                Some(if shift { Hold::Orbit } else { Hold::Tumble })
             } else if left && touch {
                 // A touch screen has no other button to turn with.
-                Some(!shift)
+                Some(if shift { Hold::Pan } else { Hold::Orbit })
             } else if left {
-                shift.then_some(false)
+                shift.then_some(Hold::Pan)
             } else {
-                Some(false)
+                Some(Hold::Pan)
             };
-            self.drag = turn
+            self.drag = hold
                 .zip(pos)
-                .map(|(turn, pos)| self.take_hold(turn, pos, size));
+                .map(|(hold, pos)| self.take_hold(hold, pos, size, covered));
             if self.drag.is_some() {
                 self.stop();
             }
@@ -963,35 +1066,55 @@ impl Viewport {
         }
 
         let over = response.hover_pos().filter(|_| response.contains_pointer());
-        self.scroll(ui, over.map(at), size);
+        self.scroll(ui, over.map(at), size, covered);
         self.camera != before
     }
 
     /// Begin to turn or to move the model at a position of the view.
-    fn take_hold(&self, turn: bool, pos: [f64; 2], size: [f64; 2]) -> Drag {
-        if turn {
-            Drag::Orbit {
+    fn take_hold(&self, hold: Hold, pos: [f64; 2], size: [f64; 2], covered: Covered) -> Drag {
+        match hold {
+            Hold::Orbit => Drag::Orbit {
                 pivot: self
                     .surface_point(pos, size)
                     .unwrap_or_else(|| self.pivot_without_hit(size)),
-            }
-        } else {
-            Drag::Pan {
+            },
+            Hold::Tumble => Drag::Tumble {
+                pivot: self.middle(size, covered),
+            },
+            Hold::Pan => Drag::Pan {
                 grabbed: self.grab(pos, size),
-            }
+            },
         }
+    }
+
+    /// The point in the middle of what one sees of the picture, see [`Middle`].
+    fn middle(&self, size: [f64; 2], covered: Covered) -> Vec3 {
+        let at = covered.middle(size);
+        let deep = match self.middle.filter(|m| m.camera == self.camera) {
+            Some(m) => m.deep,
+            // Where the things are that one looks at, so that they stay in view.
+            None => (self.surface_point(at, size)).unwrap_or_else(|| self.pivot_without_hit(size)),
+        };
+        self.camera.level_with(deep, at, size)
     }
 
     fn apply(&mut self, drag: Drag, d: Vec2, size: [f64; 2]) {
         let d = [f64::from(d.x), f64::from(d.y)];
         match drag {
             Drag::Orbit { pivot } => self.camera.orbit(d, pivot),
+            Drag::Tumble { pivot } => {
+                self.camera.tumble(d, pivot);
+                self.middle = Some(Middle {
+                    camera: self.camera,
+                    deep: pivot,
+                });
+            }
             Drag::Pan { grabbed } => self.camera.pan(d, grabbed, size),
         }
     }
 
     /// The wheel and two fingers on a touchpad. `pos`: of the pointer, if it is over the view.
-    fn scroll(&mut self, ui: &egui::Ui, pos: Option<[f64; 2]>, size: [f64; 2]) {
+    fn scroll(&mut self, ui: &egui::Ui, pos: Option<[f64; 2]>, size: [f64; 2], covered: Covered) {
         let (step, scrolled, zoomed) = ui.input_mut(|i| {
             let height = size[1] as f32;
             let down = i.pointer.any_down();
@@ -1020,9 +1143,13 @@ impl Viewport {
         match (step.act, pos) {
             (Some(act @ (Act::Move | Act::Turn)), _) if step.by != Vec2::ZERO => {
                 self.stop();
+                let hold = match act {
+                    Act::Turn => Hold::Orbit,
+                    _ => Hold::Pan,
+                };
                 self.held = self
                     .held
-                    .or_else(|| Some(self.take_hold(act == Act::Turn, pos?, size)));
+                    .or_else(|| Some(self.take_hold(hold, pos?, size, covered)));
                 if let Some(held) = self.held {
                     self.apply(held, step.by, size);
                 }
@@ -1140,7 +1267,7 @@ impl Viewport {
                 }
             }
         }
-        if let Some(Drag::Orbit { pivot }) = self.drag.or(self.held) {
+        if let Some(Drag::Orbit { pivot } | Drag::Tumble { pivot }) = self.drag.or(self.held) {
             if let Some(at) = on_screen(pivot) {
                 overlay::pivot(painter, at, dark);
             }

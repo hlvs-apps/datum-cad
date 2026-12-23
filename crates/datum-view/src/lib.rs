@@ -7,6 +7,7 @@
 //! viewport/  camera, picking (BVH), wgpu renderer (faces, edges, highlight, cut view)
 //! scroll.rs  what scrolling means: two fingers on a touchpad or the wheel of a mouse
 //! buttons.rs the releases of buttons that a browser does not report
+//! keyboard.rs what the keyboard of a phone leaves of the page
 //! ```
 //!
 //! `viewport/` knows geometry and nothing of the session; `app/` knows the session and
@@ -15,6 +16,7 @@
 
 pub mod app;
 pub mod buttons;
+pub mod keyboard;
 pub mod scroll;
 pub mod viewport;
 #[cfg(target_arch = "wasm32")]

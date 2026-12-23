@@ -110,8 +110,8 @@ mod springs;
 mod statics;
 #[cfg(test)]
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
-pub(crate) use along::Side;
 use along::{PathSweep, PathTravel};
+pub(crate) use along::{Side, TURN_SLACK};
 pub use springs::SpringRange;
 pub use statics::StaticsRange;
 

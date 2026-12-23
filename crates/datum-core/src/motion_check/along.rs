@@ -24,7 +24,7 @@ use crate::path_rail::PathRailSpec;
 
 /// How much more (relative) than [`crate::path_frame::Rail::turning`] a path is taken to turn: far
 /// above what its stations can miss.
-const TURN_SLACK: f64 = 1.01;
+pub(crate) const TURN_SLACK: f64 = 1.01;
 /// The turn (rad) of a pinion between two poses from which they no longer show it.
 const SPIN_SEEN: f64 = 1.0;
 /// The most intervals [`off_phase`] looks into.

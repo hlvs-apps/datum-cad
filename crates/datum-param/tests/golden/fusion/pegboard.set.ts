@@ -53,6 +53,12 @@ function checkHealth() {
 }
 
 
+// Every change of a design costs Fusion a pass over the whole of it: one dimension's expression
+// 5 ms in an empty document, 55-80 ms in a part of 240 timeline items (measured 2026-12-22).
+// `once` draws in sketch `f` with the solver held and sets every dimension `setDim` was given
+// in ONE call, then solves once. The caller checks where the sketch ended.
+let DIMQ: [any, string][] | null = null;
+
 // The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then
 // every sketch-x pin before every sketch-y pin, then y before x. A solve that fails, or a vertex
 // that does not end at its target, deletes what was drawn and draws it again in the next order.

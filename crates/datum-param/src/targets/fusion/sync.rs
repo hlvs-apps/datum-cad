@@ -58,8 +58,8 @@ pub const DOC_ID_MARK: &str = "@datum-doc-id@";
 
 /// `datumWork(doc)`: the design attribute `datum` / `work` = the version of its file datum
 /// opened (`DataFile.latestVersionNumber`) — what every datum script writes into a SAVED
-/// document it changes, first thing after opening it (after bringing its references up to
-/// date: that may reload it). An open copy with unsaved changes stamped so at its file's latest
+/// document it changes, first thing after opening it and again after bringing its references up
+/// to date (that may reload it). An open copy with unsaved changes stamped so at its file's latest
 /// version is datum's own unfinished work — a run that stopped while updating, editing, wiping
 /// or checking it — which `fusion-push` closes unsaved instead of refusing ([`LEFTOVER_FN`]).
 /// Saved into a version it is inert: that version is newer than the one it names.
@@ -76,6 +76,10 @@ pub const LEFTOVER_FN: &str = "function datumLeftover(x: any): boolean { if (!x 
      x.products.itemByProductType('DesignProductType'); if (!d) return false; const v = \
      String(x.dataFile.latestVersionNumber); for (const n of ['work', 'rebuild']) { const a = \
      d.attributes.itemByName('datum', n); if (a && a.value === v) return true; } return false; }\n";
+
+/// What an error starts with that leaves a document as it is because someone changed it in
+/// Fusion (`E0929`).
+pub const UNSAVED_MARK: &str = "folder not updated: ";
 
 /// The start of a manifest line.
 pub const MANIFEST_MARK: &str = "// DATUM-DOC ";
@@ -861,6 +865,7 @@ pub fn part_update_script(
          \x20 const opened = app.documents.open(file, true);\n\
          \x20 if (!opened) throw new Error('cannot open ' + file.name);\n\
          \x20 opened.activate();\n\
+         \x20 datumWork(opened);\n\
          \x20 opened.updateAllReferences();\n\
          \x20 // the update may reload the document: take it (and its design) again\n\
          \x20 const doc = app.activeDocument;\n\
@@ -1068,6 +1073,7 @@ pub fn part_edit_script(
          \x20 const opened = app.documents.open(file, true);\n\
          \x20 if (!opened) throw new Error('cannot open ' + file.name);\n\
          \x20 opened.activate();\n\
+         \x20 datumWork(opened);\n\
          \x20 opened.updateAllReferences();\n\
          \x20 const doc = app.activeDocument;\n\
          \x20 datumWork(doc);\n\
@@ -1558,6 +1564,11 @@ mod tests {
         ] {
             assert!(t.contains(WORK_FN), "{what}: {t}");
             let run = &t[t.find("function run()").expect("run")..];
+            if what != "parameters" {
+                // also before the references are updated: that may stop halfway
+                let first = run.find("datumWork(opened);").expect(what);
+                assert!(first < run.find(before).expect(before), "{what}: {run}");
+            }
             let mark = run.find("datumWork(doc);").expect(what);
             assert!(run.find(before).expect(before) < mark, "{what}: {run}");
             assert!(run.find(after).expect(after) > mark, "{what}: {run}");

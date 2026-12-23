@@ -3465,9 +3465,15 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   must be rigidly joined. At each change of member between stations, datum also searches for a
   pose where **both** members independently capture the carriage. A missing capture, a transfer
   without such a pose, or a range or overrun requiring more than 128 stations leaves the claim
-  INDETERMINATE. These are section tests at measured stations: between two stations of one guide
-  part the capture is not measured, so an opening in the guide shorter than the station spacing is
-  not seen (collisions there are still certified by the motion sweep below).
+  INDETERMINATE. Between two stations the walls that hold the carriage are FOLLOWED through the
+  guide, so it is captured at every `s` on the way, not only at the stations: exact rays along the
+  path show that the guide goes on where the walls must be, within a drift bounded by the path's own
+  turning. An opening the carriage fits through is INDETERMINATE wherever it lies, and the report
+  names an `s` inside it; one it bridges (a screw hole, a gap one of its two pins has passed) does no
+  harm. Openings within about 0.5 mm of what the carriage bridges may read INDETERMINATE too, and one
+  shorter than 1 mm along the path can stay unseen in a guide whose walls are long spline faces. What
+  is shown is the capture of a carriage ON its path: in a groove that widens into a second one
+  beside it (a siding), nothing is said of a carriage that has left the path for the other.
   Where the carriage holds without its track (it is fixed to the base and the TRACK travels over it),
   it is the track that must not run off, and it gets the same proof: the same run and the same
   capture, as the track sees them, from the end of the range until the two rigid bodies are clear of

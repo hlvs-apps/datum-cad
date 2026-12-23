@@ -156,6 +156,31 @@ fn resetting_one_lets_it_follow_again_and_resetting_all_drops_every_pin() {
     assert!(!rig.says("parameters overridden"));
 }
 
+/// From the field straight to the button, as one does on a phone.
+#[test]
+fn what_was_just_typed_is_saved_too() {
+    let mut rig = rig();
+    let mut p = params();
+    p.rows[4].error = None;
+    rig.server.get().set_params(p);
+    rig.settle();
+    let role = egui::accesskit::Role::SpinButton;
+    let at = (rig.h.get_by_role_and_label(role, "bore_d").rect()).center();
+    rig.mouse_click(at);
+    rig.type_over("7.5");
+    let save = rig.h.get_by_label("Save").rect().center();
+    rig.mouse_click(save);
+    let server = rig.server.get();
+    let [.., set, last] = &server.heard[..] else {
+        panic!("too little was said")
+    };
+    assert_eq!(last, &ClientMsg::SaveParams);
+    let ClientMsg::SetParams { pins } = set else {
+        panic!("{set:?}")
+    };
+    assert_eq!(pins.get("bore_d").map(String::as_str), Some("7.5mm"));
+}
+
 #[test]
 fn saving_names_the_file_it_wrote() {
     let mut rig = rig();
