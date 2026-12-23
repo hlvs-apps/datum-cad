@@ -96,7 +96,7 @@ class Job:
         self.cpu = sum(c for _, c in known)
         self.cores = min(CORES, self.cpu / max(self.wall, 0.01))
         self.load = self.wall * CORES if alone else self.cpu  # what it takes from its shard
-        self.key = (binary["name"], binary["exe"], tests[0])
+        self.ident = (binary["name"], binary["exe"], tests[0])
 
 
 def split(manifest, times):
@@ -121,7 +121,7 @@ def split(manifest, times):
 def assign(jobs, count):
     """The jobs of each shard: the same on every machine."""
     load, shards = [0.0] * count, [[] for _ in range(count)]
-    for job in sorted(jobs, key=lambda j: (-j.load, j.key)):
+    for job in sorted(jobs, key=lambda j: (-j.load, j.ident)):
         least = min(range(count), key=lambda i: (load[i], i))
         shards[least].append(job)
         load[least] += job.load
@@ -129,7 +129,7 @@ def assign(jobs, count):
 
 
 def order(jobs):
-    return sorted(jobs, key=lambda j: (not j.alone, -j.wall, j.key))
+    return sorted(jobs, key=lambda j: (not j.alone, -j.wall, j.ident))
 
 
 def may_start(job, running):
@@ -215,7 +215,7 @@ def run(index, count):
     times = json.loads(TIMES.read_text()) if TIMES.exists() else {}
     shards = assign(split(manifest, times), count)
     total = sum(len(binary["tests"]) for binary in manifest)
-    if sorted((*j.key[:2], t) for s in shards for j in s for t in j.tests) != sorted(
+    if sorted((*j.ident[:2], t) for s in shards for j in s for t in j.tests) != sorted(
             (b["name"], b["exe"], t) for b in manifest for t in b["tests"]):
         sys.exit("the shards do not hold every test exactly once")
     print(f"suite: {total} tests; expected minutes per shard, with every core busy: "

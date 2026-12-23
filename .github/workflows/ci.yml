@@ -71,14 +71,14 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: &lint-key lint-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
+          key: &lint lint-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
           lookup-only: true
       - name: Look for main's cache of the build job
         id: build_cache
         uses: actions/cache/restore@v6
         with:
           path: *cached
-          key: &build-key dependencies-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
+          key: &build dependencies-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
           lookup-only: true
 
   lint:
@@ -128,7 +128,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: *cached
-          key: *lint-key
+          key: *lint
           restore-keys: lint-
       - name: Format
         run: cargo fmt --all --check
@@ -186,7 +186,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: *cached
-          key: *build-key
+          key: *build
           restore-keys: dependencies-
       - *wait-for-packages
       - name: Build all tests
