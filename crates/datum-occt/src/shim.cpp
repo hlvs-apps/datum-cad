@@ -2989,76 +2989,137 @@ std::size_t OcctCtx::profile(rust::Slice<const double> pts) {
   }
 }
 
+// One closed loop in the z = 0 plane with exact edges. Per vertex 7 numbers, [x, y, kind, ax, ay,
+// bx, by]: the edge to the next vertex is a line (kind 0), the circular arc through a (1), the
+// quadratic Bezier curve with the control point a (2) or the cubic one with a and b (3).
+static const std::size_t OUTLINE_RECORD = 7;
+
+//
+// `corners` are the vertices of the face so far: loops that touch in a corner share it, else the
+// kernel takes the face for one whose loops cross.
+static TopoDS_Wire outline_wire(const double* pts, std::size_t n,
+                                std::vector<TopoDS_Vertex>& corners) {
+  if (n < 2) {
+    throw std::runtime_error("an outline needs at least 2 vertices");
+  }
+  for (std::size_t i = 0; i < OUTLINE_RECORD * n; ++i) {
+    if (!std::isfinite(pts[i])) {
+      throw std::runtime_error("non-finite outline value");
+    }
+  }
+  const auto point = [&](std::size_t i, std::size_t k) {
+    return gp_Pnt(pts[OUTLINE_RECORD * i + k], pts[OUTLINE_RECORD * i + k + 1], 0.0);
+  };
+  std::vector<TopoDS_Vertex> verts;
+  verts.reserve(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const gp_Pnt p = point(i, 0);
+    const auto known = std::find_if(corners.begin(), corners.end(), [&](const TopoDS_Vertex& v) {
+      return BRep_Tool::Pnt(v).Distance(p) <= Precision::Confusion();
+    });
+    verts.push_back(known != corners.end() ? *known : BRepBuilderAPI_MakeVertex(p).Vertex());
+  }
+  corners.insert(corners.end(), verts.begin(), verts.end());
+  BRepBuilderAPI_MakeWire wire;
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::size_t j = (i + 1) % n;
+    const gp_Pnt p = point(i, 0), q = point(j, 0), a = point(i, 3), b = point(i, 5);
+    if (p.Distance(q) <= Precision::Confusion()) {
+      throw std::runtime_error("two consecutive outline vertices coincide");
+    }
+    const double kind = pts[OUTLINE_RECORD * i + 2];
+    Handle(Geom_Curve) curve;
+    if (kind == 1.0) {
+      GC_MakeArcOfCircle arc(p, a, q);
+      if (!arc.IsDone()) {
+        throw std::runtime_error("an outline arc is degenerate (its three points are collinear)");
+      }
+      curve = arc.Value();
+    } else if (kind == 2.0 || kind == 3.0) {
+      TColgp_Array1OfPnt poles(1, kind == 2.0 ? 3 : 4);
+      poles.SetValue(1, p);
+      poles.SetValue(2, a);
+      if (kind == 3.0) {
+        poles.SetValue(3, b);
+      }
+      poles.SetValue(poles.Upper(), q);
+      curve = new Geom_BezierCurve(poles);
+    }
+    BRepBuilderAPI_MakeEdge mk = curve.IsNull()
+                                     ? BRepBuilderAPI_MakeEdge(verts[i], verts[j])
+                                     : BRepBuilderAPI_MakeEdge(curve, verts[i], verts[j]);
+    if (!mk.IsDone()) {
+      throw std::runtime_error("could not build an outline edge");
+    }
+    wire.Add(mk.Edge());
+    if (!wire.IsDone()) {
+      throw std::runtime_error("the outline edges do not chain into one wire");
+    }
+  }
+  const TopoDS_Wire w = wire.Wire();
+  if (!BRep_Tool::IsClosed(w)) {
+    throw std::runtime_error("the outline wire is not closed");
+  }
+  return w;
+}
+
+// The face of `mk`, a valid one with an area.
+static TopoDS_Face outline_face(BRepBuilderAPI_MakeFace& mk) {
+  if (!mk.IsDone()) {
+    throw std::runtime_error("could not build the outline face");
+  }
+  const TopoDS_Face f = mk.Face();
+  if (f.IsNull() || !BRepCheck_Analyzer(f).IsValid()) {
+    throw std::runtime_error("the outline face is not valid");
+  }
+  if (!(area_integral(f).value > 0.0)) {
+    throw std::runtime_error("the outline face has no area");
+  }
+  return f;
+}
+
 std::size_t OcctCtx::profile_outline(rust::Slice<const double> pts) {
   try {
-    if (pts.size() < 10 || (pts.size() % 5) != 0) {
-      throw std::runtime_error("an outline needs at least 2 (x, y, arc, tx, ty) vertices");
-    }
-    const std::size_t n = pts.size() / 5;
-    for (std::size_t i = 0; i < pts.size(); ++i) {
-      if (!std::isfinite(pts[i])) {
-        throw std::runtime_error("non-finite outline value");
-      }
-    }
-    std::vector<TopoDS_Vertex> verts;
-    verts.reserve(n);
-    for (std::size_t i = 0; i < n; ++i) {
-      verts.push_back(BRepBuilderAPI_MakeVertex(gp_Pnt(pts[5 * i], pts[5 * i + 1], 0.0)));
-    }
-    BRepBuilderAPI_MakeWire wire;
-    for (std::size_t i = 0; i < n; ++i) {
-      const std::size_t j = (i + 1) % n;
-      const gp_Pnt p(pts[5 * i], pts[5 * i + 1], 0.0);
-      const gp_Pnt q(pts[5 * j], pts[5 * j + 1], 0.0);
-      if (p.Distance(q) <= Precision::Confusion()) {
-        throw std::runtime_error("two consecutive outline vertices coincide");
-      }
-      TopoDS_Edge edge;
-      if (pts[5 * i + 2] != 0.0) {
-        const gp_Pnt t(pts[5 * i + 3], pts[5 * i + 4], 0.0);
-        GC_MakeArcOfCircle arc(p, t, q);
-        if (!arc.IsDone()) {
-          throw std::runtime_error("an outline arc is degenerate (its three points are collinear)");
-        }
-        BRepBuilderAPI_MakeEdge mk(arc.Value(), verts[i], verts[j]);
-        if (!mk.IsDone()) {
-          throw std::runtime_error("could not build an outline arc edge");
-        }
-        edge = mk.Edge();
-      } else {
-        BRepBuilderAPI_MakeEdge mk(verts[i], verts[j]);
-        if (!mk.IsDone()) {
-          throw std::runtime_error("could not build an outline line edge");
-        }
-        edge = mk.Edge();
-      }
-      wire.Add(edge);
-      if (!wire.IsDone()) {
-        throw std::runtime_error("the outline edges do not chain into one wire");
-      }
-    }
-    const TopoDS_Wire w = wire.Wire();
-    if (!BRep_Tool::IsClosed(w)) {
-      throw std::runtime_error("the outline wire is not closed");
-    }
-    BRepBuilderAPI_MakeFace face(w, /*OnlyPlane=*/true);
-    if (!face.IsDone()) {
-      throw std::runtime_error("could not build the outline face");
-    }
-    const TopoDS_Face f = face.Face();
-    if (f.IsNull() || !BRepCheck_Analyzer(f).IsValid()) {
-      throw std::runtime_error("the outline face is not valid");
-    }
-    if (!(area_integral(f).value > 0.0)) {
-      throw std::runtime_error("the outline face has no area");
-    }
-    return push(f, FaceHist::made());
+    std::vector<TopoDS_Vertex> corners;
+    BRepBuilderAPI_MakeFace mk(outline_wire(pts.data(), pts.size() / OUTLINE_RECORD, corners),
+                               /*OnlyPlane=*/true);
+    return push(outline_face(mk), FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT profile_outline: ") + e.GetMessageString());
   } catch (const std::exception& e) {
     throw std::runtime_error(std::string("profile_outline: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT profile_outline: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::profile_area(rust::Slice<const double> pts,
+                                  rust::Slice<const std::size_t> loops) {
+  try {
+    std::size_t from = 0;
+    std::vector<TopoDS_Vertex> corners;
+    const auto next = [&](std::size_t n) {
+      if (n > pts.size() / OUTLINE_RECORD - from) {
+        throw std::runtime_error("a loop is longer than its vertices");
+      }
+      const TopoDS_Wire w = outline_wire(pts.data() + OUTLINE_RECORD * from, n, corners);
+      from += n;
+      return w;
+    };
+    if (loops.empty()) {
+      throw std::runtime_error("an area needs an outer loop");
+    }
+    BRepBuilderAPI_MakeFace mk(gp_Pln(gp::XOY()), next(loops[0]), /*Inside=*/true);
+    for (std::size_t i = 1; i < loops.size() && mk.IsDone(); ++i) {
+      mk.Add(next(loops[i]));
+    }
+    return push(outline_face(mk), FaceHist::made());
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT profile_area: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("profile_area: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT profile_area: unknown C++ exception");
   }
 }
 
