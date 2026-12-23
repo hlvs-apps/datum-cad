@@ -568,9 +568,9 @@ impl State<'_, '_> {
     }
 
     /// The environment geometry of `group` on the bench. It is on the group's parts before the others
-    /// go on (the instructions say so), and in the way of every part that goes on past it: of each
-    /// but the one it hangs on alone, so it is given once for every part it is joined to. `None`:
-    /// one could not be measured.
+    /// go on (the instructions say so), and in the way of every part that goes on past it; one that
+    /// hangs on a single part goes along with that. So it is given once for every part it is joined
+    /// to. `None`: one could not be measured.
     fn bought(&self, backend: &mut impl GeometryBackend, group: &[bool]) -> Option<Vec<Hardware>> {
         let (design, graph) = (self.geom.design, self.geom.graph);
         let env = |k: usize| group[k] && self.environment(k);

@@ -880,13 +880,13 @@ must lie in both operands): OCCT's exact boolean can return a whole operand as "
 when B-spline faces meet in a hard configuration (a post's pegs entering a swept track).
 An inconsistent common is recomputed with a fuzzy value of 1e-5 / 1e-4 mm and verified
 again; still inconsistent is an error (INDETERMINATE), never a confident collision.
-Where an OBLIGATION is decided (`proven_common_volume`, `proven_separation`,
-`interference_within`, `volume_overlaps`) the kernel's answer, an empty common too, is also held
-against a measurement that uses no boolean (`Overlap`, `src/overlap.cpp`): OCCT can lose the line
-in which two faces cross and return nothing, a part or too much, and its extrema find no gap of 0
-between faces that cross in a ring within both. Where the two disagree, the shared volume is a range
-that holds both. The collision, insertion, motion and joint checks do without: there such a pair can
-still read as clear.
+Where a `volume`, `mass` or `weight` counts what solids share once (`volume_overlaps`), the kernel's
+answer, an empty common too, is also held against a measurement that uses no boolean (`Overlap`,
+`src/overlap.cpp`): OCCT can lose the line in which two faces cross and return nothing, a part or too
+much, and its extrema find no gap of 0 between faces that cross in a ring within both. Where the two
+disagree, the shared volume is a range that holds both. `interference`, `clearance` and the
+collision, insertion, motion and joint checks do without: there such a pair can still read as clear
+(#66). The measurement is no judge of small gaps (header of `overlap.cpp`).
 Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs`.
 
 **Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with

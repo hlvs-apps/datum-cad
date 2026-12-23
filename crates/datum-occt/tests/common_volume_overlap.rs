@@ -263,36 +263,12 @@ fn mesh_of(b: &mut OcctBackend, name: &str, boxes: &[([f64; 3], [f64; 3], bool)]
     mesh_of_quads(b, name, &quads)
 }
 
-/// A bar of 4 x 4 mm, bent three times so that its end runs through its beginning, as one STL.
-fn loop_through_itself(b: &mut OcctBackend) -> Handle {
-    // Where it bends, and the way to its left side there.
-    let sections = [
-        ([0.0, 0.0], [0.0, 1.0]),
-        ([30.0, 0.0], [-1.0, 1.0]),
-        ([30.0, 20.0], [-1.0, -1.0]),
-        ([10.0, 20.0], [1.0, -1.0]),
-        ([10.0, -20.0], [1.0, 0.0]),
-    ]
-    .map(|([x, y], [u, v]): ([f64; 2], [f64; 2])| {
-        [(2.0, 0.0), (2.0, 4.0), (-2.0, 4.0), (-2.0, 0.0)].map(|(s, z)| [x + s * u, y + s * v, z])
-    });
-    let ([a, c, d, e], last) = (sections[0], sections[4]);
-    let mut quads = vec![[a, e, d, c], last];
-    for two in sections.windows(2) {
-        for k in 0..4 {
-            let l = (k + 1) % 4;
-            quads.push([two[0][k], two[0][l], two[1][l], two[1][k]]);
-        }
-    }
-    mesh_of_quads(b, "loop", &quads)
-}
-
 // Value: protects=what the volume of a mesh counts twice is found among its own surfaces, bodies that
 // touch along whole edges are told apart, and a mesh whose volume adds up from no bodies is an error;
 // fails_when=a mesh is taken for one body (two that cross read their sum), the test for a surface
 // inside another looks at one vertex only (a cross: none of either lies in the other), a cavity counts
 // as a body that overlaps, a surface that faces inwards outside any material lowers the volume unseen,
-// one that passes through itself counts there twice, two blocks that stand face to face are refused, or two that overlap at an edge they share are paired
+// two blocks that stand face to face are refused, or two that overlap at an edge they share are paired
 // up; why_new=the meshes above are one body each; seam=counts_once, mesh_surfaces,
 // material_pairs; no_claim=bodies of one mesh that overlap and share an edge (refused)
 #[test]
@@ -405,15 +381,46 @@ fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
     ] {
         refused(shared(&mut b, name, &boxes), why);
     }
-    let crossed = loop_through_itself(&mut b);
-    let sum = b.volume(crossed).expect("volume");
-    assert!(
-        (sum - 1760.0).abs() < 1e-6,
-        "premise: 64 mm³ count twice: {sum}"
-    );
-    refused(b.volume_overlaps(crossed), "passes through itself");
     let inside_out = mesh_of(&mut b, "inside out", &[([0.0; 3], [10.0; 3], true)]);
     assert_eq!(b.interference_within(inside_out).expect("one body"), []);
+}
+
+/// A disc of 100 mm across and 5 mm high, askew, with `n` sides as one STL: its two ends are fans of
+/// long thin triangles.
+fn fan(b: &mut OcctBackend, name: &str, n: usize) -> Handle {
+    let at = |k: usize, z: f64| {
+        let turn = std::f64::consts::TAU * (k % n) as f64 / n as f64;
+        let (x, y) = (50.0 * turn.cos(), 50.0 * turn.sin());
+        [x, 0.96 * y - 0.28 * z, 0.28 * y + 0.96 * z]
+    };
+    let mut quads = Vec::new();
+    for k in 0..n {
+        quads.push([at(k, 0.0), at(k + 1, 0.0), at(k + 1, 5.0), at(k, 5.0)]);
+    }
+    for k in (1..n - 2).step_by(2) {
+        quads.push([at(0, 5.0), at(k, 5.0), at(k + 1, 5.0), at(k + 2, 5.0)]);
+        quads.push([at(0, 0.0), at(k + 2, 0.0), at(k + 1, 0.0), at(k, 0.0)]);
+    }
+    mesh_of_quads(b, name, &quads)
+}
+
+// Value: protects=the volume of a mesh of many long triangles is told as fast as before anything was
+// asked about what its bodies share; fails_when=one body is measured against itself (20,000
+// triangles: minutes instead of a second), or a measurement of two such meshes has no limit in time
+// and memory; why_new=the meshes above have a few triangles; seam=add_mesh_pieces, MOST_VISITS;
+// no_claim=how long it takes (a test that hangs says it)
+#[test]
+fn a_mesh_of_long_triangles_does_not_take_forever() {
+    let mut b = OcctBackend::new();
+    let disc = fan(&mut b, "disc", 6000);
+    assert_eq!(b.volume_overlaps(disc).expect("one body"), []);
+    let moved = b.translate(disc, 10.0, 0.0, 1.0).expect("moved");
+    let (volume, error) = b.overlap(disc, moved).expect("measured");
+    // (Between the disc itself and nothing; or it does not say.)
+    assert!(
+        error > 1e3 || (20000.0..39270.0).contains(&volume),
+        "{volume} {error}"
+    );
 }
 
 // Value: protects=a mesh with a cavity beside another body: they share nothing where they are

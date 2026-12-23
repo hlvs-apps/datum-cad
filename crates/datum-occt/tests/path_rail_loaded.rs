@@ -409,6 +409,35 @@ fn a_bought_part_of_a_unit_goes_along() {
 }
 
 #[test]
+fn a_bought_part_goes_onto_the_unit_with_what_it_hangs_on() {
+    // Value: protects=a part that goes onto a unit on the bench takes the bought part on it along;
+    // fails_when=only the part itself is swept, and a tag that reaches under the block goes through
+    // it; why_new=the servo above hangs on the block, which stays; seam=none; no_claim=a way round
+    // a corner (undecided)
+    let tagged = |foot: &str| {
+        let more = format!(
+            r#"let tag = reference(fuse(move(box(4mm, 1.2mm, 11.7mm), hx - 2mm, -13.6mm, 0.3mm),
+        move(box(4mm, 2.6mm, 1mm), hx - 2mm, -13.6mm, 11mm){foot}));
+    let hang = move(m, hx, -11mm, 11.5mm);
+    attach(provide(plate.tag, Seat {{ d: 1mm }}, hang), provide(tag.plate, Seat {{ d: 1mm }}, hang));"#
+        );
+        mounted(&[
+            ("ROOF", &roof("")),
+            ("MORE", &more),
+            ("ORDER", "track, carriage, plate, tag"),
+        ])
+    };
+    let (order, _) = tagged("");
+    assert!(order.is_ordered(), "{order:#?}");
+    assert_eq!(benches(&order), [[1, 2]]);
+    let (order, _) = tagged(", move(box(4mm, 3.6mm, 0.5mm), hx - 2mm, -13.6mm, 0.3mm)");
+    assert!(
+        order.is_indeterminate() && order.detail.contains("#2 could not be shown to go onto it"),
+        "{order:#?}"
+    );
+}
+
+#[test]
 fn the_bolts_of_a_unit_and_of_what_stands_are_in_the_way() {
     // Value: protects=the bolts that hold a unit together go in with it, and those between two
     // standing parts stand in its way; fails_when=the hardware is left out of the sweep: the

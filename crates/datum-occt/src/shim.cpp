@@ -9976,23 +9976,26 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
                             int first, Skins* skins, std::vector<PathSolid>& out) {
   const char* why = nullptr;
   std::vector<TopoDS_Shape> solids;
-  if (skins == nullptr || !bounds_volume(group) || counts_once(group, *skins)) {
-    solids = mesh_solids(group, why, /*touching=*/skins != nullptr);
+  if (skins == nullptr) {
+    solids = mesh_solids(group, why, /*touching=*/false);
   } else {
     solids = mesh_surfaces(group, why, /*touching=*/true);
-    if (why == nullptr && std::any_of(solids.begin(), solids.end(), [](const TopoDS_Shape& x) {
-          return x.Orientation() == TopAbs_REVERSED;
-        })) {
-      why = "a closed surface that faces inwards and is no cavity, or bodies that overlap beside a "
-            "cavity (export the bodies apart from each other, or as STEP)";
-    }
-    if (why == nullptr && !std::all_of(solids.begin(), solids.end(), [&](const TopoDS_Shape& x) {
-          return counts_once(x, *skins);
-        })) {
-      why = "a closed surface that passes through itself";
-    }
-    if (why != nullptr) {
-      throw std::runtime_error(std::string("a mesh in it is ") + why);
+    // Surfaces that all face outwards are a body each. One that faces inwards may be a cavity, and
+    // where the surfaces cannot be told apart their bodies may overlap: then all that is known is
+    // whether the faces together count each place once.
+    const bool inwards = std::any_of(solids.begin(), solids.end(), [](const TopoDS_Shape& x) {
+      return x.Orientation() == TopAbs_REVERSED;
+    });
+    if (inwards || (why != nullptr && bounds_volume(group))) {
+      if (!counts_once(group, *skins)) {
+        throw std::runtime_error(
+            std::string("a mesh in it is ") +
+            (why != nullptr ? why
+                            : "a closed surface that faces inwards and is no cavity, or bodies that "
+                              "overlap beside a cavity (export the bodies apart from each other, or "
+                              "as STEP)"));
+      }
+      solids = mesh_solids(group, why, /*touching=*/true);
     }
   }
   if (why != nullptr) {
@@ -11296,10 +11299,7 @@ rust::Vec<double> OcctCtx::volume_overlaps(std::size_t h,
       }
     }
     Skins skins;
-    if (TopExp_Explorer(s, TopAbs_SOLID).More() || !counts_once(s, skins)) {
-      return sharing_pairs(path_solids(s, &skins), "volume", &skins, &unknown);
-    }
-    return {};  // meshes alone: no solid has to be made of them
+    return sharing_pairs(path_solids(s, &skins), "volume", &skins, &unknown);
   } catch (...) {
     throw std::runtime_error(kernel_error("volume_overlaps"));
   }

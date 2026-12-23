@@ -385,8 +385,10 @@ pub fn instructions(
         for e in graph.edges.iter().filter(|e| e.a == m || e.b == m) {
             let other = if e.a == m { e.b } else { e.a };
             if bought.contains(&other) {
-                // (`attach` is no step: it only says where a bought part is.)
-                if design.connectors[e.connector].kind != ConnectorKind::Attach {
+                // (`attach` is no step: it only says where a bought part is. One that does not fix
+                // the two to each other may lead to a bought part on what stands.)
+                let kind = design.connectors[e.connector].kind;
+                if kind != ConnectorKind::Attach && crate::retention::is_rigid(kind) {
                     now.push((e.connector, other));
                 }
                 continue;

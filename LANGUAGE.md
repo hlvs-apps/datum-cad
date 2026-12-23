@@ -2167,9 +2167,9 @@ number, except where
   (one in the cavity, or beside the mesh, shares nothing).
 
 Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
-INDETERMINATE. Only these three obligations are held against the second measurement: `interference`,
-`clearance` and the collision, insertion and motion checks take the kernel's answer. (Solids that
-enter each other by less than about 0.001 mm may count as touching.)
+INDETERMINATE. Only `volume`, `mass` and `weight` have that second measurement. `interference`,
+`clearance` and the collision, insertion and motion checks take the kernel's answer as it is.
+(Solids that enter each other by less than about 0.001 mm may count as touching.)
 
 Without the kernel (the dependency-free stub) every such obligation is INDETERMINATE (exit `3`),
 never a number; so is one on
@@ -2177,12 +2177,12 @@ never a number; so is one on
 - a part that holds a union below a `move`, whose members connectors place in one emitted deliverable
   and not, or elsewhere, in another;
 - an import with an open surface (a sheet, a mesh with a hole), which encloses no volume;
-- a mesh with a surface that passes through itself, or faces inwards and is no cavity, or with
-  bodies that overlap beside a cavity or at an edge they share (bodies that only touch there are
-  told apart): export them apart, or as STEP.
+- a mesh with a surface that faces inwards and is no cavity, or with bodies that overlap beside a
+  cavity or at an edge they share (bodies that only touch there are told apart): export them apart,
+  or as STEP.
 
-One SOLID whose surface passes through itself is not noticed: where it does, its volume counts
-twice. The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
+One surface that passes through itself, of a solid or of a mesh, is not noticed: where it does, the
+volume counts twice. The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
 of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only
 an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in the
 report), never a pass on an overstated value. Masses report in grams, weights in N.

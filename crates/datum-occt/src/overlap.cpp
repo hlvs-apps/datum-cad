@@ -103,6 +103,9 @@ constexpr double SHARP = 1e-3;
 // eighth of what is not known. Two spheres in one place take three.)
 constexpr int MOST_CUTS = 4;
 constexpr std::size_t MOST_TRIANGLES = 400000;
+// Nor may a measurement take more than some seconds and some 100 MB: then nothing is told.
+constexpr std::size_t MOST_ENTRIES = 20000000;
+constexpr double MOST_VISITS = 5e8;
 
 // The point of the surface `s` nearest to `p`, or where that has no formula the one at `uv`.
 gp_XYZ on_surface(const GeomAdaptor_Surface& s, const gp_XYZ& p, const gp_XY& uv) {
@@ -732,9 +735,25 @@ struct Grid {
       v1 = std::max(v1, t.vmax);
     }
     n = std::clamp(static_cast<int>(std::sqrt(0.5 * static_cast<double>(size))), 1, 256);
-    du = std::max((u1 - u) / n, 1e-9);
-    dv = std::max((v1 - v) / n, 1e-9);
+    const double wide = u1 - u, high = v1 - v;
+    // (Long thin tiles, the fan of a round end face, would reach into most cells each.)
+    for (;; n /= 2) {
+      du = std::max(wide / n, 1e-9);
+      dv = std::max(high / n, 1e-9);
+      if (n < 2 || entries(tiles) <= 8 * tiles.size() + 1000000) {
+        break;
+      }
+    }
     fill(tiles);
+  }
+  // How many entries `fill` makes.
+  std::size_t entries(const std::vector<Tile>& tiles) const {
+    std::size_t sum = 0;
+    for (const Tile& t : tiles) {
+      sum += static_cast<std::size_t>(column(t.umax) - column(t.umin) + 1) *
+             static_cast<std::size_t>(row(t.vmax) - row(t.vmin) + 1);
+    }
+    return sum;
   }
   void fill(const std::vector<Tile>& tiles) {
     cells.assign(static_cast<std::size_t>(n) * n, {});
@@ -811,7 +830,19 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
         return grid.holds(u0, u1, v0, v1);
       });
   const std::vector<std::vector<int>> in_p = std::move(grid.cells);
-  grid.fill(qs);
+  double visits = 0.0;
+  if (grid.entries(qs) <= MOST_ENTRIES) {
+    grid.fill(qs);
+    for (std::size_t k = 0; k < in_p.size(); ++k) {
+      visits += static_cast<double>(in_p[k].size()) * static_cast<double>(grid.cells[k].size());
+    }
+  } else {
+    visits = INF;
+  }
+  if (visits > MOST_VISITS) {
+    out.error = INF;  // too much work to say: not told
+    return;
+  }
   double volume = 0.0, error = 0.0, rest = 0.0, area = 0.0, close = 0.0, gross = 0.0;
   for (int x = 0; x < grid.n; ++x) {
     for (int y = 0; y < grid.n; ++y) {

@@ -531,6 +531,13 @@ pub(super) fn bench_way(
         .iter()
         .filter(|h| h.members.iter().all(|&k| k != m && present[k]));
     let bolts: Vec<Solid> = bolts.map(|h| h.solid).collect();
+    // A bought part that hangs on `m` alone goes along (it is given once for every part it is
+    // joined to). Round a corner it is not followed.
+    let alone = |h: &&Hardware| {
+        let mut same = hardware.iter().filter(|x| x.solid.0 == h.solid.0);
+        h.members == [m, m] && same.all(|x| x.members[0] == m || !present[x.members[0]])
+    };
+    let along: Vec<Solid> = hardware.iter().filter(alone).map(|h| h.solid).collect();
     let mover = geom.mover(backend, m);
     let way = geom.cands[m].iter().enumerate().find(|&(k, way)| {
         // Out of its seat, where a printed screw's engaged thread is no obstacle and a coaxial seat
@@ -554,6 +561,13 @@ pub(super) fn bench_way(
             && bolts
                 .iter()
                 .all(|&b| slides_clear(backend, own, b, leg, false))
+            && (along.is_empty() || way.pre.is_none())
+            && along.iter().all(|&body| {
+                theirs
+                    .iter()
+                    .chain(&bolts)
+                    .all(|&s| slides_clear(backend, body, s, leg, false))
+            })
             && way.pre.is_none_or(|(axis, travel)| {
                 let Ok(h) = super::translate_sample(backend, own.0, axis, travel) else {
                     return false;
