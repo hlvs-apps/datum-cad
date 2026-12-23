@@ -75,6 +75,10 @@ const PAD: f64 = 1.4;
 /// The thin lines: ways to the seats, lines of the balloons and of the list.
 const THIN: f64 = 0.18;
 
+/// What is shorter than this on paper is less than a dot of a printer, and a fifth of the width of
+/// a line.
+const FINE: f64 = 0.05;
+
 /// The most sizes that are tried, each twice as large as the one before.
 const SIZES: usize = 12;
 
@@ -259,14 +263,14 @@ impl Placed {
         let bodies = picture.bodies.iter().flat_map(|b| {
             // The machine is what the sheet is about.
             let width = if b.piece.is_some() { EDGE_WIDTH } else { THIN };
-            b.seen.iter().map(move |l| (l, width, EdgeKind::Visible))
+            let seen = printed(b.seen.iter().map(|l| self.to(l)));
+            seen.into_iter()
+                .map(move |l| line(l, width, EdgeKind::Visible))
         });
-        let ways = picture.ways.iter().map(|l| (l, THIN, EdgeKind::Hidden));
-        let lines = bodies.chain(ways);
+        let ways = picture.ways.iter();
+        let ways = ways.map(|l| line(self.to(l), THIN, EdgeKind::Hidden));
         LayoutSection {
-            lines: lines
-                .map(|(l, width, kind)| line(self.to(l), width, kind))
-                .collect(),
+            lines: bodies.chain(ways).collect(),
             ..section(SectionKind::Exploded)
         }
     }
@@ -475,6 +479,35 @@ impl Table {
 /// The height of a row with so many lines.
 fn high(lines: usize) -> f64 {
     lines.max(1) as f64 * LINE + PAD
+}
+
+/// The lines of a body as far as paper shows them. The kernel cuts every curve into as many pieces
+/// however small it is drawn, and nearly all lines of a machine with threads are smaller than what
+/// a printer can do: those go from one point of a grid to another, and each only once.
+fn printed(lines: impl Iterator<Item = Line>) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    let mut fine: BTreeSet<[(i64, i64); 2]> = BTreeSet::new();
+    let mut tiny: Option<Line> = None;
+    for l in lines {
+        if length(l) >= FINE {
+            out.push(l);
+            continue;
+        }
+        let mut ends = l.map(|(x, y)| ((x / FINE).round() as i64, (y / FINE).round() as i64));
+        ends.sort_unstable();
+        if ends[0] == ends[1] {
+            tiny.get_or_insert(l);
+        } else {
+            fine.insert(ends);
+        }
+    }
+    let point = |(x, y): (i64, i64)| (x as f64 * FINE, y as f64 * FINE);
+    out.extend(fine.into_iter().map(|l| l.map(point)));
+    // A body smaller than that is still a dot.
+    if out.is_empty() {
+        out.extend(tiny);
+    }
+    out
 }
 
 /// The words in lines of so many letters at most; a longer word is broken.

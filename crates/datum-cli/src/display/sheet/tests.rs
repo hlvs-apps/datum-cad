@@ -504,6 +504,34 @@ fn many_parts_get_a_larger_sheet_and_every_balloon_its_own_place() {
     }
 }
 
+/// A thread is thousands of lines that are all smaller than a printer's dot.
+#[test]
+fn lines_too_small_to_print_do_not_fill_the_file() {
+    let title = |_: f64| std::array::from_fn(|_| String::new());
+    let lines = |picture: &Picture| {
+        let layout = paper::layout(picture, title).unwrap();
+        let view = of(&layout, &SectionKind::Exploded).lines.iter();
+        view.map(ends).collect::<Vec<_>>()
+    };
+    let mut picture = crowd(2);
+    let plain = lines(&picture);
+    // Ten turns of 1 mm on a part of 20 mm, each in 3000 pieces.
+    let at = |i: usize| {
+        let a = i as f64 / 3000.0 * std::f64::consts::TAU;
+        (10.0 + 0.5 * a.cos(), 10.0 + 0.5 * a.sin() + a * 0.05)
+    };
+    let thread = (0..30_000).map(|i| [at(i), at(i + 1)]);
+    picture.bodies[0].seen.extend(thread);
+    let threaded = lines(&picture);
+    assert!(plain.iter().all(|l| threaded.contains(l)), "as before");
+    let more = threaded.len() - plain.len();
+    assert!((100..10_000).contains(&more), "{more}");
+    // A part of nothing but such lines is a dot.
+    picture.bodies[0].seen.truncate(4);
+    picture.bodies[1].seen = (0..50).map(|i| [at(i), at(i + 1)]).collect();
+    assert!(lines(&picture).len() > 4);
+}
+
 #[test]
 fn a_part_that_is_only_a_line_on_the_paper_is_drawn() {
     let mut picture = crowd(2);
