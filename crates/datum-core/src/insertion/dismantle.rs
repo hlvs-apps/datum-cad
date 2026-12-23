@@ -47,6 +47,7 @@ impl Judge {
         m: usize,
         present: &[bool],
     ) -> Status {
+        let present = &geom.with_own_reference(m, present);
         match &mut self.pruned {
             None => geom.status_exhaustive(backend, m, present),
             Some(p) => geom.status_pruned(
@@ -68,6 +69,7 @@ impl Judge {
         m: usize,
         present: &[bool],
     ) -> Option<usize> {
+        let present = &geom.with_own_reference(m, present);
         match &mut self.pruned {
             None => geom.first_clear_exhaustive(backend, m, present),
             Some(p) => geom.first_clear_pruned(
@@ -167,7 +169,7 @@ impl Judge {
             if others.is_empty() {
                 continue;
             }
-            let mut bare = present.to_vec();
+            let mut bare = geom.with_own_reference(x, present);
             for h in geom.hardware().filter(|&h| h != x) {
                 bare[h] = false;
             }
@@ -441,6 +443,7 @@ pub(super) fn stuck_hardware(
     let fitted: Vec<usize> = geom.hardware().filter(|&h| present[h]).collect();
     let mut out = Vec::new();
     for h in fitted {
+        let present = &geom.with_own_reference(h, present);
         let Some(item) = geom.item(h) else { continue };
         if judge.status(geom, backend, h, present) == Status::Pass {
             continue;

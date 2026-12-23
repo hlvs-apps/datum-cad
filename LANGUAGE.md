@@ -2398,7 +2398,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   everything that is in, its own two parts included: it needs its hole, deep enough for its length,
   and a straight way for the tool over its head. From then on it is in the way of the parts that
   come later. A bolt that can never go in is `OBSTRUCTED` (exit `1`); one that a later part covers is
-  accepted with a warning (`W0369`). The mounting instructions list the bolts with size and count:
+  accepted with a warning (`W0369`). Parts that are put together on their own first get the bolts
+  between them there. Not so a bolt or nut into a `reference(…)`, which is not mounted: it goes in when
+  the part it holds is where it stays, past the reference as well. The mounting instructions list the
+  bolts with size and count:
   "Put in 4 x ISO 4762 M4x12 and tighten". A bolt between un-located interfaces stands on the
   stack's `+Z` axis; only its tool room and its head are checked, never its hole or other bolts.
   `robot-plan` does not yet plan located connectors (`E0367`).
@@ -3606,8 +3609,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   `attach`, a bolt, a screw) to the track's side or the ground, also where it is in the carriage's
   way: the field, what stands on it. (A bushing of the carriage on a rod of the track is not: it
   goes along. On a carriage that is the ground itself, what is fixed to it counts.) What is on a unit
-  is also in the way of the unit's own parts and bolts that go on after it on the bench; the bolts
-  that hold it there go in on the bench too. **Not checked
+  is also in the way of the unit's own parts and bolts that go on after it on the bench. The bolts
+  that hold it there are swept with it, and go in when the unit is in its place (a bolt into a
+  reference always does, §9.1). **Not checked
   against reference geometry**, so to be looked at by eye: every other straight step, also
   that of a carriage its guide lets out straight ("Thread `carriage` …, moving toward −X"); so every
   part that goes in later, past what is on the carriage (an end stop behind a bought hood). A general

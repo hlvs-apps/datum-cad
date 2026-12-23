@@ -271,21 +271,74 @@ fn a_bolt_under_the_frames_roof_goes_in_on_the_bench() {
     );
 }
 
-// Value: protects=the bolts of a single part that comes in turned, beside a spring: they hold it to
-// a `reference(…)`, so they go in on the bench and in the steps before the part does; fails_when=a
-// part on its own is taken for one without hardware (ORDERED, and no word of the bolts); why_new=it
-// was; seam=none; no_claim=whether the reference leaves the bolts room.
+// Value: protects=bolts that hold a part to a `reference(…)`, which is not mounted: they go in where
+// the part stands in the end, past what is in by then and into the reference, so a roof over their
+// heads is no order (exit 1), and with holes in that roof they come after the part that is guided in;
+// fails_when=they are put in on the bench, where the reference is not (ORDERED, exit 0, for bolts that
+// nobody can drive), or the order says no word of them; why_new=it was so; seam=none; no_claim=a bolt
+// between two parts that are mounted (it may go in on the bench, the test above).
 #[test]
-fn a_part_comes_in_turned_with_its_own_bolts() {
-    let out = assemble(&fixture("bolted_key.datum"), 0);
-    let at = |what: &str| {
-        out.find(what)
-            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+fn a_bolt_into_a_reference_goes_in_where_its_part_stays() {
+    let source = std::fs::read_to_string(fixture("bolted_key.datum")).unwrap();
+    let with = |changes: &[(&str, &str)], code: i32| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.datum");
+        let changed = changes.iter().fold(source.clone(), |s, (from, to)| {
+            assert_eq!(s.matches(from).count(), 1, "{from}");
+            s.replace(from, to)
+        });
+        std::fs::write(&path, changed).unwrap();
+        assemble(&path, code)
     };
-    at("ORDERED: a collision-free");
+    let roof = "move(box(60mm, 60mm, 5mm), -60mm, 10mm, 12.5mm)";
+    let above = "cylinder(10mm, 9mm, datum_z())";
+    let open = format!(
+        "cut({roof}, fuse(move({above}, -36mm, 40mm, 10mm), move({above}, -24mm, 40mm, 10mm)))"
+    );
+    let closed = with(&[], 1);
+    assert_eq!(
+        closed.matches("OBSTRUCTED: fastener").count(),
+        2,
+        "{closed}"
+    );
+    assert!(!closed.contains("ORDERED: a collision-free"), "{closed}");
+    let after_the_key = |out: &str| {
+        let at = |what: &str| {
+            out.find(what)
+                .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+        };
+        at("ORDERED: a collision-free");
+        assert!(
+            at("Guide `key` through") < at("Put in 2 x ISO 4762 M3x8"),
+            "{out}"
+        );
+    };
+    after_the_key(&with(&[(roof, &open)], 0));
+    // The same without the spring, which has a search of its own.
+    let spring = "    spring(a, b, coil, spring_rod(rod, 0.7mm));\n";
+    let closed = with(&[(spring, "")], 1);
+    assert_eq!(
+        closed.matches("OBSTRUCTED: fastener").count(),
+        2,
+        "{closed}"
+    );
+    assert!(closed.contains("NO-ORDER"), "{closed}");
+    after_the_key(&with(&[(spring, ""), (roof, &open)], 0));
+    // The reference itself has to have the hole.
+    let solid = with(
+        &[
+            (roof, &open),
+            (
+                "reference(cut(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm), taps))",
+                "reference(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm))",
+            ),
+            (spring, ""),
+        ],
+        1,
+    );
     assert!(
-        at("Put in 2 x ISO 4762 M3x8") < at("Guide `key` as one unit"),
-        "{out}"
+        solid.contains("`field` (part #3) has no hole for its shank there"),
+        "{solid}"
     );
 }
 

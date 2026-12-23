@@ -1082,13 +1082,14 @@ fn a_pre_assembled_group_carries_its_hardware_through_the_sweep() {
     assert!(err.contains("W0832"), "{err}");
 }
 
-// Value: protects=every bolt of an order is in its steps: two that hold the base of a group to a
-// `reference(…)` (not mounted, so nothing on the bench unfastens them) go in on the bench right
-// after that base; fails_when=the bench search proves their way and forgets them (ORDERED, no word
-// of the bolts); why_new=in the other groups every piece holds two members; seam=none;
-// no_claim=whether the reference leaves the bolts room.
+// Value: protects=every bolt of an order is in its steps, where it can go in: two that hold a part of
+// a group to a `reference(…)`, which is not on the bench, go in once the group is in its place, through
+// holes in the roof; without those holes nothing is ordered; fails_when=the bench search proves their
+// way without the reference (ORDERED for bolts nobody can drive) or forgets them (no word of the
+// bolts); why_new=in the other groups every piece holds two members; seam=none; no_claim=bolts
+// between two parts of the group.
 #[test]
-fn the_bolts_of_a_groups_base_go_in_right_after_it() {
+fn the_bolts_that_tie_a_group_to_a_reference_go_in_after_it() {
     let bolted = [
         // A shorter socket: the plate is the larger part, so the group starts with it.
         (" RIB", ""),
@@ -1123,8 +1124,19 @@ fn the_bolts_of_a_groups_base_go_in_right_after_it() {
         assert_eq!(src.matches(from).count(), 1, "{from}");
         src.replace(from, to)
     });
+    let (out, _) = assemble(&bolted, 1);
+    assert!(
+        !verdict(&out).starts_with("ORDERED:") && out.matches("OBSTRUCTED: fastener").count() == 2,
+        "{out}"
+    );
+    let roof = "move(box(76mm, 72mm, 3mm), 62mm, -134mm, 7mm)";
+    assert_eq!(bolted.matches(roof).count(), 1);
+    let above = "cylinder(10mm, 5mm, datum_z())";
+    let open = format!(
+        "cut({roof}, fuse(move({above}, 78mm, -80mm, 6mm), move({above}, 78mm, -120mm, 6mm)))"
+    );
     // (The plate is free to slide on its ledges: W0830, exit 3.)
-    let (out, _) = assemble(&bolted, 3);
+    let (out, _) = assemble(&bolted.replace(roof, &open), 3);
     assert!(
         verdict(&out).starts_with("ORDERED:")
             && verdict(&out).contains("parts #2, #3 go in pre-assembled"),
@@ -1132,9 +1144,9 @@ fn the_bolts_of_a_groups_base_go_in_right_after_it() {
     );
     let steps = [
         "2. Pre-assemble `plate`, `socket` on their own",
-        "3. Put in 2 x ISO 4762 M3x8 and tighten: they hold `plate` to `field`",
-        "4. Mount `socket` through `plate`",
-        "6. Insert the pre-assembled group (`plate` with 1 more part(s)) as one unit",
+        "3. Mount `socket` through `plate`",
+        "5. Insert the pre-assembled group (`plate` with 1 more part(s)) as one unit",
+        "6. Put in 2 x ISO 4762 M3x8 and tighten: they hold `plate` to `field`",
     ];
     for step in steps {
         assert!(out.contains(step), "no {step:?}: {out}");

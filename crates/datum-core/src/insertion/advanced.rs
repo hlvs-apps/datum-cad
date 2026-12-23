@@ -329,9 +329,7 @@ impl RigidAssembly<'_, '_> {
         group: &[usize],
     ) -> Option<super::hardware::Unfastened> {
         let geom = self.geom;
-        let inside = geom.with_hardware(group, self.present);
-        let held = group.iter().flat_map(|&m| geom.fittings(m, self.present));
-        let held = held.filter(|h| !inside.contains(h)).collect();
+        let held = geom.holding(group, self.present);
         super::hardware::take_off(held, self.present, &mut |h, state| {
             judge.first_clear(geom, backend, h, state)
         })
@@ -358,6 +356,7 @@ impl RigidAssembly<'_, '_> {
                 moving.contains(&i)
                     || !plain(geom, i)
                     || has_missing_attachment(geom, self.present, i)
+                    || geom.tied_down(&[i], self.present)
                     || geom.design.is_environment(geom.graph.parts[i].shape)
             }) {
                 continue;
@@ -443,7 +442,10 @@ pub(super) fn hardware_path(
         .hardware()
         .filter(|&h| present[h] && !geom.by_tool_alone(h))
         .collect();
-    let others = |h: usize| remaining(present, &[]).filter(move |&o| o != h);
+    let others = |h: usize| {
+        let there = geom.with_own_reference(h, present);
+        (0..there.len()).filter(move |&o| o != h && there[o])
+    };
     // (Its tool comes straight in, so a path helps only where that is free.)
     let within_reach: Vec<usize> = waiting
         .into_iter()

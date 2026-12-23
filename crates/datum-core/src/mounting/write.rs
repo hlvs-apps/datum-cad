@@ -286,16 +286,11 @@ impl<'a> Writer<'a> {
             self.group(o) != self.group(m) && self.place(o).zip(last).is_some_and(|(p, at)| p < at)
         });
         let onto = onto.map(|(_, o)| o);
-        let begin = match who.as_slice() {
-            [one] => format!(
-                "Take {one} on its own: it goes in later, with what is fastened to it before."
-            ),
-            _ => format!(
-                "Pre-assemble {} on their own (they go in together later): start with `{}`.",
-                who.join(", "),
-                self.name(m)
-            ),
-        };
+        let begin = format!(
+            "Pre-assemble {} on their own (they go in together later): start with `{}`.",
+            who.join(", "),
+            self.name(m)
+        );
         let bought = |k: usize| self.bought_on(k, m, &sub.members);
         let first = put_on_first(self.order.threadings.get(&m), &bought);
         Step {

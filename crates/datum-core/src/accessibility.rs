@@ -278,6 +278,15 @@ impl AccessibilityReport {
                 .mounting_pose
                 .as_ref()
                 .is_some_and(|p| p.emitted.is_some());
+            // (One into a reference goes in where the machine stands in the end.)
+            let (a, b) = f.joined;
+            let referenced = [a, b].iter().any(|&m| {
+                let part = graph.parts.get(m);
+                m != 0 && part.is_some_and(|p| design.is_environment(p.shape))
+            });
+            if referenced && order.mounting_pose.is_some() {
+                continue;
+            }
             let step = order.hardware.iter().find(|s| s.connector == f.connector);
             let goes_in = elsewhere || step.is_some();
             if !order.is_ordered() || !goes_in || f.status == Status::Pass {

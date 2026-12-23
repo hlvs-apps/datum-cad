@@ -919,6 +919,11 @@ command exits `1`. The report names the part in the way of the bolt or of its to
 of the two parts it holds: a roof over its head, a hole that is missing or too short for the shank,
 or one in the part under the head that is narrower than the bolt (only the part it is screwed into
 may have a core hole).
+
+A bolt or a panel nut that holds a part to a `reference(…)` (the field, a bought servo) goes in where
+that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
+nor while the part is moved aside, and its way and its tool have to pass the reference too. With no
+room there it is `OBSTRUCTED`, however well one could reach it before.
 **Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
 straight way for the tool), widen the hole, or use a shorter bolt.
 #### E0367 — `robot-plan` on located connectors (genuinely fires)

@@ -1506,6 +1506,26 @@ fn solve_order_located_on(
     // search orders the structure without them. What is bolted to a link goes on with its
     // bolts while the link is still on the bench.
     let mut chain_stuck = Vec::new();
+    let on_chain: Vec<usize> = (chain.iter().rev().copied())
+        .filter(|&m| m != 0 && m < n && state.present[m])
+        .collect();
+    // What goes into a reference goes in when the chain is where it stays.
+    for h in geom.holding(&on_chain, &state.present) {
+        if geom.item(h).is_none_or(|i| i.reference.is_none()) {
+            continue;
+        }
+        match judge.first_clear(&geom, backend, h, &state.present) {
+            Some(way) => state.take_hardware(&geom, h, way, 0),
+            None => {
+                let st = judge.status(&geom, backend, h, &state.present);
+                let own = geom.item(h).map(|i| i.connector);
+                let all = stuck_hardware(&geom, &mut judge, backend, &state.present);
+                let stuck = all.into_iter().filter(|s| Some(s.connector) == own);
+                chain_stuck.extend(stuck.map(|s| (st, s)));
+                state.present[h] = false;
+            }
+        }
+    }
     for &m in chain.iter().rev() {
         if m == 0 || m >= n || !state.present[m] {
             continue;
@@ -2084,7 +2104,13 @@ fn chain_assemblies(
                 .filter_map(|h| Some((h, judge.first_clear(geom, backend, h, &everything)?)))
                 .collect(),
         };
-        let late: Vec<usize> = last.iter().map(|x| x.0).collect();
+        let after_all = |h: &usize| {
+            geom.item(*h).is_some_and(|i| {
+                i.reference.is_some() && i.mounted.iter().any(|m| chain.contains(m))
+            })
+        };
+        let late = last.iter().map(|x| x.0);
+        let late: Vec<usize> = late.chain(geom.hardware().filter(after_all)).collect();
         let fitted = geom.fitted(placements, &late, backend)?;
         let checked =
             crate::ride_assembly::check(geom.design, geom.graph, solved, &fitted, backend);
@@ -2879,7 +2905,7 @@ struct StepRec {
     /// A subassembly withdrawn as one unit: its members' own pre-assembly withdrawals.
     group: Option<Withdrawn>,
     /// A CARRY's CARRIER GROUPS, in the order they go in: each group's base and, for a group
-    /// that is [`SpringSearch::pre_assembled`], its own withdrawals (as [`Self::group`]). Empty
+    /// of more than one member, its own pre-assembly withdrawals (as [`Self::group`]). Empty
     /// unless [`Self::carry`] is set.
     carriers: Vec<(usize, Option<Withdrawn>)>,
     /// A CARRY ([`SpringSearch::withdraw_carry`]): `member` (the closing member) brought
@@ -3688,7 +3714,7 @@ impl SpringSearch<'_> {
         if self.rigid_budget.spent() {
             return Ok(false);
         }
-        let groups: Vec<_> = members
+        let candidates: Vec<_> = members
             .iter()
             .copied()
             .filter(|&m| !tried[m])
@@ -3708,16 +3734,27 @@ impl SpringSearch<'_> {
                     !self.scene.is_spring_seat(m)
                         && self.attached[m].is_empty()
                         && self.scene.installed_coil_guided_by(present, m).is_none()
-                }) && advanced::free_to_remove(self.geom, present, g)
+                })
             })
-            .take(8)
             .collect();
+        let mut groups = Vec::new();
+        for group in candidates {
+            let Some((first, fitted)) = self.loosen(backend, &group, present) else {
+                continue;
+            };
+            if advanced::free_to_remove(self.geom, &fitted, &group) {
+                groups.push((group, first, fitted));
+            }
+            if groups.len() == 8 {
+                break;
+            }
+        }
         let envelopes = self.scene.departure_spring_bounds(present);
         // The quick poses of every part first, before the grid spends the work limit on one.
         for seed_only in [true, false] {
-            for group in &groups {
-                let mut after = present.to_vec();
-                let inside = self.unit(group, present);
+            for (group, first, fitted) in &groups {
+                let mut after = fitted.clone();
+                let inside = self.unit(group, fitted);
                 for m in (0..present.len()).filter(|&m| inside[m]) {
                     after[m] = false;
                 }
@@ -3760,8 +3797,8 @@ impl SpringSearch<'_> {
                     continue;
                 };
                 let base = group_base(self.geom, group);
-                let inner = if self.pre_assembled(group, present) {
-                    let Some(inner) = self.subassembly(backend, group, present)? else {
+                let inner = if group.len() > 1 {
+                    let Some(inner) = self.subassembly(backend, group, fitted)? else {
                         continue;
                     };
                     Some(inner)
@@ -3777,7 +3814,7 @@ impl SpringSearch<'_> {
                     },
                     fastener_path: None,
                     rigid_path: Some(path),
-                    hardware: Vec::new(),
+                    hardware: first.clone(),
                     loose: Vec::new(),
                     springs: Vec::new(),
                     releases,
@@ -4269,8 +4306,11 @@ impl SpringSearch<'_> {
             if tried.contains(&group) {
                 continue;
             }
-            let mut after = present.to_vec();
-            let inside = self.unit(&group, present);
+            let Some((first, fitted)) = self.loosen(backend, &group, present) else {
+                continue;
+            };
+            let mut after = fitted.clone();
+            let inside = self.unit(&group, &fitted);
             for g in (0..n).filter(|&g| inside[g]) {
                 after[g] = false;
             }
@@ -4373,7 +4413,7 @@ impl SpringSearch<'_> {
                                 .scene
                                 .solid_withdrawal_clear(
                                     backend,
-                                    present,
+                                    &fitted,
                                     (handle, bounds),
                                     axis,
                                     travel,
@@ -4388,7 +4428,7 @@ impl SpringSearch<'_> {
                 let springs_clear = status == Status::Pass
                     && group.iter().all(|&i| {
                         self.scene
-                            .transition(backend, present, i, axis, retraction(i), true)
+                            .transition(backend, &fitted, i, axis, retraction(i), true)
                             .is_ok_and(|steps| steps.is_empty())
                     });
                 if let Err(e) = backend.arena_truncate(mark) {
@@ -4402,7 +4442,7 @@ impl SpringSearch<'_> {
                 let Ok(releases) = self.scene.hold_transition(present, &after) else {
                     break;
                 };
-                let Some(inner) = self.subassembly(backend, &group, present)? else {
+                let Some(inner) = self.subassembly(backend, &group, &fitted)? else {
                     break;
                 };
                 let base = group_base(geom, &group);
@@ -4417,7 +4457,7 @@ impl SpringSearch<'_> {
                     },
                     fastener_path: None,
                     rigid_path: None,
-                    hardware: Vec::new(),
+                    hardware: first,
                     loose: Vec::new(),
                     springs: Vec::new(),
                     releases,
@@ -4544,6 +4584,11 @@ impl SpringSearch<'_> {
                 .collect();
             let unit_of = |m: usize| units.iter().position(|u| u.contains(&m));
             let unit: Vec<usize> = units.iter().flatten().copied().collect();
+            let Some((first, fitted)) = self.loosen(backend, &unit, present) else {
+                self.skip_carry(b, "hardware on it cannot go in after it", refused);
+                continue;
+            };
+            let (whole, present) = (present, &fitted[..]);
             // (Each unit with the hardware between its own members.)
             let inside: Vec<bool> = units
                 .iter()
@@ -4602,7 +4647,7 @@ impl SpringSearch<'_> {
             for m in (0..n).filter(|&m| inside[m]) {
                 after[m] = false;
             }
-            let Ok(releases) = self.scene.hold_transition(present, &after) else {
+            let Ok(releases) = self.scene.hold_transition(whole, &after) else {
                 self.skip_carry(b, "the hold it needs is refused", refused);
                 continue;
             };
@@ -4822,7 +4867,7 @@ impl SpringSearch<'_> {
                 }
             };
             // A group must be pre-assemblable on its own.
-            let (base, inner) = if self.pre_assembled(&group, present) {
+            let (base, inner) = if group.len() > 1 {
                 match self.subassembly(backend, &group, present)? {
                     Some(inner) => (group_base(geom, &group), Some(inner)),
                     None => {
@@ -4838,13 +4883,13 @@ impl SpringSearch<'_> {
             } else {
                 (b, None)
             };
-            // So must every CARRIER GROUP: the person puts it together on the bench and threads
-            // it in as one (a single guide goes in on its own).
+            // So must every CARRIER GROUP of more than one member: the person puts it together
+            // on the bench and threads it in as one (a single guide goes in on its own).
             let mut carriers: Vec<(usize, Option<Withdrawn>)> =
                 Vec::with_capacity(carrier_groups.len());
             let mut unproven = None;
             for cg in &carrier_groups {
-                if !self.pre_assembled(cg, present) {
+                if cg.len() == 1 {
                     carriers.push((cg[0], None));
                     continue;
                 }
@@ -4874,7 +4919,7 @@ impl SpringSearch<'_> {
                 },
                 fastener_path: None,
                 rigid_path: None,
-                hardware: Vec::new(),
+                hardware: first,
                 loose: Vec::new(),
                 springs,
                 releases,
@@ -5255,12 +5300,6 @@ impl SpringSearch<'_> {
             .collect()
     }
 
-    /// Whether `group` is put together on its own before it goes in: several parts, or one with
-    /// hardware of its own (a bolt that holds it to a `reference(…)`, which is not mounted).
-    fn pre_assembled(&self, group: &[usize], present: &[bool]) -> bool {
-        self.geom.with_hardware(group, present).len() > 1
-    }
-
     /// A subassembly's own mounting order: the search on `group` alone with its base
     /// ([`group_base`]) fixed and the hardware between its members in `present`, or `None` when
     /// the group cannot be put together on its own. Each group is searched once.
@@ -5369,10 +5408,11 @@ impl SpringSearch<'_> {
     ) -> Result<Option<usize>, crate::diag::Diagnostic> {
         let geom = self.geom;
         let springs = self.scene.standing_springs(present);
+        let there = &geom.with_own_reference(h, present);
         let mv = *self.movers[h].get_or_insert_with(|| geom.mover(backend, h));
         for (k, way) in geom.cands[h].iter().enumerate() {
             let aside = geom.item(h).is_none_or(|i| !i.goes_off_along(way));
-            if aside && !springs.is_empty() || geom.on_its_thread(h, k, present) {
+            if aside && !springs.is_empty() || geom.on_its_thread(h, k, there) {
                 continue;
             }
             let mark = backend.arena_mark();
@@ -5380,7 +5420,7 @@ impl SpringSearch<'_> {
                 backend,
                 &mut self.rigid_pairs[k],
                 h,
-                present,
+                there,
                 Status::Pass,
                 &|o| geom.pair_specs(&mv, h, k, o),
             );
@@ -5407,6 +5447,20 @@ impl SpringSearch<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Take what holds `group` to anything else out of the state `present`
+    /// ([`LocatedGeom::holding`]), before it leaves as one. `None`: some of it stays.
+    fn loosen(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        group: &[usize],
+        present: &[bool],
+    ) -> Option<hardware::Unfastened> {
+        let held = self.geom.holding(group, present);
+        hardware::take_off(held, present, &mut |h, state| {
+            self.hardware_way(backend, state, h).ok().flatten()
+        })
     }
 
     /// Take the hardware of member `m` out of the state `present` ([`LocatedGeom::unfasten`]):
@@ -8255,6 +8309,7 @@ fn find_maneuver(
     let known = known.map(|memos| std::cell::RefCell::new(memos.to_vec()));
     let known = known.as_ref().map(|memos| (geom, memos));
     let mut moves = free_moves(design, graph, solved, present, clusters, applied);
+    moves.retain(|(members, ..)| !geom.tied_down(members, present));
     if moves.is_empty() {
         return Ok(None);
     }

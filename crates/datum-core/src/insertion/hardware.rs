@@ -20,6 +20,11 @@
 //!   conservative room against other parts, a tool as wide as the head against its own two
 //!   parts and other hardware (the key works inside the head, whose counterbore is no
 //!   obstacle);
+//! - hardware INTO A REFERENCE — one of its two members is environment geometry
+//!   (`reference(…)`, an import), which stands where the machine is set up or is bought, and is
+//!   never mounted — goes in where the other one stands in the end: never on the bench, never
+//!   while that is moved aside, and past the reference it goes into, which is there by then
+//!   ([`LocatedGeom::with_own_reference`]);
 //! - the part a panel nut is threaded onto may be turned out of a nut that stays: a nut that
 //!   only gets in sideways through a window goes in BEFORE that part;
 //! - a LEGACY bolt (its connector has no position, so it stands on the stack axis) is judged
@@ -290,6 +295,8 @@ pub(super) struct Item {
     pub(super) members: [usize; 2],
     /// Those of its members that are mounted (the others are environment geometry).
     pub(super) mounted: Vec<usize>,
+    /// The one that is not, when the other one is.
+    pub(super) reference: Option<usize>,
     /// The members that cannot leave while it is in.
     holds: Vec<usize>,
     /// Its place among the hardware ([`ranks`]).
@@ -378,12 +385,14 @@ pub(super) fn items(
                 HardwareKind::Bolt { .. } => mounted.clone(),
                 HardwareKind::PanelNut => vec![h.members[0]],
             };
+            let reference = h.members.into_iter().find(|m| !mounted.contains(m));
             Some((
                 Item {
                     name: h.name().to_string(),
                     connector: h.connector,
                     kind: h.kind,
                     members: h.members,
+                    reference: reference.filter(|_| !mounted.is_empty()),
                     mounted,
                     holds,
                     rank,
@@ -708,15 +717,40 @@ impl LocatedGeom<'_> {
             .any(|&h| self.item(h).is_some_and(|i| i.holds.contains(&m)))
     }
 
-    /// `members`, then the `present` hardware that moves with them: between them alone.
+    /// `members`, then the `present` hardware that moves with them: between them alone. (What
+    /// goes into a reference does not: it is out before they move.)
     pub(super) fn with_hardware(&self, members: &[usize], present: &[bool]) -> Vec<usize> {
         let inside = |h: &usize| {
-            self.item(*h).is_some_and(|i| {
-                !i.mounted.is_empty() && i.mounted.iter().all(|m| members.contains(m))
-            })
+            self.item(*h)
+                .is_some_and(|i| i.members.iter().all(|m| members.contains(m)))
         };
         let hardware = self.hardware().filter(|&h| present[h]).filter(inside);
         members.iter().copied().chain(hardware).collect()
+    }
+
+    /// What has to be out before `members` move as one: the `present` hardware that holds one of
+    /// them to anything else, the last one first.
+    pub(super) fn holding(&self, members: &[usize], present: &[bool]) -> Vec<usize> {
+        let inside = self.with_hardware(members, present);
+        let held = members.iter().flat_map(|&m| self.fittings(m, present));
+        held.filter(|h| !inside.contains(h)).collect()
+    }
+
+    /// Whether `present` hardware ties one of `members` to a reference: until it is out, that
+    /// member stays where it is.
+    pub(super) fn tied_down(&self, members: &[usize], present: &[bool]) -> bool {
+        let into_reference = |h| self.item(h).is_some_and(|i| i.reference.is_some());
+        let fittings = |&m: &usize| self.fittings(m, present);
+        members.iter().flat_map(fittings).any(into_reference)
+    }
+
+    /// The state `present` as `x` meets it: hardware into a reference finds that there.
+    pub(super) fn with_own_reference(&self, x: usize, present: &[bool]) -> Vec<bool> {
+        let mut there = present.to_vec();
+        if let Some(reference) = self.item(x).and_then(|i| i.reference) {
+            there[reference] = true;
+        }
+        there
     }
 
     /// `placements` with the hardware on them, but for the items `without`: each member that
@@ -761,7 +795,8 @@ impl LocatedGeom<'_> {
     pub(super) fn loose(&self, h: usize, present: &[bool]) -> bool {
         self.item(h).is_some_and(|i| {
             i.kind == HardwareKind::PanelNut
-                && !(i.mounted.contains(&i.members[1]) && present[i.members[1]])
+                && i.mounted.contains(&i.members[1])
+                && !present[i.members[1]]
         })
     }
 

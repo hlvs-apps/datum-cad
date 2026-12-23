@@ -160,6 +160,11 @@ impl Writer<'_> {
                         }
                     }
                 }
+                // (What stands about is no step's: it goes onto the part that is.)
+                let onto = match self.place(onto) {
+                    Some(_) => onto,
+                    None => step.members.into_iter().find(|&m| m != onto).unwrap_or(onto),
+                };
                 let brings = together
                     .iter()
                     .map(|h| Come::onto(Item::Hardware(h.connector), Some(onto)));
