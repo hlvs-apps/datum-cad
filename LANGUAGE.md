@@ -2399,7 +2399,7 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   and a straight way for the tool over its head. From then on it is in the way of the parts that
   come later. A bolt that can never go in is `OBSTRUCTED` (exit `1`); one that a later part covers is
   accepted with a warning (`W0369`). Parts that are put together on their own first get the bolts
-  between them there. Not so a bolt or nut into a `reference(…)`, which is not mounted: it goes in when
+  between them there. Not so a bolt into a `reference(…)`, which is not mounted: it goes in when
   the part it holds is where it stays, past the reference as well. The mounting instructions list the
   bolts with size and count:
   "Put in 4 x ISO 4762 M4x12 and tighten". A bolt between un-located interfaces stands on the

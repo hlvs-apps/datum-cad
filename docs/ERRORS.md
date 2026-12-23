@@ -920,7 +920,7 @@ of the two parts it holds: a roof over its head, a hole that is missing or too s
 or one in the part under the head that is narrower than the bolt (only the part it is screwed into
 may have a core hole).
 
-A bolt or a panel nut that holds a part to a `reference(…)` (the field, a bought servo) goes in where
+A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
 nor while the part is moved aside, and its way and its tool have to pass the reference too. With no
 room there it is `OBSTRUCTED`, however well one could reach it before.

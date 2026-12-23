@@ -38,7 +38,7 @@
 //! does not leave, alone or loaded; where that is no rigid connector (a slide on a rod beside the
 //! track) that is no proof that it cannot (INDETERMINATE, [`guided`]). A bolt or a panel nut that is
 //! OUT joins nothing: a part it would hold only lies there ([`State::loose`]). One that is in and
-//! holds the group to what stays, or goes into a reference, comes off first. The group runs as one: every part of it, with the
+//! holds the group to what stays, or a bolt into a reference, comes off first. The group runs as one: every part of it, with the
 //! hardware between them, is swept against every part that stays, until all of it is free, and what
 //! moves within it — a pinion the standing rack rolls — against the rest of the group.
 //! Mounting puts it together on the bench first, on the threaded part ([`State::bench`]: a certified
@@ -54,8 +54,8 @@
 //! What is rigidly fixed to the track's side (the field, what is glued to the base) and what
 //! only rests on a carriage is left out, like all of it on every other straight way. On the bench,
 //! what is on the group is in the way of the group's parts and bolts that go on after it
-//! ([`Bought`]). What fastens it is on with it, on the run and on the bench, although it goes in
-//! only when all of it is in its place.
+//! ([`Bought`]). What fastens it is on with it, on the run and on the bench, although its bolts go
+//! in only when all of it is in its place.
 //!
 //! Bare parts go before units, so a carriage may be run out from under a part that has no hold without
 //! it ([`Removal::left`]): where such a part is stuck in the end, the order is undecided.
@@ -653,7 +653,7 @@ impl State<'_, '_> {
             let leaves = item.members.map(|k| group[k]);
             if on && item.mounted.iter().any(|&k| group[k]) {
                 // (On the bench nothing goes on together with its own hardware.)
-                if leaves != [true; 2] || item.reference.is_some() || self.on_the_bench {
+                if leaves != [true; 2] || item.waits() || self.on_the_bench {
                     out.held.push(h);
                 } else {
                     out.inside.push(h);
@@ -783,7 +783,7 @@ impl State<'_, '_> {
 /// The hardware as a run along a path meets it ([`State::fittings`]).
 #[derive(Default)]
 struct Fittings {
-    /// What holds the group to what stays, or goes into a reference on it: it comes off first.
+    /// What holds the group to what stays, and the bolts into references: it comes off first.
     held: Vec<usize>,
     /// What goes along between the group's own parts.
     inside: Vec<usize>,

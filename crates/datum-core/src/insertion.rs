@@ -1509,9 +1509,9 @@ fn solve_order_located_on(
     let on_chain: Vec<usize> = (chain.iter().rev().copied())
         .filter(|&m| m != 0 && m < n && state.present[m])
         .collect();
-    // What goes into a reference goes in when the chain is where it stays.
+    // A bolt into a reference goes in when the chain is where it stays.
     for h in geom.holding(&on_chain, &state.present) {
-        if geom.item(h).is_none_or(|i| i.reference.is_none()) {
+        if !geom.item(h).is_some_and(hardware::Item::waits) {
             continue;
         }
         match judge.first_clear(&geom, backend, h, &state.present) {
@@ -2105,9 +2105,8 @@ fn chain_assemblies(
                 .collect(),
         };
         let after_all = |h: &usize| {
-            geom.item(*h).is_some_and(|i| {
-                i.reference.is_some() && i.mounted.iter().any(|m| chain.contains(m))
-            })
+            geom.item(*h)
+                .is_some_and(|i| i.waits() && i.mounted.iter().any(|m| chain.contains(m)))
         };
         let late = last.iter().map(|x| x.0);
         let late: Vec<usize> = late.chain(geom.hardware().filter(after_all)).collect();
@@ -2905,7 +2904,7 @@ struct StepRec {
     /// A subassembly withdrawn as one unit: its members' own pre-assembly withdrawals.
     group: Option<Withdrawn>,
     /// A CARRY's CARRIER GROUPS, in the order they go in: each group's base and, for a group
-    /// of more than one member, its own pre-assembly withdrawals (as [`Self::group`]). Empty
+    /// that is [`SpringSearch::pre_assembled`], its own withdrawals (as [`Self::group`]). Empty
     /// unless [`Self::carry`] is set.
     carriers: Vec<(usize, Option<Withdrawn>)>,
     /// A CARRY ([`SpringSearch::withdraw_carry`]): `member` (the closing member) brought
@@ -3797,7 +3796,7 @@ impl SpringSearch<'_> {
                     continue;
                 };
                 let base = group_base(self.geom, group);
-                let inner = if group.len() > 1 {
+                let inner = if self.pre_assembled(group, fitted) {
                     let Some(inner) = self.subassembly(backend, group, fitted)? else {
                         continue;
                     };
@@ -4867,7 +4866,7 @@ impl SpringSearch<'_> {
                 }
             };
             // A group must be pre-assemblable on its own.
-            let (base, inner) = if group.len() > 1 {
+            let (base, inner) = if self.pre_assembled(&group, present) {
                 match self.subassembly(backend, &group, present)? {
                     Some(inner) => (group_base(geom, &group), Some(inner)),
                     None => {
@@ -4883,13 +4882,13 @@ impl SpringSearch<'_> {
             } else {
                 (b, None)
             };
-            // So must every CARRIER GROUP of more than one member: the person puts it together
-            // on the bench and threads it in as one (a single guide goes in on its own).
+            // So must every CARRIER GROUP: the person puts it together on the bench and threads
+            // it in as one (a single guide goes in on its own).
             let mut carriers: Vec<(usize, Option<Withdrawn>)> =
                 Vec::with_capacity(carrier_groups.len());
             let mut unproven = None;
             for cg in &carrier_groups {
-                if cg.len() == 1 {
+                if !self.pre_assembled(cg, present) {
                     carriers.push((cg[0], None));
                     continue;
                 }
@@ -5298,6 +5297,12 @@ impl SpringSearch<'_> {
                     })
             })
             .collect()
+    }
+
+    /// Whether `group` is put together on its own before it goes in: several parts, or one with
+    /// hardware of its own (the nut of a `reference(…)` in it, which is not mounted).
+    fn pre_assembled(&self, group: &[usize], present: &[bool]) -> bool {
+        self.geom.with_hardware(group, present).len() > 1
     }
 
     /// A subassembly's own mounting order: the search on `group` alone with its base

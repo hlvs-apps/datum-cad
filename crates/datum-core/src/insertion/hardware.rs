@@ -20,11 +20,12 @@
 //!   conservative room against other parts, a tool as wide as the head against its own two
 //!   parts and other hardware (the key works inside the head, whose counterbore is no
 //!   obstacle);
-//! - hardware INTO A REFERENCE — one of its two members is environment geometry
-//!   (`reference(…)`, an import), which stands where the machine is set up or is bought, and is
-//!   never mounted — goes in where the other one stands in the end: never on the bench, never
-//!   while that is moved aside, and past the reference it goes into, which is there by then
-//!   ([`LocatedGeom::with_own_reference`]);
+//! - of some hardware one member is a REFERENCE: environment geometry (`reference(…)`, an
+//!   import), which stands where the machine is set up or is bought, and is never mounted. It is
+//!   there when the hardware goes in, which has to pass it ([`LocatedGeom::with_own_reference`]).
+//!   A BOLT into one goes in where its other member stands in the end: never on the bench, never
+//!   while that is moved aside ([`Item::waits`]). (A panel nut may: it needs no tool, and holds a
+//!   bought part to its panel wherever that is.);
 //! - the part a panel nut is threaded onto may be turned out of a nut that stays: a nut that
 //!   only gets in sideways through a window goes in BEFORE that part;
 //! - a LEGACY bolt (its connector has no position, so it stands on the stack axis) is judged
@@ -330,6 +331,11 @@ struct Shank {
 }
 
 impl Item {
+    /// Whether it goes in only when the part it holds is where it stays: a bolt into a reference.
+    pub(super) fn waits(&self) -> bool {
+        self.reference.is_some() && matches!(self.kind, HardwareKind::Bolt { .. })
+    }
+
     /// Whether `way` leads straight off along its axis, all the way out.
     pub(super) fn goes_off_along(&self, way: &Candidate) -> bool {
         way.pre.is_none() && dot(self.off, way.axis) >= 1.0 - 1e-9
@@ -717,12 +723,13 @@ impl LocatedGeom<'_> {
             .any(|&h| self.item(h).is_some_and(|i| i.holds.contains(&m)))
     }
 
-    /// `members`, then the `present` hardware that moves with them: between them alone. (What
-    /// goes into a reference does not: it is out before they move.)
+    /// `members`, then the `present` hardware that moves with them: between them alone. (A bolt
+    /// that [`Item::waits`] does not: it is out before they move.)
     pub(super) fn with_hardware(&self, members: &[usize], present: &[bool]) -> Vec<usize> {
         let inside = |h: &usize| {
             self.item(*h)
-                .is_some_and(|i| i.members.iter().all(|m| members.contains(m)))
+                .filter(|i| !i.waits() && !i.mounted.is_empty())
+                .is_some_and(|i| i.mounted.iter().all(|m| members.contains(m)))
         };
         let hardware = self.hardware().filter(|&h| present[h]).filter(inside);
         members.iter().copied().chain(hardware).collect()
@@ -736,12 +743,12 @@ impl LocatedGeom<'_> {
         held.filter(|h| !inside.contains(h)).collect()
     }
 
-    /// Whether `present` hardware ties one of `members` to a reference: until it is out, that
+    /// Whether a `present` bolt ties one of `members` to a reference: until it is out, that
     /// member stays where it is.
     pub(super) fn tied_down(&self, members: &[usize], present: &[bool]) -> bool {
-        let into_reference = |h| self.item(h).is_some_and(|i| i.reference.is_some());
         let fittings = |&m: &usize| self.fittings(m, present);
-        members.iter().flat_map(fittings).any(into_reference)
+        let mut all = members.iter().flat_map(fittings);
+        all.any(|h| self.item(h).is_some_and(Item::waits))
     }
 
     /// The state `present` as `x` meets it: hardware into a reference finds that there.

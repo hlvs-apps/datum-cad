@@ -179,7 +179,7 @@ impl<'a, 'g> Workbench<'a, 'g> {
         let along: Vec<usize> = self.bought.iter().filter(on_it).map(|b| b.body).collect();
         let mover = geom.mover(backend, x);
         if geom.item(x).is_some() {
-            let mut there = present.to_vec();
+            let mut there = geom.with_own_reference(x, present);
             standing.iter().for_each(|&b| there[b] = true);
             return (0..geom.cands[x].len()).find(|&k| {
                 !geom.on_its_thread(x, k, &there)

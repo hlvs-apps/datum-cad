@@ -342,6 +342,34 @@ fn a_bolt_into_a_reference_goes_in_where_its_part_stays() {
     );
 }
 
+// Value: protects=the nut of a bought part (a lamp, `reference(…)`) on a single part that comes in
+// turned: it goes on before that is guided in, in both searches; fails_when=a part on its own is taken
+// for one without hardware (ORDERED, and no word of the nut); why_new=the bolts above wait for their
+// part; seam=none; no_claim=the way in of the lamp.
+#[test]
+fn a_part_comes_in_turned_with_the_nut_of_a_bought_part() {
+    let source = std::fs::read_to_string(fixture("nut_key.datum")).unwrap();
+    let spring = "    spring(a, b, coil, spring_rod(rod, 0.7mm));\n";
+    assert_eq!(source.matches(spring).count(), 1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("key.datum");
+    for source in [source.replace(spring, ""), source] {
+        std::fs::write(&path, source).unwrap();
+        let out = assemble(&path, 0);
+        let at = |what: &str| {
+            out.find(what)
+                .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+        };
+        at("ORDERED: a collision-free");
+        let steps = [
+            "Take `key` on its own",
+            "Turn the nut `lamp nut` onto `lamp`",
+            "Guide `key`",
+        ];
+        assert!(steps.map(at).is_sorted(), "{out}");
+    }
+}
+
 // Value: protects=two parts stuck at once: the order they are listed in does not decide whether
 // the one that can leave is found; fails_when=they share one work limit and the first spends it;
 // why_new=it did; seam=none; no_claim=more than two at once (they share the same total).
