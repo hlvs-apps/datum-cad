@@ -6730,7 +6730,8 @@ fn positive_geom(value: f64, what: &str) -> GeometryResult<()> {
 }
 
 /// One overlapping pair of solids found by [`GeometryBackend::interference_within`] or
-/// [`GeometryBackend::volume_overlaps`].
+/// [`GeometryBackend::volume_overlaps`]. Only the latter measures `error`, `within` and `of`; the
+/// former leaves them at 0, and the box without bounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SolidOverlap {
     /// The common's volume (mm³).

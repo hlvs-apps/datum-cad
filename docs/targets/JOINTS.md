@@ -103,7 +103,8 @@ it (`W0920`; the involute gears themselves are frozen bodies, `W0910`).
 
 **Measured frames.** A located washer measures its seat on the portion of the clamped
 part under its bearing ring. An empty footprint fails assembled STEP export (`E0504`). A located
-bare screw uses the full clamped part's extent above the mating plane. The panel nut's top also
+bare screw measures it under its own head in the same way; with no material there (a hole wider than
+the head) it stays on the part's highest point. The panel nut's top also
 comes from geometry. The lowering keeps them as constants at export, and the pose check reports
 the pose as soon as a parameter moves it (`panel_mount_nut`: `nut_t` → `W0920` for `socket
 nut`). In the DOCUMENTS export every joint frame — a measured one too — is ANCHORED on its

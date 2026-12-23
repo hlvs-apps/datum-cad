@@ -251,8 +251,8 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Fix: take the Insert axis from `assembly::located_withdrawal_axis` and re-derive the feeder-frame
   grasp for a tilted seat._
 - **[P3] Bolts are not in the collision / retention / straight insertion checks**  
-  They are written to the assembled STEP (head on the clamped part's outer face along the bolt axis,
-  measured in the mate frame — a raised boss near the hole can make the head float), but the checks
+  They are written to the assembled STEP (head on the highest clamped material under its
+  washer or its own head, measured in the mate frame), but the checks
   do not measure a bolt against the members. Washers and panel nuts are measured against them, and
   the path and spring searches count the hardware already in. _Fix: add placed envelopes as statics
   in collision + insertion (excluding their own clamped pair)._

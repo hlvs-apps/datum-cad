@@ -507,6 +507,7 @@ All three accept the `..list` spread in their variadic slot (§7).
 | `clearance(a: Solid, b: Solid)` | `Length` | **only inside `obligation(...)`** — `obligation(clearance(a,b) >= 0.2mm, fdm)`. Direct use is `E0313` |
 | `interference(a: Solid, b: Solid)` | `Count` | **only inside `obligation(...)`** — `obligation(interference(g1,g2) <= 0.0, fdm)`. Direct use is `E0313` |
 | `interference(x: Solid)` | `Count` | **only inside `obligation(...)`** — the solids of `x` against EACH OTHER, every pair: `obligation(interference(layout) <= 0.0, fdm)` (§6.13). Direct use is `E0313` |
+| `volume(part: Part)` / `mass(part: Part)` / `weight(part: Part)` | `Volume` / `Mass` / `Force` | **only inside `obligation(...)`** — `obligation(weight(link) <= 0.2N, fdm)`. What overlapping solids of one part (a `union`, a pattern, an import) share counts once; the parts of an `assembly` are added up (LANGUAGE.md §8.2). Direct use is `E0313` |
 
 **Math functions** (pure numbers; usable in `let`, parameter defaults, `require`/`ensure`):
 

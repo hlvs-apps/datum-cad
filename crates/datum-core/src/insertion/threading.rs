@@ -41,8 +41,8 @@
 //! part that stays, until all of it is free, and what moves within it — a pinion the standing rack
 //! rolls — against the rest of the group.
 //! Mounting puts it together on the bench first, on the threaded part ([`State::bench`]: a certified
-//! straight way on for each part with only the group's own parts there, or a threading onto a track
-//! of the group); a part that has none shown (a snap, a keyed turn, a cap that cannot go on) leaves
+//! way on, straight or round one corner, for each part with only the group there, or a threading onto
+//! a track of the group); a part that has none shown (a snap, a keyed turn, a cap that cannot go on) leaves
 //! the threading undecided.
 //!
 //! ENVIRONMENT geometry (`reference(…)`, imports) is never mounted, so nothing says when it goes on.
@@ -51,8 +51,8 @@
 //! is in the way ([`carried`]): the run of a carriage out of its track and of the track off it are
 //! one, and that carriage goes in with the servo on it. One in the way leaves the run undecided.
 //! What is rigidly fixed to the track's side (the field, what is glued to the base) and what
-//! only rests on a carriage is left out, like all of it on every straight way, those on the bench
-//! included.
+//! only rests on a carriage is left out, like all of it on every other straight way. On the bench,
+//! what is on the group is in the way of the group's parts that go on after it ([`State::bought`]).
 //!
 //! Bare parts go before units, so a carriage may be run out from under a part that has no hold without
 //! it ([`Removal::left`]): where such a part is stuck in the end, the order is undecided.

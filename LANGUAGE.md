@@ -3567,7 +3567,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   `rail_along`s and `rest`s is not threaded; where that is a connector it can move in (a `slide` on a
   rod beside the track, a `rail`, a `pivot`) the result is INDETERMINATE and names it. INDETERMINATE,
   saying so, is also a unit that cannot be shown
-  to go together on the bench (a snap or a keyed joint in it, a part that has no straight way on, a
+  to go together on the bench (a snap or a keyed joint in it, a part that has no way on, straight,
+  round one corner or along a `rail_along` of the unit, a
   joint drawn without clearance: a sleeve glued on size on size, a printed screw whose shank is drawn
   into the face it seats on), a
   pinion whose turn is tied to what does not turn with it (a gear train, a second rack, its own
@@ -4165,7 +4166,8 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   against the cover and raises the screw head one washer thickness along the bolt axis.
   At a located bolt the washer seats on the highest cover material under its annular
   footprint. A footprint with no bearing material fails assembled STEP export (`E0504`).
-  A screw without a washer bears on the highest cover material under its own head.
+  A screw without a washer bears on the highest cover material under its own head. With none there (a
+  hole wider than the head) there is no error: the head is drawn on the cover's highest point.
   Both appear in the assembly export and BOM. The BOM counts each installed screw and washer
   even if several bolts reuse a catalog binding. Assembly measures each washer's overlap with
   every assembly member and with the screws and washers at other bolt stations, using the

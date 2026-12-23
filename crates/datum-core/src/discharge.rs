@@ -110,7 +110,9 @@ pub struct ObligationResult {
     pub target: String,
     /// The measured value in the metric's canonical unit, when a measurement was
     /// obtained. Where only a range is known, the end of it nearer to the threshold if that decides.
-    /// `None` for an unsupported predicate, a backend error or a range that does not decide.
+    /// `None` for an unsupported predicate, a backend error or a range that does not decide. (On a
+    /// part with sparse infill, a claim that is no upper bound is INDETERMINATE and still has it, of
+    /// the solid part.)
     pub measured: Option<f64>,
     /// The threshold the measurement was compared against (canonical units),
     /// when the predicate had a structured form. `None` for an unsupported
