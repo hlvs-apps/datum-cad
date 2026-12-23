@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub use explode::{clear_along, explode, Explosion};
+pub use explode::{clear_along, explode, Explosion, GROUPS_APART};
 pub use pose::Pose;
 
 use crate::{NodeRole, ProtoError, Scene};
@@ -119,6 +119,12 @@ impl TryFrom<Unchecked> for Mountings {
 impl Mountings {
     pub fn of(&self, assembly: u32) -> Option<&Mounting> {
         self.assemblies.iter().find(|m| m.assembly == assembly)
+    }
+
+    /// The same, if it has an order.
+    pub fn proven(&self, assembly: u32) -> Option<&Mounting> {
+        self.of(assembly)
+            .filter(|m| m.no_order.is_none() && !m.ways.is_empty())
     }
 }
 
