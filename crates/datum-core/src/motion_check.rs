@@ -503,6 +503,9 @@ pub(crate) fn seen_from(
     Some(p)
 }
 
+/// Hardware in place that a member carries: `(the member, the solid at the solved pose)`.
+pub(crate) type Fitting = (usize, Handle);
+
 /// Drive joint `j` from coordinate `u0` to `u1` (the other joints at their pose) and
 /// certify every pair of `present` members whose relative pose changes, exactly as the
 /// motion check certifies a sweep ([`check_pairs`]: samples refined until no present part
@@ -519,7 +522,7 @@ pub(crate) fn travel_clearance(
     j: usize,
     (u0, u1): (f64, f64),
     view: RunView,
-    present: &[bool],
+    (present, fittings): (&[bool], &[Fitting]),
     include: &dyn Fn(usize, usize) -> bool,
 ) -> TravelClearance {
     let indeterminate = |why: String| TravelClearance {
@@ -548,11 +551,16 @@ pub(crate) fn travel_clearance(
             )
         }
     };
-    let handles: Vec<Option<Handle>> = graph
+    let mut handles: Vec<Option<Handle>> = graph
         .parts
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
+    for (owner, fitting) in fittings {
+        if let Some(body) = handles.get_mut(*owner) {
+            *body = body.and_then(|b| backend.compound(&[b, *fitting]).ok());
+        }
+    }
     let base = view.base(design, graph);
     let base_pl = base.placements;
     let world_boxes: Vec<Option<BBox>> = handles

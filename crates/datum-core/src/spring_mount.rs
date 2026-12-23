@@ -5,9 +5,10 @@
 //! removes the relaxed coil. The search reverses these actions for mounting.
 
 use crate::assembly::{world_interface_frame, AssemblyGraph, SolveResult, Transform};
-use crate::assembly_collision::{member_box, spring_hardware, SPRING_OVERLAP_EPS};
+use crate::assembly_collision::{member_box, SPRING_OVERLAP_EPS};
 use crate::diag::{Diagnostic, Label};
 use crate::geom::{BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
+use crate::insertion::hardware::{Hardware, Piece};
 use crate::ir::{ConnectorKind, Design};
 use crate::spring::{AxialGap, BUCKLING_MARGIN, SEAT_LINEAR_TOLERANCE};
 use crate::spring_pose::{self, Deformation, ElementPose, Envelope, PoseSet};
@@ -132,13 +133,6 @@ struct Installed {
     envelope: Envelope,
 }
 
-struct Hardware {
-    name: String,
-    members: [usize; 2],
-    axis: Option<Transform>,
-    solid: Option<Solid>,
-}
-
 /// Finished geometry shared by all branches of the mounting search.
 pub(crate) struct Scene<'a> {
     design: &'a Design,
@@ -147,6 +141,8 @@ pub(crate) struct Scene<'a> {
     solved: &'a SolveResult,
     handles: Vec<Option<Handle>>,
     members: Vec<Solid>,
+    /// The bolts and panel nuts. A state `present` has an entry for each after the members'
+    /// ones; a state of members alone means the hardware between them is in.
     hardware: Vec<Hardware>,
     springs: Vec<Installed>,
     general: Vec<GeneralInstalled>,
@@ -257,7 +253,7 @@ impl<'a> Scene<'a> {
         solved: &'a SolveResult,
         poses: PoseSet,
         handles: &[Handle],
-        traced_screws: std::collections::BTreeSet<usize>,
+        (traced_screws, hardware): (std::collections::BTreeSet<usize>, Vec<Hardware>),
         backend: &mut impl GeometryBackend,
     ) -> Result<Self, Diagnostic> {
         let mut scene = Self {
@@ -267,7 +263,7 @@ impl<'a> Scene<'a> {
             solved,
             handles: handles.iter().copied().map(Some).collect(),
             members: Vec::new(),
-            hardware: Vec::new(),
+            hardware,
             springs: Vec::new(),
             general: Vec::new(),
             approach: Default::default(),
@@ -364,52 +360,6 @@ impl<'a> Scene<'a> {
                 backend,
             )?);
         }
-        let named = crate::assembly_export::hardware(design, graph, vec![]);
-        let attachments = named
-            .fasteners
-            .iter()
-            .filter_map(|f| {
-                let e = graph.edges.get(f.edge)?;
-                let c = design.connectors.get(e.connector)?;
-                Some((
-                    [e.a, e.b],
-                    world_interface_frame(design, graph, solved, c.a, e.a),
-                    1.0,
-                ))
-            })
-            .chain(named.nuts.iter().map(|n| {
-                let s = n.site;
-                let frame = design
-                    .connectors
-                    .get(s.connector)
-                    .and_then(|c| world_interface_frame(design, graph, solved, c.a, s.panel));
-                ([s.panel, s.part], frame, -1.0)
-            }));
-        scene.hardware = spring_hardware(design, graph, solved, &scene.handles, backend)
-            .into_iter()
-            .zip(attachments)
-            .map(|(h, (members, frame, side))| {
-                let axis = frame.map(|f| {
-                    if side > 0.0 {
-                        f
-                    } else {
-                        // Only the axis line and its outwards direction matter.
-                        let mut f = f;
-                        for row in &mut f.rot {
-                            row[1] = -row[1];
-                            row[2] = -row[2];
-                        }
-                        f
-                    }
-                });
-                Hardware {
-                    name: h.name,
-                    members,
-                    axis,
-                    solid: h.handle.ok().and_then(|h| Solid::new(backend, h).ok()),
-                }
-            })
-            .collect();
         Ok(scene)
     }
 
@@ -498,6 +448,7 @@ impl<'a> Scene<'a> {
                 if present[e.a]
                     && present[e.b]
                     && reached[e.a] != reached[e.b]
+                    && self.fastened(e.connector, present)
                     && self.design.connectors.get(e.connector).is_some_and(|c| {
                         matches!(
                             c.kind,
@@ -520,6 +471,40 @@ impl<'a> Scene<'a> {
                 return false;
             }
         }
+    }
+
+    fn has_hardware(&self, index: usize, present: &[bool]) -> bool {
+        self.hardware
+            .get(index)
+            .is_some_and(|h| h.installed(index, self.graph.parts.len(), present))
+    }
+
+    /// Whether the hardware of `connector`, when it has some, is in.
+    fn fastened(&self, connector: usize, present: &[bool]) -> bool {
+        self.hardware
+            .iter()
+            .position(|h| h.connector == connector)
+            .is_none_or(|index| self.has_hardware(index, present))
+    }
+
+    /// The hardware that is in.
+    fn fitted<'s>(
+        &'s self,
+        present: &'s [bool],
+    ) -> impl Iterator<Item = &'s Hardware> + Clone + 's {
+        self.hardware
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| self.has_hardware(i, present))
+            .map(|(_, h)| h)
+    }
+
+    /// Its solids.
+    fn fitted_pieces<'s>(
+        &'s self,
+        present: &'s [bool],
+    ) -> impl Iterator<Item = &'s Piece> + Clone + 's {
+        self.fitted(present).flat_map(|h| &h.pieces)
     }
 
     fn without(present: &[bool], member: usize) -> Vec<bool> {
@@ -559,15 +544,7 @@ impl<'a> Scene<'a> {
     /// with them as one unit. Each item's measured solid and box, or `None` when one of them
     /// is unmeasured. Hardware to a member outside `inside` goes in with that member.
     pub(crate) fn carried_hardware(&self, inside: &[bool]) -> Option<Vec<(Handle, BBox)>> {
-        let mut carried = Vec::new();
-        for h in &self.hardware {
-            if !h.members.iter().all(|&m| Self::present(inside, m)) {
-                continue;
-            }
-            let solid = h.solid?;
-            carried.push((solid.handle, solid.bounds));
-        }
-        Some(carried)
+        self.fitted_pieces(inside).map(|p| p.solid).collect()
     }
 
     /// Whether a solid that is no member (carried hardware, [`Self::carried_hardware`])
@@ -668,6 +645,37 @@ impl<'a> Scene<'a> {
         Ok(steps)
     }
 
+    /// Whether hardware `index` can go in along its axis in the state `present` (it included)
+    /// past every spring there is.
+    pub(crate) fn hardware_way_in(
+        &self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        index: usize,
+    ) -> Result<(), Diagnostic> {
+        let Some(h) = self.hardware.get(index) else {
+            return Ok(());
+        };
+        for s in self.springs.iter().filter(|s| Self::installed(s, present)) {
+            self.hardware_entry(backend, &s.pose, s.envelope, h)?;
+        }
+        self.general_hardware_way_in(backend, present, h)
+    }
+
+    /// The springs that stand in the state `present`, by number: the installed ones, and the
+    /// leaves still relaxed.
+    pub(crate) fn standing_springs(&self, present: &[bool]) -> Vec<usize> {
+        let coils = self.springs.iter().map(|s| Self::installed(s, present));
+        let general = self.general.iter().flat_map(|s| {
+            let installed = s.installed(present);
+            [installed, !installed && s.relaxed_leaf(present)]
+        });
+        let standing = coils.chain(general).enumerate();
+        standing
+            .filter_map(|(i, there)| there.then_some(i))
+            .collect()
+    }
+
     fn install_hardware(
         &self,
         backend: &mut impl GeometryBackend,
@@ -676,22 +684,34 @@ impl<'a> Scene<'a> {
         moving: usize,
         present: &[bool],
     ) -> Result<(), Diagnostic> {
-        for h in self.hardware.iter().filter(|h| {
-            h.members.contains(&moving) && h.members.into_iter().all(|m| Self::present(present, m))
-        }) {
+        for h in self.fitted(present).filter(|h| h.members.contains(&moving)) {
+            self.hardware_entry(backend, p, band, h)?;
+        }
+        Ok(())
+    }
+
+    /// The way in of hardware `h` past the installed coil `p`.
+    fn hardware_entry(
+        &self,
+        backend: &mut impl GeometryBackend,
+        p: &ElementPose,
+        band: Envelope,
+        h: &Hardware,
+    ) -> Result<(), Diagnostic> {
+        for piece in &h.pieces {
             // Bound the complete axial approach, including any clocking as the
             // fastener is tightened, by a cylinder in the mate frame.
-            let (Some(solid), Some(frame)) = (h.solid, h.axis) else {
+            let (Some((_, bounds)), Some(frame)) = (piece.solid, h.axis) else {
                 return Err(self.diagnostic(
                     p,
                     "hardware installation",
-                    format!("path of `{}` is unmeasured", h.name),
+                    format!("path of `{}` is unmeasured", piece.name),
                     false,
                 ));
             };
             let mut radius: f64 = 0.0;
             let mut lo = f64::INFINITY;
-            for q in corners(solid.bounds).map(|q| frame.inverse().apply(q)) {
+            for q in corners(bounds).map(|q| frame.inverse().apply(q)) {
                 radius = radius.max(q[0].hypot(q[1]));
                 lo = lo.min(q[2]);
             }
@@ -725,7 +745,7 @@ impl<'a> Scene<'a> {
                     "hardware installation",
                     format!(
                         "clearance from the spring to the approach of `{}` could not be bounded",
-                        h.name
+                        piece.name
                     ),
                     false,
                 ));
@@ -857,10 +877,7 @@ impl<'a> Scene<'a> {
             Err(e) => return Err(self.diagnostic(p, "relaxed seating", e.message, false)),
         }
 
-        let installed_hardware = self
-            .hardware
-            .iter()
-            .filter(|h| h.members.into_iter().all(|m| Self::present(after, m)));
+        let installed_hardware = self.fitted_pieces(after);
         let installed_springs = self.springs.iter().filter(|s| Self::installed(s, after));
         let entry_length = self
             .members
@@ -871,7 +888,7 @@ impl<'a> Scene<'a> {
             .chain(
                 installed_hardware
                     .clone()
-                    .filter_map(|h| h.solid.map(|s| s.bounds)),
+                    .filter_map(|h| h.solid.map(|s| s.1)),
             )
             .chain(
                 installed_springs
@@ -989,7 +1006,7 @@ impl<'a> Scene<'a> {
             }
         }
         for h in installed_hardware {
-            let Some(solid) = h.solid else {
+            let Some(solid) = h.solid.map(|(handle, bounds)| Solid { handle, bounds }) else {
                 return Err(self.diagnostic(
                     p,
                     "spring approach",

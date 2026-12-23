@@ -628,3 +628,45 @@ fn the_kernel_separation_of_bare_nested_solids_and_loose_faces_is_zero() {
     let d = b.separation(apart, outer).unwrap();
     assert!((d - 3.0).abs() < 1e-6, "the face 3 mm above the box: {d}");
 }
+
+// Value: protects=the pruned search and its exhaustive reference agree on every order with
+// hardware in it: the members, the bolts' and nuts' places, their ways, and what is stuck;
+// fails_when=a box gate, a memo or the mesh judgement treats an item of hardware otherwise than
+// the reference sweeps it; why_new=hardware is swept by the same tables as the parts now;
+// seam=none; no_claim=a design with a mechanism or springs.
+#[test]
+fn both_searches_agree_on_the_hardware() {
+    let bolted = |name: &str| {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../datum-cli/tests/fixtures/hardware/"
+        );
+        std::fs::read_to_string(format!("{path}{name}.datum")).expect("read the fixture")
+    };
+    let nut = include_str!("../../../examples/panel_mount_nut.datum");
+    let washer = include_str!("../../../examples/glued_assembly.datum");
+    let cases = [
+        (bolted("recessed_bolt_under_cover"), 2, 0),
+        (bolted("bolt_in_the_way"), 1, 0),
+        (bolted("one_bolt_waits"), 2, 0),
+        (bolted("mixed_bolts"), 5, 0),
+        (bolted("bolt_under_roof"), 0, 1),
+        (bolted("roof_of_the_clamped"), 0, 1),
+        (nut.to_string(), 1, 0),
+        (washer.to_string(), 3, 0),
+        (
+            include_str!("../../../examples/blocked_screw.datum").to_string(),
+            0,
+            2,
+        ),
+    ];
+    for (src, steps, stuck) in cases {
+        let order = order_both_searches(&src);
+        assert_eq!(
+            (order.hardware.len(), order.stuck_hardware.len()),
+            (steps, stuck),
+            "{order:#?}"
+        );
+        assert_eq!(order.is_ordered(), stuck == 0, "{}", order.detail);
+    }
+}

@@ -200,19 +200,39 @@ fn a_hook_keeper_does_not_slide_in_without_its_spring() {
 }
 
 // Value: protects=the bench steps of a group meet the bolts already put in there: a cover that
-// would slide into a bolt's head is no order; fails_when=only the group's parts are checked
-// ("Bolt `b` to `a`", then "Bond `c` to `a`" through the head, exit 0); why_new=it did;
-// seam=none; no_claim=putting the bolt in last.
+// would slide into a bolt's head goes on before the bolt, which comes down through the cover's
+// hole; where that hole is too narrow for the head and its tool there is no order;
+// fails_when=only the group's parts are checked (the bolt first, then "Bond `c` to `a`" through
+// its head, exit 0); why_new=it did; seam=none; no_claim=a bolt that needs a path with turns.
 #[test]
 fn a_cover_does_not_slide_into_a_bolt_on_the_bench() {
-    let out = assemble(&fixture("bench_bolt.datum"), 1);
-    assert!(
-        out.contains("NO-ORDER: ") && out.contains("cannot be put together on its own"),
-        "{out}"
-    );
+    let dir = tempfile::tempdir().unwrap();
     // With a spring the group is put together by the spring mounting search.
-    let out = assemble(&fixture("bench_bolt_spring.datum"), 3);
-    assert!(!out.contains("ORDERED: a collision-free"), "{out}");
+    for name in ["bench_bolt.datum", "bench_bolt_spring.datum"] {
+        let out = assemble(&fixture(name), 0);
+        let at = |what: &str| {
+            out.find(what)
+                .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+        };
+        assert!(
+            at("Bond `c` to `a`") < at("Put in 1 x ISO 4762 M3x6"),
+            "{out}"
+        );
+        assert!(
+            at("Put in 1 x ISO 4762 M3x6") < at("Guide the pre-assembled group"),
+            "{out}"
+        );
+        let source = std::fs::read_to_string(fixture(name)).unwrap();
+        let narrow = source.replace(
+            "move(cylinder(9.4mm, 20mm, z), 0mm, 0mm, 0mm)",
+            "move(cylinder(4.0mm, 20mm, z), 0mm, 0mm, 0mm)",
+        );
+        assert_ne!(source, narrow, "{name}");
+        let path = dir.path().join(name);
+        std::fs::write(&path, narrow).unwrap();
+        let out = assemble(&path, 1);
+        assert!(!out.contains("ORDERED: a collision-free"), "{out}");
+    }
 }
 
 // Value: protects=two parts stuck at once: the order they are listed in does not decide whether
