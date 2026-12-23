@@ -31,10 +31,16 @@ void fail_at(const char* what, int ordinal, const char* why) {
 
 namespace {
 
+// A side of a surface is collapsed where it is shorter than this part of the other one. A display
+// mesh has its parameters on a grid of at least 2^-31 of what the face takes up of them
+// (`viewer_faces.cpp`, `local_face`), so its points at the tip of a cone lie that far off the tip.
+const double COLLAPSED = 1e-7;
+
 // The unit normal of the surface at (u, v) on the side out of the material (`reversed`: the
 // face uses its surface the other way round); false where the surface has none (the apex of
-// a cone, a collapsed side of a spline patch).
-bool outward_normal(const BRepAdaptor_Surface& s, const gp_Pnt2d& uv, bool reversed,
+// a cone, a collapsed side of a spline patch). `reach`: how much of each parameter the face takes up.
+bool outward_normal(const BRepAdaptor_Surface& s, const gp_Pnt2d& uv, const gp_XY& reach,
+                    bool reversed,
                     gp_XYZ& out) {
   gp_XYZ n;
   if (s.GetType() == GeomAbs_Sphere) {
@@ -49,7 +55,11 @@ bool outward_normal(const BRepAdaptor_Surface& s, const gp_Pnt2d& uv, bool rever
     gp_Vec du, dv;
     s.D1(uv.X(), uv.Y(), p, du, dv);
     const double lu = du.Magnitude(), lv = dv.Magnitude();
-    if (!(lu > 1e-9) || !(lv > 1e-9)) {
+    // How long the face would be along each parameter with the surface as it is here. Where a side
+    // is collapsed that is nothing, but for the rounding of the point's parameters.
+    const double along_u = lu * reach.X(), along_v = lv * reach.Y();
+    if (!(lu > 1e-9) || !(lv > 1e-9) || !(along_u > COLLAPSED * along_v) ||
+        !(along_v > COLLAPSED * along_u)) {
       return false;
     }
     n = du.Divided(lu).Crossed(dv.Divided(lv)).XYZ();
@@ -86,10 +96,17 @@ FaceDrawing draw_face(const TopoDS_Face& face, int ordinal) {
     out.normals.push_back(normal);
     return static_cast<std::uint32_t>(out.points.size() - 1);
   };
+  gp_XY least(RealLast(), RealLast()), most(RealFirst(), RealFirst());
+  for (int i = 1; tri->HasUVNodes() && i <= tri->NbNodes(); ++i) {
+    const gp_Pnt2d uv = tri->UVNode(i);
+    least.SetCoord(std::min(least.X(), uv.X()), std::min(least.Y(), uv.Y()));
+    most.SetCoord(std::max(most.X(), uv.X()), std::max(most.Y(), uv.Y()));
+  }
+  const gp_XY reach = most - least;
   for (int i = 1; i <= tri->NbNodes(); ++i) {
     nodes[i] = tri->Node(i).Transformed(trsf).XYZ();
     gp_XYZ n;
-    if (tri->HasUVNodes() && outward_normal(surface, tri->UVNode(i), reversed, n)) {
+    if (tri->HasUVNodes() && outward_normal(surface, tri->UVNode(i), reach, reversed, n)) {
       vertex[i] = add(i, n);
     }
   }

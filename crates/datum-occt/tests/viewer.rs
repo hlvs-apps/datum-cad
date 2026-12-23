@@ -619,6 +619,52 @@ fn every_face_keeps_the_tolerance_and_meets_its_neighbours() {
     }
 }
 
+// Value: protects=the tip of a cone has no normal of its own, so each triangle there is drawn with
+// its own; fails_when=a point on the tip counts as one of the surface, because its parameters were
+// rounded (half of these cones were then shaded by one arbitrary normal, up to 180 degrees off);
+// why_new=the rounding is new; seam=viewer_mesh.cpp outward_normal; no_claim=none
+#[test]
+fn every_triangle_at_the_tip_of_a_cone_has_its_own_normal() {
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    for (d, height) in [8.0, 13.7, 30.0, 40.0, 99.9, 640.0]
+        .into_iter()
+        .flat_map(|d| [0.4, 12.0, 25.0, 60.0, 333.3].map(|h| (d, h)))
+    {
+        let name = format!("cone {d} x {height}");
+        let cone = b.cone(d, 0.0, height).expect(&name);
+        let m = b.display_mesh(cone, 0.05).expect(&name);
+        let mut at_tip: BTreeMap<u32, usize> = BTreeMap::new();
+        for t in &m.tris {
+            let p = t.map(|v| wide(m.positions[v as usize]));
+            let side =
+                |from: usize, to: usize| -> V3 { std::array::from_fn(|i| p[to][i] - p[from][i]) };
+            let (ab, ac, bc) = (side(0, 1), side(0, 2), side(1, 2));
+            let long = |v: &V3| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let n: V3 = std::array::from_fn(|i| {
+                let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                ab[j] * ac[k] - ab[k] * ac[j]
+            });
+            // One that is thinner than a nanometre faces nowhere, and nobody sees it.
+            let longest = long(&ab).max(long(&ac)).max(long(&bc));
+            if long(&n) < 1e-6 * longest {
+                continue;
+            }
+            for (at, v) in p.iter().zip(t) {
+                if at[0].hypot(at[1]) < 1e-5 && (at[2] - height).abs() < 1e-4 {
+                    *at_tip.entry(*v).or_default() += 1;
+                    let of = wide(m.normals[*v as usize]);
+                    let dot: f64 = n.iter().zip(&of).map(|(a, b)| a * b).sum();
+                    let facing = dot / long(&n);
+                    assert!(facing > 0.999, "{name}: {of:?} at a triangle facing {n:?}");
+                }
+            }
+        }
+        assert!(at_tip.len() > 5, "{name}: {}", at_tip.len());
+        assert!(at_tip.values().all(|n| *n == 1), "{name}: a shared normal");
+    }
+}
+
 // Value: protects=an edited part is meshed only where it was edited, and has bit for bit the mesh
 // made from nothing, whichever faces of whichever parts were kept; fails_when=a face is known by
 // where it stands, a kept face is taken for another one, or a face's points on the border come
