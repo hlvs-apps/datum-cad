@@ -338,7 +338,7 @@ impl FakeServer {
 
     fn changes_of_pins(&self) -> impl Iterator<Item = (BTreeMap<String, String>, bool)> + '_ {
         self.heard.iter().filter_map(|m| match m {
-            ClientMsg::SetParams { pins, live } => Some((pins.clone(), *live)),
+            ClientMsg::SetParams { pins, live, .. } => Some((pins.clone(), *live)),
             _ => None,
         })
     }

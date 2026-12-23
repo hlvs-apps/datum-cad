@@ -526,6 +526,7 @@ impl Assembler {
     /// What is half here will not be completed: the connection is lost, or nobody wants it now.
     pub fn stop(&mut self) {
         self.due = None;
+        self.newest = None;
     }
 
     /// After an error [`Self::unusable`] names what has to be sent again, and so has the word of

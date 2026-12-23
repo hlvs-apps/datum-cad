@@ -57,6 +57,8 @@ pub struct Shown {
     /// The values the user tries that it was built with, instead of the source's. Of a good build
     /// the same as `status.tried`.
     pub made_with: Vec<ParamChange>,
+    /// As in [`SessionStatus`].
+    pub shown_from: Option<Arc<Sources>>,
     /// Values the user had sent to the agent that the source does not have now.
     pub not_taken: Vec<NotTaken>,
 }
@@ -133,6 +135,8 @@ pub struct SessionStatus {
     pub shown_from: Option<Arc<Sources>>,
     /// What the last finished build was made from; another one when that build failed.
     pub finished_from: Option<Arc<Sources>>,
+    /// The values the user tried that it was made with; likewise.
+    pub finished_with: Vec<ParamChange>,
     #[cfg_attr(not(test), allow(dead_code))] // The tabs show it; here only the tests look.
     pub link: AgentLink,
     /// Open browser tabs.
@@ -448,6 +452,7 @@ impl SessionHandle {
             by,
             pins,
             live,
+            edited: None,
             reply,
         })
         .await?

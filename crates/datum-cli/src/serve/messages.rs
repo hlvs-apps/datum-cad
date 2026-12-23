@@ -160,6 +160,13 @@ impl Messages {
             .any(|e| e.record.message.builds().any(|g| g == generation))
     }
 
+    /// Whether the user looked at build `generation` when they sent one of those.
+    pub fn looked_at(&self, generation: u64) -> bool {
+        (self.all.iter())
+            .filter(|e| e.record.state != MessageState::Answered)
+            .any(|e| e.record.message.view.generation == generation)
+    }
+
     /// The messages nobody has taken yet.
     pub fn unread(&self) -> Unread {
         let mut unread = Unread::default();

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use datum_core::configure::{display_unit, parse_value, render_value, ArgModel, ArgRow};
 use datum_core::diag::SourceMap;
 use datum_core::span::Span;
-use datum_core::tune::{self, TuneRow};
+use datum_core::tune::{self, Calls, TuneRow};
 use datum_core::units::Quantity;
 use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf, SourceRef};
 use tokio::sync::{oneshot, Mutex};
@@ -44,12 +44,16 @@ struct Row {
     source: Option<SourceRef>,
     /// What the source alone sets it to.
     own: Option<Quantity>,
+    /// [`ParamRow::since`]
+    since: u64,
 }
 
 pub(super) struct PanelState {
     pub of: Of,
     /// As the source had them for the build on screen; empty before there is one of a design.
     rows: Vec<Row>,
+    /// Which calls their keys mean.
+    calls: Calls,
     /// The pins every build uses.
     pins: Pins,
     /// The last change when it was refused: what was typed, and why not, by name.
@@ -70,8 +74,11 @@ pub(super) struct PanelState {
 /// The rows as the source has them at one moment, and what they come to.
 pub(super) struct Reading {
     rows: Vec<Row>,
+    calls: Calls,
+    /// The keys of the rows before that may mean another number now ([`Calls::moved`]).
+    moved: BTreeSet<String>,
     values: BTreeMap<String, Quantity>,
-    /// The pins there is a parameter for.
+    /// The pins there is still the parameter for that they were set on.
     pub pins: Pins,
 }
 
@@ -81,6 +88,10 @@ pub(super) struct PanelJob {
     pub design: PathBuf,
     pub of: Of,
     pub pins: Pins,
+    /// The calls as the rows on screen have them.
+    calls: Calls,
+    /// The values the agent had got when it called `show`: numbers it may have written since.
+    given: Vec<(String, String)>,
 }
 
 impl PanelState {
@@ -90,6 +101,7 @@ impl PanelState {
         PanelState {
             of: Of::Design,
             rows: Vec::new(),
+            calls: Calls::default(),
             pins: Pins::new(),
             refused: None,
             values: BTreeMap::new(),
@@ -138,10 +150,54 @@ impl PanelState {
         compiler.run(open).await?
     }
 
+    /// The pins as the rows show them: those in force, or what was typed last and refused.
+    fn typed(&self) -> &Pins {
+        self.refused.as_ref().map_or(&self.pins, |(typed, _)| typed)
+    }
+
+    /// Whether what somebody set at `name` in rows with this [`ParamRow::since`] is meant for the
+    /// row that has the name now.
+    fn is_since(&self, name: &str, since: u64) -> bool {
+        self.row(name).is_some_and(|row| row.since == since)
+    }
+
+    /// Of what a page has `edited`, the names that may have come to mean another number before
+    /// this was heard, as sentences.
+    pub fn late(&self, edited: &BTreeMap<String, u64>) -> Vec<String> {
+        let late = |(name, since): &(&String, &u64)| {
+            self.row(name).is_some() && !self.is_since(name, **since)
+        };
+        edited
+            .iter()
+            .filter(late)
+            .map(|(name, _)| other_calls(name))
+            .collect()
+    }
+
     /// Replace the pins. Refused as a whole when one is wrong: the old ones stay in force and
     /// the rows show what was typed and why not. Pins the source has no parameter for are left
     /// out: the page that sent them has not heard yet that it is gone.
-    pub fn set(&mut self, mut pins: Pins) -> Result<(), String> {
+    ///
+    /// `edited`: as [`datum_view_proto::ClientMsg::SetParams`] has it. All else the page only
+    /// repeats, perhaps from before the agent's `show` has ended it, so for that counts what is
+    /// held here.
+    pub fn set(
+        &mut self,
+        mut pins: Pins,
+        edited: Option<&BTreeMap<String, u64>>,
+    ) -> Result<(), String> {
+        if let Some(edited) = edited {
+            let new = |name: &String| {
+                let since = edited.get(name);
+                since.is_some_and(|since| self.is_since(name, *since))
+            };
+            let held = self.typed().iter().filter(|(name, _)| !new(name));
+            let held: Pins = held
+                .map(|(name, pin)| (name.clone(), pin.clone()))
+                .collect();
+            pins.retain(|name, _| new(name));
+            pins.extend(held);
+        }
         pins.retain(|name, _| self.row(name).is_some());
         match quantities(&self.rows, &pins) {
             Ok(_) => {
@@ -180,20 +236,47 @@ impl PanelState {
             design: design.to_path_buf(),
             of: self.of.clone(),
             pins: self.pins.clone(),
+            calls: self.calls.clone(),
+            given: (self.given.iter())
+                .map(|change| (change.name.clone(), change.to.clone()))
+                .collect(),
         }
     }
 
-    /// A build with this reading is on screen now. Pins the source has itself since then go
-    /// quietly. Those of parameters it no longer has are dropped and returned.
-    pub fn built(&mut self, reading: Reading) -> Vec<String> {
+    /// Build `generation`, which has this reading, is on screen now. Pins the source has itself
+    /// since then go quietly. Those of parameters it no longer has, or perhaps under another name,
+    /// are dropped, and why is returned for each.
+    pub fn built(&mut self, reading: Reading, generation: u64) -> Vec<String> {
         self.unread = false;
         let before = std::mem::replace(&mut self.rows, reading.rows);
+        self.calls = reading.calls;
+        let moved = reading.moved;
+        for row in &mut self.rows {
+            let key = &row.tune.key;
+            let old = before.iter().find(|old| old.tune.key == *key);
+            let old = old.filter(|_| !moved.contains(key));
+            row.since = old.map_or(generation, |old| old.since);
+        }
         self.values = reading.values;
-        let gone: Vec<String> = (self.pins.iter())
-            .filter(|(name, value)| self.row(name).is_none_or(|row| row.parse(value).is_err()))
-            .map(|(name, _)| name.clone())
-            .collect();
-        self.pins.retain(|name, _| !gone.contains(name));
+        let mut gone = BTreeMap::new();
+        for (name, value) in &self.pins {
+            if self.row(name).is_none_or(|row| row.parse(value).is_err()) {
+                let why = format!("the source has no such parameter now; `{name}` is unpinned");
+                gone.insert(name.clone(), why);
+            } else if moved.contains(name) {
+                gone.insert(name.clone(), other_calls(name));
+            }
+        }
+        self.pins.retain(|name, _| !gone.contains_key(name));
+        if let Some((typed, errors)) = &mut self.refused {
+            typed.retain(|name, _| !moved.contains(name));
+            errors.retain(|name, _| !moved.contains(name));
+            if errors.is_empty() {
+                self.refused = None;
+            }
+        }
+        // Nobody can tell whether the source has those now.
+        self.given.retain(|change| !moved.contains(&change.name));
         self.pins = without_effect(&self.rows, std::mem::take(&mut self.pins));
         // A formula that gives the value since the last edit has it too. But it follows the other
         // pins, so only when all of them are like that is the picture the same without them.
@@ -206,7 +289,7 @@ impl PanelState {
             self.pins.clear();
         }
         self.received.retain(|name| self.pins.contains_key(name));
-        gone
+        gone.into_values().collect()
     }
 
     /// The agent has got these values, or its client has thrown the answer away that held them.
@@ -227,6 +310,12 @@ impl PanelState {
             let Some(value) = self.pins.remove(&name) else {
                 continue;
             };
+            // Beside one that was refused it stands in the rows still.
+            if let Some((typed, _)) = &mut self.refused {
+                if typed.get(&name) == Some(&value) {
+                    typed.remove(&name);
+                }
+            }
             self.given.retain(|change| change.name != name);
             let row = self.rows.iter().find(|row| row.tune.key == name);
             self.given.extend(row.map(|row| row.change(&value)));
@@ -280,11 +369,8 @@ impl PanelState {
         if self.is_empty() {
             return None;
         }
-        let none = BTreeMap::new();
-        let (pins, errors) = match &self.refused {
-            Some((typed, errors)) => (typed, errors),
-            None => (&self.pins, &none),
-        };
+        let pins = self.typed();
+        let error = |key: &String| self.refused.as_ref()?.1.get(key).cloned();
         let rows = self.rows.iter().map(|row| {
             let value = self.values.get(&row.tune.key).or(row.own.as_ref());
             let [value, own] = [value, row.own.as_ref()].map(|q| q.map(|q| row.number(q)));
@@ -300,7 +386,8 @@ impl PanelState {
                 pin: pins.get(&row.tune.key).cloned(),
                 formula: row.tune.arg.formula.clone(),
                 range: range(own, value),
-                error: errors.get(&row.tune.key).cloned(),
+                error: error(&row.tune.key),
+                since: row.since,
             }
         });
         Some(Params {
@@ -358,7 +445,7 @@ impl Row {
 impl Reading {
     /// The whole design. `None` when it cannot be read: then the build fails on the same source
     /// and says why.
-    fn of_design(design: &Path, pins: &Pins) -> Option<Self> {
+    fn of_design(design: &Path, job: &PanelJob) -> Option<Self> {
         let loaded = datum_core::module::load(design);
         if loaded.has_errors() {
             return None;
@@ -373,10 +460,27 @@ impl Reading {
             group: Some((row.group.clone(), row.arg.name.clone())),
             source: places.at(row.at),
             own: own.get(&row.key).copied(),
+            since: 0,
         });
         let rows: Vec<Row> = rows.collect();
+        let written = |key: &str| {
+            let row = rows.iter().find(|row| row.tune.key == key);
+            let asked = job
+                .pins
+                .iter()
+                .chain(job.given.iter().map(|(name, to)| (name, to)));
+            let mut asked = asked.filter(|(name, _)| *name == key);
+            row.is_some_and(|row| asked.any(|(_, to)| row.comes_to(to)))
+        };
+        let moved = job.calls.moved(&model.calls, written);
+        let mut pins = job.pins.clone();
+        pins.retain(|name, _| !moved.contains(name));
         let resolve = |pins: &_| tune::resolve(&loaded, &model, pins);
-        Some(Self::with(rows, own, pins, resolve))
+        Some(Reading {
+            calls: model.calls.clone(),
+            moved,
+            ..Self::with(rows, own, &pins, resolve)
+        })
     }
 
     /// One part function.
@@ -404,6 +508,7 @@ impl Reading {
                 group: None,
                 source: places.at(at),
                 own: own.get(&row.name).copied().or(row.default),
+                since: 0,
             }
         });
         let rows = rows.collect();
@@ -423,7 +528,13 @@ impl Reading {
             Ok(pins) if !pins.is_empty() => resolve(&pins),
             _ => own,
         };
-        Reading { rows, values, pins }
+        Reading {
+            rows,
+            calls: Calls::default(),
+            moved: BTreeSet::new(),
+            values,
+            pins,
+        }
     }
 
     /// What its pins change.
@@ -437,7 +548,7 @@ impl PanelJob {
     pub async fn read(&self, compiler: &Compiler) -> Option<Reading> {
         let job = self.clone();
         let read = move || match &job.of {
-            Of::Design => Reading::of_design(&job.design, &job.pins),
+            Of::Design => Reading::of_design(&job.design, &job),
             Of::Function { name, output } => {
                 let target = configure::load(&job.design, Some(name), output).ok()?;
                 Some(Reading::of_function(&job.design, &target, &job.pins))
@@ -466,6 +577,11 @@ impl PanelJob {
         };
         compiler.run(save).await?
     }
+}
+
+/// Why nothing is held at `name` any more ([`Calls::moved`]).
+fn other_calls(name: &str) -> String {
+    format!("the source has other calls now, and `{name}` may mean another one; it is unpinned")
 }
 
 /// The values of all pins, or what is wrong with each bad one. Every one has a row.

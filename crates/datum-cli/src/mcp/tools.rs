@@ -391,22 +391,21 @@ impl Tools {
             .await
             .map_err(|e| refused(&e, "Nothing was built"))?;
         let scene = handle.scene().await;
-        let mut reply = build_reply(&shown.status, scene.as_deref(), design);
-        let build = shown.status.generation;
+        let (status, made_with) = (&shown.status, &shown.made_with);
+        let same = same_source(shown.shown_from, design).await;
+        let blame = blame(status, made_with, same);
+        let mut reply = build_reply(status, blame, scene.as_deref(), design);
+        let build = status.generation;
         let mut first: Vec<String> = text::not_taken(&shown.not_taken).into_iter().collect();
-        if let Some(mut tried) = text::tried(build, &shown.made_with) {
-            if reply.failed {
-                tried.push_str(
-                    " So it may be these values that fail and not your source: `datum check` \
-                     looks at the source alone.",
-                );
-            }
-            first.push(tried);
-        }
-        if reply.failed {
-            let still = shown.status.shown.unwrap_or_default();
-            if let Some(tried) = text::tried(still, &shown.status.tried) {
-                reply.text = format!("{}\n{tried}", reply.text);
+        if !reply.failed {
+            first.extend(text::tried(build, made_with));
+        } else {
+            let still = status.shown.unwrap_or_default();
+            first.extend(blamed(blame, status, made_with));
+            // Said already where the values are to blame.
+            if blame != Blame::Values {
+                let tried = text::tried(still, &status.tried);
+                reply.text.extend(tried.map(|tried| format!("\n{tried}")));
             }
         }
         first.push(reply.text);
@@ -427,33 +426,69 @@ impl Tools {
         Ok(reply)
     }
 
-    /// The sentence for an answer about build `generation` when that is older than the source;
-    /// `None` when it is not. Asked after the answer, since all of this can change meanwhile.
-    async fn staleness(&self, session: &Session, generation: u64) -> Option<String> {
+    /// What an answer about build `generation` begins with when that is older than the source, or
+    /// when the last build failed. Asked after the answer, since all of this can change meanwhile.
+    async fn staleness(&self, session: &Session, generation: u64) -> Option<Staleness> {
         let status = session.handle.status().await.ok()?;
-        if status.build.shown != Some(generation) {
-            return Some(format!(
-                "STALE: this is about build {generation}, which was replaced meanwhile. Ask again."
+        let stale = |said: String| {
+            Some(Staleness {
+                stale: true,
+                said: format!("STALE: {said}"),
+                failing: Vec::new(),
+            })
+        };
+        let build = &status.build;
+        if build.shown != Some(generation) {
+            return stale(format!(
+                "this is about build {generation}, which was replaced meanwhile. Ask again."
             ));
         }
-        if !status.build.stale() {
-            let edited = changed(status.shown_from, &session.design).await?;
-            return Some(format!(
-                "STALE: {edited} was changed after build {generation}, so this is about the older \
+        let edited = changed(status.shown_from, &session.design).await;
+        if !build.stale() {
+            let edited = edited?;
+            return stale(format!(
+                "{edited} was changed after build {generation}, so this is about the older \
                  source. Call show first if your change matters here."
             ));
         }
-        let next = if matches!(status.build.state, BuildState::Running { .. }) {
-            "Another build is running: call show to wait for the newest source.".to_string()
-        } else if let Some(edited) = changed(status.finished_from, &session.design).await {
-            format!("{edited} was changed since: call show.")
-        } else {
-            "Fix the errors and call show.".to_string()
+        let since = changed(status.finished_from, &session.design).await;
+        let failing = status.finished_with;
+        // What failed was the source as it is now, too.
+        let blame = blame(build, &failing, edited.is_none() && since.is_none());
+        let next = match (&since, blame) {
+            (_, Blame::Values) => {
+                let build = build.finished.unwrap_or_default();
+                let said = text::values_fail(build, &failing, generation, &status.build.tried);
+                return Some(Staleness {
+                    stale: false,
+                    said,
+                    failing,
+                });
+            }
+            _ if matches!(build.state, BuildState::Running { .. }) => {
+                "Another build is running: call show to wait for the newest source.".to_string()
+            }
+            (Some(since), _) => format!("{since} was changed since the failed build: call show."),
+            (None, Blame::Source) => "Fix the errors and call show.".to_string(),
+            (None, _) => "If it is the source, fix it and call show.".to_string(),
         };
-        Some(format!(
-            "STALE: the last build failed, so this is about build {generation}, which is older \
-             than the source. {next}"
-        ))
+        let of = match (&edited, build.tried.is_empty()) {
+            (Some(edited), _) => format!("older than the source: {edited} was changed after it"),
+            (None, true) => "of the same source".to_string(),
+            (None, false) => "of the same source, with values the user tries".to_string(),
+        };
+        let mut said = format!(
+            "STALE: the last build failed, so this is about build {generation}, which is {of}."
+        );
+        if blame == Blame::Either {
+            let tried = text::values_may_fail(build.finished.unwrap_or_default(), &failing);
+            said.extend(tried.map(|tried| format!(" {tried}")));
+        }
+        Some(Staleness {
+            stale: true,
+            said: format!("{said} {next}"),
+            failing,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -566,7 +601,7 @@ impl Tools {
                 said.push(message_text(record, now, &tried));
             }
             if let Some(built) = now {
-                said.extend(self.staleness(&session, built).await);
+                said.extend(self.staleness(&session, built).await.map(|s| s.said));
             }
         }
         if self.push.proven() {
@@ -799,14 +834,62 @@ impl Tools {
         text: String,
         mut data: Value,
     ) -> Reply {
-        let stale = self.staleness(session, generation).await;
+        let state = self.staleness(session, generation).await;
         data["build"] = json!(generation);
-        data["stale"] = json!(stale.is_some());
+        data["stale"] = json!(state.as_ref().is_some_and(|s| s.stale));
         data["tried"] = text::values_json(&tried);
-        let notes = stale.into_iter().chain(text::tried(generation, &tried));
+        let failing = state.as_ref().map_or(&[][..], |s| &s.failing);
+        data["tried_and_failed"] = text::values_json(failing);
+        let notes = state.map(|s| s.said).into_iter();
+        let notes = notes.chain(text::tried(generation, &tried));
         let lines: Vec<String> = notes.chain([text]).collect();
         Reply::ok(lines.join("\n"), data)
     }
+}
+
+/// How an answer about the build on screen stands to the source and to the last build.
+struct Staleness {
+    /// It is about older source, or that cannot be excluded.
+    stale: bool,
+    said: String,
+    /// The values the user tries that the last build failed with.
+    failing: Vec<ParamChange>,
+}
+
+/// Why the last build can have failed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blame {
+    /// It was made from the source alone.
+    Source,
+    /// The same source is on screen, with other values or none.
+    Values,
+    /// It had values, and the source is another one too, or was never seen without an error.
+    Either,
+}
+
+/// Of the last build, which was made `with` these values. `same`: from the source that is also on
+/// screen.
+fn blame(status: &BuildStatus, with: &[ParamChange], same: bool) -> Blame {
+    match with.is_empty() {
+        true => Blame::Source,
+        false if same && status.shown.is_some() && status.tried != with => Blame::Values,
+        false => Blame::Either,
+    }
+}
+
+/// The line before the report of a build that failed with values.
+fn blamed(blame: Blame, status: &BuildStatus, with: &[ParamChange]) -> Option<String> {
+    let (build, shown) = (status.generation, status.shown.unwrap_or_default());
+    match blame {
+        Blame::Source => None,
+        Blame::Values => Some(text::values_fail(build, with, shown, &status.tried)),
+        Blame::Either => text::values_may_fail(build, with),
+    }
+}
+
+/// Whether the source is still what a build was made from.
+async fn same_source(from: Option<Arc<Sources>>, design: &Path) -> bool {
+    from.is_some() && changed(from, design).await.is_none()
 }
 
 // ---------------------------------------------------------------------------
@@ -891,8 +974,15 @@ async fn no_scene(session: &Session) -> Refused {
     let Ok(status) = session.handle.status().await else {
         return "the viewer session has ended. Call open again".to_string();
     };
-    let last = build_reply(&status.build, None, &session.design).text;
-    format!("there is no geometry yet, because no build has succeeded.\n{last}")
+    let (build, with) = (&status.build, &status.finished_with);
+    let blame = blame(build, with, false);
+    let last = build_reply(build, blame, None, &session.design).text;
+    let first = blamed(blame, build, with).filter(|_| build.finished == Some(build.generation));
+    let lines = first.into_iter().chain([last]).collect::<Vec<_>>();
+    format!(
+        "there is no geometry yet, because no build has succeeded.\n{}",
+        lines.join("\n")
+    )
 }
 
 /// What is on screen, and the values the user tries in it.
@@ -1029,12 +1119,17 @@ fn diagnostics_json(all: &[Diagnostic]) -> Vec<Value> {
         .collect()
 }
 
-/// How a build ended, as the agent needs it. `scene`: what is on screen.
-fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Reply {
+/// How a build ended, as the agent needs it. `blame`: if it failed. `scene`: what is on screen.
+fn build_reply(status: &BuildStatus, blame: Blame, scene: Option<&Scene>, design: &Path) -> Reply {
     let n = status.generation;
     let still = match status.shown {
         Some(shown) => format!("The viewer still shows build {shown}, marked as out of date."),
         None => "The viewer has nothing to show yet.".to_string(),
+    };
+    // What to do about it, unless it is the values: then there is nothing to do.
+    let advised = |said: String, advice: &str| match blame {
+        Blame::Values => said,
+        _ => format!("{said}{advice}"),
     };
     let failed = |state: &str, text: String| Reply {
         text: format!("{text}\n{still}"),
@@ -1093,14 +1188,16 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
         }
         BuildState::Rejected { diagnostics } => {
             let errors = diagnostics.iter().filter(|d| d.error).count();
-            let mut reply = failed(
-                "rejected",
-                format!(
-                    "REJECTED: build {n} has {}.\n{}\nFix the source and call show again.",
-                    count(errors, "error", "errors"),
-                    diagnostics_text(diagnostics)
-                ),
+            let said = format!(
+                "REJECTED: build {n} has {}.\n{}",
+                count(errors, "error", "errors"),
+                diagnostics_text(diagnostics)
             );
+            let advice = match blame {
+                Blame::Either => "\nIf it is the source, fix it and call show again.",
+                _ => "\nFix the source and call show again.",
+            };
+            let mut reply = failed("rejected", advised(said, advice));
             reply.data["diagnostics"] = json!(diagnostics_json(diagnostics));
             reply
         }
@@ -1118,25 +1215,25 @@ fn build_reply(status: &BuildStatus, scene: Option<&Scene>, design: &Path) -> Re
                     indented(stderr_tail.trim_end(), "  ")
                 ));
             }
-            said.push_str(&format!(
+            let advice = format!(
                 "\nRun `datum build {}` to see whether it fails there too; if it does, undo or \
                  simplify the last change.",
                 design.display()
-            ));
-            let mut reply = failed("crashed", said);
+            );
+            let mut reply = failed("crashed", advised(said, &advice));
             reply.data["exit"] = json!(status);
             reply.data["stderr_tail"] = json!(stderr_tail);
             reply
         }
-        BuildState::TimedOut { seconds } => failed(
-            "timed_out",
-            format!(
-                "TIMED OUT: build {n} took longer than {} s and was stopped. Show a single part \
-                 with open(design, function), make the design simpler, or ask the user to start \
-                 this server with a larger --build-timeout.",
-                num(*seconds)
-            ),
-        ),
+        BuildState::TimedOut { seconds } => {
+            let seconds = num(*seconds);
+            let said =
+                format!("TIMED OUT: build {n} took longer than {seconds} s and was stopped.");
+            let advice = " Show a single part with open(design, function), make the design \
+                          simpler, or ask the user to start this server with a larger \
+                          --build-timeout.";
+            failed("timed_out", advised(said, advice))
+        }
         BuildState::SourceMissing { path } => failed(
             "source_missing",
             format!("SOURCE MISSING: {path} is gone. Put it back, or open another design."),
@@ -1363,10 +1460,9 @@ fn unknown_text(scene: &Scene, unknown: &[String]) -> String {
 /// By build, the values the user tried in it instead of the source's.
 pub type Tried = BTreeMap<u64, Vec<ParamChange>>;
 
-/// Of the builds the user clicked on or measured.
+/// Of all builds the messages are about.
 pub async fn tried_in(handle: &SessionHandle, records: &[MessageRecord]) -> Tried {
-    let builds = records.iter().flat_map(|r| r.message.builds()).collect();
-    handle.tried(builds).await
+    handle.tried(records.iter().flat_map(seen).collect()).await
 }
 
 /// A message as the agent reads it, pushed or pulled. `now`: the build on screen.
@@ -1424,7 +1520,7 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>, tried: &Tried) -> 
         lines.push(format!("{which}: {first}"));
         lines.push(indented(rest, "  "));
     }
-    for build in clicked(record) {
+    for build in seen(record) {
         lines.extend(tried.get(&build).and_then(|v| text::tried(build, v)));
     }
     lines.push(format!("The user's view: {}", text::view(&m.view)));
@@ -1454,6 +1550,15 @@ fn clicked(record: &MessageRecord) -> BTreeSet<u64> {
     picked.chain(measured).collect()
 }
 
+/// Those and the one they looked at when they sent it, which is what a message without a selection
+/// is about.
+fn seen(record: &MessageRecord) -> BTreeSet<u64> {
+    let looked_at = record.message.view.generation;
+    let mut all = clicked(record);
+    all.extend((looked_at > 0).then_some(looked_at));
+    all
+}
+
 /// What answers about several builds say of the values tried in them.
 pub fn tried_json(tried: &Tried, builds: impl IntoIterator<Item = u64>) -> Value {
     let builds = builds.into_iter();
@@ -1474,7 +1579,7 @@ fn message_json(record: &MessageRecord, now: Option<u64>, tried: &Tried) -> Valu
         "parameters": text::values_json(&m.parameters),
         "view": text::view_json(&m.view),
         "stale": stale,
-        "tried": tried_json(tried, builds),
+        "tried": tried_json(tried, seen(record)),
     })
 }
 

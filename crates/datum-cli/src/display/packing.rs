@@ -27,10 +27,13 @@ struct Done {
 struct Telling {
     dir: PathBuf,
     to: Mutex<File>,
-    /// The chunks that have their file, or why not. Two bodies finished at the same moment can be
-    /// one chunk: the first writes it, and the other one waits for that.
-    files: Mutex<BTreeMap<ChunkId, Arc<OnceLock<Result<(), String>>>>>,
+    /// Two bodies finished at the same moment can be one chunk: the first writes its file, and the
+    /// other one waits for that.
+    files: Mutex<BTreeMap<ChunkId, Arc<Written>>>,
 }
+
+/// Set as soon as the file of a chunk is there, or why it is not.
+type Written = OnceLock<Result<(), String>>;
 
 impl Packing {
     /// `early`: the folder for finished bodies and the stdout to announce them on.

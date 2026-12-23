@@ -129,6 +129,7 @@ pub(super) enum Cmd {
         by: Option<u64>,
         pins: Pins,
         live: bool,
+        edited: Option<BTreeMap<String, u64>>,
         reply: Reply<Result<u64, SessionError>>,
     },
     /// What these builds were made with instead of the source's values.
@@ -205,13 +206,19 @@ impl Tab {
 
     /// As [`super::SessionHandle::set_params`]; the rows this tab gets then say that they have
     /// this change.
-    pub async fn set_params(&self, pins: Pins, live: bool) -> Result<u64, SessionError> {
+    pub async fn set_params(
+        &self,
+        pins: Pins,
+        live: bool,
+        edited: Option<BTreeMap<String, u64>>,
+    ) -> Result<u64, SessionError> {
         let (reply, result) = oneshot::channel();
         let by = Some(self.id);
         let _ = self.cmds.send(Cmd::SetParams {
             by,
             pins,
             live,
+            edited,
             reply,
         });
         result.await.unwrap_or(Err(SessionError::Ended))
@@ -325,8 +332,8 @@ pub(super) struct Session {
     /// The files of builds that are not on screen any more, but what the user saw of them may
     /// still be asked for ([`Session::forget`]).
     kept: BTreeMap<u64, (Arc<GenDir>, Counts)>,
-    /// Of the build on screen and of those that are kept: the values the user tried that they
-    /// were made with, where there are any.
+    /// Of the build on screen, of those that are kept and of those a message without an answer was
+    /// sent from: the values the user tried that they were made with, where there are any.
     tried: BTreeMap<u64, Vec<ParamChange>>,
     running: Option<Running>,
     /// What the tabs were told is finished of it.
@@ -552,6 +559,7 @@ impl Session {
                     build: self.status.clone(),
                     shown_from: self.shows.as_ref().map(|s| s.sources.clone()),
                     finished_from: self.finished_from.clone(),
+                    finished_with: self.finished_with.clone(),
                     link: self.link,
                     viewers: self.tabs.len(),
                     queued: self.messages.queued(),
@@ -565,9 +573,16 @@ impl Session {
                 by,
                 pins,
                 live,
+                edited,
                 reply,
             } => {
-                let result = self.set_params(pins, live);
+                let tab = by.and_then(|tab| self.tabs.get(&tab));
+                if let (Some(panel), Some(edited), Some(tab)) = (&self.panel, &edited, tab) {
+                    for why in panel.late(edited) {
+                        tab.failed("parameter", why);
+                    }
+                }
+                let result = self.set_params(pins, live, edited.as_ref());
                 if let Some(heard) = by.and_then(|tab| self.heard.get_mut(&tab)) {
                     *heard += 1;
                 }
@@ -657,6 +672,7 @@ impl Session {
             self.status.state = BuildState::Idle;
             self.status.finished = None;
             self.finished_from = None;
+            self.finished_with.clear();
         }
         let hello = self.hello();
         let status = self.status.clone();
@@ -684,7 +700,6 @@ impl Session {
         let replaced = self.stop_build();
         // This one has the newest pins.
         self.again = false;
-        self.finished_with.clear();
         self.status.generation += 1;
         let generation = self.status.generation;
         let panel = self.panel.as_ref().map(|p| p.job(&design));
@@ -693,7 +708,11 @@ impl Session {
         tracing::info!(generation, ?trigger, replaced, pins, "build started");
         if !design.exists() {
             let path = design.display().to_string();
-            self.finish(BuildState::SourceMissing { path }, sources.into());
+            self.finish(
+                BuildState::SourceMissing { path },
+                sources.into(),
+                Vec::new(),
+            );
             return Ok(generation);
         }
         let dir = match self.workdir.generation(generation) {
@@ -705,7 +724,7 @@ impl Session {
                     status,
                     stderr_tail: String::new(),
                 };
-                self.finish(state, sources.into());
+                self.finish(state, sources.into(), Vec::new());
                 return Ok(generation);
             }
         };
@@ -851,7 +870,7 @@ impl Session {
         if !ended.reading.as_ref().is_some_and(fits) {
             self.panel_from = None;
         }
-        self.finished_with = match (&ended.reading, &self.panel) {
+        let made_with = match (&ended.reading, &self.panel) {
             (Some(reading), _) => reading.changes(),
             (None, Some(panel)) => panel.changes(&self.built_with),
             (None, None) => Vec::new(),
@@ -871,15 +890,13 @@ impl Session {
                     desk: None,
                 });
                 self.status.shown = Some(ended.generation);
-                self.status.tried = self.finished_with.clone();
-                if !self.finished_with.is_empty() {
-                    (self.tried).insert(ended.generation, self.finished_with.clone());
+                self.status.tried = made_with.clone();
+                if !made_with.is_empty() {
+                    (self.tried).insert(ended.generation, made_with.clone());
                 }
                 if let (Some(panel), Some(reading)) = (&mut self.panel, ended.reading) {
                     self.panel_from = Some(sources.clone());
-                    for name in panel.built(reading) {
-                        let why =
-                            format!("the source has no such parameter now; `{name}` is unpinned");
+                    for why in panel.built(reading, ended.generation) {
                         self.tell(&ServerMsg::Failed {
                             what: "parameter".into(),
                             why,
@@ -908,17 +925,19 @@ impl Session {
                 seconds: self.cfg.build_timeout.as_secs_f64(),
             },
         };
-        self.finish(state, sources);
+        self.finish(state, sources, made_with);
         // The scene was unpacked on all cores, and what it and the last one took stays with each of
         // their threads otherwise: after 36 builds of a big machine 850 MB instead of 380.
         tokio::task::spawn_blocking(crate::memory::give_back_freed);
     }
 
-    /// The build of the current generation, made from `sources`, ended like this.
-    fn finish(&mut self, state: BuildState, sources: Arc<Sources>) {
+    /// The build of the current generation, made from `sources` and with these values, ended like
+    /// this.
+    fn finish(&mut self, state: BuildState, sources: Arc<Sources>, made_with: Vec<ParamChange>) {
         let generation = self.status.generation;
         self.status.finished = Some(generation);
         self.finished_from = Some(sources);
+        self.finished_with = made_with;
         match &state {
             BuildState::Done {
                 seconds,
@@ -983,6 +1002,7 @@ impl Session {
                 asked,
                 unknown: unknown.clone(),
                 made_with: self.finished_with.clone(),
+                shown_from: self.shows.as_ref().map(|s| s.sources.clone()),
                 not_taken: not_taken.clone(),
             }));
         }
@@ -1016,7 +1036,9 @@ impl Session {
         });
         let shown = self.shows.as_ref().map(|s| s.generation);
         let kept = &self.kept;
-        (self.tried).retain(|build, _| Some(*build) == shown || kept.contains_key(build));
+        (self.tried).retain(|build, _| {
+            Some(*build) == shown || kept.contains_key(build) || messages.looked_at(*build)
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -1191,10 +1213,15 @@ impl Session {
     // Parameters
     // -----------------------------------------------------------------------
 
-    fn set_params(&mut self, pins: Pins, live: bool) -> Result<u64, SessionError> {
+    fn set_params(
+        &mut self,
+        pins: Pins,
+        live: bool,
+        edited: Option<&BTreeMap<String, u64>>,
+    ) -> Result<u64, SessionError> {
         let panel = self.panel.as_mut().filter(|p| !p.is_empty());
         let panel = panel.ok_or_else(|| SessionError::Refused(NO_PANEL.into()))?;
-        panel.set(pins).map_err(SessionError::Refused)?;
+        panel.set(pins, edited).map_err(SessionError::Refused)?;
         let built = *panel.pins() == self.built_with;
         let done = matches!(self.status.state, BuildState::Done { .. });
         if built && (self.running.is_some() || done) {

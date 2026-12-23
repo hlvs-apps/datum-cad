@@ -875,6 +875,7 @@ async fn each_tab_hears_which_of_its_changes_the_rows_have() {
     let change = |w: &str, live| ClientMsg::SetParams {
         pins: pins(&[("w", w)]),
         live,
+        edited: None,
     };
     one.say(&change("30mm", true)).await;
     let mut building = false;
