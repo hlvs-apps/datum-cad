@@ -132,6 +132,52 @@ pub struct PlacedMesh {
     pub boxes: Vec<BBox>,
 }
 
+impl DisplayFace {
+    /// Move the surface and the centroid by `at`. The box stays: under a rotation it has to be
+    /// found anew.
+    pub fn move_by(&mut self, at: &Transform) {
+        self.centroid = at.apply(self.centroid);
+        match &mut self.surface {
+            FaceSurface::Plane {
+                origin,
+                normal: axis,
+            }
+            | FaceSurface::Cylinder { origin, axis, .. }
+            | FaceSurface::Cone { origin, axis, .. }
+            | FaceSurface::Torus {
+                center: origin,
+                axis,
+                ..
+            } => {
+                *origin = at.apply(*origin);
+                *axis = at.apply_dir(*axis);
+            }
+            FaceSurface::Sphere { center, .. } => *center = at.apply(*center),
+            FaceSurface::Other { .. } => {}
+        }
+    }
+}
+
+impl DisplayEdge {
+    /// Move the curve, its ends and its line by `at`.
+    pub fn move_by(&mut self, at: &Transform) {
+        for p in &mut self.points {
+            *p = at.apply(p.map(f64::from)).map(|v| v as f32);
+        }
+        match &mut self.curve {
+            EdgeCurve::Line { direction } => *direction = at.apply_dir(*direction),
+            EdgeCurve::Circle { center, axis, .. } => {
+                *center = at.apply(*center);
+                *axis = at.apply_dir(*axis);
+            }
+            // The kernel tells no ends of an edge that is a point.
+            EdgeCurve::Other { kind } if kind == "point" => return,
+            EdgeCurve::Other { .. } => {}
+        }
+        self.ends = self.ends.map(|p| at.apply(p));
+    }
+}
+
 impl PlacedMesh {
     /// The mesh with its facts where the body stands.
     pub fn placed(&self) -> DisplayMesh {
@@ -142,50 +188,14 @@ impl PlacedMesh {
         if self.at == Transform::IDENTITY {
             return mesh;
         }
-        let at = &self.at;
-        let point = |p: &mut [f64; 3]| *p = at.apply(*p);
-        let direction = |d: &mut [f64; 3]| *d = at.apply_dir(*d);
-        let drawn = |p: &mut [f32; 3]| *p = at.apply(p.map(f64::from)).map(|v| v as f32);
-        mesh.positions.iter_mut().for_each(drawn);
+        for p in &mut mesh.positions {
+            *p = self.at.apply(p.map(f64::from)).map(|v| v as f32);
+        }
         for n in &mut mesh.normals {
-            *n = at.apply_dir(n.map(f64::from)).map(|v| v as f32);
+            *n = self.at.apply_dir(n.map(f64::from)).map(|v| v as f32);
         }
-        for face in &mut mesh.faces {
-            point(&mut face.centroid);
-            match &mut face.surface {
-                FaceSurface::Plane {
-                    origin,
-                    normal: axis,
-                }
-                | FaceSurface::Cylinder { origin, axis, .. }
-                | FaceSurface::Cone { origin, axis, .. }
-                | FaceSurface::Torus {
-                    center: origin,
-                    axis,
-                    ..
-                } => {
-                    point(origin);
-                    direction(axis);
-                }
-                FaceSurface::Sphere { center, .. } => point(center),
-                FaceSurface::Other { .. } => {}
-            }
-        }
-        for edge in &mut mesh.edges {
-            edge.points.iter_mut().for_each(drawn);
-            // A degenerate edge is a point of the kernel's own, without ends.
-            if !matches!(&edge.curve, EdgeCurve::Other { kind } if kind == "point") {
-                edge.ends.iter_mut().for_each(point);
-            }
-            match &mut edge.curve {
-                EdgeCurve::Line { direction: d } => direction(d),
-                EdgeCurve::Circle { center, axis, .. } => {
-                    point(center);
-                    direction(axis);
-                }
-                EdgeCurve::Other { .. } => {}
-            }
-        }
+        mesh.faces.iter_mut().for_each(|f| f.move_by(&self.at));
+        mesh.edges.iter_mut().for_each(|e| e.move_by(&self.at));
         mesh
     }
 }

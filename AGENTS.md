@@ -369,7 +369,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
-    geom/display.rs          what a backend gives the viewer: DisplayMesh (triangles by face, exact face / edge facts), closest points, single exact points, pictures by colour (GeometryBackend::display_mesh, closest_points, point_on, render_ids, …)
+    geom/display.rs          what a backend gives the viewer: PlacedMesh (a body's DisplayMesh — triangles by face, exact face / edge facts — in its own frame with a key, and where it stands), closest points, single exact points, pictures by colour (GeometryBackend::display_meshes, closest_points, point_on, render_ids, …)
     geom/origin.rs           face origins: which construction node made each face of a lowered shape (GeometryBackend::face_history per kernel operation → OriginTable, relative, kept with memo slots / cache entries / worker bundles → face_origins)
     geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
@@ -444,7 +444,8 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
-  src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_mesh.cpp `display_mesh` (triangles by face ordinal + exact face / edge facts, meshed on a private copy so an export's bytes never change), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
+  src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_faces.cpp the display meshes (the edges of a body discretised together, then triangles and exact facts face by face, on a private copy so an export's bytes never change), viewer_mesh.cpp `tessellate` (the pictures' meshes), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
+  src/display_meshes.rs      GeometryBackend::display_meshes: a body meshed in its own frame (the shape before the assembly placed it) and kept in the geometry cache with its faces; a changed body meshes only the faces it does not find in the bodies kept before, bit for bit the mesh made from nothing
   src/measure.cpp            every volume and area: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), common_volume() and the check of every boolean read it
   src/shared_meshes.rs       the process-wide collision-mesh share: each meshing built once per process, keyed by every input (exact shape bytes, deflection, acceptance bound); measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
   tests/                     discharge, export, optimize, assembly, structural (FEM), viewer (viewer.rs) and face origin (face_origins.rs) tests
@@ -769,8 +770,10 @@ measured refusals (`shared_meshes`, above) and the collision phase's EXACT PAIRS
 (`OcctBackend::exact_pairs_on`: the separation / common volume of two placed shapes, keyed by
 both shapes' exact bytes with their locations, the operand order, whether the separation was
 asked and `eps`; only pairs whose shapes carry no mesh, share no TShape and read back exactly,
-only successful measurements; `datum-occt/tests/separation_local.rs`) — the results are the same
-either way. Trust model: the
+only successful measurements; `datum-occt/tests/separation_local.rs`) — and the viewer's DISPLAY
+MESHES (`src/display_meshes.rs`: a body's triangles and exact facts by its shape's bytes and the
+deflection, the boxes of a turned body's faces, and an index of which body has which face;
+`datum-occt/tests/viewer.rs`). The results are the same either way. Trust model: the
 entry name hashes the digest with a build-time SHA-256 of `datum-core/src` + `datum-occt/src`
 (`geom_cache::geom_source_hash()`; a `datum-core` edit never recompiles the C++ shim), the OpenCascade and the datum version; an entry carries its
 length and SHA-256 (a damaged or foreign file is a miss); the booleans never modify their

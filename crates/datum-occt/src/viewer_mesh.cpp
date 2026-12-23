@@ -1,27 +1,17 @@
-// `display_mesh`: a shape as triangles that know their face, with the exact facts of every
-// face and edge (`datum_core::geom::display::DisplayMesh`).
+// `tessellate`: a shape as triangles that know their face and lines that know their edge, for
+// the pictures.
 
-#include "src/measure.h"
 #include "src/viewer.h"
-
-#include "datum-occt/src/viewer.rs.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <mutex>
 #include <stdexcept>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
-#include <BRepBndLib.hxx>
-#include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
-#include <Bnd_Box.hxx>
-#include <GCPnts_AbscissaPoint.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
-#include <GProp_GProps.hxx>
-#include <OSD_Parallel.hxx>
 #include <Poly_Polygon3D.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
@@ -29,26 +19,17 @@
 #include <TopExp.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopoDS.hxx>
-#include <gp_Circ.hxx>
-#include <gp_Cone.hxx>
-#include <gp_Cylinder.hxx>
-#include <gp_Pln.hxx>
 #include <gp_Sphere.hxx>
-#include <gp_Torus.hxx>
 
 namespace datum_occt {
 
-namespace {
-
-// Two faces whose normals differ by less than this along their common edge (1 degree) meet
-// smoothly.
-const double SMOOTH_ANGLE = 0.0174532925199433;
-
-[[noreturn]] void fail_at(const char* what, int ordinal, const char* why) {
+void fail_at(const char* what, int ordinal, const char* why) {
   char msg[160];
   std::snprintf(msg, sizeof msg, "%s %d %s", what, ordinal, why);
   throw std::runtime_error(msg);
 }
+
+namespace {
 
 // The unit normal of the surface at (u, v) on the side out of the material (`reversed`: the
 // face uses its surface the other way round); false where the surface has none (the apex of
@@ -81,29 +62,35 @@ bool outward_normal(const BRepAdaptor_Surface& s, const gp_Pnt2d& uv, bool rever
   return true;
 }
 
-// Append the triangles of `face`. Vertices on a point without a surface normal are repeated
-// per triangle, each with its triangle's normal.
-void append_face(const TopoDS_Face& face, int ordinal, Tessellation& out) {
+}  // namespace
+
+// Vertices on a point without a surface normal are repeated per triangle, each with its
+// triangle's normal.
+FaceDrawing draw_face(const TopoDS_Face& face, int ordinal) {
   TopLoc_Location loc;
   const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
   if (tri.IsNull() || tri->NbTriangles() == 0) {
     fail_at("face", ordinal, "could not be meshed");
   }
+  FaceDrawing out;
   const gp_Trsf& trsf = loc.Transformation();
   const bool reversed = face.Orientation() == TopAbs_REVERSED;
   const BRepAdaptor_Surface surface(face, Standard_False);
-  const std::size_t tris_before = out.tris.size();
 
   const std::uint32_t NONE = 0xFFFFFFFFu;
   std::vector<gp_XYZ> nodes(static_cast<std::size_t>(tri->NbNodes()) + 1);
   std::vector<std::uint32_t> vertex(nodes.size(), NONE);
+  const auto add = [&](int node, const gp_XYZ& normal) {
+    out.nodes.push_back(node);
+    out.points.push_back(nodes[node]);
+    out.normals.push_back(normal);
+    return static_cast<std::uint32_t>(out.points.size() - 1);
+  };
   for (int i = 1; i <= tri->NbNodes(); ++i) {
     nodes[i] = tri->Node(i).Transformed(trsf).XYZ();
     gp_XYZ n;
     if (tri->HasUVNodes() && outward_normal(surface, tri->UVNode(i), reversed, n)) {
-      vertex[i] = static_cast<std::uint32_t>(out.points.size());
-      out.points.push_back(nodes[i]);
-      out.normals.push_back(n);
+      vertex[i] = add(i, n);
     }
   }
   for (int i = 1; i <= tri->NbTriangles(); ++i) {
@@ -121,17 +108,25 @@ void append_face(const TopoDS_Face& face, int ordinal, Tessellation& out) {
     }
     std::array<std::uint32_t, 3> v;
     for (int k = 0; k < 3; ++k) {
-      v[k] = vertex[n[k]];
-      if (v[k] == NONE) {
-        v[k] = static_cast<std::uint32_t>(out.points.size());
-        out.points.push_back(nodes[n[k]]);
-        out.normals.push_back(cross.Normalized());
-      }
+      v[k] = vertex[n[k]] == NONE ? add(n[k], cross.Normalized()) : vertex[n[k]];
     }
     out.tris.push_back(v);
   }
-  if (out.tris.size() == tris_before) {
+  if (out.tris.empty()) {
     fail_at("face", ordinal, "has only collapsed triangles");
+  }
+  return out;
+}
+
+namespace {
+
+void append_face(const TopoDS_Face& face, int ordinal, Tessellation& out) {
+  const FaceDrawing f = draw_face(face, ordinal);
+  const auto first = static_cast<std::uint32_t>(out.points.size());
+  out.points.insert(out.points.end(), f.points.begin(), f.points.end());
+  out.normals.insert(out.normals.end(), f.normals.begin(), f.normals.end());
+  for (const auto& t : f.tris) {
+    out.tris.push_back({t[0] + first, t[1] + first, t[2] + first});
   }
 }
 
@@ -164,160 +159,6 @@ std::vector<gp_XYZ> edge_polyline(const TopoDS_Edge& edge, int ordinal,
   }
   for (int i = 1; i <= samples.NbPoints(); ++i) {
     out.push_back(samples.Value(i).XYZ());
-  }
-  return out;
-}
-
-std::array<double, 3> put(const gp_XYZ& v) { return {v.X(), v.Y(), v.Z()}; }
-
-// The smallest box of `face` as it stands, without its tolerance and whatever mesh it has.
-Bnd_Box tight_box(const TopoDS_Shape& face, int ordinal) {
-  Bnd_Box box;
-  BRepBndLib::AddOptimal(face, box, /*useTriangulation=*/Standard_False,
-                         /*useShapeTolerance=*/Standard_False);
-  if (box.IsVoid()) {
-    fail_at("face", ordinal, "could not be measured");
-  }
-  return box;
-}
-
-// The exact facts of face `k`. `t` has its mesh: which side of a round wall the material is
-// on is read from the normals there.
-FaceRaw face_facts(const Tessellation& t, int k) {
-  const TopoDS_Face face = TopoDS::Face(t.faces(k + 1));
-  const BRepAdaptor_Surface s(face, Standard_False);
-  FaceRaw out{};
-  out.kind = static_cast<std::uint8_t>(s.GetType());
-  gp_Ax3 frame;
-  bool round = false;  // has a middle the wall can face
-  switch (s.GetType()) {
-    case GeomAbs_Plane: {
-      frame = s.Plane().Position();
-      gp_XYZ n = frame.Direction().XYZ();
-      if (frame.Direct() == (face.Orientation() == TopAbs_REVERSED)) {
-        n.Reverse();
-      }
-      out.axis = put(n);
-      break;
-    }
-    case GeomAbs_Cylinder:
-      frame = s.Cylinder().Position();
-      out.radius = s.Cylinder().Radius();
-      round = true;
-      break;
-    case GeomAbs_Cone:
-      frame = s.Cone().Position();
-      out.radius = s.Cone().RefRadius();
-      out.second = s.Cone().SemiAngle();
-      round = true;
-      break;
-    case GeomAbs_Sphere:
-      frame = s.Sphere().Position();
-      out.radius = s.Sphere().Radius();
-      round = true;
-      break;
-    case GeomAbs_Torus:
-      frame = s.Torus().Position();
-      out.radius = s.Torus().MajorRadius();
-      out.second = s.Torus().MinorRadius();
-      break;
-    default:
-      break;
-  }
-  out.origin = put(frame.Location().XYZ());
-  if (s.GetType() != GeomAbs_Plane) {
-    out.axis = put(frame.Direction().XYZ());
-  }
-  if (round) {
-    const gp_XYZ o = frame.Location().XYZ(), a = frame.Direction().XYZ();
-    double away = 0.0;  // how far the normals point away from the middle, over the mesh
-    for (std::uint32_t i = t.first_point[k]; i < t.first_point[k + 1]; ++i) {
-      gp_XYZ from = t.points[i] - o;
-      if (s.GetType() != GeomAbs_Sphere) {
-        from -= a * from.Dot(a);
-      }
-      away += from.Dot(t.normals[i]);
-    }
-    out.internal = away < 0.0;
-  }
-
-  GProp_GProps mass;
-  BRepGProp::SurfaceProperties(face, mass);
-  out.area = area_integral(face).value;
-  const gp_XYZ c = mass.CentreOfMass().XYZ();
-  out.centroid = put(c);
-  if (!std::isfinite(out.area) || !std::isfinite(c.Modulus())) {
-    fail_at("face", k, "could not be measured");
-  }
-  tight_box(face, k).Get(out.bbox_min[0], out.bbox_min[1], out.bbox_min[2], out.bbox_max[0], out.bbox_max[1],
-          out.bbox_max[2]);
-  return out;
-}
-
-bool meets_smoothly(const TopoDS_Edge& edge, const TopoDS_Face& f1, const TopoDS_Face& f2) {
-  for (double at : {0.25, 0.5, 0.75}) {
-    gp_Vec n1, n2;
-    if (!face_normal_on_edge(edge, f1, at, n1) || !face_normal_on_edge(edge, f2, at, n2) ||
-        !(n1.Angle(n2) < SMOOTH_ANGLE)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-EdgeRaw edge_facts(const Tessellation& t, int k) {
-  const TopoDS_Edge edge = TopoDS::Edge(t.edges(k + 1));
-  EdgeRaw out{};
-  out.points = static_cast<std::uint32_t>(t.edge_points[k].size());
-  out.faces = static_cast<std::uint32_t>(t.edge_faces[k].size());
-  if (BRep_Tool::Degenerated(edge)) {
-    out.degenerate = true;
-    return out;
-  }
-  const BRepAdaptor_Curve c(edge);
-  const double first = c.FirstParameter(), last = c.LastParameter();
-  out.kind = static_cast<std::uint8_t>(c.GetType());
-  if (c.GetType() == GeomAbs_Line) {
-    out.axis = put(c.Line().Direction().XYZ());
-  } else if (c.GetType() == GeomAbs_Circle) {
-    const gp_Circ circle = c.Circle();
-    out.center = put(circle.Location().XYZ());
-    out.axis = put(circle.Axis().Direction().XYZ());
-    out.radius = circle.Radius();
-    out.full = last - first > 2.0 * M_PI - 1e-9;
-  }
-  out.first = put(c.Value(first).XYZ());
-  out.last = put(c.Value(last).XYZ());
-  out.length = GCPnts_AbscissaPoint::Length(c, first, last);
-  if (!std::isfinite(out.length)) {
-    fail_at("edge", k, "could not be measured");
-  }
-  const std::vector<std::uint32_t>& on = t.edge_faces[k];
-  out.smooth = on.size() == 2 && meets_smoothly(edge, TopoDS::Face(t.faces(on[0] + 1)),
-                                                TopoDS::Face(t.faces(on[1] + 1)));
-  return out;
-}
-
-// `out[k] = facts(k)` for `k` in `0 .. n` on OCCT's threads. The facts only read the shape.
-template <typename T, typename Facts>
-std::vector<T> in_parallel(int n, const Facts& facts) {
-  std::vector<T> out(static_cast<std::size_t>(n));
-  // The failure reported is that of the first one, whichever thread met its own first.
-  std::mutex lock;
-  std::pair<int, std::string> failure{n, std::string()};
-  OSD_Parallel::For(0, n, [&](int k) {
-    try {
-      out[static_cast<std::size_t>(k)] = facts(k);
-    } catch (...) {
-      const std::string why = kernel_error("display_mesh");
-      const std::lock_guard<std::mutex> hold(lock);
-      if (k < failure.first) {
-        failure = {k, why};
-      }
-    }
-  });
-  if (failure.first < n) {
-    throw std::runtime_error(failure.second);
   }
   return out;
 }
@@ -369,101 +210,6 @@ void tessellate(const TopoDS_Shape& shape, double deflection, Tessellation& out)
                                   ? std::vector<gp_XYZ>()
                                   : edge_polyline(edge, i - 1, on, faces, deflection));
     out.edge_faces.push_back(std::move(on));
-  }
-}
-
-OwnFrameRaw own_frame(const OcctCtx& ctx, std::size_t h) {
-  try {
-    const TopoDS_Shape& shape = ctx.at(h);
-    if (shape.IsNull()) {
-      throw std::runtime_error("the shape is null");
-    }
-    // Not the box of a mesh an export left on the shape.
-    Bnd_Box box;
-    BRepBndLib::Add(shape.Located(TopLoc_Location()), box, /*useTriangulation=*/Standard_False);
-    if (box.IsVoid()) {
-      throw std::runtime_error("the shape has no surface");
-    }
-    OwnFrameRaw out{};
-    out.diagonal = std::sqrt(box.SquareExtent());
-    const gp_Trsf root = shape.Location().Transformation();
-    for (int r = 0; r < 3; ++r) {
-      for (int c = 0; c < 4; ++c) {
-        out.pose[static_cast<std::size_t>(4 * r + c)] = root.Value(r + 1, c + 1);
-      }
-    }
-    return out;
-  } catch (...) {
-    throw std::runtime_error(std::string("display_mesh: ") + kernel_error("display_mesh"));
-  }
-}
-
-rust::Vec<double> turned_face_boxes(const OcctCtx& ctx, std::size_t h,
-                                    const std::array<double, 9>& rot) {
-  try {
-    gp_Trsf turn;
-    turn.SetValues(rot[0], rot[1], rot[2], 0.0, rot[3], rot[4], rot[5], 0.0, rot[6], rot[7],
-                   rot[8], 0.0);
-    TopTools_IndexedMapOfShape faces;
-    TopExp::MapShapes(ctx.at(h).Located(TopLoc_Location()), TopAbs_FACE, faces);
-    using Box = std::array<double, 6>;
-    const std::vector<Box> boxes = in_parallel<Box>(faces.Extent(), [&](int k) {
-      Box b;
-      tight_box(faces(k + 1).Moved(TopLoc_Location(turn)), k)
-          .Get(b[0], b[1], b[2], b[3], b[4], b[5]);
-      return b;
-    });
-    rust::Vec<double> out;
-    out.reserve(6 * boxes.size());
-    for (const Box& b : boxes) {
-      for (double v : b) {
-        out.push_back(v);
-      }
-    }
-    return out;
-  } catch (...) {
-    throw std::runtime_error(std::string("display_mesh: ") + kernel_error("display_mesh"));
-  }
-}
-
-MeshRaw display_mesh(const OcctCtx& ctx, std::size_t h, double deflection) {
-  try {
-    Tessellation t;
-    tessellate(ctx.at(h).Located(TopLoc_Location()), deflection, t);
-    MeshRaw out;
-    auto put_all = [](rust::Vec<float>& to, const std::vector<gp_XYZ>& from) {
-      to.reserve(to.size() + 3 * from.size());
-      for (const gp_XYZ& p : from) {
-        to.push_back(static_cast<float>(p.X()));
-        to.push_back(static_cast<float>(p.Y()));
-        to.push_back(static_cast<float>(p.Z()));
-      }
-    };
-    put_all(out.positions, t.points);
-    put_all(out.normals, t.normals);
-    const std::vector<FaceRaw> faces =
-        in_parallel<FaceRaw>(t.faces.Extent(), [&](int k) { return face_facts(t, k); });
-    const std::vector<EdgeRaw> edges =
-        in_parallel<EdgeRaw>(t.edges.Extent(), [&](int k) { return edge_facts(t, k); });
-    for (int k = 0; k < t.faces.Extent(); ++k) {
-      for (std::uint32_t i = t.first_tri[k]; i < t.first_tri[k + 1]; ++i) {
-        for (std::uint32_t v : t.tris[i]) {
-          out.tris.push_back(v);
-        }
-        out.tri_face.push_back(static_cast<std::uint32_t>(k));
-      }
-      out.faces.push_back(faces[k]);
-    }
-    for (int k = 0; k < t.edges.Extent(); ++k) {
-      out.edges.push_back(edges[k]);
-      put_all(out.edge_points, t.edge_points[k]);
-      for (std::uint32_t f : t.edge_faces[k]) {
-        out.edge_faces.push_back(f);
-      }
-    }
-    return out;
-  } catch (...) {
-    throw std::runtime_error(std::string("display_mesh: ") + kernel_error("display_mesh"));
   }
 }
 

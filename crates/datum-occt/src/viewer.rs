@@ -1,16 +1,17 @@
-//! What the viewer asks of the kernel, for [`OcctBackend`](crate::OcctBackend): a mesh tagged
-//! with face ordinals plus exact face and edge facts ([`display_mesh`]), exact distances
+//! What the viewer asks of the kernel, for [`OcctBackend`](crate::OcctBackend): meshes tagged
+//! with face ordinals plus exact face and edge facts ([`Model`]), exact distances
 //! between sub-shapes ([`closest_points`]), exact points of them ([`point_on`]) and pictures with
 //! a colour per face ([`render_ids`]). The C++ side is `viewer.h`, with a bridge of its own so that it stays
 //! apart from the modelling operations in `shim.cpp`.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use datum_core::assembly::Transform;
 use datum_core::geom::display::{
-    ClosestPoints, DisplayEdge, DisplayFace, DisplayMesh, EdgeCurve, FaceSurface, IdColored,
-    PointRule, RenderView, SubShape,
+    ClosestPoints, DisplayEdge, DisplayFace, EdgeCurve, FaceSurface, IdColored, PointRule,
+    RenderView, SubShape,
 };
 use datum_core::geom::{BBox, GeometryError, GeometryResult};
 
@@ -38,6 +39,8 @@ mod bridge {
     struct EdgeRaw {
         /// A single point in space (the apex of a cone).
         degenerate: bool,
+        /// Neither that nor a seam.
+        drawn: bool,
         kind: u8,
         /// A line's direction, a circle's axis.
         axis: [f64; 3],
@@ -60,13 +63,27 @@ mod bridge {
         diagonal: f64,
     }
 
+    /// The mesh and the facts of a face as seen from its anchor, the point it is moved with.
     /// Coordinates and indices are flat, three to a point or triangle.
-    struct MeshRaw {
-        positions: Vec<f32>,
+    struct FacePartRaw {
+        /// How many points the edges around the face have.
+        border: u32,
+        /// By vertex: which of them it is, or `border` + the number of a point of `inner`.
+        nodes: Vec<u32>,
+        inner: Vec<f32>,
         normals: Vec<f32>,
         tris: Vec<u32>,
-        tri_face: Vec<u32>,
-        faces: Vec<FaceRaw>,
+        facts: FaceRaw,
+    }
+
+    /// What a body has besides the parts of its faces.
+    struct BodyRaw {
+        /// By face, flat.
+        anchors: Vec<f64>,
+        /// How many entries of `border_edges` are a face's, in face order: the edges around it,
+        /// each once. Their points in this order are the points of its border.
+        border_counts: Vec<u32>,
+        border_edges: Vec<u32>,
         edges: Vec<EdgeRaw>,
         edge_points: Vec<f32>,
         edge_faces: Vec<u32>,
@@ -131,8 +148,16 @@ mod bridge {
         type OcctCtx = crate::ffi::OcctCtx;
 
         fn own_frame(ctx: &OcctCtx, h: usize) -> Result<OwnFrameRaw>;
-        fn display_mesh(ctx: &OcctCtx, h: usize, deflection: f64) -> Result<MeshRaw>;
         fn turned_face_boxes(ctx: &OcctCtx, h: usize, rot: &[f64; 9]) -> Result<Vec<f64>>;
+        type DisplayModel;
+        fn new_display_model(
+            ctx: &OcctCtx,
+            h: usize,
+            deflection: f64,
+        ) -> Result<UniquePtr<DisplayModel>>;
+        fn face_keys(m: &DisplayModel) -> Result<Vec<u8>>;
+        fn face_part(m: &DisplayModel, k: u32) -> Result<FacePartRaw>;
+        fn display_body(m: &DisplayModel) -> Result<BodyRaw>;
         fn closest_points(ctx: &OcctCtx, a: &SubShapeRaw, b: &SubShapeRaw) -> Result<ClosestRaw>;
         fn point_on(
             ctx: &OcctCtx,
@@ -170,8 +195,14 @@ mod bridge {
             display: &str,
         ) -> Result<Vec<u8>>;
     }
+
+    extern "Rust" {
+        /// The key of a face: a digest of everything its part is made of.
+        fn face_key(bytes: &[u8]) -> [u8; 32];
+    }
 }
 
+use crate::display_meshes::{face_key, Body, BodyFace, FacePart, Key};
 pub(crate) use bridge::{new_picture_meshes, OcctCtx, PictureMeshes};
 use bridge::{PointKindRaw, PointRuleRaw, SubKindRaw, SubShapeRaw};
 
@@ -291,41 +322,84 @@ pub(crate) fn turned_face_boxes(
         .collect())
 }
 
-/// The mesh of shape `h` in its own frame.
-pub(crate) fn display_mesh(
-    ctx: &OcctCtx,
-    h: usize,
-    deflection: f64,
-) -> GeometryResult<DisplayMesh> {
-    let raw = bridge::display_mesh(ctx, h, deflection).map_err(err)?;
-    let mut points = raw.edge_points.as_chunks::<3>().0.iter().copied();
-    let mut around = raw.edge_faces.iter().copied();
-    let edges = raw
-        .edges
-        .iter()
-        .map(|e| DisplayEdge {
-            curve: curve(e),
-            length: e.length,
-            ends: [e.first, e.last],
-            points: points.by_ref().take(e.points as usize).collect(),
-            faces: around.by_ref().take(e.faces as usize).collect(),
-            smooth: e.smooth,
+/// A body in its own frame while its display mesh is made.
+pub(crate) struct Model(cxx::UniquePtr<bridge::DisplayModel>);
+
+// SAFETY: a model owns a private copy of its shape and everything made of it; the kernel's
+// reference counts are atomic. Through `&Model` it is only read: `face_keys`, `face_part` and
+// `display_body` work on copies of what they change.
+unsafe impl Send for Model {}
+unsafe impl Sync for Model {}
+
+impl Model {
+    /// Shape `h` with its edges discretised to `deflection` mm.
+    pub(crate) fn new(ctx: &OcctCtx, h: usize, deflection: f64) -> GeometryResult<Model> {
+        let model = bridge::new_display_model(ctx, h, deflection).map_err(err)?;
+        Ok(Model(model))
+    }
+
+    /// The key of every face, in face order.
+    pub(crate) fn face_keys(&self) -> GeometryResult<Vec<Key>> {
+        let keys = bridge::face_keys(&self.0).map_err(err)?;
+        Ok(keys.as_chunks::<32>().0.to_vec())
+    }
+
+    /// Mesh and measure face `k`.
+    pub(crate) fn part(&self, k: u32) -> GeometryResult<FacePart> {
+        let raw = bridge::face_part(&self.0, k).map_err(err)?;
+        Ok(FacePart {
+            border: raw.border,
+            nodes: raw.nodes,
+            inner: raw.inner.as_chunks::<3>().0.to_vec(),
+            normals: raw.normals.as_chunks::<3>().0.to_vec(),
+            tris: raw.tris.as_chunks::<3>().0.to_vec(),
+            facts: face(&raw.facts),
         })
-        .collect();
-    Ok(DisplayMesh {
-        positions: raw.positions.as_chunks::<3>().0.to_vec(),
-        normals: raw.normals.as_chunks::<3>().0.to_vec(),
-        tris: raw.tris.as_chunks::<3>().0.to_vec(),
-        tri_face: raw.tri_face,
-        faces: raw.faces.iter().map(face).collect(),
-        edges,
-    })
+    }
+
+    /// The body of these faces, `parts` by face.
+    pub(crate) fn body(&self, parts: &[(Key, Arc<FacePart>)]) -> GeometryResult<Body> {
+        let raw = bridge::display_body(&self.0).map_err(err)?;
+        let mut points = raw.edge_points.as_chunks::<3>().0.iter().copied();
+        let mut around = raw.edge_faces.iter().copied();
+        let edges = (raw.edges.iter())
+            .map(|e| DisplayEdge {
+                curve: curve(e),
+                length: e.length,
+                ends: [e.first, e.last],
+                points: points.by_ref().take(e.points as usize).collect(),
+                faces: around.by_ref().take(e.faces as usize).collect(),
+                smooth: e.smooth,
+            })
+            .collect();
+        let mut out = Body {
+            parts: Vec::new(),
+            faces: Vec::with_capacity(parts.len()),
+            edges,
+            drawn: raw.edges.iter().map(|e| e.drawn).collect(),
+        };
+        let mut border = raw.border_edges.iter().copied();
+        let anchors = raw.anchors.as_chunks::<3>().0;
+        let mut nth: BTreeMap<Key, u32> = BTreeMap::new();
+        for ((key, part), (anchor, n)) in parts.iter().zip(anchors.iter().zip(&raw.border_counts)) {
+            let part = *nth.entry(*key).or_insert_with(|| {
+                out.parts.push((*key, Arc::clone(part)));
+                out.parts.len() as u32 - 1
+            });
+            out.faces.push(BodyFace {
+                part,
+                anchor: *anchor,
+                border: border.by_ref().take(*n as usize).collect(),
+            });
+        }
+        Ok(out)
+    }
 }
 
 /// What several meshing threads read at once.
 struct Shared<'a, T>(&'a T);
 
-// SAFETY: the threads call only `bridge::own_frame`, `bridge::display_mesh`,
+// SAFETY: the threads call only `bridge::own_frame`, `bridge::new_display_model`,
 // `bridge::turned_face_boxes` and `bridge::picture_mesh` through it. These read the arena and its
 // shapes and mesh a private copy, as `MeshCtx` does for the collision meshes; `PictureMeshes` is
 // locked inside. The batch borrows both for its whole run, so nothing else changes them
@@ -339,30 +413,26 @@ impl<T> Shared<'_, T> {
     }
 }
 
-/// `mesh` for each of `handles` (by its place) on as many threads as there are cores; the
-/// results in order.
-pub(crate) fn side_by_side<T: Send>(
-    ctx: &OcctCtx,
-    handles: &[usize],
-    mesh: impl Fn(&OcctCtx, usize) -> GeometryResult<T> + Sync,
+/// `make(i)` for each of the `costs`, the dearest first, on as many threads as there are cores;
+/// the results in order. (The dearest first, so no thread starts on one when the others are done.)
+pub(crate) fn on_all_cores<T: Send>(
+    costs: &[usize],
+    make: impl Fn(usize) -> GeometryResult<T> + Sync,
 ) -> Vec<GeometryResult<T>> {
-    let faces = ctx.face_counts(handles).unwrap_or_default();
-    // The big ones first, so no thread starts on one when the others are done.
-    let mut order: Vec<usize> = (0..handles.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(faces.get(i).copied().unwrap_or(0)));
-    let ctx = Shared(ctx);
+    let mut order: Vec<usize> = (0..costs.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(costs[i]));
     let slots: Vec<Mutex<Option<GeometryResult<T>>>> =
-        handles.iter().map(|_| Mutex::new(None)).collect();
+        costs.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     let work = || {
         while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let made = mesh(ctx.get(), i);
+            let made = make(i);
             *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
         }
     };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     std::thread::scope(|scope| {
-        for _ in 1..threads.min(handles.len()) {
+        for _ in 1..threads.min(costs.len()) {
             // A thread that cannot be started leaves its share to the others.
             let _ = std::thread::Builder::new()
                 .name("datum-display-mesh".into())
@@ -379,6 +449,18 @@ pub(crate) fn side_by_side<T: Send>(
                 .unwrap_or_else(|| Err(GeometryError::new("a shape was not meshed")))
         })
         .collect()
+}
+
+/// `mesh` for each of `handles` (by its place), [`on_all_cores`].
+pub(crate) fn side_by_side<T: Send>(
+    ctx: &OcctCtx,
+    handles: &[usize],
+    mesh: impl Fn(&OcctCtx, usize) -> GeometryResult<T> + Sync,
+) -> Vec<GeometryResult<T>> {
+    let mut costs = ctx.face_counts(handles).unwrap_or_default();
+    costs.resize(handles.len(), 0);
+    let ctx = Shared(ctx);
+    on_all_cores(&costs, |i| mesh(ctx.get(), i))
 }
 
 /// `GeometryBackend::closest_points`.

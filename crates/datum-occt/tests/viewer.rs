@@ -60,9 +60,16 @@ fn torus(b: &mut OcctBackend) -> Handle {
 }
 
 fn threaded(b: &mut OcctBackend) -> Handle {
-    let src = "fn main() { process fdm; emit t(); }\n\
-               fn t() -> Solid { return printed_thread(8mm, 1.25mm, 10mm); }\n";
-    let design = datum_core::pipeline::compile(src);
+    lowered(b, "printed_thread(8mm, 1.25mm, 10mm)")
+}
+
+/// The solid a source expression describes.
+fn lowered(b: &mut OcctBackend, solid: &str) -> Handle {
+    let src = format!(
+        "fn main() {{ process fdm; emit t(); }}\n\
+         fn t() -> Solid {{ return {solid}; }}\n"
+    );
+    let design = datum_core::pipeline::compile(&src);
     assert!(design.accepted(), "{:?}", design.diagnostics);
     datum_core::geom::lower(design.design.as_ref().expect("a design"), b).expect("lowers")
 }
@@ -151,7 +158,7 @@ fn check(name: &str, b: &mut OcctBackend, h: Handle, m: &DisplayMesh, deflection
             assert!((len(normal) - 1.0).abs() < 1e-6, "{name}: {normal:?}");
             assert!(
                 dot(normal, n) > 0.0,
-                "{name}: face {f} has a normal inwards"
+                "{name}: face {f} has a normal inwards: {normal:?} on {p:?}"
             );
         }
     }
@@ -486,6 +493,123 @@ fn a_kept_display_mesh_is_the_one_made_anew() {
     }
     from_cache(false, "entries cut short");
     from_cache(true, "entries written again");
+}
+
+/// Every line between two triangles is there once in each direction: no gap, no overlap, and no
+/// corner of one face in the middle of another one's side.
+fn watertight(name: &str, m: &DisplayMesh) {
+    let mut lines: BTreeMap<[[u32; 3]; 2], i32> = BTreeMap::new();
+    for t in &m.tris {
+        // Without the sign of a zero.
+        let p = t.map(|v| m.positions[v as usize].map(|c| (c + 0.0).to_bits()));
+        for k in 0..3 {
+            let (a, b) = (p[k], p[(k + 1) % 3]);
+            assert_ne!(a, b, "{name}: a side without length");
+            let (line, way) = if a < b { ([a, b], 1) } else { ([b, a], -1) };
+            *lines.entry(line).or_default() += way;
+        }
+    }
+    let open = lines.values().filter(|n| **n != 0).count();
+    assert_eq!(open, 0, "{name}: open lines of {}", lines.len());
+}
+
+/// How far the middle and the middles of the sides of every `step`th triangle are from the face
+/// they stand for, at most.
+fn off_the_surface(b: &mut OcctBackend, h: Handle, m: &DisplayMesh, step: usize) -> f64 {
+    let mut worst: f64 = 0.0;
+    for (t, f) in m.tris.iter().zip(&m.tri_face).step_by(step) {
+        let p = t.map(|v| wide(m.positions[v as usize]));
+        let mid = |of: &[V3]| -> V3 {
+            std::array::from_fn(|i| of.iter().map(|q| q[i]).sum::<f64>() / of.len() as f64)
+        };
+        for at in [mid(&p), mid(&p[..2]), mid(&p[1..]), mid(&[p[0], p[2]])] {
+            let c = b.closest_points(SubShape::Face(h, *f), SubShape::Point(at));
+            worst = worst.max(c.expect("measured").distance);
+        }
+    }
+    worst
+}
+
+// Value: protects=every face lies within the tolerance it is asked for, and neighbours meet without
+// a gap; fails_when=a face is meshed with border points of its own, or what BRepMesh leaves over
+// the tolerance is not split (the pointed cone at 0.01 mm is then refused);
+// why_new=the display had the export's meshes; seam=viewer_faces.cpp mesh_face; no_claim=points of
+// a triangle other than its middle and the middles of its sides
+#[test]
+fn every_face_keeps_the_tolerance_and_meets_its_neighbours() {
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    for (name, h) in shapes(&mut b) {
+        let mut before = 0;
+        for deflection in [0.2, 0.05, 0.01] {
+            let m = b.display_mesh(h, deflection).expect(name);
+            let name = format!("{name} at {deflection}");
+            check(&name, &mut b, h, &m, deflection);
+            watertight(&name, &m);
+            let step = 1 + m.tris.len() / 150;
+            let off = off_the_surface(&mut b, h, &m, step);
+            assert!(off <= deflection, "{name}: {off} mm off");
+            assert!(m.tris.len() >= before, "{name}: coarser");
+            before = m.tris.len();
+        }
+    }
+}
+
+// Value: protects=an edited part is meshed only where it was edited, and has bit for bit the mesh
+// made from nothing, whichever faces of whichever parts were kept; fails_when=a face is known by
+// where it stands, a kept face is taken for another one, or a face's points on the border come
+// with it instead of from its edges (a gap); why_new=any change used to mesh the whole part again;
+// seam=viewer_faces.cpp local_face, OcctBackend::make_bodies; no_claim=a face whose own geometry
+// comes out of a boolean anew (it is made again, which is right as well)
+#[test]
+fn an_edited_part_keeps_the_meshes_of_its_other_faces() {
+    // A block with a threaded hole at (15, `y`), a bore of `d` mm and a rounded pin.
+    let part = |b: &mut OcctBackend, y: f64, d: f64| {
+        let block = b.box3(60.0, 40.0, 9.0).expect("block");
+        let hole = lowered(b, "printed_thread_hole(8mm, 1.25mm, 12mm)");
+        let hole = b.translate(hole, 15.0, y, -1.0).expect("placed");
+        let drill = b.cylinder(d, 12.0).expect("drill");
+        let drill = b.translate(drill, 45.0, 20.0, -1.0).expect("placed");
+        let block = b.cut(block, hole).expect("threaded");
+        b.cut(block, drill).expect("drilled")
+    };
+    let mesh = |b: &mut OcctBackend, y: f64, d: f64| {
+        let h = part(b, y, d);
+        let made = b.display_mesh_stats().faces_made;
+        let m = b.display_meshes(&[h], &|_| 0.05).remove(0).expect("mesh");
+        (m, b.display_mesh_stats().faces_made - made)
+    };
+    let anew = |y: f64, d: f64| {
+        let mut b = OcctBackend::new();
+        b.set_geom_cache_dir(None);
+        mesh(&mut b, y, d)
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Each time as another process would: nothing at hand but the cache.
+    let kept = |y: f64, d: f64| mesh(&mut keeping(dir.path()), y, d);
+    let (first, all) = kept(20.0, 8.0);
+    assert_eq!((&first, all), (&anew(20.0, 8.0).0, anew(20.0, 8.0).1));
+    let faces = first.mesh.faces.len() as u64;
+    assert!(all > 15 && all <= faces, "{all} of {faces}");
+    for (y, d, most, why) in [
+        // The wall of the bore, and top and bottom, which have its rims.
+        (20.0, 8.4, 3, "a wider bore"),
+        // The turns of the thread go along, but for those that top and bottom cut.
+        (20.3, 8.4, 25, "the threaded hole 0.3 mm further"),
+        (20.0, 8.0, 0, "back again"),
+    ] {
+        let (there, made) = kept(y, d);
+        let (want, _) = anew(y, d);
+        assert_eq!(there, want, "{why}");
+        assert!(made <= most, "{why}: {made} of {faces} faces made");
+        assert_eq!(made == 0, most == 0, "{why}");
+        watertight(why, &there.mesh);
+    }
+    // What other parts left behind changes nothing, and neither does losing half of it.
+    for file in entries(dir.path()).iter().step_by(2) {
+        std::fs::write(file, b"lost").expect("write");
+    }
+    assert_eq!(kept(20.3, 8.0).0, anew(20.3, 8.0).0);
 }
 
 /// Every fact of `a` is that of `b`, up to rounding; their triangles may differ.

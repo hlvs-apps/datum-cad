@@ -71,13 +71,23 @@ pub(crate) struct Body {
     pub edges: Range<u32>,
 }
 
-/// The chord tolerance a body is drawn with: a 1000th of its diagonal, one pixel off when it
-/// fills a screen, so a part looks equally round at any size. Never finer than the mesh
-/// `datum export` writes. Never coarser than 0.05 mm, which keeps a small bore in a big plate
-/// round and costs nothing: on a machine of 231 bodies 0.5 mm saves only 2 % of the triangles
+/// The coarsest chord tolerance a body is drawn with, mm: it keeps a small bore in a big plate
+/// round, and costs nothing: on a machine of 231 bodies 0.5 mm saves only 2 % of the triangles
 /// 0.05 mm gives, because the faces themselves need most of them.
-fn deflection(diagonal: f64) -> f64 {
-    (diagonal / 1000.0).clamp(crate::MESH_DEFLECTION_MM, 0.05)
+const COARSEST: f64 = 0.05;
+
+/// The chord tolerance a body is drawn with: about a 1000th of its diagonal, one pixel off when it
+/// fills a screen, so a part looks equally round at any size. Never finer than the mesh
+/// `datum export` writes. It comes in steps, down from [`COARSEST`]: an edit that hardly changes
+/// the size of a part leaves its tolerance alone, and with it the meshes of the faces it did not
+/// touch.
+pub(super) fn deflection(diagonal: f64) -> f64 {
+    let wanted = diagonal / 1000.0;
+    let mut step = COARSEST;
+    while step > wanted && step > crate::MESH_DEFLECTION_MM {
+        step *= 0.92;
+    }
+    step.max(crate::MESH_DEFLECTION_MM)
 }
 
 /// Build `design` for display.
@@ -687,7 +697,10 @@ impl Assembling {
             .display_meshes(&handles, &|diagonal| fixed.unwrap_or(deflection(diagonal)));
         let stats = self.backend.display_mesh_stats();
         let (kept, made) = (stats.kept - before.kept, stats.made - before.made);
-        let label = format!("display: mesh every body ({made} meshes made, {kept} kept)");
+        let faces = stats.faces_made - before.faces_made;
+        let label = format!(
+            "display: mesh every body ({made} meshes made, {kept} kept; {faces} faces made)"
+        );
         note(&label, started);
         for ((body, mesh), span) in new.into_iter().zip(meshes).zip(spans) {
             match mesh {
