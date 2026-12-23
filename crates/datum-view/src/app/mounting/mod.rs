@@ -421,6 +421,10 @@ impl ViewerApp {
         if self.stage.tool == Some(tool) {
             return;
         }
+        if let Some(camera) = self.stage.camera {
+            // The room it made was for the other card.
+            self.view.set_camera(camera);
+        }
         self.before_they_go();
         self.measure.leave();
         self.section.close();

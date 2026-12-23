@@ -318,7 +318,7 @@ impl Mounting {
                 from.extend(come.map(|n| (*n, pose)));
             }
         }
-        let from = self.from_home(from).into_iter();
+        let from = self.seen_from_home(from).into_iter();
         let moved = from.map(|(node, pose)| Moved { node, pose });
         Arrangement {
             moved: moved.filter(|m| !m.pose.is_still()).collect(),
@@ -335,12 +335,12 @@ impl Mounting {
                 out.extend(track.nodes.iter().map(|n| (*n, pose)));
             }
         }
-        self.from_home(out)
+        self.seen_from_home(out)
     }
 
     /// The same motions, seen from where the scene has the bodies and not from where they are
     /// mounted.
-    fn from_home(&self, mut motions: BTreeMap<u32, Pose>) -> BTreeMap<u32, Pose> {
+    fn seen_from_home(&self, mut motions: BTreeMap<u32, Pose>) -> BTreeMap<u32, Pose> {
         for home in &self.homes {
             let motion = motions.get(&home.node).copied().unwrap_or(Pose::STILL);
             motions.insert(home.node, home.pose.then(&motion));

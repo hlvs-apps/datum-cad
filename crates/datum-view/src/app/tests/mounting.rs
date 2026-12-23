@@ -1228,9 +1228,12 @@ fn the_cards_leave_the_parts_to_be_seen() {
         assert!(clear(&rig), "{size:?}: along the checked ways");
         rig.click("Close Explode");
         rig.settle();
-        let after = stands(&rig);
-        let same = before.iter().zip(after).all(|(a, b)| (a - b).abs() < 1e-6);
-        assert!(same, "{size:?}: {after:?} is not {before:?} again");
+        let is_back = |rig: &Rig| {
+            let after = stands(rig);
+            let same = before.iter().zip(after).all(|(a, b)| (a - b).abs() < 1e-6);
+            assert!(same, "{size:?}: {after:?} is not {before:?} again");
+        };
+        is_back(&rig);
 
         rig.open("Mounting");
         rig.click("Play");
@@ -1239,6 +1242,12 @@ fn the_cards_leave_the_parts_to_be_seen() {
             rig.h.step();
         }
         assert!(!rig.app().stage.player.runs());
+        rig.open("Explode");
+        rig.settle();
+        assert!(clear(&rig), "{size:?}: from one card to the other");
+        rig.click("Close Explode");
+        rig.settle();
+        is_back(&rig);
     }
 }
 
