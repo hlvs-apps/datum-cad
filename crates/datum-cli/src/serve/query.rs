@@ -231,8 +231,8 @@ async fn serve(
     }
 }
 
-fn tell(asking: impl IntoIterator<Item = Asker>, result: &Result<Answered, QueryError>) {
-    for reply in asking {
+fn tell<T: Clone>(asking: impl IntoIterator<Item = oneshot::Sender<T>>, result: &T) {
+    for reply in asking.into_iter().filter(|r| !r.is_closed()) {
         let _ = reply.send(result.clone());
     }
 }
@@ -263,6 +263,9 @@ async fn work_on<T>(
             true => asking.push(another.reply),
             false => waiting.push_back(another),
         }
+        // A page may ask and cancel again and again meanwhile.
+        asking.retain(|reply| !reply.is_closed());
+        waiting.retain(|q| !q.reply.is_closed());
     }
 }
 
@@ -366,4 +369,50 @@ async fn exchange(
         return Err(io::Error::other("it answered another question"));
     }
     Ok(reply.result.map(|answer| (answer, reply.missing)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// A page can ask and cancel again and again while somebody else waits for a long answer.
+    #[tokio::test]
+    async fn who_gave_up_is_not_kept_until_the_answer() {
+        let (stays, _somebody_else) = oneshot::channel();
+        let mut asking = vec![stays];
+        let mut waiting = VecDeque::new();
+        let (questions, mut queue) = mpsc::unbounded_channel();
+        for _ in 0..10 {
+            for query in [Query::Mounting, Query::Lookup { point: [0.0; 3] }] {
+                let (reply, _) = oneshot::channel();
+                questions.send(Question { query, reply }).ok().unwrap();
+            }
+        }
+        // (What was asked comes before the answer.)
+        let found = std::future::ready(());
+        let mounting = Query::Mounting;
+        let work = work_on(&mounting, found, &mut asking, &mut queue, &mut waiting);
+        assert!(work.await.is_some());
+        assert_eq!((asking.len(), waiting.len()), (1, 0));
+    }
+
+    /// The answer about a large assembly has megabytes.
+    #[test]
+    fn who_gave_up_costs_no_copy_of_the_answer() {
+        struct Large<'a>(&'a Cell<u32>);
+        impl Clone for Large<'_> {
+            fn clone(&self) -> Self {
+                self.0.set(self.0.get() + 1);
+                Large(self.0)
+            }
+        }
+        let copies = Cell::new(0);
+        let (stays, mut somebody) = oneshot::channel();
+        let (gone, _) = oneshot::channel();
+        tell([gone, stays], &Large(&copies));
+        assert!(somebody.try_recv().is_ok());
+        assert_eq!(copies.get(), 1);
+    }
 }
