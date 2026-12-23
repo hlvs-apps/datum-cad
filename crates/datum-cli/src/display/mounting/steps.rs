@@ -10,7 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use datum_core::assembly::Transform;
+use datum_core::assembly::{connector_is_located, Transform};
+use datum_core::insertion::{HardwareKind, HardwareStep};
 use datum_core::mounting::moves::{Item, Move, Place, Step as Told};
 use datum_core::mounting_pose::Deliverable;
 use datum_core::spring_pose::resolve_poses;
@@ -52,6 +53,8 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
         far: BTreeMap::new(),
         arrives: BTreeMap::new(),
         comes: BTreeMap::new(),
+        onto: BTreeMap::new(),
+        home: BTreeSet::new(),
     };
     let steps = (0..told.len()).map(|i| stage.step(i));
     let steps: Option<Vec<Step>> = steps.collect();
@@ -74,14 +77,28 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
 /// What the search has looked at, and what it has not.
 fn looked_at(settled: &Settled<'_>) -> (Vec<String>, Vec<String>) {
     let mut checked = vec!["the way in of every part".to_string()];
-    if !settled.order.hardware.is_empty() {
+    let design = &settled.mounted.unwrap_or(settled.emitted).design;
+    let hardware = &settled.order.hardware;
+    if !hardware.is_empty() {
         checked.push("of every bolt and nut".into());
+    }
+    // (A nut is turned by hand, for all the search knows.)
+    let is_bolt = |h: &HardwareStep| matches!(h.kind, HardwareKind::Bolt { .. });
+    if hardware.iter().any(is_bolt) {
         checked.push("room for the tools".into());
     }
     if !settled.order.spring_steps.is_empty() {
         checked.push("the springs' strokes".into());
     }
     let mut not_checked: Vec<String> = ["joints", "loads", "motion"].map(String::from).to_vec();
+    // One without a position is shown on the axis of its stack, wherever its hole is.
+    let placed = |h: &HardwareStep| {
+        let connector = design.connectors.get(h.connector);
+        connector.is_some_and(|c| connector_is_located(design, c))
+    };
+    if !hardware.iter().all(placed) {
+        not_checked.push("the holes of bolts without a position".into());
+    }
     if let Some(pose) = &settled.order.mounting_pose {
         let named = |m: &usize| settled.assembled.names.get(*m).cloned();
         let past: Vec<String> = pose.redrawn.iter().filter_map(named).collect();
@@ -210,18 +227,55 @@ struct Stage<'a> {
     far: BTreeMap<(usize, usize), f64>,
     /// The step and the stage everything comes to the machine in.
     arrives: BTreeMap<Item, (usize, usize)>,
-    /// How everything comes: its way out, from its last motion from outside on the machine or on
-    /// the bench.
+    /// How everything comes: its way out, on the machine or on the bench, from its place next to
+    /// what it goes onto.
     comes: BTreeMap<Item, Out>,
+    onto: BTreeMap<Item, Item>,
+    /// What has been in its place on the machine once: however it moves then is no part of its
+    /// way in.
+    home: BTreeSet<Item>,
 }
 
-/// A way out of a place: [`Way::first`], then [`Way::out`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A way out of a place.
+#[derive(Clone, Debug, PartialEq)]
 struct Out {
-    first: Vec3,
+    /// Where its legs begin, seen from the place; the first one there.
+    corners: Vec<Vec3>,
+    /// The direction of the last leg.
     out: Vec3,
-    /// It is the whole way, not only where it leads.
-    whole: bool,
+    /// Where it ends, when it does not lead outside.
+    end: Vec3,
+    /// It turns, and not like a screw.
+    turns: bool,
+}
+
+impl Out {
+    /// [`Way::first`], before [`Way::out`].
+    fn first(&self) -> Vec3 {
+        self.corners.last().copied().unwrap_or_default()
+    }
+
+    /// Whether these two are the whole way, not only where it leads.
+    fn whole(&self) -> bool {
+        !self.turns && self.corners.len() <= 2
+    }
+
+    /// The way out along `self` and on along `next`.
+    fn then(&self, next: &Out) -> Out {
+        let on = match next.corners.as_slice() {
+            [a, b, ..] => sub(*b, *a),
+            _ => next.out,
+        };
+        let straight = dot(on, self.out) >= STRAIGHT * norm(on);
+        let further = next.corners.iter().skip(usize::from(straight));
+        let further = further.map(|c| std::array::from_fn(|k| self.end[k] + c[k]));
+        Out {
+            corners: self.corners.iter().copied().chain(further).collect(),
+            out: next.out,
+            end: std::array::from_fn(|k| self.end[k] + next.end[k]),
+            turns: self.turns || next.turns,
+        }
+    }
 }
 
 /// [`clear_along`] or [`clear_beyond`].
@@ -243,6 +297,7 @@ impl Stage<'_> {
             false => Pose::STILL,
         };
         for come in &told.brings {
+            self.onto.extend(come.onto.map(|o| (come.item, o)));
             self.stands.insert(come.item, frame(self, &come.item));
             if on_bench {
                 self.waiting.insert(come.item);
@@ -250,12 +305,13 @@ impl Stage<'_> {
         }
         let mut runs: BTreeMap<Item, Runs> = BTreeMap::new();
         let mut time = 0.0;
+        let mut before: Vec<BBox> = Vec::new();
         for (k, moves) in told.stages.iter().enumerate() {
             let far = match self.far.get(&(i, k)) {
                 Some(far) => *far,
                 None => {
                     let taken = self.on_the_machine(&items(moves).collect());
-                    self.begin((i, k), moves, &taken, clear_beyond)?
+                    self.begin_in_turn((i, k), moves, &taken, &mut before)?
                 }
             };
             let arrives = match moves.iter().any(|m| m.from.is_some()) {
@@ -285,11 +341,14 @@ impl Stage<'_> {
                     if way.is_empty() {
                         let stands = self.stands.get(item).copied().unwrap_or(frame);
                         way.push((time, stands));
-                    } else if let Some(out) = out {
-                        self.comes.entry(*item).or_insert(out);
+                    } else if let Some(out) = &out {
+                        self.comes_by(*item, m, out, on_bench);
                     }
                     if let Some((_, end)) = way.last() {
                         self.stands.insert(*item, *end);
+                        if !on_bench && end.is_still() {
+                            self.home.insert(*item);
+                        }
                     }
                     if !on_bench && !m.way.is_empty() {
                         self.arrives.entry(*item).or_insert((i, k));
@@ -332,6 +391,22 @@ impl Stage<'_> {
             brings: brings.flat_map(|b| &b.nodes).copied().collect(),
             tracks,
         })
+    }
+
+    /// `item` has moved in, `out` the other way round: that is its way, or the end of it when it
+    /// had not come all the way before (it was put in lifted, and is lowered now). What it goes
+    /// onto takes it along without changing how it leaves that.
+    fn comes_by(&mut self, item: Item, by: &Move, out: &Out, on_bench: bool) {
+        let along = self.onto.get(&item).is_some_and(|o| by.items.contains(o));
+        match self.comes.get_mut(&item) {
+            None => {
+                self.comes.insert(item, out.clone());
+            }
+            Some(known) if !on_bench && !along && !self.home.contains(&item) => {
+                *known = out.then(known);
+            }
+            Some(_) => {}
+        }
     }
 
     /// Find a place on the bench for what step `i` begins to put together.
@@ -378,12 +453,13 @@ impl Stage<'_> {
         let mut machine = self.on_the_machine(&BTreeSet::new());
         let mut taken = machine.clone();
         for (s, step) in self.told.iter().enumerate().take(j + 1).skip(i) {
-            let before = if s == j { k } else { step.stages.len() };
-            let on_it = step.stages.iter().enumerate().take(before);
+            let until = if s == j { k } else { step.stages.len() };
+            let on_it = step.stages.iter().enumerate().take(until);
+            let mut before = Vec::new();
             for (k, moves) in on_it.filter(|_| step.place == Place::Machine) {
-                let far = self.begin((s, k), moves, &machine, clear_beyond)?;
-                taken.extend(self.swept(moves, far)?.into_iter().map(|x| x.1));
+                self.begin_in_turn((s, k), moves, &machine, &mut before)?;
             }
+            taken.extend(before);
             let brings = step.brings.iter().filter(|_| step.place == Place::Machine);
             machine.extend(brings.flat_map(|c| self.bodies.boxed(&c.item, Pose::STILL)));
         }
@@ -422,6 +498,20 @@ impl Stage<'_> {
         let own = |item: &Item, pose| self.bodies.boxed(item, pose).collect();
         let far = self.start(moves, taken, clear, &own)?;
         self.far.insert(stage, far);
+        Some(far)
+    }
+
+    /// The same on the machine, where the ways of `before` are those of what has come in this step
+    /// already. What comes after it can be seen all the while, so it waits further out.
+    fn begin_in_turn(
+        &mut self,
+        stage: (usize, usize),
+        moves: &[Move],
+        taken: &[BBox],
+        before: &mut Vec<BBox>,
+    ) -> Option<f64> {
+        let far = self.begin(stage, moves, &[taken, before].concat(), clear_beyond)?;
+        before.extend(self.swept(moves, far)?.into_iter().map(|x| x.1));
         Some(far)
     }
 
@@ -502,9 +592,9 @@ impl Stage<'_> {
                 out.push(Way {
                     node: *node,
                     onto: onto.filter(|o| known.contains(o)).copied(),
-                    first: leaves.map_or([0.0; 3], |l| l.first),
+                    first: leaves.map_or([0.0; 3], Out::first),
                     out: leaves.map(|l| l.out).filter(|_| !known.is_empty()),
-                    checked: leaves.is_none_or(|l| l.whole),
+                    checked: leaves.is_none_or(Out::whole),
                 });
                 known.insert(*node);
                 onto = Some(node);
@@ -528,7 +618,8 @@ impl Stage<'_> {
                 let nodes: BTreeSet<u32> = nodes.flat_map(|b| &b.nodes).copied().collect();
                 m.from.is_some() && nodes == bodies
             });
-            let Some(leaves) = as_one.and_then(|m| out_of(m).flatten()) else {
+            // (It goes as the first of them, onto which the others were put.)
+            let Some(leaves) = as_one.and_then(|m| self.comes.get(m.items.first()?)) else {
                 continue;
             };
             let own = ways.iter().filter(|w| bodies.contains(&w.node));
@@ -536,9 +627,9 @@ impl Stage<'_> {
             out.push(Way {
                 node: g.node,
                 onto: onto.find(|o| !bodies.contains(o)),
-                first: leaves.first,
+                first: leaves.first(),
                 out: Some(leaves.out),
-                checked: leaves.whole,
+                checked: leaves.whole(),
             });
         }
         out
@@ -585,14 +676,14 @@ fn out_of(m: &Move) -> Option<Option<Out>> {
     if let (Some(from), Some(last)) = (m.from, points.last()) {
         leg(from, *last);
     }
-    let (Some(out), Some(corner), Some(seat)) = (legs.last(), corners.last(), points.first())
-    else {
+    let (Some(out), Some(seat), Some(end)) = (legs.last(), points.first(), points.last()) else {
         return Some(None);
     };
     Some(Some(Out {
-        first: sub(*corner, *seat),
+        corners: corners.iter().map(|c| sub(*c, *seat)).collect(),
         out: *out,
-        whole: !turns && legs.len() <= 2,
+        end: sub(*end, *seat),
+        turns,
     }))
 }
 

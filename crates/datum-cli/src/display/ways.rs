@@ -94,7 +94,10 @@ pub(crate) fn assembly(
         .map(|(a, b)| (a.max(b), a.min(b)))
         .collect();
 
-    let hardware = hardware(design, graph, solved, placed, &hinges);
+    // What joins two parts that only stand there is as little mounted as they are.
+    let (hardware, standing): (Vec<Hardware>, Vec<Hardware>) =
+        (hardware(design, graph, solved, placed, &hinges).into_iter())
+            .partition(|h| h.between.iter().any(|m| mounted[*m]));
     let mut waiting: Vec<&Hardware> = hardware.iter().collect();
     let mut there: BTreeSet<usize> = BTreeSet::new();
     let mut ways: Vec<Way> = Vec::new();
@@ -130,6 +133,7 @@ pub(crate) fn assembly(
     }
     let references = placed.members.iter().zip(&mounted);
     let references = references.filter(|(_, m)| !**m).filter_map(|(n, _)| *n);
+    let references = references.chain(standing.iter().map(|h| h.node));
     let groups = groups(&tree.nodes, top, placed, &hardware, &known);
     (ways.len() > 1).then(|| Assembly {
         node: top,
