@@ -86,12 +86,8 @@ impl Search {
         if asked.generation != scene.generation {
             return true;
         }
-        let about = |m: &Mountings| {
-            let all = scene.assemblies.iter().all(|a| m.of(a.node).is_some());
-            all && m.nodes as usize == scene.nodes.len()
-        };
         self.found = Some(match result {
-            Ok(Answer::Mounting(m)) if about(m) => Ok(m.clone()),
+            Ok(Answer::Mounting(m)) if m.fits(scene) => Ok(m.clone()),
             Ok(_) => Err(QueryError::Kernel {
                 why: "the server answered something else".into(),
             }),

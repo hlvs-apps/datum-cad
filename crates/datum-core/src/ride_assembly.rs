@@ -90,6 +90,44 @@ pub struct ChainStep {
     pub detail: String,
 }
 
+/// How a chain goes into its track, as it was proven ([`ChainAssembly::way`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChainWay {
+    /// The ride (index into [`Design::rides`]).
+    pub ride: usize,
+    pub into: ChainInto,
+}
+
+/// See [`ChainWay`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChainInto {
+    /// The whole open chain at once, every link from its place in the closed chain's pose.
+    Lowered(Vec<LinkWay>),
+    /// Pulled along the track's path from an opening in it.
+    Threaded {
+        /// The station the links are put in at (arc length, mm).
+        entry: f64,
+        /// The unit world direction a link comes OUT at the entry along, when one was declared
+        /// (else its own up there).
+        out: Option<[f64; 3]>,
+        /// The tensioner's travel meanwhile (mm).
+        travel: f64,
+        /// Joint 0's station when the pulling starts and when it ends (mm).
+        window: (f64, f64),
+    },
+}
+
+/// One link of a lowered chain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkWay {
+    /// The link's member and the parts it carries.
+    pub members: Vec<usize>,
+    /// The unit world direction it was swept OUT along (it goes in along the opposite), and how
+    /// far (mm).
+    pub out: [f64; 3],
+    pub travel: f64,
+}
+
 /// A ride's chain assembly (see the module docs).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChainAssembly {
@@ -111,6 +149,8 @@ pub struct ChainAssembly {
     pub locks: Vec<ChainStep>,
     /// Why the chain could not be checked at all, if so.
     pub unavailable: Option<String>,
+    /// How the chain goes into the track (see [`Self::status`] for whether it can).
+    pub way: Option<ChainWay>,
 }
 
 impl ChainAssembly {
@@ -1087,6 +1127,7 @@ fn check_one(
         closing: None,
         locks: Vec::new(),
         unavailable: Some(why),
+        way: None,
     };
     // Each member's placed handle (build pose) and world placement.
     let mut handle = Vec::with_capacity(nm);
@@ -1446,6 +1487,19 @@ fn check_one(
                 },
             })
             .collect();
+        let out = direction.and_then(|d| {
+            let w = place(s.track_member)?.apply_dir(s.track_frame.apply_dir(d));
+            Some(w.map(|x| -x))
+        });
+        let way = ChainWay {
+            ride: r,
+            into: ChainInto::Threaded {
+                entry: *entry,
+                out,
+                travel: tc.travel,
+                window: tc.window,
+            },
+        };
         return ChainAssembly {
             ride: r,
             snaps,
@@ -1455,6 +1509,7 @@ fn check_one(
             closing: None,
             locks,
             unavailable: None,
+            way: Some(way),
         };
     }
     // The lay-in: every link group at its final pose lowered along its up (or the declared
@@ -1472,6 +1527,7 @@ fn check_one(
         }
     }
     let mut lay_in = Vec::new();
+    let mut ways = Vec::new();
     let t_lay = std::time::Instant::now();
     for k in 0..n {
         let member = s.links[k];
@@ -1507,6 +1563,15 @@ fn check_one(
             })
             .collect();
         let st = sweep(backend, &moving, &statics, up);
+        let all: Vec<Option<BBox>> = moving.iter().chain(&statics).map(|x| x.1).collect();
+        ways.push(LinkWay {
+            members: group(k),
+            out: up,
+            travel: moving
+                .iter()
+                .map(|(_, b)| retraction(b, &all, up))
+                .fold(f64::INFINITY, f64::min),
+        });
         lay_in.push(ChainStep {
             link: k,
             member,
@@ -1539,6 +1604,10 @@ fn check_one(
         closing: None,
         locks,
         unavailable: None,
+        way: Some(ChainWay {
+            ride: r,
+            into: ChainInto::Lowered(ways),
+        }),
     }
 }
 

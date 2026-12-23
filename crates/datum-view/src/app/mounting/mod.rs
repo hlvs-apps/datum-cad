@@ -207,6 +207,13 @@ impl Stage {
         shown
     }
 
+    /// Another design comes, which may have neither this assembly nor groups.
+    pub fn forget(&mut self) {
+        self.search.renew();
+        self.assembly = 0;
+        self.explode = Explode::default();
+    }
+
     fn by_what_there_is(&mut self, scene: &Scene) {
         if !grouped(scene) {
             self.explode.by = Units::Parts;

@@ -322,6 +322,9 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     }
     let mountings = mounting::settle(&compiled, &members, &|orders, i| orders.settled(i))
         .map_err(|e| unmeasured(&e.to_string()))?;
+    if !mountings.fits(&built.scene) {
+        return Err(unmeasured("internal: the mounting does not fit the design"));
+    }
     let unproven = mountings.assemblies.iter();
     for none in unproven.filter_map(|m| m.no_order.as_ref()) {
         eprintln!("note: the ways out are not proven: {}", none.why);

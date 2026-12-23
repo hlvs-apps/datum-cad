@@ -88,6 +88,16 @@ pub struct BBox {
     pub max: [f64; 3],
 }
 
+impl BBox {
+    /// The smallest box around both.
+    pub fn joined(self, other: BBox) -> BBox {
+        BBox {
+            min: std::array::from_fn(|k| self.min[k].min(other.min[k])),
+            max: std::array::from_fn(|k| self.max[k].max(other.max[k])),
+        }
+    }
+}
+
 /// One step of a node's build chain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]

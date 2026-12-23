@@ -474,6 +474,49 @@ fn broken_meshes_are_survived() {
     assert!(b.model.bounds.diagonal().is_finite());
 }
 
+/// However the bodies are divided at the top of the tree, every triangle is below its own.
+#[test]
+fn every_body_is_found_alone_and_all_of_them_together() {
+    for bodies in 1..24usize {
+        let mut b = Builder::default();
+        for i in 0..bodies {
+            // Some in one place, some in a row, so that there is nothing to divide them by.
+            let x = 30.0 * (i / 3) as f64;
+            b.block(&format!("b{i}"), [x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);
+        }
+        let model = Model::new(Arc::new(b.finish("")));
+        let all = model.triangles.len() as u32;
+        // Along x, through all of them.
+        let ray = super::camera::Ray {
+            origin: [-50.0, 5.1, 5.2],
+            dir: X,
+            t_min: 0.0,
+        };
+        let met = |body: Option<u32>| {
+            let mut found = BTreeSet::new();
+            let mut reach = f64::INFINITY;
+            let bvh = &model.triangle_bvh;
+            bvh.cast_in(body, &ray, &mut reach, |t, _| {
+                found.insert(t);
+            });
+            found
+        };
+        let one = |body: u32| -> BTreeSet<u32> {
+            let of = |t: &u32| model.face_slot[model.triangle_face[*t as usize] as usize];
+            (0..all).filter(|t| of(t) == body).collect()
+        };
+        let mut together = BTreeSet::new();
+        for body in 0..bodies as u32 {
+            let found = met(Some(body));
+            assert!(found.len() >= 4, "{bodies} {body}: both ends of it");
+            assert!(found.is_subset(&one(body)), "{bodies} {body}");
+            together.extend(found);
+        }
+        assert_eq!(met(None), together, "{bodies}");
+        assert!(met(Some(bodies as u32)).is_empty());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Bodies that are not in their places
 // ---------------------------------------------------------------------------

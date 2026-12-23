@@ -37,8 +37,19 @@ pub struct PieceBvh {
 
 impl PieceBvh {
     /// As [`Bvh::around`], with numbers of pieces.
-    pub fn around(&self, ray: &Ray, radius: impl Fn(&Aabb) -> f64, mut visit: impl FnMut(u32)) {
-        (self.bvh).around(ray, radius, |i| visit(self.pieces[i as usize]));
+    pub fn around(&self, ray: &Ray, radius: impl Fn(&Aabb) -> f64, visit: impl FnMut(u32)) {
+        self.around_in(None, ray, radius, visit);
+    }
+
+    /// The same on the edges of one of [`Model::bodies`] only.
+    pub fn around_in(
+        &self,
+        body: Option<u32>,
+        ray: &Ray,
+        radius: impl Fn(&Aabb) -> f64,
+        mut visit: impl FnMut(u32),
+    ) {
+        (self.bvh).around_in(body, ray, radius, |i| visit(self.pieces[i as usize]));
     }
 }
 
@@ -70,6 +81,7 @@ pub struct Model {
     pub body_box: Vec<Aabb>,
     pub pieces: Vec<Piece>,
     pub bounds: Aabb,
+    /// Its groups are the [`Model::bodies`], and so are those of the pieces.
     pub triangle_bvh: Bvh,
     pub piece_bvhs: Vec<PieceBvh>,
     /// The edges that are circles or arcs, and their middles.
@@ -133,7 +145,7 @@ impl Model {
             .collect();
         let slot = |body: &u32| bodies.binary_search(body).map_or(NO_BODY, |i| i as u32);
         let face_slot: Vec<u32> = face_body.iter().map(slot).collect();
-        let edge_slot = (scene.edges.iter())
+        let edge_slot: Vec<u32> = (scene.edges.iter())
             .map(|e| e.faces.first().and_then(|f| face_slot.get(*f as usize)))
             .map(|slot| slot.copied().unwrap_or(NO_BODY))
             .collect();
@@ -180,8 +192,10 @@ impl Model {
                 b
             })
             .collect();
-        let triangle_bvh = Bvh::build(&boxes);
+        let slot = |t: u32| face_slot[triangle_face[t as usize] as usize];
+        let triangle_bvh = Bvh::grouped(&boxes, bodies.len(), slot);
         let mut shorter = 0.0;
+        let rest = bodies.len() as u32;
         let piece_bvhs = LENGTHS
             .map(|longest| {
                 let here = |p: &Piece| (shorter..longest).contains(&f64::from(p.length));
@@ -199,7 +213,12 @@ impl Model {
                 };
                 PieceBvh {
                     longest,
-                    bvh: Bvh::build(&mine.iter().map(of).collect::<Vec<_>>()),
+                    bvh: Bvh::grouped(
+                        &mine.iter().map(of).collect::<Vec<_>>(),
+                        // One more for the edges of no body.
+                        bodies.len() + 1,
+                        |i| edge_slot[pieces[mine[i as usize] as usize].edge as usize].min(rest),
+                    ),
                     pieces: mine,
                 }
             })
@@ -440,22 +459,29 @@ impl Apart {
         self.bodies.get(model.bodies.binary_search(body).ok()?)
     }
 
-    /// The bodies that come within `radius(box)` of the ray, nearest first: which one, and where
-    /// the ray begins to be near it.
-    pub fn along(&self, ray: &Ray, radius: impl Fn(&Aabb) -> f64) -> Vec<(f64, u32)> {
+    /// The ray as seen from a body in its place. On both the same `t` is the same point.
+    pub fn ray_to(&self, body: u32, ray: &Ray) -> Ray {
+        let pose = self.bodies[body as usize].pose;
+        pose.map_or(*ray, |(_, back)| ray.moved(&back))
+    }
+
+    /// The bodies that come within `radius(box)` of the ray: from where on, and which.
+    pub fn along<'a>(
+        &'a self,
+        ray: &'a Ray,
+        radius: impl Fn(&Aabb) -> f64 + 'a,
+    ) -> impl Iterator<Item = (f64, u32)> + 'a {
         let all = (0u32..).zip(&self.bodies);
-        let mut met: Vec<(f64, u32)> = all
-            .filter(|(_, b)| !b.bounds.is_empty())
-            .filter_map(|(i, b)| {
-                // As much more as the box may have lost to rounding.
-                let far = b.bounds.min.into_iter().chain(b.bounds.max);
-                let hair = 1e-6 * (1.0 + far.fold(0.0, |far, x| x.abs().max(far)));
-                let from = bvh::enter(&b.bounds, ray, radius(&b.bounds) + f64::from(hair));
-                Some((from?, i))
-            })
-            .collect();
-        met.sort_by(|a, b| a.0.total_cmp(&b.0));
-        met
+        all.filter_map(move |(i, b)| {
+            if b.bounds.is_empty() {
+                return None;
+            }
+            // As much more as the box may have lost to rounding.
+            let far = b.bounds.min.into_iter().chain(b.bounds.max);
+            let hair = 1e-6 * (1.0 + far.fold(0.0, |far, x| x.abs().max(far)));
+            let from = bvh::enter(&b.bounds, ray, radius(&b.bounds) + f64::from(hair));
+            Some((from?, i))
+        })
     }
 }
 

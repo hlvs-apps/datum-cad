@@ -7,7 +7,7 @@
 
 use super::camera::{Ray, View};
 use super::math::*;
-use super::model::{Apart, Model, Shown};
+use super::model::{Model, Shown};
 use super::section::Section;
 use super::{Hit, Snap};
 
@@ -119,8 +119,12 @@ impl Picker<'_> {
         match &self.shown.apart {
             None => self.first_of(ray, None, &mut reach, &mut best),
             Some(apart) => {
-                for (from, body, ray) in self.bodies_on(apart, ray) {
-                    if from <= reach {
+                let mut met: Vec<(f64, u32)> = apart.along(ray, |_| 0.0).collect();
+                // What is behind the first hit need not be looked at.
+                met.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (from, body) in met {
+                    if from <= reach && self.is_shown(body) {
+                        let ray = apart.ray_to(body, ray);
                         self.first_of(&ray, Some(body), &mut reach, &mut best);
                     }
                 }
@@ -134,21 +138,6 @@ impl Picker<'_> {
         })
     }
 
-    /// The bodies whose boxes the ray meets, nearest first: from where on, which, and the ray as
-    /// seen from the body in its place. On both the same `t` is the same point.
-    fn bodies_on<'a>(
-        &'a self,
-        apart: &'a Apart,
-        ray: &'a Ray,
-    ) -> impl Iterator<Item = (f64, u32, Ray)> + 'a {
-        let met = apart.along(ray, |_| 0.0).into_iter();
-        met.filter(|(_, body)| self.is_shown(*body))
-            .map(|(from, body)| {
-                let pose = apart.bodies[body as usize].pose;
-                (from, body, pose.map_or(*ray, |(_, back)| ray.moved(&back)))
-            })
-    }
-
     fn is_shown(&self, body: u32) -> bool {
         self.shown.nodes[self.model.bodies[body as usize] as usize]
     }
@@ -157,10 +146,10 @@ impl Picker<'_> {
     fn first_of(&self, ray: &Ray, body: Option<u32>, reach: &mut f64, best: &mut Option<Nearest>) {
         let same = self.model.size() * 1e-7;
         let shear = Shear::new(ray.dir);
-        self.model.triangle_bvh.cast(ray, reach, |i, reach| {
+        let triangles = &self.model.triangle_bvh;
+        triangles.cast_in(body, ray, reach, |i, reach| {
             let face = self.model.triangle_face[i as usize];
-            let other = body.is_some_and(|b| self.model.face_slot[face as usize] != b);
-            if other || !self.shown.faces[face as usize] {
+            if !self.shown.faces[face as usize] {
                 return;
             }
             let c = self.model.corners(i);
@@ -203,7 +192,7 @@ impl Picker<'_> {
         match &self.shown.apart {
             None => self.catch(ray, self.view, None, &mut found),
             Some(apart) => {
-                let near = apart.along(ray, |b| self.radius(self.view, b)).into_iter();
+                let near = apart.along(ray, |b| self.radius(self.view, b));
                 for (_, body) in near.filter(|(_, body)| self.is_shown(*body)) {
                     let Some((pose, back)) = apart.bodies[body as usize].pose else {
                         self.catch(ray, self.view, Some(body), &mut found);
@@ -224,9 +213,11 @@ impl Picker<'_> {
                 .then(x.t.total_cmp(&y.t))
                 .then(x.snapped.edge.cmp(&y.snapped.edge))
         });
+        // In a big scene thousands of edges lie hidden under the pointer.
+        let mut hides = Hiding::default();
         found
             .iter()
-            .find(|c| self.in_sight(c.seen, 0.0))
+            .find(|c| self.in_sight_past(c.seen, 0.0, &mut hides))
             .map(|c| c.snapped)
     }
 
@@ -236,8 +227,7 @@ impl Picker<'_> {
         let per_point = |p: Vec3| view.mm_per_point(p, self.size);
         let mut look = |i: u32| {
             let piece = &self.model.pieces[i as usize];
-            let other = body.is_some_and(|b| self.model.edge_slot[piece.edge as usize] != b);
-            if other || !self.shown.edges[piece.edge as usize] {
+            if !self.shown.edges[piece.edge as usize] {
                 return;
             }
             let (mut a, mut b) = (wide(piece.a), wide(piece.b));
@@ -287,20 +277,24 @@ impl Picker<'_> {
             consider(nearest_on(a, b, ray), reach, false);
         };
         for bvh in &self.model.piece_bvhs {
-            bvh.around(ray, |b| self.radius(view, b), &mut look);
+            bvh.around_in(body, ray, |b| self.radius(view, b), &mut look);
         }
     }
 
     /// Whether nothing is drawn in front of a point of an edge. `slack` (mm): how far the point
     /// may lie beside what is drawn.
     pub fn in_sight(&self, p: Vec3, slack: f64) -> bool {
+        self.in_sight_past(p, slack, &mut Hiding::default())
+    }
+
+    fn in_sight_past(&self, p: Vec3, slack: f64, hides: &mut Hiding) -> bool {
         let Some(at) = self.view.project(p, self.size) else {
             return false;
         };
         let ray = self.view.ray(at, self.size);
         let lift = EDGE_LIFT * self.view.mm_per_point(p, self.size) + slack;
         let t = dot(sub(p, ray.origin), ray.dir) - lift;
-        if self.is_blocked(&ray, t) {
+        if self.is_blocked(&ray, t, hides) {
             return false;
         }
         // A cap in front of it.
@@ -328,41 +322,73 @@ impl Picker<'_> {
     }
 
     /// Whether any visible triangle is hit before `reach`.
-    fn is_blocked(&self, ray: &Ray, reach: f64) -> bool {
-        match &self.shown.apart {
-            None => self.is_blocked_by(ray, None, reach),
-            Some(apart) => self.bodies_on(apart, ray).any(|(from, body, ray)| {
-                from <= reach && self.is_blocked_by(&ray, Some(body), reach)
-            }),
+    fn is_blocked(&self, ray: &Ray, reach: f64, hides: &mut Hiding) -> bool {
+        let apart = self.shown.apart.as_ref();
+        let to = |body: Option<u32>| match apart.zip(body) {
+            Some((apart, body)) => apart.ray_to(body, ray),
+            None => *ray,
+        };
+        let again = hides.0.iter().position(|(body, triangle)| {
+            let ray = to(*body);
+            self.blocks(&Shear::new(ray.dir), &ray, *triangle, reach)
+        });
+        if let Some(i) = again {
+            hides.0[..=i].rotate_right(1);
+            return true;
         }
+        let by = |body: Option<u32>| Some((body, self.blocking(&to(body), body, reach)?));
+        let found = match apart {
+            None => by(None),
+            Some(apart) => (apart.along(ray, |_| 0.0))
+                .filter(|(from, body)| *from <= reach && self.is_shown(*body))
+                .find_map(|(_, body)| by(Some(body))),
+        };
+        if let Some(found) = found {
+            hides.0.truncate(Hiding::MOST - 1);
+            hides.0.insert(0, found);
+        }
+        found.is_some()
     }
 
-    fn is_blocked_by(&self, ray: &Ray, body: Option<u32>, mut reach: f64) -> bool {
+    /// Some visible triangle that is hit before `reach`, of one body or of all of them.
+    fn blocking(&self, ray: &Ray, body: Option<u32>, mut reach: f64) -> Option<u32> {
         let shear = Shear::new(ray.dir);
-        let mut blocked = false;
-        self.model.triangle_bvh.cast(ray, &mut reach, |i, reach| {
-            let face = self.model.triangle_face[i as usize];
-            let other = body.is_some_and(|b| self.model.face_slot[face as usize] != b);
-            if blocked || other || !self.shown.faces[face as usize] {
-                return;
+        let mut found = None;
+        let triangles = &self.model.triangle_bvh;
+        triangles.cast_in(body, ray, &mut reach, |i, reach| {
+            if found.is_none() && self.blocks(&shear, ray, i, *reach) {
+                // One is enough: the search ends where nothing is near enough any more.
+                found = Some(i);
+                *reach = f64::NEG_INFINITY;
             }
-            let c = self.model.corners(i);
-            let hit = shear.hit(ray.origin, c);
-            let Some(t) = hit.filter(|t| *t >= ray.t_min && *t <= *reach) else {
-                return;
-            };
-            if let Some(cut) = &self.shown.cut {
-                let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
-                if cut.removes(ray.at(t), unit(normal).unwrap_or([0.0; 3])) {
-                    return;
-                }
-            }
-            // One is enough: the search ends where nothing is near enough any more.
-            blocked = true;
-            *reach = f64::NEG_INFINITY;
         });
-        blocked
+        found
     }
+
+    fn blocks(&self, shear: &Shear, ray: &Ray, triangle: u32, reach: f64) -> bool {
+        let face = self.model.triangle_face[triangle as usize];
+        if !self.shown.faces[face as usize] {
+            return false;
+        }
+        let c = self.model.corners(triangle);
+        let hit = shear.hit(ray.origin, c);
+        let Some(t) = hit.filter(|t| *t >= ray.t_min && *t <= reach) else {
+            return false;
+        };
+        self.shown.cut.is_none_or(|cut| {
+            let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+            !cut.removes(ray.at(t), unit(normal).unwrap_or([0.0; 3]))
+        })
+    }
+}
+
+/// What was in front of the points looked at before, the last one first: of a displaced body its
+/// number, and the triangle. Mostly that is in front of the next one too.
+#[derive(Default)]
+struct Hiding(Vec<(Option<u32>, u32)>);
+
+impl Hiding {
+    const MOST: usize = 8;
 }
 
 #[derive(Clone, Copy, Debug)]

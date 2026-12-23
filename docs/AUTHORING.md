@@ -903,7 +903,7 @@ The connector then makes the two **mate frames** coincide. Rules of thumb:
   clamped through a panel hole by its own nut — pass the nut as a 3rd argument
   (`panel_mount(hole, part, hex_nut(M8))` or a nut solid standing on `+Z`) and give the hole's
   signature the panel thickness `t` to have `datum assembly` place, export and collision-check it
-  (it never blocks the insertion order: it is threaded on from behind). See
+  and find its way in (from behind, or through a side window of the nut room before the part). See
   `examples/panel_mount_nut.datum`.
 
 ```datum
