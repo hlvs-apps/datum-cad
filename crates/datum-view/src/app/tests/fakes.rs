@@ -133,8 +133,17 @@ impl FakeServer {
 
     /// A finished build, as a server announces it.
     pub fn rebuilt(&mut self, scene: Scene) {
-        self.build = done(scene.generation);
-        self.say(ServerMsg::Build(self.build.clone()));
+        self.status(done(scene.generation));
+        self.send_scene(&scene);
+        self.scene = Some(scene);
+    }
+
+    /// The same with a value that somebody tries.
+    pub fn rebuilt_with(&mut self, scene: Scene, tried: ParamChange) {
+        self.status(BuildStatus {
+            tried: vec![tried],
+            ..done(scene.generation)
+        });
         self.send_scene(&scene);
         self.scene = Some(scene);
     }

@@ -828,16 +828,6 @@ fn the_order_is_asked_for_once_the_user_has_let_go() {
     rig.click("Explode");
     rig.slide(0.5);
     let up = rig.up("2101_kopf");
-    let questions = |rig: &Rig| {
-        let server = rig.server.get();
-        let of_order = |m: &&ClientMsg| {
-            let ClientMsg::Query { query, .. } = m else {
-                return false;
-            };
-            *query == Query::Mounting
-        };
-        server.heard.iter().filter(of_order).count()
-    };
     rig.click("Parameters (1 set)");
     let finger = Finger::down(&mut rig, 0.3);
     for (generation, x) in [(13, 0.4), (14, 0.5)] {
@@ -847,15 +837,112 @@ fn the_order_is_asked_for_once_the_user_has_let_go() {
         frames(&mut rig, 2);
         assert_eq!(rig.scene().generation, generation);
         assert_eq!(rig.up("2101_kopf"), up, "still apart");
-        assert_eq!(questions(&rig), 1, "build {generation}");
+        assert_eq!(questions(&rig), [12], "build {generation}");
     }
     finger.up(&mut rig, 0.7);
-    assert_eq!(questions(&rig), 1, "the last build is still to come");
+    assert_eq!(questions(&rig), [12], "the last build is still to come");
     started(&mut rig);
     rig.server.get().rebuilt(machine(15));
     rig.settle();
-    assert_eq!((questions(&rig), rig.asked().1), (2, 15));
+    rig.settle();
+    assert_eq!(questions(&rig), [12, 15]);
     assert_eq!(rig.up("2101_kopf"), up);
+}
+
+/// Another page, or the agent, tries a value: build `generation` runs.
+fn tries(rig: &Rig, generation: u64) {
+    let mut server = rig.server.get();
+    server.build.generation = generation - 1;
+    server.tuning();
+}
+
+/// And is there.
+fn tried(rig: &Rig, scene: Scene) {
+    let value = ParamChange {
+        name: "width".into(),
+        source: None,
+        from: Some("100mm".into()),
+        to: "120mm".into(),
+        formula: None,
+    };
+    rig.server.get().rebuilt_with(scene, value);
+}
+
+/// The builds whose mounting order was asked for.
+fn questions(rig: &Rig) -> Vec<u64> {
+    let of_order = |m: &ClientMsg| match m {
+        ClientMsg::Query {
+            query: Query::Mounting,
+            generation,
+            ..
+        } => Some(*generation),
+        _ => None,
+    };
+    let server = rig.server.get();
+    server.heard.iter().filter_map(of_order).collect()
+}
+
+// Value: protects=a search that nobody needs costs nothing, also while a build is awaited, and none
+// is begun for a build that is about to be replaced, whoever changes the values; yet once it is
+// quiet the order comes, also when the last values fail; fails_when=the page only looks at its own
+// slider, or holds back the word that it needs no answer; why_new=seen in a review;
+// seam=FakeServer; no_claim=what the server does with it (serve/query.rs)
+#[test]
+fn the_order_is_asked_for_when_it_is_quiet_and_taken_back_at_once() {
+    let mut server = FakeServer::with(machine(12));
+    server.params = Some(parameters::params());
+    let mut rig = Rig::new(server);
+    rig.click("Explode");
+    let (first, _) = rig.asked();
+    rig.click("Parameters (1 set)");
+    let finger = Finger::down(&mut rig, 0.3);
+    finger.up(&mut rig, 0.6);
+    assert!(rig.app().params_panel.waiting().is_some());
+    assert!(
+        rig.cancelled().is_empty(),
+        "somebody still looks at that build"
+    );
+    rig.click("Close Explode");
+    assert_eq!(rig.cancelled(), [first]);
+
+    // Somebody else drags a value.
+    let mut rig = Rig::mounted();
+    rig.click("Explode");
+    let settled = "The mounting order follows when the values are settled.";
+    for generation in [13, 14, 15] {
+        tries(&rig, generation);
+        rig.h.step();
+        if generation > 13 {
+            rig.must_say(settled);
+        }
+        tried(&rig, machine(generation));
+        frames(&mut rig, 2);
+        assert_eq!(rig.scene().generation, generation);
+        assert_eq!(questions(&rig), [12]);
+        rig.must_say(settled);
+        assert!(!rig.says("Working out"));
+    }
+    // The last ones fail, so this one stays.
+    tries(&rig, 16);
+    frames(&mut rig, 6);
+    rig.must_say(settled);
+    rig.server.get().failed();
+    frames(&mut rig, 2);
+    assert_eq!(questions(&rig), [12]);
+    frames(&mut rig, 4);
+    assert_eq!(questions(&rig), [12, 15]);
+    rig.must_say("Working out the mounting order…");
+    // The agent shows its source: that build comes to its end, and then it is asked at once.
+    rig.server
+        .get()
+        .status(status(17, states::running(), Some(15)));
+    rig.click("Close Explode");
+    rig.click("Explode");
+    rig.must_say("The mounting order follows when the build is done.");
+    assert_eq!(questions(&rig), [12, 15]);
+    rig.server.get().rebuilt(machine(17));
+    frames(&mut rig, 2);
+    assert_eq!(questions(&rig), [12, 15, 17]);
 }
 
 // Value: protects=nothing new stands where it does not belong while the parts are apart, and nobody

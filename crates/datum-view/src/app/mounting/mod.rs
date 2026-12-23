@@ -16,8 +16,8 @@ mod player;
 mod search;
 
 use datum_view_proto::{
-    pose_at, ApartSpec, ApartWhy, Arrangement, Camera, CameraSpec, Explode, Explosion, Layout,
-    Mounting, Scene, Units,
+    pose_at, ApartSpec, ApartWhy, Arrangement, BuildState, Camera, CameraSpec, Explode, Explosion,
+    Layout, Mounting, Scene, Trigger, Units,
 };
 use egui::{Key, Ui};
 
@@ -33,12 +33,26 @@ const GLIDE: f64 = 0.6;
 /// back after minutes goes on where it was.
 const FRAME: f64 = 0.25;
 
+/// A build with values that somebody tries, on this page or on another one, is mostly on the way to
+/// the next. After so many seconds it is not.
+const STANDS: f64 = 1.0;
+
 /// The cards about how the parts stand. One at a time, and none while something is measured or
 /// cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Explode,
     Mounting,
+}
+
+/// What the question for the mounting order waits for. The search takes longer than a build, so it is
+/// not for one that is about to be replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waits {
+    Connection,
+    Build,
+    /// Somebody is trying values.
+    Values,
 }
 
 /// Something the user asked for.
@@ -539,22 +553,52 @@ impl ViewerApp {
         self.stage.show_wanted(scene);
     }
 
-    /// Ask for the mounting order as long as one of the cards needs it, and take it back when none
-    /// does.
-    pub(super) fn ask_for_the_order(&mut self) {
-        if !self.link.online() || self.outlived {
-            return;
+    /// What the question for the mounting order waits for, if anything.
+    pub(super) fn order_waits(&self) -> Option<Waits> {
+        let build = self.build.as_ref()?;
+        let held = self.params_panel.dragging() || self.params_panel.waiting().is_some();
+        match build.state {
+            _ if !self.link.online() => Some(Waits::Connection),
+            BuildState::Running {
+                trigger: Trigger::Params,
+            } => Some(Waits::Values),
+            BuildState::Running { .. } => Some(Waits::Build),
+            _ if self.outlived => Some(Waits::Build),
+            _ if held || self.stands_in() > 0.0 => Some(Waits::Values),
+            _ => None,
         }
-        // The search takes longer than a build and would slow down the next one. While the user
-        // tries values there is one after the other.
-        if self.params_panel.dragging() || self.params_panel.waiting().is_some() {
+    }
+
+    /// In how many seconds the build with the values that are tried has stood long enough.
+    fn stands_in(&self) -> f64 {
+        let tried = self.build.as_ref().is_some_and(|b| !b.tried.is_empty());
+        match tried || self.tuned {
+            true => self.still_since + STANDS - self.now,
+            false => 0.0,
+        }
+    }
+
+    /// Ask for the mounting order as long as one of the cards needs it, and take it back at once
+    /// when none does.
+    pub(super) fn ask_for_the_order(&mut self, ctx: &egui::Context) {
+        if !self.link.online() || self.outlived {
             return;
         }
         let build = self.scene.as_ref().filter(|_| self.stage.tool.is_some());
         let build = build.map(|s| s.generation);
+        let waits = self.order_waits();
+        let left = self.stands_in();
+        if build.is_some() && waits == Some(Waits::Values) && left > 0.0 {
+            ctx.request_repaint_after_secs(left as f32);
+        }
         let number = || self.measure.next_request();
-        for msg in self.stage.search.say(build, self.now, number) {
-            self.link.send(&msg);
+        let said = (self.stage.search).say(build, waits.is_none(), self.now, number);
+        for msg in &said {
+            self.link.send(msg);
+        }
+        if !said.is_empty() {
+            // The card says since when it is asked.
+            ctx.request_repaint();
         }
     }
 }

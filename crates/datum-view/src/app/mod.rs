@@ -129,6 +129,8 @@ pub struct ViewerApp {
     ended: Option<BuildStatus>,
     /// When the running build was first heard of.
     build_since: f64,
+    /// When the server last said something of a build, or sent another scene.
+    still_since: f64,
     /// The last build was for changed parameters.
     tuned: bool,
     /// All of the model was in the picture until the user dragged a part of it out. It is fitted
@@ -357,6 +359,7 @@ impl ViewerApp {
             build: None,
             ended: None,
             build_since: 0.0,
+            still_since: 0.0,
             tuned: false,
             outgrown: false,
             messages: Vec::new(),
@@ -713,6 +716,7 @@ impl ViewerApp {
         if let BuildState::Running { trigger } = b.state {
             self.tuned = trigger == Trigger::Params;
         }
+        self.still_since = self.now;
         self.look.stale = b.stale();
         if self.early.take_if(|e| !e.belongs_to(&b)).is_some() {
             self.view.set_early(None);
@@ -788,6 +792,7 @@ impl ViewerApp {
             self.drop_scene();
         }
         self.date_back();
+        self.still_since = self.now;
         self.outlived = false;
         let old = self.scene.take();
         self.draft.keep(&self.selection);
@@ -1035,7 +1040,7 @@ impl ViewerApp {
                 query,
             });
         }
-        self.ask_for_the_order();
+        self.ask_for_the_order(ui.ctx());
         self.refer();
         if ui.memory(|m| m.has_focus(messages::box_id())) {
             self.wrote = self.now;
@@ -1692,6 +1697,7 @@ impl ViewerApp {
         let around = mounting::cards::Around {
             scene: &scene,
             online: self.link.online(),
+            waits: self.order_waits(),
             alone: self.alone,
             now: self.now,
         };

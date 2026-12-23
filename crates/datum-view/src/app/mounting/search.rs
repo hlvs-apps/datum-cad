@@ -31,10 +31,12 @@ impl Search {
     }
 
     /// What the server has to be told by now. `build`: the one somebody looks at who wants to
-    /// know. `number`: gives the next question its number.
+    /// know. `settled`: it is not about to be replaced, so it is worth asking. `number`: gives the
+    /// next question its number.
     pub fn say(
         &mut self,
         build: Option<u64>,
+        settled: bool,
         now: f64,
         number: impl FnOnce() -> u64,
     ) -> Vec<ClientMsg> {
@@ -47,6 +49,7 @@ impl Search {
             // Whoever comes back after it went wrong wants it tried again.
             self.found.take_if(|f| f.is_err());
         }
+        let build = build.filter(|_| settled);
         if let (Some(generation), None, None) = (build, &self.asked, &self.found) {
             let request = number();
             self.asked = Some(Asked {
