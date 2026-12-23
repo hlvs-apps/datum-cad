@@ -2187,7 +2187,13 @@ One surface that passes through itself, of a solid or of a mesh, is not noticed:
 volume counts twice. The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
 of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only
 an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in the
-report), never a pass on an overstated value. Masses report in grams, weights in N.
+report), never a pass on an overstated value. An upper bound that the solid part exceeds is
+INDETERMINATE too: how much lighter the print is, datum does not know. It FAILS only where the members
+of an assembly without sparse infill exceed it alone. Masses report in grams, weights in N.
+
+`datum optimize` (`--material`, `--minimize mass`) and the size of a part in the viewer count what solids
+share in the same way. Where the volume lies between two bounds, the viewer gives both, and
+`optimize` chooses only what holds at either of them; else it says so and ends with exit `3`.
 
 ### 8.3 Sub-shape tag catalog (Pillar 2)
 

@@ -4675,7 +4675,9 @@ measured failure — not a false alarm.
   emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).
 - **`datum mcp`** — **0** when its client closes the connection, **2** when it cannot start. Errors in a
   design are in the answers of its tools, never in the exit code.
-- **`datum optimize …`** — **2** on argument-spec errors; otherwise success/failure per the search
+- **`datum optimize …`** — **2** on argument-spec errors; **3** when the best value or material cannot be
+  told, because a mass is known only between two bounds (LANGUAGE.md §8.2) or could not be measured;
+  otherwise success/failure per the search
   outcome.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
   part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,

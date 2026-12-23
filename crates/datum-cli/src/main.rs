@@ -5124,7 +5124,7 @@ fn report_optimize_outcome(
     config: &datum_core::optimize::OptimizeConfig,
     outcome: &datum_core::optimize::OptimizeOutcome,
 ) -> ExitCode {
-    use datum_core::optimize::{ObjectiveKind, OptimizeOutcome};
+    use datum_core::optimize::{NoFeasibleReason, ObjectiveKind, OptimizeOutcome};
 
     let unit = match config.dimension {
         datum_core::units::Dimension::Length => "mm",
@@ -5149,9 +5149,12 @@ fn report_optimize_outcome(
                 (ObjectiveKind::Mass(m), Some(v)) => {
                     println!("objective: mass = {} g ({})", fmt(v), m.name);
                 }
-                (_, None) => {
-                    println!("objective: (not measured)");
-                }
+                (_, None) => match p.objective_between {
+                    Some((low, high)) => {
+                        println!("objective: between {} and {} g", fmt(low), fmt(high));
+                    }
+                    None => println!("objective: (not measured)"),
+                },
             }
             ExitCode::SUCCESS
         }
@@ -5161,7 +5164,10 @@ fn report_optimize_outcome(
                 config.variable,
                 reason.describe()
             );
-            ExitCode::FAILURE
+            match reason {
+                NoFeasibleReason::Undecided(_) => ExitCode::from(EXIT_INDETERMINATE),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }
@@ -5181,7 +5187,9 @@ fn run_material_selection(
     input: datum_core::pipeline::CompileInput,
     budget_grams: f64,
 ) -> ExitCode {
-    use datum_core::optimize::{MaterialConstraint, MaterialObjective, MaterialOutcome};
+    use datum_core::optimize::{
+        MaterialConstraint, MaterialObjective, MaterialOutcome, NoMaterialReason,
+    };
 
     let outcome = run_select_material(
         input,
@@ -5199,6 +5207,15 @@ fn run_material_selection(
             if let Some(mass) = choice.mass_grams {
                 println!("mass = {} g (<= {} g budget)", fmt(mass), fmt(budget_grams));
             }
+            if let Some((low, high)) = choice.mass_between {
+                println!(
+                    "mass = between {} and {} g (<= {} g budget): what the solids of the design \
+                     share is known no closer",
+                    fmt(low),
+                    fmt(high),
+                    fmt(budget_grams)
+                );
+            }
             if let Some(cost) = choice.relative_cost {
                 println!("relative cost = {} (minimized)", fmt(cost));
             }
@@ -5206,7 +5223,10 @@ fn run_material_selection(
         }
         MaterialOutcome::None(reason) => {
             eprintln!("error: no material selected — {}", reason.describe());
-            ExitCode::FAILURE
+            match reason {
+                NoMaterialReason::Undecided(_) => ExitCode::from(EXIT_INDETERMINATE),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

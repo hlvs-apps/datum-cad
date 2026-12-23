@@ -999,6 +999,12 @@ collision, insertion, motion and joint checks do without: there such a pair can 
 (#66). The measurement is no judge of small gaps (header of `overlap.cpp`).
 Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs`.
 
+**Volumes.** `GeometryBackend::volume` adds the solids of a shape up, also where they overlap (a
+`union` below a `move`, an import). A volume that is held against another measurement, or shown, comes
+from `discharge::body_volume` (a body that is built already) or `discharge::part_volume` (a part of the design):
+two bounds, which are one number unless three solids may share a place. A check that lies between
+them is undecided. Tests: `datum-occt/tests/shared_volume.rs`.
+
 **Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with
 its own `OcctBackend`, so every OCCT entry point that touches process-global kernel
 state is serialized in the shim (`exchange_mutex` STEP/XCAF, `hlr_mutex` HLR,

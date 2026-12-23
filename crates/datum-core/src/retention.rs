@@ -3011,22 +3011,27 @@ fn probe_spin(
         probe.tainted = true;
         return probe;
     }
-    // Axisymmetric: each turned copy still fills the part's own volume.
-    match backend.volume(h) {
-        Ok(v) if v.is_finite() && v > 0.0 => {
-            let mut symmetric = true;
+    // Axisymmetric: each turned copy still fills the part's own volume. (Between the two bounds of
+    // that volume it is not decided.)
+    match crate::discharge::body_volume(backend, h) {
+        Ok((low, high)) if high.is_finite() && high > 0.0 => {
+            let fills = |common: f64, v: f64| common >= v * (1.0 - 1e-6) - 1e-6;
+            let (mut symmetric, mut undecided) = (true, false);
             for &t in &turned {
                 match backend.common_volume(h, t) {
                     Ok(c) if c.is_finite() => {
-                        if c < v * (1.0 - 1e-6) - 1e-6 {
-                            symmetric = false;
-                        }
+                        undecided |= !fills(c, high) && fills(c, low);
+                        symmetric &= fills(c, low);
                     }
                     _ => {
                         probe.tainted = true;
                         symmetric = false;
                     }
                 }
+            }
+            if symmetric && undecided {
+                probe.tainted = true;
+                symmetric = false;
             }
             if symmetric {
                 probe.symmetric = true;

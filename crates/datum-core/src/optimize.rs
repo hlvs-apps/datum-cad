@@ -73,6 +73,7 @@ use std::collections::BTreeMap;
 
 use crate::discharge::discharge;
 use crate::geom::GeometryBackend;
+use crate::ir::Design;
 use crate::material::Material;
 use crate::pipeline::CompileInput;
 use crate::units::{Dimension, Quantity};
@@ -155,7 +156,8 @@ pub enum ObjectiveKind {
     ParamValue,
     /// The design's MASS in grams, `volume * density`, for the given [`Material`].
     /// Needs a real `volume` measurement; UNAVAILABLE on the stub backend (the
-    /// optimizer never fabricates a mass).
+    /// optimizer never fabricates a mass). The volume is that of the `volume` obligation:
+    /// what the solids of one part share counts once.
     Mass(Material),
 }
 
@@ -275,6 +277,9 @@ pub enum NoFeasibleReason {
     /// the objective needs a measurement the backend cannot supply). Carries a
     /// message.
     InvalidConfig(String),
+    /// There are feasible values, but which of them is the best cannot be told: a mass is known
+    /// only between two bounds, or not at all. Carries why.
+    Undecided(String),
 }
 
 impl NoFeasibleReason {
@@ -294,6 +299,9 @@ impl NoFeasibleReason {
             }
             NoFeasibleReason::InvalidConfig(msg) => {
                 format!("the optimizer configuration is invalid: {msg}")
+            }
+            NoFeasibleReason::Undecided(msg) => {
+                format!("which feasible value is the best is INDETERMINATE: {msg}")
             }
         }
     }
@@ -318,8 +326,11 @@ pub struct OptimumPoint {
     pub value: f64,
     /// The objective measured at `value` (the param value itself, or the mass in
     /// grams). `None` when the objective is a mass the backend could measure for
-    /// the optimum (it always can if the point is feasible, but we stay total).
+    /// the optimum (it always can if the point is feasible, but we stay total), and where that
+    /// mass is known only between two bounds.
     pub objective: Option<f64>,
+    /// Those bounds.
+    pub objective_between: Option<(f64, f64)>,
     /// The feasibility verdict at `value` — always [`Feasibility::Feasible`] for a
     /// `Found` outcome (carried for an explicit, auditable report).
     pub feasibility: Feasibility,
@@ -435,24 +446,78 @@ fn unknown_variable_reason(config: &OptimizeConfig) -> Option<String> {
     }
 }
 
+/// A measured figure: one number, or two bounds it lies between. (A volume is known only
+/// between two where three solids may share one place, or the kernel loses what two share.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Figure {
+    pub low: f64,
+    pub high: f64,
+}
+
+impl Figure {
+    /// Bounds that are nearer to each other than a volume is told count as one number.
+    fn between((low, high): (f64, f64)) -> Figure {
+        if low < high && high - low <= crate::discharge::PHYSICAL_RELATIVE_EPSILON * high {
+            return Figure::one(0.5 * (low + high));
+        }
+        Figure { low, high }
+    }
+
+    fn one(value: f64) -> Figure {
+        Figure {
+            low: value,
+            high: value,
+        }
+    }
+
+    /// The figure where it is one number, else its bounds.
+    fn told(self) -> (Option<f64>, Option<(f64, f64)>) {
+        if self.low == self.high {
+            (Some(self.low), None)
+        } else {
+            (None, Some((self.low, self.high)))
+        }
+    }
+
+    /// Both ends through `f`, which must not fall.
+    fn map(self, f: impl Fn(f64) -> Option<f64>) -> Option<Figure> {
+        Some(Figure {
+            low: f(self.low)?,
+            high: f(self.high)?,
+        })
+    }
+
+    fn describe(self, unit: &str) -> String {
+        let show = crate::ir::format_value;
+        match self.told() {
+            (Some(v), _) => format!("{} {unit}", show(v)),
+            _ => format!("between {} and {} {unit}", show(self.low), show(self.high)),
+        }
+    }
+}
+
 /// Measure the OBJECTIVE at a feasible param `value`: the param value itself, or
 /// the design mass (`volume * density`). Returns `None` when the objective is a
 /// mass the backend cannot measure (the stub backend, or a build failure) — the
 /// optimizer never fabricates a mass. `make_backend` is the fresh-backend factory
 /// (see [`feasibility_at`]).
-pub fn objective_at<B, F>(config: &OptimizeConfig, value: f64, make_backend: &mut F) -> Option<f64>
+pub fn objective_at<B, F>(
+    config: &OptimizeConfig,
+    value: f64,
+    make_backend: &mut F,
+) -> Option<Figure>
 where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
     match &config.objective.kind {
-        ObjectiveKind::ParamValue => Some(value),
+        ObjectiveKind::ParamValue => Some(Figure::one(value)),
         ObjectiveKind::Mass(material) => mass_at(config, value, material, make_backend),
     }
 }
 
 /// Measure the design MASS (grams) at param `value` for `material`: recompile with
-/// the override, lower the design (on a FRESH backend), measure its `volume` (mm³),
+/// the override, measure what its solids hold on a FRESH backend ([`design_volume`], mm³),
 /// and apply `mass = volume * density`. `None` if the override does not compile,
 /// the design does not build, the backend cannot measure `volume` (the stub), or
 /// the volume is not finite/non-negative — the optimizer never fabricates a mass.
@@ -461,7 +526,7 @@ pub fn mass_at<B, F>(
     value: f64,
     material: &Material,
     make_backend: &mut F,
-) -> Option<f64>
+) -> Option<Figure>
 where
     B: GeometryBackend,
     F: FnMut() -> B,
@@ -479,12 +544,9 @@ where
         return None;
     }
     let design = result.design.as_ref()?;
-    // Lower the design to a single solid (fresh backend) and measure its volume. A
-    // lowering failure or a backend that cannot measure volume yields None.
-    let mut backend = make_backend();
-    let handle = crate::geom::lower(design, &mut backend).ok()?;
-    let volume = backend.volume(handle).ok()?;
-    material.mass_grams(volume)
+    // A lowering failure or a backend that cannot measure volume yields None.
+    let volume = design_volume(design, &mut make_backend()).ok()?;
+    volume.map(|v| material.mass_grams(v))
 }
 
 /// Run the constraint-driven 1-D search and return the OPTIMAL FEASIBLE value (or
@@ -617,21 +679,43 @@ where
     let lo_mass = mass_at(config, lo_value, material, make_backend);
     let hi_mass = mass_at(config, hi_value, material, make_backend);
 
-    let chosen = match (lo_mass, hi_mass) {
+    let (value, mass) = match (lo_mass, hi_mass) {
+        (Some(mass), _) if lo_value == hi_value => (lo_value, mass),
         (Some(lm), Some(hm)) => {
-            // Both ends measurable: pick the end optimizing the direction.
-            let pick_lo = match direction {
-                Direction::Minimize => lm <= hm,
-                Direction::Maximize => lm >= hm,
+            // Both ends measurable: pick the end optimizing the direction, the lower one if both
+            // are as good. Of two bounds it has to be the best whatever the masses really are.
+            let (lo_wins, hi_wins) = match direction {
+                Direction::Minimize => (lm.high <= hm.low, hm.high < lm.low),
+                Direction::Maximize => (lm.low >= hm.high, hm.low > lm.high),
             };
-            if pick_lo {
-                (lo_value, lm)
-            } else {
-                (hi_value, hm)
+            match (lo_wins, hi_wins) {
+                (true, _) => (lo_value, lm),
+                (_, true) => (hi_value, hm),
+                _ => {
+                    let show = crate::ir::format_value;
+                    return OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(format!(
+                        "the mass at {} = {} is {}, at {} it is {}",
+                        config.variable,
+                        show(lo_value),
+                        lm.describe("g"),
+                        show(hi_value),
+                        hm.describe("g"),
+                    )));
+                }
             }
         }
-        (Some(lm), None) => (lo_value, lm),
-        (None, Some(hm)) => (hi_value, hm),
+        (Some(_), None) | (None, Some(_)) => {
+            let unmeasured = if lo_mass.is_none() {
+                lo_value
+            } else {
+                hi_value
+            };
+            return OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(format!(
+                "the mass at {} = {} could not be measured",
+                config.variable,
+                crate::ir::format_value(unmeasured)
+            )));
+        }
         (None, None) => {
             // The mass objective is UNAVAILABLE (no real volume — e.g. the stub
             // backend). Report no feasible MASS optimum rather than a fabricated one.
@@ -643,16 +727,11 @@ where
         }
     };
 
-    let (value, mass) = chosen;
     // Confirm the chosen point is still feasible (it came from a refined feasible
     // boundary, but we re-confirm so we NEVER return an infeasible answer).
     let f = feasibility_at(config, value, make_backend);
     if f.is_feasible_for_search() {
-        OptimizeOutcome::Found(OptimumPoint {
-            value,
-            objective: Some(mass),
-            feasibility: f,
-        })
+        found(value, Some(mass), f)
     } else {
         // The refined boundary value was not itself feasible (a degenerate interval
         // narrower than a sample step). Fall back to the confirmed-feasible sample.
@@ -662,12 +741,20 @@ where
             last_idx
         }];
         let mass = mass_at(config, fallback, material, make_backend);
-        OptimizeOutcome::Found(OptimumPoint {
-            value: fallback,
-            objective: mass,
-            feasibility: feasibility_at(config, fallback, make_backend),
-        })
+        let f = feasibility_at(config, fallback, make_backend);
+        found(fallback, mass, f)
     }
+}
+
+/// The optimum `value` with its measured `objective`.
+fn found(value: f64, objective: Option<Figure>, feasibility: Feasibility) -> OptimizeOutcome {
+    let (objective, objective_between) = objective.map_or((None, None), Figure::told);
+    OptimizeOutcome::Found(OptimumPoint {
+        value,
+        objective,
+        objective_between,
+        feasibility,
+    })
 }
 
 /// Whether a direction prefers the LOW feasible end (used by the mass fallback).
@@ -687,12 +774,8 @@ where
 {
     let f = feasibility_at(config, value, make_backend);
     if f.is_feasible_for_search() {
-        let obj = objective_at(config, value, make_backend);
-        return OptimizeOutcome::Found(OptimumPoint {
-            value,
-            objective: obj,
-            feasibility: f,
-        });
+        let objective = objective_at(config, value, make_backend);
+        return found(value, objective, f);
     }
     // The refined value landed just on the infeasible side of the boundary (within
     // tolerance). Re-sample the range and return the best CONFIRMED-feasible point
@@ -709,11 +792,10 @@ where
         }
     }
     match best {
-        Some(v) => OptimizeOutcome::Found(OptimumPoint {
-            value: v,
-            objective: objective_at(config, v, make_backend),
-            feasibility: feasibility_at(config, v, make_backend),
-        }),
+        Some(v) => {
+            let objective = objective_at(config, v, make_backend);
+            found(v, objective, feasibility_at(config, v, make_backend))
+        }
         None => OptimizeOutcome::NoFeasible(NoFeasibleReason::NoneInRange {
             any_indeterminate: false,
         }),
@@ -882,10 +964,13 @@ pub struct MaterialChoice {
     pub material: Material,
     /// The design's mass in grams with this material (`None` if the design has no
     /// measurable volume — only possible for a pure density-proxy constraint with a
-    /// non-mass objective, which never reaches here, so in practice always `Some`).
+    /// non-mass objective, which never reaches here), or where it is known only between two
+    /// bounds.
     pub mass_grams: Option<f64>,
-    /// The relative material cost with this material (`mass * cost_factor`), when a
-    /// mass was measurable.
+    /// Those bounds, in grams.
+    pub mass_between: Option<(f64, f64)>,
+    /// The relative material cost with this material (`mass * cost_factor`), when there is one
+    /// mass.
     pub relative_cost: Option<f64>,
 }
 
@@ -900,6 +985,9 @@ pub enum NoMaterialReason {
     VolumeUnavailable,
     /// The design did not compile / build at the fixed geometry.
     BuildFailed(String),
+    /// Which material is the best cannot be told: the design's volume is known only between two
+    /// bounds, or the kernel could not measure it. Carries why.
+    Undecided(String),
 }
 
 impl NoMaterialReason {
@@ -917,6 +1005,7 @@ impl NoMaterialReason {
             NoMaterialReason::BuildFailed(msg) => {
                 format!("the design did not build at the fixed geometry: {msg}")
             }
+            NoMaterialReason::Undecided(msg) => format!("INDETERMINATE: {msg}"),
         }
     }
 }
@@ -976,6 +1065,11 @@ pub fn select_material(
         Err(VolumeError::BuildFailed(msg)) => {
             return MaterialOutcome::None(NoMaterialReason::BuildFailed(msg))
         }
+        Err(VolumeError::Unmeasured(why)) => {
+            return MaterialOutcome::None(NoMaterialReason::Undecided(format!(
+                "the volume of the design could not be measured: {why}"
+            )))
+        }
         Err(VolumeError::Unavailable) => None,
     };
 
@@ -991,49 +1085,69 @@ pub fn select_material(
     // Score each material that MEETS the constraint, then pick the best by the
     // objective. Table order is the deterministic tie-break.
     let mut best: Option<(MaterialChoice, f64)> = None;
+    // The best one that may meet it: its mass lies on both sides of the budget.
+    let mut open: Option<(&Material, Figure, f64)> = None;
     for material in crate::material::MATERIALS {
-        // (a) constraint filter.
-        let meets = match constraint {
-            MaterialConstraint::MassBudgetGrams(budget) => match volume {
-                Some(v) => material.mass_grams(v).map(|m| m <= budget).unwrap_or(false),
-                None => false,
-            },
-            MaterialConstraint::MinDensityGCm3(min) => material.density_g_cm3 >= min,
+        let mass = volume.and_then(|v| v.map(|v| material.mass_grams(v)));
+        // (a) constraint filter: whether it meets the constraint, and whether it may.
+        let (meets, may_meet) = match constraint {
+            MaterialConstraint::MassBudgetGrams(budget) => mass
+                .map(|m| (m.high <= budget, m.low <= budget))
+                .unwrap_or((false, false)),
+            MaterialConstraint::MinDensityGCm3(min) => {
+                let meets = material.density_g_cm3 >= min;
+                (meets, meets)
+            }
         };
-        if !meets {
+        if !may_meet {
             continue;
         }
 
-        // (b) objective score (lower is better for both MinCost and MinMass).
-        let mass = volume.and_then(|v| material.mass_grams(v));
-        let cost = volume.and_then(|v| material.relative_cost(v));
-        let score = match objective {
-            MaterialObjective::MinCost => cost,
-            MaterialObjective::MinMass => mass,
-        };
-        let Some(score) = score else {
-            // The objective needs a figure we could not compute for this material;
-            // skip it rather than ranking it with a fabricated value.
+        // (b) objective score (lower is better for both MinCost and MinMass). The volume is the
+        // same for every material, so any one of it ranks them.
+        let score = volume.and_then(|v| match objective {
+            MaterialObjective::MinCost => material.relative_cost(v.high),
+            MaterialObjective::MinMass => material.mass_grams(v.high),
+        });
+        // The objective needs a figure we could not compute for this material;
+        // skip it rather than ranking it with a fabricated value.
+        let (Some(score), Some(mass)) = (score, mass) else {
             continue;
         };
 
-        let choice = MaterialChoice {
-            material: *material,
-            mass_grams: mass,
-            relative_cost: cost,
-        };
-        match &best {
-            None => best = Some((choice, score)),
-            Some((_, best_score)) => {
-                // Strictly-less wins; an equal score keeps the earlier (table-order)
-                // material, the deterministic tie-break.
-                if score < *best_score {
-                    best = Some((choice, score));
-                }
+        // Strictly-less wins; an equal score keeps the earlier (table-order)
+        // material, the deterministic tie-break.
+        if !meets {
+            if open.is_none_or(|(_, _, least)| score < least) {
+                open = Some((material, mass, score));
             }
+        } else if best.as_ref().is_none_or(|(_, least)| score < *least) {
+            let (mass_grams, mass_between) = mass.told();
+            let choice = MaterialChoice {
+                material: *material,
+                mass_grams,
+                mass_between,
+                relative_cost: mass_grams.map(|m| m * material.cost_factor),
+            };
+            best = Some((choice, score));
         }
     }
 
+    if let Some((material, mass, score)) = open {
+        if best.as_ref().is_none_or(|(_, least)| score < *least) {
+            let meets = match &best {
+                Some((choice, _)) => format!("{} meets it for sure", choice.material.name),
+                None => "no other material meets it".to_string(),
+            };
+            return MaterialOutcome::None(NoMaterialReason::Undecided(format!(
+                "whether {} meets the constraint ({}) is not known: the design would be {}, \
+                 because what its solids share is known no closer; {meets}",
+                material.name,
+                constraint.describe(),
+                mass.describe("g"),
+            )));
+        }
+    }
     match best {
         Some((choice, _)) => MaterialOutcome::Chosen(choice),
         None => MaterialOutcome::None(NoMaterialReason::NoneMeetsConstraint(constraint.describe())),
@@ -1046,16 +1160,45 @@ enum VolumeError {
     BuildFailed(String),
     /// The backend could not measure the volume (the stub).
     Unavailable,
+    /// The kernel measures volumes, but not this one (carries why).
+    Unmeasured(String),
 }
 
-/// Compile + lower `source` and measure its single solid's volume (mm³). Used by
+/// What the solids of `design` hold (mm³), a place in several of them once, as the `volume`
+/// obligation has it ([`crate::discharge::part_volume`]).
+fn design_volume(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+) -> Result<Figure, VolumeError> {
+    // Whether it can be built at all, and what a design of purchased parts alone holds.
+    let handle = crate::geom::lower(design, backend).map_err(|diags| {
+        VolumeError::BuildFailed(
+            diags
+                .first()
+                .map(|d| d.message.clone())
+                .unwrap_or_else(|| "geometry could not be built".to_string()),
+        )
+    })?;
+    let measured = match crate::history::assembly_root(design) {
+        Some(root) => crate::discharge::part_volume(design, root, backend),
+        None => crate::discharge::body_volume(backend, handle).map_err(|e| e.message),
+    };
+    measured
+        .map(Figure::between)
+        .map_err(|why| match backend.volume(handle) {
+            Ok(_) => VolumeError::Unmeasured(why),
+            Err(_) => VolumeError::Unavailable,
+        })
+}
+
+/// Compile + lower `source` and measure its volume ([`design_volume`]). Used by
 /// material selection (fixed geometry). Distinguishes a BUILD failure (the design
 /// is wrong) from an UNAVAILABLE measurement (the backend has no kernel) so the
 /// caller can report each honestly.
 fn measure_design_volume(
     input: CompileInput,
     backend: &mut impl GeometryBackend,
-) -> Result<f64, VolumeError> {
+) -> Result<Figure, VolumeError> {
     let result = input.compile_with_overrides(&BTreeMap::new());
     if !result.accepted() {
         let msg = result
@@ -1071,15 +1214,7 @@ fn measure_design_volume(
             "the source produced no IR to build".to_string(),
         ));
     };
-    let handle = crate::geom::lower(design, backend).map_err(|diags| {
-        VolumeError::BuildFailed(
-            diags
-                .first()
-                .map(|d| d.message.clone())
-                .unwrap_or_else(|| "geometry could not be built".to_string()),
-        )
-    })?;
-    backend.volume(handle).map_err(|_| VolumeError::Unavailable)
+    design_volume(design, backend)
 }
 
 #[cfg(test)]
@@ -1149,6 +1284,12 @@ mod tests {
         }
         fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
             Ok(self.volume)
+        }
+        fn volume_overlaps(
+            &mut self,
+            _h: Handle,
+        ) -> GeometryResult<Vec<crate::geom::SolidOverlap>> {
+            Ok(Vec::new())
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, dx, dy, dz)

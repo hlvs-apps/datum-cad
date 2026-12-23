@@ -1,0 +1,327 @@
+//! What the solids of one part share counts once wherever a volume is used, not only in a `volume`
+//! obligation: the optimizer, the check that a part spins without a change, the one that a part comes
+//! back to its seat. Held against unions of boxes on a grid, whose volume is a count of cells.
+
+use std::collections::BTreeSet;
+
+use datum_core::assembly::{build_graph, loose_parts, solve, ClaimKind};
+use datum_core::discharge::{body_volume, Status};
+use datum_core::geom::{GeometryBackend, Handle};
+use datum_core::material::MATERIALS;
+use datum_core::motion_infer::{twist_to_unlock, MatingAxis, TwistUnlock};
+use datum_core::optimize::{
+    optimize, select_material, Direction, MaterialConstraint, MaterialObjective, MaterialOutcome,
+    NoFeasibleReason, NoMaterialReason, Objective, ObjectiveKind, OptimizeConfig, OptimizeOutcome,
+};
+use datum_core::pipeline::CompileInput;
+use datum_core::retention::prove_retention;
+use datum_occt::OcctBackend;
+
+/// Random numbers, the same ones in every run (xorshift64*).
+struct Dice(u64);
+
+impl Dice {
+    fn of(seed: u64) -> Self {
+        Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    /// One of `0..n`.
+    fn roll(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n
+    }
+}
+
+/// A box on the 1 mm grid: its least corner and its size.
+type Block = ([u64; 3], [u64; 3]);
+
+/// Two to five boxes in a space of 14 mm: some apart, some that touch, some that overlap.
+fn blocks(seed: u64) -> Vec<Block> {
+    let mut d = Dice::of(seed);
+    let count = 2 + d.roll(4);
+    let one = |d: &mut Dice| {
+        (
+            [0; 3].map(|_: u64| d.roll(9)),
+            [0; 3].map(|_: u64| 1 + d.roll(6)),
+        )
+    };
+    (0..count).map(|_| one(&mut d)).collect()
+}
+
+fn cells((at, size): &Block) -> impl Iterator<Item = [u64; 3]> {
+    let (at, size) = (*at, *size);
+    let count = size.iter().product();
+    (0..count).map(move |i: u64| {
+        let [x, y] = [size[0], size[1]];
+        [at[0] + i % x, at[1] + i / x % y, at[2] + i / x / y]
+    })
+}
+
+/// What the boxes hold together (mm³), and whether some place is in three of them.
+fn held(blocks: &[Block]) -> (f64, bool) {
+    let mut times = std::collections::BTreeMap::new();
+    for cell in blocks.iter().flat_map(cells) {
+        *times.entry(cell).or_insert(0) += 1;
+    }
+    (times.len() as f64, times.values().any(|n| *n > 2))
+}
+
+/// The boxes as a design; `union` or `fuse`.
+fn source(blocks: &[Block], join: &str) -> String {
+    let parts: Vec<String> = blocks
+        .iter()
+        .map(|([x, y, z], [a, b, c])| {
+            format!("move(box({a}mm, {b}mm, {c}mm), {x}mm, {y}mm, {z}mm)")
+        })
+        .collect();
+    format!(
+        "fn main() {{ let part = {join}({}); emit part; }}",
+        parts.join(", ")
+    )
+}
+
+fn compound(b: &mut OcctBackend, blocks: &[Block]) -> Handle {
+    let parts: Vec<Handle> = blocks
+        .iter()
+        .map(|(at, size)| {
+            let [a, b_, c] = size.map(|v| v as f64);
+            let block = b.box3(a, b_, c).unwrap();
+            b.translate(block, at[0] as f64, at[1] as f64, at[2] as f64)
+                .unwrap()
+        })
+        .collect();
+    b.compound(&parts).unwrap()
+}
+
+/// How many random unions the two tests below look at.
+fn rounds() -> u64 {
+    let more = std::env::var("DATUM_VOLUME_ROUNDS").ok();
+    more.and_then(|n| n.parse().ok()).unwrap_or(60)
+}
+
+// Value: protects=the bounds of what overlapping solids hold together contain the true volume, and are
+// one number where no three of them share a place; fails_when=the volumes are added up, an overlap is
+// taken off twice, or a contact counts as one; why_new=the obligation tests hold a dozen fixed unions
+// against their volume; seam=body_volume; no_claim=curved solids (discharge.rs)
+#[test]
+fn the_volume_of_a_body_is_what_its_solids_hold_together() {
+    let (mut one, mut two) = (0, 0);
+    for seed in 0..rounds() {
+        let blocks = blocks(seed);
+        let (exact, three) = held(&blocks);
+        let mut b = OcctBackend::new();
+        let body = compound(&mut b, &blocks);
+        let (low, high) = body_volume(&mut b, body).unwrap();
+        let near = 1e-6 * exact;
+        assert!(
+            low <= exact + near && exact <= high + near,
+            "{seed}: {low} {exact} {high}"
+        );
+        if !three {
+            assert!(high - low <= near, "{seed}: {low} to {high}");
+        }
+        (one, two) = (one + usize::from(high - low <= near), two + 1);
+    }
+    assert!(one * 3 > two, "{one} of {two} are one number");
+}
+
+// Value: protects=a material is chosen only when the part surely keeps to the budget, and none is
+// refused that does (issue #69); where the bounds do not tell the answer is that it is not known;
+// fails_when=the volumes of the solids are added up (every overlapping union was too heavy), or one
+// bound stands for the volume; why_new=the other tests choose for one solid; seam=select_material,
+// part_volume; no_claim=the material table
+#[test]
+fn a_mass_budget_is_held_against_what_the_part_holds() {
+    let abs = MATERIALS.iter().find(|m| m.name == "ABS").unwrap();
+    let (mut chosen, mut refused, mut open) = (0, 0, 0);
+    for seed in 0..rounds() {
+        let blocks = blocks(seed);
+        let (exact, _) = held(&blocks);
+        let source = source(&blocks, "union");
+        // ABS is the lightest and the cheapest.
+        let mass = abs.mass_grams(exact).unwrap();
+        for (budget, fits) in [(mass * 1.001, true), (mass * 0.999, false)] {
+            let outcome = select_material(
+                CompileInput::Source(&source),
+                MaterialConstraint::MassBudgetGrams(budget),
+                MaterialObjective::MinCost,
+                &mut OcctBackend::new(),
+            );
+            match outcome {
+                MaterialOutcome::Chosen(c) => {
+                    assert!(fits && c.material.name == "ABS", "{seed}: {c:?}\n{source}");
+                    if let Some(m) = c.mass_grams {
+                        assert!((m - mass).abs() < 1e-6 * mass, "{seed}: {m} for {mass}");
+                    }
+                    chosen += 1;
+                }
+                MaterialOutcome::None(NoMaterialReason::NoneMeetsConstraint(_)) => {
+                    assert!(!fits, "{seed}: refused at {budget} g\n{source}");
+                    refused += 1;
+                }
+                MaterialOutcome::None(NoMaterialReason::Undecided(why)) => {
+                    assert!(why.contains("ABS") && why.contains("between"), "{why}");
+                    assert!(
+                        held(&blocks).1,
+                        "{seed}: undecided with no place in three\n{source}"
+                    );
+                    open += 1;
+                }
+                other => panic!("{seed}: {other:?}\n{source}"),
+            }
+        }
+    }
+    assert!(
+        chosen * 3 > open && refused * 3 > open,
+        "{chosen} {refused} {open}"
+    );
+}
+
+/// The mass of `part(w: 10mm)` made smallest over `w` from 6 mm to 20 mm.
+fn lightest(part: &str) -> OptimizeOutcome {
+    let source = format!(
+        "fn part(w: Length) -> Solid {{ return {part}; }}\nfn main() {{ emit part(w: 10mm); }}"
+    );
+    let kind = ObjectiveKind::Mass(MATERIALS[0]);
+    let direction = Direction::Minimize;
+    let config = OptimizeConfig::new(&source, "w", 6.0, 20.0, Objective { direction, kind });
+    optimize(&config, &mut OcctBackend::new)
+}
+
+// Value: protects=the lightest feasible value is found by what the part holds, with its true mass, and
+// not at all where the bounds of the two ends overlap; fails_when=the mass objective adds up the
+// solids (the wider one seems heavier when its boxes overlap more: 6 mm was the answer below), or a
+// range is compared by one of its ends; why_new=the other mass test varies one solid; seam=
+// optimize_mass; no_claim=a mass that is not monotone in the parameter
+#[test]
+fn the_lightest_value_is_found_by_what_the_part_holds() {
+    // A box of 30 x 10 x 10 in which another one of width `w` hides, and a third that shrinks as `w`
+    // grows by half as much.
+    let part = "union(box(30mm, 10mm, 10mm), box(w, 10mm, 10mm), \
+                move(box(20mm - w / 2, 10mm, 10mm), 40mm, 0mm, 0mm))";
+    let outcome = lightest(part);
+    let point = outcome.point().unwrap_or_else(|| panic!("{outcome:?}"));
+    assert_eq!(point.value, 20.0);
+    let mass = MATERIALS[0].mass_grams(4000.0).unwrap();
+    assert!(
+        (point.objective.unwrap() - mass).abs() < 1e-6 * mass,
+        "{point:?}"
+    );
+
+    // Three boxes in one place: between which bounds the mass lies is known, not where.
+    let part = "union(box(20mm, 10mm, 10mm), move(box(20mm, 10mm, 10mm), 5mm, 0mm, 0mm), \
+                move(box(16mm + w / 10, 10mm, 10mm), 10mm, 0mm, 0mm))";
+    match lightest(part) {
+        OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(why)) => {
+            assert!(why.contains("between"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A turntable made of these solids about its axis, in a round pocket.
+fn turntable(solids: &str) -> String {
+    format!(
+        "struct Seat {{ d: Length }}
+         fn main() {{
+             process fdm;
+             let hole = move(cylinder(20mm, 10mm, datum_z()), 25mm, 20mm, 7mm);
+             let tray = cut(box(50mm, 40mm, 10mm), hole);
+             provide(tray.pocket, Seat {{ d: 20mm }}, hole);
+             let disc = move(union({solids}), 0mm, 0mm, 0mm);
+             provide(disc.seat, Seat {{ d: 20mm }}, cylinder(1mm, 1mm, datum_z()));
+             nest(tray.pocket, disc.seat);
+             emit assembly(tray, disc);
+         }}"
+    )
+}
+
+/// Whether the disc is proven to look the same when it turns, on a thread of its own (the proofs of a
+/// thread are remembered).
+fn spin(source: String) -> Status {
+    let prove = move || {
+        let compiled = datum_core::pipeline::compile(&source);
+        let design = compiled
+            .design
+            .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
+        let graph = build_graph(&design);
+        let solved = solve(&design, &graph);
+        let loose = loose_parts(&design, &graph, &solved);
+        let report = prove_retention(&design, &graph, &solved, &loose, &mut OcctBackend::new());
+        let spin = report
+            .results
+            .iter()
+            .find(|r| r.claim.kind == ClaimKind::Spin);
+        spin.expect("a spin claim").status
+    };
+    std::thread::spawn(prove).join().unwrap()
+}
+
+// Value: protects=a round part made of solids that overlap is round: turned about its axis it fills its
+// own place; fails_when=its volume is added up, so that no copy seems to fill it (a false `free to
+// spin`, issue #69), or a part that is not round passes; why_new=the other nests hold one solid;
+// seam=probe_spin, body_volume; no_claim=what holds a part that is not round
+#[test]
+fn a_round_part_of_overlapping_solids_is_round() {
+    let round = "cylinder(19mm, 2mm, datum_z()), cylinder(12mm, 4mm, datum_z())";
+    assert_eq!(spin(turntable(round)), Status::Pass);
+    let lug = format!("{round}, move(box(4mm, 4mm, 2mm), 4mm, -2mm, 3mm)");
+    assert_eq!(spin(turntable(&lug)), Status::Fail);
+    // Three in one place: between which bounds the volume lies is known, so whether the turned copy
+    // fills it is not.
+    let three =
+        "cylinder(19mm, 2mm, datum_z()), move(cylinder(12mm, 4mm, datum_z()), 0mm, 0mm, 1mm),
+                 move(cylinder(16mm, 1.5mm, datum_z()), 0mm, 0mm, 1.5mm)";
+    assert_eq!(spin(turntable(three)), Status::Indeterminate);
+}
+
+// Value: protects=the twist that frees a bayonet is found for a plug of solids that overlap;
+// fails_when=the plug's added-up volume says that it does not come back to its seat, and the search
+// ends without a twist; why_new=the other plugs are one solid; seam=reverse_reseats, body_volume;
+// no_claim=the twist itself (motion_infer.rs)
+#[test]
+fn a_plug_of_overlapping_solids_comes_back_to_its_seat() {
+    let mut b = OcctBackend::new();
+    // The roof with one notch at 30 degrees, and the plug below it, of motion_infer.rs.
+    let blank = b.cylinder(40.0, 6.0).unwrap();
+    let blank = b.translate(blank, 0.0, 0.0, 15.0).unwrap();
+    let hole = b.cylinder(26.0, 8.0).unwrap();
+    let hole = b.translate(hole, 0.0, 0.0, 14.0).unwrap();
+    let ring = b.cut(blank, hole).unwrap();
+    let notch = b.box3(12.0, 14.0, 10.0).unwrap();
+    let notch = b.translate(notch, 11.0, -7.0, 13.0).unwrap();
+    let notch = b.rotate(notch, 0.0, 0.0, 1.0, 30f64.to_radians()).unwrap();
+    let roof = b.cut(ring, notch).unwrap();
+    let lug = b.box3(10.0, 6.0, 5.0).unwrap();
+    let lug = b.translate(lug, 10.0, -3.0, 9.0).unwrap();
+    let shaft = b.cylinder(24.0, 30.0).unwrap();
+    let core = b.box3(14.0, 14.0, 20.0).unwrap();
+    let core = b.translate(core, -7.0, -7.0, 5.0).unwrap();
+    let plug = b.compound(&[shaft, core, lug]).unwrap();
+    let axis = MatingAxis {
+        dir: [0.0, 0.0, 1.0],
+        loc: [0.0; 3],
+    };
+    let out = twist_to_unlock(&mut b, plug, &[roof], axis, 28.0, 2.0, 20.3);
+    assert!(matches!(out, TwistUnlock::Unlocked { .. }), "{out:?}");
+}
+
+/// (The generator makes every kind of union.)
+#[test]
+fn the_random_unions_are_of_every_kind() {
+    let kinds: BTreeSet<(bool, bool)> = (0..60)
+        .map(|seed| {
+            let blocks = blocks(seed);
+            let sum: u64 = blocks.iter().map(|b| b.1.iter().product::<u64>()).sum();
+            let (exact, three) = held(&blocks);
+            (sum as f64 > exact, three)
+        })
+        .collect();
+    assert_eq!(
+        kinds.len(),
+        3,
+        "apart, overlapping two by two, three in one place"
+    );
+}
