@@ -639,6 +639,27 @@ fn a_part_does_not_slide_through_a_bolt_that_is_in() {
     );
 }
 
+// Value: protects=a panel nut that slides along its panel is swept past the springs that stand:
+// here its corner would go through a coil, so it goes in before the coil does; fails_when=only a
+// way with a first leg counts as sideways, and the slide is taken for the way along the nut's
+// axis (the nut goes in after the coil, through it); why_new=it did; seam=none; no_claim=a way in
+// beside a spring that is clear of it.
+#[test]
+fn a_nut_goes_in_before_the_spring_beside_its_way() {
+    let (code, out, err) = hardware("nut_beside_a_spring.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let at = |what: &str| {
+        steps(&out)
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    assert!(
+        at("Put the nut `socket nut`") < at("Seat the relaxed spring #0"),
+        "{out}"
+    );
+}
+
 // Value: protects=the report on every hardware fixture is the same, byte for byte, under the
 // pruned search and the exhaustive reference; fails_when=they judge hardware differently;
 // why_new=the example comparison has few bolts; seam=`DATUM_INSERTION_EXHAUSTIVE`;

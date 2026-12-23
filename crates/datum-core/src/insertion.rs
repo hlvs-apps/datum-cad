@@ -1535,23 +1535,19 @@ fn solve_order_located_on(
             }
             if !chain.is_empty() {
                 let mut lines = Vec::new();
-                let (checked, last) = match chain_assemblies(
-                    &geom,
-                    solved,
-                    &placements,
-                    &mut judge,
-                    backend,
-                ) {
-                    Ok(found) => found,
-                    Err(e) => {
-                        outcome = OrderOutcome::Indeterminate;
-                        lines.push(format!(
-                                "the ride's chain could not be measured past the structure's                                  hardware ({})",
+                let (checked, last) =
+                    match chain_assemblies(&geom, solved, &placements, &mut judge, backend) {
+                        Ok(found) => found,
+                        Err(e) => {
+                            outcome = OrderOutcome::Indeterminate;
+                            lines.push(format!(
+                                "the ride's chain could not be measured past the structure's \
+                             hardware ({})",
                                 e.message
                             ));
-                        (Vec::new(), Vec::new())
-                    }
-                };
+                            (Vec::new(), Vec::new())
+                        }
+                    };
                 for (h, way) in last {
                     // (It goes in after the chain it would be in the way of.)
                     let Some(connector) = geom.item(h).map(|i| i.connector) else {
@@ -5290,8 +5286,8 @@ impl SpringSearch<'_> {
     }
 
     /// The first of hardware `h`'s ways out of the state `present` that is clear of what is
-    /// in and of the springs that stand (only straight out past those: the bound of its way
-    /// is a cylinder on its axis). `Err`: a spring in its way.
+    /// in and of the springs that stand (only straight off along its axis past those: the
+    /// bound of its way is a cylinder on it). `Err`: a spring in its way.
     fn hardware_way(
         &mut self,
         backend: &mut impl GeometryBackend,
@@ -5302,7 +5298,8 @@ impl SpringSearch<'_> {
         let springs = self.scene.standing_springs(present);
         let mv = *self.movers[h].get_or_insert_with(|| geom.mover(backend, h));
         for (k, way) in geom.cands[h].iter().enumerate() {
-            if way.pre.is_some() && !springs.is_empty() || geom.on_its_thread(h, k, present) {
+            let aside = geom.item(h).is_none_or(|i| !i.goes_off_along(way));
+            if aside && !springs.is_empty() || geom.on_its_thread(h, k, present) {
                 continue;
             }
             let mark = backend.arena_mark();

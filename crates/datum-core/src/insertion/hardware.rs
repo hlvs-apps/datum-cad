@@ -277,6 +277,13 @@ pub(super) struct Item {
     off: [f64; 3],
 }
 
+impl Item {
+    /// Whether `way` leads straight off along its axis, all the way out.
+    pub(super) fn goes_off_along(&self, way: &Candidate) -> bool {
+        way.pre.is_none() && dot(self.off, way.axis) >= 1.0 - 1e-9
+    }
+}
+
 /// The items of `hardware` for the search tables: the item, its solid with its box, and its
 /// ways out. `None` for an unmeasured one.
 pub(super) fn items(
@@ -696,7 +703,7 @@ impl LocatedGeom<'_> {
         present[i.members[1]]
             && match way.pre {
                 Some((_, length)) => length < i.off_thread,
-                None => dot(i.off, way.axis) < 1.0 - 1e-9,
+                None => !i.goes_off_along(&way),
             }
     }
 
