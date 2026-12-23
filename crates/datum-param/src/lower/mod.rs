@@ -21,3 +21,5 @@ pub mod threads;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_tests;

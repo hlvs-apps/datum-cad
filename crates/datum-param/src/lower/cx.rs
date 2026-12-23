@@ -557,7 +557,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
     }
 
     /// The parameters the subtree `root` depends on, in declaration order: every free
-    /// parameter a tracked number under it reads, and every one a frozen number under it
+    /// parameter a tracked number under it reads, and every one a frozen number or a text under it
     /// moved with.
     pub fn subtree_params(&self, root: ShapeId) -> Vec<String> {
         self.subtrees_params(&[root])
@@ -612,6 +612,11 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             }
             if let Some(f) = self.frozen_number(slot) {
                 names.extend(f.depends_on.iter().cloned());
+            }
+        }
+        for text in &self.report.texts {
+            if objects.contains(&IrObject::Profile(text.profile)) {
+                names.extend(text.depends_on.iter().cloned());
             }
         }
         self.record

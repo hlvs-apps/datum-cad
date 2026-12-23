@@ -2637,6 +2637,13 @@ geometry at export): it does not follow parameters `m`, `w` — a change of them
 re-export``. **Fix:** none needed to export. Re-export after changing those parameters, or build
 the shape from parametric constructs (boxes, profiles, extrudes, cuts …).
 
+A text says the same of its letters: no expression drives them, whatever they are made from (a
+number printed by `label`, the height, the stroke). Where the text stands and how deep it is follow
+the parameters. Message: ``the text "Ø8mm" is exported with the letters it has now: they do not follow
+parameter `d` — a change of it needs a re-export``. It comes also where rounding hides a small change
+(`label(d / 25.4mm, "in")`). A text in the letters of a font file, or whose letters touch, is a frozen
+body.
+
 Every installed spring element always emits `W0910`: a purchased spring of any form
 (compression, extension, torsion, disc, wave, O-ring), a separate printed coil and a
 living-hinge web are each frozen at their operating pose (length, angle or squeeze) and
@@ -3090,7 +3097,8 @@ changes; put background in an ordinary `//` comment.
 #### W0962 — an exported parameter changes no Fusion document (warning, `datum export --target fusion`)
 No part's features or joint origins and no occurrence placement or joint of the export reads the
 parameter: everything it drives is held at its value at export — a pose its joint does not follow
-(`W0920`), a number no expression records (`W0901`). Set in Fusion it moves nothing; its comment
+(`W0920`), a number no expression records (`W0901`), the letters of a text (`W0910`). Set in Fusion
+it moves nothing; its comment
 ends `→ –` to say so. The caret is on its declaration. The export is written; the exit code is
 unchanged. (The Verschalung's `hub`: the yoke's lift poses are solved, not expressions — the
 motion checks `--motion hub=…` show the lifted machine instead.) **Fix:** re-export at the value

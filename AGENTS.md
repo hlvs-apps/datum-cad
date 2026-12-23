@@ -535,6 +535,7 @@ crates/datum-param/   parametric export to other CAD programs (no OCCT; depends 
   src/model/loops.rs         a profile sketch's closed loops as numbers at a point, and the check that its filled areas are clear of each other (datum_core::areas)
   src/model/prune.rs         `--no-references`: the environment dropped from a model (`ParamModel::drop_references`)
   src/lower/                 the IR → ParamModel lowering: cx.rs (LowerCx: parameters, guards, every IR number's expression, frozen bodies), part.rs (lower_part: one part's shape tree as features, mirroring geom.rs) — MODEL.md §7; corpus check crates/datum-occt/tests/param_lower.rs
+  src/lower/part/letters.rs  `extrude(text_profile(…))` as sketches of letters (`Sketch::letters`), frozen where a sketch cannot hold them (FUSION.md §4.3)
   src/lower/threads.rs       printed threads as the target's own ISO thread: each thread placed in its part (move / rotate / patterns walked; under a mirror `W0914`), one `FeatureKind::Thread` per copy at the end of the component
   src/lower/anchor.rs        joint anchors: the circular edge / planar face of a part's own B-rep a joint frame sits on (picked at export; Fusion's joint origins go there, JOINTS.md §5)
   src/lower/assembly.rs      a deliverable as the component tree: distinct parts (datum_core::part_plan's print rule + equal bindings), occurrences at the solved poses, br/a sub-assemblies, fasteners / panel nuts (assembly_export::hardware), installed springs as frozen operating bodies (`DeformedElement`, W0910), connectors as data, the pose check (W0920)
@@ -544,6 +545,7 @@ crates/datum-param/   parametric export to other CAD programs (no OCCT; depends 
   src/targets/fusion/stages.rs  a main script over one MCP call split into STAGE scripts `<stem>.stage-NN.ts` (`split_stages`)
   src/targets/fusion/sync.rs  the export's side of an incremental `fusion-push`: each document's `// DATUM-DOC` manifest (identity, fingerprint, structure) and the in-place update scripts (FUSION.md §14)
   src/targets/fusion/fold.rs  constant moves folded: a box / cylinder / frozen body built at its final pose, a run of moves one move (FUSION.md §13.3)
+  src/targets/fusion/letters.rs  the letters of a text in the script: every shape once, named by its content (FUSION.md §4.3)
   src/targets/fusion/minify.rs  every emitted script minified (oxc: comments and whitespace only, types kept; FUSION.md §13.4)
   src/targets/fusion/brep.rs  Fusion frozen bodies: a BrepDesc as BRepBodyDefinition TypeScript (docs/targets/FUSION.md §7.1)
   tests/fusion_golden.rs     byte-exact golden scripts (tests/golden/fusion/) of the hand-built models (tests/models/), matching .datum sources in tests/acceptance/
