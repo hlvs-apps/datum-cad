@@ -24,7 +24,7 @@ use datum_view_proto::{Mounting, Mountings, NoOrder, QueryError, Scene};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::build::{compile, BuildArgs};
+use super::build::{compile, BuildArgs, Compiled};
 use super::protocol::{DESIGN_FILE, MEMBERS_FILE, SOURCES_FILE};
 use super::ways::Placed;
 use crate::mounting_pose::Orders;
@@ -99,7 +99,9 @@ fn internal(why: String) -> QueryError {
     }
 }
 
-/// `settled`: the order of the emitted shape with this number.
+/// The order of the emitted shape with this number.
+type Settle<'a> = &'a dyn Fn(&Orders<'_>, usize) -> Option<InsertionOrder>;
+
 fn search(
     made: &Made,
     known: &Members,
@@ -124,6 +126,17 @@ fn search(
     if what(&read) != what(sources) {
         return Err(QueryError::SourceChanged);
     }
+    let out = settle(&compiled, known, &settled)?;
+    unchanged()?;
+    Ok(out)
+}
+
+/// How the assemblies of `known`, which were built from `compiled`, are mounted.
+pub(super) fn settle(
+    compiled: &Compiled,
+    known: &Members,
+    settled: Settle<'_>,
+) -> Result<Mountings, QueryError> {
     let Some((design, shapes)) = compiled.emitted() else {
         return Err(internal("the design compiles no more".to_string()));
     };
@@ -162,7 +175,6 @@ fn search(
             without_order(assembled, no_order(assembled, &order))
         });
     }
-    unchanged()?;
     let out = Mountings {
         nodes: known.nodes,
         assemblies,
@@ -331,7 +343,7 @@ fn main() { process fdm; emit union(plate(), post()); }
         let args = BuildArgs::default();
         let compiled = compile(&design, &args);
         let sources = compiled.sources(&design, None);
-        let Outcome::Built(built) = construct(&design, &args, compiled) else {
+        let Outcome::Built(built) = construct(&design, &args, &compiled) else {
             panic!("it is a good design")
         };
         Left {

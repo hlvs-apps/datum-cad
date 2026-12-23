@@ -89,7 +89,7 @@ fn deflection(diagonal: f64) -> f64 {
 
 /// Build `design` for display.
 pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
-    construct(design, args, compile(design, args))
+    construct(design, args, &compile(design, args))
 }
 
 /// The first half: read and check the source.
@@ -106,6 +106,7 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
                     .iter()
                     .map(|e| Emit {
                         name: e.name.clone(),
+                        span: e.span,
                         shape: e.shape,
                         standard_part: e.standard_part,
                     })
@@ -122,7 +123,7 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
 }
 
 /// The second half: the geometry and the scene.
-pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> Outcome {
+pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: &Compiled) -> Outcome {
     let mut places = Places::new(&compiled.source, design);
     let is_error = |d: &&datum_core::Diagnostic| d.severity == Severity::Error;
     let title = design
@@ -165,10 +166,9 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
     };
     // Notes ("2 obligations deferred") are about checks this build does not run.
     let mut warnings = places.diagnostics(
-        &compiled
-            .diagnostics
-            .into_iter()
+        &(compiled.diagnostics.iter())
             .filter(|d| d.severity == Severity::Warning)
+            .cloned()
             .collect::<Vec<_>>(),
     );
     let names = Names::of(&compiled.program);
@@ -248,6 +248,20 @@ impl Compiled {
         let is_error = |d: &datum_core::Diagnostic| d.severity == Severity::Error;
         let design = (self.design.as_ref()).filter(|_| !self.diagnostics.iter().any(is_error))?;
         Some((design, self.emits.iter().filter_map(|e| e.shape).collect()))
+    }
+
+    /// The deliverable a command writes into the one file `output`; why there is none.
+    pub(crate) fn only_emit(&self, output: &Path) -> Result<&Emit, String> {
+        crate::only_emit(&self.emits, |e| &e.name, output)
+    }
+
+    /// `found` as the viewer and the terminal show it, with its place in the source.
+    pub(crate) fn placed(
+        &self,
+        design: &Path,
+        found: &[datum_core::Diagnostic],
+    ) -> Vec<Diagnostic> {
+        Places::new(&self.source, design).diagnostics(found)
     }
 
     /// Every file the build depends on, absolute: what the loader read, and the STEP and STL
@@ -332,8 +346,9 @@ impl Compiled {
     }
 }
 
-struct Emit {
-    name: String,
+pub(crate) struct Emit {
+    pub name: String,
+    pub span: Span,
     /// `None`: a purchased part emitted on its own.
     shape: Option<ShapeId>,
     /// Which one, in [`Design::standard_parts`].
@@ -414,6 +429,7 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
     match eval.root {
         Some(root) => out.emits.push(Emit {
             name: function.to_string(),
+            span: Span::new(0, 0),
             shape: Some(root),
             standard_part: None,
         }),
