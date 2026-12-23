@@ -82,6 +82,9 @@ use crate::ride_assembly::note;
 use crate::span::Span;
 use crate::units::Quantity;
 
+mod surface;
+use surface::{Side, SurfaceProof};
+
 // ---------------------------------------------------------------------------
 // Constants (every one a documented engineering choice, not a fit dimension)
 // ---------------------------------------------------------------------------
@@ -4793,6 +4796,8 @@ struct JointPart {
     /// The part's collision mesh ([`crate::collide`]), when it has one: what it PROVES needs
     /// no kernel query.
     mesh: Option<crate::collide::MeshInstance>,
+    /// The collision mesh of the mover's `rest`, when it has one ([`surface`]).
+    rest_mesh: Option<crate::collide::MeshInstance>,
     settings: FdmSettings,
     material: Option<&'static Material>,
 }
@@ -4859,6 +4864,7 @@ fn place_joint<'a>(
         member,
         pose: pose(member),
         mesh: None,
+        rest_mesh: None,
         settings: mfg.fdm.unwrap_or(spec.sizing),
         material: mfg.material,
     };
@@ -4969,8 +4975,9 @@ fn measure_parts(
     // Every lowering reads an imported file again: a design with one has the very solids of the
     // proofs meshed, never another version of them.
     if !design.imported_assets.is_empty() {
-        let placed: Vec<_> = parts.iter().map(|p| p.part).collect();
-        for (part, mesh) in parts.into_iter().zip(backend.collision_meshes(&placed)) {
+        let placed = parts.iter().map(|p| p.part).collect();
+        let meshes = mesh_with_rests(backend, placed, &mut parts);
+        for (part, mesh) in parts.into_iter().zip(meshes) {
             part.mesh = mesh;
         }
         return;
@@ -4984,11 +4991,11 @@ fn measure_parts(
             Some((m, h))
         })
         .collect();
-    let handles: Vec<_> = lowered.iter().map(|&(_, h)| h).collect();
+    let handles = lowered.iter().map(|&(_, h)| h).collect();
     let meshes: std::collections::BTreeMap<usize, _> = lowered
         .iter()
         .map(|&(m, _)| m)
-        .zip(backend.collision_meshes(&handles))
+        .zip(mesh_with_rests(backend, handles, &mut parts))
         .collect();
     for part in parts {
         let mesh = meshes.get(&part.member).and_then(Option::as_ref);
@@ -5001,6 +5008,31 @@ fn measure_parts(
             );
         }
     }
+}
+
+/// The collision meshes of `handles`; in the same batch, the mesh of each mover's rest, where
+/// it lies, into its part.
+fn mesh_with_rests(
+    backend: &mut impl crate::geom::GeometryBackend,
+    mut handles: Vec<crate::geom::Handle>,
+    parts: &mut [&mut JointPart],
+) -> Vec<Option<crate::collide::MeshInstance>> {
+    let count = handles.len();
+    let mut rests = Vec::new();
+    for part in parts.iter_mut().filter(|p| p.side == JointSide::Mover) {
+        if let Ok(Some(rest)) = part.rest {
+            handles.push(rest);
+            rests.push(&mut part.rest_mesh);
+        }
+    }
+    let mut meshes = backend.collision_meshes(&handles);
+    for (slot, mesh) in rests
+        .into_iter()
+        .zip(meshes.split_off(count.min(meshes.len())))
+    {
+        *slot = mesh;
+    }
+    meshes
 }
 
 fn unplaced() -> ProofLine {
@@ -6314,12 +6346,13 @@ struct HalfspaceCap {
 }
 
 impl HalfspaceCap {
-    /// The cap of a piece with the box `bb` (joint frame); `None` when it has none.
-    fn of(spec: &JointSpec, piece: &Piece, bb: &crate::geom::BBox) -> Option<HalfspaceCap> {
+    /// The cap of a piece with the box `bb` (joint frame) within `reach` of the centre; `None`
+    /// when it has none.
+    fn of(spec: &JointSpec, reach: f64, bb: &crate::geom::BBox) -> Option<HalfspaceCap> {
         let JointRange::Ball { tilt, .. } = spec.range else {
             return None;
         };
-        let (h, reach) = (bb.min[2], piece.r_hi);
+        let h = bb.min[2];
         (reach.is_finite() && h.is_finite() && h > 0.0).then_some(HalfspaceCap { h, tilt, reach })
     }
 }
@@ -6442,8 +6475,9 @@ struct SweptSector {
 }
 
 impl SweptSector {
-    /// The sector of a piece with the box `bb` (twist frame).
-    fn of(spec: &JointSpec, piece: &Piece, bb: &crate::geom::BBox) -> SweptSector {
+    /// The sector of a piece with the box `bb` (twist frame) between the radii `r_lo` and
+    /// `r_hi` from the centre.
+    fn of(spec: &JointSpec, [r_lo, r_hi]: [f64; 2], bb: &crate::geom::BBox) -> SweptSector {
         use std::f64::consts::{FRAC_PI_2, PI, TAU};
         let (t0, t1, sigma) = match spec.range {
             JointRange::Ball { tilt, twist } => {
@@ -6475,8 +6509,8 @@ impl SweptSector {
             (dx * dx + dy * dy).sqrt()
         };
         // The piece's shell bounds its radii too.
-        let near = near.max(piece.r_lo);
-        let far = far.min(piece.r_hi);
+        let near = near.max(r_lo);
+        let far = far.min(r_hi);
         let rho_max = [
             bb.min[0].abs().max(bb.max[0].abs()),
             bb.min[1].abs().max(bb.max[1].abs()),
@@ -6638,9 +6672,56 @@ impl Envelope for SweptSector {
     }
 }
 
-/// Whether a swept envelope of `piece` over the whole operating set ([`HalfspaceCap`],
-/// [`SweptSector`]) keeps clear of `fixed` — asked of the fixed body's collision mesh first,
-/// then, where that proves nothing, of the kernel. `frame`: the joint's twist frame.
+/// The envelopes of one piece over the whole operating set: clear of a body when one of them is.
+struct Swept {
+    cap: Option<HalfspaceCap>,
+    sector: SweptSector,
+}
+
+impl Swept {
+    /// Those of a piece with the box `bb` (twist frame) between the radii `r` from the centre.
+    fn of(spec: &JointSpec, r: [f64; 2], bb: &crate::geom::BBox) -> Swept {
+        Swept {
+            cap: HalfspaceCap::of(spec, r[1], bb),
+            sector: SweptSector::of(spec, r, bb),
+        }
+    }
+
+    /// [`Envelope::clear_by_mesh`].
+    fn clear_by_mesh(&self, frame: &Transform, mesh: &crate::collide::MeshInstance) -> bool {
+        (self.cap.as_ref()).is_some_and(|c| c.clear_by_mesh(frame, mesh))
+            || self.sector.clear_by_mesh(frame, mesh)
+    }
+
+    /// [`Envelope::clear_by_kernel`].
+    fn clear_by_kernel(
+        &self,
+        backend: &mut impl crate::geom::GeometryBackend,
+        frame: &Transform,
+        fixed: crate::geom::Handle,
+    ) -> bool {
+        (self.cap.as_ref()).is_some_and(|c| c.clear_by_kernel(backend, frame, fixed))
+            || self.sector.clear_by_kernel(backend, frame, fixed)
+    }
+
+    /// The profile's line of a piece.
+    fn note(&self, what: &str, clear: bool, by_mesh: bool) {
+        if profiling() {
+            eprintln!(
+                "[joint-profile] {what}: r [{:.2}, {:.2}] el [{:.1}, {:.1}] span {:.1} -> clear {clear} (by the mesh: {by_mesh})",
+                self.sector.r_in,
+                self.sector.r_out,
+                self.sector.el_lo.to_degrees(),
+                self.sector.el_hi.to_degrees(),
+                self.sector.span.to_degrees(),
+            );
+        }
+    }
+}
+
+/// Whether a swept envelope of `piece` over the whole operating set ([`Swept`]) keeps clear of
+/// `fixed` — asked of the fixed body's collision mesh first, then, where that proves nothing, of
+/// the kernel. `frame`: the joint's twist frame.
 fn piece_clear(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
@@ -6654,25 +6735,10 @@ fn piece_clear(
         .and_then(|local| tight_box(backend, local));
     let _ = backend.arena_truncate(mark);
     let Some(bb) = bb else { return false };
-    let cap = HalfspaceCap::of(spec, piece, &bb);
-    let sector = SweptSector::of(spec, piece, &bb);
-    let by_mesh = fixed.mesh.as_ref().is_some_and(|mesh| {
-        cap.as_ref().is_some_and(|c| c.clear_by_mesh(frame, mesh))
-            || sector.clear_by_mesh(frame, mesh)
-    });
-    let clear = by_mesh
-        || cap.is_some_and(|c| c.clear_by_kernel(backend, frame, fixed.h))
-        || sector.clear_by_kernel(backend, frame, fixed.h);
-    if profiling() {
-        eprintln!(
-            "[joint-profile] swept box: r [{:.2}, {:.2}] el [{:.1}, {:.1}] span {:.1} -> clear {clear} (by the mesh: {by_mesh})",
-            sector.r_in,
-            sector.r_out,
-            sector.el_lo.to_degrees(),
-            sector.el_hi.to_degrees(),
-            sector.span.to_degrees(),
-        );
-    }
+    let swept = Swept::of(spec, [piece.r_lo, piece.r_hi], &bb);
+    let by_mesh = (fixed.mesh.as_ref()).is_some_and(|mesh| swept.clear_by_mesh(frame, mesh));
+    let clear = by_mesh || swept.clear_by_kernel(backend, frame, fixed.h);
+    swept.note("swept box", clear, by_mesh);
     clear
 }
 
@@ -6722,31 +6788,9 @@ struct Piece {
     r_hi: f64,
 }
 
-/// The pieces of a moving body for the free-motion proof: its radial shells `[0, r1]`,
-/// `[r1, r1 + w]`, … about the joint centre, each halved by the plane through the centre
-/// across the twist axis (`frame`'s `z = 0`) — small pieces give tight swept envelopes.
-/// A piece holding no material is dropped (measured, never assumed); ANY kernel failure
-/// while splitting keeps the WHOLE body as one piece (never a gap).
-fn body_pieces(
-    backend: &mut impl crate::geom::GeometryBackend,
-    body: crate::geom::Handle,
-    frame: &Transform,
-    r1: f64,
-) -> Vec<Piece> {
-    let o = frame.trans;
-    let Ok(bb) = backend.measure_bbox(body) else {
-        return vec![Piece {
-            h: body,
-            r_lo: 0.0,
-            r_hi: f64::INFINITY,
-        }];
-    };
-    let reach = reach_from(o, &bb);
-    let whole = vec![Piece {
-        h: body,
-        r_lo: 0.0,
-        r_hi: reach,
-    }];
+/// The radii that cut a body within `reach` of the joint centre into its shells: `0`, `r1`,
+/// then steps of at least 5 mm to past `reach`.
+fn shell_radii(reach: f64, r1: f64) -> Vec<f64> {
     let mut bounds = vec![0.0];
     if reach > r1 * 1.25 {
         let w = ((reach - r1) / 4.0).max(5.0);
@@ -6758,6 +6802,39 @@ fn body_pieces(
     } else {
         bounds.push(reach + 0.01);
     }
+    bounds
+}
+
+/// The pieces of a moving body for the free-motion proof: its radial shells `[0, r1]`,
+/// `[r1, r1 + w]`, … about the joint centre, each halved by the plane through the centre
+/// across the twist axis (`frame`'s `z = 0`) — small pieces give tight swept envelopes.
+/// A piece holding no material is dropped (measured, never assumed); ANY kernel failure
+/// while splitting keeps the WHOLE body as one piece (never a gap). A piece `proven` clear
+/// (its radii, whether it is the half at `z ≥ 0`) is left out; their number comes second.
+fn body_pieces(
+    backend: &mut impl crate::geom::GeometryBackend,
+    body: crate::geom::Handle,
+    frame: &Transform,
+    r1: f64,
+    proven: impl Fn([f64; 2], bool) -> bool,
+) -> (Vec<Piece>, usize) {
+    let o = frame.trans;
+    let Ok(bb) = backend.measure_bbox(body) else {
+        let whole = Piece {
+            h: body,
+            r_lo: 0.0,
+            r_hi: f64::INFINITY,
+        };
+        return (vec![whole], 0);
+    };
+    let reach = reach_from(o, &bb);
+    let whole = vec![Piece {
+        h: body,
+        r_lo: 0.0,
+        r_hi: reach,
+    }];
+    let bounds = shell_radii(reach, r1);
+    let mut left_out = 0;
     let split = (|| -> Option<Vec<Piece>> {
         let big = reach + 1.0;
         let mut halves = Vec::new();
@@ -6769,6 +6846,11 @@ fn body_pieces(
         let mut out = Vec::new();
         for k in 0..bounds.len() - 1 {
             let (a, b) = (bounds[k], bounds[k + 1]);
+            let open = [true, false].map(|upper| !proven([a, b], upper));
+            left_out += open.iter().filter(|&&open| !open).count();
+            if open == [false; 2] {
+                continue;
+            }
             let outer = backend.sphere(2.0 * b).ok()?;
             let outer = backend.translate(outer, o[0], o[1], o[2]).ok()?;
             if backend.common_volume(body, outer).ok()? <= 1e-9 {
@@ -6786,7 +6868,7 @@ fn body_pieces(
                     shell = backend.cut(shell, inner).ok()?;
                 }
             }
-            for &half in &halves {
+            for (&half, _) in halves.iter().zip(open).filter(|(_, open)| *open) {
                 if backend.common_volume(shell, half).ok()? <= 1e-9 {
                     continue;
                 }
@@ -6801,14 +6883,22 @@ fn body_pieces(
         Some(out)
     })();
     match split {
-        Some(p) if !p.is_empty() => p,
-        _ => whole,
+        Some(p) if !p.is_empty() || left_out > 0 => (p, left_out),
+        _ => (whole, 0),
     }
 }
 
 /// How many times a piece the envelopes cannot clear is halved before it goes to the
 /// Lipschitz-certified sampling.
 pub const ENVELOPE_SPLIT_DEPTH: usize = 3;
+
+/// Where a piece with the box `bb` is halved: the axis of its longest extent and the middle of
+/// it; `None` for a piece too small to be worth it.
+fn halving_plane(bb: &crate::geom::BBox) -> Option<(usize, f64)> {
+    let ext = [0, 1, 2].map(|k| bb.max[k] - bb.min[k]);
+    let k = (0..3).fold(0, |best, i| if ext[i] > ext[best] { i } else { best });
+    (ext[k] >= 0.5).then(|| (k, (bb.min[k] + bb.max[k]) / 2.0))
+}
 
 /// Halve `piece` by the plane through the middle of its longest extent in `frame`'s
 /// coordinates. `None` on any kernel failure (the caller keeps the whole piece); an
@@ -6820,16 +6910,7 @@ fn halve_piece(
 ) -> Option<Vec<Piece>> {
     let local = apply_transform(backend, piece.h, &frame.inverse()).ok()?;
     let bb = backend.measure_bbox(local).ok()?;
-    let ext = [
-        bb.max[0] - bb.min[0],
-        bb.max[1] - bb.min[1],
-        bb.max[2] - bb.min[2],
-    ];
-    let k = (0..3).fold(0, |best, i| if ext[i] > ext[best] { i } else { best });
-    if ext[k] < 0.5 {
-        return None;
-    }
-    let mid = (bb.min[k] + bb.max[k]) / 2.0;
+    let (k, mid) = halving_plane(&bb)?;
     let mut out = Vec::new();
     for (lo, hi) in [(bb.min[k] - 1.0, mid), (mid, bb.max[k] + 1.0)] {
         let mut mn = [bb.min[0] - 1.0, bb.min[1] - 1.0, bb.min[2] - 1.0];
@@ -6923,28 +7004,46 @@ fn free_bodies(
     let mut pending: Vec<Pending> = Vec::new();
     let mut enveloped = 0usize;
     if let Some(mr) = m_rest {
-        let t_p = Stamp::now();
         let frame = twist_frame(spec, w);
+        let t_s = Stamp::now();
+        // What the body's mesh proves clear needs no piece of the body.
+        let by_surface = (mover.rest_mesh.as_ref())
+            .zip(fixed.mesh.as_ref())
+            .and_then(|(body, fixed)| SurfaceProof::of(spec, w, &frame, body, fixed));
+        let open = [Side::Below, Side::Above]
+            .map(|side| !(by_surface.as_ref()).is_some_and(|s| s.side_clear(side, r1)));
+        enveloped += open.iter().filter(|&&open| !open).count();
+        profile(&format!("  surface (below, above left: {open:?})"), t_s);
+        let t_p = Stamp::now();
         // THE BUILDER'S OWN MATING PAIR, analytically: mover material above the receiver
         // feature's clear height can meet the receiver FEATURE at no pose (its designed
         // clearance — the hanger plate over the socket rim), so those pieces are checked
         // against the receiver's REST only; the rest of the body against the whole part.
         // A failed split keeps the whole body against the whole part (never a gap).
-        let (above, below) = match split_at_height(backend, spec, w, mr) {
-            Some(x) => x,
-            None => (None, Some(mr)),
+        let sides = if open == [false; 2] {
+            Vec::new()
+        } else {
+            match split_at_height(backend, spec, w, mr, open) {
+                Some([below, above]) => vec![
+                    (Side::Below, below, Some(s_h)),
+                    (Side::Above, above, s_rest),
+                ],
+                None => vec![(Side::Both, Some(mr), Some(s_h))],
+            }
         };
         let mut pieces: Vec<(Piece, crate::geom::Handle)> = Vec::new();
-        for (body, against) in [(below, Some(s_h)), (above, s_rest)] {
+        for (side, body, against) in sides {
             let Some(body) = body else { continue };
             let Some(against) = against else {
                 // Above the clear height with no receiver rest: nothing to meet.
                 enveloped += 1;
                 continue;
             };
-            for p in body_pieces(backend, body, &frame, r1) {
-                pieces.push((p, against));
-            }
+            let (left, proven) = body_pieces(backend, body, &frame, r1, |r, upper| {
+                by_surface.as_ref().is_some_and(|s| s.clear(side, r, upper))
+            });
+            enveloped += proven;
+            pieces.extend(left.into_iter().map(|p| (p, against)));
         }
         profile("  body pieces", t_p);
         for (piece, against) in pieces {
@@ -7017,7 +7116,7 @@ fn free_bodies(
             // clear goes to the certified poses, each piece with its own reach.
             let frame = twist_frame(spec, w);
             let r1 = (spec.dims.d / 2.0).max(1.0) + 0.01;
-            for piece in body_pieces(backend, f_m, &frame, r1) {
+            for piece in body_pieces(backend, f_m, &frame, r1, |_, _| false).0 {
                 let (n, left) = envelope_clear(
                     backend,
                     spec,
@@ -7398,19 +7497,24 @@ pub fn receiver_clear_height(spec: &JointSpec) -> f64 {
     }
 }
 
-/// Split the mover's rest `body` at the receiver feature's clear height (plus the
-/// contact allowance) into `(above, below)` — each `None` when it holds no material
-/// (measured). `None` on any kernel failure (the caller keeps the whole body).
+/// The joint `z` the mover's body is split at: the receiver feature's clear height plus the
+/// contact allowance.
+fn clear_plane(spec: &JointSpec) -> Option<f64> {
+    let h0 = receiver_clear_height(spec) + 2.0 * KERNEL_CONTACT_MM;
+    h0.is_finite().then_some(h0)
+}
+
+/// Split the mover's rest `body` at the receiver feature's clear height ([`clear_plane`]) into
+/// what lies below and above — each `None` when it holds no material (measured) or is not
+/// `wanted`. `None` on any kernel failure (the caller keeps the whole body).
 fn split_at_height(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
     w: &Transform,
     body: crate::geom::Handle,
-) -> Option<(Option<crate::geom::Handle>, Option<crate::geom::Handle>)> {
-    let h0 = receiver_clear_height(spec) + 2.0 * KERNEL_CONTACT_MM;
-    if !h0.is_finite() {
-        return None;
-    }
+    wanted: [bool; 2],
+) -> Option<[Option<crate::geom::Handle>; 2]> {
+    let h0 = clear_plane(spec)?;
     let bb = backend.measure_bbox(body).ok()?;
     let big = reach_from(w.trans, &bb) + h0.abs() + 1.0;
     let half = backend.box3(2.0 * big, 2.0 * big, big).ok()?;
@@ -7418,17 +7522,17 @@ fn split_at_height(
     let half = apply_transform(backend, half, w).ok()?;
     let v = backend.volume(body).ok()?;
     let c = backend.common_volume(body, half).ok()?;
-    let above = if c > 1e-9 {
+    let above = if wanted[1] && c > 1e-9 {
         Some(backend.intersect(body, half).ok()?)
     } else {
         None
     };
-    let below = if v - c > 1e-9 {
+    let below = if wanted[0] && v - c > 1e-9 {
         Some(backend.cut(body, half).ok()?)
     } else {
         None
     };
-    Some((above, below))
+    Some([below, above])
 }
 
 /// [`certify_min`] searched BEST-FIRST (branch and bound): the box with the smallest sound
@@ -8374,10 +8478,10 @@ mod tests {
     }
 
     /// Numbers in `0..1`, the same in every run.
-    struct Sampler(u64);
+    pub(super) struct Sampler(pub(super) u64);
 
     impl Sampler {
-        fn unit(&mut self) -> f64 {
+        pub(super) fn unit(&mut self) -> f64 {
             self.0 = self
                 .0
                 .wrapping_mul(6_364_136_223_846_793_005)
@@ -8385,7 +8489,7 @@ mod tests {
             (self.0 >> 11) as f64 / (1u64 << 53) as f64
         }
 
-        fn within(&mut self, lo: f64, hi: f64) -> f64 {
+        pub(super) fn within(&mut self, lo: f64, hi: f64) -> f64 {
             lo + (hi - lo) * self.unit()
         }
     }
@@ -8485,11 +8589,7 @@ mod tests {
                     min: std::array::from_fn(|k| centre[k] - half[k]),
                     max: std::array::from_fn(|k| centre[k] + half[k]),
                 };
-                let piece = Piece {
-                    h: crate::geom::Handle(0),
-                    r_lo: 0.0,
-                    r_hi: reach_from([0.0; 3], &bb),
-                };
+                let reach = reach_from([0.0; 3], &bb);
                 // Points of the piece (its corners among them), each at a pose of the set (the
                 // extremes among them), in the twist frame.
                 let mut swept = Vec::new();
@@ -8517,7 +8617,7 @@ mod tests {
                     };
                     swept.push(apply(&pose, p));
                 }
-                let sector = SweptSector::of(&spec, &piece, &bb);
+                let sector = SweptSector::of(&spec, [0.0, reach], &bb);
                 let to = [
                     (sector.r_in + sector.r_out) / 2.0,
                     (sector.el_lo + sector.el_hi) / 2.0,
@@ -8525,7 +8625,7 @@ mod tests {
                 ];
                 let path = |q, t| spherical_path(q, to, sector.start, t);
                 check_envelope(&sector, &swept, path, &mut sampler);
-                if let Some(cap) = HalfspaceCap::of(&spec, &piece, &bb) {
+                if let Some(cap) = HalfspaceCap::of(&spec, reach, &bb) {
                     caps += 1;
                     // Out along the direction `n` of the cone that `q` lies furthest along, then
                     // with `n` to the axis: each half-space's part of the ball is convex.
@@ -8563,7 +8663,7 @@ mod tests {
 
     /// A two-part ball joint source: the receiver `a` (socket on a plate) and the
     /// mover `b` (ball hanging from a plate above), `extra` statements before `emit`.
-    fn ball_src(process: &str, args: &str, extra: &str) -> String {
+    pub(super) fn ball_src(process: &str, args: &str, extra: &str) -> String {
         format!(
             "fn main() {{
                 {process}
@@ -8579,7 +8679,7 @@ mod tests {
         )
     }
 
-    fn hinge_src(process: &str, args: &str, extra: &str) -> String {
+    pub(super) fn hinge_src(process: &str, args: &str, extra: &str) -> String {
         format!(
             "fn main() {{
                 {process}
@@ -8596,7 +8696,7 @@ mod tests {
     }
 
     /// The analytic proof of the design's only joint.
-    fn proof_of(src: &str) -> (AnalyticProof, crate::ir::Design) {
+    pub(super) fn proof_of(src: &str) -> (AnalyticProof, crate::ir::Design) {
         let r = crate::pipeline::compile_up_to(src, crate::pipeline::Phase::Eval);
         assert!(!r.has_errors(), "{:?}", r.diagnostics);
         let design = r

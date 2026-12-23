@@ -1401,7 +1401,8 @@ body (or its joint feature) overlaps the other part at some pose of the operatin
 (certified over the WHOLE set: a swept-envelope test, else Lipschitz-bounded kernel
 distances — one certification per piece of the body, searched best-first so a collision is
 found within the pose budget rather than after everything before it). The parts' collision
-meshes can prove an envelope clear; a collision is only ever the kernel's finding. The builder's own
+meshes can prove an envelope clear, and so most of the body without cutting it into pieces; a
+collision is only ever the kernel's finding. The builder's own
 mating pair is decided analytically: the moving part's material above the receiver feature's
 clear height (`j.mover_top` sits `2 × running_clearance` above it — the designed clearance
 between the mover's body and the socket rim / barrel) cannot meet the receiver feature at any
