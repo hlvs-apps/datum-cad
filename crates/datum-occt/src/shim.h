@@ -205,7 +205,7 @@ struct OcctCtx {
   std::size_t memo_keep(std::size_t h);
   std::size_t memo_instance(std::size_t slot);
   // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
-  rust::Vec<std::uint8_t> brep_bytes(std::size_t h);
+  rust::Vec<std::uint8_t> brep_bytes(std::size_t h) const;
   std::size_t brep_load(rust::Slice<const std::uint8_t> bytes);
   // Whether shape `h` holds triangles or polygons, which `brep_bytes` leaves out.
   bool has_mesh(std::size_t h) const;

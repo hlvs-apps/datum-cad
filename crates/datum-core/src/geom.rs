@@ -1914,6 +1914,13 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// [`save_shape`](Self::save_shape) of many shapes, each to its path: the same files,
+    /// written side by side where the backend can. A failure is that of its shape alone.
+    fn save_shapes(&mut self, shapes: &[(Handle, std::path::PathBuf)]) -> Vec<GeometryResult<()>> {
+        let save = |(h, path): &(Handle, std::path::PathBuf)| self.save_shape(*h, path);
+        shapes.iter().map(save).collect()
+    }
+
     /// Read a shape [`save_shape`](Self::save_shape) wrote. The default errors.
     fn load_shape(&mut self, _path: &std::path::Path) -> GeometryResult<Handle> {
         Err(GeometryError::new(

@@ -850,6 +850,35 @@ fn a_shape_that_does_not_mesh_is_an_error() {
     assert!(b.display_mesh(Handle(9999), 0.1).is_err());
 }
 
+// Value: protects=shapes saved side by side are, file by file, those saved one after another, and
+// one that cannot be written leaves the others alone; fails_when=a file gets another shape, or a
+// failure is another shape's or stops the rest; why_new=save_shapes is new;
+// seam=GeometryBackend::save_shapes; no_claim=how much faster it is
+#[test]
+fn shapes_saved_together_are_those_saved_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut b = OcctBackend::new();
+    let mut all: Vec<Handle> = shapes(&mut b).into_iter().map(|(_, h)| h).collect();
+    // The same shape several times, and one that is not there.
+    all.extend(all.clone());
+    all.insert(3, Handle(9999));
+    let to: Vec<_> = (all.iter().enumerate())
+        .map(|(i, h)| (*h, dir.path().join(format!("{i}.shape"))))
+        .collect();
+    let written = b.save_shapes(&to);
+    assert_eq!(written.len(), all.len());
+    let alone = dir.path().join("alone.shape");
+    for (i, ((h, path), written)) in to.iter().zip(&written).enumerate() {
+        assert_eq!(written.is_err(), i == 3, "{i}: {written:?}");
+        if i != 3 {
+            b.save_shape(*h, &alone).expect("saved");
+            let read = |p| std::fs::read(p).expect("read");
+            assert!(read(path) == read(&alone), "{i}");
+        }
+    }
+    assert!(!to[3].1.exists());
+}
+
 /// A saved shape read by another backend has the same faces and edges under the same numbers.
 #[test]
 fn a_saved_shape_keeps_its_ordinals() {

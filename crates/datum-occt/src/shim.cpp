@@ -1357,7 +1357,7 @@ bool exact_brep_read(const std::string& bytes, TopoDS_Shape& shape) {
 
 }  // namespace
 
-rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) {
+rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) const {
   try {
     const std::string bytes = exact_brep_write(at(h));
     // Only an EXACT round trip is ever stored: the bytes must read back to a shape that

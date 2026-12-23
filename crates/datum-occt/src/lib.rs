@@ -9,7 +9,7 @@
 //! arena of shapes and only ever hands Rust a `usize` index, so no kernel pointer
 //! crosses the FFI and OCCT failures arrive as [`Err`], never as a panic or UB.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use datum_core::geom::memo::{step_product_digest, GeomDigest};
 use datum_core::geom::origin::{FaceHistory, OriginStore, OriginTable};
@@ -524,7 +524,7 @@ mod ffi {
         // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
         fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
-        fn brep_bytes(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<u8>>;
+        fn brep_bytes(self: &OcctCtx, h: usize) -> Result<Vec<u8>>;
         fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8]) -> Result<usize>;
         // Whether `h` holds triangles or polygons, which `brep_bytes` leaves out.
         fn has_mesh(self: &OcctCtx, h: usize) -> Result<bool>;
@@ -2427,7 +2427,7 @@ impl OcctBackend {
     /// read back to a shape that writes the same bytes), for comparing two shapes bit for
     /// bit. An error for a shape that does not read back exactly.
     pub fn exact_brep_bytes(&mut self, h: Handle) -> GeometryResult<Vec<u8>> {
-        self.ctx.pin_mut().brep_bytes(h.0).map_err(err)
+        self.ctx.brep_bytes(h.0).map_err(err)
     }
 }
 
@@ -4030,7 +4030,7 @@ impl GeometryBackend for OcctBackend {
         if self.ctx.has_mesh(h.0).unwrap_or(true) {
             return;
         }
-        if let Ok(bytes) = self.ctx.pin_mut().brep_bytes(h.0) {
+        if let Ok(bytes) = self.ctx.brep_bytes(h.0) {
             let origins = self.origins.current(h).map(|table| table.to_bytes());
             let entry = geom_cache::pack_shape(&bytes, &origins.unwrap_or_default());
             self.geom_cache.store(key, &entry);
@@ -4784,11 +4784,11 @@ impl GeometryBackend for OcctBackend {
     /// The exact bytes of the geometry cache (they read back to a shape with the same bytes,
     /// or are refused), sealed with a checksum.
     fn save_shape(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
-        let bytes = geom_cache::seal(&self.exact_brep_bytes(h)?);
-        write_atomically(path, |staged| {
-            std::fs::write(staged, &bytes)
-                .map_err(|e| GeometryError::new(format!("write {}: {e}", path.display())))
-        })
+        viewer::save_shape(&self.ctx, h, path)
+    }
+
+    fn save_shapes(&mut self, shapes: &[(Handle, PathBuf)]) -> Vec<GeometryResult<()>> {
+        viewer::save_shapes(&self.ctx, shapes)
     }
 
     fn load_shape(&mut self, path: &Path) -> GeometryResult<Handle> {

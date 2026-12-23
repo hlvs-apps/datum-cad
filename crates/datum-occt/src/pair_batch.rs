@@ -204,7 +204,7 @@ mod tests {
 
     /// The exact BRep bytes of `h` (the geometry cache's entry format, `Free` flag included).
     fn bytes(b: &mut OcctBackend, h: Handle) -> Vec<u8> {
-        b.ctx.pin_mut().brep_bytes(h.0).expect("exact bytes")
+        b.ctx.brep_bytes(h.0).expect("exact bytes")
     }
 
     /// A batch of separations, each over two fresh BARE solids of its own (the first two
