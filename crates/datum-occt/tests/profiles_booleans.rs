@@ -369,6 +369,57 @@ fn cut_opt_keeps_a_small_cut_in_a_large_block() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
+// Value: protects=`cut` drills a Ø10 mm hole 10 mm deep into a 1 m block, exactly, and still
+// refuses a tool that misses it or only touches it; fails_when=what a cut removes is compared
+// with the size of its base (785 mm³ are less than a millionth of 1 m³: E0468);
+// why_new=only `cut_opt` was held to it; seam=none; no_claim=a base too large for its volume to
+// show the hole (the next test)
+#[test]
+fn cut_keeps_a_small_hole_in_a_large_block_and_still_refuses_a_miss() {
+    let cut = |z: &str| {
+        format!(
+            "return cut(box(1000mm, 1000mm, 1000mm), \
+             move(cylinder(10mm, 10mm, datum_z()), 500mm, 500mm, {z}));"
+        )
+    };
+    let removed = 1.0e9 - volume_of(&cut("990mm"));
+    close(removed, 250.0 * PI, 1e-6, "the hole");
+    for z in ["1000mm", "1990mm"] {
+        let d = lower_err(&cut(z), "E0468");
+        assert!(
+            d.message.contains("does not reach the base"),
+            "{}",
+            d.message
+        );
+    }
+}
+
+// Value: protects=the real kernel's measurements tell a cut from a kernel that hands the base
+// back, on a base of 1 m and on one so large (1 km) that the volumes cannot show the hole;
+// fails_when=the difference of two volumes is read where it is round-off, or the tool's overlap
+// with a cut it made is not measured as nothing; why_new=a decision of its own for a base of any
+// size; seam=the base itself given as the result; no_claim=-
+#[test]
+fn a_kernel_that_hands_a_large_base_back_is_told_from_a_cut() {
+    use datum_core::geom::{cut_effect, CutEffect};
+    for size in [1.0e3, 1.0e6] {
+        let mut b = OcctBackend::new();
+        let base = b.box3(size, size, size).expect("base");
+        let tool = b.cylinder(10.0, 10.0).expect("tool");
+        let mut at = |z: f64| b.translate(tool, size / 2.0, size / 2.0, z).expect("move");
+        let (hits, misses) = (at(size - 10.0), at(size + 10.0));
+        let cut = b.cut(base, hits).expect("cut");
+        let missed = b.cut(base, misses).expect("cut");
+        for (tool, result, want) in [
+            (hits, cut, CutEffect::Removed),
+            (hits, base, CutEffect::Ignored),
+            (misses, missed, CutEffect::Missed),
+        ] {
+            assert_eq!(cut_effect(&mut b, base, tool, result), want, "{size} mm");
+        }
+    }
+}
+
 #[test]
 fn cut_opt_that_swallows_the_base_is_still_e0467() {
     let d = lower_err(

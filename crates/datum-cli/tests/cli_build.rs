@@ -3834,3 +3834,59 @@ fn check_and_build_reject_a_degenerate_cylinder_and_bore_alike() {
         let _ = std::fs::remove_file(&src);
     }
 }
+
+// Value: protects=a Ø10 mm hole in a 1 m block is built and written with its own volume, by `cut`
+// as by `cut_opt`, and a tool beside the block is the hard E0468 for `cut` and W0491 for
+// `cut_opt`; fails_when=the hole is refused as nothing, or a miss passes; why_new=`cut` refused
+// it with E0468; seam=the binary; no_claim=-
+#[test]
+fn a_small_hole_in_a_one_metre_block_is_cut() {
+    let src = unique_tmp("large_block", "datum");
+    let out = unique_tmp("large_block", "step");
+    let datum = |args: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(args)
+            .output()
+            .expect("run datum");
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).into_owned(),
+            String::from_utf8_lossy(&run.stderr).into_owned(),
+        )
+    };
+    for builder in ["cut", "cut_opt"] {
+        let build = |z: &str| {
+            std::fs::write(
+                &src,
+                format!(
+                    "fn main() {{\n    process fdm;\n    let a = box(1000mm, 1000mm, 1000mm);\n    \
+                     let t = move(cylinder(10mm, 10mm, datum_z()), 500mm, 500mm, {z});\n    \
+                     emit {builder}(a, t);\n}}\n"
+                ),
+            )
+            .unwrap();
+            datum(&["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        };
+        let (code, _, stderr) = build("990mm");
+        assert_eq!(code, Some(0), "{builder}: {stderr}");
+        assert_eq!(stderr, "", "{builder}: no warning");
+        let (code, stdout, stderr) = datum(&["inspect", out.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stderr}");
+        // 1000³ − π·5²·10 mm³.
+        assert!(stdout.contains("volume 999999214.6018 mm³"), "{stdout}");
+        std::fs::remove_file(&out).unwrap();
+
+        let (code, _, stderr) = build("1990mm");
+        let (want, says) = if builder == "cut" {
+            (Some(1), "E0468")
+        } else {
+            (Some(0), "W0491")
+        };
+        assert_eq!(code, want, "{builder}: {stderr}");
+        assert!(stderr.contains(says), "{builder}: {stderr}");
+        assert!(stderr.contains(":5:10"), "at the call: {stderr}");
+        assert_eq!(out.exists(), builder == "cut_opt");
+        let _ = std::fs::remove_file(&out);
+    }
+    let _ = std::fs::remove_file(&src);
+}

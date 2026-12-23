@@ -3600,7 +3600,7 @@ disambiguation.
 | E0461 | — | `insertion_channel`'s **base is not a box** (or the entry face is not an axis-aligned box face) — the v1 insertion axis is derived from a box face's outward normal only |
 | E0462 | — | `insertion_channel` **breaches the far wall** of the base (the seat depth ≥ the body extent along the entry normal) without `insertion_channel_through` |
 | E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
-| E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
+| E0468 | — | `cut removed no material` — the tool **misses** the base, or the kernel handed the base back unchanged (measured with the real kernel); also a cut whose effect cannot be measured |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
 | E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, `atan2(0mm, 0mm)` (a zero vector has no direction), or `asin(x)`/`acos(x)` with `x` outside `[-1, 1]` — never a silent `inf`/`NaN` |
@@ -3915,18 +3915,22 @@ disambiguation.
   that **misses** the `base` entirely — a no-op cut — is the hard error `E0468`, not `E0467`.)
   This guard needs a real kernel to measure, so it fires under the default `occt` build, not the stub.
 - **`E0468` (geom): cut removed NO material (no-op cut).** A `cut(base, tool)` that leaves the `base`
-  (within tolerance) unchanged — the result has the same volume as the base. `lower_cut` MEASURES it with
-  the real kernel and **rejects** it (a hard error, the no-silent-failures invariant), rather than reporting
-  success on a cut that did nothing. The dominant cause is an operand OCCT's boolean engine **silently
-  no-ops** on: a **compound** — a `union` of *disjoint* solids, or a *pattern* (`linear_pattern` /
-  `circular_pattern`), neither of which is a single solid. The other cause is a `tool` that simply **misses**
-  the `base` (a mis-`move`d/`rotate`d cutter). **Fix:** build the body so the pieces *overlap* into one
-  welded solid before cutting (use `fuse` to weld overlapping solids into one cuttable body — `union` stays a
-  separable compound), or cut one solid
-  at a time; or `move`/`rotate` the tool so it actually overlaps the material you mean to remove. (A `tool`
-  that fully **contains** the base — an empty result — is `E0467`, not this.) This guard needs a real kernel
-  to measure, so it fires under the default `occt` build, not the stub. An operand whose solids overlap *each
-  other* is `E0417`.
+  unchanged is a hard error (the no-silent-failures invariant), never a success on a cut that did
+  nothing. It is MEASURED with the real kernel: the volume of the base before and after, and, where the
+  difference is less than a millionth of the base, the volume that tool and base share. So a small hole in
+  a large base is cut (Ø10 mm, 10 mm deep, in a 1 m block), however little of the base it is. The message
+  names the cause:
+  - `the tool does not reach the base`: they share no volume; touching is not enough. **Fix:** `move` /
+    `rotate` the tool so that it overlaps the material you mean to remove, or use `cut_opt` where a miss is
+    fine.
+  - `the tool overlaps the base: the kernel handed the base back unchanged`. **Fix:** weld an operand that is
+    a group of solids (a `union`, a pattern) into one with `fuse` first, or cut one solid at a time.
+  - `whether the tool reaches the base cannot be told`: the kernel could not measure one of these volumes.
+    **Fix:** change how the two solids meet, or cut in simpler steps.
+
+  A `tool` that fully **contains** the base (an empty result) is `E0467`, not this. This guard needs a real
+  kernel to measure, so it fires under the default `occt` build, not the stub. An operand whose solids
+  overlap *each other* is `E0417`.
 - **`E0469` (check / geom): degenerate cone.** A `cone(base_diameter, top_diameter, height, axis)` whose dimensions
   cannot build a valid frustum. `lower_cone` rejects, before any geometry is built (the no-silent-failures
   invariant), any of: a non-positive `height`; a **negative** diameter; **both** diameters zero (a
