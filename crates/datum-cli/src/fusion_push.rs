@@ -2307,9 +2307,20 @@ const SKETCH_JS: &str = "function datumVisibleSketches(d: any): number { let n =
      d.allComponents.item(i).sketches; for (let j = 0; j < sk.count; j++) { const s: any = \
      sk.item(j); if (s.isLightBulbOn) { s.isLightBulbOn = false; n++; } } } return n; }";
 
-/// What a scan reads of an open design `d` (JavaScript): its datum attributes, its signature
-/// now, its build marks and visible sketches; and whether document `doc` uses an older version
-/// of one it references. A save records the same row ([`scan_cache`]).
+/// Whether part design `d` lost its link to the parameters document (JavaScript, FUSION.md
+/// §13.7): its derive feature says `reference not found`, right after opening already. A whole
+/// link reads `InternalValidationError : doc` until an update loads the document (measured
+/// 2026-12-23 in the cloud, 2026-12-22 in a desktop Fusion).
+const LOST_JS: &str = "function datumLost(d: any): boolean { const D = \
+     adsk.fusion.DeriveFeature.classType(); for (let i = 0; i < d.timeline.count; i++) { const e: \
+     any = d.timeline.item(i).entity; if (e && e.objectType === D) try { void e.documentReference; \
+     } catch (err) { if (String(err).indexOf('reference not found') >= 0) return true; } } return \
+     false; } ";
+
+/// What a scan reads of an open design `d` (JavaScript, with [`LOST_JS`]): its datum
+/// attributes, its signature now, its build marks and visible sketches, whether its link to the
+/// parameters is lost; and whether document `doc` uses an older version of one it references.
+/// A save records the same row ([`scan_cache`]).
 const ROW_JS: &str = "function datumRow(d: any, sig?: string): any { const g = (n: string) => { const a = d ? \
      d.attributes.itemByName('datum', n) : null; return a ? a.value : null; }; const row: any = { \
      key: g('key'), fp: g('fp'), structure: g('structure'), sig: g('sig'), parts: g('parts'), \
@@ -2318,7 +2329,8 @@ const ROW_JS: &str = "function datumRow(d: any, sig?: string): any { const g = (
      (Array.isArray(marks) && marks.length && marks.every((m: any, i: number) => Array.isArray(m) \
      && m[0] === i && typeof m[1] === 'string' && Number.isInteger(m[2]))) { row.groups = \
      marks.length; row.first = marks[0][1]; } } catch (e) { /* no usable marks */ } row.vis = d ? \
-     datumVisibleSketches(d) : 0; if (d && row.sig) row.sig_now = sig || datumSig(d, row); return row; } \
+     datumVisibleSketches(d) : 0; if (d && row.sig) { row.sig_now = sig || datumSig(d, row); row.lost = \
+     datumLost(d); } return row; } \
      function datumOutdated(doc: any): boolean { try { for (let i = 0; i < \
      doc.documentReferences.count; i++) if (doc.documentReferences.item(i).isOutOfDate) return \
      true; } catch (e) { /* open as another document's reference: none of its own read */ } return \
@@ -2681,7 +2693,7 @@ fn read_found(
             ids.push(item);
         }
         let code = format!(
-            "{SIG_JS}\n{SKETCH_JS}\n{ROW_JS}\n{REVISION_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const IDS: \
+            "{SIG_JS}\n{SKETCH_JS}\n{LOST_JS}{ROW_JS}\n{REVISION_JS}\nfunction run() {{ const app = adsk.core.Application.get(); const IDS: \
              string[][] = [{ids}]; const t0 = Date.now(); const rows: any[] = []; \
              const revision = (x: any): string => datumRevision(app, x); \
              for (const [id, known] of \
@@ -2777,6 +2789,7 @@ fn read_row(f: &mut crate::fusion_sync::Found, row: &Value) {
     f.stale = flag("stale");
     f.visible_sketches = row.get("vis").and_then(Value::as_u64).unwrap_or(0);
     f.outdated = flag("outdated");
+    f.lost = flag("lost");
 }
 
 /// Open document `id` (visible, active). In the user's own Fusion a copy already open with
@@ -2916,7 +2929,7 @@ fn stamp_js(
         .map(|(k, v)| format!("set({}, {}); ", js_str(k), opt(v.as_deref())))
         .collect();
     format!(
-        "{SIG_JS}\n{SKETCH_JS}\n{ROW_JS}\n{WORK_FN}{ours}function run() {{ const app = \
+        "{SIG_JS}\n{SKETCH_JS}\n{LOST_JS}{ROW_JS}\n{WORK_FN}{ours}function run() {{ const app = \
          adsk.core.Application.get(); const doc = app.activeDocument; const d: any = \
          doc.products.itemByProductType('DesignProductType'); if (!d) throw new Error('the active \
          document is no design'); datumWork(doc); const set = (k: string, v: any) => {{ if (v === \
@@ -3073,23 +3086,19 @@ fn edit_part(
     use datum_param::targets::fusion::sync::{DOC_ID_MARK, SCRATCH_MARK};
     let token = format!("scratch {id}");
     close_scratch(c, &token)?;
-    if c.mcp.desktop {
-        // The part is opened BEFORE the parameters document, which the scratch build then keeps
-        // open: opened after it, a part saved for the first time since its build loses its link
-        // to it without a word (measured 2026-12-22, FUSION.md §13.7).
-        let held: Vec<String> = c.params_open.take().into_iter().collect();
-        close_marked(c, "parameters", &held)?;
-        close_by_id(c, id)?;
-        let r = c.small("could not open the part", &open_part_js(id))?;
-        if lost_link(c, &r) {
-            return Ok(None);
-        }
+    // The part is opened BEFORE the parameters document, which the scratch build then keeps
+    // open: opened after it, a part saved for the first time since its build loses its link
+    // to it without a word (measured in a desktop Fusion and in the cloud, FUSION.md §13.7).
+    let held: Vec<String> = c.params_open.take().into_iter().collect();
+    close_marked(c, "parameters", &held)?;
+    close_by_id(c, id)?;
+    let r = c.small("could not open the part", &open_part_js(id))?;
+    if lost_link(&r) {
+        return Ok(None);
     }
     if let Some(pid) = params {
-        if c.params_open.is_none() {
-            open_by_id(c, pid)?;
-            c.params_open = Some(pid.clone());
-        }
+        open_by_id(c, pid)?;
+        c.params_open = Some(pid.clone());
     }
     c.run(Ours::New, order, &[], "")?;
     c.small(
@@ -3105,9 +3114,6 @@ fn edit_part(
     // A part reads a derived value only from the saved version of a CLOSED source (§13.6).
     if let Some(pid) = c.params_open.take() {
         close_marked(c, "parameters", &[pid])?;
-    }
-    if !c.mcp.desktop {
-        close_by_id(c, id)?;
     }
     let r = run_scripts(
         &mut c.mcp,
@@ -3209,7 +3215,7 @@ fn resume_part(
     }
     close_by_id(c, id)?;
     let r = c.small("could not read the part's build marks", &open_part_js(id))?;
-    if lost_link(c, &r) {
+    if lost_link(&r) {
         return Ok(None);
     }
     let marks: Vec<(u64, String, u64)> = r
@@ -3280,9 +3286,9 @@ fn resume_part(
 }
 
 /// Whether [`open_part_js`]'s reply `r` says that the part lost its link to the parameters
-/// document (read only of a desktop Fusion, where that was measured).
-fn lost_link(c: &Conn, r: &Value) -> bool {
-    let lost = c.mcp.desktop && r["lost"].as_bool() == Some(true);
+/// document.
+fn lost_link(r: &Value) -> bool {
+    let lost = r["lost"].as_bool() == Some(true);
     if lost {
         println!("  its link to the parameters document is lost — rebuilt with a new one");
     }
@@ -3332,22 +3338,19 @@ fn close_scratch(c: &mut Conn, token: &str) -> Result<(), PushError> {
     Ok(())
 }
 
-/// Document `id` of a part whose timeline is kept (the first script of [`resume_part`], and of
-/// [`edit_part`] with a desktop Fusion) opened, its references brought up to date, marked as
-/// datum's work (`sync::WORK_FN`: the next call changes it), its build marks read. `lost`: its
-/// link to the parameters document is gone (FUSION.md §13.7); only a rebuild makes a new one.
+/// Document `id` of a part whose timeline is kept (the first script of [`resume_part`] and of
+/// [`edit_part`]) opened, its references brought up to date, marked as datum's work
+/// (`sync::WORK_FN`: the next call changes it), its build marks read. `lost`: its link to the
+/// parameters document is gone (FUSION.md §13.7); only a rebuild makes a new one.
 fn open_part_js(id: &str) -> String {
     format!(
-        "{WORK_FN}function run() {{ const app = adsk.core.Application.get(); const file = \
+        "{WORK_FN}{LOST_JS}function run() {{ const app = adsk.core.Application.get(); const file = \
          app.data.findFileById({id}); if (!file) throw new Error('no document ' + {id}); const doc \
          = app.documents.open(file, true); if (!doc) throw new Error('cannot open ' + file.name); \
          doc.activate(); datumWork(doc); doc.updateAllReferences(); datumWork(app.activeDocument); \
          const d: any = app.activeDocument.products.itemByProductType('DesignProductType'); const a \
-         = d.attributes.itemByName('datum', 'marks'); let lost = false; for (let i = 0; i < \
-         d.timeline.count; i++) {{ const e: any = d.timeline.item(i).entity; if (e && e.objectType \
-         === adsk.fusion.DeriveFeature.classType()) try {{ void e.documentReference; }} catch (err) \
-         {{ if (String(err).indexOf('reference not found') >= 0) lost = true; }} }} adsk.result = \
-         JSON.stringify({{ ok: true, lost, marks: a ? JSON.parse(a.value) : [] }}); }} run();",
+         = d.attributes.itemByName('datum', 'marks'); adsk.result = JSON.stringify({{ ok: true, \
+         lost: datumLost(d), marks: a ? JSON.parse(a.value) : [] }}); }} run();",
         id = js_str(id)
     )
 }
@@ -4506,7 +4509,7 @@ fn incremental(
             // is closed (a derive made later reuses the reference — an old version's values),
             // then the parameters document opened for the build's derive.
             // (a part that keeps its derive must not be opened beside it, see `edit_part`)
-            let beside = c.params_open.is_some() || (c.mcp.desktop && resume.is_some());
+            let beside = c.params_open.is_some() || resume.is_some();
             if existing.is_some() && beside {
                 let held: Vec<String> = c.params_open.take().into_iter().collect();
                 close_marked(c, "parameters", &held)?;
@@ -5407,10 +5410,34 @@ mod tests {
         assert!(at("adsk.fusion.DeriveFeature.classType()") < at("function datumRefs("));
     }
 
-    // Value: protects=an edit in place in the user's own Fusion opens the part before the
-    // parameters document (after it, the part loses its link to it when it is saved, measured
-    // 2026-12-22), and a part whose link is lost is rebuilt instead; seam=the order of the
-    // scripts sent; no_claim=Fusion.
+    // Value: protects=a scan sees that a part lost its link to the parameters document, so the
+    // plan rebuilds it (`fusion_sync`); seam=the script sent and its reply; no_claim=Fusion.
+    #[test]
+    fn a_scan_tells_a_part_that_lost_its_link() {
+        let file = |id: &str| json!([id, id, 2, "f3d", "", "v2"]);
+        let row = |id: &str, lost: bool| json!({ "id": id, "key": "k", "lost": lost });
+        let (url, t) = desktop::tests::cloud(vec![
+            json!({ "ok": true, "app": "2707", "open": [], "files": [file("urn:a"), file("urn:b")] }),
+            json!({ "ok": true }),
+            json!({ "ok": true, "rows": [row("urn:a", true), row("urn:b", false)] }),
+        ]);
+        let mut c = offline();
+        c.mcp = Mcp::open(false, url, String::new())
+            .map_err(|e| e.0)
+            .unwrap();
+        let found = super::scan(&mut c, "urn:folder").map_err(|e| e.0).unwrap();
+        let lost: Vec<bool> = found.iter().map(|f| f.lost).collect();
+        assert_eq!(lost, [true, false]);
+        let seen = t.join().unwrap();
+        for part in ["function datumLost(", "row.lost = datumLost(d)"] {
+            assert!(seen[4].contains(part), "{part}: {}", seen[4]);
+        }
+    }
+
+    // Value: protects=an edit in place opens the part before the parameters document, in the
+    // cloud as in the user's own Fusion (after it, the part loses its link to it when it is
+    // saved, measured 2026-12-22 and 2026-12-23), and a part whose link is lost is rebuilt
+    // instead; seam=the order of the scripts sent; no_claim=Fusion.
     #[test]
     fn an_edit_in_place_opens_the_part_before_the_parameters() {
         let dir = tempfile::tempdir().unwrap();
@@ -5424,29 +5451,35 @@ mod tests {
             format!("scratch(); {}", super::new_doc_js(false, "")),
         )];
         let edit = file("edit.ts", "edit();".into());
-        for lost in [false, true] {
+        for (local, lost) in [(true, false), (true, true), (false, false), (false, true)] {
             let mut replies = vec![json!({ "ok": true }); if lost { 4 } else { 11 }];
             replies[3]["lost"] = lost.into();
-            let (url, t) = desktop::tests::fusion(replies);
+            // (how many requests a session starts with)
+            let (first, (url, t)) = match local {
+                true => (3, desktop::tests::fusion(replies)),
+                false => (2, desktop::tests::cloud(replies)),
+            };
             let mut c = offline();
-            c.mcp = Mcp::open(true, url, String::new())
+            c.mcp = Mcp::open(local, url, String::new())
                 .map_err(|e| e.0)
                 .unwrap();
             c.params_open = Some("urn:params".into());
             let params = Some("urn:params".to_string());
             let r = super::edit_part(&mut c, "urn:part", &build, &edit, &params);
             assert_eq!(r.map_err(|e| e.0).unwrap().is_none(), lost);
-            let seen = t.join().unwrap();
+            // (the server waits for every call: fewer than expected fail below, not hang)
+            while c.small("", "end();").is_ok() {}
+            let seen = t.join().unwrap().split_off(first);
             let at = |s: &str| seen.iter().position(|q| q.contains(s));
             let opened = seen
                 .iter()
                 .position(|q| q.contains("urn:part") && q.contains("updateAllReferences()"));
-            assert_eq!(opened, Some(6));
-            assert!(seen[4].contains("shut") && seen[4].contains("parameters"));
-            assert_eq!(at("scratch();"), (!lost).then_some(8));
-            assert_eq!(at("edit();"), (!lost).then_some(11));
+            assert_eq!(opened, Some(3), "local {local}, lost {lost}");
+            assert!(seen[1].contains("shut") && seen[1].contains("parameters"));
+            assert_eq!(at("scratch();"), (!lost).then_some(5));
+            assert_eq!(at("edit();"), (!lost).then_some(8));
             if !lost {
-                assert!(seen[7].contains("urn:params") && seen[7].contains("documents.open("));
+                assert!(seen[4].contains("urn:params") && seen[4].contains("documents.open("));
             }
         }
     }

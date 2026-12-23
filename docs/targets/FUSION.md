@@ -1073,16 +1073,32 @@ The generated scripts are the same. What differs, measured with Fusion 2707.1.38
   derived parameters, but its derive feature says `reference not found` from then on: no update
   reaches it any more, and Fusion says nothing (measured with a part of three boxes, eight
   orders of opening, building and saving). The part opened FIRST keeps the link, also when the
-  parameters document is opened after it. So an edit in place (§14.3), whose scratch build holds
-  the parameters document open, opens the part before it; a resumed rebuild closes the
-  parameters document first; and a part whose link is lost already is rebuilt, which derives
-  anew. Right after opening, `documentReferences` is empty also for a part whose link is whole.
+  parameters document is opened after it. The cloud does the same (measured 2026-12-23, below).
+  So with both an edit in place (§14.3), whose scratch build holds the parameters document open,
+  opens the part before it; a resumed rebuild closes the parameters document first; and the scan
+  of a push (§14.2) finds a part whose link is lost already and rebuilds it whole, which derives
+  anew. Right after opening, `documentReferences` is empty also for a part whose link is whole,
+  and `documentReference` of its derive feature says `InternalValidationError : doc`; only
+  `reference not found` is a lost link.
 - A German Fusion spells a number with an exponent `-2.35E-10 mm` while the document is open and
   `-2,35E-10 mm` after it was closed and opened again. The signature that tells whether somebody
   edited a document (§14.1) reads both as the same.
 - A part whose save went through but whose reply was lost is found in its folder, not made a
   second time. The parameter checks wait for the upload of what a step saved before the next one
   reads it, and every step closes what it opens in a call of its own first.
+
+**The lost link in the cloud**, measured 2026-12-23 (cloud `Latest`, a design of two parts and one
+parameter `s` = 30 mm; read in a call of its own after opening the saved part, then `s` set to
+36 mm in the parameters document, saved, and the part's references updated):
+
+| the part | `documentReference` of its derive | after `s` = 36 mm |
+| --- | --- | --- |
+| as built, never saved again | `InternalValidationError : doc` | follows (36 mm, 6480 → 7680 mm³) |
+| edited in place, the parameters document opened first (the order of v0.39.0.0) | `reference not found` | stays (30 mm, 6560 mm³), also after `updateAllReferences()` |
+| edited in place, the part opened first | `InternalValidationError : doc` | follows (36 mm, 6560 → 7760 mm³) |
+| edited in place twice, then a resumed rebuild | `InternalValidationError : doc` after each | follows (36 mm, 6512 → 7712 mm³) |
+| resumed right after its build, after another part's whole rebuild | `InternalValidationError : doc` | follows (36 mm, 2816 → 3392 mm³) |
+| lost, then pushed again with nothing changed | `InternalValidationError : doc` | follows (36 mm, 6560 → 7760 mm³) |
 
 **What a change costs.** Every call that changes a design takes longer the larger the design
 is: a dimension 5–9 ms in an empty document, 65–100 ms at 240 timeline items (rolled-back ones
@@ -1212,6 +1228,7 @@ keeps):
 | the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
 | a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every frozen body's `frozen` stamp the export's, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved, named at the end) |
 | a part, `structure` differs (its geometry changed) — or stamped by an older datum (another recipe, §14.1: not compared), `fp` not | `rebuild` | the SAME document, a NEW VERSION, in the first of these that follows (§14.3): EDITED in place (the same timeline structure: the new values set), else RESUMED (the timeline kept up to the first group of the build that changed), else rebuilt whole |
+| a part whose link to the parameters document is lost (§13.7), whatever else is equal | `rebuild` | rebuilt whole (§14.3, 3.), the only way to a new link: no edit in place, no resumed rebuild, no waiting for a value that never comes. `--dry-run` names it (`its link to the parameters document is lost`). A joint outside datum on a raw face of it breaks, one on a `datum:<name>` joint origin stays (§14.4) |
 | the parameters document, `fp` differs | `update` | every free parameter — found by its `datum` / `name` attribute, else an older export's `datum: <name>` comment — set to its value and its COMMENT (§3.4) and stamped with the attribute (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |
 | the assembly, `fp` and `parts` equal, no reference out of date | `unchanged` | untouched |
 | the assembly, `structure` equal | `update` | references to the latest versions one by one, recomputed, its CHECK and MOTION scripts run on it (every occurrence at datum's pose), saved; a check that fails → `rebuild` (a rebuild whose check fails: `E0926`) |
@@ -1245,8 +1262,9 @@ A clean scan stores one metadata record per file under
 require an explicit directory to enable reuse. A hit requires the same file ID,
 name, version number, Fusion version and cloud version ID, the file closed and at
 its latest version, and every document it uses listed in the folder at the version
-it uses (read from the saved file where the open document lists none, §13.7). A changed version, an unreadable record, a visible sketch or a signature
-mismatch requires a fresh scan. An assembly's record is kept only when datum itself
+it uses (read from the saved file where the open document lists none, §13.7). A changed version, an unreadable record, a visible sketch, a signature
+mismatch, a lost link or a record that does not say whether the link is lost (a datum before that
+check wrote it) requires a fresh scan. An assembly's record is kept only when datum itself
 saved it; one that a scan read is walked again. The cache holds no geometry or login
 data. The unsaved-change check always reads the open documents, and the final check
 asks Fusion itself: about every document when the push saved one in its final step,
@@ -1275,7 +1293,8 @@ wipes the timeline makes every face new, even one datum did not change). `fusion
 this order:
 
 **1. EDIT in place** (`<part>.edit.ts`, `sync::part_edit_script`; `edited in place`): the part's
-scripts build it afresh in a SCRATCH document (stamped `datum` / `scratch`, never saved); then —
+scripts build it afresh in a SCRATCH document (stamped `datum` / `scratch`, never saved), the part
+itself opened before the parameters document (else it loses its link to it, §13.7); then —
 the parameters document closed — the edit script compares the two timelines up to the `datum Z
 up` move: the same kinds of items, sketches with the same numbers of points, curves,
 constraints, dimensions and profiles, features with the same bodies and dimensions (by owner

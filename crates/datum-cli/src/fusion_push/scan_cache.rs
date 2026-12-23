@@ -103,6 +103,7 @@ fn eligible(f: &Found, row: &Value) -> bool {
         && row["sig"] == row["sig_now"]
         && row["stale"] == false
         && row["outdated"] == false
+        && row["lost"] == false
         && row["vis"] == 0
 }
 
@@ -122,7 +123,7 @@ mod tests {
             ..Found::default()
         };
         let row = json!({"id":"id","name":"plate","key":"part:plate","version":3,"revision":"v3",
-            "sig":"2:abc","sig_now":"2:abc","vis":0,"stale":false,"outdated":false});
+            "sig":"2:abc","sig_now":"2:abc","vis":0,"stale":false,"outdated":false,"lost":false});
         cache.store(&f, &row).unwrap();
         assert_eq!(cache.load(&f), Some(row.clone()));
         for (k, v) in [
@@ -131,6 +132,9 @@ mod tests {
             ("parts", json!("parts")),
             ("outdated", json!(true)),
             ("stale", json!(true)),
+            ("lost", json!(true)),
+            // (a record of a datum that did not look for it)
+            ("lost", Value::Null),
             ("vis", json!(1)),
         ] {
             let mut r = row.clone();
@@ -149,7 +153,7 @@ mod tests {
         use crate::fusion_push::desktop::Saved;
         let d = tempfile::tempdir().unwrap();
         let cache = Cache(Some(d.path().to_owned()));
-        let row = json!({"key":"part:plate","sig":"2:abc","sig_now":"2:abc","vis":0,"outdated":false,"refs":[]});
+        let row = json!({"key":"part:plate","sig":"2:abc","sig_now":"2:abc","vis":0,"outdated":false,"lost":false,"refs":[]});
         let f = Found {
             name: "plate".into(),
             id: "id".into(),
@@ -174,7 +178,7 @@ mod tests {
 
         // an assembly: as datum saved it, never as a scan read it or with an old reference
         let mut asm = json!({"key":"assembly","parts":"h","sig":"2:abc","sig_now":"2:abc","vis":0,
-            "outdated":false,"stale":false,"refs":[],"id":"id","name":"plate","version":3,"revision":"v4"});
+            "outdated":false,"stale":false,"lost":false,"refs":[],"id":"id","name":"plate","version":3,"revision":"v4"});
         cache.store(&f, &asm).unwrap();
         assert_eq!(cache.load(&f).unwrap()["revision"], "v3");
         cache.store_saved(&saved("v4", true), asm.clone());
