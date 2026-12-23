@@ -4131,6 +4131,7 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   against the cover and raises the screw head one washer thickness along the bolt axis.
   At a located bolt the washer seats on the highest cover material under its annular
   footprint. A footprint with no bearing material fails assembled STEP export (`E0504`).
+  A screw without a washer bears on the highest cover material under its own head.
   Both appear in the assembly export and BOM. The BOM counts each installed screw and washer
   even if several bolts reuse a catalog binding. Assembly measures each washer's overlap with
   every assembly member and with the screws and washers at other bolt stations, using the
