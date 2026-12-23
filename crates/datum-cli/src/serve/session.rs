@@ -26,7 +26,8 @@ use tokio::task::JoinHandle;
 use super::build::{self, Finished, Outcome};
 use super::child::Spawner;
 use super::handle::{
-    Answered, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus, Shown, Unread,
+    Answered, ApartRequest, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus,
+    Shown, Unread,
 };
 use super::http::HttpServer;
 use super::layout::{self, Wanted};
@@ -788,6 +789,10 @@ impl Session {
         let Some(shows) = self.shows.take() else {
             return;
         };
+        // A step is one of this build, the rest of the layout is for every one.
+        if let Some(wanted) = &mut self.layout {
+            (wanted.request.apart).take_if(|apart| matches!(apart, ApartRequest::Step { .. }));
+        }
         let counts = shows.counts();
         self.kept.insert(shows.generation, (shows.dir, counts));
         self.forget();
