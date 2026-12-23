@@ -523,6 +523,18 @@ fn a_search_without_an_answer_says_why() {
     }
 }
 
+/// `datum configure` has no such option.
+#[test]
+fn without_an_agent_nobody_is_told_of_the_option_for_more_time() {
+    let mut server = FakeServer::with(machine(12));
+    server.agent = AgentLink::Absent;
+    let mut rig = Rig::new(server);
+    rig.click("Explode");
+    rig.answer(Err(QueryError::TimeLimit { seconds: 300.0 }));
+    rig.must_say("Not checked: it took longer than 300 s.");
+    assert!(!rig.says("--build-timeout"));
+}
+
 /// An answer for another scene would move parts anywhere.
 #[test]
 fn an_answer_that_does_not_fit_the_scene_is_none() {
@@ -532,6 +544,20 @@ fn an_answer_that_does_not_fit_the_scene_is_none() {
     other.nodes += 1;
     rig.answer(Ok(other));
     rig.must_say("Not checked: the server answered something else");
+}
+
+/// A part whose way in is no straight line leaves some other way, and that is nobody's proof.
+#[test]
+fn a_part_that_does_not_go_in_like_this_is_said() {
+    let mut rig = Rig::mounted();
+    rig.click("Explode");
+    let mut order = order(&rig.scene());
+    order.assemblies[0].ways[3].checked = false;
+    rig.answer(Ok(order));
+    rig.must_say("Not proven: not every part goes in this way");
+    // Of the groups that is another matter.
+    rig.click("Groups");
+    rig.must_say("Not proven: not every group goes in as one");
 }
 
 #[test]
@@ -784,17 +810,15 @@ fn an_explosion_outlives_a_rebuild_and_asks_for_the_new_one() {
     assert_eq!(rig.asked().1, 14);
 }
 
-/// Several assemblies: each has its own steps, and while one is mounted the other is away.
-#[test]
-fn one_of_several_assemblies_is_chosen() {
-    let mut scene = machine(12);
-    let mut b = Build { scene };
+/// The machine, and beside it a foot with a pin that does not go in.
+fn two_machines() -> (Scene, Mountings) {
+    let mut b = Build { scene: machine(12) };
     let two = b.node(None, NodeRole::Group, "kopf_assembly", "assembly");
     let foot = b.node(Some(two), NodeRole::Part, "2200_foot", "box");
     b.cuboid(foot, [200.0, 0.0, 0.0], [220.0, 20.0, 5.0]);
     let pin = b.node(Some(two), NodeRole::Part, "2201_pin", "box");
     b.cuboid(pin, [205.0, 5.0, 5.0], [215.0, 15.0, 30.0]);
-    scene = b.scene;
+    let mut scene = b.scene;
     scene.assemblies.push(Assembly {
         node: two,
         ways: vec![
@@ -820,6 +844,13 @@ fn one_of_several_assemblies_is_chosen() {
         }),
         ..Mounting::default()
     });
+    (scene, known)
+}
+
+/// Several assemblies: each has its own steps, and while one is mounted the other is away.
+#[test]
+fn one_of_several_assemblies_is_chosen() {
+    let (scene, known) = two_machines();
     let mut rig = Rig::new(FakeServer::with(scene));
     rig.click("Mounting");
     rig.answer(Ok(known));
@@ -836,6 +867,39 @@ fn one_of_several_assemblies_is_chosen() {
     // One of them without an order is enough to say so.
     rig.click("Explode");
     rig.must_say("Not proven: no mounting order found");
+}
+
+/// What was chosen in one design says nothing about the next, which may not even have it.
+#[test]
+fn another_design_begins_with_its_first_assembly_and_with_parts() {
+    let (scene, known) = two_machines();
+    let mut rig = Rig::new(FakeServer::with(scene));
+    rig.click("Explode");
+    rig.click("Groups");
+    rig.click("Mounting");
+    rig.answer(Ok(known));
+    rig.click("kopf_assembly (1) ▾");
+    rig.click("kopf_assembly (2)");
+
+    let mut other = machine(13);
+    other.title = "other.datum".into();
+    other.assemblies[0].groups.clear();
+    rig.server.get().open("other.datum");
+    rig.settle();
+    rig.server.get().rebuilt(other);
+    rig.settle();
+    rig.click("Mounting");
+    rig.found();
+    rig.must_say("4 steps. Press play, or choose one.");
+    rig.click("Explode");
+    assert!(!rig.says("Groups"));
+    let all = rig.up("2101_kopf");
+    rig.slide(0.5);
+    let half = rig.up("2101_kopf");
+    assert!(
+        half < 0.6 * all,
+        "all of the slider counts: {half} of {all}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,6 +1144,22 @@ fn the_agent_shows_a_step() {
     rig.server.get().say(layout(3, 40));
     rig.settle();
     rig.must_say("Step 3 of 4");
+    // A new build has other steps: the server says it again, and nothing is shown of it.
+    rig.server.get().rebuilt(machine(13));
+    let again = Layout {
+        generation: 13,
+        request: 3,
+        apart: Some(ApartSpec::Step {
+            assembly: 0,
+            step: 40,
+        }),
+        ..Layout::default()
+    };
+    rig.server.get().say(ServerMsg::Layout(again));
+    rig.settle();
+    rig.found();
+    rig.must_say("4 steps. Press play, or choose one.");
+    rig.is_together();
 }
 
 // ---------------------------------------------------------------------------

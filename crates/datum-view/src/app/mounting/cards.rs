@@ -23,6 +23,8 @@ const STEPS: f32 = 8.0;
 pub struct Around<'a> {
     pub scene: &'a Scene,
     pub online: bool,
+    /// Without an agent: `datum configure` has a fixed time limit.
+    pub alone: bool,
     /// The app's clock.
     pub now: f64,
 }
@@ -120,6 +122,12 @@ fn standing(ui: &mut Ui, stage: &Stage, around: &Around, out: &mut Vec<Action>) 
             let why = none.why.replace('`', "");
             ("Not proven: no mounting order found", why)
         }
+        None if stage.explode.by == Units::Parts => (
+            "Not proven: not every part goes in this way",
+            "There is a mounting order, but a part goes in along another way than it leaves here. \
+             Mounting shows how."
+                .to_owned(),
+        ),
         None => (
             "Not proven: not every group goes in as one",
             "Each part has a checked way in, but the mounting does not put this group in as a \
@@ -149,7 +157,7 @@ fn working(ui: &Ui, stage: &Stage, around: &Around) -> String {
 fn failed(ui: &mut Ui, what: &str, why: &QueryError, around: &Around, out: &mut Vec<Action>) {
     let t = tokens(ui);
     let more = match why {
-        QueryError::TimeLimit { .. } => ". datum allows more with --build-timeout",
+        QueryError::TimeLimit { .. } if !around.alone => ". datum allows more with --build-timeout",
         _ => "",
     };
     let why_text = why.to_string();

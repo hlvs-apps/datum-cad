@@ -120,6 +120,17 @@ impl Mountings {
     pub fn of(&self, assembly: u32) -> Option<&Mounting> {
         self.assemblies.iter().find(|m| m.assembly == assembly)
     }
+
+    /// Whether it is about this scene: it answers for every assembly, and an order brings in all
+    /// that is mounted there. A body it does not know would be away in every step and never come.
+    pub fn fits(&self, scene: &Scene) -> bool {
+        let bodies = |ways: &[Way]| ways.iter().map(|w| w.node).collect::<BTreeSet<u32>>();
+        let whole = |a: &Assembly| {
+            let known = self.of(a.node);
+            known.is_some_and(|m| m.no_order.is_some() || bodies(&m.ways) == bodies(&a.ways))
+        };
+        self.nodes as usize == scene.nodes.len() && scene.assemblies.iter().all(whole)
+    }
 }
 
 /// How one assembly is mounted: the order datum has proven, or why there is none. Then there are
@@ -157,7 +168,8 @@ pub struct Step {
     pub text: String,
     /// The bodies that are there from this step on. Every body comes exactly once.
     pub brings: Vec<u32>,
-    /// What moves, all at the same time. A body stays where its last track left it.
+    /// What moves, all at the same time. A body stays where its last track left it, and its next
+    /// one begins there; only when it comes it may begin anywhere.
     pub tracks: Vec<Track>,
 }
 

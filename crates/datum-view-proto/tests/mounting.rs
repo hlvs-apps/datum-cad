@@ -489,6 +489,53 @@ fn groups_move_first_and_open_then() {
     assert!(gone(&open, 6)[2] > gone(&closed, 6)[2]);
 }
 
+/// Two assemblies beside each other and a loose part between them: what opens where it stands gets
+/// out of the way of what stands there, and of what the other one opens.
+#[test]
+fn groups_that_stay_open_clear_of_each_other() {
+    let part = |parent, bbox| node(Some(parent), NodeRole::Part, "part", Some(bbox));
+    let group = |parent| node(parent, NodeRole::Group, "group", None);
+    let mut scene = Scene::default();
+    for x in [0.0, 50.0] {
+        let top = scene.nodes.len() as u32;
+        scene.nodes.extend([
+            group(None),
+            group(Some(top)),
+            part(top + 1, [[x, 0.0, 0.0], [x + 20.0, 20.0, 5.0]]),
+            // In a hole of the other one.
+            part(top + 1, [[x + 2.0, 2.0, 0.0], [x + 18.0, 18.0, 5.0]]),
+        ]);
+        // Towards each other.
+        let out = [if x == 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0];
+        scene.assemblies.push(Assembly {
+            node: top,
+            ways: vec![way(top + 2, None, None), way(top + 3, top + 2, out)],
+            groups: vec![Group {
+                node: top + 1,
+                bodies: vec![top + 2, top + 3],
+            }],
+            references: vec![],
+        });
+    }
+    let loose = scene.nodes.len() as u32;
+    let bbox = BBox {
+        min: [25.0, 0.0, 0.0],
+        max: [30.0, 20.0, 10.0],
+    };
+    scene.nodes.push(Node {
+        bbox: Some(bbox),
+        ..node(None, NodeRole::Part, "loose", None)
+    });
+    let bodies: Vec<u32> = scene.bodies().collect();
+    assert_eq!(bodies.len(), 5);
+    for by in [Units::Parts, Units::Groups] {
+        let apart = explode(&scene, None, Explode { amount: 1.0, by }, 1.0, &everything);
+        assert_eq!(apart.moved.len(), 2, "the bases and the loose part stay");
+        assert!(apart.pose(loose).is_none());
+        assert_eq!(overlap(&boxes(&scene, &apart, &bodies)), [], "{by:?}");
+    }
+}
+
 #[test]
 fn a_note_says_what_nobody_has_checked() {
     let scene = machine();
@@ -504,6 +551,14 @@ fn a_note_says_what_nobody_has_checked() {
     }];
     all.check().unwrap();
     assert_eq!(standing(&all, Units::Groups), Standing::Proven);
+    // Which way one without a direction goes is found here, also within its group.
+    let mut vague = all.clone();
+    let way = &mut vague.assemblies[0].ways[2];
+    (way.onto, way.out) = (None, None);
+    vague.check().unwrap();
+    for by in [Units::Parts, Units::Groups] {
+        assert_eq!(standing(&vague, by), Standing::NotProven, "{by:?}");
+    }
     // Without an order it comes apart all the same, along the connectors.
     let none = Mountings {
         nodes: 9,
@@ -696,6 +751,44 @@ fn a_mounting_and_what_a_view_showed_survive_the_wire() {
     assert!(!text.contains("apart"), "{text}");
 }
 
+/// A body that the answer has forgotten would be hidden in every step and after the last one.
+#[test]
+fn a_mounting_fits_only_the_scene_it_brings_in_whole() {
+    let scene = machine();
+    let whole = proven();
+    assert!(whole.fits(&scene));
+    let mut short = proven();
+    let m = &mut short.assemblies[0];
+    m.ways.pop();
+    m.homes.pop();
+    m.steps.iter_mut().for_each(|s| {
+        s.brings.retain(|n| *n != 7);
+        s.tracks
+            .iter_mut()
+            .for_each(|t| t.nodes.retain(|n| *n != 7));
+    });
+    short.check().unwrap();
+    assert!(!short.fits(&scene));
+    // Without an order nothing is brought in, and that is an answer too.
+    let none = Mountings {
+        nodes: 9,
+        assemblies: vec![Mounting {
+            no_order: Some(NoOrder::default()),
+            ..Mounting::default()
+        }],
+    };
+    assert!(none.fits(&scene));
+    let other = Mountings { nodes: 8, ..none };
+    assert!(
+        !other.fits(&scene)
+            && !Mountings {
+                nodes: 9,
+                ..Default::default()
+            }
+            .fits(&scene)
+    );
+}
+
 #[test]
 fn a_scene_with_a_broken_assembly_is_refused() {
     type Break = fn(&mut Assembly);
@@ -731,10 +824,35 @@ fn a_scene_with_a_broken_assembly_is_refused() {
     assert!(decode_scene(&encode_scene(&s).unwrap()).is_err());
 }
 
+/// It comes from anywhere, and then every track begins where the last one ended: also when they
+/// turn about different points.
+#[test]
+fn a_body_goes_on_from_where_it_was_left() {
+    let quarter = Pose::turned([0.0, 0.0, std::f64::consts::FRAC_PI_2]);
+    let turned = |z| Pose {
+        shift: [0.0, 0.0, z],
+        ..quarter
+    };
+    let begins = |beside: f64| {
+        let mut all = proven();
+        let steps = &mut all.assemblies[0].steps;
+        let pivot = [30.0, 30.0, 0.0];
+        steps[1].tracks[0].pivot = pivot;
+        steps[1].tracks[0].keys = vec![key(0.0, turned(40.0)), key(1.0, turned(5.0))];
+        let left = Pose::about(pivot, quarter.turn, [beside, 0.0, 5.0]);
+        steps.insert(2, step("Turn it.", &[], vec![slide(&[3], left)]));
+        all.check()
+    };
+    begins(0.0).unwrap();
+    begins(0.9 * END_MM).unwrap();
+    let why = begins(1.1 * END_MM).unwrap_err().to_string();
+    assert!(why.contains("goes on from"), "{why}");
+}
+
 #[test]
 fn a_broken_mounting_is_refused_when_it_is_read() {
     type Break = fn(&mut Mounting);
-    let broken: [(&str, Break); 24] = [
+    let broken: [(&str, Break); 26] = [
         ("assembly's node", |m| m.assembly = 9),
         ("number of steps", |m| m.steps.clear()),
         ("number of steps", |m| {
@@ -761,6 +879,14 @@ fn a_broken_mounting_is_refused_when_it_is_read() {
         ("never comes", |m| {
             m.steps[4] = Step::default();
             m.steps[6].tracks[0].nodes = vec![7];
+        }),
+        ("goes on from", |m| {
+            m.steps[6].tracks[0].keys[0].pose = shift(0.0, 0.0, 0.01);
+        }),
+        // Put down without a motion it is in its place.
+        ("goes on from", |m| {
+            m.steps[4].tracks.clear();
+            m.steps[6].tracks[0].keys[0].pose = shift(0.0, 0.0, 0.01);
         }),
         ("after the last step", |m| {
             m.steps.pop();
