@@ -66,7 +66,7 @@
 //! interior is evaluated like any other surface. Deflection is never excluded.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -886,19 +886,43 @@ impl Peaks {
     }
 }
 
-/// Solve `problem` once at mesh size `h` (refined to `local` in its boxes and
-/// on curved faces by `curvature`) inside `work_dir`; `classifier` answers the
-/// [`crate::FacetSelector::External`] selectors.
-#[allow(clippy::too_many_arguments)]
+/// One mesh level of an analysis: its size `h`, refined to `local` in its boxes and on
+/// curved faces by `curvature`, meshed inside `work_dir`.
+pub(crate) struct Level {
+    pub h: f64,
+    pub local: Vec<LocalSize>,
+    pub curvature: Option<CurvatureSizing>,
+    pub work_dir: PathBuf,
+}
+
+/// A level's mesh and how long Gmsh took for it.
+pub(crate) type Meshed = Result<(TetMesh, Duration), FemError>;
+
+impl Level {
+    pub(crate) fn mesh(self, tools: &Toolchain, geometry: &Geometry, limits: &Limits) -> Meshed {
+        let start = Instant::now();
+        std::fs::create_dir_all(&self.work_dir)
+            .map_err(|e| FemError::io(format!("create {}", self.work_dir.display()), e))?;
+        let opts = MeshOptions {
+            size: self.h,
+            local: self.local,
+            curvature: self.curvature,
+            element_cap: limits.element_cap,
+            timeout: limits.timeout,
+        };
+        let mesh = mesh_geometry(tools, geometry, &opts, &self.work_dir)?;
+        Ok((mesh, start.elapsed()))
+    }
+}
+
+/// Solve `problem` once on the mesh of size `h` that `mesh` supplies; `classifier` answers
+/// the [`crate::FacetSelector::External`] selectors.
 pub(crate) fn solve_level(
-    tools: &Toolchain,
     problem: &Problem<'_>,
     h: f64,
-    local: &[LocalSize],
-    curvature: Option<CurvatureSizing>,
+    mesh: impl FnOnce() -> Meshed,
     exclusion_distance: f64,
-    limits: &Limits,
-    work_dir: &Path,
+    timeout: Duration,
     classifier: &mut dyn FacetClassifier,
 ) -> Result<Solution, FemError> {
     let build_axis = check_material(problem.material, problem.print)?;
@@ -909,17 +933,7 @@ pub(crate) fn solve_level(
         )));
     }
 
-    let t0 = Instant::now();
-    let opts = MeshOptions {
-        size: h,
-        local: local.to_vec(),
-        curvature,
-        element_cap: limits.element_cap,
-        timeout: limits.timeout,
-    };
-    let mesh = mesh_geometry(tools, problem.geometry, &opts, work_dir)?;
-    let t_mesh = t0.elapsed();
-
+    let (mesh, t_mesh) = mesh()?;
     let t1 = Instant::now();
     let facets = mesh.boundary_facets();
     let tri = |f: &BoundaryFacet| {
@@ -941,7 +955,7 @@ pub(crate) fn solve_level(
         &resolved,
         problem.material,
         problem.print,
-        limits.timeout,
+        timeout,
     )?;
     let t_solve = t2.elapsed();
 

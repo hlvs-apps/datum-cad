@@ -101,6 +101,31 @@ fn material_in_the_collars_path_is_e0742() {
     );
 }
 
+// Value: protects=a hanger that hits the part of its lock collar when it tilts is E0734; fails_when=the collar part's mesh declares the hanger's sweep clear of it, or only the collar's feature is looked at and not its whole part; why_new=the mesh of a collar's part can now prove the way free without the kernel; seam=none; no_claim=how close to the collar's part a hanger may pass
+#[test]
+fn a_hanger_that_tilts_into_the_collars_part_is_e0734() {
+    // A post on the collar ends 0.5 mm below the hanger's plate, 11 mm beside the axis.
+    let collar = "let lk = move(j.lock, 0mm, 0mm, 4mm + j.receiver_bottom);";
+    let src = locked(BALL, "joint(sock, ball, collar);", "", "");
+    assert!(src.contains(collar));
+    let src = src.replace(
+        collar,
+        "let collar = move(j.lock, 0mm, 0mm, 4mm + j.receiver_bottom);
+            let post = move(box(6mm, 4mm, j.mover_top - 0.5mm), 11mm, -2mm, 4mm + j.receiver_bottom);
+            let lk = fuse(collar, post);",
+    );
+    let free = &report(&design(&src)).rows[0].kernel.free_bodies;
+    assert_eq!(
+        (free.status, free.code),
+        (Status::Fail, "E0734"),
+        "{free:#?}"
+    );
+    assert!(
+        free.detail.contains("against the lock collar's part"),
+        "{free:#?}"
+    );
+}
+
 #[test]
 fn a_rigid_snap_peg_proves_assembles_and_holds_every_dof() {
     let src = "fn main() {

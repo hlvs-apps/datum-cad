@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.38.0.0] - 2026-12-23
+
+### Changed
+
+- **Check a chain of snap joints in a fraction of the time.** `datum assembly` proves a chain of eight
+  locked snaps with 81 CPU seconds instead of 288, a gate of cup links with 14 instead of 111. The
+  reports stay the same: 158 designs read byte for byte as before, but for the next point.
+- A snap joint that used to read INDETERMINATE with "cross-check unmeasured", because the geometry
+  kernel failed on one overlap, can now be decided. The parts' meshes prove the same overlap.
+- **FEM of a part with printed screws is five to six times faster.** A bent lap joint with one screw took
+  142 CPU seconds and takes 27. The refined mesh of a single part is made while the first one is
+  solved. The printed results are the same; the last digits in the VTU fields can differ from those of
+  an older version.
+- `DATUM_ASSEMBLY_PROFILE=1` has a line of its own for the joint proofs. It says how many were proven,
+  how many equal ones were reused, and the time.
+
+### For contributors
+
+- **CI takes about 20 minutes instead of 44**, with 10 test machines instead of 16 and a third of the CPU
+  time. The machines keep all their cores busy, every design is computed once per way instead of up to
+  eleven times, clippy has a cache, and datum-core is optimised for the tests that only run it.
+- A push to main whose files a green run has already tested does not test them again.
+- Third-party code and the FEM engine are optimised in development builds. The FEM tests no longer run
+  into their time limit on a developer's machine. The first build after this update compiles them anew.
+
 ## [0.37.0.0] - 2026-12-23
 
 ### Added

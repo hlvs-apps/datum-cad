@@ -110,31 +110,43 @@ fn capture_travel_and_finished_gland_fail_with_their_own_codes() {
     }
 }
 
-#[test]
-fn torsion_rejects_leg_escape_and_mandrel_interference_during_motion() {
+/// The torsion example with `change` passes `check` and fails `assembly` with `code` and
+/// `message` at a pose of its driver, its legs still bearing.
+fn torsion_fails_during_motion(change: [&str; 2], code: &str, message: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("spring.datum");
-    let short_roof = TORSION.replace("roof_b: Length = 1.25mm", "roof_b: Length = 0.70mm");
-    let tight_axle = TORSION.replace("axle_d: Length = 3.2mm", "axle_d: Length = 4.10mm");
-    for (source, code, message) in [
-        (short_roof, "E0847", "slot upper axial capacity"),
-        (tight_axle, "E0837", "require at least 0.300000"),
-    ] {
-        std::fs::write(&path, source).unwrap();
-        run(&path, "check", &[], 0);
-        let (report, diagnostics) = run(&path, "assembly", &[], 1);
-        assert!(
-            diagnostics.contains(code)
-                && diagnostics.contains(message)
-                && diagnostics.contains("at driver #0"),
-            "{diagnostics}"
-        );
-        let row = report
-            .lines()
-            .find(|line| line.starts_with("spring #0 ("))
-            .unwrap();
-        assert!(row.contains("bearing PASS"), "{row}");
-    }
+    std::fs::write(&path, TORSION.replace(change[0], change[1])).unwrap();
+    run(&path, "check", &[], 0);
+    let (report, diagnostics) = run(&path, "assembly", &[], 1);
+    assert!(
+        diagnostics.contains(code)
+            && diagnostics.contains(message)
+            && diagnostics.contains("at driver #0"),
+        "{diagnostics}"
+    );
+    let row = report
+        .lines()
+        .find(|line| line.starts_with("spring #0 ("))
+        .unwrap();
+    assert!(row.contains("bearing PASS"), "{row}");
+}
+
+#[test]
+fn torsion_rejects_leg_escape_during_motion() {
+    torsion_fails_during_motion(
+        ["roof_b: Length = 1.25mm", "roof_b: Length = 0.70mm"],
+        "E0847",
+        "slot upper axial capacity",
+    );
+}
+
+#[test]
+fn torsion_rejects_mandrel_interference_during_motion() {
+    torsion_fails_during_motion(
+        ["axle_d: Length = 3.2mm", "axle_d: Length = 4.10mm"],
+        "E0837",
+        "require at least 0.300000",
+    );
 }
 
 #[test]

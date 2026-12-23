@@ -33,7 +33,7 @@
 //! inputs, and what a backend keeps between checks (the lowering memo, the geometry memo,
 //! the collision meshes, the persistent geometry cache) is exact — a check on a fresh
 //! backend computes exactly what it computes on one shared with the checks before it
-//! (`crates/datum-cli/tests/cli_concurrent_phases.rs` compares every lane, one lane and the
+//! (`crates/datum-cli/tests/cli_every_design.rs` compares every lane, one lane and the
 //! sequence with the sequential reference on every example, byte for byte). Only the wall
 //! time differs, and the peak memory (the views each running lane lowered).
 //!

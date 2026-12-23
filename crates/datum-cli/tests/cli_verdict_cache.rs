@@ -4,13 +4,11 @@
 //! export`; stored by `datum assembly` too) instead of measuring again — stdout, stderr
 //! (without profile lines) and the exit code exactly those of a fresh run, the written files
 //! too; any change of the design, the source or a switch misses; a corrupt entry is a miss.
+//! (`cli_every_design.rs` replays every example and fixture.)
 //! Requires the default `occt` feature. Each `datum` run is its own process.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-#[macro_use]
-mod in_parts;
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -588,77 +586,4 @@ fn a_capture_that_cannot_start_never_changes_or_poisons_the_output() {
         assert_same(case, &format!("a run after ulimit -n {n}"), &after, &fresh);
     }
     assert!(skipped >= 1, "some limit made the silent capture fail");
-}
-
-/// Every example program and the spring fixtures (the concurrent-phases corpus).
-fn corpus() -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .expect("read examples/")
-            .map(|e| e.expect("dir entry").path())
-            .collect();
-        entries.sort();
-        for p in entries {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.starts_with("_p5p3_probe_") {
-                continue;
-            }
-            if p.is_dir() {
-                if name != "vendor" {
-                    out.push(p.clone());
-                    walk(&p, out);
-                }
-            } else if p.extension().is_some_and(|x| x == "datum") {
-                out.push(p);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(&workspace().join("examples"), &mut out);
-    let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let files = |dir: PathBuf| {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
-            .map(|e| e.expect("dir entry").path())
-            .filter(|p| p.extension().is_some_and(|x| x == "datum"))
-            .collect();
-        v.sort();
-        v
-    };
-    for d in [
-        "spring-review",
-        "spring-review-p2",
-        "spring-statics",
-        "spring_flexure",
-        "spring_review",
-    ] {
-        out.extend(files(tests.join("fixtures").join(d)));
-    }
-    out.extend(files(tests.join("fixtures")));
-    out
-}
-
-// Value: protects=on every example and spring fixture, a cached `datum assembly` (stored, then
-// replayed) and the `datum verify` after it (the spring checks the assembly stored) report
-// exactly what fresh runs report; fails_when=the assembly stores a spring check that differs
-// from what `check_roots` measures (a value the prefill assumed equal is not), or a replay
-// differs; why_new=new cache; seam=none; no_claim=designs outside the corpus
-check_in_parts!(every_example_and_fixture_replays_exactly, replays_exactly);
-
-fn replays_exactly(part: usize, parts: usize) {
-    let cases = corpus();
-    assert!(cases.len() >= 40, "the corpus looks wrong: {cases:?}");
-    let dir = tmp(&format!("corpus_{part}"));
-    in_parts::check_part("verdict cache", &cases, part, parts, |n, case| {
-        let case = case.display().to_string();
-        let cache = dir.join(format!("cache{n}"));
-        match std::panic::catch_unwind(|| replay_matches_fresh(&case, &cache)) {
-            Ok(_) => Vec::new(),
-            Err(e) => vec![e
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_default()],
-        }
-    });
 }

@@ -404,7 +404,7 @@ fn plate() -> Solid {{
     let body = cut(box(80mm, 20mm, 4mm), move(cylinder(8mm, 6mm, datum_z()), 40mm, 10mm, -1mm));
     let root = move(box(1mm, 30mm, 10mm), -1mm, -5mm, -3mm);
     let tip = move(box(1mm, 30mm, 10mm), 80mm, -5mm, -3mm);
-    let pull = load_case(body, [fixture(root)], [force(tip, (400N, 0N, 0N))], 2mm);
+    let pull = load_case(body, [fixture(root)], [force(tip, (400N, 0N, 0N))], 3mm);
     obligation(safety_factor(body, pull) >= 1.2, fdm);
     return body;
 }}
@@ -502,67 +502,79 @@ fn a_locked_socket_links_joint_tension_fem_is_measured() {
     assert!(row.contains("settled"), "{row}\n{all}");
 }
 
-/// A split cantilever (LANGUAGE.md §9.2, assemblies): block `low` (clamped at x = 0)
-/// under block `up`, overlapping on x 40..60, clamped by a printed M6 screw — under
-/// contact, tied, and against the one-piece part `whole` with the same supports and load.
-const SPLIT: &str = r#"
+/// Two strips on each other (LANGUAGE.md §9.2, assemblies), both clamped at x = 0, the
+/// upper one longer and pressed down at its end — under contact, tied, and against the
+/// one-piece part `whole` with the same supports and load.
+const STRIPS: &str = r#"
 struct Seat { w: Length }
 
 fn main() {
     process fdm { infill: 1.0 };
-    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 50mm, 10mm, 10mm);
-    let low = cut(box(60mm, 20mm, 10mm), hole);
-    provide(low.seat, Seat { w: 20mm }, move(box(1mm, 1mm, 1mm), 40mm, 0mm, 10mm));
-    let up_body = box(60mm, 20mm, 10mm);
-    let up = cut(up_body, move(cylinder(6.6mm, 12mm, datum_z()), 10mm, 10mm, -1mm));
-    provide(up.seat, Seat { w: 20mm }, up_body);
-    let thread = printed_thread(6mm, 1mm, 8mm);
-    let bolt = fuse(
-        thread,
-        move(cylinder(5.4mm, 10mm, datum_z()), 0mm, 0mm, -10mm),
-        move(cylinder(10mm, 4mm, datum_z()), 0mm, 0mm, -14mm)
+    let low = box(24mm, 8mm, 4mm);
+    let up = box(40mm, 8mm, 4mm);
+    rest(
+        provide(low.seat, Seat { w: 8mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 4mm)),
+        provide(up.seat, Seat { w: 8mm }, up)
     );
-    rest(low.seat, up.seat);
-    screw(hole, thread);
-    let joint = assembly(low, up, bolt);
+    let joint = assembly(low, up);
     joint.material = petg;
-    let whole = fuse(box(60mm, 20mm, 10mm), move(box(60mm, 20mm, 10mm), 40mm, 0mm, 10mm));
+    let whole = fuse(low, move(up, 0mm, 0mm, 4mm));
     whole.material = petg;
-    let root = move(box(1mm, 30mm, 30mm), -1mm, -5mm, -5mm);
-    let tip = move(box(1mm, 30mm, 30mm), 100mm, -5mm, 5mm);
-    let bend = load_case(joint, [fixture(root)], [force(tip, (0N, 0N, -20N))], 6mm);
-    let upper = load_case(joint, [fixture(root)], [force(tip, (0N, 0N, -20N))], 6mm, tied());
-    let one = load_case(whole, [fixture(root)], [force(tip, (0N, 0N, -20N))], 6mm);
+    let root = move(box(1mm, 18mm, 30mm), -1mm, -5mm, -5mm);
+    let tip = move(box(1mm, 18mm, 30mm), 40mm, -5mm, -5mm);
+    let down = (0N, 0N, -6N);
+    let bend = load_case(joint, [fixture(root)], [force(tip, down)], 4mm);
+    let upper = load_case(joint, [fixture(root)], [force(tip, down)], 4mm, tied());
+    let one = load_case(whole, [fixture(root)], [force(tip, down)], 4mm);
     obligation(max_deflection(joint, bend) <= 3 * max_deflection(whole, one), fdm);
     obligation(joint_gap(joint, bend) <= 0.5mm, fdm);
     emit joint;
 }
 "#;
 
-/// The `max deflection` note of `who` (`part / case`), mm.
-fn deflection_note(stdout: &str, who: &str) -> f64 {
-    let prefix = format!("note: {who}: max deflection ");
-    let line = stdout
-        .lines()
-        .find(|l| l.starts_with(&prefix))
-        .unwrap_or_else(|| panic!("no deflection note for {who}:\n{stdout}"));
-    line[prefix.len()..]
-        .split_whitespace()
-        .next()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| panic!("unparsable: {line}"))
+/// A split cantilever: block `low` (clamped at x = 0) under block `up`, overlapping on
+/// x 26..40, clamped by a printed M6 screw, with the load cases and obligations `cases`;
+/// `whole` is the one-piece part.
+fn screwed_lap(cases: &str) -> String {
+    format!(
+        r#"
+struct Seat {{ w: Length }}
+
+fn main() {{
+    process fdm {{ infill: 1.0 }};
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 12mm), 1, 0, 0, 180deg), 33mm, 7mm, 14mm);
+    let low = cut(box(40mm, 14mm, 14mm), hole);
+    provide(low.seat, Seat {{ w: 14mm }}, move(box(1mm, 1mm, 1mm), 26mm, 0mm, 14mm));
+    let up_body = box(40mm, 14mm, 8mm);
+    let up = cut(up_body, move(cylinder(6.6mm, 10mm, datum_z()), 7mm, 7mm, -1mm));
+    provide(up.seat, Seat {{ w: 14mm }}, up_body);
+    let thread = printed_thread(6mm, 1mm, 12mm);
+    let bolt = fuse(
+        thread,
+        move(cylinder(5.4mm, 8mm, datum_z()), 0mm, 0mm, -8mm),
+        move(cylinder(10mm, 4mm, datum_z()), 0mm, 0mm, -12mm)
+    );
+    rest(low.seat, up.seat);
+    screw(hole, thread);
+    let joint = assembly(low, up, bolt);
+    joint.material = petg;
+    let whole = fuse(box(40mm, 14mm, 14mm), move(box(40mm, 14mm, 8mm), 26mm, 0mm, 14mm));
+    whole.material = petg;
+    let root = move(box(1mm, 24mm, 30mm), -1mm, -5mm, -5mm);
+    let tip = move(box(1mm, 24mm, 30mm), 66mm, -5mm, 7mm);
+    let down = (0N, 0N, -2N);
+    let one = load_case(whole, [fixture(root)], [force(tip, down)], 6mm);
+{cases}
+    emit joint;
+}}
+"#
+    )
 }
 
-// Value: protects=an assembly load case runs the members meshed separately and joined by
-// contact / ties / a preloaded printed screw, and the one-piece part is no more compliant
-// than the tied split part, which is no more compliant than the contact one; fails_when=the
-// halves are fused (contact = tied = one piece), clamped at the joint, the screw is not tied
-// or not preloaded, or a comparison / joint-gap obligation is not discharged; why_new=FEM
-// took one solid only (an assembly was E0800); seam=datum-fem::assembly ↔ fem_run; no_claim=
-// the printed thread's own tooth stresses (the zone is modelled as tied cylinders).
-#[test]
-fn a_split_part_is_compared_with_its_one_piece_part_contact_tied_and_screw() {
-    let (dir, file) = source("split", SPLIT);
+/// `datum simulate` on `src`, every case measured and every obligation passed (exit 0):
+/// stdout, everything printed, and the directory of the VTU files.
+fn simulate_passes(tag: &str, src: &str) -> (String, String, PathBuf) {
+    let (dir, file) = source(tag, src);
     let vtu = dir.join("vtu");
     let start = std::time::Instant::now();
     let (code, stdout, stderr) = run(
@@ -575,99 +587,185 @@ fn a_split_part_is_compared_with_its_one_piece_part_contact_tied_and_screw() {
         None,
         &[("DATUM_FEM_TIMEOUT", "3000")],
     );
-    eprintln!(
-        "[fem] split cantilever: {:.1} s",
-        start.elapsed().as_secs_f64()
-    );
+    eprintln!("[fem] {tag}: {:.1} s", start.elapsed().as_secs_f64());
     let all = format!("{stdout}\n{stderr}");
     assert!(!all.contains("not found"), "{TOOLS}:\n{all}");
+    assert!(!all.contains("W0802"), "{all}");
+    assert_eq!(code, Some(0), "{all}");
+    (stdout, all, vtu)
+}
+
+/// The first number after `prefix` on the line that starts with it.
+fn number_after(stdout: &str, prefix: &str) -> f64 {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix(prefix))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|v| v.trim_end_matches("mm").parse().ok())
+        .unwrap_or_else(|| panic!("no number after `{prefix}`:\n{stdout}"))
+}
+
+/// The `max deflection` note of `who` (`part / case`), mm.
+fn deflection_note(stdout: &str, who: &str) -> f64 {
+    number_after(stdout, &format!("note: {who}: max deflection "))
+}
+
+/// The `safety factor` note of `who` (`part / case`).
+fn safety_factor_note(stdout: &str, who: &str) -> f64 {
+    number_after(stdout, &format!("note: {who}: safety factor "))
+}
+
+/// The safety factors that the W0816 lines of `who` starting with `edge` imply; each grew
+/// under refinement.
+fn implied_by_edge_peaks(stdout: &str, who: &str, edge: &str) -> Vec<f64> {
+    let prefix = format!("note: {who}: singular edge peak (W0816, not counted): {edge}");
+    stdout
+        .lines()
+        .filter(|l| l.starts_with(&prefix))
+        .map(|line| {
+            assert!(line.contains("grew "), "{line}");
+            line.split("implies safety factor ")
+                .nth(1)
+                .and_then(|r| r.split_whitespace().next())
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| panic!("{line}"))
+        })
+        .collect()
+}
+
+// Value: protects=an assembly load case runs the members meshed separately and joined by
+// contact or ties: the tied halves are as stiff as the one-piece part, and under contact
+// they slide on each other and are far softer; fails_when=the halves are fused or tied
+// under contact, loose or clamped at the joint when tied, or a comparison / joint-gap
+// obligation is not discharged; seam=datum-fem::assembly ↔ fem_run; no_claim=screws (the
+// next tests).
+#[test]
+fn a_split_part_is_compared_with_its_one_piece_part_contact_and_tied() {
+    let (stdout, all, vtu) = simulate_passes("strips", STRIPS);
     let contact = deflection_note(&stdout, "joint / bend");
     let tied = deflection_note(&stdout, "joint / upper");
-    // The comparison reads the one-piece part's deflection on its smaller mesh level (the
-    // threshold is 3 × that).
-    let one = stdout
-        .lines()
-        .find(|l| l.starts_with("PASS: max_deflection(joint, bend) <= 3 * max_deflection"))
-        .and_then(|l| l.split("satisfies required <= ").nth(1))
-        .and_then(|t| t.split("mm").next())
-        .and_then(|v| v.parse::<f64>().ok())
-        .map(|t| t / 3.0)
-        .unwrap_or_else(|| panic!("no comparison PASS line:\n{all}"));
+    let one = deflection_note(&stdout, "whole / one");
     eprintln!("[fem] one piece {one} mm, tied {tied} mm, contact {contact} mm");
-    // Tied ≈ one piece (the screw hole and the tied screw change little); contact is softer.
     assert!(
         (tied - one).abs() <= 0.1 * one,
         "tied {tied} vs one piece {one}\n{all}"
     );
-    assert!(contact >= tied, "contact {contact} < tied {tied}\n{all}");
-    // The per-member, per-joint and screw lines.
+    // Two strips that slide bend up to four times as far as one of twice the height; here
+    // that is so over the clamped part of the length.
+    assert!(
+        contact >= 2.0 * tied,
+        "contact {contact}, tied {tied}\n{all}"
+    );
+    for want in [
+        "note: joint / bend: member `low`:",
+        "note: joint / bend: member `up`:",
+        "note: joint / bend: joint `low`–`up`: contact,",
+        "note: joint / upper: joint `low`–`up`: tied,",
+        // A tied case measures no gap (a tied face never opens; `joint_gap` on it is E0816).
+        "note: joint / upper: joint gap not measured (W0808)",
+        // Both obligations are measured: the comparison and the contact gap.
+        "PASS: max_deflection(joint, bend) <= 3 * max_deflection(whole, one)",
+        "PASS: joint_gap(joint, bend) <= 0.5mm",
+    ] {
+        assert!(stdout.contains(want), "missing `{want}`:\n{all}");
+    }
+    // The limit it is held against is three times the one-piece part's deflection, the smaller
+    // one of its two mesh levels.
+    let limit: f64 = stdout
+        .lines()
+        .find(|l| l.starts_with("PASS: max_deflection(joint, bend) <= 3 * max_deflection"))
+        .and_then(|l| l.split("satisfies required <= ").nth(1))
+        .and_then(|l| l.split(|c: char| c.is_whitespace() || c == 'm').next())
+        .and_then(|l| l.parse().ok())
+        .unwrap_or_else(|| panic!("no limit:\n{all}"));
+    assert!(
+        (0.95..=1.0).contains(&(limit / (3.0 * one))),
+        "limit {limit}, one piece {one}\n{all}"
+    );
+    let gap = number_after(&stdout, "note: joint / bend: joint gap ");
+    assert!(gap > 0.0, "the bent strips open a gap\n{all}");
+    // The one-piece part's sharp step corner and clamp edge do not leave it NOT CONVERGED.
+    let _ = safety_factor_note(&stdout, "whole / one");
+    // One VTU of all members per assembly case.
+    let joint_vtu = std::fs::read_to_string(vtu.join("joint-bend.vtu")).expect("the VTU");
+    assert!(joint_vtu.contains("UnstructuredGrid"), "{all}");
+}
+
+// Value: protects=a printed screw clamps an assembly under contact: preloaded, its thread
+// tied to the hole, and its stress where the thread zone starts, which grows with every
+// refinement (LANGUAGE.md §9.2), listed as W0816 and never the safety factor;
+// fails_when=the screw is not tied (the loaded half tips off), not preloaded or not
+// reported, a singular edge peak governs, or an obligation of the case is not discharged;
+// seam=datum-fem::assembly ↔ fem_run; no_claim=the printed thread's own tooth stresses
+// (the zone is modelled as tied cylinders).
+#[test]
+fn a_printed_screw_clamps_a_split_part_under_contact() {
+    let (stdout, all, vtu) = simulate_passes(
+        "screw_contact",
+        &screwed_lap(
+            "    let bend = load_case(joint, [fixture(root)], [force(tip, down)], 10mm);
+    obligation(max_deflection(joint, bend) <= 3 * max_deflection(whole, one), fdm);
+    obligation(joint_gap(joint, bend) <= 0.5mm, fdm);",
+        ),
+    );
+    let contact = deflection_note(&stdout, "joint / bend");
+    let one = deflection_note(&stdout, "whole / one");
+    assert!(contact >= one, "contact {contact} < one piece {one}\n{all}");
     for want in [
         "note: joint / bend: member `low`:",
         "note: joint / bend: member `bolt`:",
         "note: joint / bend: joint `low`–`up`: contact,",
         "note: joint / bend: joint `up`–`bolt`: contact,",
-        "note: joint / bend: fastener `screw-1`: preload ",
+        "PASS: max_deflection(joint, bend) <= 3 * max_deflection(whole, one)",
+        "PASS: joint_gap(joint, bend) <= 0.5mm",
+        "[W0816]",
+    ] {
+        assert!(all.contains(want), "missing `{want}`:\n{all}");
+    }
+    let screw = "note: joint / bend: fastener `screw-1`: preload ";
+    let preload = number_after(&stdout, screw);
+    let target = number_after(&stdout, &format!("{screw}{preload} N (target "));
+    assert!(
+        (0.5..=1.5).contains(&(preload / target)),
+        "preload {preload} N, target {target} N\n{all}"
+    );
+    // Listed only when it would have governed the member … and never counted.
+    let safety_factor = safety_factor_note(&stdout, "joint / bend");
+    assert!(safety_factor > 1.0, "{safety_factor}\n{all}");
+    let peaks = implied_by_edge_peaks(&stdout, "joint / bend", "member `bolt`: joint edge at (");
+    assert!(!peaks.is_empty(), "{all}");
+    assert!(
+        peaks.iter().all(|implied| *implied < safety_factor),
+        "{peaks:?} vs {safety_factor}\n{all}"
+    );
+    let joint_vtu = std::fs::read_to_string(vtu.join("joint-bend.vtu")).expect("the VTU");
+    assert!(joint_vtu.contains("UnstructuredGrid"), "{all}");
+}
+
+// Value: protects=`tied()` on an assembly with a printed screw: the screw hole and the tied
+// screw change the one-piece part's stiffness little, and the screw is reported without a
+// preload; fails_when=the screw's case is refused under tied(), a half is not held by the
+// tie, or a preload is applied; seam=datum-fem::assembly ↔ fem_run; no_claim=the stresses.
+#[test]
+fn a_tied_split_part_with_its_screw_is_as_stiff_as_one_piece() {
+    let (stdout, all, _) = simulate_passes(
+        "screw_tied",
+        &screwed_lap(
+            "    let upper = load_case(joint, [fixture(root)], [force(tip, down)], 10mm, tied());",
+        ),
+    );
+    let tied = deflection_note(&stdout, "joint / upper");
+    let one = deflection_note(&stdout, "whole / one");
+    assert!(
+        (tied - one).abs() <= 0.1 * one,
+        "tied {tied} vs one piece {one}\n{all}"
+    );
+    for want in [
         "note: joint / upper: joint `low`–`up`: tied,",
-        // A tied case measures no gap (a tied face never opens; `joint_gap` on it is E0816).
-        "note: joint / upper: joint gap not measured (W0808)",
+        "note: joint / upper: joint `up`–`bolt`: tied,",
+        "note: joint / upper: fastener `screw-1`: preload - ",
+        "tied interfaces: no preload",
     ] {
         assert!(stdout.contains(want), "missing `{want}`:\n{all}");
     }
-    // Both obligations are measured: the comparison and the contact gap.
-    assert!(
-        stdout.contains("PASS: max_deflection(joint, bend) <= 3 * max_deflection(whole, one)"),
-        "{all}"
-    );
-    assert!(
-        stdout.contains("PASS: joint_gap(joint, bend) <= 0.5mm"),
-        "{all}"
-    );
-    // Singular edge peaks never govern (LANGUAGE.md §9.2). Under contact the screw's
-    // stress where its tied thread zone starts and the lap's contact edge grow with every
-    // refinement (the bolt read 53 MPa there, safety factor 0.56, before this rule): they
-    // are W0816 peaks with member, location and implied safety factor, and the
-    // assembly's safety factor is the one away from them (1.42 on this mesh).
-    let sf_of = |who: &str| -> f64 {
-        let prefix = format!("note: {who}: safety factor ");
-        stdout
-            .lines()
-            .find_map(|l| l.strip_prefix(prefix.as_str()))
-            .and_then(|r| r.split_whitespace().next())
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_else(|| panic!("no safety factor note for {who}:\n{all}"))
-    };
-    let bend_sf = sf_of("joint / bend");
-    assert!(bend_sf > 1.0, "safety factor {bend_sf}\n{all}");
-    assert!(
-        stdout.contains(
-            "note: joint / bend: singular edge peak (W0816, not counted): member `bolt`: joint edge at ("
-        ),
-        "{all}"
-    );
-    assert!(stderr.contains("[W0816]"), "{all}");
-    for line in stdout
-        .lines()
-        .filter(|l| l.contains("singular edge peak (W0816"))
-    {
-        let implied: f64 = line
-            .split("implies safety factor ")
-            .nth(1)
-            .and_then(|r| r.split_whitespace().next())
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_else(|| panic!("{line}"));
-        // Listed only when it would have governed the member … and never counted.
-        assert!(line.contains("grew "), "{line}");
-        if line.contains("member `bolt`") {
-            assert!(implied < bend_sf, "{line}");
-        }
-    }
-    // The one-piece part's sharp step corner and clamp edge no longer leave it NOT
-    // CONVERGED: it is measured, its singular clamp-edge peak a W0816.
-    let _ = sf_of("whole / one");
-    assert!(!all.contains("W0802"), "{all}");
-    // One VTU of all members per assembly case.
-    let joint_vtu = std::fs::read_to_string(vtu.join("joint-bend.vtu")).expect("the VTU");
-    assert!(joint_vtu.contains("UnstructuredGrid"), "{all}");
-    // Exit 0: every case measured, every obligation passed (W0816 changes no exit code).
-    assert_eq!(code, Some(0), "{all}");
 }

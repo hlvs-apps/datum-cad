@@ -160,72 +160,15 @@ fn galerkin(k: &Csr, interp: &Interpolation) -> Result<Csr, FemError> {
     Ok(coarse)
 }
 
-/// Reorder coarse translations in node blocks. A multilevel separator sees
-/// the actual condensed couplings across member interfaces and folds; a plane
-/// cutting the coordinates alone can create enormous dense fronts.
+/// The coarse system in the order of [`super::dissect`], its interpolation renumbered alike.
 fn order_coarse(k: Csr, interp: &mut Interpolation) -> Result<Csr, FemError> {
-    let mut by_node = std::collections::BTreeMap::<usize, usize>::new();
-    let mut block = Vec::with_capacity(k.n);
-    let mut blocks = Vec::<Vec<usize>>::new();
-    for (i, &dof) in interp.coarse_dofs.iter().enumerate() {
-        let b = *by_node.entry(dof / 3).or_insert_with(|| {
-            blocks.push(Vec::new());
-            blocks.len() - 1
-        });
-        block.push(b);
-        blocks[b].push(i);
-    }
-    let mut ptr = vec![0i32];
-    let mut idx = Vec::new();
-    let mut neighbours = Vec::new();
-    for dofs in &blocks {
-        neighbours.clear();
-        for &i in dofs {
-            neighbours.extend(k.row(i).0.iter().map(|&j| block[j] as i32));
-        }
-        neighbours.sort_unstable();
-        neighbours.dedup();
-        idx.extend_from_slice(&neighbours);
-        ptr.push(
-            i32::try_from(idx.len())
-                .map_err(|_| failure("coarse node graph exceeds 32-bit indexing"))?,
-        );
-    }
-    let pattern = feral_metis::CscPattern {
-        n: blocks.len(),
-        col_ptr: &ptr,
-        row_idx: &idx,
-    };
-    let order = feral_metis::metis_order(&pattern)
-        .map_err(|e| failure(format!("coarse ordering: {e:?}")))?;
-    let order: Vec<_> = order
-        .iter()
-        .flat_map(|&node| blocks[node as usize].iter().copied())
-        .collect();
+    let (order, ordered) = super::dissect(&k, &interp.coarse_dofs)?;
     let mut position = vec![0; k.n];
     for (new, &old) in order.iter().enumerate() {
-        position[old] = new;
+        position[old] = new as u32;
     }
     for p in &mut interp.parents {
-        *p = p.map(|i| position[i as usize] as u32);
-    }
-    let mut ordered = Csr {
-        n: k.n,
-        ptr: vec![0],
-        idx: Vec::with_capacity(k.idx.len()),
-        val: Vec::with_capacity(k.val.len()),
-    };
-    let mut row = Vec::new();
-    for old in order {
-        let (cols, values) = k.row(old);
-        row.clear();
-        row.extend(cols.iter().zip(values).map(|(&j, &v)| (position[j], v)));
-        row.sort_unstable_by_key(|&(j, _)| j);
-        for &(j, v) in &row {
-            ordered.idx.push(j);
-            ordered.val.push(v);
-        }
-        ordered.ptr.push(ordered.idx.len());
+        *p = p.map(|i| position[i as usize]);
     }
     Ok(ordered)
 }
@@ -239,13 +182,84 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
         .sum()
 }
 
-fn matvec(k: &Csr, x: &[f64], out: &mut [f64]) {
-    out.par_chunks_mut(1024).enumerate().for_each(|(batch, y)| {
-        for (i, v) in y.iter_mut().enumerate() {
-            let (cols, vals) = k.row(batch * 1024 + i);
-            *v = cols.iter().zip(vals).map(|(&j, &a)| a * x[j]).sum();
+/// Products K x, each row summed in column order whatever the storage. A solid's three
+/// translations of a node couple alike, so three rows share one index per node: they are
+/// summed together and read half the memory of the plain rows.
+struct Product<'a> {
+    k: &'a Csr,
+    /// The node of every 3 × 3 block; `None` when some rows do not come in threes (a tie
+    /// that eliminates one translation of a node).
+    nodes: Option<Vec<u32>>,
+}
+
+/// Rows of one parallel piece of a product (a multiple of 3).
+const PRODUCT_ROWS: usize = 1536;
+
+impl<'a> Product<'a> {
+    fn new(k: &'a Csr) -> Self {
+        Self {
+            k,
+            nodes: node_columns(k),
         }
-    })
+    }
+
+    fn apply(&self, x: &[f64], out: &mut [f64]) {
+        let k = self.k;
+        let Some(nodes) = &self.nodes else {
+            out.par_chunks_mut(PRODUCT_ROWS)
+                .enumerate()
+                .for_each(|(batch, y)| {
+                    for (i, v) in y.iter_mut().enumerate() {
+                        let (cols, vals) = k.row(batch * PRODUCT_ROWS + i);
+                        *v = cols.iter().zip(vals).map(|(&j, &a)| a * x[j]).sum();
+                    }
+                });
+            return;
+        };
+        let x = x.as_chunks::<3>().0;
+        out.par_chunks_mut(PRODUCT_ROWS)
+            .enumerate()
+            .for_each(|(batch, y)| {
+                for (i, y) in y.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    let row = batch * PRODUCT_ROWS + 3 * i;
+                    let nodes = &nodes[k.ptr[row] / 9..k.ptr[row + 3] / 9];
+                    let [a, b, c] = [row, row + 1, row + 2].map(|r| k.row(r).1.as_chunks::<3>().0);
+                    // An empty f64 sum is -0.0: the same first addition as `Iterator::sum`.
+                    let mut sum = [-0.0; 3];
+                    for (((&node, a), b), c) in nodes.iter().zip(a).zip(b).zip(c) {
+                        let x = &x[node as usize];
+                        for d in 0..3 {
+                            sum[0] += a[d] * x[d];
+                            sum[1] += b[d] * x[d];
+                            sum[2] += c[d] * x[d];
+                        }
+                    }
+                    *y = sum;
+                }
+            });
+    }
+}
+
+/// One entry per 3 × 3 block of `k`, row by row, when it is made of such blocks alone.
+fn node_columns(k: &Csr) -> Option<Vec<u32>> {
+    if !k.n.is_multiple_of(3) {
+        return None;
+    }
+    let mut nodes = Vec::with_capacity(k.idx.len() / 9);
+    for row in (0..k.n).step_by(3) {
+        let columns = k.row(row).0;
+        let (blocks, rest) = columns.as_chunks::<3>();
+        if !rest.is_empty() || (1..3).any(|d| k.row(row + d).0 != columns) {
+            return None;
+        }
+        for &[a, b, c] in blocks {
+            if !a.is_multiple_of(3) || b != a + 1 || c != a + 2 {
+                return None;
+            }
+            nodes.push(u32::try_from(a / 3).ok()?);
+        }
+    }
+    Some(nodes)
 }
 
 pub(super) fn solve(
@@ -303,6 +317,7 @@ pub(super) fn solve(
             fieldcraft_fem::dense::Cholesky::new(&m).map_err(failure)
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let product = Product::new(k);
     let transpose = interp.transpose();
     let mut c = vec![0.; transpose.len()];
     let mut r = rhs.to_vec();
@@ -322,18 +337,28 @@ pub(super) fn solve(
         c.par_iter_mut().zip(&transpose).for_each(|(v, terms)| {
             *v = 0.5 * terms.iter().map(|&i| r[i as usize]).sum::<f64>();
         });
-        factor.solve(&mut c).map_err(failure)?;
-        z.par_chunks_mut(BLOCK).enumerate().for_each(|(block, z)| {
-            let start = block * BLOCK;
-            for (j, v) in z.iter_mut().enumerate() {
-                *v = r[start + j] * scaling[start + j];
-            }
-            patches[block].solve(z);
-            for (j, v) in z.iter_mut().enumerate() {
-                let [a, b] = interp.parents[start + j];
-                *v = *v * scaling[start + j] + 0.5 * (c[a as usize] + c[b as usize]);
-            }
-        });
+        // The two parts of the preconditioner are independent; the coarse solve runs on one
+        // thread, so the others solve the blocks meanwhile.
+        let (coarse_solved, ()) = rayon::join(
+            || factor.solve(&mut c),
+            || {
+                z.par_chunks_mut(BLOCK).enumerate().for_each(|(block, z)| {
+                    let start = block * BLOCK;
+                    for (j, v) in z.iter_mut().enumerate() {
+                        *v = r[start + j] * scaling[start + j];
+                    }
+                    patches[block].solve(z);
+                });
+            },
+        );
+        coarse_solved.map_err(failure)?;
+        z.par_iter_mut()
+            .with_min_len(4096)
+            .zip(&scaling)
+            .zip(&interp.parents)
+            .for_each(|((v, s), &[a, b])| {
+                *v = *v * s + 0.5 * (c[a as usize] + c[b as usize]);
+            });
         let rho = dot(&r, &z);
         if rho <= 0.0 || !rho.is_finite() {
             return Err(failure("nonpositive PCG preconditioner"));
@@ -342,7 +367,7 @@ pub(super) fn solve(
         p.par_iter_mut()
             .zip(&z)
             .for_each(|(p, z)| *p = z + beta * *p);
-        matvec(k, &p, &mut ap);
+        product.apply(&p, &mut ap);
         let curvature = dot(&p, &ap);
         if curvature <= 0.0 || !curvature.is_finite() {
             return Err(failure("nonpositive curvature in stiffness matrix"));
@@ -408,6 +433,84 @@ mod tests {
                 0.5 * (rigid(p.coarse_dofs[a as usize]) + rigid(p.coarse_dofs[b as usize]))
             );
         }
+    }
+
+    // Value: protects=the product of the iterative solver is the same bit for bit whether the
+    // rows are summed three at a time or one at a time (the solution's last digits depend on
+    // it); fails_when=a block's values are taken from the wrong row or column, the terms are
+    // added in another order, or a matrix with a lone eliminated translation is read as 3 x 3
+    // blocks; no_claim=the speed.
+    #[test]
+    fn node_rows_give_the_plain_row_product_bit_for_bit() {
+        // Rows of 3 x 3 blocks with a pattern and values that depend on row and column; the
+        // second matrix lacks one translation, so its rows no longer come in threes.
+        let value = |i: usize, j: usize| ((i * 31 + j * 17) % 23) as f64 / 7.0 - 1.3;
+        let build = |keep: &dyn Fn(usize) -> bool| {
+            let dofs: Vec<usize> = (0..3 * PRODUCT_ROWS + 9).filter(|&d| keep(d)).collect();
+            let mut k = Csr {
+                n: dofs.len(),
+                ptr: vec![0],
+                idx: Vec::new(),
+                val: Vec::new(),
+            };
+            for &i in &dofs {
+                for (at, &j) in dofs.iter().enumerate() {
+                    if (i / 3).abs_diff(j / 3) % 97 < 2 {
+                        k.idx.push(at);
+                        k.val.push(value(i, j));
+                    }
+                }
+                k.ptr.push(k.idx.len());
+            }
+            k
+        };
+        for (k, blocks) in [(build(&|_| true), true), (build(&|d| d != 40), false)] {
+            let product = Product::new(&k);
+            assert_eq!(product.nodes.is_some(), blocks);
+            let x: Vec<f64> = (0..k.n).map(|i| (i as f64 * 0.37).sin()).collect();
+            let mut got = vec![0.0; k.n];
+            product.apply(&x, &mut got);
+            for (i, got) in got.iter().enumerate() {
+                let (cols, vals) = k.row(i);
+                let want: f64 = cols.iter().zip(vals).map(|(&j, &a)| a * x[j]).sum();
+                assert_eq!(got.to_bits(), want.to_bits(), "row {i}");
+            }
+        }
+    }
+
+    // Value: protects=a system whose factor is over the budget is solved iteratively, and both ways give the solution of the system as it was asked; fails_when=the fallback gets the reordered system or a lost right side, or either way puts an unknown in another's place; why_new=the direct solve reorders the condensed system before it factors it; seam=none; no_claim=when a real part goes over the budget
+    #[test]
+    fn a_factor_over_the_budget_is_solved_iteratively_to_the_same_solution() {
+        let mesh = tet();
+        // The first corner is held; the unknowns come in an order of their own.
+        let eq: Vec<usize> = (0..27).map(|i| 3 + (i * 10) % 27).collect();
+        let entry = |i: usize, j: usize| match (eq[i], eq[j]) {
+            (a, b) if a == b => 20.0 + 0.5 * a as f64,
+            (a, b) => -0.1 * (1 + a * b % 5) as f64,
+        };
+        let matrix = || Csr {
+            n: 27,
+            ptr: (0..=27).map(|i| 27 * i).collect(),
+            idx: (0..27).flat_map(|_| 0..27).collect(),
+            val: (0..27 * 27).map(|e| entry(e / 27, e % 27)).collect(),
+        };
+        let rhs: Vec<f64> = (0..27).map(|i| 1.0 + eq[i] as f64).collect();
+        // The whole system fills 378 entries, the coarse one 171.
+        let small = 200;
+        for budget in [100_000, small] {
+            let mut x = rhs.clone();
+            let kind = datum_cudss::SolveKind::Single;
+            super::super::solve_spd(matrix(), &mut x, budget, kind, &mesh, &eq).expect("solved");
+            for (i, want) in rhs.iter().enumerate() {
+                let got: f64 = (0..27).map(|j| entry(i, j) * x[j]).sum();
+                assert!((got - want).abs() < 1e-6, "budget {budget}, row {i}: {got}");
+            }
+        }
+        let upper = UpperColumns::from_symmetric(&matrix());
+        assert!(
+            Factor::new(&upper, small).is_err(),
+            "the second budget is too small"
+        );
     }
 
     /// The graph Laplacian has positive diagonal and three rigid translation
