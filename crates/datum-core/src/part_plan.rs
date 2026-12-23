@@ -69,7 +69,7 @@ impl<'d> PrintKeys<'d> {
         &self.resolver
     }
 
-    fn same_hinge(&self, a: &HingePrint, b: &HingePrint) -> bool {
+    pub(crate) fn same_hinge(&self, a: &HingePrint, b: &HingePrint) -> bool {
         a.hinge == b.hinge
             && a.frames == b.frames
             && a.shapes
@@ -132,6 +132,13 @@ pub fn hinge_prints(design: &Design, graph: &crate::assembly::AssemblyGraph) -> 
 }
 
 impl HingePrint {
+    /// What the print is called in an assembly whose members have these display names.
+    pub(crate) fn name(&self, names: &[String]) -> String {
+        let name = |i: usize| (names.get(i)).map_or_else(|| "part".into(), |n| base_name(n));
+        let [a, b] = [self.members.a, self.members.b].map(name);
+        format!("{a}-{b}-living-hinge")
+    }
+
     /// Lower the two finished halves and the straight web in A's modeling frame.
     pub fn lower_relaxed(
         self,
@@ -642,16 +649,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                     {
                         *total += count;
                     } else {
-                        let name = |i| {
-                            names
-                                .get(i)
-                                .map_or_else(|| "part".into(), |n: &String| base_name(n))
-                        };
-                        let name = format!(
-                            "{}-{}-living-hinge",
-                            name(hinge.members.a),
-                            name(hinge.members.b)
-                        );
+                        let name = hinge.name(&names);
                         hinges.push((*hinge, name, deliverable.to_owned(), *count));
                     }
                 }
