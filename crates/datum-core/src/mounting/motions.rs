@@ -552,16 +552,18 @@ impl Motions<'_> {
         Some(rolled_in(&items, &pivots, &stands, samples, 1))
     }
 
-    /// The open chain of ride `way.ride` into its track; and once it is closed, how far (mm) it
-    /// then runs on to its place, where it was closed somewhere else.
-    pub fn chain(&self, way: &ChainWay) -> (Vec<Vec<Move>>, Option<(f64, Vec<Vec<Move>>)>) {
+    /// The open chain of ride `way.ride` into its track.
+    pub fn chain(&self, way: &ChainWay) -> ChainMoves {
         match &way.into {
             ChainInto::Lowered(links) => {
                 let links = links.iter().map(|link| {
                     let items = self.with_hardware(&link.members, |h| h.bench);
                     Move::along(items, Some(link.out), [0.0; 3], vec![Transform::IDENTITY])
                 });
-                (vec![links.collect()], None)
+                ChainMoves {
+                    into: vec![links.collect()],
+                    on: None,
+                }
             }
             ChainInto::Threaded {
                 entry,
@@ -570,7 +572,7 @@ impl Motions<'_> {
                 window,
             } => {
                 let found = self.threaded_chain(way.ride, (*entry, *travel), *out, *window);
-                found.map_or((Vec::new(), None), |(into, on)| (into, Some(on)))
+                found.unwrap_or_default()
             }
         }
     }
@@ -582,7 +584,7 @@ impl Motions<'_> {
         held: (f64, f64),
         out: Option<Vec3>,
         window: (f64, f64),
-    ) -> Option<Threaded> {
+    ) -> Option<ChainMoves> {
         let setup = crate::ride::setups(self.design, self.graph)
             .into_iter()
             .nth(ride)?
@@ -637,12 +639,22 @@ impl Motions<'_> {
         let mut samples = sampled(&pivots, run, &closed)?;
         samples.last_mut()?.1 = home;
         let on = rolled_in(&items, &pivots, &slack, samples, 0);
-        Some((into, ((run.1 - run.0).abs(), on)))
+        let far = (run.1 - run.0).abs();
+        Some(ChainMoves {
+            into,
+            on: Some((far, on)),
+        })
     }
 }
 
-/// How a threaded chain goes in, and how far and how it then runs on.
-type Threaded = (Vec<Vec<Move>>, (f64, Vec<Vec<Move>>));
+/// How a ride's chain goes into its track.
+#[derive(Default)]
+pub(super) struct ChainMoves {
+    pub into: Vec<Vec<Move>>,
+    /// How far (mm) and how it runs on to its place once it is closed, where it was closed
+    /// somewhere else.
+    pub on: Option<(f64, Vec<Vec<Move>>)>,
+}
 
 /// The stages of bodies that move together over `samples`; the first `coming` of them come with
 /// the step. The others stand as `stands` says, and first go to where the run begins.

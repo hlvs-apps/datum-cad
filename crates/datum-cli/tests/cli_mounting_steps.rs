@@ -401,6 +401,20 @@ ways! {
     a_bolt_before_its_cover: fixture("hardware/recessed_bolt_under_cover.datum");
     dovetails_and_bolts: example("dovetail_split_block.datum");
     printed_screws_in_a_lap: example("lap_dovetail_block.datum");
+    a_chain_laid_into_its_track: example("stand_in_chain.datum");
+}
+
+/// A chain pulled in from an opening. Each link is proven past the machine by itself, and shown
+/// so: that it hangs together with its neighbours before it is in the track is only in the words.
+#[test]
+fn a_chain_pulled_into_its_track() {
+    let shown = shown(&fixture("mounting/threaded_chain.datum")).unwrap();
+    assert_eq!(flaws(&shown), Vec::<String>::new());
+    let m = shown.mounted().next().unwrap();
+    let mut hit = collisions(&shown, m, 1);
+    let link = |name: &str| matches!(name.as_bytes(), [b'a' | b'b', b'0'..=b'9']);
+    hit.retain(|c| !c.split('`').skip(1).step_by(2).all(link));
+    assert_eq!(hit, Vec::<String>::new());
 }
 
 /// The track goes over the carriage and rolls the pinion on it.

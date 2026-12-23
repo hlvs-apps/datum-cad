@@ -1,5 +1,6 @@
 //! The lines of the rides' chains.
 
+use super::super::motions::ChainMoves;
 use super::super::moves::{Come, Item, Place, Step};
 use super::super::{and_list, direction_words, fmt};
 use super::{Line, LineKind, Writer};
@@ -92,7 +93,7 @@ impl Writer<'_> {
                     fmt(*travel)
                 ),
             };
-            let (into, on) = self.motions.chain(way);
+            let ChainMoves { into, on } = self.motions.chain(way);
             self.lines.push(Line {
                 at: last,
                 kind: LineKind::Chain,
