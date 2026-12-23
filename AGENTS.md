@@ -467,6 +467,7 @@ crates/datum-param/   parametric export to other CAD programs (no OCCT; depends 
   src/targets/fusion/minify.rs  every emitted script minified (oxc: comments and whitespace only, types kept; FUSION.md §13.4)
   src/targets/fusion/brep.rs  Fusion frozen bodies: a BrepDesc as BRepBodyDefinition TypeScript (docs/targets/FUSION.md §7.1)
   tests/fusion_golden.rs     byte-exact golden scripts (tests/golden/fusion/) of the hand-built models (tests/models/), matching .datum sources in tests/acceptance/
+  tests/fusion_frozen_edit.rs  a frozen body in a saved document (FUSION.md §14.3): its stamp, the marks after it; `-- --ignored` runs the edit and update scripts against a fake Fusion (tests/js/frozen_edit.mjs, needs node)
   src/replay/                a model built through a GeometryBackend at a point + compare_with_datum, the CI check against datum's own build (datum-occt/tests/param_replay.rs; MODEL.md §8)
 examples/             example programs (single-file + directory modules)
 artifacts/            built STL + STEP outputs committed for reference

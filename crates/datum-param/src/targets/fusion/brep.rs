@@ -114,6 +114,20 @@ function datumUnpack(s: string): number[] {
   return s.slice(0, bar).split(',').map((t) => (t === '' ? f[k++] : Number(t)));
 }
 
+// The STAMP of a frozen body's exact geometry: FNV-1a 64 over the float64 bytes of its data `d`
+// and of the motion `m` it is built at (datum-param brep.rs `frozen_stamp` computes the same).
+function datumFrozenStamp(d: number[], m?: number[]): string {
+  const b = new Uint8Array(new Float64Array((m ? d.concat(m) : d).map((v) => v + 0)).buffer);
+  let hi = 0xcbf29ce4, lo = 0x84222325;
+  for (let i = 0; i < b.length; i++) {
+    const x = (lo ^ b[i]) >>> 0, p = x * 435;
+    hi = (hi * 435 + Math.floor(p / 4294967296) + x * 256) % 4294967296;
+    lo = p % 4294967296;
+  }
+  const h = (v: number) => ('0000000' + v.toString(16)).slice(-8);
+  return 'f1:' + h(hi) + h(lo);
+}
+
 // datum frozen body: build the exact B-rep `d` (cm / rad, layout in datum-param
 // src/targets/fusion/brep.rs) as body `name` in a new base feature `frozen_<name>`.
 // `m` (optional, 12 numbers, row-major [r | t], t in mm): the rigid motion the body is
@@ -266,6 +280,8 @@ function datumFrozenBody(root: DatumFrozenComponent, name: string, d: number[], 
   if (!added) throw fail('bRepBodies.add failed');
   added.name = name;
   bf.finishEdit();
+  // what an update and an edit in place compare it by (FUSION.md 14.3)
+  bf.attributes.add('datum', 'frozen', datumFrozenStamp(d, m));
   for (let k = 0; k < bf.bodies.count; k++) {
     if (bf.bodies.item(k).name === name) return bf.bodies.item(k);
   }
@@ -447,6 +463,27 @@ pub fn data_key(packed: &str) -> String {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     format!("d{h:016x}")
+}
+
+/// The recipe of a frozen body's STAMP ([`frozen_stamp`]). A change of [`RUNTIME`] that builds
+/// other geometry from the same data needs a new one, here and in its `datumFrozenStamp`.
+pub const FROZEN_RECIPE: &str = "f1:";
+
+/// The STAMP of the exact geometry of a frozen body ([`FROZEN_RECIPE`] and 16 hex digits):
+/// FNV-1a 64 over the bytes of every number of its `data` and of the motion `at` it is built at
+/// (`datumFrozenBody`'s `d` and `m`), so equal only for the same body at the same place. The
+/// script stamps what it built (`datum` / `frozen` on the base feature); an update and an edit in
+/// place compare it (FUSION.md §14.3): volume, area and box do not tell a hole moved inside a
+/// plate.
+pub fn frozen_stamp(data: &[f64], at: Option<&[f64]>) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in data.iter().chain(at.unwrap_or(&[])) {
+        // (-0 is written 0)
+        for b in (v + 0.0).to_le_bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{FROZEN_RECIPE}{h:016x}")
 }
 
 /// Standard base64 (RFC 4648, with padding).

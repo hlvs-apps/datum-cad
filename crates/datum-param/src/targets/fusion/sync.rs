@@ -809,18 +809,27 @@ pub fn part_reads(model: &ParamModel, c: ComponentId) -> Vec<(String, String, f6
 /// [`DOC_ID_MARK`]): its references brought to the latest PARAMETERS document (each parameter
 /// it reads must then have its value at `model`'s defaults — `datum: reference not updated`
 /// otherwise, the runner tries again), recomputed, checked against datum's build
-/// (`checkPart`, 1e-4 mm) and its joint origins against datum's frames (`checkJointOrigins`),
-/// stamped with `identity`. It is not saved: the runner stamps and saves it. A `datum check:`
-/// failure means the document does not follow by an update — the runner rebuilds it.
+/// (`checkPart`, 1e-4 mm), its frozen bodies against the stamps `frozen` of the ones datum builds
+/// (`checkFrozen`, `writer::DocumentCalls::frozen`) and its joint origins against datum's frames
+/// (`checkJointOrigins`), stamped with `identity`. It is not saved: the runner stamps and saves it.
+/// A `datum check:` failure means the document does not follow by an update — the runner rebuilds
+/// it, edited in place first.
 pub fn part_update_script(
     model: &ParamModel,
     c: ComponentId,
     name: &str,
     identity: &str,
     marks: &[String],
+    frozen: &[String],
 ) -> String {
     use super::writer::js;
     let marks_js: Vec<String> = marks.iter().map(|h| js(h)).collect();
+    let stamps: Vec<String> = frozen.iter().map(|h| js(h)).collect();
+    let stamps = if stamps.is_empty() {
+        String::new()
+    } else {
+        format!("  checkFrozen({}, [{}]);\n", js(name), stamps.join(", "))
+    };
     let row = model
         .components
         .get(c.0)
@@ -879,6 +888,7 @@ pub fn part_update_script(
          \x20   if (Math.abs(p.value - e) > 1e-9 * Math.max(1, Math.abs(e))) throw new Error('datum: \
          reference not updated: ' + {n} + ' reads ' + dn + ' = ' + p.value + ', expected ' + e);\n\
          \x20 }}\n\
+         {stamps}\
          \x20 DESIGN.computeAll();\n\
          \x20 checkHealth();\n\
          \x20 const COMMENTED = setComments(DESIGN, COMMENTS);\n\
@@ -920,6 +930,11 @@ pub const SCRATCH_MARK: &str = "@datum-scratch@";
 /// `T` — Fusion carries every face along, as for a parameter change, so a joint made outside
 /// on a raw face keeps it. Anything else differs: `datum: not editable: …` (the runner
 /// rebuilds the document).
+///
+/// A frozen body has no values to set: its exact geometry must be the new build's already, by the
+/// stamp on its base feature (`brep::frozen_stamp`). In a document of an older export without
+/// that stamp the bodies the two base features hold are compared (`datumShape`: every face,
+/// edge and vertex, points to 1e-5 mm) and the stamp is added.
 const EDIT_JS: &str = r#"
 function datumTimeline(d: any): any[] {
   const tl = d.timeline; let end = -1;
@@ -947,6 +962,34 @@ function datumSketchSig(s: any): string {
   return [s.sketchPoints.count, c.sketchLines.count, c.sketchCircles.count, c.sketchArcs.count, c.sketchEllipses.count,
     c.sketchFittedSplines.count, c.sketchFixedSplines.count, s.geometricConstraints.count, s.sketchDimensions.count, s.profiles.count].join(',');
 }
+// The exact geometry of the bodies base feature f holds (its SOURCE bodies: what datum put in,
+// whatever later features made of them), a row per volume, face, edge and vertex: its kind, its
+// measure, then lengths (cm). null: Fusion gives no source bodies.
+function datumShape(f: any): any[][] | null {
+  const bodies: any = f.sourceBodies, rows: any[][] = [];
+  if (!bodies || !bodies.length) return null;
+  const pt = (p: any): number[] => [p.x, p.y, p.z];
+  for (let n = 0; n < bodies.length; n++) {
+    const b = bodies[n];
+    rows.push(['body ' + n, b.volume]);
+    for (let k = 0; k < b.faces.count; k++) { const q = b.faces.item(k); rows.push([n + ' ' + q.geometry.objectType, q.area, ...pt(q.centroid)]); }
+    for (let k = 0; k < b.edges.count; k++) {
+      const e = b.edges.item(k), g = e.geometry, u = pt(e.startVertex.geometry), v = pt(e.endVertex.geometry);
+      const round = g.center && typeof g.radius === 'number' ? [...pt(g.center), g.radius] : [];
+      rows.push([n + ' ' + g.objectType, e.length, ...u.map((c, i) => (c + v[i]) / 2), Math.hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2]), ...round]);
+    }
+    for (let k = 0; k < b.vertices.count; k++) rows.push([n + ' vertex', 0, ...pt(b.vertices.item(k).geometry)]);
+  }
+  return rows;
+}
+// Whether p and q are the same rows in any order: measures to 1e-7 of their size, lengths to
+// 1e-6 cm.
+function datumSameShape(p: any[][], q: any[][]): boolean {
+  const same = (a: any[], b: any[]) => a.length === b.length && a[0] === b[0] && Math.abs(a[1] - b[1]) <= 1e-7 * Math.max(1, Math.abs(b[1]))
+    && a.slice(2).every((v, i) => Math.abs(v - b[i + 2]) <= 1e-6);
+  const left = p.slice();
+  return p.length === q.length && q.every((r) => { const j = left.findIndex((x) => same(x, r)); if (j >= 0) left.splice(j, 1); return j >= 0; });
+}
 function datumEdit(T: any, S: any): any {
   const bad = (why: string) => { throw new Error('datum: not editable: ' + why); };
   const a = datumTimeline(T), b = datumTimeline(S), n = a.length;
@@ -960,6 +1003,21 @@ function datumEdit(T: any, S: any): any {
     let nx = -1, ny = -1;
     try { nx = x.bodies.count; ny = y.bodies.count; } catch (e) { /* no bodies */ }
     if (nx !== ny) bad('timeline item ' + i + ' makes another number of bodies');
+  }
+  // Before anything is set: every frozen body (datum's exact B-rep, no values to set) is the new
+  // build's.
+  let compared = 0;
+  for (let i = 0; i < n; i++) {
+    const x = a[i], y = b[i];
+    if (x.objectType !== BF) continue;
+    const old = x.attributes.itemByName('datum', 'frozen'), now = y.attributes.itemByName('datum', 'frozen');
+    if (!now) bad('the new build of ' + y.name + ' carries no stamp of its geometry');
+    if (old) { if (old.value !== now.value) bad('frozen body ' + y.name + ' changed'); continue; }
+    const p = datumShape(x), q = datumShape(y);
+    if (!p || !q) bad('frozen body ' + y.name + ' was saved without a stamp of its geometry, which Fusion does not give');
+    if (!datumSameShape(p!, q!)) bad('frozen body ' + y.name + ' changed (saved without a stamp: compared face by face)');
+    x.attributes.add('datum', 'frozen', now.value);
+    compared++;
   }
   const da = datumDims(T, n), db = datumDims(S, n);
   const ka = Object.keys(da).sort().join(';'), kb = Object.keys(db).sort().join(';');
@@ -1009,20 +1067,20 @@ function datumEdit(T: any, S: any): any {
   const ba = T.rootComponent.bRepBodies, bb = S.rootComponent.bRepBodies;
   if (ba.count !== bb.count) bad('another number of bodies');
   for (let k = 0; k < bb.count; k++) if (ba.item(k).name !== bb.item(k).name) ba.item(k).name = bb.item(k).name;
-  // Everything followed: every sketch point where the new build has it, every frozen body
-  // (datum's exact B-rep, no values to set) what the new build has.
+  // Everything followed: every sketch point where the new build has it, the bodies made of a
+  // frozen one with the new build's volume and area.
   const va = (f: any) => { let v = 0, s = 0; for (let k = 0; k < f.bodies.count; k++) { v += f.bodies.item(k).volume; s += f.bodies.item(k).area; } return [v, s]; };
   for (let i = 0; i < n; i++) {
     const x = a[i], y = b[i];
     if (x.objectType === BF) {
       const p = va(x), q = va(y);
-      if (Math.abs(p[0] - q[0]) > 1e-9 * Math.max(1, q[0]) || Math.abs(p[1] - q[1]) > 1e-9 * Math.max(1, q[1])) bad('frozen body ' + y.name + ' changed');
+      if (Math.abs(p[0] - q[0]) > 1e-9 * Math.max(1, q[0]) || Math.abs(p[1] - q[1]) > 1e-9 * Math.max(1, q[1])) bad('the body made of ' + y.name + ' does not follow its new values');
     }
     if (x.objectType !== SK) continue;
     for (let k = 0; k < y.sketchPoints.count; k++)
       if (far(off(x.sketchPoints.item(k), y.sketchPoints.item(k)))) bad('sketch ' + y.name + ' does not follow its new values');
   }
-  return { dimensions: changed.slice(0, 40), changed: changed.length, points: moved };
+  return { dimensions: changed.slice(0, 40), changed: changed.length, points: moved, ...(compared ? { frozen_compared: compared } : {}) };
 }
 "#;
 
@@ -1508,6 +1566,7 @@ mod tests {
             "plate",
             "x",
             &["aa".into(), "bb".into()],
+            &[],
         );
         assert!(u.contains("checkJointOrigins(root, [['datum:achse'"), "{u}");
         assert!(u.contains("const H = ['aa', 'bb']"), "{u}");
@@ -1529,7 +1588,7 @@ mod tests {
             group: None,
             declared_at: None,
         });
-        let u = part_update_script(&m, ComponentId(0), "plate", "x", &[]);
+        let u = part_update_script(&m, ComponentId(0), "plate", "x", &[], &[]);
         assert!(u.contains(&format!("['{w}', 'Breite – neu")), "{u}");
         assert!(u.contains("setComments(DESIGN, COMMENTS)"), "{u}");
         assert!(

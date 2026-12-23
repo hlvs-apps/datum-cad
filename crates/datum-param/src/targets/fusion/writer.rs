@@ -301,6 +301,8 @@ struct Writer<'m> {
     frozen_names: Vec<String>,
     /// The frozen bodies' functions (`brep::frozen_body_ts`), in emission order.
     frozen_fns: Vec<String>,
+    /// The stamps of the frozen bodies' exact geometry (`brep::frozen_stamp`), in emission order.
+    frozen_stamps: Vec<String>,
     /// SPLIT mode ([`emit_calls`]): every frozen body reads its data from the design's
     /// attributes (stored by the data scripts, slices of at most this many bytes) instead
     /// of carrying it inline.
@@ -1707,13 +1709,14 @@ impl<'m> Writer<'m> {
             self.frozen_at.take();
             return Some(name);
         }
-        let packed = match super::brep::packed_data(desc, &name) {
-            Ok(p) => p,
+        let data = match super::brep::checked_data(desc, &name) {
+            Ok(d) => d,
             Err(e) => {
                 self.unsupported(site, construct, &e.to_string());
                 return None;
             }
         };
+        let packed = super::brep::pack(&data);
         // Equal data is carried once (`D_<key>()`): a part's identical threaded holes share it.
         let key = super::brep::data_key(&packed);
         if !self.data_keys.contains(&key) {
@@ -1735,7 +1738,11 @@ impl<'m> Writer<'m> {
         self.frozen_names.push(name.clone());
         self.frozen_fns
             .push(super::brep::body_fn(desc, &name, &key));
-        match self.frozen_at.take() {
+        let at = self.frozen_at.take();
+        let motion = at.as_ref().map(rigid_numbers);
+        self.frozen_stamps
+            .push(super::brep::frozen_stamp(&data, motion.as_deref()));
+        match at {
             Some(m) => self.line(&format!(
                 "b{ci}_{} = [datumFrozen_{name}({cv}, {})];",
                 body.0,
@@ -2967,12 +2974,16 @@ fn primitive_exprs(p: &Primitive) -> Vec<ExprId> {
 /// A rigid motion as the 12 numbers `[r | t]` row-major (t in mm) the prelude's `moveM` and
 /// the frozen bodies take.
 fn rigid_ts(m: &super::fold::Rigid) -> String {
+    nums(&rigid_numbers(m))
+}
+
+fn rigid_numbers(m: &super::fold::Rigid) -> Vec<f64> {
     let mut v = Vec::with_capacity(12);
     for i in 0..3 {
         v.extend_from_slice(&m.r[i]);
         v.push(m.t[i]);
     }
-    nums(&v)
+    v
 }
 
 /// For every helix path sketch `(component, feature)` a sweep runs along: the radial
@@ -3058,15 +3069,22 @@ fn helix_rails(model: &ParamModel) -> BTreeMap<(usize, usize), (f64, f64)> {
 }
 
 fn build_script(model: &ParamModel, options: &EmitOptions) -> Result<String, EmitError> {
-    build_script_mode(model, options, None, None, None, false).map(|(s, _)| s)
+    Ok(build_script_mode(model, options, None, None, None, false)?.text)
 }
 
-/// Every frozen body's name and data slices (split mode).
-type FrozenData = Vec<(String, Vec<String>)>;
+/// A build script ([`build_script_mode`]).
+#[derive(Default)]
+struct BuildScript {
+    text: String,
+    /// Split mode: every frozen body's name and data slices.
+    data: Vec<(String, Vec<String>)>,
+    /// The stamps of its frozen bodies, in timeline order.
+    frozen: Vec<String>,
+}
 
 /// The script, inline ([`build_script`]) or in SPLIT mode (`data_mode = Some(max)`): the
 /// frozen bodies read their data from the design's attributes and the script builds in the
-/// active document the data scripts opened; then also every body's `(name, slices)`.
+/// active document the data scripts opened.
 fn build_script_mode(
     model: &ParamModel,
     options: &EmitOptions,
@@ -3074,7 +3092,7 @@ fn build_script_mode(
     library: Option<&str>,
     identity: Option<&str>,
     check_only: bool,
-) -> Result<(String, FrozenData), EmitError> {
+) -> Result<BuildScript, EmitError> {
     model.validate().map_err(EmitError::Invalid)?;
     let flatten = root_component(model, &options.scope)?;
     let fusion = fusion_names(model.params.iter().map(|p| p.name.as_str()));
@@ -3092,6 +3110,7 @@ fn build_script_mode(
         occ_ids: occurrence_ids(model, flatten),
         frozen_names: Vec::new(),
         frozen_fns: Vec::new(),
+        frozen_stamps: Vec::new(),
         data_mode,
         frozen_data: Vec::new(),
         data_keys: Vec::new(),
@@ -3217,7 +3236,7 @@ fn build_script_mode(
         return Err(EmitError::Unsupported(w.unsupported));
     }
     if check_only {
-        return Ok((String::new(), Vec::new()));
+        return Ok(BuildScript::default());
     }
     let body = format!(
         "{}\n\nfunction run() {{\n{}}}\n\nrun();\n",
@@ -3227,7 +3246,7 @@ fn build_script_mode(
     // A part built alone records where each group of its build starts (a rebuild in place
     // resumes after the groups that did not change, FUSION.md §14.3).
     let body = if flatten.is_some() && matches!(options.scope, Scope::Component(_)) {
-        super::stages::with_marks(&body)
+        super::stages::with_marks(&body, &w.frozen_fns)
     } else {
         body
     };
@@ -3256,7 +3275,11 @@ fn build_script_mode(
         }
     }
     s.push_str(&body);
-    Ok((s, w.frozen_data))
+    Ok(BuildScript {
+        text: s,
+        data: w.frozen_data,
+        frozen: w.frozen_stamps,
+    })
 }
 
 /// The default size limit of ONE script call (bytes): the Fusion MCP's transport takes
@@ -3296,7 +3319,7 @@ pub fn resume_script(
     options: &EmitOptions,
     library: Option<&str>,
 ) -> Result<String, EmitError> {
-    Ok(build_script_mode(model, options, None, library, None, false)?.0)
+    Ok(build_script_mode(model, options, None, library, None, false)?.text)
 }
 
 pub fn emit_calls_with(
@@ -3307,7 +3330,7 @@ pub fn emit_calls_with(
     minify: bool,
 ) -> Result<Vec<OutputFile>, EmitError> {
     let identity = export_identity(model, &options.stem, &options.scope);
-    let single = build_script_mode(model, options, None, library, Some(&identity), false)?.0;
+    let single = build_script_mode(model, options, None, library, Some(&identity), false)?.text;
     calls_from_script(
         single, model, options, max_bytes, library, minify, &identity,
     )
@@ -3319,6 +3342,9 @@ pub struct DocumentCalls {
     pub files: Vec<OutputFile>,
     pub resume: String,
     pub identity: String,
+    /// The stamps of the part's frozen bodies ([`super::brep::frozen_stamp`]), in timeline
+    /// order: what an update of the document checks ([`super::sync::part_update_script`]).
+    pub frozen: Vec<String>,
 }
 
 /// Writer for a documents export. Each document's identity hashes the same model text
@@ -3348,8 +3374,11 @@ impl<'a> DocumentWriter<'a> {
         minify: bool,
     ) -> Result<DocumentCalls, EmitError> {
         let identity = self.identity(&options.stem, &options.scope);
-        let resume =
-            build_script_mode(self.model, options, None, library, Some(&identity), false)?.0;
+        let BuildScript {
+            text: resume,
+            frozen,
+            ..
+        } = build_script_mode(self.model, options, None, library, Some(&identity), false)?;
         let files = calls_from_script(
             resume.clone(),
             self.model,
@@ -3363,6 +3392,7 @@ impl<'a> DocumentWriter<'a> {
             files,
             resume,
             identity,
+            frozen,
         })
     }
 }
@@ -3427,10 +3457,12 @@ fn split_calls(
     };
     // Each data script's own lines (comments, `run()`) take well under 1 KB.
     let budget = max_bytes.saturating_sub(1024).max(1024);
-    let (main, data) = if library.is_none() {
+    let BuildScript {
+        text: main, data, ..
+    } = if library.is_none() {
         build_script_mode(model, options, Some(budget), None, Some(identity), false)?
     } else {
-        (String::new(), Vec::new())
+        BuildScript::default()
     };
     let (main, scripts, over_budget) = if data.is_empty() {
         // The original script was already measured before trying to split it.

@@ -423,8 +423,9 @@ shared edges with their exact curve and range → shared vertices; mm / rad) →
 one body as `function datumFrozen_<name>(root)` over ONE flat numeric array (cm);
 `frozen_body_script` wraps it into a standalone acceptance script; `frozen_body_chunks`
 splits it for size (below). Every refusal is `E0511` naming the kind
-(`docs/ERRORS.md`). The script builds the body in its own base feature `frozen_<name>`
-and returns it re-read (the stale-body gotcha, §2).
+(`docs/ERRORS.md`). The script builds the body in its own base feature `frozen_<name>`,
+stamps that feature with the body's exact geometry (`datum` / `frozen`, §14.1) and returns the
+body re-read (the stale-body gotcha, §2).
 
 **Completeness self-check without Fusion.** `OcctBackend::brep_rebuild(&desc)` builds a
 shape from nothing but the description (shared topology, seams with both pcurves,
@@ -1141,6 +1142,7 @@ values as design attributes (group `datum`) on every document it saves:
 | `structure` | what the scripts BUILD, read as a syntax tree (`sync::structure_masking`): every top-level statement but datum's helpers (a declaration of a name the prelude or the frozen-body runtime declares: a datum upgrade that changes a helper is an update, checked) — the build, each frozen body and its data key, every data table (the assembly's insert / joint / check rows, the member table); the part's own name, the joint origins' names and keys and the group marks (`TLM(…)`, §14.3) left out. A number is masked only where an explicit ALLOW-LIST says an update of the parameters changes it or only a check reads it: a declared value, expected value and comment (`paramRef`, `param`), a sketch's default coordinates and sizes beside their expressions (`rect`, `circle`, `ellipse`, `poly`, `chain`, `halfDisc`, `hole`, `pathCircle`), a sketch frame and an angled plane's normal, an edge's or face's KEY point beside the expressions it follows (`edgeByKey`, `faceByKey`, §5 — picked once on the default geometry, then Fusion's topology naming carries the entity through a parameter change), a joint origin's ANCHOR (its rim or face point, normal and radius — the entity it sits on, picked like a key) and its frame at the export values (origin, z, x — every update checks each joint origin is at datum's frame to 1e-4 mm), datum's measured build (`checkPart`), an occurrence's pose in the insert / check / motion rows and a part's box (every update checks them). Every other number is structure — a constant box placed by `prismAt`, a fixed polygon (`polyAt`), a merged move (`moveM`), a frozen body's pose, a helix, a spline, a key's expressions, direction and normal (another edge or face picked, also the mirror one of a symmetric box), a key without its expressions (an older script), a joint origin's anchor KIND (rim, face, component origin) and offset expressions, a joint's rows, document, kind, axis, twist and limits, a helper added later: a constant moved in datum, a joint changed, a part renamed or replaced in the assembly → `rebuild`. A keyed edge or face, or a joint origin's entity, that a change makes ANOTHER entity while the structure stays the same is caught on the update: `checkPart` (solids, volume, area, box to 1e-4 mm) and the joint-origin check fail, and the part is rebuilt. The rows of a table cut between scripts count as one run (where the cut falls is no structure; where a part's BUILD is cut between stage scripts is — a parameter that grows a part's script past the size of one call is a rebuild). Equal while only VALUES or DESCRIPTIONS moved. Stamped with its RECIPE: `s2:<hash>` (`sync::STRUCTURE_RECIPE`); a stored structure by another recipe — an older datum's, untagged — or none is not compared: such a document stays `unchanged` while its scripts are (a part: `fp` equal; the assembly: `fp` and `parts` equal, no reference out of date), else it is planned as a `rebuild` and stamped `s2:` — a part edited in place first (§14.3, keeping its faces and joint origins), the assembly's joints and occurrences deleted and inserted again (§14.2). An update's checks cannot see every change (a hole moved inside a plate keeps solids, volume, area and box), so such a document is never only updated. |
 | `sig` | the document's SIGNATURE when datum saved it, `2:<hash>`: its timeline items (name, kind, suppressed; a derive and an occurrence by kind only — their names carry the referenced document's name and version, which a rename or a new version of a part changes), its user and model parameters' expressions, its counts — the hand-edit check; a signature by another recipe (`2:` is the version) is not compared |
 | `parts` | the assembly: the hash of every part's and the parameters document's `fp` it was saved with |
+| `frozen` | NOT on the design: on the base feature of each frozen body and surface sheet, the STAMP of its exact geometry, `f1:<hash>` (`brep::frozen_stamp`): FNV-1a 64 over every number of its data and of the pose it is built at (§13.3), written by the build that makes the body. An update and an edit in place compare it (§14.2, §14.3): a hole moved inside a frozen plate keeps solids, volume, area and box, so no measurement tells it. |
 
 Each joint origin is named after datum's SOURCE (`documents::joint_sites`, JOINTS.md §5):
 `datum:<key>`, the key the face its interface is provided on — `provide(kopf.auflage, …)` →
@@ -1205,7 +1207,7 @@ keeps):
 | the folder holds … | action | Fusion |
 | --- | --- | --- |
 | the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
-| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved, named at the end) |
+| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every frozen body's `frozen` stamp the export's, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved, named at the end) |
 | a part, `structure` differs (its geometry changed) — or stamped by an older datum (another recipe, §14.1: not compared), `fp` not | `rebuild` | the SAME document, a NEW VERSION, in the first of these that follows (§14.3): EDITED in place (the same timeline structure: the new values set), else RESUMED (the timeline kept up to the first group of the build that changed), else rebuilt whole |
 | the parameters document, `fp` differs | `update` | every free parameter — found by its `datum` / `name` attribute, else an older export's `datum: <name>` comment — set to its value and its COMMENT (§3.4) and stamped with the attribute (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |
 | the assembly, `fp` and `parts` equal, no reference out of date | `unchanged` | untouched |
@@ -1277,8 +1279,8 @@ constraints, dimensions and profiles, features with the same bodies and dimensio
 and role). The same structure: it sets in the existing document every user parameter's and
 dimension's expression, moves every sketch point to the new build's position, sets every
 circle's radius and every free move's transform that differ, renames sketches and bodies as the
-new build names them, recomputes and checks that every sketch point followed and every frozen
-body (`BaseFeature`) has the new build's volume and area (`datum: not editable: …` otherwise);
+new build names them, recomputes and checks that every sketch point followed and the bodies made
+of a frozen one have the new build's volume and area (`datum: not editable: …` otherwise);
 then the datum check (§12); every joint origin the edit carried to datum's frame (1e-4 mm) is
 renamed and stamped by its key, only one missing or elsewhere re-pointed (each re-point rolls the
 timeline twice: 25 joint origins re-pointed on the Verschalung's head ran over the 240 s a call
@@ -1287,13 +1289,34 @@ carries every face along, as for a parameter change: a dimension or a constant c
 (a tab 12 → 14 mm, a hole moved) keeps EVERY face — measured, §14.4. Anything else (another
 structure, a check that fails, an error) closes the document unsaved and goes on with 2.
 
+A FROZEN body has no values to set, so before anything is set its exact geometry must be the new
+build's already: the `frozen` stamp (§14.1) of each base feature equal in both timelines, else
+`datum: not editable: frozen body … changed`. An unchanged one does not stop the edit of another
+feature.
+
+A document saved by datum v0.36.0.0 or older has no such stamp, and its frozen bodies may be old
+ones although the document is stamped current (the edit compared their volume and area only). Its
+next update therefore stops with `datum check: part … was saved by a datum that did not stamp the exact geometry
+of its frozen body …`, and the part is compared with a new build ONCE: the bodies its base features
+hold (`BaseFeature.sourceBodies`) with the new build's, every face (kind, area, centroid), edge
+(kind, length, ends, a circle's centre and radius) and vertex, points to 1e-5 mm. The same: edited
+in place, every face kept, and stamped (`frozen_compared` in the reply). Not the same, or Fusion
+gives no source bodies: rebuilt. Parts without a frozen body are not touched by this.
+
+Offline only: the stamp, the comparison and the update's check run against a fake of the objects
+they use (`cargo test -p datum-param --test fusion_frozen_edit -- --ignored`, needs node). NOT run
+in Fusion: `attributes` of a `BaseFeature` (those of a `ThreadFeature` are in use)
+and [`BaseFeature.sourceBodies`](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_BaseFeature_sourceBodies.htm)
+(documented since October 2022).
+
 **2. RESUMED rebuild** (`<part>.resume.ts`, `stages::with_marks` / `resume_stages`;
 `resumed at mark g of n`): every part script carries a MARK statement
 `TLM(g, 'hash')` (with a third argument `true` for the last mark of a call) before each group of statements a stage boundary may fall between (the
 splitter's groups, §13) that builds something (calls a function on a component): at run time it
 records the hash of the build BEFORE it — the setup with the declared parameter values, the
-export identities and the body-slot declarations left out, then every statement — and the
-timeline position where it stands (`datum` / `marks`, `[g, hash, markerPosition]`). Each stage writes
+export identities and the body-slot declarations left out, then every statement, a frozen body's
+with the key of its data — and the timeline position where it stands (`datum` / `marks`,
+`[g, hash, markerPosition]`). Each stage writes
 the accumulated marks once at its last mark. A resumed stage replaces the
 old suffix starting at its first mark. Body names used to recover slots are
 read once per component at the beginning of a stage. If the first hash already
@@ -1312,7 +1335,9 @@ copies every user parameter's comment from the new build, or a whole one.) A fea
 hole added, a feature removed or inserted: every face of the groups before the change stays.
 Not possible (the first group changed, no marks — a document saved before them —, the rest does
 not split, a part whose frozen bodies need data scripts): 3. An UPDATE that follows rewrites the
-marks' hashes to the export's (the same structure: the same groups).
+marks' hashes to the export's (the same structure: the same groups). Marks saved by datum v0.36.0.0
+or older leave the frozen data out, so no group after a frozen body is kept by them: push the
+unchanged design once after the upgrade, which renews them (the comparison above).
 
 **3. Rebuilt whole** — it keeps the JointOrigin ENTITIES, so every outside joint on a
 `datum:<key>` survives (measured, §14.4):
