@@ -459,6 +459,11 @@ enum Command {
     FusionPush {
         /// The main script, `<design>.fusion.ts`.
         script: PathBuf,
+        /// Push through the Fusion running on THIS machine instead of a cloud engine: turn on
+        /// Preferences → General → API → Fusion MCP Server there. No login is needed; server:
+        /// `DATUM_FUSION_LOCAL_URL` (default `http://127.0.0.1:27182/mcp`).
+        #[arg(long, conflicts_with_all = ["session", "keep_session"])]
+        local: bool,
         /// Reuse this engine session (else one is started, and stopped at the end).
         #[arg(long)]
         session: Option<String>,
@@ -977,6 +982,7 @@ fn main() -> ExitCode {
         } => run_assembly(&file, output.as_deref(), fem),
         Command::FusionPush {
             script,
+            local,
             session,
             project,
             name,
@@ -1009,6 +1015,7 @@ fn main() -> ExitCode {
             tree: tree.as_deref(),
             hub: hub.as_deref(),
             printed_threads,
+            local,
         }),
         Command::Optimize {
             file,

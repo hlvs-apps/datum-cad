@@ -90,7 +90,8 @@ measure exactly, from any point to any other. The viewer never changes source it
 
 | To | Mouse | Touchpad |
 | --- | --- | --- |
-| turn the model | drag with the right button | two fingers pressed and dragged, or Shift and two fingers |
+| turn the model freely, as in Rhino: about the axes of the screen, around the middle of the picture. It can be tilted and turned upside down | drag with the right button | two fingers pressed and dragged |
+| turn it as in Fusion: around the point under the pointer, and Z stays up. A tilted model stands up again | Shift and drag with the right button (not in Firefox, which opens its own menu then) | Shift and two fingers |
 | move it | drag with the middle button, or Shift and drag | two fingers |
 | zoom to the pointer | wheel | pinch |
 | move the cut (S opens one) | drag its arrow, with Shift finely | the same |
@@ -99,7 +100,31 @@ measure exactly, from any point to any other. The viewer never changes source it
 | see the model only, without panels and bars | the button beside it, or O | the same |
 | show or hide the parts, the details | P, D | the same |
 
-Otherwise dragging with the left button alone does nothing. One finger on a touch screen turns the model.
+Otherwise dragging with the left button alone does nothing.
+
+After F, a standard view or a zoom to a part, the middle that the right button turns around is the
+middle of what was framed. It stays the same point while you only turn. Once you have moved or
+zoomed, it is what lies in the middle of the picture then.
+
+**On a phone or a tablet** (open the same link; `--bind`, see [AGENTS.md → Viewer](AGENTS.md#viewer))
+everything one can touch is as large as a fingertip:
+
+| To | Fingers |
+| --- | --- |
+| turn the model around the point under the finger | one finger |
+| move it and zoom | two fingers |
+| select | tap; hold for one more ("align this with that"); tap beside the model for nothing |
+| zoom to a part | tap it twice |
+| hide a part, show only it, select it as well | hold its name in the list |
+| go one step back while measuring | the button beside the hint |
+
+On a phone held upright the parts and the details lie under the model, one at a time; pull their
+edge to make them larger, or down to close them. What does not fit into the bar is behind **⋮**.
+Held sideways, or while the keyboard is out, the conversation is folded away behind the arrow before
+the message box, which counts the answers you did not read.
+
+Some finer points of measuring still need a keyboard: keeping a direction or an axis, going straight
+up from the grid, and switching the snaps off for a moment.
 
 **Measuring** (M) works as `Distance` does in Rhino: click a point, then another one. The line and
 its length follow the pointer, and between the two clicks you can turn, move and zoom.

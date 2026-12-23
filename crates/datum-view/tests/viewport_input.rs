@@ -7,8 +7,11 @@ use std::sync::Arc;
 
 use datum_view::buttons::Buttons;
 use datum_view::scroll::Scrolling;
+use datum_view::viewport::plane::Plane;
+use datum_view::viewport::snap::{Aim, Snaps};
 use datum_view::viewport::{
-    CutArrow, Look, Marked, Pull, PullStep, Reading, Snap, Viewport, ViewportOutput,
+    Covered, CutArrow, Look, Marked, Pointing, Pull, PullStep, Reading, Snap, Viewport,
+    ViewportOutput,
 };
 use datum_view_proto::{Camera, NamedView, Scene, SectionPlane};
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2};
@@ -180,6 +183,10 @@ fn cube(side: f64) -> Scene {
     b.finish("cube.datum")
 }
 
+fn length(v: [f64; 3]) -> f64 {
+    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
 fn back(c: &Camera) -> [f64; 3] {
     let d: [f64; 3] = std::array::from_fn(|k| c.eye[k] - c.target[k]);
     let l = d.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -242,15 +249,200 @@ fn the_keys_held_come_with_the_click() {
     assert!(click.alt && !click.shift);
 }
 
+/// Rhino turns the model around the middle of the picture, wherever one drags.
 #[test]
-fn a_right_drag_turns_around_the_grabbed_point() {
+fn a_right_drag_turns_around_the_middle_of_the_picture() {
+    let turned = |at: Pos2| {
+        let mut w = Window::with_cube();
+        let before = w.camera();
+        let out = w.drag(PointerButton::Secondary, at, vec2(60.0, 40.0));
+        assert!(out.camera_moved && out.click.is_none());
+        assert_eq!(w.cursor, egui::CursorIcon::Grabbing);
+        assert_ne!(back(&before), back(&w.camera()));
+        assert_eq!(before.height, w.camera().height);
+        w.camera()
+    };
+    let after = turned(MIDDLE);
+    // It was framed, so that is the middle of the cube: it does not swing out of the picture.
+    assert!(length(after.target) < 1e-9, "{after:?}");
+    for at in [pos2(330.0, 260.0), pos2(20.0, 580.0)] {
+        let other = turned(at);
+        let apart = [0, 1, 2].map(|k| other.eye[k] - after.eye[k]);
+        // The pointer's places are rounded.
+        assert!(length(apart) < 1e-3, "from {at}: {other:?}");
+    }
+}
+
+#[test]
+fn turning_goes_on_over_the_top_and_around_the_same_point() {
+    let mut w = Window::with_cube();
+    let mut upside_down = false;
+    // 0.4 degrees per point: eighteen drags are twice around.
+    for _ in 0..18 {
+        w.drag(PointerButton::Secondary, MIDDLE, vec2(0.0, 100.0));
+        let c = w.camera();
+        assert!(length(c.target) < 1e-6, "{c:?}");
+        upside_down |= c.up[2] < -0.5;
+    }
+    assert!(upside_down);
+    assert!((back(&w.camera())[1] + 1.0).abs() < 1e-6, "twice around");
+}
+
+/// About the axes of the screen: the model can be tilted, and Shift stands it up again.
+#[test]
+fn a_right_drag_tilts_the_model_and_shift_stands_it_up() {
+    let mut w = Window::with_cube();
+    w.drag(PointerButton::Secondary, MIDDLE, vec2(0.0, 100.0));
+    assert!(w.camera().up[0].abs() < 1e-9, "level so far");
+    let up = w.camera().up;
+    w.drag(PointerButton::Secondary, MIDDLE, vec2(120.0, 0.0));
+    let c = w.camera();
+    let apart = [0, 1, 2].map(|k| c.up[k] - up[k]);
+    assert!(
+        length(apart) < 1e-9,
+        "it turned about the upright of the screen: {c:?}"
+    );
+    // The Z axis leans to the side in the picture now.
+    let b = back(&c);
+    let right_z = c.up[0] * b[1] - c.up[1] * b[0];
+    assert!(right_z.abs() > 0.2, "{c:?}");
+
+    // What comes right after two fingers are lifted is momentum.
+    w.frame(vec![Event::PointerMoved(MIDDLE)]);
+    for _ in 0..30 {
+        w.frame(vec![]);
+    }
+    for _ in 0..20 {
+        w.frame(vec![fingers(vec2(8.0, 0.0), Modifiers::SHIFT)]);
+    }
+    let c = w.camera();
+    let b = back(&c);
+    let right_z = c.up[0] * b[1] - c.up[1] * b[0];
+    assert!(right_z.abs() < 1e-9 && c.up[2] > 0.0, "{c:?}");
+}
+
+/// After zooming in on a detail the middle is where the detail is, not deep inside the model.
+#[test]
+fn who_looks_at_a_detail_turns_around_that() {
+    for perspective in [false, true] {
+        let mut w = Window::with_cube();
+        w.view.set_camera(Camera {
+            perspective,
+            ..w.camera()
+        });
+        w.settle();
+        w.frame(vec![Event::PointerMoved(pos2(480.0, 220.0))]);
+        w.frame(vec![Event::Zoom(4.0)]);
+        w.frame(vec![fingers(vec2(-60.0, 30.0), Modifiers::NONE)]);
+        for _ in 0..10 {
+            w.frame(vec![]);
+        }
+        let seen = |w: &mut Window| {
+            let out = w.frame(vec![Event::PointerMoved(MIDDLE)]);
+            out.hover.expect("the cube is there").point
+        };
+        let detail = seen(&mut w);
+        assert!((detail[1] + 20.0).abs() < 1e-6 && detail[0].abs() > 1.0);
+        // Again and again: it stays the same point.
+        for by in [vec2(60.0, 40.0), vec2(-30.0, 50.0), vec2(20.0, -30.0)] {
+            w.drag(PointerButton::Secondary, pos2(200.0, 200.0), by);
+            let now = seen(&mut w);
+            for k in 0..3 {
+                assert!((detail[k] - now[k]).abs() < 1e-3, "{detail:?} {now:?}");
+            }
+        }
+    }
+}
+
+/// What a panel covers is not part of the picture one looks at.
+#[test]
+fn the_middle_is_that_of_what_is_not_covered() {
+    let mut w = Window::with_cube();
+    w.look.covered = Covered {
+        left: 300.0,
+        right: 0.0,
+        top: 50.0,
+    };
+    let look = w.look.clone();
+    w.view.fit(&[], &look);
+    w.settle();
+    let middle = pos2(550.0, 325.0);
+    w.drag(PointerButton::Secondary, MIDDLE, vec2(225.0, 0.0));
+    let out = w.frame(vec![Event::PointerMoved(middle)]);
+    let side = out.hover.unwrap().point;
+    // A quarter turn, and the middle of the cube is still behind that pixel.
+    assert!((side[0] + 20.0).abs() < 1e-6, "{side:?}");
+    assert!(side[1].abs() < 1e-3 && side[2].abs() < 1e-3, "{side:?}");
+}
+
+/// The window or the message box grew: what was framed is still what one turns around.
+#[test]
+fn a_view_that_gets_a_little_lower_keeps_what_it_turns_around() {
+    let mut w = Window::with_cube();
+    w.below = 40.0;
+    w.settle();
+    let deep = |w: &Window| w.camera().target[1];
+    let before = deep(&w);
+    w.drag(PointerButton::Secondary, MIDDLE, vec2(450.0, 0.0));
+    // Half a turn around the middle of the cube, not around its front.
+    assert!((deep(&w) - before).abs() < 1e-6, "{:?}", w.camera());
+    assert!((back(&w.camera())[1] - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn perspective_changes_nothing_about_what_is_turned_around() {
+    for sides in [[true, false], [false, true]] {
+        let mut w = Window::with_cube();
+        for perspective in sides {
+            w.view.set_camera(Camera {
+                perspective,
+                ..w.camera()
+            });
+            w.settle();
+            w.drag(
+                PointerButton::Secondary,
+                pos2(200.0, 200.0),
+                vec2(200.0, 60.0),
+            );
+            let c = w.camera();
+            assert!(
+                length(c.target) < 1e-6,
+                "still the middle of the cube: {c:?}"
+            );
+        }
+    }
+}
+
+/// The next build of the same thing goes on turning around the same point; another model that is
+/// somewhere else does not swing around where the old one was.
+#[test]
+fn a_model_somewhere_else_is_turned_around_what_one_sees_of_it() {
+    let mut w = Window::with_cube();
+    w.view.set_scene(Arc::new(cube(44.0)));
+    w.settle();
+    w.drag(PointerButton::Secondary, MIDDLE, vec2(225.0, 0.0));
+    assert!(length(w.camera().target) < 1e-6);
+
+    let mut w = Window::with_cube();
+    let mut b = demo::Builder::default();
+    b.block("far", [-20.0, 180.0, -20.0], [20.0, 220.0, 20.0]);
+    w.view.set_scene(Arc::new(b.finish("far.datum")));
+    w.settle();
+    w.drag(PointerButton::Secondary, MIDDLE, vec2(225.0, 0.0));
+    let out = w.frame(vec![Event::PointerMoved(MIDDLE)]);
+    assert!(out.hover.is_some(), "it is still in the middle");
+}
+
+/// The same as two fingers on a touchpad with Shift: as in Fusion.
+#[test]
+fn shift_and_a_right_drag_turn_around_the_grabbed_point() {
     let mut w = Window::with_cube();
     let at = pos2(330.0, 260.0);
     let grabbed = w.frame(vec![Event::PointerMoved(at)]).hover.unwrap().point;
     let before = w.camera();
+    w.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
     let out = w.drag(PointerButton::Secondary, at, vec2(60.0, 40.0));
     assert!(out.camera_moved && out.click.is_none());
-    assert_eq!(w.cursor, egui::CursorIcon::Grabbing);
     let after = w.camera();
     assert_ne!(back(&before), back(&after));
     assert_eq!(before.height, after.height);
@@ -260,6 +452,9 @@ fn a_right_drag_turns_around_the_grabbed_point() {
     for k in 0..3 {
         assert!((grabbed[k] - now[k]).abs() < 1e-3, "{grabbed:?} {now:?}");
     }
+    // And it stops where one looks straight down.
+    w.drag(PointerButton::Secondary, at, vec2(0.0, 500.0));
+    assert!((back(&w.camera())[2] - 1.0).abs() < 1e-9);
 }
 
 #[test]
@@ -625,6 +820,7 @@ fn shift_and_two_fingers_turn_around_the_point_under_the_pointer() {
     assert_eq!(before.height, after.height);
     // As far as a drag with the button held.
     let mut dragged = Window::with_cube();
+    dragged.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
     dragged.drag(PointerButton::Secondary, at, vec2(60.0, 40.0));
     for k in 0..3 {
         assert!((back(&after)[k] - back(&dragged.camera())[k]).abs() < 1e-6);
@@ -804,6 +1000,127 @@ fn one_finger_on_a_touch_screen_turns() {
         ]);
     }
     assert_ne!(back(&w.camera()), back(&before));
+}
+
+/// On a touch screen there is no Shift to add something with.
+#[test]
+fn a_finger_that_rests_on_something_is_a_click_with_shift() {
+    for pointing in [false, true] {
+        let mut w = Window::with_cube();
+        if pointing {
+            w.look.pointing = Some(Pointing {
+                aim: Aim {
+                    snaps: Snaps::NONE,
+                    from: None,
+                    line: None,
+                    plane: Plane::facing([0.0, 0.0, 1.0], [0.0; 3]),
+                },
+                shape: Default::default(),
+                points: vec![],
+                sure: true,
+                lifting: false,
+            });
+        }
+        let before = w.camera();
+        let touch = |phase| Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(0),
+            phase,
+            pos: MIDDLE,
+            force: None,
+        };
+        let mut clicks = Vec::new();
+        clicks.extend(
+            w.frame(vec![
+                press(MIDDLE, PointerButton::Primary, true),
+                touch(egui::TouchPhase::Start),
+            ])
+            .click,
+        );
+        for _ in 0..60 {
+            clicks.extend(w.frame(vec![]).click);
+        }
+        clicks.extend(
+            w.frame(vec![
+                press(MIDDLE, PointerButton::Primary, false),
+                Event::PointerGone,
+                touch(egui::TouchPhase::End),
+            ])
+            .click,
+        );
+        // One, and none for a point to measure: that is where the finger is lifted soon.
+        assert_eq!(clicks.len(), usize::from(!pointing));
+        assert!(clicks.iter().all(|c| c.shift && c.hit.is_some()));
+        assert_eq!(w.camera(), before);
+    }
+}
+
+/// One finger rests, the other one zooms: as eframe sends it, which presses the button again when
+/// the second finger comes down.
+#[test]
+fn a_finger_that_rests_during_a_pinch_selects_nothing() {
+    // Longer than it takes to be held, and as short as a click.
+    for frames in [60, 6] {
+        let mut w = Window::with_cube();
+        let before = w.camera().height;
+        let touch = |id: u64, phase, pos| Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        };
+        let down = press(MIDDLE, PointerButton::Primary, true);
+        let mut other = pos2(500.0, 200.0);
+        let mut all = vec![
+            vec![down.clone(), touch(0, egui::TouchPhase::Start, MIDDLE)],
+            vec![],
+            vec![down, touch(1, egui::TouchPhase::Start, other)],
+        ];
+        for _ in 0..frames {
+            other += vec2(2.0, -1.0);
+            all.push(vec![
+                Event::PointerMoved(MIDDLE),
+                touch(0, egui::TouchPhase::Move, MIDDLE),
+                touch(1, egui::TouchPhase::Move, other),
+            ]);
+        }
+        // The other one goes first, and the one that rests stays a little.
+        all.push(vec![touch(1, egui::TouchPhase::End, other)]);
+        all.extend(vec![vec![]; frames]);
+        all.push(vec![
+            press(MIDDLE, PointerButton::Primary, false),
+            Event::PointerGone,
+            touch(0, egui::TouchPhase::End, MIDDLE),
+        ]);
+        for events in all {
+            assert_eq!(w.frame(events).click, None);
+        }
+        assert!(w.camera().height < before);
+        // The next tap is one, and the first of two, not the second.
+        w.frame(vec![
+            press(MIDDLE, PointerButton::Primary, true),
+            touch(2, egui::TouchPhase::Start, MIDDLE),
+        ]);
+        let out = w.frame(vec![
+            press(MIDDLE, PointerButton::Primary, false),
+            Event::PointerGone,
+            touch(2, egui::TouchPhase::End, MIDDLE),
+        ]);
+        assert!(!out.click.expect("a tap").double);
+    }
+}
+
+#[test]
+fn the_view_cube_makes_room_for_the_tools() {
+    let mut w = Window::with_cube();
+    w.look.cube_down = 100.0;
+    let out = w.click(pos2(SIZE[0] - 69.0, 69.0 + 100.0) + vec2(26.0, -26.0));
+    assert!(out.click.is_none() && out.camera_moved);
+    let mut w = Window::with_cube();
+    w.look.cube_down = 100.0;
+    let out = w.click(pos2(SIZE[0] - 69.0, 40.0));
+    assert!(out.click.is_some() && !out.camera_moved);
 }
 
 #[test]

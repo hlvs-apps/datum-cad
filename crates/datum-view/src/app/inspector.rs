@@ -5,7 +5,7 @@ use egui::{RichText, Ui};
 
 use super::icons::{self, Icon};
 use super::selection::{Pick, Selection};
-use super::theme::tokens;
+use super::theme::{self, tokens};
 use super::{words, Action};
 use crate::scroll::Scrolling;
 
@@ -113,8 +113,7 @@ pub fn show(
         if !of_face {
             let tip = "Talk about this one face instead of the whole (Alt + click)";
             let tip = words::keys(ui, tip);
-            if ui
-                .small_button("Select only this face")
+            if theme::small_button(ui, "Select only this face")
                 .on_hover_text(tip)
                 .clicked()
             {
@@ -189,11 +188,25 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
     ui.add_space(6.0);
     ui.label(RichText::new("Nothing selected").heading().color(t.strong));
     ui.add_space(2.0);
-    ui.label("Click anything in the 3D view to see which line of the source made it.");
+    let what = "Click anything in the 3D view to see which line of the source made it.";
+    ui.label(words::keys(ui, what));
     ui.add_space(10.0);
     let agent = !hints.alone;
+    if theme::fingers(ui.ctx()) {
+        let gestures = [
+            ("Tap", true, "the step under the finger"),
+            ("Hold", agent, "one more, for “align this with that”"),
+            ("Tap beside it", true, "nothing selected"),
+            ("Tap twice", true, "zoom to it"),
+            ("One finger", true, "turn"),
+            ("Two fingers", true, "move and zoom"),
+            ("Hold a part's name", true, "hide it, show only it"),
+        ];
+        key_list(ui, &gestures);
+        return;
+    }
     let touchpad = hints.scrolling != Scrolling::Mouse;
-    let fingers = touchpad && ui.ctx().os().is_mac();
+    let pressed = touchpad && ui.ctx().os().is_mac();
     let keys = [
         ("Click", true, "the step under the pointer"),
         ("Alt + click", true, "just that face"),
@@ -204,11 +217,15 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
         ),
         ("Esc", true, "one step back"),
         ("Double-click", true, "zoom to it"),
-        ("Two fingers pressed, drag", fingers, "turn"),
-        ("Right button, drag", !fingers, "turn"),
+        ("Two fingers pressed, drag", pressed, "turn, as in Rhino"),
+        ("Right button, drag", !pressed, "turn, as in Rhino"),
         ("Shift + drag", true, "move"),
         ("Two fingers", touchpad, "move"),
-        ("Shift + two fingers", touchpad, "turn as well"),
+        (
+            "Shift + two fingers",
+            touchpad,
+            "turn around what is under the pointer",
+        ),
         ("Pinch or wheel", true, "zoom"),
         ("M", true, "measure"),
         ("S", true, "section"),
@@ -220,15 +237,21 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
         ("Shift + F", true, "full screen"),
         ("O", true, "the model only"),
     ];
+    key_list(ui, &keys);
+}
+
+/// What does what; only the lines that are true here.
+fn key_list(ui: &mut Ui, keys: &[(&str, bool, &str)]) {
+    let t = tokens(ui);
     ui.spacing_mut().interact_size.y = 0.0;
     egui::Grid::new("keys")
         .num_columns(2)
         .spacing([12.0, 5.0])
         .show(ui, |ui| {
-            for (key, _, what) in keys.into_iter().filter(|k| k.1) {
+            for (key, _, what) in keys.iter().filter(|k| k.1) {
                 let key = words::keys(ui, key);
                 ui.label(RichText::new(key).color(t.strong));
-                ui.add(egui::Label::new(RichText::new(what).color(t.weak)).wrap());
+                ui.add(egui::Label::new(RichText::new(*what).color(t.weak)).wrap());
                 ui.end_row();
             }
         });
@@ -248,7 +271,7 @@ fn breadcrumb(ui: &mut Ui, scene: &Scene, pick: &Pick, out: &mut Vec<Action>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(3.0, 0.0);
         ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
-        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().interact_size.y = theme::in_line(ui, 20.0);
         // A part made of twenty cuts has twenty levels. The near ones matter, and the tree has
         // them all.
         let left_out = if path.len() > 6 { path.len() - 5 } else { 0 };

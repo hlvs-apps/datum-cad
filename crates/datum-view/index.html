@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Where the browser can, the page gets lower when the keyboard of a phone comes up; for the
+     others (Safari) src/web/touch.rs does it. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
 <title>datum viewer</title>
 <link rel="icon" href="icon.png">
@@ -15,7 +17,13 @@
 <style>
   /* Two fingers scroll the viewer: they must not bounce the page or go back to the last one. */
   html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: Canvas; color: CanvasText; }
-  #viewer { display: block; width: 100%; height: 100%; touch-action: none; }
+  html, body { height: 100dvh; }
+  /* A finger that rests on the model selects something in it, and no text of the page. */
+  #viewer {
+    display: block; width: 100%; height: 100%; touch-action: none; outline: none;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
   /* Covers the page while it loads, and again if the viewer cannot run. */
   #notice {
     position: fixed; inset: 0; box-sizing: border-box; padding: 2rem; overflow: auto;

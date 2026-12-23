@@ -4,6 +4,64 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.36.0.0] - 2026-12-22
+
+### Added
+
+- **Use the viewer on a phone or a tablet.** Open the same link. Everything you can touch is as
+  large as a fingertip, and in a narrow window the parts and the details lie under the model, where
+  you can pull them larger or shut. Tap to select, hold for one more, tap twice to zoom to a part,
+  hold a part's name to hide it or show only it. The page makes room for the keyboard, so the model
+  and the message box stay in sight. Tested with an emulated phone, not on a real one yet.
+
+### Changed
+
+- **The right button turns the model freely, as in Rhino.** A drag with the right button, or with two
+  fingers pressed on a touchpad, turns it about the axes of the screen and around the middle of the
+  picture. It can be tilted and turned upside down. It used to turn around the point under the
+  pointer and to stop at the top.
+- Shift and two fingers still turn around the point under the pointer, with Z up. A model that was
+  left tilted stands up again on the way, and so it does when you drag the view cube.
+- In a low window the conversation is folded away behind an arrow, which counts the replies you did
+  not read.
+
+### Fixed
+
+- The buttons in the bar at the top no longer lie over each other in a narrow window, and neither do
+  the tools and the view cube.
+- A click on Save straight from a number field saves what you just typed there. It used to save the
+  value from before.
+- A long message is scrolled in its box. It used to push the model out of the window.
+
+## [0.35.0.0] - 2026-12-22
+
+### Added
+
+- **Push a design through the Fusion on your own computer.** `datum fusion-push --local` sends the
+  export to the desktop Fusion that is open instead of a cloud session, without a login and without
+  the cloud's quota. Turn on "Fusion MCP Server" first, in Fusion's preferences under General and
+  API. When Fusion shows another address than `http://127.0.0.1:27182/mcp`, set it as
+  `DATUM_FUSION_LOCAL_URL`. You can look at other documents while it works. A document with your
+  unsaved changes is refused (`E0929`) and never closed.
+
+### Changed
+
+- **An update takes a fraction of the time.** The same change to a machine with 14 parts took 32
+  minutes through the cloud and takes 3 to 4 with `--local`, every body and every placement
+  checked as before. A part that cannot be edited in place is no longer built twice to find that
+  out, in the cloud too.
+- **Shorter timelines in Fusion.** A block, a cylinder or a drawn outline is built where it ends
+  up instead of being moved there step by step, and equal ones in a pattern are one feature. That
+  machine went from 941 timeline steps to 499. The first push with this version rebuilds the parts
+  this concerns, in their own documents.
+- `fusion-push` remembers what it saved (`~/.cache/datum/fusion`), so the next push opens only the
+  documents that changed since. `DATUM_FUSION_SCAN_CACHE=off` turns that off.
+
+### Fixed
+
+- The parameter checks of a documents export (`--param-check`) run again. `fusion-push` stopped
+  before the first one with "its placeholder is not a string literal of its own".
+
 ## [0.33.1.0] - 2026-12-22
 
 ### Fixed

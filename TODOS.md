@@ -12,34 +12,23 @@
   `strip_rigid_transforms`. Deferred from that change because it needs distinct
   position-vs-extent placement semantics and a pocket-fixture audit.  
   _Fix: peel `Translate` in `base_box_extents` (and reject a non-Z `Rotate`), and convert the
-  silent `(0,0,1000,1000)` fallback to a localized **`E0466`** ("pocket base is not a box-derived
-  solid / has been re-framed"), mirroring `E0465`. Audit the pocket fixtures first._  
+  silent `(0,0,1000,1000)` fallback to a localized error with a free code (`E0466` is taken by
+  `import_assembly`): "pocket base is not a box-derived solid / has been re-framed", mirroring
+  `E0465`. Audit the pocket fixtures first._  
   _Source: deferred from the transform-aware-readers change (`E0465` follow-up)._
 
-- **[P3] Imported parts have no IR-readable axial height (`shape_height` → `None` → 0.0 in the stack)**  
+- **[P3] The stack height of a member with no IR-readable height is read as 0 mm**  
   **Priority:** P3  
-  `datum_core::history::shape_height` returns `None` for an `ImportedSolid` (a B-rep carries no
-  symbolic height), so the assembly / insertion / accessibility stack readers treat a bought
-  part as 0 mm tall (`unwrap_or(0.0)`) — a pre-existing limitation, not a regression. A backend
-  `bounding_extent` measurement already exists (commit bc086fd) and could supply the real Z-extent.  
-  _Fix: thread a backend `bounding_extent` measurement into the stack height readers for imported
-  parts (architectural — the pure IR readers currently take no backend; needs a measured-height
-  path alongside the symbolic one)._  
-  _Source: deferred from the transform-aware-readers change._
-
-- **[P3] The assembly / insertion / accessibility stack should use the exact `z_max` + an INDETERMINATE path for an unknowable member height**  
-  **Priority:** P3  
-  The stack-offset solvers read `datum_core::history::shape_height` (intrinsic height, position-
-  independent) and then `unwrap_or(0.0)` a `None` — a latent **false-safe**: a `union`/transformed
-  member with connectors would silently contribute 0 mm to the solved stack rather than failing
-  loudly. Not reachable by any current example (no example stacks a union/transformed member on a
-  connector), but it should be hardened. The new `shape_z_interval` gives the exact on-axis `z_max`
-  the stack top actually needs (the intrinsic height under-counts a `+Z`-offset member, since
-  `shape_height` deliberately drops a non-identity move).  
-  _Fix: switch the stack tops to `shape_z_interval`'s `z_max` where position matters, and route a
-  `None`/unknowable member height to the **INDETERMINATE** path (exit 3) instead of `unwrap_or(0.0)`._  
-  _Sources: accessibility.rs `member_top_z` (~581), insertion.rs `retraction_offset` (~724),
-  assembly.rs `member_height` (~522). Deferred from the `E0465` consolidated fix._
+  The insertion search measures such a member (an imported part, a `union`) or ends INDETERMINATE
+  (`member_axial_height` in `insertion.rs`). Three other readers still take
+  `shape_height(..).unwrap_or(0.0)`: the solver's stack offset of a bolted joint or face mate
+  (`assembly.rs`, `solve`), the head height for tool access (`accessibility.rs`, `member_top_z`) and
+  the place of an un-located fastener in the assembled STEP (`assembly_export.rs`). That is a latent
+  **false-safe**: the part above sits too low, or the tool check starts inside the stack.
+  `shape_height` also drops a non-identity move, so a `+Z`-offset member is under-counted.  
+  _Fix: measure as `member_axial_height` does, use `shape_z_interval`'s exact `z_max` where the
+  position matters, and route an unknowable height to **INDETERMINATE** (exit 3)._  
+  _Source: deferred from the transform-aware-readers change (`E0465`)._
 
 ## Architecture
 
@@ -69,17 +58,6 @@
   _Source: codex adversarial review at ship time. (`ImportedSolid` is a legitimate new leaf;
   the pattern variants are defensible like `Union`/`Gear` — this item is only the two
   bevel/pocket variants.)_
-
-- **[P4] `prism_solid` shim op is now unused by the channel (kept as a general primitive)**  
-  **Priority:** P4  
-  `lower_insertion_channel` now builds its cutter with the EXACT swept-silhouette op
-  `swept_outline` (HLR projection → outer wire → 2D clearance offset → prism), so a
-  cylinder insert carves a ROUND channel and a spool its exact square — ONE projection +
-  ONE prism, no boolean loop. `prism_solid` (the general solid-sweep primitive, `union`
-  of start/end caps + boundary-face prisms) is no longer called by the channel but is kept
-  as a tested general op. No action needed unless a future feature needs the full swept
-  VOLUME (not just the silhouette).  
-  _Source: M2 insertion-channel exact-silhouette build (autoplan night feature)._
 
 - **[P3] `insertion_channel` v1 limits: box-axis-aligned entry faces + origin-seated insert**  
   **Priority:** P3  
@@ -167,42 +145,6 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1 wk → CC a session (front-end-only, no IR-geometry change; mirrors the M9 grammar work)._  
   _Source: M11 drawings spec §7(a)._
 
-- **[DONE — Phase 2] Hidden-line (dashed) edges via `HCompound` / `OutLineHCompound`** — ✅ `1b1f822`  
-  Occluded edges now draw as **dashed** hidden lines (engineering convention) — a through-bore appears
-  in the views where it is hidden behind material (edge-on front/right, parts of the iso), not dropped.
-  `project_hlr` now also returns the `HCompound()`/`OutLineHCompound()` edges, tagged via a new
-  `EdgeKind {Visible, Hidden}` on every `Segment2D` (5-stride FFI buffer); `canonicalize_segments`
-  dedups **visible-over-hidden**; all three renderers dash hidden edges deterministically (a fixed dash
-  length — SVG `stroke-dasharray`, PDF dash pattern, PNG dashed Bresenham). Shipped alongside a one-char
-  fix for upside-down PNG text (the 5×7 font packs bit 0 = top row; `draw_text` read bit `6−r`).
-  _Source: M11 drawings spec §7(c) / `.context/m11-hidden-lines-spec.md`._
-
-- **[DONE — Phase 2] OCCT shaded render (`datum draw --color`)** — ✅ `64febc4` (superseded `1813a24`)  
-  _2026-11-10: it now runs under Xvfb (`xvfb-run -a …`): the view was bound to an
-  `Aspect_NeutralWindow` with no native handle, which this GLX-only OCCT build rejects
-  (`BadWindow (X_GetWindowAttributes)`) even on a virtual display; it now creates a hidden
-  (virtual) `Xw_Window` after initializing the driver (so the window gets the GLX visual). All 15
-  display-dependent tests pass under `xvfb-run`. Rendering with NO X server at all would need an
-  EGL-built OCCT (pbuffer surface) — not available in the `datum-tight` image._  
-  Opt-in `--color` is now a real **OpenCascade shaded render** — not face fills. Each view is rendered
-  offscreen by the V3d / OpenGl engine (`V3d_View::ToPixMap`, orthographic, white bg) via the new
-  `render_shaded` op: real shading, correct **hidden-surface removal**, **real holes** (a bore is an
-  actual hole, not a black edge over a solid fill), crisp edges. Each SOLID is shaded in its own
-  per-part palette color (the two gears of a pair differ; surfaces *within* a part read by shading,
-  not per-face noise). All three formats embed the RGB raster — PNG blits it (8-bit RGB), SVG carries
-  `<image data:image/png;base64,…>`, PDF an image XObject. The default (no-`--color`) line drawing is
-  unchanged. This **replaced** the `1813a24` per-face painter's fill (every face a palette color = noise,
-  and only outer wires were projected so a bore filled solid and survived only as a black edge); the
-  whole painter's path was removed (`Face2D`, `FACE_PALETTE`, `canonicalize_faces`, scanline fills,
-  `project_faces`). Also fixed: `bounding_extent` now boxes the **exact geometry**
-  (`BRepBndLib::Add`, `useTriangulation=false`) — a shaded render meshes the shape, and the old default
-  boxed the coarse mesh and inflated the title-block dims (Ø20 read 20.0761 → clean 20 × 20 × 12).
-  **Determinism caveat:** the shaded render is a **GPU render** — deterministic per-machine but **not**
-  cross-platform byte-identical (its tests assert structure: embedded `<image>` / image XObject / RGB
-  PNG); the default line drawing keeps the full byte-identity guarantee. (An edge-on view of a
-  many-toothed gear is still a dense bar — a faithful render, not a bug.)
-  _Source: M11 drawings spec §7 / user request ("use OCCT rendering")._
-
 - **[P3] `--color` shaded-render hardening (pre-landing review follow-ups)**  
   **Priority:** P3  
   Non-blocking findings from the `/ship` adversarial review of the `render_shaded` (`--color`) path
@@ -236,53 +178,17 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1 wk → CC a session (deterministic 2D dimension-line layout is the bulk of it)._  
   _Source: M11 drawings spec §7(d)._
 
-- **[DONE] The standard TOP and RIGHT views are seen from the WRONG side (BOTTOM / LEFT)**  
-  _Done: `ViewDir::Top` is now `dir = (0,0,1), up = (0,1,0)` (seen from above), `ViewDir::Right`
-  `dir = (1,0,0), up = (0,0,1)` (seen from +X), and the ISO moved from `(1,1,1)` (back-right-top) to
-  `(1,-1,1)` (front-right-top) so it shows the same three faces. The title block now states
-  `3rd-angle projection`; the frozen-sheet fixture was re-baselined for that text row (its 2D
-  segments are fixed data, so the flip itself does not move it; the CLI determinism tests compare
-  two runs, not goldens). New OCCT test `drawing_views.rs` pins TOP/RIGHT pocket mouths as VISIBLE.
-  The `configure --render` plans and robot-plan sheets follow automatically (same `ViewDir`)._  
-  Found while building `--section`: the HLR projector's eye sits on the `+dir` side of
-  `project_hlr`'s view direction (verified: `dir = (0,0,1)` sees a top blind hole as 35 visible /
-  0 hidden segments, `dir = (0,0,-1)` as 4 visible / 31 hidden). `ViewDir::Top` uses
-  `dir = (0,0,-1)` and `ViewDir::Right` `dir = (-1,0,0)`, so "TOP" is really a bottom view and
-  "RIGHT" a left view: features on the top face (a slot, a pocket opening) draw DASHED (hidden) in
-  the TOP view. FRONT (`dir = (0,-1,0)`, eye at −Y) is correct. Section views use the correct
-  convention (`draw::SectionAxis`).  
-  _Fix: flip `ViewDir::Top` to `dir = (0,0,1), up = (0,1,0)` and `ViewDir::Right` to
-  `dir = (1,0,0), up = (0,0,1)` (keeping page-X/page-up so third-angle alignment holds), update the
-  ViewDir doc, and re-baseline the drawing goldens (`default_sheet_bytes_are_frozen` and the CLI
-  byte-identity tests) in the same commit — it intentionally changes every default sheet._  
-  _Source: `--section` work (eye-side probe), 2026-11-08._
-
 - **[P3] Detail views (section views shipped: `datum draw --section`)**  
   **Priority:** P3  
   _Update: axis-aligned SECTION views shipped as `--section <axis>=<offset>` (hatched cut faces,
   E0484). What remains here is the DETAIL (zoomed sub-region) view and surfacing both through the
   `drawing{}` grammar._  
-  Phase 1 has the four orthographic/pictorial views only. Phase 2 adds **section** (cut-plane) and
-  **detail** (zoomed) views — each a new projection mode through the same `project_hlr` seam plus a
-  cut/clip step, surfaced via the `drawing{}` grammar.  
-  _Fix: add a section cut-plane (clip the solid against a plane before projecting) and a detail
-  (scaled sub-region) view kind; both flow through `project_hlr` + the view-declaration grammar._  
+  Still open for section views: dimensions on the section, planes that are not axis-aligned,
+  cutting-plane lines on the standard views, and shaded (`--color`) sections.  
+  _Fix: add a detail (scaled sub-region) view kind through `project_hlr` + the view-declaration
+  grammar._  
   _Effort: human ~1-2 wk → CC a session (depends on the `drawing{}` grammar landing first)._  
   _Source: M11 drawings spec §7(f)._
-
-- **[DONE — Phase 2a] PDF wrapper (vector PDF output)** — ✅ `a72a5a5`  
-  The Pillar 1 north star is a vector **PDF** drawing. Shipped: `datum draw -o out.pdf` writes a
-  deterministic, dependency-free **vector PDF 1.4** (A4 landscape, base-14 Helvetica/WinAnsi) — the
-  same four views + title block, serialized from the shared `SheetLayout`. Hand-rolled (no converter,
-  no new crate), so it keeps the no-deps / byte-determinism invariants; structure validated with
-  `qpdf --check`. _Source: M11 drawings spec §7(e)._
-
-- **[DONE — Phase 2a] PNG (raster image) output** — ✅ `9c77a82`  
-  The Pillar-7 "the AI must *see* what it built" format (vision models consume raster, not SVG/PDF
-  markup). Shipped: `datum draw -o out.png` writes a deterministic, dependency-free **8-bit grayscale
-  raster** (1188×840 @ 4 px/mm) from the same `SheetLayout` — Bresenham lines + an embedded 5×7 bitmap
-  font, with hand-rolled CRC-32 / Adler-32 / stored-DEFLATE (no compression crate). Byte-identical per
-  platform. (`df980fd` wired the `.svg`/`.pdf`/`.png` CLI format dispatch.)
 
 - **[P4] Wire Cargo's package version to the `VERSION` file (`datum --version` reports `0.0.0`)**  
   **Priority:** P4  
@@ -344,18 +250,20 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   The planner's motions are straight `−Z` inserts; a located part seats along its mate axis.
   _Fix: take the Insert axis from `assembly::located_withdrawal_axis` and re-derive the feeder-frame
   grasp for a tilted seat._
-- **[P3] Fastener envelopes are not in the collision / retention / insertion checks**  
+- **[P3] Bolts are not in the collision / retention / straight insertion checks**  
   They are written to the assembled STEP (head on the clamped part's outer face along the bolt axis,
   measured in the mate frame — a raised boss near the hole can make the head float), but the checks
-  only see members. _Fix: add placed envelopes as statics in collision + insertion (excluding their
-  own clamped pair)._
+  do not measure a bolt against the members. Washers and panel nuts are measured against them, and
+  the path and spring searches count the hardware already in. _Fix: add placed envelopes as statics
+  in collision + insertion (excluding their own clamped pair)._
 - **[P3] Thread-forming screws for plastics (DIN 7981 / ISO 7049, or a generic
   `thread_forming(M2, 6)`)** — not modeled; `cap_screw(M2, 6)` into a pilot hole stands in.
 - **[P3] Legacy (un-located) bolts all export on the `+Z` stack axis** — two legacy bolts on
   `a.inner` / `a.left` coincide in the assembled STEP (the legacy model carries no hole position).
   _Fix: give those interfaces locators._
-- **[P3] Assembled STEP is a flat assembly of placed solids** — no shared prototypes / instance
-  transforms for repeated parts (three identical screws are three products).
+- **[P3] `datum assembly -o` writes every fastener as its own product** — three identical screws are
+  three products (`write_step_assembly`). `datum build` and `datum export` already share one product
+  per distinct shape (`write_step_named`). _Fix: write the assembled STEP through the same writer._
 
 ## Deferred from the v0.18.0.0 ship review (2026-12-04)
 
@@ -434,7 +342,7 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 - **[P4] Tests: a few assertions the branch loosened or left uncovered**  
   **Priority:** P4  
-  `fold::plan` merged / frozen paths have no test; the frozen-data key assertion in
+  `fold::plan`'s frozen path has no test (its merged paths have); the frozen-data key assertion in
   `cli_param_export.rs` (`data.contains("|")`) is near-vacuous; no test asserts the singularity
   hint text any more (`structural.rs`); the negative golden `w4b__e0800_load_case_on_an_assembly`
   is misnamed (it now tests `joint_tension`).  
@@ -597,15 +505,15 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   **Priority:** P3  
   A panic in the parallel lowering walk (`geom/parallel.rs` `with_jobs`) skips `release`, so its
   `ACTIVE_WORKERS` slots stay taken and every later lowering in a process that caught the panic
-  runs serially; `exact_pairs` / `cut_measures` (`shim.cpp`) start their workers without
-  `freeze_operands`, so `TopoDS_Builder::Add` clears a shared operand's `Free` flag from several
-  threads (a formal race on one flag, benign in practice); `FinishedStatics::settle` keys its
+  runs serially; `exact_pairs` (`shim.cpp`) starts its workers without `freeze_operands`
+  (`cut_measures` and `pair_query` freeze theirs), so `TopoDS_Builder::Add` clears a shared
+  operand's `Free` flag from several threads (a formal race on one flag, benign in practice); `FinishedStatics::settle` keys its
   cache by the ADDRESSES of the design and the graph (safe for today's callers, a stale hit for
   a future caller passing a temporary); the verdict cache's checksum is not a signature, so a
   cache directory others can write (a shared `DATUM_GATE_CACHE`, a cache restored from another
   CI job) can plant a PASS.  
   _Fix: drop guards that release the slots and cancel the workers; freeze the pair operands
-  first, as `booleans` does; key the settle cache by content or document the contract; say in
+  first, as `cut_measures` does; key the settle cache by content or document the contract; say in
   AGENTS.md that the cache directory is trusted. A prepared patch passed the Verschalung oracle._  
   _Source: issue #28 /ship pre-landing review, Claude adversarial (2026-12-09)._
 
@@ -819,24 +727,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Source: issue #28 verdicts /ship re-run review, Claude adversarial and red team
   (2026-12-11)._
 
-## Deferred from the MSUP push of the Verschalung (2026-12-16)
-
-- **[P2] `fusion-push`: decide "edit in place" before building the part, not after**  
-  **Priority:** P2  
-  An update push tries every changed part as an EDIT IN PLACE first (`fusion_push.rs`, the
-  scratch build before `not editable in place: … — rebuilt`): it builds the whole new part in a
-  scratch document, runs the edit script, and only then learns that the saved document's timeline
-  no longer matches the new build (`the timeline has 199 items, the new build 216`). It then wipes
-  the document and builds the part a SECOND time. On the MSUP push of the Verschalung
-  (2026-12-15/16) this happened 34 times; each base plate cost about 9 extra minutes, about an hour
-  of the push's two hours of Fusion script time. The scripts' own `ran … (N s)` lines measure it.  
-  _Fix: decide before the scratch build. The saved document's stamp and the export both carry the
-  part's `structure` signature and its build-group marks (`DATUM-DOC`, `datum` / `marks`); when
-  they show the timeline cannot be edited in place (a changed structure, another item count), go
-  straight to the resume / wipe rebuild. Measure the push before and after on a design whose parts
-  changed (benchmark first)._  
-  _Source: the 2026-12-16 MSUP push of `1-BS-D-2000_Verschalung` (PR #36)._
-
 ## Deferred from the path rails ship review (2026-12-21)
 
 ### Kernel rays can miss the faces of an opening on a long spline face
@@ -891,7 +781,37 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P3
 **Depends on:** None
 
+## Deferred from the local Fusion push (2026-12-22)
+
+### Cloud push: check that a part edited in place keeps its link to the parameters
+
+**Priority:** P2
+**Issue:** [#60](https://github.com/hlvs-apps/datum-cad/issues/60)
+
+**What:** Edit a part in place through the cloud and read its derive feature's
+`documentReference`. When it says `reference not found`, open the part before the parameters
+document there too, as `--local` does (`edit_part`, `lost_link` in `fusion_push.rs`).
+
+**Why:** In a desktop Fusion such a part silently lost its link: a parameter changed in Fusion no
+longer reached it, and a push rebuilt it only after waiting two minutes (FUSION.md §13.7). The cloud
+runs the same Fusion and still uses the old order. It could not be measured on 2026-12-22, because
+the cloud refused every call (HTTP 429).
+
 ## Completed
+
+- **Backlog triage (2026-12-23), checked against v0.36.0.0:** done in earlier releases, and removed
+  from the open sections:
+  - `datum draw`: hidden (dashed) lines, the shaded `--color` render, PDF and PNG output, the TOP and
+    RIGHT views seen from the right side, axis-aligned `--section` views.
+  - Modeling: `sphere`, `asin` / `acos` / `hypot`, `fillet_in` / `chamfer_in` on the edges of a finished
+    part (a fillet always rounds a whole tangent chain: `E0483`), the no-op `cut` error `E0468`, a
+    `union` of parts that share a face.
+  - `datum configure` loads its file through the module loader.
+
+- **[P2] [#37](https://github.com/hlvs-apps/datum-cad/issues/37) Decide whether to try
+  editing a part before building it in a scratch document.** — **Completed:** v0.35.0.0
+  (2026-12-22). The folder scan and
+  readable build supply group counts and feature kinds. See [Fusion §14.3](docs/targets/FUSION.md#143-rebuilding-a-part-in-its-own-document).
 - **[P1] Certify a carriage's capture between stations of one guide member (#43)** — **Completed:** v0.33.1.0 (2026-12-22). The walls that hold the carriage are followed from each station to the next (`retention/follow.rs`): exact rays along the path and across it, a drift bounded by the path's own turning, and a certificate that closes for walls anywhere within it.
 - **[P2] A lighter `rail_along` case in the kernel-vs-mesh collision equivalence test (#41)** — **Completed:** v0.32.0.0 (2026-12-22). A small curved track with a rack and pinion in `cli_mesh_collision.rs`, passing and colliding, plus a test that pins the mesh bound and the window clips. `path_rail_drive` stays out of the kernel-only list.
 - **[P2] Prove the run-off of a track that travels over a fixed carriage (#42)** — **Completed:** v0.32.0.0 (2026-12-22). The stop and the capture are proven from the track's side, and the track is threaded over its carriage, or over several fixed shoes, in the mounting order.
@@ -942,17 +862,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the `cut` builtin (eng-review 2026-06-26, branch hlvs-apps/cabinet-hinge-mount)
 
-- **[P3] `sphere(diameter)` primitive for an ideal round detent**
-  **Priority:** P3
-  The cabinet-hinge mount's slide-in detent is currently a `chamfer`ed small cylinder
-  `union`'d onto the channel floor (a frustum bump that rides over). A true round dome
-  rides over more smoothly but needs a `sphere`/hemisphere primitive — `revolve` only
-  revolves a rectangle (disc/washer, never a dome). Defer: the chamfered-cylinder detent
-  is functionally adequate.
-  _Fix: add `sphere(d: Length) -> Solid` (`BRepPrimAPI_MakeSphere`, one shim include) on
-  the same 7-step vertical-slice pattern as box/revolve._
-  _Source: `cut` extension eng-review (NOT-in-scope)._
-
 - **[P3] DFM min-wall does not check `cut` walls / channel lips**
   **Priority:** P3
   `dfm.rs`'s `E0500` min-wall check fires only on `bore_hole(cylinder(...))`. A `cut`
@@ -962,61 +871,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   _Fix: extend the DFM measure to `Cut` results (min remaining wall between the cut tool
   and the base boundary), reusing the backend measurement path._
   _Source: `cut` extension eng-review (NOT-in-scope)._
-
-- **[DONE] No selective chamfer/fillet on the edges of a post-boolean (cut/union) solid** —
-  resolved by the REGION-SELECTED `fillet_in(solid, r, region)` / `chamfer_in(solid, d, region)`
-  builtins: they round/bevel exactly the sharp edges lying entirely inside-or-on a `region` solid
-  (containment per region solid: samples + exact boundary crossings; tangent-chain escape and
-  kernel-declined seeds refused as `E0483`), so a
-  finished, multiply-cut part's hole rims / channel mouth can be treated after the cuts. The
-  tag-tracking fix below (edge identity through booleans) remains a possible future refinement but
-  is no longer blocking. Every E0483/E0430/E0433 now names the edges (midpoint + length) and, for a
-  kernel failure, the failing tangent chain(s) / corner (2026-11-10).
-  _Known limitation (not planned):_ `BRepFilletAPI_MakeFillet` always rounds a whole tangent chain;
-  the public API has no way to END a round at an interior vertex of a chain (only whole-contour
-  removal or variable radius > 0), so a region covering part of a rounded-end slot's mouth stays an
-  `E0483` (cover the whole loop). A sequential per-chain retry was considered and rejected in review:
-  it would not fix a single-chain failure, and its corner geometry would depend on the order.
-  Original entry:
-  **Priority:** P2 (was)
-  `chamfer(solid, d)` / `fillet(solid, d)` are ALL-edges only, and on a finished part
-  (many cuts) the all-edges op fails at ANY size (`E0433`) because cut/lip-retract slivers
-  leave un-chamferable edges. The SELECTIVE `chamfer_edges`/`fillet_edges` only resolve
-  `.edge_*` tags / `edge_between` on a PRIMITIVE `box` (Phase 2), NOT on a cut/union
-  result. So you cannot chamfer e.g. the screw-hole rims (a lead-in) or the channel mouth
-  of a real part — only the outer block edges, by chamfering BEFORE the cuts (which is the
-  workaround used in `examples/cabinet_hinge_mount.datum`).
-  _Fix: extend the deterministic `.edge_*` / `edge_between` tag resolution to post-boolean
-  solids — track edges through `cut`/`union`/`loft` via the construction history (the same
-  canonical, OCCT-version-stable rule the box tags use) so `chamfer_edges`/`fillet_edges`
-  can select specific edges of a finished part. This is the missing-feature the
-  cabinet-hinge mount hit twice (couldn't bevel hole rims or the channel)._
-  _Source: cabinet-hinge-mount — user-requested; the edges are a real ergonomic gap._
-
-- **[DONE] `datum draw` needs a SECTION (cut-plane) view** — shipped as
-  `datum draw --section <axis>=<offset>` (repeatable, ≤ 8): each section is the part cut by an
-  axis-aligned plane, seen face-on, cut faces hatched (45°, even-odd), visible edges via the same
-  HLR path, byte-deterministic in svg/pdf/png; a plane outside the part / on a face / through a gap
-  is `E0484`. Still open: dimensioning the section, non-axis-aligned (datum) planes, cutting-plane
-  indicator lines on the standard views, shaded (`--color`) sections. Original entry:
-  **Priority:** P2 (was)
-  `datum draw` renders four fixed *outside* views (top/front/right/iso). Internal
-  features — a slide-channel undercut, a captured cavity, a counterbore floor — are
-  invisible or ambiguous in all of them. Designing the cabinet-hinge mount blind to its
-  own cross-section cost ~15 round-trips: I could not see that the lips/undercut were or
-  weren't forming, so I guessed. (Workaround used: `cut` the part with a knife box and
-  read the exposed face — but that's manual and fragile.)
-  _Fix: add `datum draw --section <plane>` (e.g. `--section x=30` or a named datum plane):
-  clip the solid against the plane before HLR projection, render the cut face hatched, and
-  dimension it. This is the Phase-2 section item already noted in the drawing TODO; promote
-  it — internal-feature verification is a prerequisite for AI one-shotting real parts._
-  _Source: cabinet-hinge-mount design marathon (designing-blind was the #2 time sink)._
-
-- **[RESOLVED] No-op `cut` is now a hard error (`E0468`)**
-  A no-op `cut` (the tool removes no material — a mis-positioned cutter, or a compound
-  operand OCCT silently no-ops on) is now the **hard error `E0468`**, not a collected
-  warning. This makes it a real compiler gate (the no-silent-failures invariant), so no
-  lowering-time warnings channel is needed — the `Lowerer.warnings` sink was removed.
 
 ## Deferred from the configure dims/viewer/derived-params eng-review (2026-07-02, branch hlvs-apps/cabinet-hinge-mount)
 
@@ -1037,22 +891,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the configure ship pre-landing review (2026-07-06, branch hlvs-apps/cabinet-hinge-mount)
 
-- **[DONE] [P2] `datum configure` bypasses the module loader (single-file only)**
-  **Priority:** P2
-  _Done (FIX-3, gap G3): `run_configure` loads through `module::load`, resolves
-  `--fn alias::name` / a qualified emit target, writes the one `import` the wrapper needs, and
-  compile-checks the wrapper as a real sibling (`pipeline::compile_path_with_sibling`)._
-  `run_configure` reads the input with `std::fs::read_to_string` and parses only that
-  text, then compile-checks the wrapper by concatenating `src + wrapper`. So a part that
-  lives in a multi-file module DIRECTORY (Go-style, siblings + `import`) is rejected as an
-  I/O error, and `main.datum` in such a module loses its sibling functions — the advertised
-  private-sibling flow only works for a single self-contained `.datum` file. It also skips
-  the loader's deterministic flattening/sandbox checks.
-  _Fix: route `configure` through `pipeline::compile_path` / the module loader like `build`
-  and `check`, then run arg discovery on the flattened program; drop the `src + wrapper`
-  string concat in favor of adding the wrapper as a sibling in the loaded module._
-  _Source: configure ship review (codex #2, INVESTIGATE) — NOT-in-scope for this ship._
-
 - **[P3] `cut` no-op tolerance (E0468) scales its false-positive with base volume**
   **Priority:** P3
   `lower_cut`'s no-op guard is `tol = NOOP_ABS.max(vb.abs() * NOOP_REL)` with
@@ -1065,27 +903,8 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   volume rather than the base's; keep `NOOP_ABS` as the kernel-noise floor._
   _Source: configure ship review (adversarial, INVESTIGATE) — NOT-in-scope for this ship._
 
-- **[P3] `union` pairwise-`fuse` on coincident/face-mated members**
-  **Priority:** P3
-  `lower_union` now pairwise-`fuse`s its members (so `union` is one cuttable solid).
-  Disjoint members return a compound (fine), but truly tangent / coincident-face stacks
-  now route through `BRepAlgoAPI_Fuse`, which can fail where the old compound never did.
-  The fuse boundary is now hardened (this ship) so a failure surfaces as a clean error
-  rather than a fault or a null shape — but a face-mated union that *should* succeed may
-  still need a healed/glued fuse. Not exercised by the current tests (all unions are
-  disjoint).
-  _Fix: add a coincident-face union OCCT test; if it fails, glue/heal before the fuse
-  (`BRepAlgoAPI_Fuse::SetGlue` / a sew pass) for face-mated members._
-  _Source: configure ship review (adversarial, INVESTIGATE) — NOT-in-scope for this ship._
-
 ## Deferred from FIX-1 (profiles / trig / mirror / intersect / cut_opt / single-file import, 2026-11)
 
-- **[P3] Inverse trig and `Length²` math**
-  **Priority:** P3
-  `sin`/`cos`/`tan`/`atan2`/`sqrt` shipped (E0485). There is no `asin`/`acos`/`atan(ratio)` and no
-  `hypot`/`sqrt` of a `Length` (datum has no `Length²` dimension), so a diagonal is written
-  `side * sqrt(2)` or `atan2` + `cos`. _Fix: add the inverse functions to `units::MATH_BUILTINS`
-  (domain `|x| ≤ 1` → E0485) and a `hypot(Length, Length) -> Length` builtin._
 - **[P3] Per-corner `fillet_profile` on an offset/fillet result**
   **Priority:** P3
   Per-corner radii need a corner-addressable base (`polygon_profile`/`rect_profile`/
@@ -1102,16 +921,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from FIX-3 (located-assembly phase-2 gaps, 2026-11-10)
 
-- **[P3] Two-segment (dog-leg) withdrawal for nested parts**
+- **[P3] L-shaped (dog-leg) withdrawal only in mechanism designs**
   **Priority:** P3
-  `panel_mount(hole, part, nut)` now models a panel nut without making it a member (placed,
-  exported, collision-checked, excluded from the insertion sweep — it is threaded on from behind),
-  which covers a panel socket's nut. A part that really is a separate member and only leaves along an
-  L-shaped path (sideways out of a window, then up out of a well) is still reported trapped: the
-  insertion search is straight-line per part.
-  _Fix: allow a 2-segment withdrawal (axis A to a clearance point, then axis B) in
-  `insertion.rs`'s located search, with both sweeps collision-checked._
-  _Source: phase-2 gap G4 (stretch goal, not done)._
+  A part that only leaves along an L-shaped path (sideways out of a window, then up out of a well) is
+  found in a design with a printed `screw` or a mechanism joint (`mounting::applies`). In every other
+  located assembly the insertion search stays straight-line per part and reports it trapped.
+  _Fix: allow the L-shaped candidates in every located search (`insertion.rs`), and check that the
+  verdicts of the existing designs stay._
+  _Source: phase-2 gap G4._
 
 - **[P3] Panel-nut collision coverage**
   **Priority:** P3
@@ -1330,16 +1147,16 @@ in the default suite. Evaluate a smaller fixture or a separate release-profile F
 **Priority:** P3
 **Depends on:** None
 
-### Per-face mesh deviation for the collision judge
-**What:** Carry a deviation bound per face (or triangle) with each collision mesh instead of one worst-face figure.
-**Why:** Since the sound Apart / estimate rules of 0.13.0.0, a flat contact of a part with any curved face goes to the kernel; the owner's machine went from 1:27 to 2:31 for `datum assembly`. On a curved face the deviation is still the larger of BRepMesh's figure and four surface samples per triangle (`shim.cpp` ~8892), which is not a proven bound: a gap of a few micrometres there can read as Apart. A per-face bound should be a real one (an exact chord bound from the curvature of cylinders, cones, spheres and tori; a safety factor or the kernel for B-spline faces).
-**Context:** Needs an FFI change (`shim.h`, `datum-occt/src/lib.rs`); planar faces already get a proven bound (`perf(occt): a planar face's collision-mesh deviation is proven`).
+### A proven mesh deviation for curved faces in the collision judge
+**What:** Bound the deviation of a curved face's collision mesh exactly, per face.
+**Why:** Planar faces carry a proven band of their own (`FaceBand`). A triangle of any other face takes the mesh-wide deviation, the larger of BRepMesh's figure and four surface samples per triangle, which is not a proven bound: a gap of a few micrometres there can read as Apart. Use an exact chord bound from the curvature of cylinders, cones, spheres and tori, and a safety factor or the kernel for B-spline faces.
+**Context:** `CollisionMesh::with_bands` (`collide.rs`) already takes a band per face; the shim fills it for planar faces only.
 **Effort:** L
 **Priority:** P3
 **Depends on:** None
 
 ### Smaller soundness and robustness items from the review
-**What:** (1) `collide.rs` ~1445: `MAX_CROSSINGS` truncation can credit a whole contained volume; ~252: NaN on an axis-aligned ray on a box plane reports a miss; ~1626: a wholly contained sliver component is not in the overlap bound. (2) `mechanism.rs` ~134: a signature's `d:` overrides the measured bore. (3) `insertion.rs` ~3495: the exhaustive reference search ignores `hole_cut` and L-paths; the test-only `solve_order_with_unseeded_trials` hook exists only for a test. (4) `accessibility.rs` ~521: panel nuts are not scanned as tool obstructions; the W0771 fold for fastener access has no test. (5) `motion_check.rs` ~1198: the capped-interval INDETERMINATE path has no end-to-end test. (6) W0786 and the rest-gap re-measure on the check view have no test.
+**What:** (1) `collide.rs`: a wholly contained sliver component is not in the overlap bound. (2) `mechanism.rs` ~134: a signature's `d:` overrides the measured bore. (3) `insertion.rs` ~3495: the exhaustive reference search ignores `hole_cut` and L-paths; the test-only `solve_order_with_unseeded_trials` hook exists only for a test. (4) `accessibility.rs` ~521: panel nuts are not scanned as tool obstructions; the W0771 fold for fastener access has no test. (5) `motion_check.rs` ~1198: the capped-interval INDETERMINATE path has no end-to-end test. (6) The rest-gap re-measure on the check view has no test.
 **Why:** Each can make a verdict, a test or a report less exact in an edge case; none was found to affect a real design.
 **Context:** Deferred from the 0.13.0.0 reviews (native adversarial, pass-4 readers, the final targeted reader).
 **Effort:** M
@@ -1405,7 +1222,7 @@ in the default suite. Evaluate a smaller fixture or a separate release-profile F
 **Depends on:** None
 
 ### Smaller export edge cases from the review
-**What:** (1) `component_of_site` (`crates/datum-param/src/export.rs` ~299) splits a site on the first `/`, so a component name containing `/` maps wrongly (E0922 instead of a freeze). (2) No geometric replay of the lowered ParamModel at export time: E0924 and the new geometry build gate prove datum's side, but a lowering bug on a design the goldens do not cover still writes a wrong Fusion model (the OCCT replay runs in CI only). (3) Changing a parameter in Fusion's own dialog is not checked against datum's conditions until the parameters script runs. (4) `cargo check -p datum-cli --no-default-features` fails (`file_size` missing in `main.rs`); check whether main has the same failure.
+**What:** (1) `component_of_site` (`crates/datum-param/src/export.rs` ~299) splits a site on the first `/`, so a component name containing `/` maps wrongly (E0922 instead of a freeze). (2) No geometric replay of the lowered ParamModel at export time: E0924 and the new geometry build gate prove datum's side, but a lowering bug on a design the goldens do not cover still writes a wrong Fusion model (the OCCT replay runs in CI only). (3) Changing a parameter in Fusion's own dialog is not checked against datum's conditions until the parameters script runs.
 **Why:** Each can give a wrong or missing result in an edge case; none was found on a real design.
 **Context:** Review rounds 1 and 2 of the 0.15.0.0 ship.
 **Effort:** M

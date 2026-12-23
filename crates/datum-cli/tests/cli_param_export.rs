@@ -194,7 +194,12 @@ fn copies_made_differently_are_two_components_and_their_poses_follow_the_joints(
         stdout.contains("3 components, 4 occurrences, 2 connectors, 3 joints, 0 fixed numbers"),
         "{stdout}"
     );
-    let ts = read(&out.join("bolted_assembly.fusion.ts"));
+    // (every script: the build may be cut for the size of one call)
+    let ts: String = files(&out)
+        .iter()
+        .filter(|f| f.ends_with(".ts"))
+        .map(|f| read(&out.join(f)))
+        .collect();
     // b's joint origin on a is a's height; the screws hang 40 mm below b's top. In Fusion's
     // Y-up frame (FUSION.md §12) the origin's z axis is the component's +Y.
     assert!(

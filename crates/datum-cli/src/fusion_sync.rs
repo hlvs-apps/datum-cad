@@ -10,6 +10,15 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+/// Details available locally from a part's complete, readable build.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BuildHints {
+    pub groups: u64,
+    pub first_mark: String,
+    pub layout: String,
+    pub library: bool,
+}
+
 /// One document of the export (its manifest).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wanted {
@@ -25,6 +34,7 @@ pub struct Wanted {
     pub identity: String,
     pub fp: String,
     pub structure: String,
+    pub build: Option<BuildHints>,
     /// The assembly's insert / joints / check script counts.
     pub counts: Option<[usize; 3]>,
     /// Its folder below a tree root, as its rule gives it (FUSION.md §15).
@@ -57,6 +67,7 @@ impl Wanted {
             identity: s("identity").unwrap_or_default(),
             fp: s("fp")?,
             structure: s("structure")?,
+            build: None,
             counts,
             folder: s("folder"),
             folder_error: s("folder_error"),
@@ -121,6 +132,9 @@ pub struct Found {
     pub key: Option<String>,
     pub fp: Option<String>,
     pub structure: Option<String>,
+    pub groups: Option<u64>,
+    pub first_mark: Option<String>,
+    pub layout: Option<String>,
     /// The signature of its timeline / parameters when datum saved it, and now.
     pub sig: Option<String>,
     pub sig_now: Option<String>,
@@ -148,6 +162,46 @@ pub struct Found {
 }
 
 impl Found {
+    /// A mark hashes everything before it. With a different first mark
+    /// the resume search would open and close the part just to keep nothing.
+    pub fn may_resume(&self, wanted: &Wanted) -> bool {
+        // With --force the stamp can predate an edit to the kept prefix.
+        if self.hand_edited() {
+            return false;
+        }
+        match (&self.first_mark, &wanted.build) {
+            (Some(old), Some(new)) => old == &new.first_mark,
+            _ => true,
+        }
+    }
+
+    /// Reject a scratch build early when we already know the two builds differ.
+    /// A mark is a group boundary, not a timeline item. Equal counts alone never
+    /// prove compatibility. Old, incomparable stamps still get the checked edit.
+    pub fn skip_edit(&self, wanted: &Wanted) -> Option<&'static str> {
+        if self.hand_edited() {
+            return Some("edited in Fusion");
+        }
+        if let Some(build) = &wanted.build {
+            if self.groups.is_some_and(|n| n != build.groups) {
+                return Some("different build group counts");
+            }
+            // The UPDATE signature includes literal coordinates. A change to
+            // those alone can still be edited, preserving raw-face joints.
+            // Matching groups and feature kinds allow the checked attempt.
+            if let Some(saved) = &self.layout {
+                if saved != &build.layout {
+                    return Some("different timeline features");
+                }
+                if !saved.is_empty() && self.groups.is_some() {
+                    return None;
+                }
+            }
+        }
+        (self.same_structure(&wanted.structure) == Some(false))
+            .then_some("different build structure")
+    }
+
     /// Whether datum made it (any of its stamps).
     pub fn is_datum(&self) -> bool {
         self.key.is_some() || self.export.is_some() || self.parameters.is_some()
@@ -920,6 +974,7 @@ mod tests {
             identity: format!("rig.{name}.fusion (component #0 {name}) 0123"),
             fp: fp.into(),
             structure: tagged(st),
+            build: None,
             counts: None,
             folder: None,
             folder_error: None,
@@ -934,6 +989,7 @@ mod tests {
             identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
             structure: tagged("s"),
+            build: None,
             counts: None,
             folder: None,
             folder_error: None,
@@ -948,6 +1004,7 @@ mod tests {
             identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
             structure: tagged(st),
+            build: None,
             counts: Some([1, 1, 1]),
             folder: None,
             folder_error: None,
@@ -976,6 +1033,44 @@ mod tests {
             })
             .collect()
     }
+    #[test]
+    fn scratch_build_requires_a_plausible_edit() {
+        let mut w = part("plate", "plate", "fp", "old");
+        let mut f = saved(&[w.clone()]).remove(0);
+        assert!(f.skip_edit(&w).is_none());
+        w.structure = tagged("new");
+        assert_eq!(f.skip_edit(&w), Some("different build structure"));
+        w.build = Some(BuildHints {
+            groups: 433,
+            layout: "EE".into(),
+            first_mark: "a".into(),
+            library: false,
+        });
+        assert!(f.may_resume(&w));
+        f.first_mark = Some("b".into());
+        assert!(!f.may_resume(&w));
+        f.first_mark = Some("a".into());
+        assert!(f.may_resume(&w));
+        f.groups = Some(405);
+        assert_eq!(f.skip_edit(&w), Some("different build group counts"));
+        f.groups = Some(433);
+        f.layout = Some("ET".into());
+        assert_eq!(f.skip_edit(&w), Some("different timeline features"));
+        // A tab's size is structure to an UPDATE but may be copied by EDIT.
+        f.layout = Some("EE".into());
+        assert!(f.skip_edit(&w).is_none());
+        f.structure = Some("older".into());
+        f.layout = None;
+        assert!(f.skip_edit(&w).is_none());
+        f.groups = Some(405);
+        assert_eq!(f.skip_edit(&w), Some("different build group counts"));
+        f.structure = Some(w.structure.clone());
+        assert_eq!(f.skip_edit(&w), Some("different build group counts"));
+        f.sig_now = Some("2:manual".into());
+        assert_eq!(f.skip_edit(&w), Some("edited in Fusion"));
+        assert!(!f.may_resume(&w));
+    }
+
     /// Another design `zeug`: the same generic identities (`parameters`, `assembly`,
     /// `member:b`) as [`base`], its own names and export stamp.
     fn zeug() -> Vec<Wanted> {
