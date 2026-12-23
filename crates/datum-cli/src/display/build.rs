@@ -299,8 +299,9 @@ impl Compiled {
         Places::new(&self.source, design).diagnostics(found)
     }
 
-    /// Everything the build depends on, its files absolute: what the loader read, and the STEP and
-    /// STL files the kernel will, with those that a STEP file names. Ask before the kernel runs.
+    /// Everything the build depends on, its files absolute: what the loader read, fonts
+    /// included, and the STEP and STL files the kernel will, with those that a STEP file names. Ask
+    /// before the kernel runs.
     pub(crate) fn sources(&self, design: &Path, wrapper: Option<&Path>) -> Sources {
         let absolute = |path: &Path| std::path::absolute(path).ok().map(|p| clean(&p));
         let mut files = Vec::new();
@@ -345,6 +346,15 @@ impl Compiled {
             let (path, follows) = match item {
                 Item::ImportGeometry(d) => (&d.path.node, d.product.is_some()),
                 Item::ImportAssembly(d) => (&d.path.node, false),
+                Item::ImportFont(d) => {
+                    let path = absolute(Path::new(&d.path.node)).filter(|path| path.is_file());
+                    files.extend(path.map(|path| match &d.font {
+                        // As the loader read it.
+                        Some(font) => Source::hashed_as(&path, font.sha256()),
+                        None => Source::now(&path),
+                    }));
+                    continue;
+                }
                 _ => continue,
             };
             if let Some(path) = absolute(Path::new(path)).filter(|path| path.is_file()) {

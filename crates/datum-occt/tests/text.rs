@@ -506,6 +506,40 @@ fn random_overlaps_have_the_exact_volume() {
     }
 }
 
+// Value: protects=letters of real font files are solids with the area the font draws, and can be
+// engraved and raised: TrueType and CFF curves, holes, accents, a kerned pair, a ligature and the
+// overlapping pieces of a variable font; fails_when=an outline from a file has a gap, a wrong
+// direction or an overlap the kernel cannot take; why_new=all other letters here are hand-made;
+// no_claim=every font (all letters of 480 installed ones were compared by area, without a kernel)
+#[test]
+fn letters_of_font_files_can_be_used() {
+    use datum_core::text::{Font, FontLetters, LetterSource};
+    let fonts =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
+    for file in [
+        "NotoSans-subset.ttf",
+        "NotoSans-subset.otf",
+        "NotoSans-wght-subset.ttf",
+    ] {
+        let bytes = std::fs::read(fonts.join(file)).expect("a font");
+        let source = FontLetters::new(Font::new(file, bytes).expect("a font"), 5.0);
+        for content in ["ŧä", "AV8ä", "ɆÇ", "fi gB"] {
+            let run = source.run(content).expect("in the font");
+            let placed: Vec<_> = run
+                .letters
+                .iter()
+                .map(|l| (l.ch, source.shape(l.key).areas, l.at))
+                .filter(|l| !l.1.is_empty())
+                .collect();
+            let t = text(&placed);
+            letters(&mut fresh(), &t, 0.6, 0.0);
+            if content == "ŧä" {
+                used(&mut fresh(), &t, 0.0);
+            }
+        }
+    }
+}
+
 // Value: protects=the longest text there is (256 letters) builds, with every letter in its place;
 // fails_when=letters are dropped or the build grows with the square of the length; why_new=no other
 // test has more than a handful of letters; no_claim=a time: it is printed, not checked

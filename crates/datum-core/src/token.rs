@@ -46,6 +46,9 @@ pub enum Token {
     // in an assembly (many solids) as a `Part`.
     #[token("import_assembly")]
     ImportAssembly,
+    // `import_font <name> "path.ttf";`: a font file of the project.
+    #[token("import_font")]
+    ImportFont,
     #[token("pub")]
     Pub,
     #[token("struct")]
@@ -185,6 +188,7 @@ impl Token {
             Token::Import => "`import`",
             Token::ImportGeometry => "`import_geometry`",
             Token::ImportAssembly => "`import_assembly`",
+            Token::ImportFont => "`import_font`",
             Token::Pub => "`pub`",
             Token::Struct => "`struct`",
             Token::Fn => "`fn`",

@@ -7,6 +7,7 @@
 
 pub(crate) mod call;
 pub(crate) mod centres;
+mod font;
 pub(crate) mod label;
 pub(crate) mod layout;
 mod lettering;
@@ -17,6 +18,7 @@ mod solid;
 mod stroke;
 mod union;
 
+pub use font::{Font, FontLetters, MAX_FONT_BYTES};
 pub use lettering::Technical;
 pub use outline::{Area, Bounds, Edge, Loop, LoopVertex};
 pub(crate) use solid::extrude;

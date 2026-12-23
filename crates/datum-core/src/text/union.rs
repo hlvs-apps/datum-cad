@@ -6,6 +6,8 @@
 //! must join up to closed loops, which they do only when none was missed: a union that does not
 //! close is an error, never a wrong outline.
 
+use std::cell::Cell;
+
 use super::outline::{Curve, Edge};
 use super::{Area, Bounds, Loop, LoopVertex};
 use crate::geom::{GeometryError, GeometryResult};
@@ -49,28 +51,44 @@ fn open_at((x, y): Point) -> GeometryError {
 
 /// The union of `areas` (what winds about a point at all is filled), apart from each other, in the
 /// order of the outlines they start with. Parts that meet in a single point stay apart.
-pub(super) fn union(areas: &[Area], steps: &mut Steps) -> GeometryResult<Vec<Area>> {
-    let regions: Vec<Region> = areas.iter().map(Region::new).collect();
+pub(super) fn union(areas: &[Area], steps: &Steps) -> GeometryResult<Vec<Area>> {
+    filled(&areas.iter().map(Region::new).collect::<Vec<_>>(), steps)
+}
+
+/// What `contours` wind about when all of them are counted together, each with its direction: the
+/// nonzero rule of font outlines. They may cross themselves and each other. The areas come as
+/// those of a [`union`].
+pub(super) fn wound(contours: &[Loop], steps: &Steps) -> GeometryResult<Vec<Area>> {
+    let regions: Vec<Region> = contours
+        .iter()
+        .map(|c| Region::of(std::iter::once(c), c.bounds(), Counts::Turns))
+        .collect();
+    filled(&regions, steps)
+}
+
+/// The areas where the counts of `regions` do not add up to zero.
+fn filled(regions: &[Region], steps: &Steps) -> GeometryResult<Vec<Area>> {
     let near: Vec<Vec<usize>> = (0..regions.len())
         .map(|i| {
-            (0..regions.len())
+            steps.take(regions.len())?;
+            Ok((0..regions.len())
                 .filter(|&j| regions[i].bounds.meets(&regions[j].bounds, ASIDE))
-                .collect()
+                .collect())
         })
-        .collect();
-    let mut outline = |pairs| {
+        .collect::<GeometryResult<_>>()?;
+    let outline = |pairs| {
         let mut parts = Vec::new();
         for (i, near) in near.iter().enumerate() {
-            parts.extend(visible(&regions, i, near, pairs, steps)?);
+            parts.extend(visible(regions, i, near, pairs, steps)?);
         }
         joined(parts)
     };
-    nested(outline(PAIRS).or_else(|_| outline(MORE_PAIRS))?)
+    nested(outline(PAIRS).or_else(|_| outline(MORE_PAIRS))?, steps)
 }
 
 /// Whether the outlines of two areas that share nothing come within [`TOUCH`] of each other: in a
 /// point, or along a narrow gap. A little further apart may count too.
-pub(super) fn touch(a: &Area, b: &Area, steps: &mut Steps) -> GeometryResult<bool> {
+pub(super) fn touch(a: &Area, b: &Area, steps: &Steps) -> GeometryResult<bool> {
     if !a.outer.bounds().meets(&b.outer.bounds(), TOUCH) {
         return Ok(false);
     }
@@ -102,12 +120,12 @@ impl Outline {
 
     /// Whether `p` lies inside the outline or within `gap` of it. From an edge it may lie a
     /// thousandth of the edge further away.
-    pub(super) fn holds(&self, p: Point, gap: f64, steps: &mut Steps) -> GeometryResult<bool> {
+    pub(super) fn holds(&self, p: Point, gap: f64, steps: &Steps) -> GeometryResult<bool> {
         if !self.0.bounds.meets(&Bounds::of(p), gap) {
             return Ok(false);
         }
         steps.take(self.0.stretches.len())?;
-        if self.0.holds(p) {
+        if self.0.holds(p, steps) {
             return Ok(true);
         }
         let point = Curve::new(p, Edge::Line, p);
@@ -135,17 +153,34 @@ impl Outline {
 }
 
 /// The steps left for a text.
-pub(super) struct Steps(usize);
+pub(super) struct Steps(Cell<usize>);
 
 impl Steps {
     pub(super) fn new() -> Steps {
-        Steps(MAX_STEPS)
+        Steps::paid(MAX_STEPS)
     }
 
-    fn take(&mut self, n: usize) -> GeometryResult<()> {
-        self.0 = self.0.checked_sub(n).ok_or_else(|| {
-            GeometryError::new("the outlines have too many edges close to each other")
-        })?;
+    /// `n` steps, for work that is paid for in advance.
+    pub(super) fn paid(n: usize) -> Steps {
+        Steps(Cell::new(n))
+    }
+
+    pub(super) fn are_left(&self) -> bool {
+        self.0.get() > 0
+    }
+
+    /// Count `n` steps that are done. The next [`Steps::take`] finds out when none are left.
+    fn count(&self, n: usize) {
+        self.0.set(self.0.get().saturating_sub(n));
+    }
+
+    fn take(&self, n: usize) -> GeometryResult<()> {
+        self.count(n);
+        if self.0.get() == 0 {
+            return Err(GeometryError::new(
+                "the outlines have too many edges close to each other",
+            ));
+        }
         Ok(())
     }
 }
@@ -158,17 +193,30 @@ struct Stretch {
     to: (f64, Point),
 }
 
-/// An area as its outline.
+/// An area, or a contour of a letter, as its outline.
 struct Region {
     curves: Vec<Curve>,
     stretches: Vec<Stretch>,
     bounds: Bounds,
+    counts: Counts,
+}
+
+/// What a [`Region`] counts at a point.
+#[derive(Clone, Copy)]
+enum Counts {
+    /// One where its outline winds about the point.
+    Once,
+    /// How often its outline winds about the point, negative clockwise.
+    Turns,
 }
 
 impl Region {
     fn new(area: &Area) -> Region {
-        let curves: Vec<Curve> = area
-            .loops()
+        Region::of(area.loops(), area.outer.bounds(), Counts::Once)
+    }
+
+    fn of<'a>(loops: impl Iterator<Item = &'a Loop>, bounds: Bounds, counts: Counts) -> Region {
+        let curves: Vec<Curve> = loops
             .flat_map(Loop::edges)
             .map(|(p, edge, q)| Curve::new(p, edge, q))
             .collect();
@@ -182,14 +230,22 @@ impl Region {
             }
         }
         Region {
-            bounds: area.outer.bounds(),
             curves,
             stretches,
+            bounds,
+            counts,
         }
     }
 
-    /// Whether the outline winds about `p`, counted where it crosses the ray to the right.
-    fn holds(&self, p: Point) -> bool {
+    /// Whether the region counts at `p`.
+    fn holds(&self, p: Point, steps: &Steps) -> bool {
+        self.count(p, steps) != 0
+    }
+
+    /// What the region counts at `p`: its outline is followed where it crosses the ray to the
+    /// right.
+    fn count(&self, p: Point, steps: &Steps) -> i32 {
+        steps.count(self.stretches.len());
         let mut winding = 0;
         for s in &self.stretches {
             let ((_, a), (_, b)) = (s.from, s.to);
@@ -199,6 +255,7 @@ impl Region {
             }
             // Where the stretch is as high as `p`; that far down only where it matters.
             let across = || {
+                steps.count(HALVED);
                 let curve = &self.curves[s.curve];
                 let t = halved(s.from.0, s.to.0, |t| (curve.at(t).1 <= p.1) == up);
                 curve.at(t).0
@@ -207,7 +264,31 @@ impl Region {
                 winding += if up { 1 } else { -1 };
             }
         }
-        winding != 0
+        match self.counts {
+            Counts::Once => i32::from(winding != 0),
+            Counts::Turns => winding,
+        }
+    }
+
+    /// Whether one of the first `n` stretches runs through `p`.
+    fn passed(&self, p: Point, n: usize, steps: &Steps) -> bool {
+        steps.count(n);
+        let here = Bounds::of(p);
+        self.stretches
+            .iter()
+            .take(n)
+            .filter(|s| s.bounds().meets(&here, ASIDE))
+            .any(|s| {
+                let curve = &self.curves[s.curve];
+                // The point of the stretch as far right as `p`, or as high.
+                let beside = |of: fn(Point) -> f64| {
+                    steps.count(HALVED);
+                    let low = of(s.from.1) <= of(p);
+                    let t = halved(s.from.0, s.to.0, |t| (of(curve.at(t)) <= of(p)) == low);
+                    distance(curve.at(t), p) <= ASIDE
+                };
+                beside(|q| q.0) || beside(|q| q.1)
+            })
     }
 }
 
@@ -249,51 +330,56 @@ enum Filled {
 
 /// The parts of the outline of region `i` that bound the union: one side of them is filled and the
 /// other is not. They run with the filled side to their left. An outline that two regions share
-/// belongs to the first of them. `near` are the regions whose boxes meet that of `i`, itself
-/// included.
+/// belongs to the first of them, and one that a region follows twice counts the first time. `near`
+/// are the regions whose boxes meet that of `i`, itself included.
 fn visible(
     regions: &[Region],
     i: usize,
     near: &[usize],
     pairs: usize,
-    steps: &mut Steps,
+    steps: &Steps,
 ) -> GeometryResult<Vec<Part>> {
     let own = &regions[i];
-    let around: usize = near.iter().map(|&j| regions[j].stretches.len()).sum();
     let mut parts = Vec::new();
     for (k, curve) in own.curves.iter().enumerate() {
-        let filled = |t: f64| {
+        // `n` stretches of the region come before the one `t` lies on.
+        let filled = |t: f64, n: usize| {
             let (p, d) = (curve.at(t), curve.slope(t));
             let len = d.0.hypot(d.1) / ASIDE;
             let left = (p.0 - d.1 / len, p.1 + d.0 / len);
             let right = (p.0 + d.1 / len, p.1 - d.0 / len);
-            let mut sides = (false, false);
+            let mut sides = (0, 0);
             for &j in near {
-                let here = (regions[j].holds(left), regions[j].holds(right));
+                let here = (
+                    regions[j].count(left, steps),
+                    regions[j].count(right, steps),
+                );
                 if j < i && here.0 != here.1 {
                     return None;
                 }
-                sides = (sides.0 || here.0, sides.1 || here.1);
+                sides = (sides.0 + here.0, sides.1 + here.1);
             }
-            match sides {
-                (true, false) => Some(Filled::Left),
-                (false, true) => Some(Filled::Right),
-                _ => None,
-            }
+            let side = match (sides.0 != 0, sides.1 != 0) {
+                (true, false) => Filled::Left,
+                (false, true) => Filled::Right,
+                _ => return None,
+            };
+            (!own.passed(p, n, steps)).then_some(side)
         };
         // Where the side changes, and what it is from there on.
         let mut changes: Vec<(f64, Option<Filled>)> = Vec::new();
         let mut side = None;
-        for stretch in own.stretches.iter().filter(|s| s.curve == k) {
+        let stretches = own.stretches.iter().enumerate();
+        for (n, stretch) in stretches.filter(|(_, s)| s.curve == k) {
             let mut before = None;
             let looked = looked_at(regions, i, near, stretch, pairs, steps)?;
-            steps.take(2 * looked.len() * around)?;
             for t in looked {
-                let now = filled(t);
+                steps.take(1)?;
+                let now = filled(t, n);
                 if now != side {
                     // A stretch starts where the one before it ended.
-                    steps.take(2 * HALVED * around)?;
-                    let at = before.map_or(stretch.from.0, |b| halved(b, t, |t| filled(t) == side));
+                    let at =
+                        before.map_or(stretch.from.0, |b| halved(b, t, |t| filled(t, n) == side));
                     changes.push((at, now));
                     side = now;
                 }
@@ -342,7 +428,7 @@ fn looked_at(
     near: &[usize],
     stretch: &Stretch,
     pairs: usize,
-    steps: &mut Steps,
+    steps: &Steps,
 ) -> GeometryResult<Vec<f64>> {
     let mut looked = Vec::new();
     for &j in near {
@@ -384,8 +470,12 @@ fn meetings(
     b: (&Curve, &Stretch),
     gap: f64,
     pairs: usize,
-    steps: &mut Steps,
+    steps: &Steps,
 ) -> GeometryResult<Vec<f64>> {
+    if let Some(found) = plain_meeting(a, b, gap) {
+        steps.take(1)?;
+        return Ok(found);
+    }
     type End = (f64, Point);
     let halves = |curve: &Curve, [from, to]: [End; 2]| {
         let t = 0.5 * (from.0 + to.0);
@@ -414,6 +504,50 @@ fn meetings(
         .into_iter()
         .flat_map(|([from, to], _)| [from.0, to.0])
         .collect())
+}
+
+/// [`meetings`] of two straight lines, or of a curve with itself: both ends of the one range where
+/// they come that near, and its middle. `None` for other curves.
+fn plain_meeting(a: (&Curve, &Stretch), b: (&Curve, &Stretch), gap: f64) -> Option<Vec<f64>> {
+    let (from, to) = (a.1.from, a.1.to);
+    let range = |(low, high): (f64, f64)| {
+        let at = |s: f64| from.0 + s * (to.0 - from.0);
+        vec![at(low), at(0.5 * (low + high)), at(high)]
+    };
+    if (a.0.edge, b.0.edge) != (Edge::Line, Edge::Line) {
+        let ends = (distance(from.1, b.1.from.1), distance(to.1, b.1.to.1));
+        let turned = (distance(from.1, b.1.to.1), distance(to.1, b.1.from.1));
+        let here = |(p, q): (f64, f64)| p <= ASIDE && q <= ASIDE;
+        let same = *a.0 == *b.0 && here(ends) || *a.0 == b.0.turned() && here(turned);
+        return same.then(|| range((0.0, 1.0)));
+    }
+    let along = |p: Point, q: Point| (q.0 - p.0, q.1 - p.1);
+    let (u, v) = (along(from.1, to.1), along(b.1.from.1, b.1.to.1));
+    let start = along(b.1.from.1, from.1);
+    let length = v.0.hypot(v.1);
+    if length == 0.0 {
+        return None;
+    }
+    let cross = |p: Point| (v.0 * p.1 - v.1 * p.0) / length;
+    let dot = |p: Point| (v.0 * p.0 + v.1 * p.1) / length;
+    // Where the point `s` of the way along the first line is beside the second, and within `gap`.
+    let beside = where_between(dot(start), dot(u), (-gap, length + gap));
+    let near = where_between(cross(start), cross(u), (-gap, gap));
+    let found = beside
+        .zip(near)
+        .map(|(p, q)| (p.0.max(q.0), p.1.min(q.1)))
+        .filter(|(low, high)| low <= high);
+    Some(found.map_or_else(Vec::new, range))
+}
+
+/// The range of `s` from 0 to 1 in which `at + s * slope` lies between `low` and `high`.
+fn where_between(at: f64, slope: f64, (low, high): (f64, f64)) -> Option<(f64, f64)> {
+    if slope == 0.0 {
+        return (low <= at && at <= high).then_some((0.0, 1.0));
+    }
+    let (p, q) = ((low - at) / slope, (high - at) / slope);
+    let (from, to) = (p.min(q).max(0.0), p.max(q).min(1.0));
+    (from <= to).then_some((from, to))
 }
 
 /// Whether `other` can meet `stretch` anywhere but at an end of it.
@@ -506,7 +640,7 @@ fn distance(a: Point, b: Point) -> f64 {
 }
 
 /// The loops as areas: each hole belongs to the smallest outline around it.
-fn nested(loops: Vec<Loop>) -> GeometryResult<Vec<Area>> {
+fn nested(loops: Vec<Loop>, steps: &Steps) -> GeometryResult<Vec<Area>> {
     let (outer, holes): (Vec<Loop>, Vec<Loop>) = loops.into_iter().partition(|l| l.area() > 0.0);
     let mut areas: Vec<Area> = outer
         .into_iter()
@@ -520,13 +654,14 @@ fn nested(loops: Vec<Loop>) -> GeometryResult<Vec<Area>> {
         .map(|a| (Region::new(a), a.outer.area()))
         .collect();
     for hole in holes {
+        steps.take(1)?;
         // A point of the hole that is no corner: a corner may lie on the outline.
         let inner = hole
             .edges()
             .next()
             .map_or((0.0, 0.0), |(p, edge, q)| Curve::new(p, edge, q).at(0.5));
         let of = (0..areas.len())
-            .filter(|&k| around[k].0.holds(inner))
+            .filter(|&k| around[k].0.holds(inner, steps))
             .min_by(|&a, &b| around[a].1.total_cmp(&around[b].1));
         match of {
             Some(k) => areas[k].holes.push(hole),
@@ -580,7 +715,7 @@ mod tests {
 
     /// The union: the edges of each outer loop, the number of its holes, and the whole area.
     fn united(areas: &[Area]) -> (Vec<(usize, usize)>, f64) {
-        let united = union(areas, &mut Steps::new()).expect("a union");
+        let united = union(areas, &Steps::new()).expect("a union");
         let shapes = united
             .iter()
             .map(|a| (a.outer.vertices.len(), a.holes.len()))
@@ -621,7 +756,7 @@ mod tests {
         let (shapes, area) = united(&frame);
         assert_eq!((shapes[0].1, area), (1, 12.0));
         let apart = [around, rect(-1.0, -1.0, 2.0, 2.0), rect(3.5, 0.0, 1.0, 1.0)];
-        assert_eq!(union(&apart, &mut Steps::new()).expect("a union"), apart);
+        assert_eq!(union(&apart, &Steps::new()).expect("a union"), apart);
     }
 
     // Value: protects=corners that only meet: the areas stay two, and loops that share a corner are
@@ -631,11 +766,9 @@ mod tests {
     #[test]
     fn areas_that_meet_in_a_point_stay_apart() {
         let corner = [rect(0.0, 0.0, 2.0, 2.0), rect(2.0, 2.0, 2.0, 2.0)];
-        assert_eq!(union(&corner, &mut Steps::new()).expect("a union"), corner);
-        assert!(touch(&corner[0], &corner[1], &mut Steps::new()).expect("in steps"));
-        assert!(
-            !touch(&corner[0], &rect(2.001, 2.0, 2.0, 2.0), &mut Steps::new()).expect("in steps")
-        );
+        assert_eq!(union(&corner, &Steps::new()).expect("a union"), corner);
+        assert!(touch(&corner[0], &corner[1], &Steps::new()).expect("in steps"));
+        assert!(!touch(&corner[0], &rect(2.001, 2.0, 2.0, 2.0), &Steps::new()).expect("in steps"));
         // Boxes that meet say nothing: a disc in the corner of an angle.
         let angle = Area {
             outer: polygon(&[
@@ -652,8 +785,8 @@ mod tests {
             outer: circle((x, 2.5), 1.0, 1.0),
             holes: Vec::new(),
         };
-        assert!(!touch(&angle, &disc(2.5), &mut Steps::new()).expect("in steps"));
-        assert!(touch(&angle, &disc(2.0), &mut Steps::new()).expect("in steps"));
+        assert!(!touch(&angle, &disc(2.5), &Steps::new()).expect("in steps"));
+        assert!(touch(&angle, &disc(2.0), &Steps::new()).expect("in steps"));
         // Squares in a ring that close it: the hole is cut where they meet.
         let closed = [
             rect(0.0, 0.0, 6.0, 1.0),
@@ -694,6 +827,119 @@ mod tests {
         check(&[twice], &[(6, 0)], 15.0);
     }
 
+    // Value: protects=the contours of a font fill what they wind about in sum, whichever way they
+    // run: a letter drawn clockwise, a hole across two pieces, a contour drawn twice, one that runs
+    // back over itself; fails_when=each contour is filled on its own, a wall that is drawn twice
+    // comes out twice, or a line back and forth leaves an open end; why_new=fonts have all of
+    // these; no_claim=real fonts (font.rs)
+    #[test]
+    fn contours_fill_what_they_wind_about() {
+        let turned = |mut l: Loop| {
+            l.vertices.reverse();
+            l
+        };
+        let square = |x: f64, y: f64, w: f64| rect(x, y, w, w).outer;
+        let check = |contours: &[Loop], shapes: &[(usize, usize)], area: f64| {
+            for all_turned in [false, true] {
+                let mut contours = contours.to_vec();
+                if all_turned {
+                    contours = contours.into_iter().map(turned).collect();
+                }
+                let found = wound(&contours, &Steps::new()).expect("areas");
+                let got: Vec<(usize, usize)> = found
+                    .iter()
+                    .map(|a| (a.outer.vertices.len(), a.holes.len()))
+                    .collect();
+                assert_eq!(got, shapes);
+                assert!(found.iter().all(|a| a.outer.area() > 0.0));
+                let sum: f64 = found.iter().map(Area::area).sum();
+                assert!((sum - area).abs() < 1e-9, "{sum} {area}");
+            }
+        };
+        let hole = |x: f64, y: f64, w: f64| turned(square(x, y, w));
+        check(
+            &[square(0.0, 0.0, 4.0), hole(1.0, 1.0, 2.0)],
+            &[(4, 1)],
+            12.0,
+        );
+        // The same way round, the inner one is filled already.
+        check(
+            &[square(0.0, 0.0, 4.0), square(1.0, 1.0, 2.0)],
+            &[(4, 0)],
+            16.0,
+        );
+        check(
+            &[square(0.0, 0.0, 4.0), square(0.0, 0.0, 4.0)],
+            &[(4, 0)],
+            16.0,
+        );
+        // Two pieces that overlap where x is 3 to 4, and a hole from 1 to 6: it winds back once,
+        // so where both lie a strip stays.
+        let pieces = [
+            rect(0.0, 0.0, 4.0, 3.0).outer,
+            rect(3.0, 0.0, 4.0, 3.0).outer,
+        ];
+        let across = turned(rect(1.0, 1.0, 5.0, 1.0).outer);
+        let [left, right] = pieces;
+        check(&[left, right, across], &[(6, 2)], 21.0 - 4.0);
+        // Up to 5 and back to 4 along the same line, and a wall that is followed three times.
+        let spike = polygon(&[(0.0, 0.0), (4.0, 0.0), (4.0, 5.0), (4.0, 4.0), (0.0, 4.0)]);
+        let found = wound(&[spike], &Steps::new()).expect("areas");
+        assert_eq!((found.len(), found[0].area()), (1, 16.0));
+        let again = [
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (4.0, 3.0),
+            (4.0, 1.0),
+            (4.0, 4.0),
+            (0.0, 4.0),
+        ];
+        let found = wound(&[polygon(&again)], &Steps::new()).expect("areas");
+        assert_eq!((found.len(), found[0].area()), (1, 16.0));
+    }
+
+    // Value: protects=a curve drawn twice, either way round, is found to be one without following
+    // it piece by piece, and so are two lines along each other; fails_when=the short way misses
+    // that they share a wall, or takes a thousand times the steps; why_new=only the cost changes;
+    // no_claim=curves that share a part
+    #[test]
+    fn a_shared_wall_costs_little() {
+        let leaf = |turned: bool| {
+            let (from, to) = ((0.0, 0.0), (3.0, 1.0));
+            let (first, second) = ((0.5, 2.0), (2.0, 3.0));
+            let vertex = |at, edge| LoopVertex { at, edge };
+            let vertices = if turned {
+                let back = Edge::Cubic {
+                    first: second,
+                    second: first,
+                };
+                vec![vertex(to, back), vertex(from, Edge::Line)]
+            } else {
+                vec![
+                    vertex(from, Edge::Cubic { first, second }),
+                    vertex(to, Edge::Line),
+                ]
+            };
+            Loop { vertices }
+        };
+        let one = leaf(false).area().abs();
+        for contours in [
+            vec![leaf(false), leaf(false)],
+            vec![leaf(true), leaf(true), leaf(true)],
+            // Three times one way and once the other.
+            vec![leaf(false), leaf(true), leaf(false), leaf(false)],
+        ] {
+            let found = wound(&contours, &Steps::paid(20_000)).expect("in a few steps");
+            assert_eq!(found.len(), 1);
+            assert!((found[0].area() - one).abs() < 1e-12);
+        }
+        let none = wound(&[leaf(false), leaf(true)], &Steps::paid(20_000));
+        assert_eq!(none.expect("in a few steps"), []);
+        let steps = Steps::paid(5_000);
+        let walls = [rect(0.0, 0.0, 2.0, 2.0), rect(2.0, 0.5, 2.0, 1.0)];
+        assert_eq!(union(&walls, &steps).expect("in a few steps").len(), 1);
+    }
+
     // Value: protects=a hostile text ends in an error soon, not in minutes of work; fails_when=the
     // steps are not counted; why_new=the evaluator's fuel does not reach the build; no_claim=the
     // limit itself, here a two-hundredth of the real one
@@ -705,7 +951,7 @@ mod tests {
                 [rect(at, 0.0, 0.005, 5.0), rect(0.0, at, 5.0, 0.005)]
             })
             .collect();
-        let e = union(&bars, &mut Steps(10_000_000)).expect_err("too many steps");
+        let e = union(&bars, &Steps::paid(10_000_000)).expect_err("too many steps");
         assert!(e.message.contains("too many edges"), "{}", e.message);
     }
 }

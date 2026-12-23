@@ -4,7 +4,7 @@
 //!
 //! | what | where it is listed |
 //! |------|--------------------|
-//! | the `.datum` files of the design and of its imports, the project file and its name registry as the naming checks read them | [`Sources::files`] |
+//! | the `.datum` files of the design and of its imports, its fonts, the project file and its name registry as the naming checks read them | [`Sources::files`] |
 //! | a file that is new in a folder of the design | [`Sources::folders`] |
 //! | STEP and STL files, and what a STEP file loads | [`Sources::files`], [`Source::by_kernel`]; when nobody can say what it loads: [`Source::unfollowed`] |
 //! | the printer calibration, the default printer of the project, and that there is none of them, or no name registry, yet | [`Sources::looked_for`] |
@@ -304,8 +304,14 @@ impl Source {
     /// undone.
     #[cfg_attr(not(feature = "occt"), allow(dead_code))]
     pub fn read_as(path: &Path, text: &str) -> Self {
+        Source::hashed_as(path, sha_hex(text.as_bytes()))
+    }
+
+    /// [`Source::read_as`] of a file whose content had this SHA-256.
+    #[cfg_attr(not(feature = "occt"), allow(dead_code))]
+    pub fn hashed_as(path: &Path, sha256: String) -> Self {
         let mut source = Source::now(path);
-        let read = Some(sha_hex(text.as_bytes()));
+        let read = Some(sha256);
         if source.content != read {
             source.stamp = None;
             source.content = read;

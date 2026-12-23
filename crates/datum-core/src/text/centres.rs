@@ -71,7 +71,7 @@ fn texts_in(design: &Design, part: ShapeId) -> Vec<Placed<'_>> {
 /// A hole of a letter: the character and the outline in the frame of the letters.
 type Hole = (char, Outline);
 
-fn holes_of(text: &TextProfile, steps: &mut Steps) -> GeometryResult<Vec<Hole>> {
+fn holes_of(text: &TextProfile, steps: &Steps) -> GeometryResult<Vec<Hole>> {
     // The pieces of a font's letter may overlap.
     let shapes: Vec<_> = text
         .shapes
@@ -95,7 +95,7 @@ impl Placed<'_> {
         &self,
         holes: &[Hole],
         corners: &[[f64; 3]],
-        steps: &mut Steps,
+        steps: &Steps,
     ) -> GeometryResult<Option<char>> {
         let corners: Vec<[f64; 3]> = corners.iter().map(|&p| self.into.apply(p)).collect();
         let below_top = corners.iter().any(|p| p[2] < self.height - GAP);
@@ -158,12 +158,12 @@ fn loose_centres<B: GeometryBackend>(
     h: Handle,
     pieces: Option<usize>,
 ) -> GeometryResult<Vec<(ShapeId, char)>> {
-    let mut steps = Steps::new();
+    let steps = Steps::new();
     let texts = texts_in(design, part);
     let mut holes: BTreeMap<ShapeId, Vec<Hole>> = BTreeMap::new();
     for placed in &texts {
         if let Entry::Vacant(new) = holes.entry(placed.shape) {
-            new.insert(holes_of(placed.text, &mut steps)?);
+            new.insert(holes_of(placed.text, &steps)?);
         }
     }
     let mut centres: Vec<(Handle, (ShapeId, char))> = Vec::new();
@@ -176,7 +176,7 @@ fn loose_centres<B: GeometryBackend>(
         let mut of = None;
         for placed in &texts {
             let holes = &holes[&placed.shape];
-            if let Some(ch) = placed.around(holes, &corners, &mut steps)? {
+            if let Some(ch) = placed.around(holes, &corners, &steps)? {
                 of = Some((placed.shape, ch));
                 break;
             }

@@ -40,7 +40,10 @@ fn is_path(tokens: &[Spanned<Token>]) -> bool {
     match node(0) {
         Some(Token::Import) => true,
         Some(Token::Ident(_)) => {
-            matches!(node(1), Some(Token::ImportGeometry | Token::ImportAssembly))
+            matches!(
+                node(1),
+                Some(Token::ImportGeometry | Token::ImportAssembly | Token::ImportFont)
+            )
         }
         _ => false,
     }
@@ -194,6 +197,7 @@ mod tests {
             (r#"import "a\\b\new";"#, 12),
             (r#"import_geometry g "C:\temp";"#, 21),
             (r#"import_assembly a "x\n";"#, 20),
+            (r#"import_font f "fonts\new.ttf";"#, 20),
         ] {
             let errors = strings(source).1;
             assert_eq!(errors, [("E0541".into(), format!("{at}:\\"))], "{source}");

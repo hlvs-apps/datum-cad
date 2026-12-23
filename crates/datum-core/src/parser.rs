@@ -118,7 +118,7 @@ pub const MAX_PARSE_NESTING: usize = 4 * crate::eval::MAX_EXPR_DEPTH;
 /// by `,` / `;` are never on one path — so the depth is at most the sum of the token
 /// counts of a segment and all its enclosing segments. Sibling top-level items are never
 /// on one path either: an item keyword at the top level (`import`, `import_geometry`,
-/// `import_assembly`, `struct`, `fn`, `context`, with a `pub` before it) starts a new root
+/// `import_assembly`, `import_font`, `struct`, `fn`, `context`, with a `pub` before it) starts a new root
 /// segment. A closing brace does not: a struct literal can close inside a top-level
 /// `context` default, whose expression goes on around it.
 pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
@@ -133,6 +133,7 @@ pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
                 | Token::Import
                 | Token::ImportGeometry
                 | Token::ImportAssembly
+                | Token::ImportFont
                 | Token::Struct
                 | Token::Fn
                 | Token::Context
@@ -376,6 +377,21 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             })
         });
 
+    // import_font <name> "relative/path.ttf";
+    let import_font = just(Token::ImportFont)
+        .ignore_then(ident())
+        .then(string_lit())
+        .then_ignore(just(Token::Semi))
+        .map_with_span(|(name, path), span: std::ops::Range<usize>| {
+            Item::ImportFont(ImportFontDecl {
+                name,
+                path,
+                // Read by the module loader.
+                font: None,
+                span: span.into(),
+            })
+        });
+
     // pub? struct Name { field: Type, ... }
     let struct_field = ident()
         .then_ignore(just(Token::Colon))
@@ -470,6 +486,7 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
     choice((
         import_assembly,
         import_geometry,
+        import_font,
         import,
         struct_decl,
         fn_decl,

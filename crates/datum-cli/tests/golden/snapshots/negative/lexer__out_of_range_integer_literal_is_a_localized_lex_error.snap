@@ -4,15 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/lexer__out_of_range_integer_literal_is_a_localized_lex_error.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3177 bytes, sha256 e7d28c9f0513e01042ddf3edd85a8ab556f301af74d5b834857bb616aeb5837d
+stderr: 3211 bytes, sha256 66ad61bd43b0895b98e3c1529d346b32950327ac77d50c2b03fcfb6cfc3ac03b
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
-[E0002] Error: expected `context` or `fn` or `import_assembly` or `import_geometry` or `import` or `pub` or `struct`, found `let`
+[E0002] Error: expected `context` or `fn` or `import_assembly` or `import_font` or `import_geometry` or `import` or `pub` or `struct`, found `let`
    ╭─[ crates/datum-cli/tests/golden/negative/lexer__out_of_range_integer_literal_is_a_localized_lex_error.datum:1:1 ]
    │
  1 │ let n: Count = 9999999999999999999999999999999;
    │ ─┬─  
-   │  ╰─── expected `context` or `fn` or `import_assembly` or `import_geometry` or `import` or `pub` or `struct`, found `let`
+   │  ╰─── expected `context` or `fn` or `import_assembly` or `import_font` or `import_geometry` or `import` or `pub` or `struct`, found `let`
 ───╯
 
 [E0004] Error: integer literal `9999999999999999999999999999999` is out of range

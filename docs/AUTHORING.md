@@ -41,7 +41,7 @@ syntax. If a form is not shown here, it does not exist.
 ## 2. Program skeleton
 
 A program is a set of top-level **items**: `import`, `import_geometry`,
-`import_assembly`, `struct`, `fn` and `context` (in any order, no top-level header). The entry
+`import_assembly`, `import_font`, `struct`, `fn` and `context` (in any order, no top-level header). The entry
 point is `fn main`, which:
 
 - takes **no parameters** and returns unit;
