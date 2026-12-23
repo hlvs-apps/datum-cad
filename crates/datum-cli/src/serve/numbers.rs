@@ -4,7 +4,8 @@
 //! process that answers it, which gets them from the agent too.)
 
 use datum_view_proto::{
-    Camera, SectionPlane, ViewState, ViewerMessage, MAX_MEASUREMENTS, MAX_PARAMETERS, MAX_PICKS,
+    Apart, Camera, SectionPlane, ViewState, ViewerMessage, MAX_MEASUREMENTS, MAX_PARAMETERS,
+    MAX_PICKS,
 };
 
 /// How wide or high a 3D view can be, points.
@@ -113,6 +114,11 @@ fn check_view(v: &ViewState, counts: Option<Counts>) -> Result<(), &'static str>
         |c: Counts| hidden.len() <= c.nodes && hidden.iter().all(|n| (*n as usize) < c.nodes);
     if !counts.is_none_or(known) {
         return Err("it hides what is not there");
+    }
+    let nodes = counts.map_or(u32::MAX as usize, |c| c.nodes);
+    let stands = |a: &Apart| a.check(nodes).is_ok();
+    if !v.apart.as_deref().is_none_or(stands) {
+        return Err("its parts stand nowhere");
     }
     Ok(())
 }

@@ -1164,7 +1164,7 @@ pub(crate) fn rigid_clusters_present(
     rigid_clusters_where(design, graph, |e| present[e.a] && present[e.b])
 }
 
-fn rigid_clusters_where(
+pub(crate) fn rigid_clusters_where(
     design: &Design,
     graph: &AssemblyGraph,
     edge_is_present: impl Fn(&crate::assembly::AssemblyEdge) -> bool,

@@ -64,10 +64,11 @@
 //! - the cache format, the datum version and [`crate::gate_cache::SOURCE_HASH`] (every
 //!   compiler source, the kernel shim, the CLI, the dependency lock and manifests: any code or
 //!   dependency change misses), the build (debug / release, architecture, OS, the `occt`
-//!   feature), the OpenCascade version and how the output is recorded ([`Streams`]);
+//!   feature), the OpenCascade version ([`Program`]) and how the output is recorded
+//!   ([`Streams`]);
 //! - the exact IR: SHA-256 of the design's `Debug` rendering plus every field it omits
 //!   (the manufacturing record, the member-name tables, the view flags), and the content of
-//!   every imported asset ([`asset_digest`]: read through the import's guard; nothing is
+//!   every imported asset ([`fingerprints`]: read through the import's guard; nothing is
 //!   cached in a run whose STEP asset names other files, which the kernel's import reads too,
 //!   and no unit is stored once an asset's file changed since: [`changed_asset`]);
 //! - the SOURCE MAP (every file's path and text: diagnostics are rendered from it);
@@ -78,7 +79,8 @@
 //!   `DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`,
 //!   `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`,
 //!   `DATUM_PARALLEL_LOWERING`, `DATUM_SHARED_MESHES`): a memo, cache or parallel path
-//!   switched off is never defeated by an entry stored with it on.
+//!   switched off is never defeated by an entry stored with it on; and what OpenCascade reads
+//!   from the environment itself ([`Program::switches`]).
 //!
 //! NOT part of the key, because they provably change no printed byte and no verdict:
 //! `DATUM_CONCURRENT_PHASES` and `DATUM_ASSEMBLY_LANES` (scheduling: `cli_every_design.rs`
@@ -107,11 +109,13 @@ use std::process::ExitCode;
 
 use datum_core::diag::SourceMap;
 use datum_core::discharge::Status;
-use datum_core::geom::asset::{guarded, FileStamp};
+use datum_core::geom::asset::FileStamp;
 use datum_core::ir::Design;
 use sha2::{Digest as _, Sha256};
 
 use crate::gate_cache::{hex, sha_hex, GateCache};
+use crate::imported_files::{changed_asset, fingerprints, Fingerprints};
+use crate::sources::Program;
 
 /// Bump when the stored form changes (the source hash covers every code change).
 pub(crate) const FORMAT: u32 = 2;
@@ -271,8 +275,7 @@ fn design_sha(design: &Design) -> String {
 pub(crate) struct Digest {
     design: String,
     assets: Vec<(String, String)>,
-    /// Each imported asset's file as it was fingerprinted ([`FileStamp`]): a unit is not
-    /// stored when one changed since ([`Unit::store`]).
+    /// [`Fingerprints::stamps`]: a unit is not stored when one changed since ([`Unit::store`]).
     stamps: Vec<(String, FileStamp)>,
     source: String,
 }
@@ -280,103 +283,26 @@ pub(crate) struct Digest {
 impl Digest {
     /// The digests of `design` and `source`; `None` when nothing is cached in this run (the
     /// cache is off, so a run without a cache pays nothing, or an imported asset cannot be
-    /// fingerprinted whole: [`asset_digest`]).
+    /// fingerprinted whole: [`fingerprints`]).
     pub(crate) fn of(design: &Design, source: &SourceMap) -> Option<Digest> {
         cache()?;
         let t0 = datum_core::profile::Stamp::now();
-        let mut assets = Vec::with_capacity(design.imported_assets.len());
-        let mut stamps = Vec::with_capacity(design.imported_assets.len());
-        for a in &design.imported_assets {
-            match asset_digest(a) {
-                Ok((content, stamp)) => {
-                    assets.push((a.path.clone(), content));
-                    stamps.push((a.path.clone(), stamp));
-                }
-                Err(why) => {
-                    profile(format_args!(
-                        "off for this run: the imported `{}` {why}",
-                        a.path
-                    ));
-                    return None;
-                }
+        let Fingerprints { contents, stamps } = match fingerprints(design) {
+            Ok(files) => files,
+            Err(why) => {
+                profile(format_args!("off for this run: {why}"));
+                return None;
             }
-        }
+        };
         let digest = Digest {
             design: design_sha(design),
-            assets,
+            assets: contents,
             stamps,
             source: debug_sha(source),
         };
         datum_core::ride_assembly::note("verdict cache: the key digests", t0);
         Some(digest)
     }
-}
-
-/// The content digest of an imported asset, read through the import's own guard
-/// ([`guarded`]). `Err` (why) when the asset cannot be fingerprinted WHOLE: the
-/// guard refuses it, it cannot be read, it changed while it was read, or it is a STEP file
-/// that names other files ([`names_other_files`]: the kernel's import reads those too, and no
-/// key holds their bytes). With the digest, the file's [`FileStamp`] from before the read.
-fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<(String, FileStamp), String> {
-    let path = std::path::Path::new(&asset.path);
-    let stamp = guarded(asset)?;
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot be read: {e}"))?;
-    if FileStamp::now(path).as_ref() != Some(&stamp) {
-        return Err("changed while it was read".into());
-    }
-    if asset.format == datum_core::ir::AssetFormat::Step && names_other_files(&bytes) {
-        return Err("references other files (STEP external references)".into());
-    }
-    Ok((sha_hex(&bytes), stamp))
-}
-
-/// The first asset of `stamps` whose file is no longer as it was fingerprinted.
-fn changed_asset(stamps: &[(String, FileStamp)]) -> Option<&str> {
-    stamps
-        .iter()
-        .find(|(path, stamp)| FileStamp::now(std::path::Path::new(path)).as_ref() != Some(stamp))
-        .map(|(path, _)| path.as_str())
-}
-
-/// The STEP entity keywords through which OpenCASCADE's STEP reader loads ANOTHER file
-/// (OCCT 7.9, `STEPConstruct_ExternRefs::LoadExternRefs`, followed by
-/// `STEPCAFControl_Reader::Transfer`; the plain `STEPControl_Reader` follows none). Every
-/// external reference it resolves goes through an entity of one of two types:
-///
-/// - `StepBasic_DocumentFile` — `DOCUMENT_FILE`, AP214 short name `DCMFL` — the file an
-///   `APPLIED_DOCUMENT_REFERENCE` names (directly, or through the product definition below);
-///   the type has no subtypes;
-/// - `StepBasic_ProductDefinitionWithAssociatedDocuments` —
-///   `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`, short name `PDWAD` — whose documents'
-///   names are file names (any `DOCUMENT`, not only a `DOCUMENT_FILE`).
-///
-/// The reader knows an entity only by its keyword (`RWStepAP214_ReadWriteModule::CaseStep`,
-/// long or short name, no complex instance maps to either type), and its lexer takes a keyword
-/// as one unbroken run of letters, digits and `_` — so a file that loads another holds one of
-/// these words verbatim. OCCT 7.9 matches keywords case-sensitively (a lowercase spelling loads
-/// nothing); the scan still ignores case, so a reader that folds it cannot slip past.
-const FILE_REFERENCE_KEYWORDS: [&[u8]; 4] = [
-    b"DOCUMENT_FILE",
-    b"DCMFL",
-    b"PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
-    b"PDWAD",
-];
-
-/// Whether STEP `bytes` may load another file: they hold one of the
-/// [`FILE_REFERENCE_KEYWORDS`] in any case, anywhere in the file (a match in a name, a string
-/// or a comment only turns the cache off for the run). One pass over the bytes: only a `D` or
-/// a `P` is compared further.
-fn names_other_files(bytes: &[u8]) -> bool {
-    bytes.iter().enumerate().any(|(i, b)| {
-        let first = b.to_ascii_uppercase();
-        (first == b'D' || first == b'P')
-            && FILE_REFERENCE_KEYWORDS.iter().any(|k| {
-                k[0] == first
-                    && bytes
-                        .get(i..i + k.len())
-                        .is_some_and(|w| w.eq_ignore_ascii_case(k))
-            })
-    })
 }
 
 /// The key material of a unit (one JSON object, canonical: every field a string or a list);
@@ -387,36 +313,17 @@ fn material(kind: &str, digest: &Digest, inputs: &dyn std::fmt::Debug) -> Option
     struct Material<'a> {
         format: u32,
         kind: &'a str,
-        datum_version: &'a str,
-        source_hash: &'a str,
-        build: String,
-        kernel_version: String,
+        program: Program,
         streams: &'a str,
         design_sha256: &'a str,
         assets: &'a [(String, String)],
         source_sha256: &'a str,
         inputs_sha256: String,
-        switches: Vec<(&'a str, Option<String>)>,
     }
     let m = Material {
         format: FORMAT,
         kind,
-        datum_version: crate::gate_cache::DATUM_VERSION.trim(),
-        source_hash: crate::gate_cache::SOURCE_HASH,
-        // The build, its features included: a build without OpenCascade and one with the
-        // kernel switched off (`DATUM_JOINT_KERNEL=off`) both report the kernel `stub`.
-        build: format!(
-            "{} {} {} occt={}",
-            if cfg!(debug_assertions) {
-                "debug"
-            } else {
-                "release"
-            },
-            std::env::consts::ARCH,
-            std::env::consts::OS,
-            cfg!(feature = "occt")
-        ),
-        kernel_version: crate::kernel_version(),
+        program: Program::current(),
         // How the output was recorded: an entry is replayed only to the same kind of
         // destination ([`Streams`]).
         streams: streams().map_or("unknown", Streams::name),
@@ -424,10 +331,6 @@ fn material(kind: &str, digest: &Digest, inputs: &dyn std::fmt::Debug) -> Option
         assets: &digest.assets,
         source_sha256: &digest.source,
         inputs_sha256: debug_sha(inputs),
-        switches: crate::gate_cache::SWITCHES
-            .iter()
-            .map(|v| (*v, std::env::var(v).ok()))
-            .collect(),
     };
     serde_json::to_string(&m).ok()
 }
@@ -1766,200 +1669,6 @@ mod tests {
             "{m}"
         );
         assert!(m.contains("\"streams\":"), "{m}");
-    }
-
-    /// An imported asset at `path` (a descriptor as the rooted loader leaves it).
-    fn asset(path: &std::path::Path, root: &std::path::Path) -> datum_core::ir::ImportedAsset {
-        datum_core::ir::ImportedAsset {
-            path: path.to_string_lossy().into_owned(),
-            format: datum_core::ir::AssetFormat::Step,
-            content_hash: None,
-            root: Some(root.to_string_lossy().into_owned()),
-            span: datum_core::Span::new(0, 1),
-        }
-    }
-
-    // Value: protects=the verdict key's asset fingerprint covers EVERYTHING the import reads,
-    // read only through the import's own guard: a STEP that names other files, a FIFO and a
-    // symlink out of the project root stand the cache down instead of being keyed, and a file
-    // replaced since it was fingerprinted stores nothing; fails_when=a STEP with external
-    // references is keyed by its own bytes only (a changed referenced component serves a
-    // stale PASS), the digest opens a FIFO (the command blocks) or follows a symlink out of
-    // the root, or a verdict on a file replaced mid-run is stored under the old revision's
-    // key; why_new=reviews found the digest reading assets unguarded, blind to STEP external
-    // references and to a replacement during the run; seam=none; no_claim=the import's own
-    // handling of those files (geom.rs's E0445 / E0458, the kernel's ExternRefs), and a file
-    // replaced before the digest is taken.
-    #[cfg(unix)]
-    #[test]
-    fn an_asset_is_fingerprinted_whole_through_the_import_guard() {
-        let dir = tempfile::tempdir().expect("dir");
-        let root = std::fs::canonicalize(dir.path()).expect("root");
-        let plain = root.join("plain.step");
-        std::fs::write(
-            &plain,
-            "ISO-10303-21;\nDATA;\n#1=PRODUCT('a','a','',());\nENDSEC;\n",
-        )
-        .expect("write");
-        let (digest, stamp) = asset_digest(&asset(&plain, &root)).expect("a plain STEP is keyed");
-        assert_eq!(digest, sha_hex(&std::fs::read(&plain).expect("read")));
-        // Replaced since it was fingerprinted (another revision renamed over it, the same
-        // size): its verdict is not stored.
-        let stamps = [(plain.to_string_lossy().into_owned(), stamp)];
-        assert_eq!(changed_asset(&stamps), None, "unchanged");
-        let next = root.join("next.step");
-        std::fs::write(
-            &next,
-            "ISO-10303-21;\nDATA;\n#1=PRODUCT('b','b','',());\nENDSEC;\n",
-        )
-        .expect("write");
-        std::fs::rename(&next, &plain).expect("replace");
-        assert_eq!(changed_asset(&stamps), Some(stamps[0].0.as_str()));
-
-        let external = root.join("external.step");
-        std::fs::write(
-            &external,
-            "ISO-10303-21;\nDATA;\n#7=Document_File('part.stp','',#8,#9,'',());\nENDSEC;\n",
-        )
-        .expect("write");
-        let why = asset_digest(&asset(&external, &root)).expect_err("names another file");
-        assert!(why.contains("references other files"), "{why}");
-
-        let fifo = root.join("fifo.step");
-        let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).expect("path");
-        // SAFETY: a plain system call on a NUL-terminated path this test owns.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
-        let why = asset_digest(&asset(&fifo, &root)).expect_err("a FIFO is never opened");
-        assert!(why.contains("not a regular file"), "{why}");
-
-        let outside = tempfile::tempdir().expect("dir");
-        let target = outside.path().join("secret.step");
-        std::fs::write(&target, "ISO-10303-21;").expect("write");
-        let link = root.join("link.step");
-        std::os::unix::fs::symlink(&target, &link).expect("symlink");
-        let why = asset_digest(&asset(&link, &root)).expect_err("outside the root");
-        assert!(why.contains("outside the project root"), "{why}");
-    }
-
-    /// A minimal STEP file whose DATA section holds `records`.
-    fn step_with(records: &str) -> Vec<u8> {
-        format!(
-            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
-             #7=PRODUCT('part','part','',(#8));\n{records}\nENDSEC;\nEND-ISO-10303-21;\n"
-        )
-        .into_bytes()
-    }
-
-    /// Whether the STEP file of `records(keyword)` names other files, for `keyword` in upper,
-    /// lower and mixed case — one verdict per spelling.
-    fn named_in_every_case(keyword: &str, records: impl Fn(&str) -> String) -> Vec<bool> {
-        let mixed: String = keyword
-            .chars()
-            .enumerate()
-            .map(|(i, c)| {
-                if i % 2 == 0 {
-                    c.to_ascii_lowercase()
-                } else {
-                    c
-                }
-            })
-            .collect();
-        [keyword.to_string(), keyword.to_ascii_lowercase(), mixed]
-            .iter()
-            .map(|k| names_other_files(&step_with(&records(k))))
-            .collect()
-    }
-
-    // Value: protects=a STEP whose APPLIED_DOCUMENT_REFERENCE names a `DOCUMENT_FILE` (the
-    // reference OCCT writes) stands the verdict cache down, in any case; fails_when=the scan
-    // misses the long keyword (a changed referenced file serves a stale verdict);
-    // why_new=the scan's keyword set grew (DCMFL, PDWAD); seam=none; no_claim=OCCT's
-    // resolution of the reference (cli_verdict_cache_external_refs.rs runs it).
-    #[test]
-    fn a_document_file_names_another_file() {
-        let found = named_in_every_case("DOCUMENT_FILE", |k| {
-            format!(
-                "#53={k}('extpart.stp','',$,#54,'',$);\n\
-                 #60=APPLIED_DOCUMENT_REFERENCE(#53,'',(#27));"
-            )
-        });
-        assert_eq!(found, [true; 3]);
-    }
-
-    // Value: protects=the AP214 SHORT name of a document file, `DCMFL`, stands the cache down
-    // like `DOCUMENT_FILE` (OCCT resolves it alike); fails_when=only the long keyword is
-    // scanned (the reviewer's stale PASS: main.stp unchanged, its referenced part grown into
-    // a collision); why_new=review finding p1/outside-voice#3; seam=none; no_claim=OCCT's
-    // resolution of the reference (cli_verdict_cache_external_refs.rs runs it).
-    #[test]
-    fn the_short_name_dcmfl_names_another_file() {
-        let found = named_in_every_case("DCMFL", |k| {
-            format!(
-                "#53={k}('extpart.stp','',$,#54,'',$);\n\
-                 #60=APPLIED_DOCUMENT_REFERENCE(#53,'',(#27));"
-            )
-        });
-        assert_eq!(found, [true; 3]);
-    }
-
-    // Value: protects=a product definition WITH ASSOCIATED DOCUMENTS (AP203: its documents'
-    // names are file names OCCT loads, a plain DOCUMENT, no DOCUMENT_FILE anywhere) stands the
-    // cache down; fails_when=only document-file keywords are scanned; why_new=review finding
-    // p1/outside-voice#3; seam=none; no_claim=OCCT's resolution of the reference
-    // (cli_verdict_cache_external_refs.rs runs it).
-    #[test]
-    fn a_product_definition_with_associated_documents_names_another_file() {
-        let found = named_in_every_case("PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS", |k| {
-            format!(
-                "#27={k}('design','',#28,#31,(#45));\n\
-                 #45=DOCUMENT('','extpart.stp',$,#46);"
-            )
-        });
-        assert_eq!(found, [true; 3]);
-    }
-
-    // Value: protects=the short name `PDWAD` of that product definition stands the cache down
-    // too; fails_when=only its long keyword is scanned; why_new=review finding
-    // p1/outside-voice#3; seam=none; no_claim=OCCT's resolution of the reference
-    // (cli_verdict_cache_external_refs.rs runs it).
-    #[test]
-    fn the_short_name_pdwad_names_another_file() {
-        let found = named_in_every_case("PDWAD", |k| {
-            format!(
-                "#27={k}('design','',#28,#31,(#45));\n\
-                 #45=DOCUMENT('','extpart.stp',$,#46);"
-            )
-        });
-        assert_eq!(found, [true; 3]);
-    }
-
-    // Value: protects=a self-contained STEP keeps its verdicts cached (documents, document
-    // types and document references that name no file are not references), and a keyword is
-    // found at either end of the bytes but not as a cut-off prefix; fails_when=the scan
-    // widens to every document entity (the cache stands down for files OCCT reads alone) or
-    // reads past the end; why_new=the hand-written one-pass scan; seam=none; no_claim=none.
-    #[test]
-    fn a_self_contained_step_names_no_other_file() {
-        let alone = step_with(
-            "#27=PRODUCT_DEFINITION('design','',#28,#31);\n#45=DOCUMENT('','spec',$,#46);\n\
-             #46=DOCUMENT_TYPE('');\n#60=APPLIED_DOCUMENT_REFERENCE(#45,'',(#27));\n\
-             #61=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENT('x');",
-        );
-        assert!(!names_other_files(&alone));
-        for bytes in [&b"PDWAD"[..], b"(DCMFL", b"x document_file", b"Pdwad("] {
-            assert!(
-                names_other_files(bytes),
-                "{:?}",
-                String::from_utf8_lossy(bytes)
-            );
-        }
-        for bytes in [&b"PDWA"[..], b"DCMF", b"DOCUMENT_FIL", b"", b"D", b"P"] {
-            assert!(
-                !names_other_files(bytes),
-                "{:?}",
-                String::from_utf8_lossy(bytes)
-            );
-        }
     }
 
     #[test]

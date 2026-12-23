@@ -899,6 +899,33 @@ Exit `1`. (Without OCCT the proof is `INDETERMINATE` — exit `3`, never a pass.
 bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
 the pin / guide, or a member held independently of it (a cap fixed to the frame).
 
+#### W0369 — a bolt is covered by a part that goes in later (warning; `datum assembly`)
+`datum assembly` puts every bolt (with its washer) and every panel nut into the mounting order: it
+goes in as soon as the parts it holds together are in, and later only where it would be in the way
+of another part. Tool access counts at that moment. So a bolt under a cover is fine as long as it
+goes in before the cover: the design is accepted, exit `0`, and this warning names the bolts and the
+part that covers them in the finished machine. To loosen those bolts later, that part has to come
+off first. The warning says so, too, when the bolts go in on the bench, before their parts are moved
+to their final place, or under a `reference(…)` the machine is set up in.
+```
+warning[W0369]: the 2 bolts `M4x12` are covered by `cover` (part #2), which goes in later: you can
+put them in, but to loosen them you have to take `cover` (part #2) off first
+```
+**Fix:** nothing, when that is meant. To reach the bolts at any time, give the cover holes over
+their heads (at least as wide as the head + 2 mm for the tool), or move them out from under it.
+
+A bolt that can never go in is no warning: it is `OBSTRUCTED`, the order is `NO-ORDER`, and the
+command exits `1`. The report names the part in the way of the bolt or of its tool. That can be one
+of the two parts it holds: a roof over its head, a hole that is missing or too short for the shank,
+or one in the part under the head that is narrower than the bolt (only the part it is screwed into
+may have a core hole).
+
+A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
+that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
+nor while the part is moved aside, and its way and its tool have to pass the reference too. With no
+room there it is `OBSTRUCTED`, however well one could reach it before.
+**Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
+straight way for the tool), widen the hole, or use a shorter bolt.
 #### E0367 — `robot-plan` on located connectors (genuinely fires)
 The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
 its part along its own mate axis, which the planner does not model yet. **Fix:** use
@@ -1592,6 +1619,10 @@ stdout marks the place `not measured (E0792)` and goes on; the exit is `3`. **No
 with another option; select the bodies that can be measured with `--body`.
 `datum lookup` reports it the same way when the kernel cannot tell the distance from the point to a
 surface: nothing on stdout, exit `3`.
+`datum draw --exploded` too, when it cannot tell that the mounting order is that of the drawn parts: the
+design or an imported file changed while the sheet was drawn (draw it again), or a STEP file names the
+file of a component in a way datum cannot read for certain (rename that file with plain characters in
+the CAD system and export it again). Nothing is written.
 
 #### W0770 — radial play below the running clearance (warning)
 A pivot's / slide's bore is larger than its pin / guide by less than twice the process
@@ -3610,6 +3641,7 @@ disambiguation.
 | E0468 | — | `cut removed no material` — the tool **misses** the base, or the kernel handed the base back unchanged (measured with the real kernel); also a cut whose effect cannot be measured |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
+| E0785 | — | (draw) `datum draw --exploded` has **nothing to pull apart**: the emitted deliverable is one part (or one print, or one part beside `reference(…)` geometry) |
 | E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, `atan2(0mm, 0mm)` (a zero vector has no direction), or `asin(x)`/`acos(x)` with `x` outside `[-1, 1]` — never a silent `inf`/`NaN` |
 | E0486 | — | Invalid polygon, spline landmark loop, line/arc outline or annular sector. Check for duplicate points, crossed edges, zero area, degenerate arcs and invalid sector bounds. |
 | W0486 | — | A `polygon_profile` traces a circular arc with chords. Use `circle_profile` or `outline_profile` for exact curves. |
@@ -3952,6 +3984,8 @@ disambiguation.
   with ≥1 non-empty view is written normally; a single dropped view is surfaced as a `note:` line, not an
   error.) **Fix:** this is not a normal source bug for a real part — emit a non-degenerate solid (the same
   deliverable `build -o part.step` would export). It can only fire on a solid that projects nothing at all.
+  `datum draw --exploded` has one view, so there it also fires when the kernel cannot project it, with the
+  kernel's reason.
 - **`E0471` (draw): `--color` shaded render failed for every view.** Fired by `datum draw --color`
   (`project_drawing_with`, shaded mode) when not **one** of the four views produced a shaded raster —
   typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
@@ -3979,6 +4013,10 @@ disambiguation.
   error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an offset strictly
   inside the extent and clearly inside the material, or move it onto a body. `datum draw --color-by` gives
   `E0484` too, exit `1` and without a source line, when its one `--section` plane misses the whole design.
+- **`E0785` (draw): there is nothing to pull apart.** Fired by `datum draw --exploded` (localized at the
+  `emit`) when the emitted deliverable is a single part. `reference(…)` geometry is not mounted, so one part
+  beside it is still one part; a living hinge is one print, its two halves are no two parts. Nothing is
+  written. **Fix:** draw it without `--exploded`, or emit the assembly it belongs to.
 - **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
@@ -4629,7 +4667,7 @@ measured failure — not a false alarm.
   rejected or a name the registry refuses, **2** a usage error (`E0210`: no project file, an
   unknown name, `csv -o` onto its own sources).
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
-  obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
+  a bolt that can never go in / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
 - **`datum lookup FILE --at x,y,z`** — **0** something was found, **1** a rejected design or one that
   emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).

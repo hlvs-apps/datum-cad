@@ -11,7 +11,7 @@ fn rebuilding() -> Rig {
     rig
 }
 
-fn status(generation: u64, state: BuildState, shown: Option<u64>) -> BuildStatus {
+pub(super) fn status(generation: u64, state: BuildState, shown: Option<u64>) -> BuildStatus {
     BuildStatus {
         generation,
         state,
@@ -22,7 +22,7 @@ fn status(generation: u64, state: BuildState, shown: Option<u64>) -> BuildStatus
 }
 
 /// A body of nothing but a face, told apart by its size.
-fn body(area: f64) -> Shape {
+pub(super) fn body(area: f64) -> Shape {
     Shape {
         faces: vec![FaceShape {
             surface: Surface::Other {
@@ -40,7 +40,7 @@ fn body(area: f64) -> Shape {
 }
 
 /// The early bodies the view shows: their parts, and which node each takes the place of.
-fn shown(rig: &Rig) -> Vec<(String, Option<u32>)> {
+pub(super) fn shown(rig: &Rig) -> Vec<(String, Option<u32>)> {
     let seen = rig.view.get();
     let Some(early) = &seen.early else {
         return vec![];
@@ -50,7 +50,7 @@ fn shown(rig: &Rig) -> Vec<(String, Option<u32>)> {
 }
 
 /// Wait until all that has come may be shown.
-fn wait(rig: &mut Rig) {
+pub(super) fn wait(rig: &mut Rig) {
     for _ in 0..4 {
         rig.settle();
     }

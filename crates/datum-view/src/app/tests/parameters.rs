@@ -239,10 +239,10 @@ fn rig_of(seconds: f64) -> Rig {
 }
 
 /// The finger on the slider of `width`, which goes from 80 to 200 mm.
-struct Finger(egui::Rect);
+pub(super) struct Finger(egui::Rect);
 
 impl Finger {
-    fn down(rig: &mut Rig, x: f32) -> Self {
+    pub fn down(rig: &mut Rig, x: f32) -> Self {
         let finger = Finger(rig.h.get_by_label("width slider").rect());
         rig.h.hover_at(finger.at(x));
         rig.h.drag_at(finger.at(x));
@@ -255,12 +255,12 @@ impl Finger {
     }
 
     /// Further, within a single frame.
-    fn to(&self, rig: &mut Rig, x: f32) {
+    pub fn to(&self, rig: &mut Rig, x: f32) {
         rig.h.hover_at(self.at(x));
         rig.h.step();
     }
 
-    fn up(&self, rig: &mut Rig, x: f32) {
+    pub fn up(&self, rig: &mut Rig, x: f32) {
         rig.h.drop_at(self.at(x));
         rig.settle();
     }
@@ -278,12 +278,12 @@ fn field(rig: &Rig, name: &str) -> String {
 }
 
 /// The server takes the last pins and starts to build them.
-fn started(rig: &mut Rig) {
+pub(super) fn started(rig: &mut Rig) {
     rig.server.get().tuning();
     confirm(rig);
 }
 
-fn frames(rig: &mut Rig, n: usize) {
+pub(super) fn frames(rig: &mut Rig, n: usize) {
     for _ in 0..n {
         rig.h.step();
     }

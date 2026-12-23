@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use datum_view_proto::{
-    decode_scene, Answer, Body, ChainStep, ChunkId, ColorBy, Curve, Diagnostic, Early, Found,
-    Measurement, NodeRole, Pieces, Placement, Query, QueryError, Scene, SectionPlane, Surface,
-    Target,
+    decode_scene, Answer, Body, ChainStep, ChunkId, ColorBy, Curve, Diagnostic, Early, Explosion,
+    Found, Measurement, NodeRole, Pieces, Placement, Query, QueryError, Scene, SectionPlane,
+    Surface, Target, Units,
 };
 
 // The files the child processes exchange with their parent, as the server compiles them.
@@ -17,6 +17,8 @@ use datum_view_proto::{
 #[path = "../src/display/protocol.rs"]
 mod protocol;
 use protocol::{Ask, Legend, RenderSpec, Reply, Summary};
+#[cfg(unix)]
+mod external_step;
 
 // The points the viewer finds in the browser, to hold against the kernel's.
 #[allow(dead_code)]
@@ -1489,6 +1491,221 @@ fn the_legend_says_what_every_colour_is() {
     assert!(first_row("b") < first_row("a"));
 }
 
+/// The same bytes from two processes, in every format, and what they say.
+#[test]
+fn an_exploded_sheet_is_the_same_twice() {
+    let dir = Dir::new("sheet");
+    let of = |by: &'static str, name: String| {
+        let path = dir.join(&name);
+        let said = run(&[
+            "draw",
+            &example("sub_assembly.datum"),
+            by,
+            "-o",
+            &path.to_string_lossy(),
+        ]);
+        assert_eq!(said.status.code(), Some(0), "{}", text(&said.stderr));
+        let said = text(&said.stdout);
+        assert!(said.starts_with("OK: wrote"), "{said}");
+        (said, std::fs::read(path).expect("the sheet"))
+    };
+    std::thread::scope(|s| {
+        for ext in ["svg", "pdf", "png"] {
+            let twice = [0, 1].map(|i| s.spawn(move || of("--exploded", format!("{i}.{ext}"))));
+            let [a, b] = twice.map(|t| t.join().expect("a sheet"));
+            assert!(a.1 == b.1, "{ext}");
+            assert!(a.0.contains("7 bodies, 2 different parts"), "{}", a.0);
+            if ext == "svg" {
+                let svg = text(&a.1);
+                for part in ["data-view=\"EXPLODED\"", "data-balloon=\"2\"", "<circle"] {
+                    assert!(svg.contains(part), "{part}");
+                }
+                assert!(svg.contains(">cap screw ISO 4762 M8x40<"), "{svg}");
+                let (_, parts) = of("--exploded=parts", "parts.svg".to_string());
+                assert!(parts == a.1);
+                let (said, groups) = of("--exploded=groups", "groups.svg".to_string());
+                assert!(groups != a.1);
+                assert!(said.contains("3 different parts"), "{said}");
+            }
+        }
+    });
+}
+
+/// The kernel takes minutes for the lines of a large machine: they are not drawn again for every
+/// gap that is tried.
+#[test]
+fn an_exploded_sheet_is_projected_once() {
+    let dir = Dir::new("sheet-once");
+    // Its nut is hidden behind the tub with the first gap.
+    let gland = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/hardware/gland_in_a_lid.datum"
+    );
+    let sheet = dir.join("sheet.svg");
+    let said = datum(&["draw", gland, "--exploded", "-o", &sheet.to_string_lossy()])
+        .env("DATUM_ASSEMBLY_PROFILE", "1")
+        .output()
+        .expect("run datum");
+    assert_eq!(said.status.code(), Some(0), "{}", text(&said.stderr));
+    let times = text(&said.stderr);
+    assert_eq!(times.matches("hidden lines").count(), 1, "{times}");
+}
+
+// Value: protects=a design without a mounting order still gets its sheet, which says in its title
+// that it is not proven; stderr says why; fails_when=the command stops at the missing order, or
+// its sheet looks like one that was proven; why_new=no test drew such a design with the command;
+// seam=none; no_claim=how its parts are laid out.
+#[test]
+fn a_design_without_an_order_has_a_sheet_that_says_so() {
+    let dir = Dir::new("sheet-unproven");
+    let sheet = dir.join("sheet.svg");
+    let said = run(&[
+        "draw",
+        &example("infer_bayonet_assembly.datum"),
+        "--exploded",
+        "-o",
+        &sheet.to_string_lossy(),
+    ]);
+    let why = text(&said.stderr);
+    assert_eq!(said.status.code(), Some(0), "{why}");
+    assert!(
+        why.contains("note: the ways out are not proven: datum found no order"),
+        "{why}"
+    );
+    let svg = std::fs::read_to_string(sheet).expect("the sheet");
+    assert!(svg.contains("not proven: no mounting order found"), "{svg}");
+}
+
+/// The kernel reads an imported file for the picture, and minutes later once more for the order.
+#[cfg(unix)]
+#[test]
+fn a_sheet_of_a_file_that_changed_meanwhile_is_not_written() {
+    let dir = Dir::new("sheet-changed");
+    let (main, part) = (dir.join("main.stp"), dir.join("extpart.stp"));
+    let assembly = external_step::assembly_step("document_file");
+    std::fs::write(&main, &assembly).expect("the assembly");
+    let design = dir.write(
+        "design.datum",
+        "import_geometry g \"main.stp#asm\";\n\
+         fn main() { process fdm; emit union(g, move(box(5mm, 5mm, 5mm), 40mm, 0mm, 0mm)); }\n",
+    );
+    let design = design.to_string_lossy();
+    let sheet = dir.join("sheet.svg");
+    let draw = || {
+        run(&[
+            "draw",
+            &design,
+            "--exploded",
+            "-o",
+            &sheet.to_string_lossy(),
+        ])
+    };
+    external_step::write_part(&dir.join(""), 10);
+    let small = std::fs::read(&part).expect("the part");
+    let said = draw();
+    assert_eq!(said.status.code(), Some(0), "{}", text(&said.stderr));
+    std::fs::remove_file(&sheet).expect("the sheet");
+
+    external_step::write_part(&dir.join(""), 30);
+    let real = dir.join("real.stp");
+    std::fs::rename(&part, &real).expect("the longer part");
+    // The kernel waits at the component until somebody writes it: the picture gets the short one.
+    let pipe = Command::new("mkfifo").arg(&part).status().expect("mkfifo");
+    assert!(pipe.success());
+    let swap = std::thread::spawn(move || {
+        let mut pipe = std::fs::File::options()
+            .write(true)
+            .open(&part)
+            .expect("a reader");
+        std::fs::rename(&real, &part).expect("the longer part");
+        pipe.write_all(&small).expect("the short part");
+    });
+    let said = draw();
+    swap.join().expect("the kernel has read the pipe");
+    let why = text(&said.stderr);
+    assert_eq!(said.status.code(), Some(3), "{why}");
+    assert!(why.contains("changed while"), "{why}");
+    assert!(!sheet.exists());
+
+    // `ă.stp` in ISO 8859-2, which datum cannot read: it cannot watch that file either.
+    std::fs::rename(dir.join("extpart.stp"), dir.join("ă.stp")).expect("the part");
+    let assembly = assembly.replace("extpart.stp", r"\PB\\S\c.stp");
+    std::fs::write(&main, assembly).expect("the assembly");
+    let said = draw();
+    let why = text(&said.stderr);
+    assert_eq!(said.status.code(), Some(3), "{why}");
+    assert!(why.contains("`main.stp` names"), "{why}");
+    assert!(!sheet.exists());
+}
+
+#[test]
+fn what_cannot_be_pulled_apart_writes_nothing() {
+    let dir = Dir::new("no-sheet");
+    let write = |name: &str, text: &str| dir.write(name, text).to_string_lossy().into_owned();
+    let two = write(
+        "two.datum",
+        "\
+fn main() {
+    process fdm;
+    emit box(10mm, 10mm, 5mm);
+    emit box(10mm, 10mm, 6mm);
+}
+",
+    );
+    let screw = write(
+        "screw.datum",
+        "\
+fn screw() -> StandardPart { return cap_screw(M8, 20); }
+fn main() { process fdm; emit screw(); }
+",
+    );
+    let broken = write("broken.datum", "fn main() { process fdm; emit nothing; }\n");
+    let out = dir.join("out.svg").to_string_lossy().into_owned();
+    let stack = example("bolted_assembly");
+    let single = example("bushing.datum");
+    let cases: &[(&[&str], i32, &str)] = &[
+        (&[&stack, "--exploded", "--section", "x=0"], 2, "--section"),
+        (&[&stack, "--exploded", "--color"], 2, "--color"),
+        (
+            &[&stack, "--exploded", "--color-by", "part"],
+            2,
+            "--color-by",
+        ),
+        (&[&stack, "--exploded=halves"], 2, "halves"),
+        (
+            &[&stack, "--exploded=groups"],
+            2,
+            "has no groups to move apart",
+        ),
+        (&[&stack, "--exploded", "--legend", "x.json"], 2, "--legend"),
+        (&[&two, "--exploded"], 2, "2 `emit`s"),
+        (&["missing.datum", "--exploded"], 2, "cannot read"),
+        (&[&single, "--exploded"], 1, "E0785"),
+        (&[&screw, "--exploded"], 1, "E0785"),
+        (&[&broken, "--exploded"], 1, "rejected"),
+    ];
+    for (args, code, why) in cases {
+        let args = [&["draw", "-o", &out], *args].concat();
+        let r = run(&args);
+        let said = text(&r.stderr);
+        assert_eq!(r.status.code(), Some(*code), "{args:?}: {said}");
+        assert!(said.contains(why), "{args:?}: {said}");
+        assert!(!Path::new(&out).exists(), "{args:?}");
+    }
+    // The place in the source that emits the one part.
+    let said = text(&run(&["draw", "-o", &out, &single, "--exploded"]).stderr);
+    assert!(said.contains("bushing.datum:"), "{said}");
+    let r = run(&[
+        "draw",
+        "-o",
+        &dir.join("x.jpg").to_string_lossy(),
+        &stack,
+        "--exploded",
+    ]);
+    assert_eq!(r.status.code(), Some(2));
+    assert!(text(&r.stderr).contains(".svg, .pdf, or .png"));
+}
+
 #[test]
 fn colours_used_twice_are_said_to_be() {
     let dir = Dir::new("many");
@@ -2013,4 +2230,158 @@ fn what_random_views_catch_is_where_the_kernel_says() {
         println!("{w}");
     }
     assert!(wrong.is_empty(), "{} points are not there", wrong.len());
+}
+
+/// The ways of an assembly in words: body, what it goes onto, and which way it comes off.
+fn ways(shown: &Shown, assembly: usize) -> Vec<String> {
+    let name = |n: u32| shown.scene.nodes[n as usize].name.as_str();
+    let direction = |out: [f64; 3]| {
+        let k = (0..3).find(|k| out[*k].abs() > 1.0 - 1e-9);
+        let sign = |k: usize| if out[k] > 0.0 { "+" } else { "-" };
+        k.map_or(format!("{out:.2?}"), |k| {
+            sign(k).to_string() + ["x", "y", "z"][k]
+        })
+    };
+    let ways = shown.scene.assemblies[assembly].ways.iter();
+    ways.map(|w| {
+        assert!(
+            !w.checked && w.first == [0.0; 3],
+            "read off the connectors only"
+        );
+        let onto = w.onto.map_or("-", name);
+        let out = w.out.map_or("-".into(), direction);
+        format!("{} | {onto} | {out}", name(w.node))
+    })
+    .collect()
+}
+
+#[test]
+fn the_scene_says_which_way_every_body_comes_off() {
+    // The bolts of the bracket belong to it, and are in before the cover goes over them.
+    let nested = show(&example("sub_assembly.datum"), &[]);
+    assert_eq!(
+        ways(&nested, 0),
+        [
+            "br/a | - | -",
+            "br/b | br/a | +z",
+            "ISO 4762 M8x40 | br/b | +z",
+            "ISO 4762 M8x40-2 | br/b | +z",
+            "cover | br/b | +z",
+            "ISO 4762 M8x40-3 | cover | +z",
+            "ISO 4762 M8x40-4 | cover | +z",
+        ]
+    );
+    let name = |n: u32| nested.scene.nodes[n as usize].name.as_str();
+    let [group] = &nested.scene.assemblies[0].groups[..] else {
+        panic!("{:?}", nested.scene.assemblies[0].groups);
+    };
+    let bodies: Vec<&str> = group.bodies.iter().map(|b| name(*b)).collect();
+    let own = ["br/a", "br/b", "ISO 4762 M8x40", "ISO 4762 M8x40-2"];
+    assert_eq!((name(group.node), &bodies[..]), ("br", &own[..]));
+
+    let nut = show(&example("panel_mount_nut.datum"), &[]);
+    let wanted = [
+        "block | - | -",
+        "socket | block | +z",
+        "socket nut | block | -z",
+    ];
+    assert_eq!(ways(&nut, 0), wanted);
+    assert_eq!(nut.scene.assemblies[0].groups, []);
+
+    // A spring goes onto its seat before the part that closes it. Each emit is an assembly.
+    let two = show(&example("compression_spring_travel.datum"), &[]);
+    assert_eq!(two.scene.assemblies.len(), 2);
+    let wanted = [
+        "base | - | -",
+        "spring-1 | base | +z",
+        "plunger | base | +z",
+    ];
+    assert_eq!(ways(&two, 0)[..3], wanted);
+
+    // The halves of a living hinge and the web between them are one print.
+    let hinge = show(&example("printed_living_hinge.datum"), &[]);
+    let wanted = [
+        "base | - | -",
+        "living-hinge-web-1 | base | -",
+        "lid | base | -",
+    ];
+    assert_eq!(ways(&hinge, 0), wanted);
+    let whole = Explosion::new(&hinge.scene, None, Units::Parts, 1.0, &|_| true);
+    assert!(!whole.at(1.0).displaces());
+
+    // One part alone cannot be taken apart.
+    let single = show(&example("bushing.datum"), &[]);
+    assert_eq!(single.scene.assemblies, []);
+}
+
+#[test]
+fn a_washer_is_under_its_bolt_and_a_reference_stays() {
+    let s = show_source(
+        "struct Hole { d: Length }
+        fn plate(w: Length) -> Solid {
+            let body = bore_hole(cylinder(w, 6mm, datum_z()), 9mm, datum_z());
+            provide(body.inner, Hole { d: 9mm });
+            return body;
+        }
+        fn stack() -> Part {
+            let base = plate(60mm);
+            let cover = plate(40mm);
+            let table = reference(move(box(400mm, 400mm, 20mm), -200mm, -200mm, -20mm));
+            bolt(base.inner, cover.inner, cap_screw(M8, 20), plain_washer(M8));
+            return assembly(base, cover, table);
+        }
+        fn main() { process fdm; emit stack(); }",
+    );
+    let wanted = [
+        "base | - | -",
+        "cover | base | +z",
+        "ISO 7089 M8 | cover | +z",
+        "ISO 4762 M8x20 | ISO 7089 M8 | +z",
+    ];
+    assert_eq!(ways(&s, 0), wanted);
+    let references = s.scene.assemblies[0].references.iter();
+    let names: Vec<&str> = references
+        .map(|n| s.scene.nodes[*n as usize].name.as_str())
+        .collect();
+    assert_eq!(names, ["table"]);
+}
+
+/// Nothing is left within something else.
+#[test]
+fn a_design_comes_all_apart_along_its_connectors() {
+    let check = |design: &str| {
+        let scene = show(&example(design), &[]).scene;
+        for by in [Units::Parts, Units::Groups] {
+            let apart = Explosion::new(&scene, None, by, 1.0, &|_| true).at(1.0);
+            assert!(apart.displaces(), "{design}");
+            let bodies = scene.assemblies.iter().flat_map(|a| &a.ways);
+            let place = |w: &datum_view_proto::Way| {
+                let b = scene.nodes[w.node as usize].bbox.expect("a box");
+                (w.node, apart.pose(w.node).map_or(b, |p| p.boxed(&b)))
+            };
+            let boxes: Vec<_> = bodies.map(place).collect();
+            for (i, (a, p)) in boxes.iter().enumerate() {
+                for (b, q) in &boxes[i + 1..] {
+                    let into = |k: usize| p.max[k].min(q.max[k]) - p.min[k].max(q.min[k]);
+                    let deep = (0..3).map(into).fold(f64::INFINITY, f64::min);
+                    assert!(deep < 2e-3, "{design} {by:?}: {a} is {deep} mm in {b}");
+                }
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for design in [
+            "sub_assembly.datum",
+            "blocked_screw.datum",
+            "glued_assembly.datum",
+            "panel_mount_nut.datum",
+            "path_rail_drive.datum",
+            "spring_plunger.datum",
+            "torsion_spring.datum",
+            // Without a connector between them.
+            "import_move_rotate.datum",
+        ] {
+            s.spawn(move || check(design));
+        }
+    });
 }

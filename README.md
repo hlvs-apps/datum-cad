@@ -85,8 +85,9 @@ cargo test
 `datum` contains a 3D viewer that runs in the browser, for working on a design together with an
 AI agent. You click a part, a bore or a single face, write "make this 2 mm bigger", and the agent
 gets your words together with the source line that made what you clicked. It edits the source,
-builds again, and the page shows the result. You can also hide parts, cut the model open and
-measure exactly, from any point to any other. The viewer never changes source itself.
+builds again, and the page shows the result. You can also hide parts, cut the model open,
+measure exactly, from any point to any other, pull an assembly apart and watch how it is put
+together. The viewer never changes source itself.
 
 **Parameters**, next to **Parts**, lists the numbers of the design: those of its contexts, and what
 its parts are called with. Drag one or type another value, and the model follows: already while you
@@ -152,6 +153,22 @@ Every result says whether it is exact, can be copied, and can be added to your m
 10 mm"). **Things** next to **Points** measures between whole faces, edges and parts instead: the
 smallest distance, the distance of two axes, the angle of two faces.
 
+**Explode** (E) pulls the parts of an assembly apart, with a slider from together to apart. It works
+at once, along the connectors, with the note "Not checked yet"; when datum has found the mounting
+order the parts glide to where the checked ways lead and the note goes. What is put together before
+it goes in comes apart around its first part and stays beside it. **Groups** moves the groups of the
+source apart first and then opens them. Hidden parts do not count: show only one group, and
+only that opens.
+
+**Mounting** (B) plays the mounting step by step, once the order is found: Space plays and pauses,
+← and → go one step back and on, and the list jumps to any step. Parts that are not in yet are
+hidden, those of the step are marked. What is not mounted (`reference(…)`: the field, a bought
+servo) is there from the first step that fixes something to it, else after the last one. The card
+says what datum has checked and what it has not. For a design without a proven order there are no
+steps; the card names the parts that are stuck, and why.
+While parts are away from their places, nothing can be measured or cut. On a phone both are behind
+one button.
+
 The page finds out by itself whether you scroll with a wheel or with two fingers. Where it is wrong
 (a Magic Mouse is a touchpad to macOS), say so under **View → Scrolling**.
 
@@ -204,7 +221,7 @@ Each command takes a `.datum` FILE or a module DIRECTORY (`<PATH>`).
 | `datum optimize <PATH> ...`      | Choose a design parameter (`--var`/`--range`/`--minimize`/`--maximize`) or a material (`--material <g>`) from declared constraints. |
 | `datum bom <PATH>`               | Emit a deterministic **bill of materials** of the design's purchasable standard parts and springs — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. A design with no standard parts prints an empty-BOM line (still exit `0`); exit `1` if rejected at compile time, `2` on a missing file. |
 | `datum inspect <PATH>`           | Measure a `.step` / `.stp` / `.stl` file or a design's built deliverables: per-body volume, box, topology; `--section` curves, `--ray` crossings, `--thread` fits (pitch, diameters, matching ISO 68-1 profile) and screw / hole pairs (flank gap, axial play, engagement). See `AGENTS.md`. |
-| `datum draw <PATH> -o <out>`     | Engineering drawing as `.svg` / `.pdf` / `.png`: four views with overall dimensions, `--section <axis>=<offset>` for cut views, `--color` for shaded ones. `--color-by part\|feature` (`.png`) instead paints every part or construction step in one flat, named colour and says which is what (`--legend <json>` for data). |
+| `datum draw <PATH> -o <out>`     | Engineering drawing as `.svg` / `.pdf` / `.png`: four views with overall dimensions, `--section <axis>=<offset>` for cut views, `--color` for shaded ones. `--color-by part\|feature` (`.png`) instead paints every part or construction step in one flat, named colour and says which is what (`--legend <json>` for data). `--exploded` draws an assembly pulled apart, with numbered balloons, lines to the seats and a part list; `--exploded=groups` moves its groups apart. |
 | `datum lookup <PATH> --at x,y,z`  | What lies at a point: the part, the construction step that made the surface, its source line and call chain, the exact surface (`--json` for data). |
 | `datum configure <PATH> -o <out.gen.datum>` | Try the arguments of a part function in the browser and save them as a wrapper function. `--headless` writes the wrapper from `--set name=value` alone, `--render <dir>` writes pictures of the part and its dimensioned plans. |
 | `datum mcp`                      | The viewer for an AI agent: an MCP server its client starts. See [AGENTS.md → Viewer](AGENTS.md#viewer). |

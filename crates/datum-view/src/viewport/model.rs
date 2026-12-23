@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
-use datum_view_proto::{Body, ChunkId, NodeRole, Placement, Scene, SectionPlane};
+use datum_view_proto::{
+    Arrangement, Body, ChunkId, NodeRole, Placement, Pose, Scene, SectionPlane,
+};
 
 use super::bvh::{enter, Bvh};
 use super::camera::Ray;
@@ -30,6 +32,9 @@ pub struct Piece {
 /// Room around the box of a body, mm: the trees have some too, so nothing on a flat box is lost.
 const SLACK: f64 = 1e-3;
 
+/// In [`BodyTables::edge_slot`].
+pub const NO_BODY: u32 = u32::MAX;
+
 /// Where one tree of pieces ends and the next begins, by the length of the whole edge, mm: from
 /// far away thousands of edges too small to be seen are passed over at once.
 const LENGTHS: [f64; 4] = [1.0, 4.0, 16.0, f64::INFINITY];
@@ -46,6 +51,8 @@ pub(super) struct Trees {
 
 /// A body: its runs of the model's lists.
 pub(super) struct Run {
+    /// Which of [`BodyTables::bodies`] it is, or [`NO_BODY`].
+    slot: u32,
     /// What it is and where, if the scene says so.
     known: Option<(ChunkId, Placement)>,
     bounds: Aabb,
@@ -53,6 +60,61 @@ pub(super) struct Run {
     pieces: Range<u32>,
     centers: Range<u32>,
     pub(super) trees: Arc<Trees>,
+}
+
+/// Which body is what of a scene.
+#[derive(Default)]
+pub struct BodyTables {
+    /// The solid a face belongs to, for the cut view: its part, or its topmost node when
+    /// it is below no part.
+    pub face_body: Vec<u32>,
+    /// The same for a node.
+    pub node_body: Vec<u32>,
+    /// The bodies that faces belong to, ascending, and which of them each face and edge is of.
+    pub bodies: Vec<u32>,
+    pub face_slot: Vec<u32>,
+    /// [`NO_BODY`] for an edge that no body has.
+    pub edge_slot: Vec<u32>,
+    /// By node; empty for a node that is no body.
+    pub body_box: Vec<Aabb>,
+}
+
+impl BodyTables {
+    fn of(scene: &Scene, face_box: &[Aabb]) -> BodyTables {
+        let node_body = bodies(scene);
+        let body = |node: u32| node_body.get(node as usize).copied().unwrap_or(node);
+        let face_body: Vec<u32> = scene.faces.iter().map(|f| body(f.node)).collect();
+        let mut body_box = vec![Aabb::EMPTY; scene.nodes.len()];
+        for (b, face) in face_body.iter().zip(face_box) {
+            if let Some(b) = body_box.get_mut(*b as usize) {
+                b.merge(face);
+            }
+        }
+        let bodies: BTreeSet<u32> = face_body.iter().copied().collect();
+        let bodies: Vec<u32> = bodies.into_iter().collect();
+        let slot = |body: &u32| bodies.binary_search(body).map_or(NO_BODY, |i| i as u32);
+        let face_slot: Vec<u32> = face_body.iter().map(slot).collect();
+        let around = |e: &datum_view_proto::Edge| {
+            let first = e.faces.first().and_then(|f| face_slot.get(*f as usize));
+            first.copied().unwrap_or(NO_BODY)
+        };
+        let mut edge_slot: Vec<u32> = scene.edges.iter().map(around).collect();
+        // An edge without a face is of the body it came with.
+        for b in &scene.bodies {
+            let mine = edge_slot.get_mut(b.edges.start as usize..b.edges.end as usize);
+            for e in mine.into_iter().flatten().filter(|e| **e == NO_BODY) {
+                *e = slot(&body(b.node));
+            }
+        }
+        BodyTables {
+            face_body,
+            node_body,
+            bodies,
+            face_slot,
+            edge_slot,
+            body_box,
+        }
+    }
 }
 
 pub struct Model {
@@ -63,13 +125,7 @@ pub struct Model {
     /// The triangles of face `f` are `face_start[f] .. face_start[f + 1]`.
     face_start: Vec<u32>,
     pub face_box: Vec<Aabb>,
-    /// The solid a face belongs to, for the cut view: its part, or its topmost node when
-    /// it is below no part.
-    pub face_body: Vec<u32>,
-    /// The same for a node.
-    pub node_body: Vec<u32>,
-    /// By node; empty for a node that is no body.
-    pub body_box: Vec<Aabb>,
+    tables: BodyTables,
     pub pieces: Vec<Piece>,
     pub bounds: Aabb,
     /// The edges that are circles or arcs.
@@ -78,6 +134,14 @@ pub struct Model {
     /// The edges around face `f` are `face_edges[edge_start[f] .. edge_start[f + 1]]`.
     edge_start: Vec<u32>,
     face_edges: Vec<u32>,
+}
+
+impl std::ops::Deref for Model {
+    type Target = BodyTables;
+
+    fn deref(&self) -> &BodyTables {
+        &self.tables
+    }
 }
 
 impl Model {
@@ -128,7 +192,7 @@ impl Model {
             }
         }
 
-        let (node_body, face_body, body_box) = body_boxes(&scene, &face_box);
+        let tables = BodyTables::of(&scene, &face_box);
 
         let mut pieces = Vec::new();
         for (e, edge) in scene.edges.iter().enumerate() {
@@ -170,9 +234,7 @@ impl Model {
             triangle_face,
             face_start,
             face_box,
-            face_body,
-            node_body,
-            body_box,
+            tables,
             pieces,
             bounds,
             centers,
@@ -181,7 +243,7 @@ impl Model {
             face_edges,
             scene,
         };
-        model.runs = model.cut_into_bodies(before);
+        model.runs = model.cut_into_bodies(before.map_or(&[], |b| &b.runs));
         model
     }
 
@@ -191,20 +253,26 @@ impl Model {
         let same = |(r, b): (&Run, &Body)| r.known == Some((b.chunk, b.placement));
         let bodies = &scene.bodies;
         // A body without a name is never known.
-        if self.runs.len() != bodies.len() || !self.runs.iter().zip(bodies).all(same) {
+        let known = !bodies.is_empty() && self.runs.len() == bodies.len();
+        if !known || !self.runs.iter().zip(bodies).all(same) {
             return false;
         }
-        (self.node_body, self.face_body, self.body_box) = body_boxes(scene, &self.face_box);
+        self.tables = BodyTables::of(scene, &self.face_box);
         self.scene = scene.clone();
+        let before = std::mem::take(&mut self.runs);
+        self.runs = self.cut_into_bodies(&before);
         true
     }
 
-    fn cut_into_bodies(&self, before: Option<&Model>) -> Vec<Run> {
+    /// The bodies the scene names, each as one run. One that turns out to be several (or a scene
+    /// that names none) is cut where another begins, and nothing of it is known again.
+    fn cut_into_bodies(&self, before: &[Run]) -> Vec<Run> {
         let edge = |i: u32| self.pieces.partition_point(|p| p.edge < i) as u32;
         let center = |i: u32| self.centers.partition_point(|e| *e < i) as u32;
-        let run = |faces: Range<u32>, edges: Range<u32>, known| {
+        let run = |slot, faces: Range<u32>, edges: Range<u32>, known| {
             let start = |f: u32| self.face_start.get(f as usize).copied().unwrap_or(0);
             let mut run = Run {
+                slot,
                 known,
                 bounds: Aabb::EMPTY,
                 triangles: start(faces.start)..start(faces.end),
@@ -225,24 +293,45 @@ impl Model {
                 }
             }
             let same = |r: &&Run| run.known.is_some() && r.known == run.known;
-            if let Some(old) = before.and_then(|b| b.runs.iter().find(same)) {
+            if let Some(old) = before.iter().find(same) {
                 run.trees = old.trees.clone();
             }
             run
         };
         let all = (self.scene.faces.len() as u32, self.scene.edges.len() as u32);
         let inside = |b: &Body| b.faces.end <= all.0 && b.edges.end <= all.1;
-        match &self.scene.bodies[..] {
+        let whole = [(0..all.0, 0..all.1, None)];
+        let bodies: Vec<_> = match &self.scene.bodies[..] {
             bodies if !bodies.is_empty() && bodies.iter().all(inside) => {
                 let named = |b: &Body| b.chunk != ChunkId::default();
                 let known = |b| named(b).then_some((b.chunk, b.placement));
-                let runs = bodies
-                    .iter()
-                    .map(|b| run(b.faces.clone(), b.edges.clone(), known(b)));
-                runs.collect()
+                let parts = bodies.iter();
+                (parts.map(|b| (b.faces.clone(), b.edges.clone(), known(b)))).collect()
             }
-            _ => vec![run(0..all.0, 0..all.1, None)],
+            _ => whole.into(),
+        };
+        let mut runs = Vec::with_capacity(bodies.len());
+        for (faces, edges, known) in bodies {
+            let of_faces = stretches(&self.tables.face_slot, &faces);
+            let of_edges = stretches(&self.tables.edge_slot, &edges);
+            match (&of_faces[..], &of_edges[..]) {
+                ([(slot, _)], []) => runs.push(run(*slot, faces, edges, known)),
+                ([(slot, _)], [(other, _)]) if slot == other => {
+                    runs.push(run(*slot, faces, edges, known));
+                }
+                _ => {
+                    let faces = of_faces.into_iter().map(|(s, f)| run(s, f, 0..0, None));
+                    runs.extend(faces);
+                    runs.extend(of_edges.into_iter().map(|(s, e)| run(s, 0..0, e, None)));
+                }
+            }
         }
+        runs
+    }
+
+    /// Those of one of [`BodyTables::bodies`], or all.
+    fn runs_of(&self, body: Option<u32>) -> impl Iterator<Item = &Run> {
+        (self.runs.iter()).filter(move |run| body.is_none_or(|b| run.slot == b))
     }
 
     fn triangle_tree<'a>(&self, run: &'a Run) -> &'a Bvh {
@@ -313,8 +402,19 @@ impl Model {
 
     /// Visit the triangles whose box the ray meets before `reach`, roughly nearest first.
     /// `hit` may shorten `reach` to skip what lies behind.
-    pub fn cast(&self, ray: &Ray, reach: &mut f64, mut hit: impl FnMut(u32, &mut f64)) {
-        let mut met: Vec<(f64, &Run)> = (self.runs.iter())
+    pub fn cast(&self, ray: &Ray, reach: &mut f64, hit: impl FnMut(u32, &mut f64)) {
+        self.cast_in(None, ray, reach, hit);
+    }
+
+    /// The same on one of [`BodyTables::bodies`] only.
+    pub fn cast_in(
+        &self,
+        body: Option<u32>,
+        ray: &Ray,
+        reach: &mut f64,
+        mut hit: impl FnMut(u32, &mut f64),
+    ) {
+        let mut met: Vec<(f64, &Run)> = (self.runs_of(body))
             .filter(|run| !run.triangles.is_empty())
             .filter_map(|run| Some((enter(&run.bounds, ray, SLACK)?, run)))
             .collect();
@@ -347,10 +447,21 @@ impl Model {
         &self,
         ray: &Ray,
         radius: impl Fn(&Aabb, f64) -> f64,
+        visit: impl FnMut(u32),
+    ) {
+        self.pieces_around_in(None, ray, radius, visit);
+    }
+
+    /// The same on one of [`BodyTables::bodies`] only.
+    pub fn pieces_around_in(
+        &self,
+        body: Option<u32>,
+        ray: &Ray,
+        radius: impl Fn(&Aabb, f64) -> f64,
         mut visit: impl FnMut(u32),
     ) {
         for (k, longest) in LENGTHS.into_iter().enumerate() {
-            for run in self.runs.iter().filter(|run| !run.pieces.is_empty()) {
+            for run in self.runs_of(body).filter(|run| !run.pieces.is_empty()) {
                 let pad = radius(&run.bounds, longest);
                 if pad < 0.0 || enter(&run.bounds, ray, pad + SLACK).is_none() {
                     continue;
@@ -435,12 +546,7 @@ impl Model {
 
     /// Scene size for tolerances and zoom limits; never 0.
     pub fn size(&self) -> f64 {
-        let d = self.bounds.diagonal();
-        if d > 0.0 {
-            d
-        } else {
-            1.0
-        }
+        size_of(&self.bounds)
     }
 
     /// Per node whether it is one of `nodes` or lies below one.
@@ -454,6 +560,28 @@ impl Model {
         }
         out
     }
+}
+
+/// How large what is in the box is; never 0.
+pub fn size_of(bounds: &Aabb) -> f64 {
+    let d = bounds.diagonal();
+    if d > 0.0 {
+        d
+    } else {
+        1.0
+    }
+}
+
+/// Where one slot ends and another begins in this part of `slots`.
+fn stretches(slots: &[u32], range: &Range<u32>) -> Vec<(u32, Range<u32>)> {
+    let mut from = range.start;
+    let mine = &slots[range.start as usize..range.end as usize];
+    let same = mine.chunk_by(|a, b| a == b).map(|stretch| {
+        let start = from;
+        from += stretch.len() as u32;
+        (stretch[0], start..from)
+    });
+    same.collect()
 }
 
 fn edges_by_face(scene: &Scene) -> (Vec<u32>, Vec<u32>) {
@@ -478,20 +606,6 @@ fn edges_by_face(scene: &Scene) -> (Vec<u32>, Vec<u32>) {
         next[f] += 1;
     }
     (start, edges)
-}
-
-/// [`Model::node_body`], [`Model::face_body`] and [`Model::body_box`].
-fn body_boxes(scene: &Scene, face_box: &[Aabb]) -> (Vec<u32>, Vec<u32>, Vec<Aabb>) {
-    let node_body = bodies(scene);
-    let body = |node: u32| node_body.get(node as usize).copied().unwrap_or(node);
-    let face_body: Vec<u32> = scene.faces.iter().map(|f| body(f.node)).collect();
-    let mut body_box = vec![Aabb::EMPTY; scene.nodes.len()];
-    for (b, face) in face_body.iter().zip(face_box) {
-        if let Some(b) = body_box.get_mut(*b as usize) {
-            b.merge(face);
-        }
-    }
-    (node_body, face_body, body_box)
 }
 
 /// Per node the body it belongs to: the nearest part at or above it, else its root.
@@ -547,12 +661,84 @@ impl Cut {
     }
 }
 
+/// Where the bodies stand while they are not all in their places.
+pub struct Apart {
+    /// As [`BodyTables::bodies`].
+    pub bodies: Vec<Stood>,
+    /// Around all of them.
+    pub bounds: Aabb,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stood {
+    /// Where it stands, and the way back from there. `None`: in its place.
+    pub pose: Option<(Pose, Pose)>,
+    /// Around its faces, where it stands.
+    pub bounds: Aabb,
+}
+
+impl Apart {
+    /// `None` when everything is in its place.
+    pub fn new(model: &Model, arrangement: &Arrangement) -> Option<Apart> {
+        if !arrangement.displaces() {
+            return None;
+        }
+        let poses = arrangement.by_node(&model.scene);
+        let stood = |body: &u32| {
+            let pose = poses.get(*body as usize).copied().flatten();
+            let at_home = model.body_box.get(*body as usize);
+            let at_home = at_home.copied().unwrap_or(Aabb::EMPTY);
+            Stood {
+                pose: pose.map(|p| (p, p.inverse())),
+                bounds: pose.map_or(at_home, |p| at_home.moved(&p)),
+            }
+        };
+        let bodies: Vec<Stood> = model.bodies.iter().map(stood).collect();
+        let mut bounds = Aabb::EMPTY;
+        bodies.iter().for_each(|b| bounds.merge(&b.bounds));
+        Some(Apart { bodies, bounds })
+    }
+
+    /// The body that a node belongs to.
+    pub fn body_of(&self, model: &Model, node: u32) -> Option<&Stood> {
+        let body = model.node_body.get(node as usize)?;
+        self.bodies.get(model.bodies.binary_search(body).ok()?)
+    }
+
+    /// The ray as seen from a body in its place. On both the same `t` is the same point.
+    pub fn ray_to(&self, body: u32, ray: &Ray) -> Ray {
+        let pose = self.bodies[body as usize].pose;
+        pose.map_or(*ray, |(_, back)| ray.moved(&back))
+    }
+
+    /// The bodies that come within `radius(box)` of the ray: from where on, and which.
+    pub fn along<'a>(
+        &'a self,
+        ray: &'a Ray,
+        radius: impl Fn(&Aabb) -> f64 + 'a,
+    ) -> impl Iterator<Item = (f64, u32)> + 'a {
+        let all = (0u32..).zip(&self.bodies);
+        all.filter_map(move |(i, b)| {
+            if b.bounds.is_empty() {
+                return None;
+            }
+            // As much more as the box may have lost to rounding.
+            let far = b.bounds.min.into_iter().chain(b.bounds.max);
+            let hair = 1e-6 * (1.0 + far.fold(0.0, |far, x| x.abs().max(far)));
+            let from = enter(&b.bounds, ray, radius(&b.bounds) + f64::from(hair));
+            Some((from?, i))
+        })
+    }
+}
+
 /// What can be seen at all: neither hidden nor cut away.
 pub struct Shown {
     pub nodes: Vec<bool>,
     pub faces: Vec<bool>,
     pub edges: Vec<bool>,
     pub cut: Option<Cut>,
+    /// `None`: every body is in its place. Else nothing is cut.
+    pub apart: Option<Apart>,
 }
 
 impl Shown {
@@ -592,6 +778,15 @@ impl Shown {
             faces,
             edges,
             cut,
+            apart: None,
         }
+    }
+
+    /// Where something of a body is in the design that is seen at `p`.
+    pub fn home(&self, slot: Option<&u32>, p: Vec3) -> Vec3 {
+        let stood = (self.apart.as_ref())
+            .zip(slot)
+            .and_then(|(a, slot)| a.bodies.get(*slot as usize)?.pose);
+        stood.map_or(p, |(_, back)| back.point(p))
     }
 }

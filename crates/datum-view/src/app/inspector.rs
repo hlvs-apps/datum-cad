@@ -229,6 +229,7 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
         ("Pinch or wheel", true, "zoom"),
         ("M", true, "measure"),
         ("S", true, "section"),
+        ("E, B", true, "pull apart, mounting steps"),
         ("Drag its arrow", true, "move the cut, with Shift finely"),
         ("F", true, "fit everything"),
         ("1 to 7", true, "standard views"),

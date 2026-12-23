@@ -407,8 +407,12 @@ pub struct Seen {
     pub camera: Option<Camera>,
     pub views: Vec<(NamedView, Vec<u32>)>,
     pub fits: Vec<Vec<u32>>,
+    /// How the bodies were told to stand, one after the other.
+    pub stands: Vec<Arrangement>,
     /// The build from which on the model is too large for the picture.
     pub outgrown: Option<u64>,
+    /// Parts that are moved apart do not all fit into the picture.
+    pub cramped: bool,
     /// Real pointer clicks that reached the view.
     pub clicks: u32,
     /// Where the picture was that the last one met.
@@ -500,6 +504,10 @@ impl View3d for FakeView {
         self.0.get().early = bodies;
     }
 
+    fn set_arrangement(&mut self, arrangement: &Arrangement) {
+        self.0.get().stands.push(arrangement.clone());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput {
         let (rect, r) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let mut v = self.0.get();
@@ -509,7 +517,8 @@ impl View3d for FakeView {
         v.lowest = Some(rect.height().min(v.lowest.unwrap_or(f32::INFINITY)));
         v.escapes += usize::from(ui.input(|i| i.key_pressed(egui::Key::Escape)));
         if let (Some(s), Some(c)) = (&v.scene, &v.camera) {
-            picture(ui, rect, s, c, look);
+            let stands = v.stands.last().cloned().unwrap_or_default();
+            picture(ui, rect, s, c, look, &stands);
         }
         let pull = v.pull;
         v.pull = pull.filter(|p| p.step == PullStep::Held);
@@ -521,6 +530,10 @@ impl View3d for FakeView {
 
     fn camera(&self) -> Option<Camera> {
         self.0.get().camera
+    }
+
+    fn heads_for(&self) -> Option<Camera> {
+        self.camera()
     }
 
     fn set_camera(&mut self, camera: Camera) {
@@ -538,7 +551,12 @@ impl View3d for FakeView {
     fn shows_all(&self, _look: &Look) -> bool {
         let v = self.0.get();
         let now = v.scene.as_ref().map_or(0, |s| s.generation);
-        v.outgrown.is_none_or(|from| now < from)
+        let apart = v.cramped && v.stands.last().is_some_and(Arrangement::displaces);
+        v.outgrown.is_none_or(|from| now < from) && !apart
+    }
+
+    fn shows_clear(&self, look: &Look) -> bool {
+        self.shows_all(look)
     }
 
     fn set_scrolling(&mut self, scrolling: Scrolling) {
@@ -547,7 +565,15 @@ impl View3d for FakeView {
 }
 
 /// Flat shaded triangles, far ones first.
-fn picture(ui: &egui::Ui, rect: egui::Rect, s: &Scene, c: &Camera, look: &Look) {
+fn picture(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    s: &Scene,
+    c: &Camera,
+    look: &Look,
+    stands: &Arrangement,
+) {
+    let poses = stands.by_node(s);
     use crate::app::geo::{cross, dot, sub, unit};
     let back = unit(sub(c.eye, c.target)).unwrap();
     let right = unit(cross(c.up, back)).unwrap();
@@ -559,7 +585,10 @@ fn picture(ui: &egui::Ui, rect: egui::Rect, s: &Scene, c: &Camera, look: &Look) 
     };
     let colors = palette::node_colors(s, look.color_by);
     let wide = |p: [f32; 3]| p.map(f64::from);
-    let gone = |n: u32| s.path(n).iter().any(|i| look.hidden.contains(i));
+    let gone = |n: u32| {
+        let hides = |i: &u32| look.hidden.contains(i) || stands.hidden.contains(i);
+        s.path(n).iter().any(hides)
+    };
     let marked = |list: &[Marked], f: u32| {
         list.iter().any(|m| match m {
             Marked::Node(n) => s.is_below(s.faces[f as usize].node, *n),
@@ -570,8 +599,9 @@ fn picture(ui: &egui::Ui, rect: egui::Rect, s: &Scene, c: &Camera, look: &Look) 
     let mut tris: Vec<(f64, [egui::Pos2; 3], egui::Color32)> = Vec::new();
     for (t, f) in s.mesh.triangles.iter().zip(&s.mesh.triangle_face) {
         let node = s.faces[*f as usize].node;
-        let p = t.map(|v| wide(s.mesh.positions[v as usize]));
-        let n = wide(s.mesh.normals[t[0] as usize]);
+        let pose = poses[node as usize].unwrap_or(Pose::STILL);
+        let p = t.map(|v| pose.point(wide(s.mesh.positions[v as usize])));
+        let n = pose.direction(wide(s.mesh.normals[t[0] as usize]));
         let mid: [f64; 3] = std::array::from_fn(|i| (p[0][i] + p[1][i] + p[2][i]) / 3.0);
         if gone(node) || dot(n, back) < 0.0 {
             continue;
@@ -584,6 +614,8 @@ fn picture(ui: &egui::Ui, rect: egui::Rect, s: &Scene, c: &Camera, look: &Look) 
             [130, 132, 136]
         } else if marked(&look.selected, *f) {
             [90, 162, 255]
+        } else if s.path(node).iter().any(|i| stands.marked.contains(i)) {
+            [232, 176, 75]
         } else {
             colors[node as usize]
         };

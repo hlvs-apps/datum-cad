@@ -9,7 +9,7 @@
 //! opposite side (the old TOP-from-below / RIGHT-from-the-left bug) it is dashed.
 
 use datum_core::draw::{project_drawing, ProjectedView, ViewDir};
-use datum_core::geom::{EdgeKind, GeometryBackend, Handle};
+use datum_core::geom::{EdgeKind, GeometryBackend, Handle, Segment2D};
 use datum_occt::OcctBackend;
 
 fn pocketed_block(b: &mut OcctBackend) -> Handle {
@@ -121,4 +121,91 @@ fn the_title_block_overall_is_the_tight_extent() {
     assert!((w - 20.0).abs() < 1e-3, "X extent {w} vs 20");
     assert!((d - ey).abs() < 1e-3, "Y extent {d} vs {ey}");
     assert!((h - ez).abs() < 1e-3, "Z extent {h} vs {ez}");
+}
+
+fn length(segments: &[Segment2D], kind: EdgeKind) -> f64 {
+    let of = segments.iter().filter(|s| s.kind == kind);
+    of.map(|s| (s.b.0 - s.a.0).hypot(s.b.1 - s.a.1)).sum()
+}
+
+/// Seen from above: a wide plate, a small block below it that it hides, and a block beside it.
+#[test]
+fn bodies_hide_each_other_and_keep_their_own_lines() {
+    let mut b = OcctBackend::new();
+    let plate = b.box3(40.0, 40.0, 5.0).unwrap();
+    let block = b.box3(10.0, 10.0, 10.0).unwrap();
+    let below = b.translate(block, 10.0, 10.0, -30.0).unwrap();
+    let beside = b.translate(block, 60.0, 0.0, 0.0).unwrap();
+    let (dir, up) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    let bodies = [plate, below, beside];
+    let all = b.project_hlr_bodies(&bodies, &[], dir, up).unwrap();
+    assert_eq!(all.bodies.len(), 3);
+    assert!(all.lines.is_empty());
+    let seen = |i: usize| length(&all.bodies[i], EdgeKind::Visible);
+    assert!((seen(0) - 160.0).abs() < 1e-3, "{}", seen(0));
+    assert_eq!(seen(1), 0.0, "the plate is over it");
+    assert!((length(&all.bodies[1], EdgeKind::Hidden) - 40.0).abs() < 1e-3);
+    assert!((seen(2) - 40.0).abs() < 1e-3, "{}", seen(2));
+
+    // Together they are the drawing of the three as one shape.
+    let one = b.compound(&bodies).unwrap();
+    let drawn = b.project_hlr(one, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0).unwrap();
+    let mut mine: Vec<_> = all.bodies.concat();
+    mine = datum_core::geom::canonicalize_segments(mine);
+    assert_eq!(mine, drawn);
+}
+
+/// Seen from the front, a line through two blocks shows between them, and in the open.
+#[test]
+fn a_line_is_hidden_by_the_bodies_it_runs_through() {
+    let mut b = OcctBackend::new();
+    let block = b.box3(10.0, 10.0, 10.0).unwrap();
+    let above = b.translate(block, 0.0, 0.0, 30.0).unwrap();
+    let line = [[5.0, 5.0, 5.0], [5.0, 5.0, 50.0]];
+    let all = b
+        .project_hlr_bodies(&[block, above], &[line], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0])
+        .unwrap();
+    let mut seen: Vec<_> = (all.lines.iter())
+        .filter(|s| s.kind == EdgeKind::Visible)
+        .map(|s| [s.a, s.b])
+        .collect();
+    seen.sort_by(|a, b| a[0].1.total_cmp(&b[0].1));
+    assert_eq!(
+        seen,
+        [[(5.0, 10.0), (5.0, 30.0)], [(5.0, 40.0), (5.0, 50.0)]]
+    );
+    // It hides nothing and adds nothing to the bodies.
+    let without = b
+        .project_hlr_bodies(&[block, above], &[], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0])
+        .unwrap();
+    assert_eq!(all.bodies, without.bodies);
+}
+
+/// The way of a bolt into a bore of a plate, as an exploded view draws it: it runs into the hole
+/// that one looks into, and not over the material round it.
+#[test]
+fn a_line_into_a_bore_is_seen_as_far_as_one_sees_into_it() {
+    let mut b = OcctBackend::new();
+    let plate = b.box3(40.0, 40.0, 10.0).unwrap();
+    let drill = b.cylinder(6.0, 30.0).unwrap();
+    let drill = b.translate(drill, 20.0, 20.0, -5.0).unwrap();
+    let plate = b.cut(plate, drill).unwrap();
+    let line = [[20.0, 20.0, 5.0], [20.0, 20.0, 40.0]];
+    let iso = datum_core::draw::ViewDir::Iso;
+    let ((dx, dy, dz), (ux, uy, uz)) = (iso.dir(), iso.up());
+    let all = b
+        .project_hlr_bodies(&[plate], &[line], [dx, dy, dz], [ux, uy, uz])
+        .unwrap();
+    let (seen, hidden) = (
+        length(&all.lines, EdgeKind::Visible),
+        length(&all.lines, EdgeKind::Hidden),
+    );
+    // Of 35 mm the 30 above the plate, and a little of the 5 in it.
+    let on_paper = (2.0f64 / 3.0).sqrt();
+    assert!(
+        (seen + hidden - 35.0 * on_paper).abs() < 1e-3,
+        "{seen} {hidden}"
+    );
+    assert!(seen > 30.0 * on_paper + 0.5, "{seen}");
+    assert!(hidden > 0.5, "{hidden}");
 }

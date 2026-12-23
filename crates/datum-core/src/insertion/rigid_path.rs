@@ -52,6 +52,7 @@ pub struct PathJoint {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RigidPath {
     pub pivot: [f64; 3],
+    /// The seated pose is reached from the last one by turning it into a thread.
     pub threaded_lead: bool,
     pub joints: Vec<PathJoint>,
     pub poses: Vec<RigidWaypoint>,

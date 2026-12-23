@@ -51,8 +51,8 @@ When it is not clear what a message means, user_view(message_id) gives you pictu
 user saw when they clicked, with the selected things in red, blue and so on.
 
 Ask instead of guessing: measure, lookup and section give exact numbers from the geometry, and \
-are always better than judging a picture (render draws one, with a legend). Use layout to point the user at what you mean (hide, \
-highlight, camera, cut plane).
+are always better than judging a picture (render draws one, with a legend). Use layout to point the user at what you mean \
+(hide, highlight, camera, cut plane) or to show how an assembly goes together (explode, step).
 
 Names: a part (2101_kopf), a construction step (bore_hole), a source line (kopf.datum:42), or an \
 id from an earlier answer (face:12@3 means face 12 of build 3; ids change with every build). \
@@ -111,14 +111,19 @@ fn tool_list() -> Vec<Tool> {
             "layout",
             "Set up the user's view",
             "Direct the user's eyes: hide parts or show only some, mark things, set the camera, \
-             colour by part or by construction step, cut the model open. Use it before you ask \
-             the user about a place, or to show what you changed. Each call replaces the whole \
-             earlier layout: what you leave out goes back to normal, except the camera, which then \
-             stays where the user has it. Kept over rebuilds. The user can change everything \
+             colour by part or by construction step, cut the model open, pull an assembly apart \
+             (explode) or show a step of its mounting (step). Use it before you ask the user \
+             about a place, or to show what you changed or how it goes together. Each call \
+             replaces the whole earlier layout: what you leave out goes back to normal, except \
+             the camera, which then stays where the user has it. Kept over rebuilds, but for a \
+             step: a new build begins with all parts in place. The user can change everything \
              afterwards. Things are named by part, construction step, source line \
              (plate.datum:42) or current id (node:4@3; face:12@3 stands for the whole step that \
              made the face). Returns what was applied; a name that does not exist comes back \
-             with the closest ones.",
+             with the closest ones. The first step after a build waits for the search for the \
+             mounting order (minutes for a big assembly), and then says what is done in it. If \
+             that is longer than you can wait, call it again later: the search goes on. explode \
+             never waits.",
             false,
         ),
         tool::<InboxArgs>(
@@ -151,8 +156,9 @@ fn tool_list() -> Vec<Tool> {
              about. Use it when the words of the message and the facts about the selected things \
              do not settle what the user means: which side, which of several, what \"next to \
              it\", \"here\" or \"like that\" points at. You get one picture per selected thing, in \
-             the order of the clicks, each from the user's camera at that click, with their cut; \
-             for a message without a selection one picture of their view. The selected things \
+             the order of the clicks, each from the user's camera at that click, with their cut and \
+             with the parts apart as they had them; for a message without a selection one picture \
+             of their view. The selected things \
              have strong colours that nothing else has, the same in every picture: red the \
              first, blue the second, then green, magenta, orange, purple. The other steps of \
              their parts are light, cut material is dark gray. A ring with a cross marks the \

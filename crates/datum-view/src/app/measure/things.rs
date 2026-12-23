@@ -19,6 +19,8 @@ pub struct Things {
     pub a: Target,
     pub b: Option<Target>,
     pub names: (String, Option<String>),
+    /// The nodes `a` and `b` belong to.
+    pub on: (u32, u32),
     /// From the mesh.
     pub estimate: Option<Measurement>,
     /// From the kernel.
@@ -40,12 +42,13 @@ impl Things {
         }
     }
 
-    pub fn new(scene: &Scene, id: u64, a: Target) -> Things {
+    pub fn new(scene: &Scene, id: u64, a: Target, node: u32) -> Things {
         Things {
             id,
             a,
             b: None,
             names: (target_name(scene, a), None),
+            on: (node, node),
             estimate: estimate(scene, a, None),
             exact: None,
             request: None,
@@ -55,8 +58,9 @@ impl Things {
     }
 
     /// The second thing, which makes another result of it.
-    pub fn to(&mut self, scene: &Scene, id: u64, target: Target) {
+    pub fn to(&mut self, scene: &Scene, id: u64, target: Target, node: u32) {
         self.id = id;
+        self.on.1 = node;
         self.b = Some(target);
         self.names.1 = Some(target_name(scene, target));
         self.axes = between_axes(scene, self.a, target);
@@ -81,13 +85,13 @@ impl Things {
     }
 
     pub fn marked(&self) -> Vec<Marked> {
-        std::iter::once(self.a)
-            .chain(self.b)
-            .map(|t| match t {
+        std::iter::once((self.a, self.on.0))
+            .chain(self.b.map(|b| (b, self.on.1)))
+            .map(|(t, on)| match t {
                 Target::Face { face } => Marked::Face(face),
                 Target::Edge { edge } => Marked::Edge(edge),
                 Target::Node { node } => Marked::Node(node),
-                Target::Point { at } => Marked::Point(at),
+                Target::Point { at } => Marked::PointOn { node: on, at },
             })
             .collect()
     }

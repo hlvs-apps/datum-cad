@@ -26,6 +26,8 @@ mod pick;
 #[path = "../../../datum-view/src/viewport/section.rs"]
 mod section;
 
+mod apart;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 

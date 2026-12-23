@@ -148,7 +148,7 @@ impl ViewerApp {
         let down = if room {
             8.0
         } else {
-            overlay::covered(ui, view.width(), &self.section) + if self.slim { 0.0 } else { 8.0 }
+            self.covered(ui, view.width()) + if self.slim { 0.0 } else { 8.0 }
         };
         let at = view.left_top() + egui::vec2(8.0, down);
         let wanted = !self.only.quiet || loud || running || menu || !self.toasts.missed.is_empty();
@@ -332,14 +332,14 @@ impl ViewerApp {
             }
             BuildState::Running { trigger } => {
                 ui.add(egui::Spinner::new().size(13.0).color(t.accent));
-                let time = words::seconds((self.now - self.build_since).floor());
+                let time = words::so_far(self.now - self.build_since);
                 let why = match trigger {
                     Trigger::Agent if self.alone => "datum configure started this build",
                     Trigger::Agent => "The agent asked for this build",
                     Trigger::Reload => "You asked for this build",
                     Trigger::Params => "Built because a parameter changed",
                 };
-                let r = ui.label(format!("Building… {}", time.replace(".0", "")));
+                let r = ui.label(format!("Building… {time}"));
                 let new = self.early.as_ref().map_or(0, |e| e.count());
                 r.on_hover_text(format!(
                     "{why}.{}",

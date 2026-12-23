@@ -609,6 +609,7 @@ impl SpringCollisionReport {
 
 pub(crate) struct SpringHardware {
     pub name: String,
+    pub connector: usize,
     pub span: Span,
     /// Which member carries this geometry when its pose is a rigid invariant.
     pub owner: Option<usize>,
@@ -649,6 +650,7 @@ pub(crate) fn spring_hardware(
         });
         hardware.push(SpringHardware {
             name: fastener.name,
+            connector: edge.connector,
             span: connector.span,
             owner: located.then_some(edge.a),
             members: [edge.a, edge.b],
@@ -663,6 +665,7 @@ pub(crate) fn spring_hardware(
             crate::assembly_export::place_panel_nut(design, graph, solved, &nut.site, backend);
         hardware.push(SpringHardware {
             name: nut.name,
+            connector: nut.site.connector,
             span: connector.span,
             owner: Some(nut.site.panel),
             members: [nut.site.panel, nut.site.part],

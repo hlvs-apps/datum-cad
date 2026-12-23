@@ -8,7 +8,8 @@
 //!   --early  as soon as a body is finished, its chunk in <dir>/<name of the chunk>.chunk and
 //!            then a line on stdout: an Early as JSON. In any order. It promises nothing about
 //!            how the build ends
-//!   exit 0   <dir>/scene.bin, <dir>/summary.json and the shapes the query child reads
+//!   exit 0   <dir>/scene.bin, <dir>/summary.json, the shapes the query child reads, and what
+//!            the mounting child reads
 //!   exit 1   <dir>/diagnostics.json: the source was rejected. A part function that is gone or
 //!            cannot be tuned any more is the source's fault too
 //!   exit 2   a file cannot be read / written (stderr says which)
@@ -16,6 +17,9 @@
 //!
 //! datum __display-query <dir>
 //!   one Ask per stdin line, one Reply per stdout line, in order; ends with stdin
+//!
+//! datum __display-mounting <dir>
+//!   the same, for the one question how the scene is mounted
 //!
 //! datum __display-render <dir> --out <png> --legend <json>
 //!   a RenderSpec as JSON on stdin; writes the picture and its Legend
@@ -38,9 +42,9 @@ pub const SCENE_FILE: &str = "scene.bin";
 pub fn chunk_file(chunk: ChunkId) -> String {
     format!("{chunk}.chunk")
 }
-/// The files the build depends on, as they were when it read them ([`crate::serve::Sources`]):
+/// What the build was made from, each file as it was when it was read ([`crate::serve::Sources`]):
 /// the design with everything it imports, the project file and its name registry, STEP and STL
-/// files.
+/// files, the printer calibration, and datum itself.
 pub const SOURCES_FILE: &str = "sources.json";
 /// A [`Summary`].
 pub const SUMMARY_FILE: &str = "summary.json";
@@ -50,6 +54,11 @@ pub const DIAGNOSTICS_FILE: &str = "diagnostics.json";
 pub const BODIES_FILE: &str = "bodies.json";
 /// A list of what is [`Missing`].
 pub const MISSING_FILE: &str = "missing.json";
+
+/// What was built and how, to compile it once more ([`super::mounting`]).
+pub const DESIGN_FILE: &str = "design.json";
+/// Which node of the scene every part, bolt, nut and spring of the assemblies is.
+pub const MEMBERS_FILE: &str = "members.json";
 
 /// What a good build reports besides its scene.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -103,7 +112,7 @@ impl Missing {
     }
 }
 
-/// A question to the query child.
+/// A question to the query or the mounting child.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
     pub request: u64,

@@ -95,6 +95,8 @@ pub(crate) struct Seen {
     pub uncovered: Vec<(usize, Why)>,
     /// The measurements of the message whose line is in the picture, from 0.
     pub measured: Vec<usize>,
+    /// What the step of the mounting is about, as far as it can be seen: with a thick outline.
+    pub marked: Vec<u32>,
 }
 
 pub(crate) struct Entry {
@@ -122,6 +124,8 @@ pub(crate) enum Why {
     /// Another pick is the same thing, or everything in it, and has the colour.
     Same(usize),
     HiddenByUser,
+    /// The view shows a step of the mounting before it comes.
+    NotInYet,
     CutAway,
     OutsideTheView,
     /// Its faces are seen from the side, or are smaller than a pixel.
@@ -154,6 +158,10 @@ struct Shot<'a> {
     shown: Vec<u32>,
     /// By the numbers in `shown`.
     owner: Vec<Owner>,
+    /// What the user had hidden, by node.
+    hidden_by_user: Vec<bool>,
+    /// What the view marked, likewise.
+    marked: Vec<bool>,
     pixels: BTreeMap<Owner, u64>,
     missing: Vec<(usize, Why)>,
     uncovered: Vec<(usize, Why)>,
@@ -189,12 +197,22 @@ pub(crate) fn moments(message: &ViewerMessage) -> Vec<(Moment, u64, Option<&View
     }
     for (i, d) in m.measurements.iter().enumerate() {
         // One of an earlier session is of a build nobody has any more, and a size has no line.
-        let drawn = d.generation > 0 && !d.line.is_empty();
-        if drawn && out.iter().all(|(_, build, _)| *build != d.generation) {
+        let drawn = d.generation > 0 && !d.line.is_empty() && !displaced(d.view.as_ref());
+        let shows_it = |(_, build, view): &(_, u64, Option<&ViewState>)| {
+            *build == d.generation && !displaced(*view)
+        };
+        if drawn && !out.iter().any(shows_it) {
             out.push((Moment::Measured(i), d.generation, d.view.as_ref()));
         }
     }
     out
+}
+
+/// Whether the user saw parts away from their places. No measurement is drawn then: its line would
+/// lead through places where nothing is.
+pub(crate) fn displaced(view: Option<&ViewState>) -> bool {
+    let apart = view.and_then(|v| v.apart.as_deref());
+    apart.is_some_and(|a| a.arrangement.displaces())
 }
 
 /// Those pictures of `message` that are in `which`, counted from 0. `scenes` has the builds it
@@ -302,7 +320,13 @@ impl<'a> Shot<'a> {
     ) -> Option<Self> {
         let view = View::new(state.camera.as_ref()?, size(state.size)?);
         let model = Model::new(scene);
-        let cut = state.section.as_ref();
+        let apart = state.apart.as_deref().map(|a| &a.arrangement);
+        let model = match apart {
+            Some(arrangement) => model.standing(arrangement),
+            None => model,
+        };
+        // As in the viewer: while parts are apart nothing is cut open.
+        let cut = (state.section.as_ref()).filter(|_| !displaced(Some(state)));
         let nodes = scene.nodes.len();
         let below = |wanted: &dyn Fn(u32) -> bool| -> Vec<bool> {
             let mut out: Vec<bool> = Vec::with_capacity(nodes);
@@ -312,8 +336,16 @@ impl<'a> Shot<'a> {
             }
             out
         };
-        let hidden: BTreeSet<u32> = state.hidden_nodes.iter().copied().collect();
-        let hidden = below(&|n| hidden.contains(&n));
+        let all_below = |some: &[u32]| {
+            let some: BTreeSet<u32> = some.iter().copied().collect();
+            below(&|n| some.contains(&n))
+        };
+        let hidden_by_user = all_below(&state.hidden_nodes);
+        let not_in_yet = all_below(apart.map_or(&[], |a| &a.hidden));
+        let marked = all_below(apart.map_or(&[], |a| &a.marked));
+        let hidden: Vec<bool> = (hidden_by_user.iter().zip(&not_in_yet))
+            .map(|(a, b)| *a || *b)
+            .collect();
 
         // The pick a node belongs to: of one in the other the inner one, of equal ones the first.
         let mut picked: Vec<Option<usize>> = Vec::with_capacity(nodes);
@@ -375,6 +407,8 @@ impl<'a> Shot<'a> {
             picks,
             shown: Vec::new(),
             owner,
+            hidden_by_user,
+            marked,
             pixels: BTreeMap::new(),
             missing: Vec::new(),
             uncovered: Vec::new(),
@@ -499,7 +533,11 @@ impl<'a> Shot<'a> {
         }
         let alone = self.alone(i, hidden);
         if !alone.contains(&Draw::Yes) {
-            return Why::HiddenByUser;
+            let not_in_yet = self.alone(i, &self.hidden_by_user).contains(&Draw::Yes);
+            return match not_in_yet {
+                true => Why::NotInYet,
+                false => Why::HiddenByUser,
+            };
         }
         let its_part = self.model.body[place.node as usize];
         let mut in_front: BTreeMap<u32, u64> = BTreeMap::new();
@@ -534,13 +572,19 @@ impl<'a> Shot<'a> {
         let m = &scene.mesh;
         let in_view = (m.triangles.iter().zip(&m.triangle_face))
             .filter(|(_, f)| alone[**f as usize] == Draw::Yes)
-            .flat_map(|(t, _)| t.map(|v| m.positions[v as usize].map(f64::from)))
-            .any(|p| self.view.pixel(p).is_some());
+            .flat_map(|(t, f)| t.map(|v| (*f, m.positions[v as usize].map(f64::from))))
+            .any(|(f, p)| self.pixel(f, p).is_some());
         if in_view {
             Why::EdgeOn
         } else {
             Why::OutsideTheView
         }
+    }
+
+    /// The pixel of a point of `face`.
+    fn pixel(&self, face: u32, p: [f64; 3]) -> Option<[usize; 2]> {
+        let node = self.scene.faces.get(face as usize)?.node;
+        self.view.pixel(self.model.place(node, p))
     }
 
     /// What to paint: a pick that is nowhere three pixels wide is one wider to every side, or it
@@ -583,11 +627,16 @@ impl<'a> Shot<'a> {
         let owner = |f: u32| self.owner.get(f as usize).copied();
         let picked = |o| matches!(o, Owner::Pick(_));
         let painted = canvas.faces([0, 0, width, height], &wide, owner, color, picked);
+        let marked = self.outline(&mut canvas, &wide);
         let measured = (0..measurements.len())
             .filter(|i| measurements[*i].generation == self.scene.generation)
+            .filter(|_| !self.model.displaced())
             .filter(|i| self.measure(&mut canvas, &measurements[*i]))
             .collect();
-        let clicked = pick.and_then(|p| p.point).and_then(|p| self.view.pixel(p));
+        let clicked = pick.and_then(|p| match (p.point?, p.face_index) {
+            (point, Some(face)) => self.pixel(face, point),
+            (point, None) => self.view.pixel(self.model.place(p.node, point)),
+        });
         if let Some(at) = clicked {
             mark(&mut canvas, at);
         }
@@ -651,7 +700,21 @@ impl<'a> Shot<'a> {
             missing: self.missing,
             uncovered: self.uncovered,
             measured,
+            marked,
         }
+    }
+
+    /// The thick outline of what the view marked, beside it and beside the picks, so that it
+    /// takes no pixel of them. The bodies that have one.
+    fn outline(&self, canvas: &mut Canvas, shown: &[u32]) -> Vec<u32> {
+        let node = |f: u32| self.scene.faces.get(f as usize).map(|f| f.node as usize);
+        let is_marked = |f: &u32| node(*f).is_some_and(|n| self.marked[n]);
+        let inside: Vec<bool> = shown.iter().map(is_marked).collect();
+        canvas.outline(&inside, |at| self.pick_of(shown[at]).is_none());
+        let bodies: BTreeSet<u32> = (shown.iter().filter(|f| is_marked(f)))
+            .filter_map(|f| Some(self.model.body[node(*f)?]))
+            .collect();
+        bodies.into_iter().collect()
     }
 
     /// The line of a measurement, black with a white rim, over everything as in the viewer.

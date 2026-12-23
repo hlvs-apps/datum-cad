@@ -24,7 +24,9 @@ use std::sync::{Arc, Weak};
 use serde::{Deserialize, Serialize};
 
 use crate::chunk::unpacked;
-use crate::{Body, ChunkId, FaceRun, Node, Placed, Placement, Scene, Shape, PROTO_VERSION};
+use crate::{
+    Assembly, Body, ChunkId, FaceRun, Node, Placed, Placement, Scene, Shape, PROTO_VERSION,
+};
 
 /// Why a frame was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +52,11 @@ impl std::error::Error for ProtoError {}
 
 fn wrong(why: impl Into<String>) -> ProtoError {
     ProtoError::Decode(why.into())
+}
+
+/// Refuses a value that does not fit the rest.
+pub(crate) fn bad(what: &str) -> Result<(), ProtoError> {
+    Err(wrong(format!("{what} out of range")))
 }
 
 const CHUNK: u8 = 1;
@@ -139,6 +146,7 @@ fn after_version(bytes: &[u8]) -> Result<&[u8], ProtoError> {
 pub struct Table {
     pub title: String,
     pub nodes: Vec<Node>,
+    pub assemblies: Vec<Assembly>,
     pub bodies: Vec<Placed>,
     /// How many faces, edges, vertices, triangles and points of edges all bodies have together.
     /// Only so that room for them is made once.
@@ -169,6 +177,7 @@ impl Table {
         Table {
             title: scene.title.clone(),
             nodes: scene.nodes.clone(),
+            assemblies: scene.assemblies.clone(),
             bodies: bodies.collect(),
             sizes: [
                 scene.faces.len(),
@@ -216,6 +225,9 @@ impl Growing {
         if !(table.bodies.iter()).all(|b| known(b.node) && b.faces.iter().all(|r| known(r.0))) {
             return Err(wrong("a face's node out of range"));
         }
+        for assembly in &table.assemblies {
+            assembly.check(nodes.len())?;
+        }
         let mut uses = BTreeMap::new();
         for b in &table.bodies {
             *uses.entry(b.chunk).or_default() += 1;
@@ -224,6 +236,7 @@ impl Growing {
             generation,
             title: table.title,
             nodes: table.nodes,
+            assemblies: table.assemblies,
             ..Scene::default()
         };
         // Where there is no room for so many it is found out later, by those that come.
@@ -449,7 +462,6 @@ pub fn scene_file(
 /// What is wrong with a scene nobody received, before it is cut into bodies.
 #[cfg(feature = "pack")]
 fn check(s: &Scene) -> Result<(), ProtoError> {
-    let bad = |what: &str| Err(wrong(format!("{what} out of range")));
     let m = &s.mesh;
     if m.normals.len() != m.positions.len() {
         return bad("the number of normals");
@@ -467,7 +479,7 @@ fn check(s: &Scene) -> Result<(), ProtoError> {
     if s.nodes.is_empty() && !s.faces.is_empty() {
         return bad("a face's node");
     }
-    Ok(())
+    s.assemblies.iter().try_for_each(|a| a.check(s.nodes.len()))
 }
 
 // ---------------------------------------------------------------------------

@@ -212,7 +212,7 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     let list = |files: &[&Path]| {
         let sources = Sources {
             files: files.iter().map(|f| Source::now(f)).collect(),
-            folders: Vec::new(),
+            ..Sources::default()
         };
         let sources = serde_json::to_string(&sources).unwrap();
         format!("echo '{sources}' > \"$out/sources.json\"; ")
@@ -280,6 +280,7 @@ fn a_change_of_a_source_is_seen_whatever_its_time_says() {
             known: vec!["a.datum".into(), "tuned.gen.datum".into()],
             alone: None,
         }],
+        ..Sources::default()
     };
     let built = read();
     assert_eq!(built.changed(), None);
@@ -302,6 +303,44 @@ fn a_change_of_a_source_is_seen_whatever_its_time_says() {
     assert_eq!(read().changed(), Some(file("a.datum")));
     std::fs::remove_file(file("a.datum")).unwrap();
     assert_eq!(built.changed(), Some(file("a.datum")));
+}
+
+/// The kernel reads the components of a STEP assembly from files of their own, and theirs too.
+#[cfg(feature = "occt")]
+#[test]
+fn what_an_imported_file_loads_is_a_source_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let put = |name: &str, names: &str| {
+        let step = format!("#1=DOCUMENT_FILE('{names}','',$,#2,'',$);");
+        std::fs::write(file(name), step).unwrap();
+    };
+    // Each names the next one, and the last one the first.
+    put("main.step", "arm.stp");
+    put("arm.stp", "hand.stp");
+    put("hand.stp", "main.step");
+    let read = || Sources {
+        files: Source::imported(vec![file("main.step")]),
+        ..Sources::default()
+    };
+    let built = read();
+    assert_eq!((built.files.len(), built.changed()), (3, None));
+    put("hand.stp", "finger.stp");
+    assert_eq!(built.changed(), Some(file("hand.stp")));
+    // Built without the finger, which nobody has drawn yet.
+    let built = read();
+    assert_eq!((built.files.len(), built.changed()), (4, None));
+    put("finger.stp", "");
+    assert_eq!(built.changed(), Some(file("finger.stp")));
+
+    // Saved again without a change: the same source, unless the kernel was still reading.
+    let mut built = read();
+    assert!(!built.written_meanwhile());
+    std::fs::copy(file("hand.stp"), file("copy")).unwrap();
+    std::fs::rename(file("copy"), file("hand.stp")).unwrap();
+    assert_eq!(built.changed(), None);
+    assert!(built.written_meanwhile());
+    assert_eq!(built.changed(), Some(file("hand.stp")));
 }
 
 /// What a build child starts must not outlive it: not when the build is replaced, and not when

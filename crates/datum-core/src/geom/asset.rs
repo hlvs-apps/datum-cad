@@ -38,7 +38,7 @@ const SETTLED: Duration = Duration::from_secs(2);
 
 /// What a file looked like: its size, its modification time and (unix) its device, inode and
 /// status-change time. A file replaced (renamed over) or rewritten since differs.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileStamp {
     len: u64,
     modified: Option<SystemTime>,

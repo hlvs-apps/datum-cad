@@ -2374,9 +2374,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   as its own named solid (`ISO 4032 M8`, or `<part> nut` for a solid), collision-checks it against
   every member except its own part (the nut–part overlap is the intended thread engagement, like a
   screw in its hole; the panel's nut room must clear it), sweeps it with its panel in the motion
-  check (a carriage that passes the nut mid-stroke collides with the panel's body), and keeps it
-  out of the straight-line insertion sweep (it is threaded on from behind, as bolted fasteners are
-  tightened). A nut that
+  check (a carriage that passes the nut mid-stroke collides with the panel's body), and finds its
+  way in: onto the part's thread from behind, or, where only a side window leads to the nut room,
+  through that and up against the panel before the part comes in. In the lid of a closed box panel,
+  part and nut are put together first and go in as one. No way in is no insertion order. A nut that
   cannot be placed in the export is `E0507`. A standard nut is listed by `datum bom`.
 - **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
   the locator position.
@@ -2390,7 +2391,19 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   search looks for a path with turns: a part or a group fastened together, with up to two ranged
   pivots, slides or rails opened meanwhile and closed again (none in a design with springs). The
   mounting instructions list its poses; finding none leaves the verdict as it was (trapped:
-  exit `1`; not certified: exit `3`). A located bolt's tool-access check uses its mate axis.
+  exit `1`; not certified: exit `3`).
+- **Bolts and nuts in the order** — every bolt with its washer, and every panel nut, goes in as soon
+  as the parts it holds together are in, and later only where it would be in the way of another
+  part. It has a way of its own, along its axis or, once it is off its thread, sideways, past
+  everything that is in, its own two parts included: it needs its hole, deep enough for its length,
+  and a straight way for the tool over its head. From then on it is in the way of the parts that
+  come later. A bolt that can never go in is `OBSTRUCTED` (exit `1`); one that a later part covers is
+  accepted with a warning (`W0369`). Parts that are put together on their own first get the bolts
+  between them there. Not so a bolt into a `reference(…)`, which is not mounted: it goes in when
+  the part it holds is where it stays, past the reference as well. The mounting instructions list the
+  bolts with size and count:
+  "Put in 4 x ISO 4762 M4x12 and tighten". A bolt between un-located interfaces stands on the
+  stack's `+Z` axis; only its tool room and its head are checked, never its hole or other bolts.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
@@ -3553,7 +3566,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   carriage between two tracks) is led along the path of each in turn, until one run comes clear
   of everything. While one is threaded the other parts stand still (but for a pinion its rack
   turns), also those whose holder is out already, whatever a loop of connectors would move; the
-  bolts, washers and nuts that are in are obstacles too. A
+  bolts, washers and nuts that are in are obstacles too. One that would be in the way goes in after
+  the threading, where its tool still reaches it then. A
   closed path has no end: its carriage is never threaded, nor its track.
 - **Mounting a loaded carriage.** What still hangs on the carriage (or the track) and cannot come
   off it first — a pinion and its cap under a roof on the track — is threaded out TOGETHER with
@@ -3561,10 +3575,13 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   carriage on a track of its own included. Each of them is swept against every part that stays, over
   the whole run, with the bolts and nuts that fasten them to each other; a pinion of the unit turns
   as its rack rolls it, and is also swept against the rest of the unit. The unit must go together on
-  its own first, with only its own parts there and the carriage in place. The instructions then
+  its own first, with only its own parts there and the carriage in place: each part, and each bolt
+  with room for its tool. The instructions then
   pre-assemble it on the bench and thread it in: "Thread `carriage`, `pinion` and `cap` as one unit
   onto its guide on `track` …", naming what nothing in the unit fastens and has to be kept in place
-  on the way. A carriage glued, bolted or otherwise joined to the standing parts by more than
+  on the way. (A bolt of the unit that meets something on the run is put in after it, if its tool
+  reaches it there; until then the part is held by hand.) A carriage glued, bolted (with a bolt that
+  has to be in by then) or otherwise joined to the standing parts by more than
   `rail_along`s and `rest`s is not threaded; where that is a connector it can move in (a `slide` on a
   rod beside the track, a `rail`, a `pivot`) the result is INDETERMINATE and names it. INDETERMINATE,
   saying so, is also a unit that cannot be shown
@@ -3579,8 +3596,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   searched. A carriage that comes out bare is threaded bare: a second carriage on it, whose own path
   lets it out from under, is left standing and has to be held by hand (the instructions say so); if
   that one is then stuck, the result is INDETERMINATE: going in together was not searched. A
-  bolt put in on the bench is still judged by the fastener accessibility check in the finished
-  machine: under a roof its tool may be reported `OBSTRUCTED` there.
+  bolt put in on the bench only needs its tool there; one the finished machine covers is warned
+  about (`W0369`).
 - **Reference geometry on a carriage.** `reference(…)` geometry and imports are never mounted
   (below), so no step says when they go on. The insertion order looks at them on a run ALONG A PATH
   only (the steps "in at the start of its path" above). There, what hangs on the carriage, track or
@@ -3592,7 +3609,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   `attach`, a bolt, a screw) to the track's side or the ground, also where it is in the carriage's
   way: the field, what stands on it. (A bushing of the carriage on a rod of the track is not: it
   goes along. On a carriage that is the ground itself, what is fixed to it counts.) What is on a unit
-  is also in the way of the unit's own parts that go on after it on the bench. **Not checked
+  is also in the way of the unit's own parts and bolts that go on after it on the bench. The bolts
+  that hold it there are swept with it, and go in when the unit is in its place (a bolt into a
+  reference always does, §9.1). **Not checked
   against reference geometry**, so to be looked at by eye: every other straight step, also
   that of a carriage its guide lets out straight ("Thread `carriage` …, moving toward −X"); so every
   part that goes in later, past what is on the carriage (an end stop behind a bought hood). A general
@@ -4783,7 +4802,8 @@ Subcommands (each accepts a `.datum` file or a module directory):
 - `datum assembly FILE [-o out.step]` — solve the EMITTED assembly (with several `emit`s: each
   emitted assembly in turn, under an `== assembly <name> ==` header; never a shape that is
   built but not emitted; `-o` with several is a usage error, exit `2`): instructions, no-loose-parts (DOF +
-  the `nest` retention proof), collision, fastener access, insertion order. With `-o` it also writes
+  the `nest` retention proof), collision, insertion order with every bolt and panel nut in it (a tool
+  has to reach a bolt when it goes in). With `-o` it also writes
   ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a
   separate named, coloured solid (product names from the `assembly(a, b, …)` bindings, nested as
   `br/a`; fallback `part-<i>`) plus every bolted fastener's norm envelope (`ISO 4762 M2x6`, `-2`, …)

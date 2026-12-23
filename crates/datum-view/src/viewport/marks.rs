@@ -15,6 +15,7 @@ pub mod flag {
     pub const HOVERED: u8 = 4;
     pub const MARKED: u8 = 8;
     pub const SMOOTH: u8 = 16;
+    pub const MOVING: u8 = 32;
 }
 
 /// Colour and marks of every face and edge.
@@ -46,6 +47,8 @@ pub struct Marks<'a> {
     pub hovered_faces: &'a [u32],
     pub hovered_edges: &'a [u32],
     pub marked_nodes: &'a [u32],
+    /// What a step of the mounting is about.
+    pub moving_nodes: &'a [u32],
 }
 
 /// Marks and colours from what the app asked for.
@@ -54,6 +57,7 @@ pub fn states(model: &Model, shown: &Shown, colors: &[[u8; 3]], marks: &Marks<'_
     let selected = below(marks.selected_nodes);
     let hovered = below(marks.hovered_nodes);
     let marked = below(marks.marked_nodes);
+    let moving = below(marks.moving_nodes);
     let faces = model
         .scene
         .faces
@@ -76,6 +80,9 @@ pub fn states(model: &Model, shown: &Shown, colors: &[[u8; 3]], marks: &Marks<'_
             }
             if on(&marked) {
                 bits |= flag::MARKED;
+            }
+            if on(&moving) {
+                bits |= flag::MOVING;
             }
             [r, g, b, bits]
         })
