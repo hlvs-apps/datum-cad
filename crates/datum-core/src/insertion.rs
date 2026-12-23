@@ -2345,7 +2345,7 @@ fn solve_spring_order(
         failed: BTreeMap::new(),
         deepest_stall: None,
         steps: Vec::new(),
-        ground_hardware: Vec::new(),
+        last_hardware: Vec::new(),
         hardware_past_springs: BTreeMap::new(),
         sub_base: None,
         group_pairs: BTreeMap::new(),
@@ -2485,8 +2485,11 @@ fn solve_spring_order(
                 order: vec![0],
                 ..Default::default()
             };
-            mounted.fit(geom, search.ground_hardware, false);
-            mounted.extend(geom, search.steps, false);
+            let withdrawn = Withdrawn {
+                steps: search.steps,
+                last_hardware: search.last_hardware,
+            };
+            mounted.extend(geom, withdrawn, false);
             let Mounted {
                 withdrawals,
                 withdrawal_pre,
@@ -2566,11 +2569,12 @@ struct Mounted {
 }
 
 impl Mounted {
-    /// Append `steps` (disassembly order) in mounting order: a group's base, then its own
+    /// Append what was `withdrawn` in mounting order: a group's base, then its own
     /// pre-assembly, recorded as one [`Subassembly`]; a carry's guides after its closer (group).
     /// `bench`: they are a group's own.
-    fn extend(&mut self, geom: &LocatedGeom<'_>, steps: Vec<StepRec>, bench: bool) {
-        for rec in steps.into_iter().rev() {
+    fn extend(&mut self, geom: &LocatedGeom<'_>, withdrawn: Withdrawn, bench: bool) {
+        self.fit(geom, withdrawn.last_hardware, bench);
+        for rec in withdrawn.steps.into_iter().rev() {
             let m = rec.member;
             self.fit(geom, rec.loose, bench);
             if rec.candidate.axis != [0.0; 3] {
@@ -2844,6 +2848,16 @@ fn retraction_along(boxes: &[BBox], b: &BBox, axis: [f64; 3]) -> f64 {
     (far - lo).max(0.0) + RETRACTION_MARGIN_MM
 }
 
+/// All that a search of the spring mounting took out ([`SpringSearch::withdraw`]), in
+/// disassembly order.
+#[derive(Clone)]
+struct Withdrawn {
+    steps: Vec<StepRec>,
+    /// The hardware that was still in when every part was out, last: it holds what stays (the
+    /// ground, a group's base) to nothing that is mounted.
+    last_hardware: Vec<(usize, usize)>,
+}
+
 /// One withdrawal of the spring-mounting search (in disassembly order).
 #[derive(Clone)]
 struct StepRec {
@@ -2863,11 +2877,11 @@ struct StepRec {
     /// mounting order: its insertion releases them).
     releases: Vec<usize>,
     /// A subassembly withdrawn as one unit: its members' own pre-assembly withdrawals.
-    group: Option<Vec<StepRec>>,
+    group: Option<Withdrawn>,
     /// A CARRY's CARRIER GROUPS, in the order they go in: each group's base and, for a group
-    /// of more than one member, its own pre-assembly withdrawals (as [`Self::group`]). Empty
+    /// that is [`SpringSearch::pre_assembled`], its own withdrawals (as [`Self::group`]). Empty
     /// unless [`Self::carry`] is set.
-    carriers: Vec<(usize, Option<Vec<StepRec>>)>,
+    carriers: Vec<(usize, Option<Withdrawn>)>,
     /// A CARRY ([`SpringSearch::withdraw_carry`]): `member` (the closing member) brought
     /// home by its guides.
     carry: Option<Carry>,
@@ -2930,8 +2944,8 @@ struct SpringSearch<'a> {
     failed: BTreeMap<(Vec<bool>, Option<usize>), crate::diag::Diagnostic>,
     deepest_stall: Option<SpringStall>,
     steps: Vec<StepRec>,
-    /// The hardware between parts that all stay, taken out last.
-    ground_hardware: Vec<(usize, usize)>,
+    /// [`Withdrawn::last_hardware`] of the search that has just come to its end.
+    last_hardware: Vec<(usize, usize)>,
     /// Whether an item passes the springs that stand on its way in
     /// ([`crate::spring_mount::Scene::hardware_way_in`]), by the item and those springs.
     hardware_past_springs: BTreeMap<(usize, Vec<usize>), Result<(), crate::diag::Diagnostic>>,
@@ -2943,7 +2957,7 @@ struct SpringSearch<'a> {
     /// `(member, other, axis bits, travel bits)` ([`Self::withdraw_groups`]).
     group_slides: BTreeMap<(usize, usize, [u64; 3], u64), Status>,
     /// Each subassembly's own mounting order once searched ([`Self::subassembly`]).
-    sub_orders: BTreeMap<Vec<bool>, Option<Vec<StepRec>>>,
+    sub_orders: BTreeMap<Vec<bool>, Option<Withdrawn>>,
     /// The CARRIES open to closing members ([`Self::guide_conflicts`]), by closing member.
     carry_plans: BTreeMap<usize, crate::spring_mount::CarryPlan>,
     /// The carries' sampled pair verdicts, by axis and travel bits
@@ -3746,7 +3760,7 @@ impl SpringSearch<'_> {
                     continue;
                 };
                 let base = group_base(self.geom, group);
-                let inner = if group.len() > 1 {
+                let inner = if self.pre_assembled(group, present) {
                     let Some(inner) = self.subassembly(backend, group, present)? else {
                         continue;
                     };
@@ -4808,7 +4822,7 @@ impl SpringSearch<'_> {
                 }
             };
             // A group must be pre-assemblable on its own.
-            let (base, inner) = if group.len() > 1 {
+            let (base, inner) = if self.pre_assembled(&group, present) {
                 match self.subassembly(backend, &group, present)? {
                     Some(inner) => (group_base(geom, &group), Some(inner)),
                     None => {
@@ -4824,13 +4838,13 @@ impl SpringSearch<'_> {
             } else {
                 (b, None)
             };
-            // So must every CARRIER GROUP of more than one member: the person puts it together
-            // on the bench and threads it in as one (a single guide goes in on its own).
-            let mut carriers: Vec<(usize, Option<Vec<StepRec>>)> =
+            // So must every CARRIER GROUP: the person puts it together on the bench and threads
+            // it in as one (a single guide goes in on its own).
+            let mut carriers: Vec<(usize, Option<Withdrawn>)> =
                 Vec::with_capacity(carrier_groups.len());
             let mut unproven = None;
             for cg in &carrier_groups {
-                if cg.len() == 1 {
+                if !self.pre_assembled(cg, present) {
                     carriers.push((cg[0], None));
                     continue;
                 }
@@ -5241,16 +5255,21 @@ impl SpringSearch<'_> {
             .collect()
     }
 
+    /// Whether `group` is put together on its own before it goes in: several parts, or one with
+    /// hardware of its own (a bolt that holds it to a `reference(…)`, which is not mounted).
+    fn pre_assembled(&self, group: &[usize], present: &[bool]) -> bool {
+        self.geom.with_hardware(group, present).len() > 1
+    }
+
     /// A subassembly's own mounting order: the search on `group` alone with its base
-    /// ([`group_base`]) fixed and the hardware between its members in `present` — its
-    /// withdrawals in disassembly order — or `None` when the group cannot be put together on
-    /// its own. Each group is searched once.
+    /// ([`group_base`]) fixed and the hardware between its members in `present`, or `None` when
+    /// the group cannot be put together on its own. Each group is searched once.
     fn subassembly(
         &mut self,
         backend: &mut impl GeometryBackend,
         group: &[usize],
         present: &[bool],
-    ) -> Result<Option<Vec<StepRec>>, crate::diag::Diagnostic> {
+    ) -> Result<Option<Withdrawn>, crate::diag::Diagnostic> {
         let alone = self.unit(group, present);
         if let Some(known) = self.sub_orders.get(&alone) {
             return Ok(known.clone());
@@ -5267,7 +5286,10 @@ impl SpringSearch<'_> {
         self.fixed[base] = was_fixed;
         self.deepest_stall = stall;
         let inner = match result {
-            Ok(()) => Some(self.steps.drain(mark..).collect()),
+            Ok(()) => Some(Withdrawn {
+                steps: self.steps.drain(mark..).collect(),
+                last_hardware: std::mem::take(&mut self.last_hardware),
+            }),
             Err(d) if self.exhausted => return Err(d),
             Err(_) => None,
         };
@@ -5502,7 +5524,8 @@ impl SpringSearch<'_> {
         Ok(out)
     }
 
-    /// Every part that comes out is out: so must the hardware be that is left.
+    /// Every part that comes out is out: so must the hardware be that is left
+    /// ([`Withdrawn::last_hardware`]).
     fn withdraw_last_hardware(
         &mut self,
         backend: &mut impl GeometryBackend,
@@ -5528,9 +5551,7 @@ impl SpringSearch<'_> {
             present[h] = false;
             out.push((h, way));
         }
-        if self.sub_base.is_none() {
-            self.ground_hardware = out;
-        }
+        self.last_hardware = out;
         Ok(())
     }
 
@@ -12110,6 +12131,8 @@ mod tests {
     struct NoBolt {
         inner: FakeBackend,
         fails: fn(f64, f64) -> bool,
+        /// How much material is under its head (`None`: the kernel cannot measure it).
+        under_head: Option<f64>,
     }
     impl GeometryBackend for NoBolt {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
@@ -12158,11 +12181,16 @@ mod tests {
                 max: [1.0; 3],
             })
         }
-        fn intersect(&mut self, a: Handle, _b: Handle) -> GeometryResult<Handle> {
-            Ok(a)
+        fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.inner.intersect(a, b)
         }
-        fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
-            Ok(1.0)
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            match self.inner.inner.node(h) {
+                Some(crate::geom::StubNode::Intersect { .. }) => self
+                    .under_head
+                    .ok_or_else(|| GeometryError::new("no volume")),
+                _ => self.inner.volume(h),
+            }
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, dx, dy, dz)
@@ -12175,24 +12203,26 @@ mod tests {
         }
     }
 
+    /// Two plates and the bolt between them, all in their places.
+    const LOCATED: &str = r#"
+        struct Hole { d: Length }
+        fn main() { emit clamped(); }
+        fn clamped() -> Part {
+            let z: Axis = datum_z();
+            let base = cylinder(40.0mm, 6.0mm, z);
+            let lid = move(cylinder(40.0mm, 6.0mm, z), 0mm, 0mm, 6mm);
+            let spot = move(cylinder(2.0mm, 1.0mm, z), 0mm, 0mm, 6mm);
+            bolt(provide(base.h, Hole { d: 4mm }, spot), provide(lid.h, Hole { d: 4mm }, spot), cap_screw(M4, 10));
+            return assembly(base, lid);
+        }
+    "#;
+
     // Value: protects=a bolt nobody could build or measure is INDETERMINATE and named, never an
     // order that leaves it out; fails_when=an unmeasured item is dropped and the parts' order is
     // reported ORDERED; why_new=the bolts are items of the order now; seam=a backend that
     // builds everything but the bolt; no_claim=a real kernel's failures.
     #[test]
     fn unmeasured_hardware_is_indeterminate_never_a_pass() {
-        const LOCATED: &str = r#"
-            struct Hole { d: Length }
-            fn main() { emit clamped(); }
-            fn clamped() -> Part {
-                let z: Axis = datum_z();
-                let base = cylinder(40.0mm, 6.0mm, z);
-                let lid = move(cylinder(40.0mm, 6.0mm, z), 0mm, 0mm, 6mm);
-                let spot = move(cylinder(2.0mm, 1.0mm, z), 0mm, 0mm, 6mm);
-                bolt(provide(base.h, Hole { d: 4mm }, spot), provide(lid.h, Hole { d: 4mm }, spot), cap_screw(M4, 10));
-                return assembly(base, lid);
-            }
-        "#;
         let nothing = |_: f64, _: f64| false;
         let shank = |d: f64, h: f64| (d, h) == (4.0, 10.0);
         let wide = |d: f64, _: f64| d == 9.0;
@@ -12202,6 +12232,7 @@ mod tests {
                 &mut NoBolt {
                     inner: FakeBackend::with_common_volume(0.0),
                     fails,
+                    under_head: Some(1.0),
                 },
             )
         };
@@ -12240,6 +12271,42 @@ mod tests {
             report.detail
         );
         assert_eq!(report.stuck_hardware.len(), 2, "{report:?}");
+    }
+
+    // Value: protects=a bolt whose seat the kernel fails to measure is INDETERMINATE and named; one
+    // with nothing under its head (a hole wider than it) still sits on the outermost face;
+    // fails_when=the failure is taken for "nothing there" and the bolt judged where it does not sit
+    // (ORDERED); why_new=it was; seam=a backend without that volume; no_claim=a real kernel's
+    // failures.
+    #[test]
+    fn a_seat_the_kernel_cannot_measure_is_no_seat_on_top() {
+        let run = |under_head| {
+            let mut backend = NoBolt {
+                inner: FakeBackend::with_common_volume(0.0),
+                fails: |_, _| false,
+                under_head,
+            };
+            order(LOCATED, &mut backend)
+        };
+        for there in [0.0, 1.0] {
+            let report = run(Some(there));
+            assert_eq!(report.outcome, OrderOutcome::Ordered, "{}", report.detail);
+            assert_eq!(report.hardware.len(), 1, "{report:?}");
+        }
+        for unknown in [None, Some(f64::NAN)] {
+            let report = run(unknown);
+            assert_eq!(
+                report.outcome,
+                OrderOutcome::Indeterminate,
+                "{}",
+                report.detail
+            );
+            assert!(
+                report.detail.contains("`ISO 4762 M4x10`"),
+                "{}",
+                report.detail
+            );
+        }
     }
 
     // ---- a simple stack has a valid order ---------------------------------

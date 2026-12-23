@@ -1082,6 +1082,65 @@ fn a_pre_assembled_group_carries_its_hardware_through_the_sweep() {
     assert!(err.contains("W0832"), "{err}");
 }
 
+// Value: protects=every bolt of an order is in its steps: two that hold the base of a group to a
+// `reference(…)` (not mounted, so nothing on the bench unfastens them) go in on the bench right
+// after that base; fails_when=the bench search proves their way and forgets them (ORDERED, no word
+// of the bolts); why_new=in the other groups every piece holds two members; seam=none;
+// no_claim=whether the reference leaves the bolts room.
+#[test]
+fn the_bolts_of_a_groups_base_go_in_right_after_it() {
+    let bolted = [
+        // A shorter socket: the plate is the larger part, so the group starts with it.
+        (" RIB", ""),
+        (
+            "move(cylinder(27.5mm, 25mm, datum_z()), 0mm, 0mm, -25mm)",
+            "move(cylinder(27.5mm, 9.5mm, datum_z()), 0mm, 0mm, -9.5mm)",
+        ),
+        (
+            "move(cylinder(27.8mm, 6mm, datum_z()), 100mm, -100mm, -1mm));",
+            "fuse(move(cylinder(27.8mm, 6mm, datum_z()), 100mm, -100mm, -1mm), \
+             move(cylinder(3.4mm, 6mm, datum_z()), 78mm, -80mm, -1mm), \
+             move(cylinder(6.5mm, 3mm, datum_z()), 78mm, -80mm, 2mm), \
+             move(cylinder(3.4mm, 6mm, datum_z()), 78mm, -120mm, -1mm), \
+             move(cylinder(6.5mm, 3mm, datum_z()), 78mm, -120mm, 2mm)));",
+        ),
+        (
+            "    emit assembly(base, cap, plate, socket);",
+            "    let field = reference(cut(move(box(6mm, 60mm, 12mm), 75mm, -130mm, -12mm), \
+             fuse(move(cylinder(2.5mm, 14mm, datum_z()), 78mm, -80mm, -13mm), \
+             move(cylinder(2.5mm, 14mm, datum_z()), 78mm, -120mm, -13mm))));\n    \
+             let at1 = move(marker, 78mm, -80mm, 0mm);\n    \
+             let at2 = move(marker, 78mm, -120mm, 0mm);\n    \
+             bolt(provide(field.screw1, Seat { d: 3mm }, at1), \
+             provide(plate.screw1, Seat { d: 3mm }, at1), cap_screw(M3, 8));\n    \
+             bolt(provide(field.screw2, Seat { d: 3mm }, at2), \
+             provide(plate.screw2, Seat { d: 3mm }, at2), cap_screw(M3, 8));\n    \
+             emit assembly(base, cap, plate, socket, field);",
+        ),
+    ]
+    .iter()
+    .fold(NUT_SHELF.to_string(), |src, (from, to)| {
+        assert_eq!(src.matches(from).count(), 1, "{from}");
+        src.replace(from, to)
+    });
+    // (The plate is free to slide on its ledges: W0830, exit 3.)
+    let (out, _) = assemble(&bolted, 3);
+    assert!(
+        verdict(&out).starts_with("ORDERED:")
+            && verdict(&out).contains("parts #2, #3 go in pre-assembled"),
+        "{out}"
+    );
+    let steps = [
+        "2. Pre-assemble `plate`, `socket` on their own",
+        "3. Put in 2 x ISO 4762 M3x8 and tighten: they hold `plate` to `field`",
+        "4. Mount `socket` through `plate`",
+        "6. Insert the pre-assembled group (`plate` with 1 more part(s)) as one unit",
+    ];
+    for step in steps {
+        assert!(out.contains(step), "no {step:?}: {out}");
+    }
+}
+
 // Value: protects=a pre-assembled group's members are certified clear over their WHOLE path,
 // not only at its samples (here a 0.4 mm tab on the plate passes under a 0.2 mm rib hanging
 // from the roof, midway out of the shelf); fails_when=`withdraw_groups` judges the members on

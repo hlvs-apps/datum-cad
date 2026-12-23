@@ -809,7 +809,7 @@ fn has_mesh(backend: &mut impl GeometryBackend, h: Handle) -> bool {
 }
 
 /// Height of the clamped material under a bearing annulus (a washer's, a screw head's) in the
-/// mate frame; `None` where there is none.
+/// mate frame; `None`: there is none. What the kernel cannot measure is an error, never `None`.
 fn annulus_seat(
     backend: &mut impl GeometryBackend,
     clamped: Handle,
@@ -837,7 +837,12 @@ fn annulus_seat(
     let column = backend.translate(column, 0., 0., bottom)?;
     let support = backend.intersect(clamped, column)?;
     let volume = backend.volume(support)?;
-    if !volume.is_finite() || volume <= 0. {
+    if !volume.is_finite() {
+        return Err(GeometryError::new(
+            "the clamped material under a bearing annulus has no finite volume",
+        ));
+    }
+    if volume <= 0. {
         return Ok(None);
     }
     Ok(Some(backend.measure_bbox_tight(support)?.max[2]))

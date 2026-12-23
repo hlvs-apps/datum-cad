@@ -12,9 +12,10 @@
 //!   The hardware goes first ([`LocatedGeom::leave`]);
 //! - an item leaves along its own axis (a bolt toward its head, a nut away from its panel),
 //!   straight out or, once it is off its thread, sideways; past everything present, its own
-//!   two parts included. Only the THREAD is excepted: against its own parts a bolt moves with
-//!   a shank as thick as its thread's core, so it needs a hole, deep enough, and a nut with
-//!   its bore opened to the panel hole's width;
+//!   two parts included. Only the THREAD is excepted: against the part it is screwed into a
+//!   bolt moves with a shank as thick as its thread's core, so it needs a hole, deep enough,
+//!   and a nut with its bore opened to the panel hole's width. The part under a bolt's head has
+//!   to let the whole shank through;
 //! - a bolt also needs its TOOL there and then ([`crate::accessibility::ToolRoom`]): the
 //!   conservative room against other parts, a tool as wide as the head against its own two
 //!   parts and other hardware (the key works inside the head, whose counterbore is no
@@ -296,9 +297,11 @@ pub(super) struct Item {
     /// Its solid where the assembly was solved (a maneuver moves the search's own copy).
     pub(super) home: Handle,
     legacy: bool,
-    /// Its body for a motion along its axis against `(these members)` of its own, the thread
-    /// excepted.
-    threaded: Option<(Vec<usize>, Boxed)>,
+    /// Its body for a motion along its axis against the member it is threaded with (a bolt: the
+    /// one it is screwed into), the thread excepted.
+    threaded: Option<(usize, Boxed)>,
+    /// A located bolt's shank in the part under its head.
+    shank: Option<Shank>,
     /// The tool's room: against other parts, and against its own parts and other hardware.
     tool: Option<[Boxed; 2]>,
     /// [`HardwareStep::engaged`].
@@ -308,6 +311,15 @@ pub(super) struct Item {
     off_thread: f64,
     /// The unit direction off along its axis.
     off: [f64; 3],
+}
+
+/// The stretch of a bolt's shank from the mating plane to its seat.
+#[derive(Clone, Copy)]
+struct Shank {
+    /// Its foot on the mating plane, `+Z` toward the head.
+    foot: Transform,
+    length: f64,
+    diameter: f64,
 }
 
 impl Item {
@@ -351,6 +363,7 @@ pub(super) fn items(
             let Some(Body {
                 solid,
                 threaded,
+                shank,
                 tool,
                 engaged,
                 off_thread,
@@ -377,6 +390,7 @@ pub(super) fn items(
                     home: solid.0,
                     legacy: !h.located,
                     threaded,
+                    shank,
                     tool,
                     engaged,
                     off_thread,
@@ -393,7 +407,8 @@ pub(super) fn items(
 /// straight out).
 struct Body {
     solid: Solid,
-    threaded: Option<(Vec<usize>, Boxed)>,
+    threaded: Option<(usize, Boxed)>,
+    shank: Option<Shank>,
     tool: Option<[Boxed; 2]>,
     engaged: f64,
     off_thread: f64,
@@ -467,6 +482,9 @@ fn span(b: &BBox, d: [f64; 3]) -> [f64; 2] {
 /// How far (mm) past the end of its thread hardware travels before it turns aside.
 const OFF_THREAD_MM: f64 = 1.0;
 
+/// How thick (mm) a bolt's line is where the hole about it is measured from it.
+const LINE_MM: f64 = 0.01;
+
 /// How far off its panel (mm) a nut is lowered before it goes sideways, in the order tried: a
 /// little play above and below first, a nut that slides along the panel last.
 const NUT_DROPS_MM: [f64; 4] = [1.0, 0.5, 2.0, 0.0];
@@ -518,6 +536,7 @@ fn bolt(
         return Some(Body {
             solid: (solid, member_box(backend, solid)?),
             threaded: None,
+            shank: None,
             tool,
             engaged: engaged(design, h.kind, under_head - mating),
             off_thread: 0.0,
@@ -526,7 +545,8 @@ fn bolt(
     }
     let length = dim("length")?;
     // The thread's core: a hole tapped, or drilled for a screw that forms its thread, is wider.
-    let core = dim("nominal")? - 1.25 * dim("pitch")?;
+    let nominal = dim("nominal")?;
+    let core = nominal - 1.25 * dim("pitch")?;
     let washer = h.pieces.get(1).map(|p| p.solid.map(|s| s.0));
     let mut whole = vec![h.pieces.first()?.solid?.0];
     let mut slim = vec![stand(backend, &[(core, length), (head, height)], -length)?];
@@ -554,15 +574,18 @@ fn bolt(
     if clear > off + 1e-6 {
         legs.push((room.axis, Some(clear)));
     }
+    let clamped = h.axis.map_or(0.0, |w| under_head - dot(w.trans, room.axis));
     Some(Body {
         solid: (whole, bounds),
-        threaded: Some((h.members.to_vec(), boxed(backend, slim))),
+        // (The head stands on the other one: [`crate::assembly_export::fastener_pose`].)
+        threaded: Some((h.members[0], boxed(backend, slim))),
+        shank: h.axis.map(|foot| Shank {
+            foot,
+            length: clamped,
+            diameter: nominal,
+        }),
         tool,
-        engaged: engaged(
-            design,
-            h.kind,
-            under_head - h.axis.map_or(under_head, |w| dot(w.trans, room.axis)),
-        ),
+        engaged: engaged(design, h.kind, clamped),
         off_thread: length,
         legs,
     })
@@ -614,7 +637,7 @@ fn nut(
         };
         let core = crate::mechanism::place(backend, cylinder, &placed).ok()?;
         let open = backend.cut(solid.0, core).ok()?;
-        Some((vec![part], (open, member_box(backend, open))))
+        Some((part, (open, member_box(backend, open))))
     });
     let mut legs = vec![(off, None)];
     // Off the end of the part's thread, then sideways.
@@ -629,6 +652,7 @@ fn nut(
     Some(Body {
         solid,
         threaded,
+        shank: None,
         tool: None,
         engaged: off_thread,
         off_thread,
@@ -744,8 +768,8 @@ impl LocatedGeom<'_> {
     /// The body `x` shows its own thread partner `y` while one of them moves along the
     /// thread, when `x` is hardware with one: the thread is excepted, nothing else.
     pub(super) fn threaded(&self, x: usize, y: usize) -> Option<(Handle, Option<BBox>)> {
-        let (members, body) = self.item(x)?.threaded.as_ref()?;
-        members.contains(&y).then_some(*body)
+        let (onto, body) = self.item(x)?.threaded?;
+        (onto == y).then_some(body)
     }
 
     /// Whether way `k` of `x` turns aside while `x` is a panel nut still on the thread of a part
@@ -793,11 +817,35 @@ impl LocatedGeom<'_> {
         h: usize,
         m: usize,
     ) -> bool {
-        let Some((body, bounds)) = self.threaded(h, m) else {
+        let own = |i: &&Item| i.shank.is_some() && i.members.contains(&m);
+        if self.item(h).filter(own).is_none() {
             return false;
-        };
-        let spec = self.in_place((body, bounds), m);
+        }
+        let body = self.threaded(h, m);
+        let spec = self.in_place(body.unwrap_or((self.handles[h], self.sboxes[h])), m);
         self.swept(backend, &spec) == Status::Fail
+    }
+
+    /// How wide (mm) the hole is that part `m`, under the head of bolt `h`, leaves about its
+    /// line, and how thick the bolt's shank is, when that is too thick for it.
+    pub(super) fn narrow_hole(
+        &self,
+        backend: &mut impl GeometryBackend,
+        h: usize,
+        m: usize,
+    ) -> Option<[f64; 2]> {
+        let item = self.item(h).filter(|i| i.members[1] == m)?;
+        let shank = item.shank?;
+        let mark = backend.arena_mark();
+        let line = backend.cylinder(LINE_MM, shank.length);
+        let gap = line
+            .and_then(|l| crate::mechanism::place(backend, l, &shank.foot))
+            .and_then(|l| backend.separation(l, self.handles[m]));
+        backend.arena_truncate(mark).ok()?;
+        // (In solid material it is nothing but the kernel's noise.)
+        let gap = gap.ok().filter(|&g| g > LINE_MM)?;
+        let hole = 2.0 * gap + LINE_MM;
+        (hole < shank.diameter).then_some([hole, shank.diameter])
     }
 
     /// `body` where it is against `o`, as a sweep of no length.
@@ -899,6 +947,11 @@ impl LocatedGeom<'_> {
         let Some(mut item) = self.item(h).cloned() else {
             return Ok(None);
         };
+        if let Some(shank) = &mut item.shank {
+            for (x, by) in shank.foot.trans.iter_mut().zip(t) {
+                *x += by;
+            }
+        }
         let bodies = item
             .threaded
             .iter_mut()

@@ -916,9 +916,11 @@ their heads (at least as wide as the head + 2 mm for the tool), or move them out
 
 A bolt that can never go in is no warning: it is `OBSTRUCTED`, the order is `NO-ORDER`, and the
 command exits `1`. The report names the part in the way of the bolt or of its tool. That can be one
-of the two parts it holds: a roof over its head, a hole that is missing or too short for the shank.
+of the two parts it holds: a roof over its head, a hole that is missing or too short for the shank,
+or one in the part under the head that is narrower than the bolt (only the part it is screwed into
+may have a core hole).
 **Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
-straight way for the tool), or use a shorter bolt.
+straight way for the tool), widen the hole, or use a shorter bolt.
 #### E0367 — `robot-plan` on located connectors (genuinely fires)
 The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
 its part along its own mate axis, which the planner does not model yet. **Fix:** use

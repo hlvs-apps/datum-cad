@@ -467,11 +467,21 @@ pub(super) fn stuck_hardware(
             (None, Some(other)) => (None, format!("`{}`", other.name)),
             (None, None) => (None, "another part".to_string()),
         };
+        let shank = !unsure && !tool && geom.shank_hits(backend, h, o);
+        let narrow = shank.then(|| geom.narrow_hole(backend, h, o)).flatten();
         out.push(StuckHardware {
             connector: item.connector,
             kind: item.kind,
             blocker,
-            why: if !unsure && !tool && geom.shank_hits(backend, h, o) {
+            why: if let Some([hole, thick]) = narrow {
+                format!(
+                    "`{}` cannot be put in: its shank is {} mm thick, and {who} leaves it a hole \
+                     of only {} mm",
+                    item.name,
+                    crate::mounting::fmt(thick),
+                    crate::mounting::fmt(hole)
+                )
+            } else if shank {
                 format!(
                     "`{}` cannot be put in: {who} has no hole for its shank there, or not one \
                      long and wide enough",
