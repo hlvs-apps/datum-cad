@@ -36,9 +36,10 @@
 //! hanging on it ([`leaving`]) — joined to it by whatever connector and not to the standing
 //! side without it. A part joined to the standing side by anything but a `rail_along` or a `rest`
 //! does not leave, alone or loaded; where that is no rigid connector (a slide on a rod beside the
-//! track) that is no proof that it cannot (INDETERMINATE). The group runs as one: every part of it, with the bolts, washers and nuts
-//! that fasten them to each other, is swept against every part that stays, until all of it is free,
-//! and what moves within it — a pinion the standing rack rolls — against the rest of the group.
+//! track) that is no proof that it cannot (INDETERMINATE, [`guided`]). The group runs as one: every
+//! part of it, with the bolts, washers and nuts that fasten them to each other, is swept against every
+//! part that stays, until all of it is free, and what moves within it — a pinion the standing rack
+//! rolls — against the rest of the group.
 //! Mounting puts it together on the bench first, on the threaded part ([`State::bench`]: a certified
 //! straight way on for each part with only the group's own parts there, or a threading onto a track
 //! of the group); a part that has none shown (a snap, a keyed turn, a cap that cannot go on) leaves
@@ -224,10 +225,9 @@ fn leaving(
     (several == loaded).then_some(group)
 }
 
-/// The standing part, `other` or one that holds to it or to the `fixed` member, that `m` (or what is
-/// fixed to it) is joined to by a connector that ties them but is not rigid, and what that is: `m`
-/// is not run along its path, but nothing shows that it could not be. `None` where `m` is not tied
-/// to the standing side, or fixed to it.
+/// The standing part (one of `there` or tied to them) that `m`, or what is fixed to it, is joined to
+/// by a connector that is not rigid, and what that is: `m` is not run along its path, but nothing
+/// shows that it could not be. `None` where `m` is not tied to the standing side, or fixed to it.
 fn guided(
     design: &Design,
     graph: &AssemblyGraph,
