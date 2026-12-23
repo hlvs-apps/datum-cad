@@ -845,6 +845,7 @@ fn profile_atoms(design: &Design, id: ProfileId, k: &mut Vec<Atom>, depth: usize
                 }
             }
         }
+        Profile::Text(text) => text_atoms(text, k),
         Profile::Offset { base, distance } => {
             k.push(Atom::Tag("p.offset"));
             profile_atoms(design, *base, k, depth + 1)?;
@@ -869,6 +870,48 @@ fn profile_atoms(design: &Design, id: ProfileId, k: &mut Vec<Atom>, depth: usize
         }
     }
     Some(())
+}
+
+/// The letters of a text profile: every number of every shape, and where the shapes stand.
+fn text_atoms(text: &crate::text::TextProfile, k: &mut Vec<Atom>) {
+    use crate::text::Edge;
+    fn point(k: &mut Vec<Atom>, p: (f64, f64)) {
+        k.extend([Atom::Bits(p.0.to_bits()), Atom::Bits(p.1.to_bits())]);
+    }
+    k.extend([Atom::Tag("p.text"), Atom::Int(text.shapes.len() as u64)]);
+    for shape in &text.shapes {
+        k.push(Atom::Int(shape.areas.len() as u64));
+        for area in &shape.areas {
+            k.push(Atom::Int(area.holes.len() as u64));
+            for l in area.loops() {
+                k.push(Atom::Int(l.vertices.len() as u64));
+                for v in &l.vertices {
+                    point(k, v.at);
+                    match v.edge {
+                        Edge::Line => k.push(Atom::Tag("line")),
+                        Edge::Arc { through } => {
+                            k.push(Atom::Tag("arc"));
+                            point(k, through);
+                        }
+                        Edge::Quad { control } => {
+                            k.push(Atom::Tag("quad"));
+                            point(k, control);
+                        }
+                        Edge::Cubic { first, second } => {
+                            k.push(Atom::Tag("cubic"));
+                            point(k, first);
+                            point(k, second);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    k.push(Atom::Int(text.letters.len() as u64));
+    for letter in &text.letters {
+        k.push(Atom::Int(letter.shape as u64));
+        point(k, letter.at);
+    }
 }
 
 /// A sweep path, inline.

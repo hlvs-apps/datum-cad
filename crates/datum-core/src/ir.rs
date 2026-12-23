@@ -110,6 +110,9 @@ pub enum Profile {
     /// as a circle edge, so a revolved or extruded arc can produce a toroidal,
     /// spherical or cylindrical face.
     Outline { vertices: Vec<OutlineVertex> },
+    /// `text_profile(…)`: the letters of a text, several filled areas with holes. Only `extrude`
+    /// takes it; every other consumer needs one closed outline.
+    Text(Box<crate::text::TextProfile>),
 }
 
 /// One vertex of a [`Profile::Outline`] and the edge that LEAVES it (to the next vertex,

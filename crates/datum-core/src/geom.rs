@@ -5214,6 +5214,7 @@ pub fn fillet_corners(
                 "fillet_profile's base is a smooth closed curve with no sharp corners".into(),
             ));
         }
+        Profile::Text(_) => return Err(crate::text::needs_one_outline("fillet_profile", span)),
         Profile::Outline { .. } => {
             if matches!(radii, FilletRadii::PerCorner(_)) {
                 return Err(fail(
@@ -5574,6 +5575,7 @@ pub fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>,
                 )
                 .with_code("E0439")
             }),
+        Profile::Text(_) => Err(crate::text::needs_one_outline("this operation", span)),
         // An offset/fillet is an OPERATION on a face, not a polygon: the lowerer walks
         // the chain in `Lowerer::profile_face` and only ever asks for a primitive here.
         Profile::Offset { .. } | Profile::Fillet { .. } => Err(Diagnostic::error(

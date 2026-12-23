@@ -4373,6 +4373,14 @@ No line or arc may be shorter than 0.0001 mm, no transition shorter than 0.0004 
 transitions leave a shorter arc between them, make them take up the whole curve. Shorten the segment list if it has over
 2,500 lines, arcs and transitions, or transitions of over 10,000 points in all.
 
+### Text on parts (`text_profile`, `label`, `import_font`)
+
+### E0545 — a text where one closed outline is needed
+
+`offset_profile`, `fillet_profile`, `revolve`, `sweep`, `loft` and the other builders that take a
+profile need one closed outline. A `text_profile` has one or more for each letter. **Fix:**
+`extrude` the text first and go on with the solid: `extrude(text_profile("M6", 5mm), 1mm, datum_z())`.
+
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
 
 | code | meaning | exit |

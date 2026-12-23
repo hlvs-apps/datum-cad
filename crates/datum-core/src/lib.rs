@@ -278,6 +278,8 @@ pub mod profile;
 pub mod ride;
 pub mod ride_assembly;
 pub mod ride_motion;
+/// The letters of a `text_profile` as exact filled areas.
+pub mod text;
 
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
 // data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses

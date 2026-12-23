@@ -610,6 +610,8 @@ fn visit_profile(p: &mut Profile, f: &mut dyn FnMut(ProfileField, &mut Quantity)
                 }
             }
         },
+        // A letter's points are plain numbers: no parameter moves them on their own.
+        Profile::Text(_) => {}
         Profile::Outline { vertices } => {
             for (index, v) in vertices.iter_mut().enumerate() {
                 let (x, y) = &mut v.at;

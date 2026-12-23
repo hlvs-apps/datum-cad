@@ -757,6 +757,11 @@ fn material_along_axis(
                         }
                         boxed([lo[0], lo[1], 0.0], [hi[0], hi[1], h]);
                     }
+                    crate::ir::Profile::Text(text) => {
+                        *budget = budget.checked_sub(text.edge_count() as u64)?;
+                        let b = text.bounds()?;
+                        boxed([b.min.0, b.min.1, 0.0], [b.max.0, b.max.1, h]);
+                    }
                     _ => return None,
                 }
             }

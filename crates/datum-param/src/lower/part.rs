@@ -1699,6 +1699,9 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     height: self.pf(pid, ProfileField::H)?,
                 })
             }
+            Profile::Text(_) => Err(Fail::Freeze(
+                "the letters of a text are not sketched yet".into(),
+            )),
             Profile::Spline { .. } => Err(Fail::Freeze(
                 "the target sketch vocabulary cannot represent this closed profile".into(),
             )),
