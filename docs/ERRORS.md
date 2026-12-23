@@ -4469,6 +4469,18 @@ let left = mirror(tag("LEFT"), 1, 0, 0);            // [W0540]
 
 **Fix:** mirror the part first and put the text on the result.
 
+### W0541 — the centres of letters fall out (warning, non-fatal)
+
+A text is cut right through a part, and the centres of letters such as `O`, `A` or `8` are loose pieces.
+Message: ``the centres of `O`, `A` fall out of part `tag`: the text "OK A" is cut right through it. Cut
+the text less deep, or leave a bar across these letters``; a second caret shows the part. The finished
+part is measured, from a cache too: a blind pocket, a centre that something holds again, and a part that
+was in several pieces before give no warning. It comes from every command that builds the part and prints
+the warnings of the build (`build -o`, `export`, `draw`, `inspect`, the viewer, `verify` when it has
+obligations), not from `check`. The exit code stays the same. A laser-cut plate is refused with `E0512`
+instead. **Fix:** a depth less than the thickness, or a bar put back across the letters:
+`fuse(cut(plate, text), bar)`.
+
 ### W0542 — a value that is not zero prints as `0` (warning, non-fatal)
 
 `label` shows three decimals, so `0.0002mm` prints as `0mm`. The text is made, the exit code stays the

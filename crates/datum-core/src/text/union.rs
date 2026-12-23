@@ -89,6 +89,51 @@ pub(super) fn touch(a: &Area, b: &Area, steps: &mut Steps) -> GeometryResult<boo
     Ok(false)
 }
 
+/// A closed outline that can be asked for points.
+pub(super) struct Outline(Region);
+
+impl Outline {
+    pub(super) fn new(outer: Loop) -> Outline {
+        Outline(Region::new(&Area {
+            outer,
+            holes: Vec::new(),
+        }))
+    }
+
+    /// Whether `p` lies inside the outline or within `gap` of it. From an edge it may lie a
+    /// thousandth of the edge further away.
+    pub(super) fn holds(&self, p: Point, gap: f64, steps: &mut Steps) -> GeometryResult<bool> {
+        if !self.0.bounds.meets(&Bounds::of(p), gap) {
+            return Ok(false);
+        }
+        steps.take(self.0.stretches.len())?;
+        if self.0.holds(p) {
+            return Ok(true);
+        }
+        let point = Curve::new(p, Edge::Line, p);
+        let here = Stretch {
+            curve: 0,
+            from: (0.0, p),
+            to: (1.0, p),
+        };
+        for s in &self.0.stretches {
+            if s.bounds().meets(&here.bounds(), gap)
+                && !meetings(
+                    (&self.0.curves[s.curve], s),
+                    (&point, &here),
+                    gap,
+                    PAIRS,
+                    steps,
+                )?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 /// The steps left for a text.
 pub(super) struct Steps(usize);
 

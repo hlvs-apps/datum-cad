@@ -6,6 +6,7 @@
 //! [`TextProfile`].
 
 pub(crate) mod call;
+pub(crate) mod centres;
 pub(crate) mod label;
 pub(crate) mod layout;
 mod lettering;
