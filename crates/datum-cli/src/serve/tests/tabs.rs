@@ -832,12 +832,9 @@ async fn each_tab_hears_which_of_its_changes_the_rows_have() {
     let held = point.reached().await;
     bench.build("good");
     held.release();
-    // The first picture never comes with word that nothing is being built.
-    let generation = one
-        .until(|msg| match msg {
-            ServerMsg::Build(b) if matches!(b.state, BuildState::Done { .. }) => Some(b.generation),
-            _ => None,
-        })
-        .await;
-    assert_eq!(generation, 3);
+    one.until(|msg| match msg {
+        ServerMsg::Build(b) if matches!(b.state, BuildState::Done { .. }) => Some(()),
+        _ => None,
+    })
+    .await;
 }

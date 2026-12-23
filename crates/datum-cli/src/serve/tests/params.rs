@@ -554,9 +554,8 @@ async fn live_pins_wait_for_the_build_that_runs_and_only_the_newest_are_built() 
 }
 
 // Value: protects=the picture of an older value says which value it has while a newer one is in
-// force, and the tab never hears that all is done while one waits; fails_when=`tried` is taken
-// from the pins of now, or the end of the older build is announced alone; why_new=new behaviour;
-// seam=fake child; no_claim=the order of frames on the wire (tabs.rs)
+// force; fails_when=`tried` is taken from the pins of now; why_new=new behaviour; seam=fake child;
+// no_claim=that a tab never gets the end of the older build alone (a tab's outbox hides that here)
 #[tokio::test]
 async fn a_picture_says_the_values_it_was_built_with() {
     let bench = Bench::new().await;
