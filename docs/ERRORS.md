@@ -920,6 +920,17 @@ of the two parts it holds: a roof over its head, a hole that is missing or too s
 or one in the part under the head that is narrower than the bolt (only the part it is screwed into
 may have a core hole).
 
+So is a bolt that is too short: one that ends before the part it is screwed into begins, from where its
+head really comes to rest (on a wall beside its seat, say, or on a washer). No tool and no order helps
+there. The report names both lengths:
+```
+`ISO 4762 M3x12` does not reach its thread: it is 12 mm long, and its head comes to rest on `lid`
+(part #1) 16 mm from where `base` (part #0) begins
+```
+**Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
+that ends in a wide stretch of its hole, before the stretch of its own width, is INDETERMINATE (exit
+`3`): an insert may hold it there or nothing.
+
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
 nor while the part is moved aside, and its way and its tool have to pass the reference too. With no

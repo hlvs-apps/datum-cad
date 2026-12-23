@@ -1,0 +1,592 @@
+//! Whether a bolt gets to the part it is screwed into, and where its head sits, against plain
+//! arithmetic: lids of random thickness and seat, washers, parts between, thread holes of every
+//! kind, the lid modelled, from a STEP and from an STL.
+
+mod common;
+
+use datum_core::assembly::{build_graph, solve, Transform};
+use datum_core::assembly_export::plan_assembly_export;
+use datum_core::geom::GeometryBackend;
+use datum_core::insertion::{solve_order, InsertionOrder, OrderOutcome};
+use datum_core::ir::Design;
+use datum_core::pipeline::{compile, compile_path};
+use datum_occt::OcctBackend;
+use std::path::Path;
+
+/// The M3 of the cases: head, height of the head, washer.
+const HEAD: f64 = 5.5;
+const HEAD_HEIGHT: f64 = 3.0;
+const WASHER: f64 = 0.5;
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+    fn of<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len() as u64) as usize]
+    }
+    /// From `a` to `b` in halves of a millimetre.
+    fn halves(&mut self, a: f64, b: f64) -> f64 {
+        a + 0.5 * self.below((2.0 * (b - a)) as u64 + 1) as f64
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lid {
+    Modelled,
+    Step,
+    Stl,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Case {
+    lid: Lid,
+    /// Its thickness, how deep the seat is, and how wide (0: a pocket with a wall under one side of
+    /// the head).
+    thick: f64,
+    deep: f64,
+    wide: f64,
+    washer: bool,
+    /// A part between lid and base (0: none).
+    between: f64,
+    bolt: f64,
+    /// The hole in the base: its width and depth, and how deep it is wider first.
+    hole: f64,
+    depth: f64,
+    entry: f64,
+    /// How far under the base's face the mate frame lies.
+    frame: f64,
+    /// All of it turned, about an axis that is none of the world's.
+    turn: f64,
+}
+
+#[derive(Debug, PartialEq)]
+enum Expected {
+    Engaged(f64),
+    Short(f64),
+    /// In the wide first stretch of the hole: nobody can say what holds it there.
+    Undecided,
+    TooLong,
+}
+
+impl Case {
+    fn random(r: &mut Random) -> Case {
+        let thick = r.halves(2.0, 16.0);
+        Case {
+            lid: r.of(&[Lid::Modelled, Lid::Step, Lid::Stl]),
+            thick,
+            deep: r.halves(0.0, thick - 1.5),
+            wide: r.of(&[6.5, 7.4, 0.0]),
+            washer: r.below(2) == 0,
+            between: r.of(&[0.0, 0.0, 2.5]),
+            bolt: r.of(&[6.0, 8.0, 10.0, 12.0, 16.0, 20.0]),
+            hole: r.of(&[2.5, 3.0, 3.4]),
+            depth: r.halves(4.0, 18.0),
+            entry: r.of(&[0.0, 0.0, 2.0]),
+            frame: r.of(&[0.0, 0.0, 7.0]),
+            turn: r.of(&[0.0, 37.0]),
+        }
+    }
+
+    /// How far it is from under the head to the base.
+    fn needed(&self) -> f64 {
+        let across = if self.washer { 7.0 } else { HEAD };
+        let seat = if self.wide > across {
+            self.thick - self.deep
+        } else {
+            self.thick
+        };
+        self.between + seat + if self.washer { WASHER } else { 0.0 }
+    }
+
+    fn expected(&self) -> Expected {
+        let inside = self.bolt - self.needed();
+        let entry = if self.hole < 3.2 { self.entry } else { 0.0 };
+        if inside <= 0.0 {
+            Expected::Short(self.needed())
+        } else if inside <= entry {
+            Expected::Undecided
+        } else if inside > self.depth {
+            Expected::TooLong
+        } else {
+            Expected::Engaged(inside - entry)
+        }
+    }
+
+    fn lid_source(&self) -> String {
+        let Case {
+            thick, deep, wide, ..
+        } = self;
+        let seat = if *wide > 0.0 {
+            format!("cylinder({wide}mm, 40mm, z)")
+        } else {
+            "move(box(12mm, 12mm, 40mm), -10mm, -6mm, 0mm)".to_string()
+        };
+        format!(
+            "fn lid() -> Solid {{
+    let z = datum_z();
+    return cut(move(box(24mm, 24mm, {thick}mm), -12mm, -12mm, 0mm),
+        fuse(move(cylinder(3.4mm, 40mm, z), 0mm, 0mm, -5mm), move({seat}, 0mm, 0mm, {}mm)));
+}}
+",
+            thick - deep
+        )
+    }
+
+    fn compiled(&self, dir: &Path) -> Design {
+        let import = match self.lid {
+            Lid::Modelled => String::new(),
+            Lid::Step | Lid::Stl => {
+                let alone = compile(&format!(
+                    "fn main() {{ process fdm; emit lid(); }}\n{}",
+                    self.lid_source()
+                ));
+                let mut b = OcctBackend::new();
+                let h = datum_core::geom::lower(&alone.design.expect("a lid"), &mut b).unwrap();
+                if self.lid == Lid::Step {
+                    b.write_step(h, &dir.join("lid.step")).unwrap();
+                    "import_geometry bought \"lid.step\";\n".into()
+                } else {
+                    b.write_stl(h, &dir.join("lid.stl"), 0.01).unwrap();
+                    "import_geometry bought \"lid.stl\";\n".into()
+                }
+            }
+        };
+        let lid = if import.is_empty() { "lid()" } else { "bought" };
+        let Case {
+            between,
+            bolt,
+            hole,
+            depth,
+            entry,
+            frame,
+            turn,
+            ..
+        } = self;
+        let washer = if self.washer {
+            ", plain_washer(M3)"
+        } else {
+            ""
+        };
+        let (shim, shims) = if *between > 0.0 {
+            (
+                format!(
+                    "    let shim = turned(cut(move(box(24mm, 24mm, {between}mm), -12mm, -12mm, 0mm), move(cylinder(3.6mm, 40mm, z), 0mm, 0mm, -5mm)));
+    let side = turned(move(cylinder(1mm, 1mm, z), 9mm, 9mm, 0mm));
+    glue(provide(base.shim, Hole {{ d: 1mm }}, side), provide(shim.base, Hole {{ d: 1mm }}, side));\n"
+                ),
+                ", shim",
+            )
+        } else {
+            (String::new(), "")
+        };
+        let entry = if *entry > 0.0 {
+            format!(
+                "move(cylinder(3.6mm, {}mm, z), 0mm, 0mm, -{entry}mm)",
+                entry + 1.0
+            )
+        } else {
+            "move(cylinder(1mm, 2mm, z), 0mm, 0mm, -1mm)".into()
+        };
+        let source = format!(
+            "{import}struct Hole {{ d: Length }}
+fn main() {{ process fdm; emit it(); }}
+fn turned(s: Solid) -> Solid {{ return rotate(s, 1, 2, 0, {turn}deg); }}
+{}fn it() -> Part {{
+    let z = datum_z();
+    let base = turned(cut(move(box(40mm, 40mm, 40mm), -20mm, -20mm, -40mm),
+        fuse(move(cylinder({hole}mm, {}mm, z), 0mm, 0mm, -{depth}mm), {entry})));
+    let lid = turned(move({lid}, 0mm, 0mm, {between}mm));
+{shim}    let at = turned(move(cylinder(3mm, 1mm, z), 0mm, 0mm, -{frame}mm));
+    bolt(provide(base.h, Hole {{ d: 3mm }}, at), provide(lid.h, Hole {{ d: 3mm }}, at), cap_screw(M3, {bolt}){washer});
+    return assembly(base, lid{shims});
+}}
+",
+            if import.is_empty() { self.lid_source() } else { String::new() },
+            depth + 1.0,
+        );
+        let path = dir.join("design.datum");
+        std::fs::write(&path, &source).unwrap();
+        let r = compile_path(&path);
+        assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
+        r.design.expect("an IR")
+    }
+}
+
+/// Holds one case against the arithmetic; returns what it is a case of.
+fn hold(case: &Case, dir: &Path) -> &'static str {
+    let d = case.compiled(dir);
+    let (g, mut b) = (build_graph(&d), OcctBackend::new());
+    let s = solve(&d, &g);
+    let order = solve_order(&d, &g, &s, &mut b);
+    let expected = case.expected();
+    let kind = match expected {
+        Expected::Engaged(deep) => {
+            assert_eq!(
+                order.outcome,
+                OrderOutcome::Ordered,
+                "{case:?}: {}",
+                order.detail
+            );
+            let engaged = order.hardware[0].engaged;
+            assert!(
+                (engaged - deep).abs() < 1e-4,
+                "{case:?}: {engaged}, not {deep}"
+            );
+            "engaged"
+        }
+        Expected::Short(needed) => {
+            assert_eq!(
+                order.outcome,
+                OrderOutcome::Blocked,
+                "{case:?}: {}",
+                order.detail
+            );
+            let told = format!(
+                "it is {} mm long, and its head comes to rest on `lid` (part #1) {needed} mm from \
+                 where `base` (part #0) begins",
+                case.bolt
+            );
+            assert!(order.detail.contains(&told), "{case:?}: {}", order.detail);
+            assert_eq!(order.stuck_hardware.len(), 1, "{case:?}");
+            "short"
+        }
+        Expected::Undecided => {
+            assert_eq!(
+                order.outcome,
+                OrderOutcome::Indeterminate,
+                "{case:?}: {}",
+                order.detail
+            );
+            assert!(
+                order.detail.contains("a hole wider than its thread"),
+                "{case:?}: {}",
+                order.detail
+            );
+            "undecided"
+        }
+        Expected::TooLong => {
+            assert_eq!(
+                order.outcome,
+                OrderOutcome::Blocked,
+                "{case:?}: {}",
+                order.detail
+            );
+            assert!(
+                order.detail.contains("has no hole for its shank there"),
+                "{case:?}: {}",
+                order.detail
+            );
+            "too long"
+        }
+    };
+    // Where the screw is drawn: its centre of mass.
+    let plan = plan_assembly_export(&d, &g, &s, &mut b).expect("every fastener has its place");
+    let screw = plan.items.iter().find(|i| i.name.starts_with("ISO 4762"));
+    let centre = b.centroid(screw.expect("a screw").handle).unwrap();
+    let (shank, head) = (2.25 * case.bolt, 0.25 * HEAD * HEAD * HEAD_HEIGHT);
+    let tip = case.needed() - case.bolt;
+    let along =
+        tip + (shank * 0.5 * case.bolt + head * (case.bolt + 0.5 * HEAD_HEIGHT)) / (shank + head);
+    let unit = 5.0_f64.sqrt().recip();
+    let turn = Transform::rotation(unit, 2.0 * unit, 0.0, case.turn.to_radians()).unwrap();
+    let there = turn.apply([0.0, 0.0, along]);
+    for k in 0..3 {
+        assert!(
+            (centre[k] - there[k]).abs() < 1e-4,
+            "{case:?}: at {centre:?}, not {there:?}"
+        );
+    }
+    kind
+}
+
+// Value: protects=a bolt is ordered exactly when it gets into the part it is screwed into, and as
+// deep as it says, wherever its head sits: in a seat, on a wall beside one, on a washer, on an STL,
+// over a part between, with the mate frame off the face; and it is drawn there;
+// fails_when=its length is not held against where that part begins, or a head is put on the highest
+// point of a mesh; why_new=a 12 mm bolt through a 16 mm lid was ordered; seam=none; no_claim=holes
+// that are not round, or not on the bolt's line.
+#[test]
+fn a_bolt_reaches_as_far_as_its_length_says() {
+    let dir = common::scratch("bolt_reach");
+    let mut random = Random(0x5eed_395e);
+    let mut met = std::collections::BTreeMap::new();
+    for _ in 0..14 {
+        let case = Case::random(&mut random);
+        // (A tip right at the floor of its hole is no case of its own.)
+        if (case.bolt - case.needed() - case.depth).abs() < 0.1 {
+            continue;
+        }
+        *met.entry(hold(&case, &dir)).or_insert(0) += 1;
+    }
+    let kinds: Vec<&str> = met.keys().copied().collect();
+    assert_eq!(
+        kinds,
+        ["engaged", "short", "too long", "undecided"],
+        "{met:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn ordered(body: &str) -> InsertionOrder {
+    let source = format!(
+        "struct Hole {{ d: Length }}
+fn main() {{ process fdm; emit it(); }}
+fn bar(d: Length, from: Length, to: Length) -> Solid {{
+    return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from);
+}}
+fn plate(w: Length, from: Length, to: Length) -> Solid {{
+    return move(box(w, w, to - from), -w / 2, -w / 2, from);
+}}
+fn it() -> Part {{
+    let at = bar(3mm, 0mm, 1mm);
+{body}
+}}
+"
+    );
+    let r = compile(&source);
+    assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
+    let d = r.design.expect("an IR");
+    let g = build_graph(&d);
+    solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new())
+}
+
+fn engaged(body: &str, deep: f64) {
+    let order = ordered(body);
+    assert!(order.is_ordered(), "{body}: {}", order.detail);
+    let found = order.hardware[0].engaged;
+    assert!((found - deep).abs() < 1e-4, "{body}: {found}, not {deep}");
+}
+
+fn refused(body: &str, outcome: OrderOutcome, why: &str) {
+    let order = ordered(body);
+    assert_eq!(order.outcome, outcome, "{body}: {}", order.detail);
+    assert!(order.detail.contains(why), "{body}: {}", order.detail);
+}
+
+// Value: protects=what a bolt is screwed into is told by what stands about it, not by the mate frame
+// alone: a nut that is a part, a boss that comes up through the lid, a lid that reaches into a wide
+// hole, an insert in one; fails_when=the frame's plane, or the first face about the bolt, is taken
+// for the beginning of the thread; why_new=the random cases have plates alone; seam=none;
+// no_claim=whether a hole wider than the bolt holds it.
+#[test]
+fn the_thread_is_where_the_part_is() {
+    let bolt = |into: &str, held: &str, length: u32| {
+        format!(
+            "    bolt(provide({into}.h, Hole {{ d: 3mm }}, at), provide({held}.h, Hole {{ d: 3mm }}, at), \
+             cap_screw(M3, {length}));\n"
+        )
+    };
+    // A nut under the plate it holds the lid to.
+    let nut = |length| {
+        format!(
+            "    let plates = cut(plate(20mm, 0mm, 5mm), bar(3.4mm, -1mm, 9mm));
+    let nut = cut(plate(6mm, -3mm, 0mm), bar(2.5mm, -4mm, 1mm));
+    let lid = cut(plate(20mm, 5mm, 8mm), bar(3.4mm, 4mm, 9mm));
+    glue(provide(plates.n, Hole {{ d: 1mm }}, at), provide(nut.p, Hole {{ d: 1mm }}, at));
+{}    return assembly(plates, nut, lid);",
+            bolt("nut", "lid", length)
+        )
+    };
+    engaged(&nut(10), 2.0);
+    refused(
+        &nut(8),
+        OrderOutcome::Blocked,
+        "8 mm from where `nut` (part #1) begins",
+    );
+    // A boss with the thread, up through the lid.
+    let boss = |length| {
+        format!(
+            "    let base = cut(fuse(plate(30mm, -20mm, 0mm), bar(5mm, -1mm, 6mm)), bar(2.5mm, -15mm, 7mm));
+    let lid = cut(plate(30mm, 0mm, 8mm), fuse(bar(5.2mm, -1mm, 6.2mm), bar(3.4mm, 5mm, 9mm)));
+{}    return assembly(base, lid);",
+            bolt("base", "lid", length)
+        )
+    };
+    engaged(&boss(6), 4.0);
+    // A lid that reaches into a wide hole, as deep as the bolt or not.
+    let spigot = |length| {
+        format!(
+            "    let base = cut(plate(30mm, -20mm, 0mm), fuse(bar(5.2mm, -8mm, 1mm), bar(3.4mm, -19mm, 1mm)));
+    let lid = cut(fuse(plate(30mm, 0mm, 3mm), bar(5mm, -7.5mm, 1mm)), bar(3.2mm, -9mm, 4mm));
+{}    return assembly(base, lid);",
+            bolt("base", "lid", length)
+        )
+    };
+    refused(
+        &spigot(10),
+        OrderOutcome::Blocked,
+        "ends inside `lid` (part #1), before it gets to `base`",
+    );
+    engaged(&spigot(16), 13.0);
+    // A wide hole with a narrow vent: whether an insert holds the bolt is not known.
+    let vent = |length| {
+        format!(
+            "    let base = cut(plate(30mm, -20mm, 0mm), fuse(bar(4.2mm, -6mm, 1mm), bar(2.5mm, -21mm, 1mm)));
+    let lid = cut(plate(30mm, 0mm, 5mm), bar(3.4mm, -1mm, 6mm));
+{}    return assembly(base, lid);",
+            bolt("base", "lid", length)
+        )
+    };
+    refused(
+        &vent(8),
+        OrderOutcome::Indeterminate,
+        "is not shown to reach its thread: it ends in a hole wider than its thread, 3 mm before",
+    );
+    engaged(&vent(16), 5.0);
+    // The floor of a drilled hole is no thread, whatever its shape.
+    let drilled = "    let tip = move(cone(3.4mm, 0.2mm, 1mm, datum_z()), 0mm, 0mm, 0mm);
+    let base = cut(plate(30mm, -20mm, 0mm), fuse(bar(3.4mm, -10mm, 1mm), move(rotate(tip, 1, 0, 0, 180deg), 0mm, 0mm, -9.9mm)));
+    let lid = cut(plate(30mm, 0mm, 5mm), bar(3.4mm, -1mm, 6mm));
+";
+    engaged(
+        &format!(
+            "{drilled}{}    return assembly(base, lid);",
+            bolt("base", "lid", 12)
+        ),
+        7.0,
+    );
+}
+
+// Value: protects=a washer that the opening over it does not let through lies under the roof, where the
+// bolt reaches its thread, and on the roof when the bolt is long enough for that; fails_when=it is put
+// on the outermost face whatever the bolt's length, and a bolt under a roof counts as too short;
+// why_new=nothing asked how far a bolt gets; seam=none; no_claim=a roof with a hole for a key alone (the
+// tool room asks for the head's width).
+#[test]
+fn a_washer_lies_under_the_roof_that_lets_only_the_head_through() {
+    let tube = |opening: f64, length: u32| {
+        format!(
+            "    let base = cut(plate(30mm, -20mm, 0mm), bar(2.5mm, -15mm, 1mm));
+    let walls = fuse(plate(30mm, 0mm, 4mm), move(box(4mm, 30mm, 24mm), -15mm, -15mm, 0mm), plate(30mm, 22mm, 24mm));
+    let lid = cut(walls, fuse(bar(3.4mm, -1mm, 5mm), bar({opening}mm, 21mm, 25mm)));
+    bolt(provide(base.h, Hole {{ d: 3mm }}, at), provide(lid.h, Hole {{ d: 3mm }}, at), cap_screw(M3, {length}), plain_washer(M3));
+    return assembly(base, lid);"
+        )
+    };
+    // (The room for the tool is as wide as the head: 5.5 mm.)
+    engaged(&tube(6.0, 12), 7.5);
+    engaged(&tube(6.0, 30), 5.5);
+    engaged(&tube(8.0, 12), 7.5);
+    refused(
+        &tube(3.4, 12),
+        OrderOutcome::Blocked,
+        "on `lid` (part #1) 24.5 mm from where `base` (part #0) begins",
+    );
+}
+
+// Value: protects=a bolt between two parts that are not mounted is not asked how far it gets, and leaves
+// the order alone; fails_when=one that is too short makes the order of the others undecided;
+// why_new=the reach of every bolt is measured now; seam=none; no_claim=such a bolt.
+#[test]
+fn a_bolt_between_two_references_is_nobodys() {
+    let order = ordered(
+        "    let base = reference(cut(plate(30mm, -20mm, 0mm), bar(2.5mm, -9mm, 1mm)));
+    let lid = reference(cut(plate(30mm, 0mm, 16mm), bar(3.4mm, -1mm, 17mm)));
+    let floor = plate(60mm, -25mm, -20mm);
+    let on = move(at, 5mm, 5mm, -20mm);
+    glue(provide(floor.on, Hole { d: 1mm }, on), provide(base.on, Hole { d: 1mm }, on));
+    let tag = move(box(5mm, 5mm, 5mm), 20mm, 20mm, -20mm);
+    let by = move(at, 22mm, 22mm, -20mm);
+    glue(provide(floor.by, Hole { d: 1mm }, by), provide(tag.by, Hole { d: 1mm }, by));
+    bolt(provide(base.h, Hole { d: 3mm }, at), provide(lid.h, Hole { d: 3mm }, at), cap_screw(M3, 12));
+    return assembly(floor, base, lid, tag);",
+    );
+    assert!(order.is_ordered(), "{}", order.detail);
+    assert_eq!((&order.order[..], order.hardware.len()), (&[0, 3][..], 0));
+}
+
+// Value: protects=a bolt without a place of its own is refused when it is too short wherever its hole
+// is, and undecided when its head could sit in a recess of the part; fails_when=the stack's order of
+// the bolt's operands, a wall of the part below, or a recess is read wrong; why_new=only the tool
+// room of such a bolt was judged; seam=none; no_claim=where its hole is.
+#[test]
+fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
+    let bolted = |lid: &str, base: &str, [a, b]: [&str; 2], length: u32| {
+        format!(
+            "    let base = {base};
+    let lid = {lid};
+    bolt(provide({a}.h, Hole {{ d: 3mm }}), provide({b}.h, Hole {{ d: 3mm }}), cap_screw(M3, {length}));
+    return assembly(base, lid);"
+        )
+    };
+    let up = ["base", "lid"];
+    let drilled = "bore_hole(cylinder(30mm, 9mm, datum_z()), 3.4mm, datum_z())";
+    let plate = "bore_hole(cylinder(30mm, 9mm, datum_z()), 3mm, datum_z())";
+    engaged(&bolted(drilled, plate, up, 12), 3.0);
+    let short = "on `lid` (part #1) 9 mm from where `base` (part #0) begins";
+    refused(&bolted(drilled, plate, up, 8), OrderOutcome::Blocked, short);
+    // Drawn in place, with holes elsewhere; the lid in a tray whose walls are higher.
+    let lid = "cut(plate(20mm, 0mm, 9mm), bar(3.4mm, -1mm, 10mm))";
+    let tray = "cut(plate(30mm, -10mm, 20mm), fuse(plate(22mm, 0mm, 21mm), bar(2.5mm, -9mm, 1mm)))";
+    engaged(&bolted(lid, tray, up, 12), 3.0);
+    refused(&bolted(lid, tray, up, 8), OrderOutcome::Blocked, short);
+    refused(
+        &bolted(lid, tray, ["lid", "base"], 8),
+        OrderOutcome::Blocked,
+        short,
+    );
+    let sunk = "cut(plate(20mm, 0mm, 9mm), fuse(bar(3.4mm, -1mm, 10mm), bar(6mm, 5mm, 10mm)))";
+    engaged(&bolted(sunk, tray, up, 12), 3.0);
+    let unknown = "Its head may sit up to 4 mm lower";
+    refused(
+        &bolted(sunk, tray, up, 8),
+        OrderOutcome::Indeterminate,
+        unknown,
+    );
+    // Too short from the bottom of the recess too.
+    let deep = "cut(plate(20mm, 0mm, 12mm), fuse(bar(3.4mm, -1mm, 13mm), bar(6mm, 8mm, 13mm)))";
+    refused(
+        &bolted(deep, tray, up, 8),
+        OrderOutcome::Blocked,
+        "on `lid` (part #1) 12 mm from where `base` (part #0) begins",
+    );
+}
+
+// Value: protects=a head over a part that is a mesh and a solid in one sits on the higher of the two;
+// fails_when=only one of them is asked; why_new=a mesh was one highest point; seam=none; no_claim=a
+// sheet that is no mesh.
+#[test]
+fn a_head_on_a_mesh_and_a_solid_sits_on_the_higher_one() {
+    let dir = common::scratch("bolt_mixed");
+    let mut b = OcctBackend::new();
+    let h = b.box3(8.0, 20.0, 4.0).unwrap();
+    b.write_stl(h, &dir.join("half.stl"), 0.01).unwrap();
+    for (solid, seat) in [(3.0, 4.0), (6.0, 6.0)] {
+        let source = format!(
+            "import_geometry half \"half.stl\";
+struct Hole {{ d: Length }}
+fn main() {{ process fdm; emit it(); }}
+fn it() -> Part {{
+    let z = datum_z();
+    let base = cut(move(box(40mm, 40mm, 20mm), -20mm, -20mm, -20mm), move(cylinder(2.5mm, 20mm, z), 0mm, 0mm, -15mm));
+    let lid = move(union(move(half, 2mm, -10mm, -9mm), move(box(8mm, 20mm, {solid}mm), -10mm, -10mm, -9mm)), 0mm, 0mm, 9mm);
+    let at = cylinder(3mm, 1mm, z);
+    bolt(provide(base.h, Hole {{ d: 3mm }}, at), provide(lid.h, Hole {{ d: 3mm }}, at), cap_screw(M3, 12));
+    return assembly(base, lid);
+}}
+"
+        );
+        let path = dir.join("design.datum");
+        std::fs::write(&path, source).unwrap();
+        let r = compile_path(&path);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.expect("an IR");
+        let (g, mut b) = (build_graph(&d), OcctBackend::new());
+        let plan = plan_assembly_export(&d, &g, &solve(&d, &g), &mut b).expect("a plan");
+        let screw = plan.items.iter().find(|i| i.name.starts_with("ISO 4762"));
+        let top = b
+            .measure_bbox_tight(screw.expect("a screw").handle)
+            .unwrap();
+        assert!(
+            (top.max[2] - HEAD_HEIGHT - seat).abs() < 1e-4,
+            "{solid}: {top:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

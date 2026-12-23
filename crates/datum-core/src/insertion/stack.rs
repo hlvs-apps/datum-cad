@@ -4,10 +4,13 @@
 //! parts it clamps ([`crate::accessibility::tool_room`]). So its place says nothing about its
 //! own hole nor about another bolt, and it is judged by two things alone: its tool room, past
 //! every other part that is in when it goes in, and its head, which is in the way of the
-//! parts that come down after it.
+//! parts that come down after it. On that place it has to be long enough to get to the lower one
+//! of its two parts ([`reach::stacked`]).
 
+use super::reach::{self, Reach};
 use super::{
-    sweep_pair, worst, HardwareKind, HardwareStep, StuckHardware, Sweep, RETRACTION_MARGIN_MM,
+    sweep_pair, worst, HardwareKind, HardwareStep, InsertionOrder, OrderOutcome, StuckHardware,
+    Sweep, RETRACTION_MARGIN_MM,
 };
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::assembly_collision::{member_box, PRESS_FIT_ALLOWANCE};
@@ -26,8 +29,7 @@ struct Bolt {
     members: [usize; 2],
     /// Its tool room and its head; `Err`: why they are not known.
     bodies: Result<[Boxed; 2], String>,
-    /// [`HardwareStep::engaged`].
-    engaged: f64,
+    reach: Reach,
 }
 
 /// How the bolts fit into an order of the members.
@@ -36,6 +38,8 @@ pub(super) enum Fitted {
     Order(Vec<usize>, Vec<HardwareStep>),
     /// Not at all: the verdict, the members still there, and the bolts that cannot go in.
     Stuck(Status, Vec<usize>, Vec<StuckHardware>),
+    /// Some bolts are too short, or not shown to be long enough: what the search says of that.
+    Short(Box<InsertionOrder>),
 }
 
 /// The bodies of one search: the members' solids, their boxes where the search gates on them.
@@ -65,20 +69,24 @@ impl Stack<'_> {
                 screw,
                 washer: conn.washer(),
             };
-            let base = self.handles.get(e.a).copied().flatten();
-            let base = base.and_then(|h| member_box(backend, h));
-            let (bodies, under_head) = match self.bodies(backend, e.connector, [e.a, e.b], screw) {
-                Ok((bodies, under_head)) => (Ok(bodies), Some(under_head)),
-                Err(why) => (Err(why), None),
-            };
-            let clamped = under_head.zip(base).map(|(z, b)| z - b.max[2]);
+            let members = [e.a, e.b];
+            let parts = members.map(|m| {
+                let solid = self.handles.get(m).copied().flatten();
+                reach::level(self.design, self.graph, self.solved, m, solid, backend)
+            });
+            let reach = reach::stacked(
+                &self.design.standard_parts[screw],
+                conn.washer_thickness(self.design),
+                parts,
+                backend,
+            );
             bolts.push(Bolt {
                 connector: e.connector,
                 kind,
                 name: f.name,
-                members: [e.a, e.b],
-                bodies,
-                engaged: super::hardware::engaged(self.design, kind, clamped.unwrap_or(0.0)),
+                members,
+                bodies: self.bodies(backend, e.connector, members, screw),
+                reach,
             });
         }
         bolts
@@ -90,7 +98,7 @@ impl Stack<'_> {
         connector: usize,
         [a, b]: [usize; 2],
         screw: usize,
-    ) -> Result<([Boxed; 2], f64), String> {
+    ) -> Result<[Boxed; 2], String> {
         let clamped = self.handles.get(b).copied().flatten();
         let room = crate::accessibility::tool_room(
             self.design,
@@ -107,16 +115,12 @@ impl Stack<'_> {
             return Err("its head has no dimensions".into());
         };
         let tool = room.build(backend, room.diameter)?;
-        let under_head = room.origin[2];
         let head = crate::accessibility::ToolRoom {
             length: height,
             ..room
         }
         .build(backend, diameter)?;
-        Ok((
-            [tool, head].map(|h| (h, self.boxed(backend, h))),
-            under_head,
-        ))
+        Ok([tool, head].map(|h| (h, self.boxed(backend, h))))
     }
 
     fn boxed(&self, backend: &mut impl GeometryBackend, h: Handle) -> Option<BBox> {
@@ -163,6 +167,23 @@ impl Stack<'_> {
         let bolts = self.bolts(backend);
         if bolts.is_empty() {
             return Fitted::Order(order, Vec::new());
+        }
+        let names = crate::assembly::member_display_names(self.design, self.graph);
+        let told = |why: &dyn Fn(&Bolt) -> Option<reach::Wrong>| {
+            let stuck = |b: &Bolt| {
+                let (blocker, why) = why(b)?;
+                Some(StuckHardware {
+                    connector: b.connector,
+                    kind: b.kind,
+                    blocker,
+                    why,
+                })
+            };
+            bolts.iter().filter_map(stuck).collect::<Vec<_>>()
+        };
+        let short = told(&|b| b.reach.refused(&b.name, b.members, &names));
+        if !short.is_empty() {
+            return Fitted::Short(Box::new(reach::no_order(short)));
         }
         let members: Vec<Option<Boxed>> = self
             .handles
@@ -290,13 +311,30 @@ impl Stack<'_> {
                         bench: false,
                         displaced: 0,
                         legs: vec![(UP, self.sweep.retraction + length + RETRACTION_MARGIN_MM)],
-                        engaged: b.engaged,
+                        engaged: match b.reach {
+                            Reach::Engaged(deep) => deep,
+                            _ => 0.0,
+                        },
                         path: None,
                     });
                 }
             }
         }
-        Fitted::Order(mounted, steps)
+        let unknown = told(&|b| Some((None, b.reach.unknown(&b.name)?)));
+        if unknown.is_empty() {
+            return Fitted::Order(mounted, steps);
+        }
+        let why: Vec<&str> = unknown.iter().map(|s| s.why.as_str()).collect();
+        Fitted::Short(Box::new(InsertionOrder {
+            outcome: OrderOutcome::Indeterminate,
+            detail: format!(
+                "insertion order is indeterminate: {}; not silently reported as assemblable",
+                why.join("; ")
+            ),
+            order: vec![0],
+            stuck_hardware: unknown,
+            ..Default::default()
+        }))
     }
 
     fn stuck(

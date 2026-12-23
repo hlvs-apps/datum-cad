@@ -203,6 +203,7 @@ mod bench;
 mod dismantle;
 mod fastener_path;
 pub(crate) mod hardware;
+mod reach;
 mod rigid_path;
 mod stack;
 pub mod threading;
@@ -893,6 +894,7 @@ fn solve_order_legacy(
                     hardware,
                     ..Default::default()
                 },
+                stack::Fitted::Short(order) => *order,
                 stack::Fitted::Stuck(status, blocked, stuck_hardware) => {
                     let (outcome, lead) = if status == Status::Fail {
                         (OrderOutcome::Blocked, "no insertion order")
@@ -1446,6 +1448,10 @@ fn solve_order_located_on(
     // The hardware, each piece an item with an index after the members' ([`hardware`]).
     let of_members: Vec<Option<Handle>> = handles.iter().copied().map(Some).collect();
     let hardware = hardware::hardware(design, graph, solved, &of_members, backend);
+    let mounted = |m: usize| m == 0 || !design.is_environment(graph.parts[m].shape);
+    if let Some(none) = hardware::out_of_reach(design, graph, &hardware, mounted) {
+        return none;
+    }
     let mut items = Vec::with_capacity(hardware.len());
     for built in hardware::items(
         design,
@@ -1453,7 +1459,7 @@ fn solve_order_located_on(
         solved,
         &hardware,
         (&handles, &boxes),
-        |m| m == 0 || !design.is_environment(graph.parts[m].shape),
+        mounted,
         backend,
     ) {
         // (An unmeasured one keeps its index, and is never in.)
@@ -2188,9 +2194,8 @@ fn chain_assemblies(
 /// `detail`, and that hardware `h` could not be measured, so nothing is proven about it.
 fn unmeasured_detail(h: &hardware::Hardware, detail: &str) -> String {
     format!(
-        "insertion order is indeterminate: `{}` could not be placed or measured, so its way in \
-         is not shown; not silently reported as assemblable ({detail})",
-        h.name()
+        "insertion order is indeterminate: {}; not silently reported as assemblable ({detail})",
+        h.unknown()
     )
 }
 

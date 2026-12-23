@@ -481,11 +481,7 @@ pub(super) fn stuck_hardware(
                     crate::mounting::fmt(hole)
                 )
             } else if shank {
-                format!(
-                    "`{}` cannot be put in: {who} has no hole for its shank there, or not one \
-                     long and wide enough",
-                    item.name
-                )
+                super::reach::no_hole(&item.name, &who)
             } else if unsure {
                 format!(
                     "`{}` is not shown to go in: {what} past {who} could not be measured",

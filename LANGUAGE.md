@@ -2398,12 +2398,19 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   everything that is in, its own two parts included: it needs its hole, deep enough for its length,
   and a straight way for the tool over its head. From then on it is in the way of the parts that
   come later. A bolt that can never go in is `OBSTRUCTED` (exit `1`); one that a later part covers is
-  accepted with a warning (`W0369`). Parts that are put together on their own first get the bolts
+  accepted with a warning (`W0369`). So is a bolt that ends before the part it is screwed into begins,
+  from where its head comes to rest (in its seat, on a wall beside it, on its washer): the report names
+  its length and the length it needs. Its thread is that part's material within the bolt's own width. A
+  hole wider than that may hold a nut or an insert that is not modelled, so there the bolt only has to
+  get into the hole. Where it ends in such a stretch and a hole of its own width begins farther in, the
+  result is INDETERMINATE. Parts that are put together on their own first get the bolts
   between them there. Not so a bolt into a `reference(…)`, which is not mounted: it goes in when
   the part it holds is where it stays, past the reference as well. The mounting instructions list the
   bolts with size and count:
   "Put in 4 x ISO 4762 M4x12 and tighten". A bolt between un-located interfaces stands on the
-  stack's `+Z` axis; only its tool room and its head are checked, never its hole or other bolts.
+  stack's `+Z` axis; only its tool room, its head and its length are checked, never its hole or other
+  bolts. It has to be longer than the upper part is high. Where it is not, but its head could sit in a
+  recess of that part, the result is INDETERMINATE: a locator says where the hole is.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
@@ -4189,6 +4196,9 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   footprint. A footprint with no bearing material fails assembled STEP export (`E0504`).
   A screw without a washer bears on the highest cover material under its own head. With none there (a
   hole wider than the head) there is no error: the head is drawn on the cover's highest point.
+  On a cover from an STL both are read off its triangles, so a head sits in its counterbore as on the
+  STEP of that part. (Its round walls are chords: one that stands up to 0.02 mm under the rim of the
+  head or washer carries nothing.)
   Both appear in the assembly export and BOM. The BOM counts each installed screw and washer
   even if several bolts reuse a catalog binding. Assembly measures each washer's overlap with
   every assembly member and with the screws and washers at other bolt stations, using the
