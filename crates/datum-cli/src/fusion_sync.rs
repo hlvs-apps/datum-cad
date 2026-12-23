@@ -159,14 +159,17 @@ pub struct Found {
     pub stale: bool,
     /// How many of its sketches are visible (`Sketch.isVisible`): datum hides every one.
     pub visible_sketches: u64,
+    /// A part whose derive feature lost its link to the parameters document (FUSION.md §13.7):
+    /// no value of it arrives any more, only a whole rebuild derives anew.
+    pub lost: bool,
 }
 
 impl Found {
     /// A mark hashes everything before it. With a different first mark
     /// the resume search would open and close the part just to keep nothing.
     pub fn may_resume(&self, wanted: &Wanted) -> bool {
-        // With --force the stamp can predate an edit to the kept prefix.
-        if self.hand_edited() {
+        // With --force the stamp can predate an edit to the kept prefix. A lost link is in it.
+        if self.hand_edited() || self.lost {
             return false;
         }
         match (&self.first_mark, &wanted.build) {
@@ -181,6 +184,9 @@ impl Found {
     pub fn skip_edit(&self, wanted: &Wanted) -> Option<&'static str> {
         if self.hand_edited() {
             return Some("edited in Fusion");
+        }
+        if self.lost {
+            return Some(LOST_LINK);
         }
         if let Some(build) = &wanted.build {
             if self.groups.is_some_and(|n| n != build.groups) {
@@ -376,6 +382,9 @@ pub fn parts_hash(wanted: &[Wanted]) -> String {
     }
     format!("{h:016x}")
 }
+
+/// Why a part is rebuilt whole although nothing in it changed ([`Found::lost`]).
+const LOST_LINK: &str = "its link to the parameters document is lost";
 
 /// Why a changed document whose structure an older datum stamped is rebuilt
 /// ([`Found::same_structure`]): its structure cannot be compared, and an update's checks
@@ -603,6 +612,11 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                 ));
                 (Action::Rebuild, "edited in Fusion".to_string())
             }
+        } else if f.lost {
+            (
+                Action::Rebuild,
+                format!("{LOST_LINK}: rebuilt with a new one"),
+            )
         } else if f.key.is_none() {
             (
                 Action::Update,
@@ -1192,6 +1206,34 @@ mod tests {
         assert_eq!(old[1].same_structure(&w[1].structure), None);
         assert_eq!(saved(&w)[1].same_structure(&w[1].structure), Some(true));
         assert_eq!(saved(&w0)[1].same_structure(&w[1].structure), Some(false));
+    }
+
+    // Value: protects=a part that lost its link to the parameters document is rebuilt whole by
+    // the next push, whatever else changed: nothing (`unchanged` hid it), a value (an update
+    // waits two minutes for one that never comes) or its geometry (an edit keeps the dead
+    // derive); no_claim=Fusion.
+    #[test]
+    fn a_part_that_lost_its_link_to_the_parameters_is_rebuilt_whole() {
+        let w = base();
+        let part = w.iter().position(|w| w.kind == "part").unwrap();
+        let mut f = saved(&w);
+        f[part].lost = true;
+        let mut value = w.clone();
+        value[part].fp = "another".into();
+        let mut geometry = value.clone();
+        geometry[part].structure = tagged("another");
+        for w in [w, value, geometry] {
+            let p = plan(&w, &f, false);
+            assert!(p.refusals.is_empty());
+            let st = &p.steps[part];
+            assert_eq!(st.action, Action::Rebuild);
+            assert!(st.why.contains(LOST_LINK), "{}", st.why);
+            assert_eq!(f[part].skip_edit(&w[part]), Some(LOST_LINK));
+            assert!(!f[part].may_resume(&w[part]));
+        }
+        // somebody's edit is still not overwritten without --force
+        f[part].sig_now = Some("2:manual".into());
+        assert_eq!(plan(&base(), &f, false).refusals.len(), 1);
     }
 
     #[test]
