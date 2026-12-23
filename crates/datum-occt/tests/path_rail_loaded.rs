@@ -403,14 +403,15 @@ fn the_bolts_of_a_unit_and_of_what_stands_are_in_the_way() {
     // Value: protects=the bolts that hold a unit together go in with it, and those between two
     // standing parts stand in its way; fails_when=the hardware is left out of the sweep: the
     // bolt's head goes through a rib over the track, or the carriage through a bolt in the floor,
-    // and the machine reads ORDERED; why_new=no threading ever met a bolt; seam=none;
-    // no_claim=the bolts beside a straight withdrawal
-    let over = |z: &str| {
-        let rib = roof(&format!(
-            ", move(box(3mm, 1mm, 20mm - {z}), 6mm, -8.5mm, {z})"
-        ));
-        mounted(&[("ROOF", &rib), BOLTED[0], BOLTED[1]])
+    // and the machine reads ORDERED; or a head is looked for on the highest point of what it
+    // clamps, beside its place (in the roof, or over the rib it cannot pass); why_new=no threading
+    // ever met a bolt; seam=none; no_claim=the bolts beside a straight withdrawal
+    let rib = |from: &str, to: &str| {
+        roof(&format!(
+            ", move(box(3mm, 1mm, {to} - {from}), 6mm, -8.5mm, {from})"
+        ))
     };
+    let over = |z: &str| mounted(&[("ROOF", &rib(z, "20mm")), BOLTED[0], BOLTED[1]]);
     let (order, text) = over("15.6mm");
     assert!(order.is_ordered(), "{order:#?}");
     assert_eq!(benches(&order), [[1, 2]]);
@@ -420,6 +421,34 @@ fn the_bolts_of_a_unit_and_of_what_stands_are_in_the_way() {
         order.is_indeterminate() && order.detail.contains("`track` and `ISO 4762 M3x6` collide"),
         "{order:#?}"
     );
+    // A wall on the plate beside the head, up to z = 18: the head stands no higher for it.
+    let walled = |rib: &str| {
+        let pin = "move(box(2mm, 2mm, 8mm), 5mm, -9mm, 2.2mm), move(box(2mm, 1mm, 6mm), -4mm, -11mm, 12mm)";
+        mounted(&[("ROOF", rib), ("PIN", pin), BOLTED[0], BOLTED[1]])
+    };
+    let (order, _) = walled(&rib("15.6mm", "20mm"));
+    assert!(order.is_ordered(), "{order:#?}");
+    let (order, _) = walled(&rib("13mm", "14.5mm"));
+    assert!(
+        order.is_indeterminate() && order.detail.contains("`track` and `ISO 4762 M3x6` collide"),
+        "{order:#?}"
+    );
+    // A strap whose head lies in a counterbore under the carriage, its lug beside the block.
+    let (order, _) = mounted(&[
+        (
+            "FLOOR",
+            ", move(box(18.4mm, 9.6mm, 7mm), hx - 20.2mm, 3.8mm, -6.2mm), move(cylinder(2.5mm, 12mm, z), hx - 15mm, 7mm, -16mm)",
+        ),
+        (
+            "MORE",
+            r#"let strap = cut(fuse(move(box(18mm, 9mm, 6mm), hx - 20mm, 4mm, -6.2mm), move(box(18mm, 3mm, 8mm), hx - 20mm, 10mm, -0.2mm)),
+                    fuse(move(cylinder(3.4mm, 12mm, z), hx - 15mm, 7mm, -9mm), move(cylinder(6mm, 6mm, z), hx - 15mm, 7mm, -4.2mm)));
+    let shank = move(cylinder(3mm, 1mm, z), hx - 15mm, 7mm, -6.2mm);
+    bolt(provide(track.strap, Seat { d: 3mm }, shank), provide(strap.track, Seat { d: 3mm }, shank), cap_screw(M3, 6));"#,
+        ),
+        ("ORDER", "track, carriage, plate, strap"),
+    ]);
+    assert!(order.is_ordered(), "{order:#?}");
     // A bare carriage, and a strap in the floor half under its block, bolted down in its way.
     let (order, _) = mounted(&[
         (

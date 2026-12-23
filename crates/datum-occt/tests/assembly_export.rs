@@ -132,9 +132,10 @@ fn two_writes_in_one_process_are_byte_identical() {
 }
 
 #[test]
-// Value: protects=located washers and their screws seat on material inside each annulus;
-// fails_when=a remote boss raises the seat or an oversized hole supports a washer;
-// why_new=the existing cover has a uniform top; seam=none; no_claim=bare bolt placement.
+// Value: protects=located washers, their screws and bare screws seat on material inside each
+// annulus; fails_when=a remote boss raises the seat (a screw floats beside it) or an oversized
+// hole supports a washer; why_new=the existing cover has a uniform top; seam=none;
+// no_claim=material over a head.
 fn located_washers_bear_on_the_cover_at_each_hole() {
     let src = include_str!("../../../examples/glued_assembly.datum")
         .replace("let body = cut(l2", "let flat = cut(l2")
@@ -152,12 +153,17 @@ fn located_washers_bear_on_the_cover_at_each_hole() {
     };
     let mut backend = OcctBackend::new();
     let plan = export(&src, &mut backend).unwrap();
-    // The boss is clear of the first washer and under the outer edge of the second.
-    for (name, bottom) in [
-        ("ISO 7089 M2", 14.),
-        ("ISO 4762 M2x6", 8.3),
-        ("ISO 7089 M2-2", 17.),
-        ("ISO 4762 M2x6-2", 11.3),
+    let bare = src.replace(", plain_washer(M2)", "");
+    let without = export(&bare, &mut backend).unwrap();
+    // The boss is clear of the first washer and under the outer edge of the second, and so for
+    // the heads.
+    for (plan, name, bottom) in [
+        (&plan, "ISO 7089 M2", 14.),
+        (&plan, "ISO 4762 M2x6", 8.3),
+        (&plan, "ISO 7089 M2-2", 17.),
+        (&plan, "ISO 4762 M2x6-2", 11.3),
+        (&without, "ISO 4762 M2x6", 8.),
+        (&without, "ISO 4762 M2x6-2", 11.),
     ] {
         let item = plan.items.iter().find(|item| item.name == name).unwrap();
         let bbox = backend.measure_bbox_tight(item.handle).unwrap();
