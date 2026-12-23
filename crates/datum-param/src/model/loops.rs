@@ -49,6 +49,15 @@ fn p2(ev: &mut ExprEval<'_>, p: P2) -> Result<(f64, f64), String> {
     Ok((num(ev, p.u)?, num(ev, p.v)?))
 }
 
+/// A closed chain as a [`Loop`].
+fn chained(points: Vec<OutlinePoint>) -> Loop {
+    if points.iter().all(|p| p.arc_through.is_none()) {
+        Loop::Poly(points.iter().map(|p| p.at).collect())
+    } else {
+        Loop::Outline(points)
+    }
+}
+
 /// The closed loops of profile sketch `s`, one per curve, in its plane's `(u, v)` coordinates.
 pub(crate) fn sketch_loops(ev: &mut ExprEval<'_>, s: &Sketch) -> Result<Vec<Loop>, String> {
     let mut out = Vec::with_capacity(s.curves.len());
@@ -104,11 +113,7 @@ pub(crate) fn sketch_loops(ev: &mut ExprEval<'_>, s: &Sketch) -> Result<Vec<Loop
                         "curve {i}: the outline does not close at this point (gap {gap} mm)"
                     ));
                 }
-                if pts.iter().all(|p| p.arc_through.is_none()) {
-                    Loop::Poly(pts.iter().map(|p| p.at).collect())
-                } else {
-                    Loop::Outline(pts)
-                }
+                chained(pts)
             }
             Curve::Chain { .. } | Curve::Spline { .. } | Curve::Helix { .. } => {
                 return Err(format!("curve {i} of the profile is open"));
@@ -122,19 +127,51 @@ pub(crate) fn sketch_loops(ev: &mut ExprEval<'_>, s: &Sketch) -> Result<Vec<Loop
     Ok(out)
 }
 
+/// The filled areas of every letter of `text`.
+fn letter_areas(text: &TextProfile) -> Result<Vec<Vec<Loop>>, String> {
+    let mut out = Vec::new();
+    for (i, letter) in text.letters.iter().enumerate() {
+        let shape = text
+            .shape_of(letter)
+            .ok_or_else(|| format!("letter {i} has no shape"))?;
+        for area in &shape.areas {
+            let loops = area.loops().map(|l| l.moved(letter.at).outline());
+            let loops: Option<Vec<_>> = loops.collect();
+            let loops = loops.ok_or_else(|| {
+                format!("letter {i} has a curve that is neither a line nor an arc")
+            })?;
+            out.push(loops.into_iter().map(chained).collect());
+        }
+    }
+    if out.is_empty() {
+        return Err("the sketch holds no letter".to_string());
+    }
+    Ok(out)
+}
+
+/// The filled areas of profile sketch `s` at the point of `ev`, each its outer loop and the holes
+/// in it.
+pub(crate) fn sketch_areas(ev: &mut ExprEval<'_>, s: &Sketch) -> Result<Vec<Vec<Loop>>, String> {
+    if let Some(text) = &s.letters {
+        return letter_areas(text);
+    }
+    let loops = sketch_loops(ev, s)?;
+    Ok(s.by_area(&loops).into_iter().map(<[_]>::to_vec).collect())
+}
+
 /// Whether the areas of a sketch of several are apart from each other or nested in holes at the
 /// point of `ev` ([`check_areas`]): a target makes other areas of loops that touch.
 pub(super) fn check_sketch_areas(ev: &mut ExprEval<'_>, s: &Sketch) -> Result<(), String> {
-    let loops = sketch_loops(ev, s)?;
-    let mut areas = Vec::with_capacity(s.area_starts.len() + 1);
-    for area in s.by_area(&loops) {
+    let mut areas = Vec::new();
+    for area in sketch_areas(ev, s)? {
         let outlines: Option<Vec<_>> = area.iter().map(Loop::outline).collect();
         areas.push(outlines.ok_or("a sketch of several areas holds no ellipse")?);
     }
     check_areas(&areas)
 }
 
-/// Every sketch of `model` whose areas touch or overlap at the point of `ev`.
+/// Every sketch of `model` whose areas touch or overlap at the point of `ev`. Letters are where
+/// they were when the model was validated.
 pub(crate) fn area_issues(model: &ParamModel, ev: &mut ExprEval<'_>) -> Vec<EvalIssue> {
     let mut out = Vec::new();
     for c in &model.components {

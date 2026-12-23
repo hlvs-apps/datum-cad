@@ -152,7 +152,8 @@ impl<'m> Check<'m> {
 
     fn profile(&mut self, comp: &Component, at: usize, id: FeatureId, site: &str) {
         if let Some(s) = self.sketch_of(comp, at, id, site) {
-            if s.curves.is_empty() || s.curves.iter().any(|c| !c.is_closed()) {
+            let open = s.curves.is_empty() || s.curves.iter().any(|c| !c.is_closed());
+            if open && s.letters.is_none() {
                 self.err(
                     site,
                     format!("sketch #{} is not a profile (closed curves only)", id.0),
@@ -165,6 +166,12 @@ impl<'m> Check<'m> {
     fn profile_of_one(&mut self, comp: &Component, at: usize, id: FeatureId, site: &str) {
         self.profile(comp, at, id, site);
         if let Some(FeatureKind::Sketch(s)) = comp.features.get(id.0).map(|f| &f.kind) {
+            if s.letters.is_some() {
+                self.err(
+                    site,
+                    format!("sketch #{} holds letters: only an extrude takes them", id.0),
+                );
+            }
             if !s.area_starts.is_empty() {
                 self.err(
                     site,
@@ -188,11 +195,16 @@ impl<'m> Check<'m> {
         } else if s.curves.iter().any(|c| !c.is_closed()) {
             self.err(site, "a sketch of several areas holds closed curves only");
         } else {
-            let point = self.model.default_point();
-            let mut ev = ExprEval::new(&self.model.arena, &point);
-            if let Err(e) = check_sketch_areas(&mut ev, s) {
-                self.err(site, e);
-            }
+            self.clear(s, site);
+        }
+    }
+
+    /// The areas of `s` are clear of each other at the defaults.
+    fn clear(&mut self, s: &Sketch, site: &str) {
+        let point = self.model.default_point();
+        let mut ev = ExprEval::new(&self.model.arena, &point);
+        if let Err(e) = check_sketch_areas(&mut ev, s) {
+            self.err(site, e);
         }
     }
 
@@ -212,6 +224,12 @@ impl<'m> Check<'m> {
     }
 
     fn curves(&mut self, comp: &Component, at: usize, s: &Sketch, site: &str) {
+        if s.letters.is_some() {
+            if !s.curves.is_empty() || matches!(s.plane, SketchPlane::PathStart { .. }) {
+                self.err(site, "a sketch of letters holds nothing else");
+            }
+            self.clear(s, site);
+        }
         if !s.area_starts.is_empty() {
             self.areas(s, site);
         }

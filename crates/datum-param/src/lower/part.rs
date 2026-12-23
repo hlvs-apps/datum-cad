@@ -16,7 +16,8 @@
 //!   `rounded_rect_profile` its exact lines and quarter arcs (datum's kernel builds the
 //!   same exact outline), a builder outline its exact lines and arcs, and `offset_profile` /
 //!   `fillet_profile` the exact outline the kernel's offset (round joins) / 2D fillet
-//!   makes, as expressions of the base's vertices;
+//!   makes, as expressions of the base's vertices; a `text_profile` in the technical lettering
+//!   its lines and arcs as they are at export, in one or more sketches of letters ([`letters`]);
 //! - **transforms** → `Move` / `Mirror` (a mirror off the origin planes is frozen);
 //! - **rounds and shell** → `Fillet` / `Chamfer` (all edges) or by EDGE / FACE KEYS from
 //!   the same §3 tag resolution datum uses, the key points expressions of the box;
@@ -27,9 +28,9 @@
 //!
 //! What has no exact parametric form is a FROZEN subtree (`W0910` names the parameters
 //! it ignores): gears, imports, `pocket_to_fit`, the insertion bevel / channel,
-//! `fillet_in` / `chamfer_in`, point-path, clothoid and helix sweeps, a joint's or printed
-//! thread's generated geometry, and every construct whose operand is a body group the
-//! target cannot treat as one body. Nothing is approximated silently.
+//! `fillet_in` / `chamfer_in`, a text in the letters of a font file, point-path, clothoid and
+//! helix sweeps, a joint's or printed thread's generated geometry, and every construct whose
+//! operand is a body group the target cannot treat as one body. Nothing is approximated silently.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -47,6 +48,8 @@ use datum_core::units::Quantity;
 
 use super::cx::{internal, shape_kind_name, LowerCx};
 use crate::model::*;
+
+mod letters;
 
 /// The most features one part may lower to; past it the part is one frozen body (a
 /// shared subtree is lowered once per use, so a deep DAG could otherwise explode).
@@ -414,6 +417,9 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             }
             ShapeKind::Extrude { profile, .. } => {
                 let height = self.s(id, F::Height)?;
+                if let Some(Profile::Text(text)) = design.profiles.get(profile.0) {
+                    return self.letters(id, *profile, text, height);
+                }
                 let curve = self.profile_curve(*profile, span)?;
                 let sk = self.sketch(id, " profile", SketchPlane::Base(BasePlane::XY), curve);
                 let b = self.new_body(id);
@@ -1692,9 +1698,8 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                     height: self.pf(pid, ProfileField::H)?,
                 })
             }
-            Profile::Text(_) => Err(Fail::Freeze(
-                "the letters of a text are not sketched yet".into(),
-            )),
+            // Only an extrude takes a text (E0545), and it has the letters lowered by itself.
+            Profile::Text(_) => Err(internal("a text where one outline is needed", span).into()),
             Profile::Spline { .. } => Err(Fail::Freeze(
                 "the target sketch vocabulary cannot represent this closed profile".into(),
             )),

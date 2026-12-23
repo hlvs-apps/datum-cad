@@ -39,10 +39,11 @@ pub use eval::{
     axis_unit, frame_transform, joint_motion, turn_within, EvalIssue, EvaluatedFeature,
     EvaluatedModel, GuardStatus,
 };
-pub(crate) use loops::{area_issues, sketch_loops, Loop};
+pub(crate) use loops::{area_issues, sketch_areas, sketch_loops, Loop};
 pub use validate::{ModelError, MAX_OCCURRENCES};
 
 pub use datum_core::param::{CmpOp, Cond, ExprArena, ExprId, Func, Node};
+pub use datum_core::text::TextProfile;
 pub use datum_core::units::{Dimension, Quantity};
 
 /// A model-space three-vector of expressions (a point in mm, or a direction whose
@@ -529,8 +530,9 @@ impl Curve {
 /// A sketch: curves on a plane. A PROFILE sketch holds only closed curves, in one or more
 /// filled AREAS: each area is its outer boundary followed by the holes in it, and areas are
 /// clear of each other or lie in a hole of one another. A PATH sketch holds exactly one open
-/// curve. `Debug` (which an export's identity hashes) leaves [`Self::area_starts`] out while it
-/// is empty: a sketch of one area keeps the identity it had before the field.
+/// curve. A sketch of LETTERS is a profile sketch without curves of its own. `Debug` (which an
+/// export's identity hashes) leaves [`Self::area_starts`] and [`Self::letters`] out while they are
+/// empty: a sketch without them keeps the identity it had before the fields.
 #[derive(Clone, PartialEq)]
 pub struct Sketch {
     pub plane: SketchPlane,
@@ -538,6 +540,10 @@ pub struct Sketch {
     /// Where in [`Self::curves`] each area after the first starts, ascending (its outer
     /// boundary). Empty: one area.
     pub area_starts: Vec<usize>,
+    /// Letters of a text instead of curves: every distinct shape once and where it stands, as
+    /// datum's own text has them. Lines and exact arcs, in numbers no parameter moves; every area
+    /// of every letter is one of the sketch's.
+    pub letters: Option<Box<TextProfile>>,
 }
 
 impl std::fmt::Debug for Sketch {
@@ -546,11 +552,15 @@ impl std::fmt::Debug for Sketch {
             plane,
             curves,
             area_starts,
+            letters,
         } = self;
         let mut d = f.debug_struct("Sketch");
         d.field("plane", plane).field("curves", curves);
         if !area_starts.is_empty() {
             d.field("area_starts", area_starts);
+        }
+        if let Some(letters) = letters {
+            d.field("letters", letters);
         }
         d.finish()
     }
@@ -563,6 +573,15 @@ impl Sketch {
             plane,
             curves,
             area_starts: Vec::new(),
+            letters: None,
+        }
+    }
+
+    /// A profile sketch of the letters of `text`.
+    pub fn of_letters(plane: SketchPlane, text: TextProfile) -> Sketch {
+        Sketch {
+            letters: Some(Box::new(text)),
+            ..Sketch::new(plane, Vec::new())
         }
     }
 

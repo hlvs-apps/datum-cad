@@ -3,6 +3,7 @@
 //! by the golden snapshots and the Fusion acceptance runs.
 #![allow(dead_code)]
 
+use datum_core::text::{LetterSource, PlacedLetter, Technical};
 use datum_param::model::*;
 
 pub fn mm(v: f64) -> Quantity {
@@ -930,35 +931,27 @@ fn outline(b: &mut ModelBuilder, steps: &[(Option<[f64; 2]>, [f64; 2])]) -> Curv
     Curve::Outline { start, segments }
 }
 
-/// `tests/acceptance/label_ii.datum`: `II` engraved the way datum builds a text: two bars with
-/// round ends (their shape fixed) extruded as one tool, moved to the middle of the plate and
-/// cut from it. The two areas lie apart.
-pub fn label_ii() -> ParamModel {
-    let (mut b, c, plate) = label_plate("label_ii", &[("depth", mm(0.6))]);
+/// The text of `sketch` extruded by `depth` as one tool, moved to `at` and cut from the plate.
+fn engrave(
+    b: &mut ModelBuilder,
+    c: ComponentId,
+    plate: BodyId,
+    sketch: FeatureId,
+    [x, y, z]: [&str; 3],
+) {
     let text = b.body(c, "text");
-    let bar = |b: &mut ModelBuilder, u: f64| {
-        let steps = [
-            (Some([u, -3.5]), [u + 0.5, -3.0]),
-            (None, [u + 0.5, 3.0]),
-            (Some([u, 3.5]), [u - 0.5, 3.0]),
-            (None, [u - 0.5, -3.0]),
-        ];
-        vec![outline(b, &steps)]
-    };
-    let areas = vec![bar(&mut b, -1.25), bar(&mut b, 1.25)];
-    let sk = b.sketch_areas(c, "text sketch", xy(), areas);
     let distance = b.e("depth").unwrap();
     b.feature(
         c,
         "text",
         FeatureKind::Extrude {
-            profile: sk,
+            profile: sketch,
             distance,
             direction: ExtentDirection::Positive,
             op: BodyOp::New(text),
         },
     );
-    let offset = b.v3("w / 2", "d / 2", "t - depth").unwrap();
+    let offset = b.v3(x, y, z).unwrap();
     b.feature(
         c,
         "place text",
@@ -977,6 +970,25 @@ pub fn label_ii() -> ParamModel {
             keep_tools: false,
         },
     );
+}
+
+/// `tests/acceptance/label_ii.datum`: `II` engraved the way datum builds a text: two bars with
+/// round ends (their shape fixed) extruded as one tool, moved to the middle of the plate and
+/// cut from it. The two areas lie apart.
+pub fn label_ii() -> ParamModel {
+    let (mut b, c, plate) = label_plate("label_ii", &[("depth", mm(0.6))]);
+    let bar = |b: &mut ModelBuilder, u: f64| {
+        let steps = [
+            (Some([u, -3.5]), [u + 0.5, -3.0]),
+            (None, [u + 0.5, 3.0]),
+            (Some([u, 3.5]), [u - 0.5, 3.0]),
+            (None, [u - 0.5, -3.0]),
+        ];
+        vec![outline(b, &steps)]
+    };
+    let areas = vec![bar(&mut b, -1.25), bar(&mut b, 1.25)];
+    let sk = b.sketch_areas(c, "text sketch", xy(), areas);
+    engrave(&mut b, c, plate, sk, ["w / 2", "d / 2", "t - depth"]);
     one(&mut b, c, "label_ii");
     b.finish().unwrap()
 }
@@ -1059,6 +1071,59 @@ pub fn label_at() -> ParamModel {
     b.finish().unwrap()
 }
 
+/// `text` in the technical lettering, `height` mm high, centred as `text_profile` centres a line.
+fn technical(text: &str, height: f64) -> TextProfile {
+    let source = Technical {
+        height,
+        stroke: height / 7.0,
+    };
+    let run = source.run(text).expect("letters");
+    let mut keys: Vec<u32> = Vec::new();
+    let (mut shapes, mut letters) = (Vec::new(), Vec::new());
+    for letter in run.letters {
+        let drawn = source.shape(letter.key);
+        if drawn.areas.is_empty() {
+            continue;
+        }
+        let shape = keys
+            .iter()
+            .position(|k| *k == letter.key)
+            .unwrap_or_else(|| {
+                keys.push(letter.key);
+                shapes.push(drawn);
+                keys.len() - 1
+            });
+        letters.push(PlacedLetter {
+            ch: letter.ch,
+            shape,
+            at: letter.at,
+        });
+    }
+    let content = text.to_string();
+    let mut out = TextProfile {
+        content,
+        shapes,
+        letters,
+    };
+    let ink = out.bounds().expect("ink");
+    for letter in &mut out.letters {
+        letter.at.0 -= (ink.min.0 + ink.max.0) / 2.0;
+        letter.at.1 -= height / 2.0;
+    }
+    out
+}
+
+/// `tests/acceptance/label_text.datum`: a text as the lowering makes it: a sketch of LETTERS, each
+/// shape once.
+pub fn label_text() -> ParamModel {
+    let (mut b, c, plate) = label_plate("label_text", &[("depth", mm(0.6))]);
+    let letters = Sketch::of_letters(xy(), technical("OTTO Ä8", 5.0));
+    let sk = b.feature(c, "text sketch", FeatureKind::Sketch(letters));
+    engrave(&mut b, c, plate, sk, ["20mm", "10mm", "t - depth"]);
+    one(&mut b, c, "label_text");
+    b.finish().unwrap()
+}
+
 /// Every golden case: (name, model, scope).
 pub fn cases() -> Vec<(&'static str, ParamModel, datum_param::target::Scope)> {
     use datum_param::target::Scope;
@@ -1082,6 +1147,7 @@ pub fn cases() -> Vec<(&'static str, ParamModel, datum_param::target::Scope)> {
         ("label_8", label_8(), Scope::Assembly),
         ("label_ae", label_ae(), Scope::Assembly),
         ("label_at", label_at(), Scope::Assembly),
+        ("label_text", label_text(), Scope::Assembly),
     ]
 }
 
@@ -1107,7 +1173,7 @@ pub fn changes(name: &str) -> Vec<(&'static str, Quantity)> {
         "derived" => vec![("w", mm(60.0))],
         "pegboard" => vec![("w", mm(80.0)), ("peg_h", mm(15.0))],
         "frozen_join" => vec![("plate_t", mm(6.0))],
-        "label_ii" | "label_8" | "label_ae" => {
+        "label_ii" | "label_8" | "label_ae" | "label_text" => {
             vec![("w", mm(50.0)), ("t", mm(4.0)), ("depth", mm(1.0))]
         }
         "label_at" => vec![("t", mm(4.0)), ("depth", mm(1.0)), ("ring", mm(17.0))],
