@@ -222,7 +222,7 @@ impl AccessibilityReport {
     /// a bolt goes in when it is its turn. One the order puts in is reachable, whatever comes
     /// later; one that is why there is no order is obstructed, by its own two parts too. An
     /// order that says nothing of a bolt leaves its verdict as it was. Returns a `W0369` for
-    /// each bolt a later part covers: it can be put in, but not loosened with that part on.
+    /// the bolts a later part covers: it can be put in, but not loosened with that part on.
     pub fn judge_in_order(
         &mut self,
         design: &Design,
@@ -234,7 +234,7 @@ impl AccessibilityReport {
             Some(name) => format!("`{name}` (part #{m})"),
             None => format!("part #{m}"),
         };
-        let mut covered: Vec<(String, usize, crate::span::Span, usize)> = Vec::new();
+        let mut covered: Vec<(String, usize, Vec<crate::span::Span>)> = Vec::new();
         for f in &mut self.fasteners {
             let screw = design
                 .standard_parts
@@ -274,11 +274,12 @@ impl AccessibilityReport {
                         .connectors
                         .get(f.connector)
                         .map_or(crate::span::Span::new(0, 0), |c| c.span);
-                    match covered.iter_mut().find(|(s, b, at, _)| {
-                        (s.as_str(), *b, *at) == (screw.as_str(), blocker, span)
-                    }) {
-                        Some((.., count)) => *count += 1,
-                        None => covered.push((screw.clone(), blocker, span, 1)),
+                    match covered
+                        .iter_mut()
+                        .find(|(s, b, _)| (s.as_str(), *b) == (screw.as_str(), blocker))
+                    {
+                        Some((.., spans)) => spans.push(span),
+                        None => covered.push((screw.clone(), blocker, vec![span])),
                     }
                     format!(
                         "a tool reaches the `{screw}` fastener head when it goes in; {} covers it \
@@ -294,20 +295,24 @@ impl AccessibilityReport {
         }
         covered
             .into_iter()
-            .map(|(screw, blocker, span, count)| {
-                let (bolts, them) = match count {
+            .map(|(screw, blocker, spans)| {
+                let (bolts, them) = match spans.len() {
                     1 => (format!("bolt `{screw}` is"), "it"),
                     n => (format!("{n} bolts `{screw}` are"), "them"),
                 };
                 let cover = part(blocker);
-                crate::diag::Diagnostic::warning(
+                let warning = crate::diag::Diagnostic::warning(
                     format!(
                         "the {bolts} covered by {cover}, which goes in later: you can put \
                          {them} in, but to loosen {them} you have to take {cover} off first"
                     ),
-                    span,
+                    spans[0],
                 )
-                .with_code("W0369")
+                .with_code("W0369");
+                spans.iter().skip(1).fold(warning, |w, &span| {
+                    let same = format!("covered by {cover} too");
+                    w.with_label(crate::diag::Label::new(span, same))
+                })
             })
             .collect()
     }

@@ -2339,9 +2339,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   as its own named solid (`ISO 4032 M8`, or `<part> nut` for a solid), collision-checks it against
   every member except its own part (the nut–part overlap is the intended thread engagement, like a
   screw in its hole; the panel's nut room must clear it), sweeps it with its panel in the motion
-  check (a carriage that passes the nut mid-stroke collides with the panel's body), and keeps it
-  out of the straight-line insertion sweep (it is threaded on from behind, as bolted fasteners are
-  tightened). A nut that
+  check (a carriage that passes the nut mid-stroke collides with the panel's body), and finds its
+  way in: onto the part's thread from behind, or, where only a side window leads to the nut room,
+  through that and up against the panel before the part comes in. No way in is no insertion order.
+  A nut that
   cannot be placed in the export is `E0507`. A standard nut is listed by `datum bom`.
 - **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
   the locator position.
@@ -2355,7 +2356,16 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   search looks for a path with turns: a part or a group fastened together, with up to two ranged
   pivots, slides or rails opened meanwhile and closed again (none in a design with springs). The
   mounting instructions list its poses; finding none leaves the verdict as it was (trapped:
-  exit `1`; not certified: exit `3`). A located bolt's tool-access check uses its mate axis.
+  exit `1`; not certified: exit `3`).
+- **Bolts and nuts in the order** — every bolt with its washer, and every panel nut, goes in as soon
+  as the parts it holds together are in, and later only where it would be in the way of another
+  part. It has a way of its own, along its axis or, once it is off its thread, sideways, past
+  everything that is in, its own two parts included: it needs its hole, deep enough for its length,
+  and a straight way for the tool over its head. From then on it is in the way of the parts that
+  come later. A bolt that can never go in is `OBSTRUCTED` (exit `1`); one that a later part covers is
+  accepted with a warning (`W0369`). The mounting instructions list the bolts with size and count:
+  "Put in 4 x ISO 4762 M4x12 and tighten". A bolt between un-located interfaces stands on the
+  stack's `+Z` axis; only its tool room and its head are checked, never its hole or other bolts.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
@@ -4701,7 +4711,8 @@ Subcommands (each accepts a `.datum` file or a module directory):
 - `datum assembly FILE [-o out.step]` — solve the EMITTED assembly (with several `emit`s: each
   emitted assembly in turn, under an `== assembly <name> ==` header; never a shape that is
   built but not emitted; `-o` with several is a usage error, exit `2`): instructions, no-loose-parts (DOF +
-  the `nest` retention proof), collision, fastener access, insertion order. With `-o` it also writes
+  the `nest` retention proof), collision, insertion order with every bolt and panel nut in it (a tool
+  has to reach a bolt when it goes in). With `-o` it also writes
   ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a
   separate named, coloured solid (product names from the `assembly(a, b, …)` bindings, nested as
   `br/a`; fallback `part-<i>`) plus every bolted fastener's norm envelope (`ISO 4762 M2x6`, `-2`, …)

@@ -339,7 +339,8 @@ impl<'a> Dismantling<'a> {
     /// in as soon as the parts it holds together are in, and later only where it would be in
     /// the way of a part. (Taken out later, it passes at least what it passed before: less is
     /// still there. What leaves before it now has to pass it.) Pieces that go in one after
-    /// the other keep the connectors' order where they do not mind each other. Called before
+    /// the other keep their own order ([`LocatedGeom::rank`]) where they do not mind each
+    /// other. Called before
     /// a maneuver moves `geom` on, and at the end.
     pub(super) fn settle(
         &mut self,
@@ -379,7 +380,7 @@ impl<'a> Dismantling<'a> {
                 taken.insert(to, moved);
             }
         }
-        // (Taken out in the reverse of the connectors' order.)
+        // (Taken out in the reverse of the order they go in.)
         for end in (self.since + 1..taken.len()).rev() {
             for i in self.since..end {
                 let [Taken::Hardware(a), Taken::Hardware(b)] = &taken[i..i + 2] else {
@@ -388,7 +389,7 @@ impl<'a> Dismantling<'a> {
                 let (Some(_), Some(k)) = (a.way, b.way) else {
                     continue;
                 };
-                if a.h < b.h
+                if geom.rank(a.h) < geom.rank(b.h)
                     && !(a.loose || b.loose)
                     && a.step.bench == b.step.bench
                     && judge.passes(geom, backend, (b.h, k), a.h)

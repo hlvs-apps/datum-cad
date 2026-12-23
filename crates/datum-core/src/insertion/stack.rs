@@ -180,6 +180,11 @@ impl Stack<'_> {
                 .map(|m| verdicts[i * n + m][0])
                 .fold(Status::Pass, worst)
         };
+        // The bolts in the reverse of the order they go in.
+        let all: Vec<_> = bolts.iter().map(|b| (b.kind, b.members)).collect();
+        let ranks = super::hardware::ranks(self.design, &all);
+        let mut backwards: Vec<usize> = (0..bolts.len()).collect();
+        backwards.sort_by_key(|&i| std::cmp::Reverse((ranks[i], i)));
         let mut present = vec![true; n];
         let mut fitted = vec![true; bolts.len()];
         let mut taken: Vec<Result<usize, usize>> = Vec::new(); // a member, or (`Err`) a bolt
@@ -225,8 +230,7 @@ impl Stack<'_> {
                 }
             }
             if let Some(m) = leaves {
-                // (Taken out in the reverse of the connectors' order.)
-                for i in (0..bolts.len()).rev() {
+                for &i in &backwards {
                     if fitted[i] && bolts[i].members.contains(&m) {
                         fitted[i] = false;
                         taken.push(Err(i));
@@ -237,8 +241,9 @@ impl Stack<'_> {
                 continue;
             }
             let free = in_the_way.or_else(|| {
-                (0..bolts.len())
-                    .rev()
+                backwards
+                    .iter()
+                    .copied()
                     .find(|&i| fitted[i] && tool(i, &present) == Status::Pass)
             });
             let Some(i) = free else {

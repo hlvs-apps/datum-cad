@@ -899,6 +899,25 @@ Exit `1`. (Without OCCT the proof is `INDETERMINATE` — exit `3`, never a pass.
 bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
 the pin / guide, or a member held independently of it (a cap fixed to the frame).
 
+#### W0369 — a bolt is covered by a part that goes in later (warning; `datum assembly`)
+`datum assembly` puts every bolt (with its washer) and every panel nut into the mounting order: it
+goes in as soon as the parts it holds together are in, and later only where it would be in the way
+of another part. Tool access counts at that moment. So a bolt under a cover is fine as long as it
+goes in before the cover: the design is accepted, exit `0`, and this warning names the bolts and the
+part that covers them in the finished machine. To loosen those bolts later, that part has to come
+off first.
+```
+warning[W0369]: the 2 bolts `M4x12` are covered by `cover` (part #2), which goes in later: you can
+put them in, but to loosen them you have to take `cover` (part #2) off first
+```
+**Fix:** nothing, when that is meant. To reach the bolts at any time, give the cover holes over
+their heads (at least as wide as the head + 2 mm for the tool), or move them out from under it.
+
+A bolt that can never go in is no warning: it is `OBSTRUCTED`, the order is `NO-ORDER`, and the
+command exits `1`. The report names the part in the way of the bolt or of its tool. That can be one
+of the two parts it holds: a roof over its head, a hole that is missing or too short for the shank.
+**Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
+straight way for the tool), or use a shorter bolt.
 #### E0367 — `robot-plan` on located connectors (genuinely fires)
 The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
 its part along its own mate axis, which the planner does not model yet. **Fix:** use
@@ -4610,7 +4629,7 @@ measured failure — not a false alarm.
   rejected or a name the registry refuses, **2** a usage error (`E0210`: no project file, an
   unknown name, `csv -o` onto its own sources).
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
-  obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
+  a bolt that can never go in / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
 - **`datum lookup FILE --at x,y,z`** — **0** something was found, **1** a rejected design or one that
   emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).

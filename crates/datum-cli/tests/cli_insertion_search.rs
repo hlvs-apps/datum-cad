@@ -474,3 +474,194 @@ fn a_64_link_chain_and_stair_assemble_within_a_generous_bound() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `datum assembly` on a hardware fixture, `edits` applied to its text: `(exit code, stdout,
+/// stderr)`.
+fn hardware(name: &str, edits: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/hardware")
+        .join(name);
+    let mut src = std::fs::read_to_string(fixture).expect("read the fixture");
+    for (from, to) in edits {
+        assert!(src.contains(from), "the fixture changed: `{from}`");
+        src = src.replace(from, to);
+    }
+    let path = dir.path().join(name);
+    std::fs::write(&path, src).expect("write the design");
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .env("DATUM_GATE_CACHE", "off")
+        .arg("assembly")
+        .arg(&path)
+        .output()
+        .expect("run datum");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The steps of the mounting instructions, each from its number on.
+fn steps(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .skip_while(|l| !l.starts_with("Mounting instructions"))
+        .skip(1)
+        .take_while(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+        .collect()
+}
+
+// Value: protects=bolts whose heads a later part covers go in before it: accepted, with one
+// warning that names bolt and cover; the head sits in its counterbore, so the cover lies flat;
+// fails_when=tool access is judged on the finished machine (exit 1), nobody is told that the
+// cover has to come off, or the head is stood on the plate's top face; why_new=the finished
+// machine decided; seam=none; no_claim=how the bolts are loosened.
+#[test]
+fn bolts_go_in_before_the_part_that_covers_them() {
+    let (code, out, err) = hardware("recessed_bolt_under_cover.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let steps = steps(&out);
+    assert_eq!(steps.len(), 4, "{steps:#?}");
+    assert!(
+        steps[2].starts_with("3. Put in 2 x ISO 4762 M4x12 and tighten"),
+        "{steps:#?}"
+    );
+    assert!(steps[3].contains("`cover`"), "{steps:#?}");
+    assert_eq!(err.matches("[W0369]").count(), 1, "{err}");
+    assert!(
+        err.contains("2 bolts `M4x12` are covered by `cover` (part #2)"),
+        "{err}"
+    );
+    assert!(
+        out.contains("2 fastener(s) reachable, 0 obstructed"),
+        "{out}"
+    );
+}
+
+// Value: protects=a bolt that can never be put in is rejected, naming what is in the way, also
+// when that is one of its own two parts; fails_when=the bolt's own parts are left out of its
+// way or its tool's (REACHABLE, exit 0); why_new=they were; seam=none; no_claim=a tool that
+// turns a corner.
+#[test]
+fn a_bolt_its_own_parts_keep_out_is_rejected() {
+    let cases = [
+        // The base's roof over the head; the clamped part's own flange, which has no hole.
+        ("bolt_under_roof.datum", "`a` (part #0)"),
+        ("roof_of_the_clamped.datum", "`bracket` (part #1)"),
+    ];
+    for (fixture, blocker) in cases {
+        let (code, out, err) = hardware(fixture, &[]);
+        assert_eq!(code, Some(1), "{fixture}: {out}\n{err}");
+        let said = format!("`ISO 4762 M3x12` cannot be put in: {blocker} is in ");
+        assert!(
+            out.contains(&format!("OBSTRUCTED: fastener at connector #0 — {said}")),
+            "{out}"
+        );
+        assert!(
+            out.contains("NO-ORDER: ") && !out.contains("ORDERED: a coll"),
+            "{out}"
+        );
+    }
+    // Room enough over the head, for bolt and tool: the same bolt goes in.
+    let roof = "move(box(20mm, 20mm, 3mm), -10mm, -10mm, 21mm)";
+    let high = "move(box(20mm, 20mm, 3mm), -10mm, -10mm, 61mm)";
+    let wall = "move(box(3mm, 20mm, 14mm), -10mm, -10mm, 9mm)";
+    let tall = "move(box(3mm, 20mm, 54mm), -10mm, -10mm, 9mm)";
+    let (code, out, err) = hardware("bolt_under_roof.datum", &[(roof, high), (wall, tall)]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    // It passes under the roof sideways, then goes down its hole.
+    assert!(
+        steps(&out)
+            .iter()
+            .any(|s| s.contains("Put in 1 x ISO 4762 M3x12 and tighten")
+                && s.contains(", then 13 mm down (−Z)")),
+        "{out}"
+    );
+}
+
+// Value: protects=a hole has to be there, and deep enough, for the bolt's shank;
+// fails_when=everything inside the shank's cylinder counts as its thread (a bolt run through
+// solid material passes); why_new=only the threads may overlap; seam=none; no_claim=a wrong
+// thread size.
+#[test]
+fn a_bolt_needs_its_hole() {
+    let core = "move(cylinder(3.3mm, 13mm, z), 20mm, 0mm, 2mm)";
+    for (what, hole) in [
+        (
+            "too short",
+            "move(cylinder(3.3mm, 5mm, z), 20mm, 0mm, 10mm)",
+        ),
+        (
+            "beside the bolt",
+            "move(cylinder(3.3mm, 13mm, z), 14mm, 0mm, 2mm)",
+        ),
+    ] {
+        let (code, out, err) = hardware("recessed_bolt_under_cover.datum", &[(core, hole)]);
+        assert_eq!(code, Some(1), "{what}: {out}\n{err}");
+        assert!(
+            out.contains("`ISO 4762 M4x12-2` cannot be put in: `base` (part #0) is in its way"),
+            "{what}: {out}"
+        );
+    }
+}
+
+// Value: protects=a bolt already in is in the way of the part that comes after it: here the part
+// goes in first and the bolt through its hole, and with that hole too narrow there is no order;
+// fails_when=a straight way in is swept past the parts alone (the slide goes through the bolt's
+// head, ORDERED); why_new=it was; seam=none; no_claim=which of two possible orders is chosen.
+#[test]
+fn a_part_does_not_slide_through_a_bolt_that_is_in() {
+    let (code, out, err) = hardware("bolt_in_the_way.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let at = |what: &str| {
+        steps(&out)
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    assert!(at("Place `plate`") < at("Bond `slide`"), "{out}");
+    assert!(at("Bond `slide`") < at("Put in 1 x ISO 4762 M3x8"), "{out}");
+    let narrow = ("emit clamp(access: 9.4mm);", "emit clamp(access: 4.0mm);");
+    let (code, out, err) = hardware("bolt_in_the_way.datum", &[narrow]);
+    assert_eq!(code, Some(1), "{out}\n{err}");
+    assert!(
+        out.contains("NO-ORDER: ") && out.contains("`slide` (part #2) is in the way of its tool"),
+        "{out}"
+    );
+}
+
+// Value: protects=the report on every hardware fixture is the same, byte for byte, under the
+// pruned search and the exhaustive reference; fails_when=they judge hardware differently;
+// why_new=the example comparison has few bolts; seam=`DATUM_INSERTION_EXHAUSTIVE`;
+// no_claim=run time.
+#[test]
+fn both_searches_report_the_same_on_hardware() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hardware");
+    let mut fixtures: Vec<PathBuf> = std::fs::read_dir(dir)
+        .expect("read the fixtures")
+        .map(|e| e.expect("an entry").path())
+        .collect();
+    fixtures.sort();
+    assert!(fixtures.len() >= 6, "{fixtures:?}");
+    std::thread::scope(|scope| {
+        for path in &fixtures {
+            scope.spawn(move || {
+                let run = |exhaustive: &str| {
+                    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+                        .env("DATUM_GATE_CACHE", "off")
+                        .env("DATUM_INSERTION_EXHAUSTIVE", exhaustive)
+                        .arg("assembly")
+                        .arg(path)
+                        .output()
+                        .expect("run datum");
+                    (
+                        out.status.code(),
+                        String::from_utf8_lossy(&out.stdout).into_owned(),
+                    )
+                };
+                assert_eq!(run("0"), run("1"), "{}", path.display());
+            });
+        }
+    });
+}

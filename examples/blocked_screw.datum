@@ -11,17 +11,17 @@
 // collision). The assembly is geometrically sound — but it cannot be FASTENED.
 //
 // The two screws joining `a` and `b` have their heads on the TOP face of `b`
-// (z = 12). The top plate `c` sits directly on that face (z = 12..18), squarely in
-// the path a hex key / socket must travel DOWN the screw axis to reach those heads.
-// The fastener/tool ACCESSIBILITY check sweeps a conservative tool-clearance
-// cylinder from each head face outward (+Z) and finds part `c` (#2) sitting in it:
-// the a–b screws are OBSTRUCTED. (The b–c screws' heads are on top of `c`, with
+// (z = 12). The top plate `c` belongs directly on that face (z = 12..18). With `c`
+// on, no hex key reaches those heads. With the screws in first, `c` does not go on:
+// its 8 mm bore does not pass their 13 mm heads. `datum assembly` puts the screws
+// into the mounting order like the parts and finds none: the a–b screws are
+// OBSTRUCTED by part `c` (#2). (The b–c screws' heads are on top of `c`, with
 // nothing above them, so those two ARE reachable.)
 //
 // This is the real engineering lesson the check encodes: an assembly can be fully
-// constrained and collision-free yet still IMPOSSIBLE to build, because once the
-// outer part is on you can no longer reach the inner fasteners. `datum assembly`
-// reports the OBSTRUCTED screws (naming the blocking part) and exits NONZERO.
+// constrained and collision-free yet still IMPOSSIBLE to build. With counterbores
+// for the heads in `b` it could be: the screws go in before `c`, and `datum assembly`
+// only warns that `c` covers them (`W0369`).
 //
 //   datum assembly examples/blocked_screw.datum
 //     # "OBSTRUCTED: ... blocked by part #2", exit 1

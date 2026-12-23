@@ -76,30 +76,22 @@ pub struct HardwareStep {
 }
 
 impl HardwareStep {
+    /// Whether `other` is the same bolt through the same two members, somewhere else.
+    pub fn same_as(&self, other: &HardwareStep, design: &Design) -> bool {
+        alike(
+            design,
+            (self.kind, self.members),
+            (other.kind, other.members),
+        )
+    }
+
     /// Whether `next`, the step right after this one, may be done together with it: the same
     /// hardware of the same two members, side by side all the way in. (Two bodies on one and
     /// the same motion keep the distance they have in place.)
     pub fn joins(&self, next: &HardwareStep, design: &Design) -> bool {
-        let part = |i: usize| {
-            design
-                .standard_parts
-                .get(i)
-                .map(|p| (p.kind, &p.designation))
-        };
-        let same_kind = match (self.kind, next.kind) {
-            (
-                HardwareKind::Bolt { screw, washer },
-                HardwareKind::Bolt {
-                    screw: other,
-                    washer: under,
-                },
-            ) => part(screw) == part(other) && washer.map(part) == under.map(part),
-            _ => false,
-        };
         let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + a.abs());
         let last = self.legs.len().saturating_sub(1);
-        same_kind
-            && self.members == next.members
+        self.same_as(next, design)
             && (self.after, self.bench, self.displaced) == (next.after, next.bench, next.displaced)
             && self.path.is_none()
             && next.path.is_none()
@@ -114,6 +106,36 @@ impl HardwareStep {
                     a.iter().zip(b).all(|(x, y)| same(*x, *y)) && (i == last || same(*la, *lb))
                 })
     }
+}
+
+/// Whether two pieces of hardware are the same bolts through the same two members.
+fn alike(
+    design: &Design,
+    (a, a_members): (HardwareKind, [usize; 2]),
+    (b, b_members): (HardwareKind, [usize; 2]),
+) -> bool {
+    let part = |i: usize| {
+        let p = design.standard_parts.get(i)?;
+        Some((p.kind, &p.designation))
+    };
+    let parts = |kind: HardwareKind| match kind {
+        HardwareKind::Bolt { screw, washer } => Some((part(screw), washer.map(part))),
+        HardwareKind::PanelNut => None,
+    };
+    a_members == b_members && parts(a).is_some() && parts(a) == parts(b)
+}
+
+/// Where each piece of hardware stands among the others when nothing decides their order: the
+/// connectors' order, the same bolts through the same two members together.
+pub(super) fn ranks(design: &Design, hardware: &[(HardwareKind, [usize; 2])]) -> Vec<usize> {
+    (0..hardware.len())
+        .map(|i| {
+            hardware[..i]
+                .iter()
+                .position(|h| alike(design, *h, hardware[i]))
+                .unwrap_or(i)
+        })
+        .collect()
 }
 
 /// Hardware that cannot go in: why there is no order ([`super::InsertionOrder::stuck_hardware`]).
@@ -234,6 +256,8 @@ pub(super) struct Item {
     pub(super) mounted: Vec<usize>,
     /// The members that cannot leave while it is in.
     holds: Vec<usize>,
+    /// Its place among the hardware ([`ranks`]).
+    pub(super) rank: usize,
     /// Its solid where the assembly was solved (a maneuver moves the search's own copy).
     pub(super) home: Handle,
     legacy: bool,
@@ -265,9 +289,11 @@ pub(super) fn items(
                 .flat_map(|h| h.pieces.iter().filter_map(|p| Some(p.solid?.1))),
         )
         .collect();
+    let all: Vec<_> = hardware.iter().map(|h| (h.kind, h.members)).collect();
     hardware
         .iter()
-        .map(|h| {
+        .zip(ranks(design, &all))
+        .map(|(h, rank)| {
             let mark = backend.arena_mark();
             let built = match h.kind {
                 HardwareKind::Bolt { .. } => bolt(design, graph, solved, h, handles, backend),
@@ -296,6 +322,7 @@ pub(super) fn items(
                     members: h.members,
                     mounted,
                     holds,
+                    rank,
                     home: solid.0,
                     legacy: !h.located,
                     threaded,
@@ -384,9 +411,9 @@ fn span(b: &BBox, d: [f64; 3]) -> [f64; 2] {
 /// How far (mm) past the end of its thread hardware travels before it turns aside.
 const OFF_THREAD_MM: f64 = 1.0;
 
-/// How far off its panel (mm) a nut is lowered before it goes sideways, as far as there is
-/// room: a nut that slides along the panel is the last choice.
-const NUT_DROPS_MM: [f64; 4] = [2.0, 1.0, 0.5, 0.0];
+/// How far off its panel (mm) a nut is lowered before it goes sideways, in the order tried: a
+/// little play above and below first, a nut that slides along the panel last.
+const NUT_DROPS_MM: [f64; 4] = [1.0, 0.5, 2.0, 0.0];
 
 fn bolt(
     design: &Design,
@@ -547,13 +574,19 @@ impl LocatedGeom<'_> {
         n..n + self.items.len()
     }
 
-    /// The `present` hardware of member `m`, the last connector first (so the mounting order
-    /// puts it in in connector order).
+    /// The `present` hardware of member `m`, the last one first ([`Self::rank`]), so that the
+    /// mounting order puts it in in its order.
     pub(super) fn fittings(&self, m: usize, present: &[bool]) -> Vec<usize> {
-        self.hardware()
-            .rev()
+        let mut out: Vec<usize> = self
+            .hardware()
             .filter(|&h| present[h] && self.item(h).is_some_and(|i| i.mounted.contains(&m)))
-            .collect()
+            .collect();
+        out.sort_by_key(|&h| std::cmp::Reverse(self.rank(h)));
+        out
+    }
+
+    pub(super) fn rank(&self, h: usize) -> (usize, usize) {
+        (self.item(h).map_or(h, |i| i.rank), h)
     }
 
     /// Whether the `present` hardware holds member `m` where it is.

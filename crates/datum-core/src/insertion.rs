@@ -103,6 +103,17 @@
 //! ([`InsertionOrder::rigid_paths`]). It can only turn a trapped part into an ordered one.
 //! Finding no path proves nothing new, so the verdict stays what the straight search said.
 //!
+//! ## Bolts, washers and panel nuts
+//!
+//! Hardware goes in like a part ([`hardware`]): somewhere in the order, along a way of its own
+//! past what is in by then, reached by its tool there and then, and from then on it is in the
+//! way of what comes later. Taking the assembly apart, a part waits for the hardware that holds
+//! it, and hardware that is all that keeps a part in comes out before it. In the mounting order
+//! each piece goes in as soon as the parts it holds together are in, and later only where it
+//! would be in the way ([`InsertionOrder::hardware`]). Hardware that can never go in is why
+//! there is no order ([`InsertionOrder::stuck_hardware`]); hardware that could not be placed or
+//! measured leaves the order INDETERMINATE.
+//!
 //! ## Determinism
 //!
 //! The ground is placed first; at each step the not-yet-placed parts are scanned in
@@ -11983,6 +11994,142 @@ mod tests {
         solve_order(&d, &g, &s, backend)
     }
 
+    // ---- the hardware ------------------------------------------------------
+
+    /// Everything is measured and apart but for the bolt: its shank (a cylinder of its nominal
+    /// diameter and length) cannot be built, or its tool room cannot.
+    struct NoBolt {
+        inner: FakeBackend,
+        fails: fn(f64, f64) -> bool,
+    }
+    impl GeometryBackend for NoBolt {
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            if (self.fails)(d, h) {
+                return Err(GeometryError::new("no such cylinder"));
+            }
+            self.inner.cylinder(d, h)
+        }
+        fn cone(&mut self, base: f64, top: f64, h: f64) -> GeometryResult<Handle> {
+            self.inner.cone(base, top, h)
+        }
+        fn box3(&mut self, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.box3(dx, dy, dz)
+        }
+        fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.cut(a, b)
+        }
+        fn fuse(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.fuse(a, b)
+        }
+        fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
+            self.inner.translate(h, dx, dy, dz)
+        }
+        fn rotate(
+            &mut self,
+            h: Handle,
+            ax: f64,
+            ay: f64,
+            az: f64,
+            angle: f64,
+        ) -> GeometryResult<Handle> {
+            self.inner.rotate(h, ax, ay, az, angle)
+        }
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            self.inner.compound(parts)
+        }
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.distance(a, b)
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            self.inner.common_volume(a, b)
+        }
+        fn measure_bbox(&mut self, _h: Handle) -> GeometryResult<BBox> {
+            Ok(BBox {
+                min: [0.0; 3],
+                max: [1.0; 3],
+            })
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            self.inner.volume(h)
+        }
+        fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
+            self.inner.bounding_extent(h, dx, dy, dz)
+        }
+        fn write_step(&mut self, h: Handle, p: &std::path::Path) -> GeometryResult<()> {
+            self.inner.write_step(h, p)
+        }
+        fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
+            self.inner.write_stl(h, p, d)
+        }
+    }
+
+    // Value: protects=a bolt nobody could build or measure is INDETERMINATE and named, never an
+    // order that leaves it out; fails_when=an unmeasured item is dropped and the parts' order is
+    // reported ORDERED; why_new=the bolts are items of the order now; seam=a backend that
+    // builds everything but the bolt; no_claim=a real kernel's failures.
+    #[test]
+    fn unmeasured_hardware_is_indeterminate_never_a_pass() {
+        const LOCATED: &str = r#"
+            struct Hole { d: Length }
+            fn main() { emit clamped(); }
+            fn clamped() -> Part {
+                let z: Axis = datum_z();
+                let base = cylinder(40.0mm, 6.0mm, z);
+                let lid = move(cylinder(40.0mm, 6.0mm, z), 0mm, 0mm, 6mm);
+                let spot = move(cylinder(2.0mm, 1.0mm, z), 0mm, 0mm, 6mm);
+                bolt(provide(base.h, Hole { d: 4mm }, spot), provide(lid.h, Hole { d: 4mm }, spot), cap_screw(M4, 10));
+                return assembly(base, lid);
+            }
+        "#;
+        let nothing = |_: f64, _: f64| false;
+        let shank = |d: f64, h: f64| (d, h) == (4.0, 10.0);
+        let wide = |d: f64, _: f64| d == 9.0;
+        let run = |src: &str, fails: fn(f64, f64) -> bool| {
+            order(
+                src,
+                &mut NoBolt {
+                    inner: FakeBackend::with_common_volume(0.0),
+                    fails,
+                },
+            )
+        };
+        let clear = run(LOCATED, nothing);
+        assert_eq!(clear.outcome, OrderOutcome::Ordered, "{}", clear.detail);
+        assert_eq!(clear.hardware.len(), 1, "{clear:?}");
+        assert_eq!(
+            (clear.hardware[0].after, clear.hardware[0].members),
+            (2, [0, 1])
+        );
+        for fails in [shank as fn(f64, f64) -> bool, wide] {
+            let report = run(LOCATED, fails);
+            assert_eq!(
+                report.outcome,
+                OrderOutcome::Indeterminate,
+                "{}",
+                report.detail
+            );
+            assert!(
+                report.detail.contains("`ISO 4762 M4x10`"),
+                "{}",
+                report.detail
+            );
+            assert!(report.hardware.is_empty(), "{report:?}");
+        }
+        // Without a position the bolt is judged by its tool room and its head alone.
+        let tool = |d: f64, _: f64| d == 15.0;
+        let clear = run(BOLTED, nothing);
+        assert_eq!(clear.outcome, OrderOutcome::Ordered, "{}", clear.detail);
+        assert_eq!(clear.hardware.len(), 2, "{clear:?}");
+        let report = run(BOLTED, tool);
+        assert_eq!(
+            report.outcome,
+            OrderOutcome::Indeterminate,
+            "{}",
+            report.detail
+        );
+        assert_eq!(report.stuck_hardware.len(), 2, "{report:?}");
+    }
+
     // ---- a simple stack has a valid order ---------------------------------
 
     #[test]
@@ -13435,6 +13582,7 @@ mod tests {
         LocatedGeom {
             design,
             graph,
+            items: Vec::new(),
             sboxes: boxes.iter().map(trusted_box).collect(),
             handles,
             boxes,

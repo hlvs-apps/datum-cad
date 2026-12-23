@@ -356,27 +356,57 @@ impl RigidAssembly<'_, '_> {
         let geom = self.geom;
         let mut present: Vec<_> = (0..self.present.len()).map(|m| unit.contains(&m)).collect();
         let mut bench = Vec::new();
-        for _ in 1..group.len() {
-            let mut leaving = group.iter().copied().filter(|&m| present[m] && m != base);
-            let (m, first) = leaving.find_map(|m| {
-                let out = geom.leave(m, &present, &mut |x, state| match self
-                    .bench_withdrawal(backend, x, state)
-                {
-                    Some(_) => Status::Pass,
-                    None => Status::Fail,
-                });
-                (out.status == Status::Pass).then_some((m, out.first))
-            })?;
-            for h in first {
-                let way = self.bench_withdrawal(backend, h, &present)?;
-                present[h] = false;
-                bench.push(Bench::Hardware(h, way));
+        while group.iter().any(|&m| present[m] && m != base) {
+            if let Some((first, m)) = self.bench_member(backend, group, base, &present) {
+                for x in first.into_iter().chain([m]) {
+                    let way = self.bench_withdrawal(backend, x, &present)?;
+                    present[x] = false;
+                    bench.push(if x == m {
+                        Bench::Member(x, way)
+                    } else {
+                        Bench::Hardware(x, way)
+                    });
+                }
+                continue;
             }
-            let way = self.bench_withdrawal(backend, m, &present)?;
-            present[m] = false;
-            bench.push(Bench::Member(m, way));
+            // Hardware in the way of a part comes off before it: the piece that lets one
+            // leave, else any that can.
+            let mut free = Vec::new();
+            for h in geom.hardware().filter(|&h| present[h]) {
+                if let Some(way) = self.bench_withdrawal(backend, h, &present) {
+                    free.push((h, way));
+                }
+            }
+            let helps = free.iter().copied().find(|&(h, _)| {
+                let mut without = present.clone();
+                without[h] = false;
+                self.bench_member(backend, group, base, &without).is_some()
+            });
+            let (h, way) = helps.or(free.first().copied())?;
+            present[h] = false;
+            bench.push(Bench::Hardware(h, way));
         }
         Some(bench)
+    }
+
+    /// The first member that can leave the bench, and its hardware, which leaves before it.
+    fn bench_member(
+        &self,
+        backend: &mut impl GeometryBackend,
+        group: &[usize],
+        base: usize,
+        present: &[bool],
+    ) -> Option<(Vec<usize>, usize)> {
+        let mut leaving = group.iter().copied().filter(|&m| present[m] && m != base);
+        leaving.find_map(|m| {
+            let out = self.geom.leave(m, present, &mut |x, state| match self
+                .bench_withdrawal(backend, x, state)
+            {
+                Some(_) => Status::Pass,
+                None => Status::Fail,
+            });
+            (out.status == Status::Pass).then_some((out.first, m))
+        })
     }
 
     /// The first straight way `m` leaves the others of its group on the bench: clear on the

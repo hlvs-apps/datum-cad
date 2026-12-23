@@ -371,7 +371,7 @@ pub fn instructions(
         };
         (text, release)
     };
-    let fastening = fastenings(design, graph, order, &position, &name);
+    let fastening = fastenings(design, graph, solved, order, &position, &name);
     // The first line of the hardware of connector `c`, when it goes in on its own.
     let fastened = |c: usize| fastening.iter().find(|f| f.connectors.contains(&c));
     // How a member goes to a placed one: `action`, but for what its hardware's own line says.
@@ -379,15 +379,14 @@ pub fn instructions(
         let kind = design.connectors.get(c).map(|k| k.kind);
         match (fastened(c), kind) {
             (Some(f), Some(ConnectorKind::PanelMount)) => {
-                let through = match graph.edges.iter().find(|e| e.connector == c) {
-                    Some(e) if e.a == m => format!("Put `{}` over `{}`", name(m), name(o)),
-                    _ => format!("Mount `{}` through `{}`", name(m), name(o)),
-                };
-                if f.before_its_part {
-                    format!("{through}, into its nut, and tighten it")
+                let text = action(design, graph, c, m, o, &name);
+                let own_nut = " and tighten its panel nut from behind";
+                let nut = if f.before_its_part {
+                    ", into its nut, and tighten it"
                 } else {
-                    through
-                }
+                    ""
+                };
+                text.replace(own_nut, nut)
             }
             (Some(_), Some(_)) => format!("Place `{}` on `{}`", name(m), name(o)),
             _ => action(design, graph, c, m, o, &name),
@@ -1141,6 +1140,7 @@ impl Fastening {
 fn fastenings(
     design: &Design,
     graph: &AssemblyGraph,
+    solved: &SolveResult,
     order: &InsertionOrder,
     position: &[Option<usize>],
     name: &impl Fn(usize) -> String,
@@ -1203,6 +1203,29 @@ fn fastenings(
                     );
                     if step.path.is_none() {
                         text.push_str(&format!(" and {go} in {way}"));
+                    }
+                    // The same bolts in several steps: which ones these are.
+                    let all = order.hardware.iter().filter(|h| h.same_as(step, design));
+                    if all.count() > n {
+                        let places: Vec<String> = together
+                            .iter()
+                            .filter_map(|h| {
+                                let c = design.connectors.get(h.connector)?;
+                                let [x, y, z] = crate::assembly::world_interface_frame(
+                                    design,
+                                    graph,
+                                    solved,
+                                    c.a,
+                                    h.members[0],
+                                )?
+                                .trans
+                                .map(fmt);
+                                Some(format!("({x}, {y}, {z}) mm"))
+                            })
+                            .collect();
+                        if !places.is_empty() {
+                            text.push_str(&format!(", at {}", and_list(&places)));
+                        }
                     }
                     text.push('.');
                     let slid = graph.edges.iter().any(|e| {
@@ -1498,7 +1521,12 @@ fn action(
             }
         }
         ConnectorKind::PanelMount => {
-            format!("Mount `{who}` through `{onto}` and tighten its panel nut from behind")
+            let through = if m_is_second {
+                format!("Mount `{who}` through `{onto}`")
+            } else {
+                format!("Put `{who}` over `{onto}`")
+            };
+            format!("{through} and tighten its panel nut from behind")
         }
         ConnectorKind::Bolted { .. } => format!("Bolt `{who}` to `{onto}`"),
         ConnectorKind::BoltedWithWasher { .. } => {

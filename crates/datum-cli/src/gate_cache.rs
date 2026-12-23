@@ -1525,9 +1525,74 @@ mod tests {
                             track: 0,
                             entry: 0.0,
                             seat: tight,
+                            clear: tight,
                             samples: 400,
                         },
                     )]),
+                    hardware: vec![
+                        datum_core::insertion::HardwareStep {
+                            connector: 5,
+                            kind: datum_core::insertion::HardwareKind::Bolt {
+                                screw: 3,
+                                washer: Some(4),
+                            },
+                            members: [0, 2],
+                            after: 2,
+                            bench: true,
+                            displaced: 1,
+                            legs: vec![([0.0, tight, -0.0], tight), ([1.0, 0.0, 0.0], f64::NAN)],
+                            path: Some(datum_core::insertion::RigidPath {
+                                pivot: [tight, 0.0, 1.0],
+                                threaded_lead: true,
+                                joints: Vec::new(),
+                                poses: vec![datum_core::insertion::RigidWaypoint {
+                                    offset: [0.0, tight, 0.0],
+                                    rotation: [-0.0, 0.0, tight],
+                                    joints: [0.0, 0.0],
+                                }],
+                            }),
+                        },
+                        datum_core::insertion::HardwareStep {
+                            connector: 6,
+                            kind: datum_core::insertion::HardwareKind::PanelNut,
+                            members: [2, 1],
+                            after: 3,
+                            bench: false,
+                            displaced: 0,
+                            legs: vec![([0.0, 0.0, -1.0], 2.0)],
+                            path: None,
+                        },
+                    ],
+                    stuck_hardware: vec![datum_core::insertion::StuckHardware {
+                        connector: 7,
+                        kind: datum_core::insertion::HardwareKind::Bolt {
+                            screw: 1,
+                            washer: None,
+                        },
+                        blocker: Some(2),
+                        why: "in the way".into(),
+                    }],
+                    chain_ways: vec![
+                        datum_core::ride_assembly::ChainWay {
+                            ride: 0,
+                            into: datum_core::ride_assembly::ChainInto::Lowered(vec![
+                                datum_core::ride_assembly::LinkWay {
+                                    members: vec![1, 4],
+                                    out: [0.0, tight, 1.0],
+                                    travel: tight,
+                                },
+                            ]),
+                        },
+                        datum_core::ride_assembly::ChainWay {
+                            ride: 1,
+                            into: datum_core::ride_assembly::ChainInto::Threaded {
+                                entry: tight,
+                                out: Some([-0.0, 1.0, tight]),
+                                travel: 0.1 + 0.2,
+                                window: (tight, -tight),
+                            },
+                        },
+                    ],
                     rigid_paths: std::collections::BTreeMap::from([(
                         1,
                         datum_core::insertion::RigidPath {
@@ -1617,6 +1682,37 @@ mod tests {
             back.kernel[0].intact.margin.map(f64::to_bits),
             Some((0.1f64 + 0.2).to_bits())
         );
+    }
+
+    // Value: protects=an entry written before the order knew its hardware is not read as an
+    // order without hardware; fails_when=the format number stays or is not looked at;
+    // why_new=the stored order has new fields, and an old entry has none of them; seam=the
+    // entry's own `format` field rewritten; no_claim=a migration of old entries.
+    #[test]
+    fn an_entry_of_the_format_before_the_hardware_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = GateCache {
+            dir: dir.path().to_path_buf(),
+            max_bytes: DEFAULT_CACHE_MAX_BYTES,
+        };
+        let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        let key = cache_key(&d, &[], "7.9.1");
+        let verdict = Verdict {
+            kernel: Vec::new(),
+            orders: vec![(0, datum_core::insertion::InsertionOrder::default())],
+        };
+        cache.store(&key, &verdict).unwrap();
+        assert!(cache.load(&key).is_some());
+        let path = cache.path(&key);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let old = text.replacen(
+            &format!("\"format\":{CACHE_FORMAT_VERSION}"),
+            "\"format\":6",
+            1,
+        );
+        assert_ne!(text, old, "the entry names its format");
+        std::fs::write(&path, old).unwrap();
+        assert!(cache.load(&key).is_none());
     }
 
     /// A ride's motion verdict has its own key (never a joint verdict's) and round-trips
