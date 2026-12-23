@@ -17,7 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     calm computer, with 2 GB of memory. Along 2,078 lines through it, the result was off by 1e-12 mm.
   - It has no clearance: add the play in the slicer.
   - A travel that leaves a gap of the part open is refused with the travel that closes it (`E0967`), and so
-    is a sweep that does not come out as a valid solid. That happens with large scans in some directions.
+    is a sweep that does not come out as a valid solid. That happens with a large scan when the move runs
+    nearly along one of its flat sides.
 
 ## [0.40.0.1] - 2026-12-23
 

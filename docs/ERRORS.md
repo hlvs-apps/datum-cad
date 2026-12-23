@@ -3036,8 +3036,8 @@ the move; it must travel at least that far`): then the space it passes through h
 `swept_volume` does not build. **Fix:** let it travel at least as far as the message says; for a cavity a
 part goes into from outside, the depth of the cavity is more than enough. Or the part is not a closed solid
 (an STL import, an open shell). Or no valid solid came out, however close points were taken as one: this
-happens with scans of many thousand faces in some directions. datum refuses then instead of returning a
-shape that is not right. **Fix:** another direction, a degree or two off.
+happens with a scan of many thousand faces whose flat side the move runs nearly along. datum refuses then
+instead of returning a shape that is not right. **Fix:** a direction further off that side.
 
 ### Parameter descriptions — `E0960`, `W0960`–`W0962` (`///` doc comments, LANGUAGE.md §1.1, docs/targets/FUSION.md §3.4)
 

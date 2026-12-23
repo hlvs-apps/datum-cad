@@ -2,16 +2,17 @@
 // (Last step of sweep_volume.cpp, which describes the whole.)
 #pragma once
 
-#include <BRepLib_CheckCurveOnSurface.hxx>
-
 #include "src/sweep_fit.h"
+
+// After the shape types: this header does not include them itself.
+#include <BRepLib_CheckCurveOnSurface.hxx>
 
 namespace datum_occt::sweep {
 
 struct Sweeper : Fitter {
   std::vector<std::vector<int>> loops[2];
   std::vector<int> loopreg[2];  // half chains: 2c forward, 2c+1 backward
-  void dropPoints() {
+  int dropPoints() {
     int n = 0;
     for (size_t i = 0; i < chains_.size(); i++)
       if (!dead_[i]) {
@@ -42,6 +43,7 @@ struct Sweeper : Fitter {
           n++;
         }
       }
+    return n;
   }
   void traceLoops() {
     for (int s = 0; s < 2; s++) {
@@ -604,31 +606,35 @@ struct Sweeper : Fitter {
     makeChains();
     splitJunctions();
     placeNodes();
-    dropPoints();
-    moveToNodes();
-    alignParams();
-    geometryLive();
-    if (const auto w = joinEnds(); !w.empty()) {
-      geometry(&w);
-      dropFlat(w);
+    // Ends that move to a common point can leave nothing of a short stretch between two of them.
+    for (int k = 0; k < 6 && dropPoints(); k++) {
+      moveToNodes();
+      alignParams();
     }
+    geometryLive();
+    if (const auto w = joinEnds(); !w.empty()) computeAnew(w);
     for (int k = 0; k < 3; k++) {
       const auto w = divideCrossed();
       if (w.empty()) break;
-      geometry(&w);
-      dropFlat(w);
+      computeAnew(w);
     }
-    for (int k = 0; k < 6 && dropTiny(); k++) {
-      auto w = moveToNodes();
-      for (size_t i = 0; i < chains_.size(); i++)
-        if (w[i]) chains_[i].flat = false;
-      geometry(&w);
-      dropFlat(w);
-    }
+    for (int k = 0; k < 6 && dropTiny(); k++) computeAnew(moveToNodes());
     traceLoops();
     makeVertices();
     makeFaces();
     return result;
+  }
+  // The curves of the chains that `which` names, after their ends moved. What has no length left is
+  // dropped first: no curve goes through a single point.
+  void computeAnew(std::vector<char> which) {
+    for (int k = 0; k < 6 && dropPoints(); k++) {
+      const auto moved = moveToNodes();
+      for (size_t i = 0; i < which.size(); i++) which[i] |= moved[i];
+    }
+    for (size_t i = 0; i < chains_.size(); i++)
+      if (which[i]) chains_[i].flat = false;
+    geometry(&which);
+    dropFlat(which);
   }
   // Where a face passes through an edge of the solid by less than the edge is exact, the borders of
   // the wall between them cross. Divide the wall there: one part has no height, the other is a
@@ -642,6 +648,9 @@ struct Sweeper : Fitter {
       if (dead_[i] || chains_[i].kind != 1 || chains_[i].flat || std::isnan(t)) continue;
       const double most = chains_[i].tb - chains_[i].ta;
       if (t < chains_[i].ta + 1e-6 * most || t > chains_[i].tb - 1e-6 * most) continue;
+      const Vec2 from = curveXy(chains_[i].curve, chains_[i].ta),
+                 to = curveXy(chains_[i].curve, chains_[i].tb);
+      if (std::hypot(to[0] - from[0], to[1] - from[1]) < options_.small) continue;
       const int m = chains_[i].s, v = (int)map_.points.size(), j = (int)chains_.size();
       const Vec2 xy = curveXy(chains_[i].curve, t);
       map_.points.push_back(xy);

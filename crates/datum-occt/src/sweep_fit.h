@@ -539,20 +539,17 @@ struct Fitter : ChainBuilder {
     }
     w.kind = 2;
     Handle(Geom_BSplineCurve) bc = Handle(Geom_BSplineCurve)::DownCast(k.c);
-    if (!bc.IsNull() && c.tb - c.ta < 1e-7) bc.Nullify();  // too short a range to trim
     if (!bc.IsNull()) {
-      bc = GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(bc, c.ta, c.tb));
-      if (std::abs(bc->FirstParameter() - c.ta) + std::abs(bc->LastParameter() - c.tb) >
-          1e-9 * (c.tb - c.ta))
+      try {
+        bc = GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(bc, c.ta, c.tb));
+        if (std::abs(bc->FirstParameter() - c.ta) + std::abs(bc->LastParameter() - c.tb) >
+            1e-9 * (c.tb - c.ta))
+          bc.Nullify();
+      } catch (const Standard_Failure&) {  // the kernel does not trim to a range this short
         bc.Nullify();
+      }
     }
     if (bc.IsNull()) {
-      Evaluator e = [&](double t, const Sample*, Sample& r) {
-        r.t = t;
-        Vec2 p = curveXy(c.curve, t);
-        r.P = gp_Pnt(p[0], p[1], 0);
-        return true;
-      };
       bc = basis(c);
     }
     int n = bc->NbPoles();
@@ -606,7 +603,8 @@ struct Fitter : ChainBuilder {
             gp_Pnt b = r->Value(t);
             e = std::max(e, std::hypot(a[0] - b.X(), a[1] - b.Y()));
           }
-          if (e > options_.fit * .2) {
+          // Not without end at a kink: the kernel needs its knots apart.
+          if (e > options_.fit * .2 && p[i + 1] - p[i] > 1e-7 * std::max(1., std::abs(p[i]))) {
             x.push_back((p[i] + p[i + 1]) / 2);
             more = true;
           }
