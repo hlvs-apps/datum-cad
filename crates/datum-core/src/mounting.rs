@@ -783,6 +783,11 @@ pub fn instructions(
                 name(y)
             )
         });
+        // (for a steel coil held together with the closing member's other springs)
+        let shared = hold
+            .as_ref()
+            .map(|hold| format!(" {hold}."))
+            .unwrap_or_default();
         let general = match spring.action {
             MountAction::CompressCoil => None,
             MountAction::FlexLeaf => {
@@ -863,9 +868,12 @@ pub fn instructions(
         }
         let [x, y, z] = spring.seat_origin.map(fmt);
         indexed.push((at, 0, None, format!(
-            "Seat the relaxed spring #{} on `{}` at ({x}, {y}, {z}) mm, moving {}. Hold it on the seat until `{}` makes contact.",
+            "Seat the relaxed spring #{} on `{}` at ({x}, {y}, {z}) mm, moving {}. Hold it on the seat until `{}` makes contact.{shared}",
             spring.site, name(spring.seat), direction_words(spring.approach), name(spring.closer)
         )));
+        if held.is_some() {
+            continue;
+        }
         if let Some(travel) = spring.release_at_stop {
             indexed.push((order.order.len(), 2, None, format!(
                 "After the fixed joints have cured, release the preload hold on spring #{} onto the verified rail end stop ({} mm opening travel).",
@@ -1621,6 +1629,25 @@ fn main() {
                     "{text}"
                 );
             }
+        }
+        // A steel coil beside a coil that waits. (The search certifies no such mounting today; the
+        // lines must be right without that.)
+        let steel = MountAction::CompressCoil;
+        for springs in [[steel, coil], [coil, steel]] {
+            let waits = springs.iter().position(|&s| s == coil).unwrap();
+            let steps = [step((springs[0], None), 0), step((springs[1], None), 1)];
+            let text = text(&steps, &[(waits, 2)]);
+            assert_eq!(
+                text.matches("HOLD `lid` there until `clamp` is in (step ")
+                    .count(),
+                2,
+                "{text}"
+            );
+            assert_eq!(text.matches("elease the").count(), 1, "{text}");
+            assert!(
+                text.contains("Release the hold on `lid`: with `clamp` in, "),
+                "{text}"
+            );
         }
         // A leaf alone on its closing member keeps its own words.
         let text = text(&[step((leaf, Some(0.5)), 0)], &[]);
