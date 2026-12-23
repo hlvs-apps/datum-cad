@@ -1,7 +1,6 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/shim.cpp`, `src/boolean.cpp`, `src/measure.cpp`, `src/rays.cpp`,
-//! `src/viewer_*.cpp`) together with the cxx bridges
+//! Compiles the C++ shim (`src/shim.cpp` and the other `src/*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
@@ -204,6 +203,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/lib.rs",
     "src/measure.cpp",
     "src/measure.h",
+    "src/moved.cpp",
+    "src/moved.h",
     "src/overlap.cpp",
     "src/overlap.h",
     "src/rays.cpp",
@@ -250,6 +251,7 @@ fn main() {
         .file("src/shim.cpp")
         .file("src/boolean.cpp")
         .file("src/measure.cpp")
+        .file("src/moved.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
         .file("src/viewer_closest.cpp")

@@ -9,6 +9,7 @@
 #include "src/shim.h"
 
 #include "src/boolean.h"
+#include "src/moved.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -2927,19 +2928,20 @@ std::size_t OcctCtx::mirror(std::size_t h, double nx, double ny, double nz) {
     }
     gp_Trsf t;
     t.SetMirror(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz)));
-    // copy = true: the reflected geometry is rebuilt (BRepTools_TrsfModification),
-    // so the arena original is untouched and the result owns its own surfaces.
-    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, /*copy=*/true).Shape();
+    // The arena original is untouched and the result owns its own surfaces.
+    TopoDS_Shape s = moved_copy(at(h), t);
     if (s.IsNull()) {
       throw std::runtime_error("mirror: the reflection produced a null shape");
     }
     // A reflection reverses handedness: REQUIRE the result to be a proper solid
     // (positive volume, valid topology) — re-orient an inside-out one, reject an
     // invalid one, never hand a negative-volume shape to a later boolean.
-    if (signed_volume(s) < 0.0) {
+    // The kernel has no such check for faces of triangles; they keep their side as they are.
+    const bool triangles = has_faces_of_triangles_only(s);
+    if (!triangles && signed_volume(s) < 0.0) {
       s.Reverse();
     }
-    if (!BRepCheck_Analyzer(s).IsValid()) {
+    if (!triangles && !BRepCheck_Analyzer(s).IsValid()) {
       throw std::runtime_error("mirror: the reflected shape is not a valid solid");
     }
     return push_moved(s, h, t, FaceHist::same(h));
@@ -2964,8 +2966,8 @@ std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
     }
     gp_Trsf t;
     t.SetTranslation(gp_Vec(dx, dy, dz));
-    // copy = true so the original shape in the arena is untouched.
-    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
+    // A copy, so the original shape in the arena is untouched.
+    TopoDS_Shape s = moved_copy(at(h), t);
     return push_moved(s, h, t, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT translate: ") +
@@ -3033,7 +3035,7 @@ std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
     }
     gp_Trsf t;
     t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), angle);
-    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
+    TopoDS_Shape s = moved_copy(at(h), t);
     return push_moved(s, h, t, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT rotate_z: ") +
@@ -3060,7 +3062,7 @@ std::size_t OcctCtx::rotate(std::size_t h, double ax, double ay, double az,
     }
     gp_Trsf t;
     t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(ax, ay, az)), angle);
-    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
+    TopoDS_Shape s = moved_copy(at(h), t);
     if (s.IsNull()) {
       throw std::runtime_error("rotate: the rotation produced a null shape");
     }
@@ -3716,7 +3718,7 @@ std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz)
     // End cap: a copy of the original solid translated to the vector tip.
     gp_Trsf t;
     t.SetTranslation(vec);
-    TopoDS_Shape end_cap = BRepBuilderAPI_Transform(solid, t, true).Shape();
+    TopoDS_Shape end_cap = moved_copy(solid, t);
     if (end_cap.IsNull()) {
       throw std::runtime_error("prism_solid: the swept end cap is null");
     }

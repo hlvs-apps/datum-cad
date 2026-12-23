@@ -539,6 +539,9 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   untouched and the *result* of the boolean is your own editable solid. An STL is a surface without a
   solid: a `cut` or `intersect` that meets it leaves the surface open, which is `E0417`. Bring a
   part you want to cut as STEP.
+- **Triangles only** — a STEP may hold a tessellated body, triangles without surfaces. It is moved,
+  turned, mirrored, repeated and assembled like any other. A boolean with it fails, and a check that
+  needs one is INDETERMINATE.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
   graph, never x/y/z.
 - **Reference-against-able** — its mating feature can be named (`.mate_*`, §8.3) so a pocket and
