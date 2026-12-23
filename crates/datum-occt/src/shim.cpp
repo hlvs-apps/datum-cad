@@ -15692,7 +15692,8 @@ IMeshTools_Parameters mesh_parameters(double deflection, bool parallel) {
 // torus its interior grid strays about twice as far (its surface control is off for analytic
 // surfaces by default), so the control is switched on for every surface kind; a face still
 // over the bound has every face interior meshed finer (then the boundary edges too) and the
-// whole shape meshed again, a fixed number of times — deterministic. Returns the measured
+// whole shape meshed again, a fixed number of times — deterministic. So is a shape with a face
+// the mesher gave up on: with finer edges it mostly finds its triangles. Returns the measured
 // deviation; a bound it cannot reach is an error, never a coarser mesh. `parallel` spreads the
 // faces over OCCT's threads: the same mesh, for a shape nobody else meshes.
 double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parallel) {
@@ -15704,14 +15705,15 @@ double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parall
   for (int round = 0; round < 8; ++round) {
     BRepMesh_IncrementalMesh mesher(shape, params);
     deviation = export_mesh_deviation(shape, deflection);
-    if (deviation <= deflection) {
+    const bool holes = round < 4 && faces_without_triangles(shape) > 0;
+    if (deviation <= deflection && !holes) {
       return deviation;
     }
     // Finer by the measured overshoot (with a margin; at least a tenth, at most a quarter
     // of the step at once), from scratch: the old triangulation would be kept as it is.
-    const double f = std::clamp(0.9 * deflection / deviation, 0.25, 0.9);
+    const double f = holes ? 0.5 : std::clamp(0.9 * deflection / deviation, 0.25, 0.9);
     params.DeflectionInterior *= f;
-    if (round >= 2) {
+    if (holes || round >= 2) {
       params.Deflection *= f;  // the interiors alone did not reach it: the boundary edges too
     }
     BRepTools::Clean(shape);

@@ -244,3 +244,29 @@ fn copies_on_splines_are_written_once_and_the_body_stays_exact() {
     assert_eq!(before, b.survey(h).expect("survey"), "the body itself");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=an STL covers every face of a body, also one the mesher gives up on at first; fails_when=such a face is left out of the mesh, which then has a hole; why_new=the file was written with 14 mm² missing and reported OK; seam=none; no_claim=bodies that are broken themselves.
+#[test]
+fn a_mesh_has_no_hole_where_the_mesher_gave_up_at_first() {
+    // A frame, cut by a pipe that is swept along an arc and mirrored.
+    let frame = "offset_profile(rounded_rect_profile(32.668mm, 16.184mm, 3.656mm), -1.055mm)";
+    let body = format!(
+        "let frame = cut(extrude({frame}, 14.971mm, datum_z()), move(extrude(offset_profile({frame}, -1.229mm), 60mm, datum_z()), 0mm, 0mm, -5mm));
+        let pipe = sweep(offset_profile(circle_profile(24.675mm), 3.950mm), arc_path(143.350mm, 18.07deg));
+        return cut(frame, mirror(pipe, -0.784, -0.709, 0.416));"
+    );
+    let dir = common::scratch("mesh");
+    let mut b = OcctBackend::new();
+    let h = built(&mut b, &body).expect("build");
+    let solid = b.survey(h).expect("survey");
+    for deflection in [0.1, 0.05, 0.01] {
+        let file = dir.join("part.stl");
+        b.write_stl(h, &file, deflection).expect("write");
+        let (mesh, _) = b.import_stl(&file).expect("read it back");
+        let mesh = b.survey(mesh).expect("survey");
+        assert!(mesh.open.is_empty(), "{deflection}: {:?}", mesh.open);
+        let off = (mesh.volume - solid.volume).abs();
+        assert!(off < deflection * solid.area, "{deflection}: {off} mm³ off");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

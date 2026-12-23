@@ -4449,9 +4449,10 @@ a partial directory.
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
 **Fix (E0510):** make the directory writable / remove what blocks the named output file, then
 re-run; an E0518 above it says what is wrong with the part itself. **Fix (E0518):** a part without a
-face comes from an import that holds only curves: import the file that has the solid. For a face the
-kernel leaves out, `datum inspect <design>` lists the faces by kind: rebuild the one that is `other`,
-or report it. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
+face comes from an import that holds only curves, or from a cut that left nothing: import the file
+that has the solid, or keep some material. For a face that could not be meshed, try another
+`--deflection`. For one left out of a STEP, rebuild it another way (`datum inspect <design>` lists the
+faces by kind), or report it. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
 `union`, close open shells; a finer `--deflection` does not repair an invalid solid. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.
