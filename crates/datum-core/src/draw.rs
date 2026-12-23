@@ -1422,9 +1422,12 @@ pub fn dimensions(overall: Option<(f64, f64, f64)>, units: &str) -> String {
 }
 
 /// The title block, a framed strip across the bottom of a sheet of this size, with its rows of
-/// text, and the BORDER of the whole sheet: a classic drawing frame inset [`MARGIN`] from its
-/// edge.
-pub fn title_block((sheet_w, sheet_h): (f64, f64), rows: [String; 4]) -> LayoutSection {
+/// text, five at most, and the BORDER of the whole sheet: a classic drawing frame inset
+/// [`MARGIN`] from its edge.
+pub fn title_block(
+    (sheet_w, sheet_h): (f64, f64),
+    rows: impl IntoIterator<Item = String>,
+) -> LayoutSection {
     let q = crate::geom::quantize;
     let top = sheet_h - MARGIN - TITLE_H;
     let frame = RectP {

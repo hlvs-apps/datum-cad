@@ -37,7 +37,7 @@ use datum_view_proto::{
 };
 
 use super::build::Built;
-use super::mounting::Assembled;
+use super::mounting::{Assembled, UNPLACED};
 use super::ways::Placed;
 use paper::{Picture, Row, Shown};
 
@@ -116,12 +116,14 @@ pub(super) fn draw(built: &mut Built, subject: &Subject<'_>) -> GeometryResult<S
         Units::Groups => "groups apart",
     };
     let said = proof(subject, standing);
+    let remark = remark(subject).unwrap_or_default();
     let started = Stamp::now();
     let layout = paper::layout(&picture, |scale| {
         [
             subject.title.to_string(),
             format!("exploded view, {apart}; assembled: {size}"),
             said.to_string(),
+            remark.clone(),
             format!(
                 "scale: {}:1, units: mm, datum cad v{}, sheet 1/1",
                 format_value(scale),
@@ -160,6 +162,15 @@ fn proof(subject: &Subject<'_>, standing: Standing) -> &'static str {
             Units::Groups => "not proven: not every group goes in as one",
         }
     }
+}
+
+/// What an order says nothing about, though the sheet shows it.
+fn remark(subject: &Subject<'_>) -> Option<String> {
+    let ordered = subject.mountings.proven(subject.assembly.node)?;
+    let unplaced = ordered.not_checked.iter().find(|n| *n == UNPLACED)?;
+    Some(format!(
+        "not checked: {unplaced} (these bolts stand on the stack axis)"
+    ))
 }
 
 /// The part list, in the order in which the parts are mounted. A group that stays closed is one

@@ -212,7 +212,7 @@ mod tests {
                 kind: number,
                 rects: Vec::new(),
                 texts: Vec::new(),
-                ..title_block((40.0, 30.0), std::array::from_fn(|_| String::new()))
+                ..title_block((40.0, 30.0), [])
             }],
         }
     }

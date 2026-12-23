@@ -4,7 +4,7 @@ use datum_core::draw::{text_width, CircleP, LineP, SectionKind};
 use datum_view_proto::{Mounting, NoOrder, Way};
 
 use super::super::build::{compile, construct, BuildArgs, Compiled, Outcome};
-use super::super::mounting::Members;
+use super::super::mounting::{self, Members};
 use super::plane::{cross, distance, Point, Rect};
 use super::*;
 
@@ -274,6 +274,32 @@ fn the_same_parts_are_one_row_as_in_the_bill_of_materials() {
     assert_eq!(super::tests::rows(&sub.sheet(Units::Parts).layout), wanted);
 }
 
+/// Such bolts are drawn on the axis of the stack: the order holds for them, the place does not.
+#[test]
+fn a_proven_order_says_that_the_place_of_a_bolt_is_not_known() {
+    let titled = |mut fixture: Fixture| {
+        let settled = |orders: &crate::mounting_pose::Orders<'_>, i| orders.settled(i);
+        let settled = mounting::settle(&fixture.compiled, &fixture.members, &settled);
+        fixture.mountings = settled.unwrap();
+        let sheet = fixture.sheet(Units::Parts);
+        let title = title(&sheet.layout).into_iter();
+        title.map(str::to_string).collect::<Vec<_>>()
+    };
+    let proven = "mounting order proven: every part leaves the way it goes in";
+    let stacked = titled(Fixture::example("bolted_assembly"));
+    assert_eq!(stacked[2], proven);
+    let entry = mounting::UNPLACED;
+    let remark = format!("not checked: {entry} (these bolts stand on the stack axis)");
+    assert_eq!((stacked.len(), &stacked[3]), (5, &remark));
+
+    let placed = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/hardware/mixed_bolts.datum"
+    );
+    let placed = titled(Fixture::at(std::path::Path::new(placed)));
+    assert_eq!((placed.len(), placed[2].as_str()), (4, proven));
+}
+
 #[test]
 fn a_print_of_several_bodies_is_one_piece() {
     // The halves of a living hinge and the web between them; there is nothing else.
@@ -515,13 +541,14 @@ fn a_crowd_in_a_corner_gets_no_sheet_larger_than_a0() {
 #[test]
 fn a_title_too_long_for_the_sheet_is_cut_off() {
     let long = "a_deliverable_with_a_long_name_".repeat(10);
-    let title = |_: f64| [long.clone(), String::new(), "ä".repeat(400), "short".into()];
+    let more = "ä".repeat(400);
+    let title = |_: f64| [&long, "", &more, "short", "last"].map(String::from);
     let layout = paper::layout(&crowd(2), title).unwrap();
     fits(&layout);
     let rows = super::tests::title(&layout);
     let begins = rows[0].strip_suffix("...").unwrap();
     assert!(begins.len() > 80 && long.starts_with(begins), "{begins}");
-    assert_eq!(rows[3], "short");
+    assert_eq!(rows[2..], ["short", "last"], "the empty one is left out");
 }
 
 #[test]

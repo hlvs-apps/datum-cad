@@ -32,6 +32,10 @@ use super::ways::Placed;
 use crate::mounting_pose::Orders;
 use crate::serve::Sources;
 
+/// In [`Mounting::not_checked`] of an order with such bolts: each is shown on the axis of its
+/// stack, wherever its hole is.
+pub(super) const UNPLACED: &str = "the holes of bolts without a position";
+
 /// What the scene was built from.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Made {

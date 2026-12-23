@@ -88,8 +88,8 @@ const LARGER: usize = 1;
 const LARGEST: usize = 4;
 
 /// Put the picture on the smallest sheet that has room for it. `title`: the rows of the title
-/// block for a scale. `None`: there is no room on any.
-pub(super) fn layout(picture: &Picture, title: impl Fn(f64) -> [String; 4]) -> Option<SheetLayout> {
+/// block for a scale, an empty one is left out. `None`: there is no room on any.
+pub(super) fn layout(picture: &Picture, title: impl Fn(f64) -> [String; 5]) -> Option<SheetLayout> {
     let radius = match picture.rows.len() {
         0..=99 => 4.0,
         _ => 5.3,
@@ -119,8 +119,8 @@ pub(super) fn layout(picture: &Picture, title: impl Fn(f64) -> [String; 4]) -> O
         sections.extend(balloons.into_iter().map(|(n, b)| balloon(n, b, radius)));
         sections.push(placed.table.section(picture, &notes, placed.list));
         let room = inner.w - 6.0;
-        let title = title(placed.scale).map(|row| cut_off(row, room));
-        sections.push(title_block(this, title));
+        let title = title(placed.scale).into_iter().filter(|r| !r.is_empty());
+        sections.push(title_block(this, title.map(|row| cut_off(row, room))));
         return Some(SheetLayout {
             sheet_w: this.0,
             sheet_h: this.1,

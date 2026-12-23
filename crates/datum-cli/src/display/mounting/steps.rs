@@ -20,7 +20,7 @@ use datum_view_proto::{
 };
 
 use super::super::math::{dot, norm, sub};
-use super::{internal, Settled};
+use super::{internal, Settled, UNPLACED};
 
 type Vec3 = [f64; 3];
 
@@ -91,13 +91,12 @@ fn looked_at(settled: &Settled<'_>) -> (Vec<String>, Vec<String>) {
         checked.push("the springs' strokes".into());
     }
     let mut not_checked: Vec<String> = ["joints", "loads", "motion"].map(String::from).to_vec();
-    // One without a position is shown on the axis of its stack, wherever its hole is.
     let placed = |h: &HardwareStep| {
         let connector = design.connectors.get(h.connector);
         connector.is_some_and(|c| connector_is_located(design, c))
     };
     if !hardware.iter().all(placed) {
-        not_checked.push("the holes of bolts without a position".into());
+        not_checked.push(UNPLACED.into());
     }
     if let Some(pose) = &settled.order.mounting_pose {
         let named = |m: &usize| settled.assembled.names.get(*m).cloned();
