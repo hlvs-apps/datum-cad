@@ -395,6 +395,47 @@ fn a_part_behind_another_one_comes_out_or_is_called_hidden() {
     assert_eq!(numbers, [1], "there is nothing of 2 to point at");
 }
 
+/// The triangles choose the gap, the kernel's lines say which parts are hidden: with the gap that is
+/// chosen it must be no more of them than with any other.
+#[test]
+fn the_gap_is_wide_enough_for_the_lines_too() {
+    let gland = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/hardware/gland_in_a_lid.datum"
+    );
+    let mut differs = 0;
+    for (mut fixture, by) in [
+        (covered(false), Units::Parts),
+        (covered(true), Units::Parts),
+        (Fixture::example("glued_assembly.datum"), Units::Parts),
+        (Fixture::example("sub_assembly.datum"), Units::Parts),
+        (Fixture::example("sub_assembly.datum"), Units::Groups),
+        (Fixture::at(std::path::Path::new(gland)), Units::Parts),
+    ] {
+        fixture.with(by, |built, subject| {
+            let root = ShapeId(subject.assembled.shape);
+            let emitted = Deliverable::new(subject.design, Some(root));
+            let list = listed(subject, &emitted, &built.scene);
+            let bodies: Vec<_> = built.bodies.iter().map(|b| (b.node, b.handle)).collect();
+            let scene = built.scene.clone();
+            let mut hidden = |e: &Explosion| {
+                let picture = project(built, &bodies, e, by, &list, &BTreeMap::new());
+                let seen = picture.unwrap().seen();
+                seen.into_iter().filter(|seen| *seen == 0).count()
+            };
+            let of = |spread| {
+                let mountings = Some(subject.mountings);
+                Explosion::new(&scene, mountings, by, spread, &|_| true)
+            };
+            let all = SPREADS.map(|spread| hidden(&of(spread)));
+            let chosen = hidden(&far_enough(&scene, subject, &list).unwrap());
+            assert_eq!(Some(&chosen), all.iter().min(), "{}: {all:?}", list[0].name);
+            differs += usize::from(all[0] > chosen);
+        });
+    }
+    assert!(differs > 1, "the first gap is not always enough: {differs}");
+}
+
 #[test]
 fn a_body_is_moved_as_its_pose_says() {
     let pose = Pose::turned([0.3, -0.7, 1.1]).then(&Pose::shifted([5.0, -2.0, 8.0]));
