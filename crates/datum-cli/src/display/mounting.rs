@@ -178,7 +178,8 @@ pub(super) fn settle(
             },
             None => order,
         };
-        assemblies.push(if order.is_ordered() {
+        // (One that places nothing says nothing.)
+        assemblies.push(if order.is_ordered() && !order.order.is_empty() {
             let mounted = mounted_as(design, &shapes, &emitted, &order);
             let mounted = mounted.as_ref();
             steps::steps(&Settled {

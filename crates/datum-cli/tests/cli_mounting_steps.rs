@@ -445,6 +445,20 @@ fn a_way_that_was_not_checked_is_noticed() {
     assert!(!backwards.is_empty());
 }
 
+/// Pulled apart along these ways, what goes in first comes off last: the springs are under the
+/// lid although it was put together before they came.
+#[test]
+fn the_ways_are_in_the_order_things_come_to_the_machine() {
+    let shown = shown(&fixture("mounting/carried_group.datum")).unwrap();
+    let m = shown.mounted().next().unwrap();
+    let names: Vec<&str> = m.ways.iter().map(|w| shown.name(w.node)).collect();
+    let at = |name: &str| names.iter().position(|n| n.contains(name)).unwrap();
+    let order = ["base", "coil", "lid", "hanger", "rod1", "rod2"].map(at);
+    assert!(order.is_sorted(), "{names:?}");
+    let onto = m.ways[at("hanger")].onto.map(|n| shown.name(n));
+    assert_eq!(onto, Some("lid"));
+}
+
 // ---------------------------------------------------------------------------
 // Screws
 // ---------------------------------------------------------------------------

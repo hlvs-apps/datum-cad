@@ -50,6 +50,7 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
         bench: BTreeMap::new(),
         waiting: BTreeSet::new(),
         far: BTreeMap::new(),
+        arrives: BTreeMap::new(),
         comes: BTreeMap::new(),
     };
     let steps = (0..told.len()).map(|i| stage.step(i));
@@ -207,6 +208,8 @@ struct Stage<'a> {
     waiting: BTreeSet<Item>,
     /// How far out what comes from outside starts, by step and stage.
     far: BTreeMap<(usize, usize), f64>,
+    /// The step and the stage everything comes to the machine in.
+    arrives: BTreeMap<Item, (usize, usize)>,
     /// How everything comes: its way out, from its last motion from outside on the machine or on
     /// the bench.
     comes: BTreeMap<Item, Out>,
@@ -289,6 +292,7 @@ impl Stage<'_> {
                         self.stands.insert(*item, *end);
                     }
                     if !on_bench && !m.way.is_empty() {
+                        self.arrives.entry(*item).or_insert((i, k));
                         self.waiting.remove(item);
                     }
                     runs.entry(*item).or_default().push((m.pivot, way));
@@ -479,11 +483,16 @@ impl Stage<'_> {
         Some(turns.max(self.long(mm)))
     }
 
-    /// Everything in the order it comes, along the way it came.
+    /// Everything in the order it comes to the machine, along the way it came: a group with all
+    /// that was put onto it on the bench when it goes in.
     fn ways(&self) -> Vec<Way> {
         let mut out: Vec<Way> = Vec::new();
         let mut known: BTreeSet<u32> = BTreeSet::new();
-        for come in self.told.iter().flat_map(|s| &s.brings) {
+        let comes = self.told.iter().enumerate();
+        let comes = comes.flat_map(|(i, s)| s.brings.iter().map(move |c| (i, c)));
+        let mut comes: Vec<_> = comes.collect();
+        comes.sort_by_key(|(i, c)| self.arrives.get(&c.item).copied().unwrap_or((*i, 0)));
+        for (_, come) in comes {
             let Some(body) = self.bodies.0.get(&come.item) else {
                 continue;
             };
