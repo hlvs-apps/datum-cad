@@ -2164,9 +2164,11 @@ number, except where
 - the kernel gets it wrong, which solids nearly in one place or two rings above each other can make
   it do. Its answer is held against a second measurement, made without a boolean, and what is shared
   is taken to lie between the two;
+- the kernel would take minutes: a round mesh whose end faces are thousands of long triangles, where it
+  meets a body with a curved face. What they share is told by the triangles of both then, give or take
+  what lies between those and the curved faces (some hundredths of a mm³ for a pin of 12 mm);
 - what two share cannot be measured at all: a mesh with a cavity that a body with a curved face touches
-  or enters (one in the cavity, or beside the mesh, shares nothing), or a round mesh whose end faces
-  are thousands of long triangles where it meets such a body. Supply it as STEP then.
+  or enters (one in the cavity, or beside the mesh, shares nothing). Supply it as STEP then.
 
 Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
 INDETERMINATE. Only `volume`, `mass` and `weight` have that second measurement. `interference`,
