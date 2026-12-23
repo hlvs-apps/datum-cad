@@ -11,6 +11,7 @@
 //! [`take_stdio`] moves the protocol to descriptors of its own before anything else runs, so a
 //! print anywhere in this process, the geometry kernel's included, ends up on stderr.
 
+mod apart;
 mod args;
 mod names;
 mod push;

@@ -16,6 +16,7 @@ use rmcp::service::{Peer, RoleServer};
 use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex};
 
+use super::apart;
 use super::args::*;
 use super::names::{self, face_id, node_id, stale_id, Resolved};
 use super::push::{self, Push};
@@ -23,8 +24,8 @@ use super::text::{self, indented, num, vec3};
 use super::user_view;
 use crate::display::protocol::{Legend, Missing, RenderSpec};
 use crate::serve::{
-    self, Answered, CameraRequest, Claim, Id, IdKind, LayoutRequest, Open, Panel, SessionConfig,
-    SessionError, SessionHandle, Sources, StartError,
+    self, Answered, ApartRequest, CameraRequest, Claim, Id, IdKind, LayoutRequest, Open, Panel,
+    SessionConfig, SessionError, SessionHandle, Sources, StartError,
 };
 
 /// `inbox` without `wait_seconds`. Below the 60 s after which some clients give up on a call.
@@ -217,7 +218,7 @@ impl Tools {
         let mut notes = Vec::new();
         if let Some(layout) = &args.layout {
             // The design is open and the user needs the link, whatever became of the layout.
-            match apply_layout(&handle, layout).await {
+            match apply_layout(&handle, layout, false).await {
                 Ok((said, data, all_found)) => {
                     notes.push(if all_found {
                         said
@@ -430,7 +431,7 @@ impl Tools {
     pub async fn layout(&self, args: LayoutArgs) -> Result<Reply, Refused> {
         check_layout(&args)?;
         let Session { handle, .. } = self.session().await?;
-        let (text, data, ok) = apply_layout(&handle, &args).await?;
+        let (text, data, ok) = apply_layout(&handle, &args, true).await?;
         Ok(Reply {
             text,
             data,
@@ -1197,16 +1198,28 @@ fn check_layout(args: &LayoutArgs) -> Result<(), Refused> {
         camera.camera()?;
     }
     args.cut()?;
+    args.apart()?;
     Ok(())
 }
 
 /// Hand the layout to the session. The text, the data, and whether every name was found.
+/// `patient`: a step of the mounting is looked up first, however long the search for the order
+/// takes.
 async fn apply_layout(
     handle: &SessionHandle,
     args: &LayoutArgs,
+    patient: bool,
 ) -> Result<(String, Value, bool), Refused> {
     let scene = handle.scene().await;
     let mut unknown = Vec::new();
+    let apart = args.apart()?;
+    let mut step = None;
+    if let (Some(request), Some(scene)) = (&apart, &scene) {
+        apart::fits(request, scene)?;
+        if let (ApartRequest::Step { of, step: nth }, true) = (request, patient) {
+            step = Some(apart::step(handle, scene, of.as_deref(), *nth).await?);
+        }
+    }
     let lines = |names: &[String]| -> Vec<String> {
         names
             .iter()
@@ -1246,6 +1259,7 @@ async fn apply_layout(
         highlight: lines(&args.highlight),
         color_by: args.color_by.map(Into::into).unwrap_or_default(),
         section,
+        apart: apart.clone(),
     };
     let result = handle
         .set_layout(request)
@@ -1279,6 +1293,7 @@ async fn apply_layout(
     if let Some(p) = &section {
         said.push(format!("cut open at {}", text::cut(p)));
     }
+    said.extend(apart.map(|a| apart::applied(&a, step.as_ref())));
     let said = if said.is_empty() {
         "everything visible, nothing marked".to_string()
     } else {
@@ -1297,11 +1312,11 @@ async fn apply_layout(
         };
         text = format!("NOT FOUND, so these had no effect:\n{list}\nThe rest is done. {text}");
     }
-    Ok((
-        text,
-        json!({"applied": result.layout.is_some(), "hidden": hide, "unknown": unknown}),
-        unknown.is_empty(),
-    ))
+    let mut data = json!({"applied": result.layout.is_some(), "hidden": hide, "unknown": unknown});
+    if let Some(s) = step {
+        data["step"] = json!({"step": s.number, "of": s.of, "text": s.text});
+    }
+    Ok((text, data, unknown.is_empty()))
 }
 
 fn unknown_text(scene: &Scene, unknown: &[String]) -> String {

@@ -595,6 +595,7 @@ async fn a_layout_is_resolved_again_for_every_scene() {
         highlight: vec!["design.datum:7".into()],
         color_by: ColorBy::Feature,
         section: None,
+        apart: None,
     };
     let result = bench.session.set_layout(request).await.unwrap();
     assert!(result.layout.is_none());
