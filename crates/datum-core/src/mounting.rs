@@ -637,6 +637,110 @@ fn main() {
         );
     }
 
+    // Value: protects=a gate that is swung open for a part takes along the hardware that is on it
+    // by then, whether that was put in on the bench or on the machine, and none that comes later;
+    // fails_when=the bench hardware stays behind in the air, or a bolt moves in a step before the
+    // one that brings it (the viewer refuses such a mounting altogether); why_new=no design has
+    // both; seam=an order written by hand; no_claim=that the search finds this one.
+    #[test]
+    fn an_opened_joint_takes_along_the_hardware_that_is_in() {
+        let d = design_of(
+            r#"
+struct Hole { d: Length }
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z: Axis = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let pin = cylinder(4mm, 20mm, z);
+    let frame = fuse(move(box(80mm, 40mm, 5mm), -10mm, -10mm, -5mm), pin);
+    let bore = cylinder(4.4mm, 6mm, z);
+    let gate = cut(move(box(40mm, 10mm, 6mm), -5mm, -5mm, 0mm), bore);
+    let pad = move(box(20mm, 10mm, 4mm), 15mm, -5mm, 6mm);
+    let key = move(box(10mm, 10mm, 4mm), 50mm, 15mm, 0mm);
+    pivot(provide(frame.pin, Seat { d: 4mm }, pin), provide(gate.bore, Seat { d: 4.4mm }, bore), -90deg, 0deg);
+    let a = move(m, 20mm, 0mm, 6mm);
+    let b = move(m, 30mm, 0mm, 6mm);
+    bolt(provide(gate.a, Hole { d: 3mm }, a), provide(pad.a, Hole { d: 3mm }, a), cap_screw(M3, 8));
+    bolt(provide(gate.b, Hole { d: 3mm }, b), provide(pad.b, Hole { d: 3mm }, b), cap_screw(M3, 8));
+    let foot = move(m, 55mm, 20mm, 0mm);
+    glue(provide(frame.k, Seat { d: 1mm }, foot), provide(key.k, Seat { d: 1mm }, foot));
+    emit assembly(frame, gate, pad, key);
+}
+"#,
+        );
+        let graph = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &graph);
+        let up = [0.0, 0.0, 1.0];
+        let bolt = |connector: usize, after: usize, bench: bool| crate::insertion::HardwareStep {
+            connector,
+            kind: crate::insertion::HardwareKind::Bolt {
+                screw: d.connectors[connector].fastener().unwrap(),
+                washer: None,
+            },
+            members: [1, 2],
+            after,
+            bench,
+            displaced: 0,
+            legs: vec![(up, 40.0)],
+            engaged: 5.0,
+            path: None,
+        };
+        let pose = |offset: [f64; 3], open: f64| crate::insertion::RigidWaypoint {
+            offset,
+            rotation: [0.0; 3],
+            joints: [open, 0.0],
+        };
+        let order = InsertionOrder {
+            order: vec![0, 1, 2, 3],
+            withdrawals: vec![None, Some(up), Some(up), None],
+            withdrawal_pre: vec![None; 4],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![1, 2],
+                axis: up,
+            }],
+            rigid_paths: std::collections::BTreeMap::from([(
+                3,
+                crate::insertion::RigidPath {
+                    pivot: [55.0, 20.0, 2.0],
+                    threaded_lead: false,
+                    joints: vec![crate::insertion::PathJoint {
+                        members: vec![1, 2],
+                        connector: 0,
+                        angular: true,
+                        axis: up,
+                        origin: [0.0; 3],
+                    }],
+                    poses: vec![
+                        pose([0.0; 3], 0.0),
+                        pose([0.0; 3], -1.0),
+                        pose([60.0, 0.0, 0.0], -1.0),
+                    ],
+                },
+            )]),
+            hardware: vec![bolt(1, 3, true), bolt(2, 4, false)],
+            ..Default::default()
+        };
+        let steps = instructions(&d, &graph, &solved, &order).steps;
+        let mut there: Vec<Item> = Vec::new();
+        for s in &steps {
+            there.extend(s.brings.iter().map(|c| c.item));
+            let moved = s.stages.iter().flatten().flat_map(|m| &m.items);
+            for item in moved {
+                assert!(there.contains(item), "{item:?} moves in {:?}", s.text);
+            }
+        }
+        let swings = steps.iter().flat_map(|s| s.stages.iter().flatten());
+        let swings: Vec<_> = (swings.filter(|m| m.from.is_none() && !m.way.is_empty()))
+            .filter(|m| m.items.contains(&Item::Member(1)))
+            .collect();
+        assert!(!swings.is_empty(), "{steps:#?}");
+        for m in swings {
+            let wanted = [Item::Member(1), Item::Member(2), Item::Hardware(1)];
+            assert_eq!(m.items, wanted);
+        }
+    }
+
     /// The secondary line of connector 0 for member `m` placed against `o`.
     fn also_line(src: &str, m: usize, o: usize) -> String {
         let d = design_of(src);

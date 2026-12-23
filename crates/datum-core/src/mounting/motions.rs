@@ -259,7 +259,9 @@ impl Motions<'_> {
             let (from, poses) = inwards(poses.collect(), true);
             self.after_lead(own, from, path.pivot, poses)
         } else if let Some(path) = self.order.rigid_paths.get(&m) {
-            return self.path(vec![Item::Member(m)], path, own, stands);
+            let at = self.at(m);
+            let is_in = |h: &HardwareStep| at.is_some_and(|at| h.after <= at);
+            return self.path(vec![Item::Member(m)], path, own, stands, is_in);
         } else {
             self.straight(m, out, pre, own)
         };
@@ -383,16 +385,20 @@ impl Motions<'_> {
 
     /// A pre-assembled group along a path with turns.
     pub fn group_path(&self, members: &[usize], path: &RigidPath) -> Vec<Vec<Move>> {
-        self.path(self.group(members), path, None, [0.0; 3])
+        let last = members.last().and_then(|&m| self.at(m));
+        let is_in = |h: &HardwareStep| last.is_some_and(|at| h.after <= at);
+        self.path(self.group(members), path, None, [0.0; 3], is_in)
     }
 
-    /// `items` along a path with turns; the joints it opens move with it.
+    /// `items` along a path with turns; the joints it opens move with it, and the hardware on
+    /// them that `is_in`.
     fn path(
         &self,
         items: Vec<Item>,
         path: &RigidPath,
         thread: Option<&Helix>,
         stands: Vec3,
+        is_in: impl Fn(&HardwareStep) -> bool,
     ) -> Vec<Vec<Move>> {
         let joints: Vec<Vec<f64>> = (0..path.joints.len())
             .map(|j| {
@@ -430,7 +436,7 @@ impl Motions<'_> {
             let ways: Vec<(Vec3, &[Transform])> = ways.collect();
             timed(&ways)
         };
-        let with = |j: &crate::insertion::PathJoint| self.with_hardware(&j.members, |h| !h.bench);
+        let with = |j: &crate::insertion::PathJoint| self.with_hardware(&j.members, &is_in);
         let moving = std::iter::once(items).chain(path.joints.iter().map(with));
         let mut begin = Vec::new();
         let mut run = Vec::new();
@@ -457,7 +463,8 @@ impl Motions<'_> {
         let lead = h.legs.first().copied();
         let turns = lead.and_then(|(out, _)| self.in_its_thread(h, out));
         if let Some(path) = &h.path {
-            return self.path(item, path, turns.as_ref(), stands);
+            let is_in = |other: &HardwareStep| other.after < h.after;
+            return self.path(item, path, turns.as_ref(), stands, is_in);
         }
         let (from, corner) = match h.legs.as_slice() {
             [corner, .., (last, _)] => (Some(*last), Some(*corner)),
@@ -476,9 +483,13 @@ impl Motions<'_> {
     }
 
     /// The thread of a piece of hardware that comes off along `out`; `None` where its pitch is
-    /// not known (a nut of the design's own).
+    /// not known (a nut of the design's own), and for a nut whose part comes later.
     fn in_its_thread(&self, h: &HardwareStep, out: Vec3) -> Option<Helix> {
         let conn = self.design.connectors.get(h.connector)?;
+        let waits = self.at(h.members[1]).is_some_and(|p| p >= h.after);
+        if waits && h.kind == HardwareKind::PanelNut {
+            return None;
+        }
         let part = match h.kind {
             HardwareKind::Bolt { screw, .. } => screw,
             HardwareKind::PanelNut => match conn.panel_nut?.nut {
@@ -621,9 +632,11 @@ impl Motions<'_> {
         };
         let pivots: Vec<Vec3> = movers.iter().map(|x| x.2).collect();
         let samples = sampled(&pivots, window, &poses)?;
+        // (What the chain would be in the way of goes in after it.)
+        let is_in = |h: &HardwareStep| h.bench || h.after < self.order.order.len();
         let items: Vec<Vec<Item>> = movers
             .iter()
-            .map(|(_, members, _)| self.with_hardware(members, |_| true))
+            .map(|(_, members, _)| self.with_hardware(members, is_in))
             .collect();
         let links = movers.iter().filter(|x| matches!(x.0, Carrier::Link(_)));
         let home = vec![Transform::IDENTITY; movers.len()];

@@ -508,7 +508,10 @@ impl<'a> Writer<'a> {
         // is led by, of several paths it rides).
         let led = |c: usize| threaded.is_some_and(|th| th.connector == c);
         now.sort_by_key(|&(c, o)| (rank(design, c), !led(c), c, o));
-        let onto = now.first().map(|&(_, o)| o).or(placed.first().copied());
+        let onto = now.first().map(|&(_, o)| o);
+        // (On the bench it goes along with the base when nothing there holds it yet.)
+        let base = || order.subassemblies.get(group?)?.members.first().copied();
+        let onto = onto.or(placed.first().copied()).or_else(base);
         let is_dovetail = |c: usize| matches!(self.kind(c), Some(ConnectorKind::Dovetail { .. }));
         // A part slid into dovetail sockets: one sentence for all its tails into one part, then
         // the screws / bolts that hold the slide.
