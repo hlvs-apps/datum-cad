@@ -16,7 +16,7 @@
 //! Like the rest of the writer layer this is PURE [`crate`] (no OCCT, no I/O, no external
 //! crates): it takes the placed layout and returns bytes; the CLI writes the file.
 
-use crate::draw::{LineP, RectP, SheetLayout, TextP, HIDDEN_DASH_MM};
+use crate::draw::{CircleP, LineP, RectP, SheetLayout, TextP, HIDDEN_DASH_MM};
 use crate::geom::EdgeKind;
 use crate::ir::format_value;
 use std::fmt::Write as _;
@@ -230,6 +230,9 @@ fn build_content_stream(layout: &SheetLayout, images: &[(String, PlacedRect)]) -
                 emit_line(&mut s, layout.sheet_h, &edge);
             }
         }
+        for c in section.kind.circles() {
+            emit_circle(&mut s, layout.sheet_h, c);
+        }
         // Hidden edges, dashed. Set the dash pattern once, stroke, then reset to solid so
         // a later section's strokes are unaffected. A shaded view has no wireframe to dash.
         let hidden: Vec<&LineP> = if is_shaded {
@@ -394,6 +397,32 @@ fn emit_line(s: &mut Vec<u8>, sheet_h: f64, l: &LineP) {
     s.push(b' ');
     s.extend_from_slice(y2.as_bytes());
     s.extend_from_slice(b" l S\n");
+}
+
+/// Emit one circle or dot: PDF has no circle, so four Bézier quarters, no further from it than
+/// 0.03 % of its radius.
+fn emit_circle(s: &mut Vec<u8>, sheet_h: f64, c: &CircleP) {
+    const PULL: f64 = 0.552_284_749_830_793_4; // 4/3 (√2 − 1)
+    let point = |x: f64, y: f64| {
+        let (x, y) = (c.x + c.r * x, sheet_h - c.y + c.r * y);
+        format!("{} {}", format_value(x * K), format_value(y * K))
+    };
+    let mut path = match c.width {
+        Some(width) => format!("{} w\n", format_value(width * K)),
+        None => String::new(),
+    };
+    path.push_str(&format!("{} m", point(1.0, 0.0)));
+    let mut from = (1.0, 0.0);
+    for _ in 0..4 {
+        let to = (-from.1, from.0);
+        let a = point(from.0 + PULL * to.0, from.1 + PULL * to.1);
+        let b = point(to.0 + PULL * from.0, to.1 + PULL * from.1);
+        path.push_str(&format!(" {a} {b} {} c", point(to.0, to.1)));
+        from = to;
+    }
+    // Closed and stroked, or filled.
+    path.push_str(if c.width.is_some() { " s\n" } else { " f\n" });
+    s.extend_from_slice(path.as_bytes());
 }
 
 /// Emit one text-show. The TextP `(x, y)` is the LEFT BASELINE — exactly the PDF text

@@ -27,7 +27,7 @@
 //! panic / `unwrap` on any path — every plotted pixel is bounds-guarded (Amendment N1) and
 //! every glyph byte is provably in range (Amendment N6).
 
-use crate::draw::{LineP, RectP, SheetLayout, HIDDEN_DASH_MM};
+use crate::draw::{CircleP, LineP, RectP, SheetLayout, HIDDEN_DASH_MM};
 use crate::geom::EdgeKind;
 
 /// Pixels per millimetre. The A4-landscape sheet (297×210 mm) rasterises to ≈1188×840 px
@@ -109,6 +109,9 @@ pub fn render(layout: &SheetLayout) -> Vec<u8> {
             for edge in rect_edges(r) {
                 draw_line(&mut buf, w, h, bpp, &edge);
             }
+        }
+        for c in section.kind.circles() {
+            draw_circle(&mut buf, w, h, bpp, c);
         }
         for t in &section.texts {
             draw_text(&mut buf, w, h, bpp, t);
@@ -322,15 +325,44 @@ fn bresenham(l: &LineP, w: u32, h: u32, mut step_fn: impl FnMut(i64, i64, i64)) 
     }
 }
 
+/// Ink every pixel whose middle lies on the line of a circle, or in a dot; a thin line is one
+/// pixel wide.
+fn draw_circle(buf: &mut [u8], w: u32, h: u32, bpp: usize, c: &CircleP) {
+    let scale = PX_PER_MM as f64;
+    let (cx, cy, r) = (c.x * scale, c.y * scale, c.r * scale);
+    let half = c.width.map_or(0.0, |w| (0.5 * w * scale).max(0.5));
+    let reach = r + half;
+    let from = |middle: f64, dim: u32| (middle - reach).floor().clamp(0.0, dim as f64) as i64;
+    let to = |middle: f64, dim: u32| (middle + reach).ceil().clamp(0.0, dim as f64) as i64;
+    for y in from(cy, h)..to(cy, h) {
+        for x in from(cx, w)..to(cx, w) {
+            let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
+            let off = (dx * dx + dy * dy).sqrt() - r;
+            if off <= half && (c.width.is_none() || off > -half) {
+                plot(buf, w, h, bpp, x, y);
+            }
+        }
+    }
+}
+
+/// Integer pixel scale: the glyph is 7 rows tall, so a `size_mm`-tall cap maps to
+/// round(size_mm * PX_PER_MM / 7), at least 1.
+fn glyph_scale(size_mm: f64) -> i64 {
+    ((size_mm * PX_PER_MM as f64 / 7.0).round() as i64).max(1)
+}
+
+/// How far a letter of this size moves the pen, mm.
+pub(crate) fn advance(size_mm: f64) -> f64 {
+    (6 * glyph_scale(size_mm)) as f64 / PX_PER_MM as f64
+}
+
 /// Blit one `TextP` with the embedded 5×7 font (Amendment N6: panic-proof indexing). The
 /// `(x, y)` anchor is the LEFT BASELINE (mm); the 7-row glyph is seated ABOVE the baseline
 /// (top = `baseline_y - 7*s`). Each char is transliterated to a printable ASCII byte in
 /// `0x20..=0x7E` (so the `FONT` index is provably valid — never an OOB panic), drawn at an
 /// integer scale `s`, and the pen advances `(5 + 1) * s` px per char.
 fn draw_text(buf: &mut [u8], w: u32, h: u32, bpp: usize, t: &crate::draw::TextP) {
-    // Integer pixel scale: the glyph is 7 rows tall, so a `size_mm`-tall cap maps to
-    // s = round(size_mm * PX_PER_MM / 7), at least 1.
-    let s = ((t.size * PX_PER_MM as f64 / 7.0).round() as i64).max(1);
+    let s = glyph_scale(t.size);
 
     // The baseline pixel position (single conversion rule), and the glyph-cell top so the
     // 7 rows sit ABOVE the baseline.

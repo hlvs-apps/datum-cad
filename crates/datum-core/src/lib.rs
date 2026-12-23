@@ -304,6 +304,9 @@ pub mod bom;
 // Pure (no OCCT, no I/O): the projection runs in the backend; the writer is `datum-core`.
 pub mod draw;
 
+// The deterministic SVG serializer of `draw::SheetLayout`, the one shared placement.
+pub mod draw_svg;
+
 // Pillar 1 Phase 2a: the deterministic, dependency-free VECTOR PDF serializer. Consumes
 // `draw::SheetLayout` (the one shared placement) and hand-rolls a minimal PDF 1.4 — fixed
 // object order, byte-exact xref offsets, no timestamps. Pure (no OCCT, no I/O, no deps).

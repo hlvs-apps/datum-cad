@@ -22,7 +22,6 @@
 
 use crate::geom::{EdgeKind, GeometryBackend, GeometryError, GeometryResult, Handle, Segment2D};
 use crate::ir::format_value;
-use std::fmt::Write as _;
 
 /// Pixels per millimetre for shaded raster renders — a fixed 4 px/mm, the same scale the
 /// PNG serializer ([`crate::draw_png`]) rasterises at, so a view's OCCT render is sized to
@@ -600,19 +599,7 @@ pub fn project_drawing_with(
         }
     }
 
-    // Overall extents along X/Y/Z from the TIGHT box (a reported dimension: the
-    // conservative `bounding_extent` box over-states filleted / tilted parts by
-    // millimetres). Unmeasurable or non-finite ⇒ no overall (the title block shows "—");
-    // never a fabricated number.
-    let overall = backend.measure_bbox_tight(root).ok().and_then(|bb| {
-        // Quantize the measured extents (the same 1e-4 mm determinism knob the segments
-        // use): a raw OCCT box carries ~1e-7 kernel noise (e.g. 60.0000002), which the
-        // title block must not show verbatim.
-        let q = |i: usize| crate::geom::quantize(bb.max[i] - bb.min[i]);
-        let (x, y, z) = (q(0), q(1), q(2));
-        let ok = |v: f64| v.is_finite() && v >= 0.0;
-        (ok(x) && ok(y) && ok(z)).then_some((x, y, z))
-    });
+    let overall = overall(backend, root);
 
     let drawing = Drawing {
         title,
@@ -634,6 +621,20 @@ pub fn project_drawing_with(
         sections: Vec::new(),
     };
     Ok((drawing, warnings))
+}
+
+/// The overall extents along X/Y/Z from the TIGHT box (a reported dimension: the
+/// conservative `bounding_extent` box over-states filleted / tilted parts by
+/// millimetres). `None` when unmeasurable or non-finite, never a fabricated number.
+pub fn overall(backend: &mut impl GeometryBackend, root: Handle) -> Option<(f64, f64, f64)> {
+    let bb = backend.measure_bbox_tight(root).ok()?;
+    // Quantize the measured extents (the same 1e-4 mm determinism knob the segments
+    // use): a raw OCCT box carries ~1e-7 kernel noise (e.g. 60.0000002), which the
+    // title block must not show verbatim.
+    let q = |i: usize| crate::geom::quantize(bb.max[i] - bb.min[i]);
+    let (x, y, z) = (q(0), q(1), q(2));
+    let ok = |v: f64| v.is_finite() && v >= 0.0;
+    (ok(x) && ok(y) && ok(z)).then_some((x, y, z))
 }
 
 /// The margin (mm) a section plane must keep from the part's bounding box: a plane AT
@@ -837,6 +838,48 @@ fn section_at(
     Ok((segments, faces))
 }
 
+/// The file formats a sheet is written in: one [`SheetLayout`], so they can never disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetFormat {
+    /// Vector text.
+    Svg,
+    /// Vector.
+    Pdf,
+    /// Raster.
+    Png,
+}
+
+impl SheetFormat {
+    /// The format a file of this name has, by its extension.
+    pub fn of(path: &std::path::Path) -> Result<SheetFormat, &'static str> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        match ext.to_ascii_lowercase().as_str() {
+            "svg" => Ok(SheetFormat::Svg),
+            "pdf" => Ok(SheetFormat::Pdf),
+            "png" => Ok(SheetFormat::Png),
+            _ => Err("unsupported output extension (use .svg, .pdf, or .png)"),
+        }
+    }
+
+    /// What it is called.
+    pub fn label(self) -> &'static str {
+        match self {
+            SheetFormat::Svg => "SVG",
+            SheetFormat::Pdf => "PDF",
+            SheetFormat::Png => "PNG",
+        }
+    }
+
+    /// The bytes of the file.
+    pub fn render(self, layout: &SheetLayout) -> Vec<u8> {
+        match self {
+            SheetFormat::Svg => crate::draw_svg::render(layout).into_bytes(),
+            SheetFormat::Pdf => crate::draw_pdf::render(layout),
+            SheetFormat::Png => crate::draw_png::render(layout),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The shared sheet layout (format-agnostic placement) — M11.
 //
@@ -904,15 +947,53 @@ pub struct RectP {
     pub width: f64,
 }
 
-/// What a [`LayoutSection`] represents: one of the standard views, or the title block.
+/// A placed circle (mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CircleP {
+    /// The centre x (mm).
+    pub x: f64,
+    /// The centre y (mm, Y-down).
+    pub y: f64,
+    /// The radius (mm), to the middle of its line.
+    pub r: f64,
+    /// The stroke width (mm); `None`: a filled dot without a line.
+    pub width: Option<f64>,
+}
+
+/// What a [`LayoutSection`] represents: one of the views, the title block, or a piece of an
+/// exploded sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SectionKind {
     /// A projected view (carries which one).
     View(ViewDir),
     /// A SECTION view (`datum draw --section`), carrying its label (`SECTION X=0`).
     Section(String),
+    /// The one view of an exploded sheet (`datum draw --exploded`): its dashed lines are the
+    /// ways of the parts to their seats.
+    Exploded,
+    /// A numbered balloon of an exploded sheet; its line leads to the part.
+    Balloon {
+        /// The part's number in the list.
+        number: usize,
+        /// Around the number.
+        circle: CircleP,
+        /// The dot at the end of the line, on the part.
+        end: CircleP,
+    },
+    /// The table of an exploded sheet: number, count and name of every part.
+    PartList,
     /// The bottom-of-sheet title block.
     TitleBlock,
+}
+
+impl SectionKind {
+    /// The circles it is drawn with.
+    pub fn circles(&self) -> Vec<&CircleP> {
+        match self {
+            SectionKind::Balloon { circle, end, .. } => vec![circle, end],
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// One section of the sheet: a `View` (its placed edges + label) or the `TitleBlock`
@@ -960,13 +1041,13 @@ pub struct SheetLayout {
 }
 
 /// The sheet dimensions (SVG user units = mm), an A4-ish landscape sheet.
-const SHEET_W: f64 = 297.0;
-const SHEET_H: f64 = 210.0;
+pub const SHEET_W: f64 = 297.0;
+pub const SHEET_H: f64 = 210.0;
 /// Fixed margins (mm) — no iteration- or extent-derived layout, so the placement is a
 /// deterministic function of the views.
-const MARGIN: f64 = 12.0;
+pub const MARGIN: f64 = 12.0;
 /// The height (mm) reserved at the bottom of the sheet for the title block.
-const TITLE_H: f64 = 28.0;
+pub const TITLE_H: f64 = 28.0;
 /// The gap (mm) between the two view columns / rows of the aligned third-angle block —
 /// the channel the projection lines would run through.
 const GAP: f64 = 10.0;
@@ -977,9 +1058,9 @@ const LABEL_GAP: f64 = 4.0;
 /// border or stranding the labels.
 const FILL: f64 = 0.9;
 /// The view-edge stroke width (mm), used by every serializer.
-const EDGE_WIDTH: f64 = 0.25;
+pub const EDGE_WIDTH: f64 = 0.25;
 /// The title-block frame stroke width (mm).
-const FRAME_WIDTH: f64 = 0.35;
+pub const FRAME_WIDTH: f64 = 0.35;
 /// The sheet-border frame stroke width (mm) — the classic drawing frame inset `MARGIN`
 /// from the sheet edge.
 const BORDER_WIDTH: f64 = 0.5;
@@ -1320,76 +1401,62 @@ fn gripper_segments_3d(g: &GripperOverlay) -> Vec<[[f64; 3]; 2]> {
     segs
 }
 
-/// Escape a string for inclusion in SVG/XML text content and double-quoted attribute
-/// values. `&` is replaced FIRST (so the `&` it introduces in the other replacements is
-/// not double-escaped), then `<`, `>`, `"`. Pure char math, fully deterministic — every
-/// piece of DYNAMIC text written into the SVG (title-block rows, view labels, the
-/// `data-view` attribute) runs through this so a `&`/`<`/`>`/`"` in a user's `emit` name
-/// never produces malformed XML. Machine-generated numeric coordinates are NOT escaped.
-/// Write one placed [`LineP`] as an SVG `<line>` — the single line serialization shared
-/// by the view and section groups. A hidden edge gets a fixed (deterministic) dash pattern
-/// in mm user units; a visible edge has no dash attribute.
-fn svg_line(out: &mut String, l: &LineP) {
-    let dash = match l.kind {
-        EdgeKind::Visible => String::new(),
-        EdgeKind::Hidden => format!(
-            r#" stroke-dasharray="{} {}""#,
-            format_value(HIDDEN_DASH_MM),
-            format_value(HIDDEN_DASH_MM),
+/// How wide a line of text of this size may get, mm: as the widest of the three writers sets it.
+pub fn text_width(text: &str, size: f64) -> f64 {
+    let advance = (0.6 * size).max(crate::draw_png::advance(size));
+    text.chars().count() as f64 * advance
+}
+
+/// `W × D × H mm`, or "—" when unmeasurable (never a fabricated number).
+pub fn dimensions(overall: Option<(f64, f64, f64)>, units: &str) -> String {
+    match overall {
+        Some((w, d, h)) => format!(
+            "{} × {} × {} {}",
+            format_value(w),
+            format_value(d),
+            format_value(h),
+            units,
         ),
+        None => format!("— {units}"),
+    }
+}
+
+/// The title block, a framed strip across the bottom of a sheet of this size, with its rows of
+/// text, and the BORDER of the whole sheet: a classic drawing frame inset [`MARGIN`] from its
+/// edge.
+pub fn title_block((sheet_w, sheet_h): (f64, f64), rows: [String; 4]) -> LayoutSection {
+    let q = crate::geom::quantize;
+    let top = sheet_h - MARGIN - TITLE_H;
+    let frame = RectP {
+        x: q(MARGIN),
+        y: q(top),
+        w: q(sheet_w - 2.0 * MARGIN),
+        h: TITLE_H,
+        width: FRAME_WIDTH,
     };
-    let _ = writeln!(
-        out,
-        r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="black" stroke-width="{}"{}/>"#,
-        format_value(l.x1),
-        format_value(l.y1),
-        format_value(l.x2),
-        format_value(l.y2),
-        format_value(l.width),
-        dash,
-    );
-}
-
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-/// Standard-alphabet base64 encode (RFC 4648), with `=` padding — a tiny deterministic
-/// encoder (std ships none) used only to inline a shaded PNG into an SVG `data:` URI. Pure
-/// byte math, no allocation churn beyond the output `String`, fully deterministic.
-fn base64_encode(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    let (chunks, rem) = data.as_chunks::<3>();
-    for c in chunks {
-        let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
-        out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
-        out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
-        out.push(ALPHABET[((n >> 6) & 0x3F) as usize] as char);
-        out.push(ALPHABET[(n & 0x3F) as usize] as char);
+    let border = RectP {
+        x: q(MARGIN),
+        y: q(MARGIN),
+        w: q(sheet_w - 2.0 * MARGIN),
+        h: q(sheet_h - 2.0 * MARGIN),
+        width: BORDER_WIDTH,
+    };
+    // The first row is the title, a little larger.
+    let texts = rows.into_iter().zip(0..).map(|(content, i)| TextP {
+        x: q(MARGIN + 3.0),
+        y: q(top + 5.0 + f64::from(i) * 5.0),
+        size: if i == 0 { 3.5 } else { 3.0 },
+        content,
+    });
+    LayoutSection {
+        kind: SectionKind::TitleBlock,
+        shaded: None,
+        placed: None,
+        lines: Vec::new(),
+        rects: vec![border, frame],
+        texts: texts.collect(),
+        overlay: Vec::new(),
     }
-    // The final 1 or 2 leftover bytes pad with `=`.
-    match rem.len() {
-        1 => {
-            let n = (rem[0] as u32) << 16;
-            out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
-            out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
-            out.push('=');
-            out.push('=');
-        }
-        2 => {
-            let n = ((rem[0] as u32) << 16) | ((rem[1] as u32) << 8);
-            out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
-            out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
-            out.push(ALPHABET[((n >> 6) & 0x3F) as usize] as char);
-            out.push('=');
-        }
-        _ => {}
-    }
-    out
 }
 
 impl Drawing {
@@ -1690,86 +1757,21 @@ impl Drawing {
             SHEET_H + rows as f64 * SECTION_ROW_H
         };
 
-        // The title block: a framed strip across the bottom of the sheet.
-        let tb_y = sheet_h - MARGIN - TITLE_H;
-        let tb_x = MARGIN;
-        let tb_w = SHEET_W - 2.0 * MARGIN;
-        let frame = RectP {
-            x: crate::geom::quantize(tb_x),
-            y: crate::geom::quantize(tb_y),
-            w: crate::geom::quantize(tb_w),
-            h: TITLE_H,
-            width: FRAME_WIDTH,
-        };
-        // The sheet BORDER: a classic drawing frame inset MARGIN from the sheet edge,
-        // wrapping the whole drawing (views + title block). It is a RectP like the
-        // title-block frame, so every serializer already draws it.
-        let border = RectP {
-            x: crate::geom::quantize(MARGIN),
-            y: crate::geom::quantize(MARGIN),
-            w: crate::geom::quantize(SHEET_W - 2.0 * MARGIN),
-            h: crate::geom::quantize(sheet_h - 2.0 * MARGIN),
-            width: BORDER_WIDTH,
-        };
-
-        // Overall dimensions: "W × D × H mm" via format_value, or "—" when unmeasurable
-        // (never a fabricated number).
-        let dims = match self.overall {
-            Some((w, d, h)) => format!(
-                "{} × {} × {} {}",
-                format_value(w),
-                format_value(d),
-                format_value(h),
-                self.units,
-            ),
-            None => format!("— {}", self.units),
-        };
-        // The title-block text rows, at fixed offsets inside the strip (deterministic).
-        let row = |i: f64| -> f64 { crate::geom::quantize(tb_y + 5.0 + i * 5.0) };
-        let tx = crate::geom::quantize(tb_x + 3.0);
-        let texts = vec![
-            TextP {
-                x: tx,
-                y: row(0.0),
-                size: 3.5,
-                content: self.title.clone(),
-            },
-            TextP {
-                x: tx,
-                y: row(1.0),
-                size: 3.0,
-                content: format!("overall: {dims}"),
-            },
-            TextP {
-                x: tx,
-                y: row(2.0),
-                size: 3.0,
-                // The projection method is part of the sheet (ISO 5456-2): the views are
-                // laid out and seen third-angle (see `ViewDir`).
-                content: format!(
+        // The projection method is part of the sheet (ISO 5456-2): the views are laid out and
+        // seen third-angle (see `ViewDir`).
+        sections.push(title_block(
+            (SHEET_W, sheet_h),
+            [
+                self.title.clone(),
+                format!("overall: {}", dimensions(self.overall, self.units)),
+                format!(
                     "scale: {}:1   units: {}   3rd-angle projection",
                     format_value(scale),
                     self.units
                 ),
-            },
-            TextP {
-                x: tx,
-                y: row(3.0),
-                size: 3.0,
-                content: format!("datum cad v{}   sheet 1/1", self.version),
-            },
-        ];
-
-        sections.push(LayoutSection {
-            kind: SectionKind::TitleBlock,
-            shaded: None,
-            placed: None,
-            lines: Vec::new(),
-            // The sheet border first (outermost frame), then the title-block strip frame.
-            rects: vec![border, frame],
-            texts,
-            overlay: Vec::new(),
-        });
+                format!("datum cad v{}   sheet 1/1", self.version),
+            ],
+        ));
 
         SheetLayout {
             sheet_w: SHEET_W,
@@ -1972,133 +1974,10 @@ impl Drawing {
         (out, rows)
     }
 
-    /// Render the drawing as a deterministic, newline-terminated SVG sheet — over the
-    /// shared [`Drawing::layout`].
-    ///
-    /// Emits a `<g data-view="LABEL">` per `View` section (its `<line>`s with the LineP
-    /// stroke width + the label `<text>`) and a `<g data-title-block="1">` with the
-    /// `<rect>` (from the RectP) + the text rows. Every number prints via
-    /// [`format_value`]; sections and their Vecs iterate in fixed order (no `HashMap`), so
-    /// the output is BYTE-IDENTICAL across runs.
+    /// Render the drawing as a deterministic SVG sheet ([`crate::draw_svg`]) over the shared
+    /// [`Drawing::layout`].
     pub fn render_svg(&self) -> String {
-        let layout = self.layout();
-
-        let mut out = String::new();
-        let _ = writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
-        let _ = writeln!(
-            out,
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" width="{}mm" height="{}mm">"#,
-            format_value(layout.sheet_w),
-            format_value(layout.sheet_h),
-            format_value(layout.sheet_w),
-            format_value(layout.sheet_h),
-        );
-
-        for section in &layout.sections {
-            match &section.kind {
-                SectionKind::View(dir) => {
-                    let _ = writeln!(out, r#"  <g data-view="{}">"#, escape_xml(dir.label()));
-                    // SHADED mode (M11 `--color`): a view with a raster embeds it as a
-                    // base64 PNG `<image>` at its placed rect — INSTEAD of the wireframe
-                    // lines (the raster already carries shaded surfaces + black edges). The
-                    // no-color path has no raster, so the lines below render as today.
-                    if let (Some(raster), Some((px, py, pw, ph))) =
-                        (&section.shaded, section.placed)
-                    {
-                        let png = crate::draw_png::encode_rgb_png(raster.w, raster.h, &raster.rgb);
-                        let b64 = base64_encode(&png);
-                        let _ = writeln!(
-                            out,
-                            r#"    <image x="{}" y="{}" width="{}" height="{}" href="data:image/png;base64,{}"/>"#,
-                            format_value(px),
-                            format_value(py),
-                            format_value(pw),
-                            format_value(ph),
-                            b64,
-                        );
-                    } else {
-                        for l in &section.lines {
-                            svg_line(&mut out, l);
-                        }
-                    }
-                    for t in &section.texts {
-                        let _ = writeln!(
-                            out,
-                            r#"    <text x="{}" y="{}" font-family="monospace" font-size="{}">{}</text>"#,
-                            format_value(t.x),
-                            format_value(t.y),
-                            format_value(t.size),
-                            escape_xml(&t.content),
-                        );
-                    }
-                    // Robot-grasp overlay lines, drawn ON TOP in their own color (the
-                    // shaded/wireframe path already ran above). None on a non-robot-plan sheet.
-                    for o in &section.overlay {
-                        let _ = writeln!(
-                            out,
-                            r#"    <line x1="{}" y1="{}" x2="{}" y2="{}" stroke="rgb({},{},{})" stroke-width="{}"/>"#,
-                            format_value(o.x1),
-                            format_value(o.y1),
-                            format_value(o.x2),
-                            format_value(o.y2),
-                            o.color[0],
-                            o.color[1],
-                            o.color[2],
-                            format_value(o.width),
-                        );
-                    }
-                    let _ = writeln!(out, "  </g>");
-                }
-                SectionKind::Section(label) => {
-                    // A section view: its visible edges + 45° hatch lines (all plain
-                    // `<line>`s, no raster — sections are line views even on a `--color`
-                    // sheet) and its label.
-                    let _ = writeln!(out, r#"  <g data-section="{}">"#, escape_xml(label));
-                    for l in &section.lines {
-                        svg_line(&mut out, l);
-                    }
-                    for t in &section.texts {
-                        let _ = writeln!(
-                            out,
-                            r#"    <text x="{}" y="{}" font-family="monospace" font-size="{}">{}</text>"#,
-                            format_value(t.x),
-                            format_value(t.y),
-                            format_value(t.size),
-                            escape_xml(&t.content),
-                        );
-                    }
-                    let _ = writeln!(out, "  </g>");
-                }
-                SectionKind::TitleBlock => {
-                    let _ = writeln!(out, r#"  <g data-title-block="1">"#);
-                    for r in &section.rects {
-                        let _ = writeln!(
-                            out,
-                            r#"    <rect x="{}" y="{}" width="{}" height="{}" fill="none" stroke="black" stroke-width="{}"/>"#,
-                            format_value(r.x),
-                            format_value(r.y),
-                            format_value(r.w),
-                            format_value(r.h),
-                            format_value(r.width),
-                        );
-                    }
-                    for t in &section.texts {
-                        let _ = writeln!(
-                            out,
-                            r#"    <text x="{}" y="{}" font-family="monospace" font-size="{}">{}</text>"#,
-                            format_value(t.x),
-                            format_value(t.y),
-                            format_value(t.size),
-                            escape_xml(&t.content),
-                        );
-                    }
-                    let _ = writeln!(out, "  </g>");
-                }
-            }
-        }
-
-        let _ = writeln!(out, "</svg>");
-        out
+        crate::draw_svg::render(&self.layout())
     }
 
     /// A thin delegating shim kept so existing callers (the CLI) keep compiling while they
@@ -2125,6 +2004,7 @@ impl Drawing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw_svg::{base64_encode, escape_xml};
 
     /// A minimal mock backend that implements EVERY abstract trait method (so it
     /// compiles) and OVERRIDES the defaulted `project_hlr` / `bounding_extent` to feed
