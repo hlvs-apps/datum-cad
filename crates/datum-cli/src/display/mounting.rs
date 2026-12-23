@@ -84,7 +84,11 @@ pub(super) fn answer(dir: &Path) -> Result<Mountings, QueryError> {
     let made: Made = read(dir, DESIGN_FILE)?;
     let known: Members = read(dir, MEMBERS_FILE)?;
     let sources: Sources = read(dir, SOURCES_FILE)?;
-    search(&made, &known, &sources, |orders, i| orders.settled(i))
+    search(&made, &known, &sources, |orders, i| {
+        let order = orders.settled(i)?;
+        eprintln!("{}: {}", order.outcome.label(), order.detail);
+        Some(order)
+    })
 }
 
 fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T, QueryError> {
@@ -155,7 +159,6 @@ pub(super) fn settle(
         }
         let order = settled(&orders, index)
             .ok_or_else(|| internal("an assembly has no search".to_string()))?;
-        eprintln!("{}: {}", order.outcome.label(), order.detail);
         assemblies.push(if order.is_ordered() {
             let mounted = mounted_as(design, &shapes, &emitted, &order);
             let instructions = datum_core::mounting::instructions(
