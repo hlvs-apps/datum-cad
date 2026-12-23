@@ -281,6 +281,13 @@ pub(super) struct Item {
     off: [f64; 3],
 }
 
+impl Item {
+    /// Whether `way` leads straight off along its axis, all the way out.
+    pub(super) fn goes_off_along(&self, way: &Candidate) -> bool {
+        way.pre.is_none() && dot(self.off, way.axis) >= 1.0 - 1e-9
+    }
+}
+
 /// The items of `hardware` for the search tables: the item, its solid with its box, and its
 /// ways out. `None` for an unmeasured one.
 pub(super) fn items(
@@ -603,6 +610,10 @@ fn nut(
 /// How member or item `x` leaves when its hardware goes first ([`LocatedGeom::unfasten`]).
 pub(super) struct Leave {
     pub(super) status: Status,
+    /// `x` could leave, but a panel nut threaded onto it could not follow: no way out (`status`
+    /// is a `Fail`) as long as there is another. The nut would keep its panel in, while panel,
+    /// part and nut may well leave together (a gland in the lid of a box).
+    pub(super) strands: bool,
     /// The hardware that leaves before it, in that order.
     pub(super) first: Vec<usize>,
     /// What is in then.
@@ -727,7 +738,7 @@ impl LocatedGeom<'_> {
         present[i.members[1]]
             && match way.pre {
                 Some((_, length)) => length < i.off_thread,
-                None => dot(i.off, way.axis) < 1.0 - 1e-9,
+                None => !i.goes_off_along(&way),
             }
     }
 
@@ -747,9 +758,9 @@ impl LocatedGeom<'_> {
         legacy_pair(x, o) || legacy_pair(o, x)
     }
 
-    /// The tool room of `x` against `o`.
+    /// The tool room of `x` against `o`, when it is judged ([`Self::unjudged`]).
     pub(super) fn tool_spec(&self, x: usize, o: usize) -> Option<SweepSpec> {
-        let i = self.item(x)?;
+        let i = self.item(x).filter(|_| !self.unjudged(x, o))?;
         let [wide, own] = i.tool?;
         let near = self.item(o).is_some() || i.members.contains(&o);
         Some(self.in_place(if near { own } else { wide }, o))
@@ -784,7 +795,8 @@ impl LocatedGeom<'_> {
         }
     }
 
-    /// Whether `x` can leave the state `present`, its own hardware first ([`Self::unfasten`]).
+    /// Whether `x` can leave the state `present`, its own hardware first ([`Self::unfasten`]),
+    /// and strands no nut there ([`Leave::strands`]).
     pub(super) fn leave(
         &self,
         x: usize,
@@ -794,6 +806,19 @@ impl LocatedGeom<'_> {
         let mut leave = self.unfasten(x, present, judge);
         if leave.status == Status::Pass {
             leave.status = judge(x, &leave.left);
+        }
+        if leave.status == Status::Pass {
+            let mut out = leave.left.clone();
+            out[x] = false;
+            leave.strands = self.hardware().any(|h| {
+                out[h]
+                    && self.loose(h, &out)
+                    && !self.loose(h, &leave.left)
+                    && judge(h, &out) != Status::Pass
+            });
+            if leave.strands {
+                leave.status = Status::Fail;
+            }
         }
         leave
     }
@@ -837,6 +862,7 @@ impl LocatedGeom<'_> {
         };
         Leave {
             status,
+            strands: false,
             first,
             left,
         }

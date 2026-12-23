@@ -386,6 +386,12 @@ impl RigidAssembly<'_, '_> {
             present[h] = false;
             bench.push(Bench::Hardware(h, way));
         }
+        // (A nut whose part came off before it.)
+        while let Some(h) = geom.hardware().find(|&h| present[h]) {
+            let way = self.bench_withdrawal(backend, h, &present)?;
+            present[h] = false;
+            bench.push(Bench::Hardware(h, way));
+        }
         Some(bench)
     }
 

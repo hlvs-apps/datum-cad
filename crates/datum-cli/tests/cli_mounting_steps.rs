@@ -397,6 +397,7 @@ ways! {
     a_block_under_a_lifted_board: fixture("mounting/under_the_board.datum");
     a_lid_carried_home_by_its_rods: fixture("mounting/carried_group.datum");
     a_nut_from_the_side: example("panel_mount_nut.datum");
+    a_nut_with_its_lid: fixture("hardware/gland_in_a_lid.datum");
     bolts_and_washers: example("bolted_assembly");
     a_bolt_before_its_cover: fixture("hardware/recessed_bolt_under_cover.datum");
     dovetails_and_bolts: example("dovetail_split_block.datum");

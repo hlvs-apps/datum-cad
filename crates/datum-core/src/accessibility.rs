@@ -140,6 +140,20 @@ impl Reach {
     }
 }
 
+/// How the part over a bolt's head in the finished machine came to be there
+/// ([`AccessibilityReport::judge_in_order`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cover {
+    /// It goes in after the bolt.
+    Later,
+    /// It was in: the bolt's parts were joined on the bench, and went in with it.
+    Joined,
+    /// It was in: the bolt's parts stood aside, or the parts are put together in another pose.
+    Moved,
+    /// It is never mounted: geometry the machine stands in.
+    Around,
+}
+
 /// The accessibility result for ONE fastener (one bolted connector).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FastenerAccess {
@@ -234,8 +248,8 @@ impl AccessibilityReport {
             Some(name) => format!("`{name}` (part #{m})"),
             None => format!("part #{m}"),
         };
-        // (bolt, the part over it, whether that part was in before the bolt, where)
-        let mut covered: Vec<(String, usize, bool, Vec<crate::span::Span>)> = Vec::new();
+        // (bolt, the part over it, how that part came to be there, where)
+        let mut covered: Vec<(String, usize, Cover, Vec<crate::span::Span>)> = Vec::new();
         for f in &mut self.fasteners {
             let screw = design
                 .standard_parts
@@ -281,20 +295,27 @@ impl AccessibilityReport {
                         .connectors
                         .get(f.connector)
                         .map_or(crate::span::Span::new(0, 0), |c| c.span);
-                    // (In already: the bolt went in while its parts stood aside, or in the
-                    // pose they are put together in.)
-                    let was_in = step
-                        .is_some_and(|s| order.order.iter().take(s.after).any(|&m| m == blocker));
-                    match covered.iter_mut().find(|(s, b, w, _)| {
-                        (s.as_str(), *b, *w) == (screw.as_str(), blocker, was_in)
+                    // (A bolt of another pose's order went in once its two parts were.)
+                    let place = |m| order.order.iter().position(|&x| x == m);
+                    let after = step.map_or_else(
+                        || 1 + place(f.joined.0).max(place(f.joined.1)).unwrap_or(0),
+                        |s| s.after,
+                    );
+                    let cover = match place(blocker) {
+                        None => Cover::Around,
+                        Some(at) if at >= after => Cover::Later,
+                        Some(_) if step.is_some_and(|s| s.bench) => Cover::Joined,
+                        Some(_) => Cover::Moved,
+                    };
+                    match covered.iter_mut().find(|(s, b, c, _)| {
+                        (s.as_str(), *b, *c) == (screw.as_str(), blocker, cover)
                     }) {
                         Some((.., spans)) => spans.push(span),
-                        None => covered.push((screw.clone(), blocker, was_in, vec![span])),
+                        None => covered.push((screw.clone(), blocker, cover, vec![span])),
                     }
-                    let then = if was_in {
-                        "in its final place"
-                    } else {
-                        "later"
+                    let then = match cover {
+                        Cover::Later => "later",
+                        Cover::Joined | Cover::Moved | Cover::Around => "in its final place",
                     };
                     format!(
                         "a tool reaches the `{screw}` fastener head when it goes in; {} covers it \
@@ -310,27 +331,36 @@ impl AccessibilityReport {
         }
         covered
             .into_iter()
-            .map(|(screw, blocker, was_in, spans)| {
+            .map(|(screw, blocker, cover, spans)| {
                 let (bolts, them) = match spans.len() {
                     1 => (format!("bolt `{screw}` is"), "it"),
                     n => (format!("{n} bolts `{screw}` are"), "them"),
                 };
-                let cover = part(blocker);
-                let why = if was_in {
-                    format!(
-                        "the {bolts} covered by {cover} in the finished machine: you can put \
+                let by = part(blocker);
+                let why = match cover {
+                    Cover::Later => format!(
+                        "the {bolts} covered by {by}, which goes in later: you can put {them} \
+                         in, but to loosen {them} you have to take {by} off first"
+                    ),
+                    Cover::Joined => format!(
+                        "the {bolts} covered by {by} in the finished machine: you can put {them} \
+                         in while the parts are put together on their own, but to loosen {them} \
+                         you have to take those parts out again first"
+                    ),
+                    Cover::Moved => format!(
+                        "the {bolts} covered by {by} in the finished machine: you can put \
                          {them} in before the parts are moved to their final place, but to loosen \
                          {them} you have to move them back first"
-                    )
-                } else {
-                    format!(
-                        "the {bolts} covered by {cover}, which goes in later: you can put {them} \
-                         in, but to loosen {them} you have to take {cover} off first"
-                    )
+                    ),
+                    Cover::Around => format!(
+                        "the {bolts} covered by {by}, which stands around the machine and is not \
+                         mounted: you can put {them} in before the machine is set up there, but \
+                         not loosen {them} there"
+                    ),
                 };
                 let warning = crate::diag::Diagnostic::warning(why, spans[0]).with_code("W0369");
                 spans.iter().skip(1).fold(warning, |w, &span| {
-                    let same = format!("covered by {cover} too");
+                    let same = format!("covered by {by} too");
                     w.with_label(crate::diag::Label::new(span, same))
                 })
             })
@@ -1195,6 +1225,55 @@ mod tests {
             }
         }
         assert_eq!(report.obstructed(), 2);
+    }
+
+    // Value: protects=the warning about a covered bolt says how the covering part came to be there,
+    // and so how to get at the bolt again; fails_when=every part that is not in before the bolt
+    // counts as one that "goes in later" (a `reference` the machine stands in is told to be taken
+    // off), or a group's bolts are said to be moved; why_new=both were; seam=orders written by hand;
+    // no_claim=that the search finds them.
+    #[test]
+    fn the_warning_for_a_covered_bolt_says_what_covers_it_and_when() {
+        let d = design_of(BOLTED_3);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let finished = check_accessibility(&d, &g, &s, &mut FakeBackend::with_common_volume(500.0));
+        for (members, after, bench, said) in [
+            (vec![0, 1, 2], 2, false, "which goes in later"),
+            (vec![0, 1], 2, false, "stands around the machine"),
+            (vec![0, 2, 1], 3, false, "moved to their final place"),
+            (vec![2, 0, 1], 3, true, "put together on their own"),
+        ] {
+            let hardware = finished
+                .fasteners
+                .iter()
+                .map(|f| crate::insertion::HardwareStep {
+                    connector: f.connector,
+                    kind: crate::insertion::HardwareKind::Bolt {
+                        screw: f.fastener,
+                        washer: None,
+                    },
+                    members: [f.joined.0, f.joined.1],
+                    after,
+                    bench,
+                    displaced: 0,
+                    legs: vec![([0.0, 0.0, 1.0], 100.0)],
+                    engaged: 0.0,
+                    path: None,
+                })
+                .collect();
+            let order = crate::insertion::InsertionOrder {
+                outcome: crate::insertion::OrderOutcome::Ordered,
+                order: members,
+                hardware,
+                ..Default::default()
+            };
+            let mut report = finished.clone();
+            let warnings = report.judge_in_order(&d, &g, &order);
+            assert_eq!(report.reachable(), 2, "{report:#?}");
+            assert_eq!(warnings.len(), 1, "{warnings:#?}");
+            assert!(warnings[0].message.contains(said), "{warnings:#?}");
+        }
     }
 
     #[test]

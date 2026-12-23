@@ -559,6 +559,84 @@ mod tests {
         r.design.expect("a design")
     }
 
+    // Value: protects=a bolt put in on the bench is listed before its group goes in, also when a
+    // part had to be moved aside later in the search; fails_when=every bolt line is sorted among
+    // the undo steps by how many maneuvers stood when it was taken out (the group goes in first,
+    // then its bolt); why_new=it did; seam=an order written by hand; no_claim=that this order is
+    // one the search finds.
+    #[test]
+    fn a_bolt_on_the_bench_comes_before_its_group_goes_in() {
+        let d = design_of(
+            r#"
+struct Hole { d: Length }
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z: Axis = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let base = box(80mm, 40mm, 5mm);
+    let low = move(box(20mm, 20mm, 8mm), 0mm, 0mm, 5mm);
+    let high = move(box(20mm, 20mm, 4mm), 0mm, 0mm, 13mm);
+    let board = move(box(20mm, 20mm, 4mm), 40mm, 0mm, 5mm);
+    let joint = move(m, 10mm, 10mm, 13mm);
+    let foot = move(m, 5mm, 5mm, 5mm);
+    let rest_at = move(m, 50mm, 10mm, 5mm);
+    glue(provide(base.a, Seat { d: 1mm }, foot), provide(low.a, Seat { d: 1mm }, foot));
+    bolt(provide(low.h, Hole { d: 3mm }, joint), provide(high.h, Hole { d: 3mm }, joint), cap_screw(M3, 8));
+    rest(provide(base.r, Seat { d: 1mm }, rest_at), provide(board.r, Seat { d: 1mm }, rest_at));
+    emit assembly(base, low, high, board);
+}
+"#,
+        );
+        let graph = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &graph);
+        let up = [0.0, 0.0, 1.0];
+        let screw = d.connectors.iter().find_map(|c| c.fastener()).unwrap();
+        let order = InsertionOrder {
+            outcome: crate::insertion::OrderOutcome::Ordered,
+            order: vec![0, 3, 1, 2],
+            withdrawals: vec![None, Some(up), Some(up), Some(up)],
+            withdrawal_pre: vec![None; 4],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![1, 2],
+                axis: up,
+            }],
+            maneuvers: vec![crate::insertion::Maneuver {
+                members: vec![3],
+                axis: up,
+                distance: 5.0,
+                after_removed: 2,
+                connector: 2,
+            }],
+            hardware: vec![crate::insertion::HardwareStep {
+                connector: 1,
+                kind: crate::insertion::HardwareKind::Bolt {
+                    screw,
+                    washer: None,
+                },
+                members: [1, 2],
+                after: 4,
+                bench: true,
+                displaced: 0,
+                legs: vec![(up, 40.0)],
+                engaged: 5.0,
+                path: None,
+            }],
+            ..Default::default()
+        };
+        let steps = instructions(&d, &graph, &solved, &order).steps;
+        let at = |what: &str| {
+            steps
+                .iter()
+                .position(|s| s.text.contains(what))
+                .unwrap_or_else(|| panic!("no `{what}`: {steps:#?}"))
+        };
+        assert!(
+            at("Put in 1 x ISO 4762 M3x8") < at("the pre-assembled group"),
+            "{steps:#?}"
+        );
+    }
+
     /// The secondary line of connector 0 for member `m` placed against `o`.
     fn also_line(src: &str, m: usize, o: usize) -> String {
         let d = design_of(src);

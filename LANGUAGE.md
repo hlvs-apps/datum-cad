@@ -2341,8 +2341,8 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   screw in its hole; the panel's nut room must clear it), sweeps it with its panel in the motion
   check (a carriage that passes the nut mid-stroke collides with the panel's body), and finds its
   way in: onto the part's thread from behind, or, where only a side window leads to the nut room,
-  through that and up against the panel before the part comes in. No way in is no insertion order.
-  A nut that
+  through that and up against the panel before the part comes in. In the lid of a closed box panel,
+  part and nut are put together first and go in as one. No way in is no insertion order. A nut that
   cannot be placed in the export is `E0507`. A standard nut is listed by `datum bom`.
 - **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
   the locator position.

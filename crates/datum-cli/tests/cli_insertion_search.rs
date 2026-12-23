@@ -478,16 +478,23 @@ fn a_64_link_chain_and_stair_assemble_within_a_generous_bound() {
 /// `datum assembly` on a hardware fixture, `edits` applied to its text: `(exit code, stdout,
 /// stderr)`.
 fn hardware(name: &str, edits: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    edited(
+        &workspace()
+            .join("crates/datum-cli/tests/fixtures/hardware")
+            .join(name),
+        edits,
+    )
+}
+
+/// `datum assembly` on the design at `path`, `edits` applied to its text.
+fn edited(path: &Path, edits: &[(&str, &str)]) -> (Option<i32>, String, String) {
     let dir = tempfile::tempdir().expect("a scratch directory");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/hardware")
-        .join(name);
-    let mut src = std::fs::read_to_string(fixture).expect("read the fixture");
+    let mut src = std::fs::read_to_string(path).expect("read the design");
     for (from, to) in edits {
-        assert!(src.contains(from), "the fixture changed: `{from}`");
+        assert!(src.contains(from), "the design changed: `{from}`");
         src = src.replace(from, to);
     }
-    let path = dir.path().join(name);
+    let path = dir.path().join(path.file_name().expect("a file name"));
     std::fs::write(&path, src).expect("write the design");
     let out = Command::new(env!("CARGO_BIN_EXE_datum"))
         .env("DATUM_GATE_CACHE", "off")
@@ -635,6 +642,92 @@ fn a_part_does_not_slide_through_a_bolt_that_is_in() {
     assert_eq!(code, Some(1), "{out}\n{err}");
     assert!(
         out.contains("NO-ORDER: ") && out.contains("`slide` (part #2) is in the way of its tool"),
+        "{out}"
+    );
+}
+
+// Value: protects=a gland in the lid of a closed box is mounted the way it is done by hand: into
+// the lid with its nut on the bench, then the lid goes on and is bolted down; fails_when=the
+// search turns the gland out first and finds the nut shut in the box, so that nothing holds or
+// frees the lid (NO-ORDER for a box anybody can close); why_new=it did; seam=none; no_claim=a
+// nut that has to wait shut in for its part.
+#[test]
+fn a_gland_goes_into_the_lid_with_its_nut_before_the_lid_goes_on() {
+    let (code, out, err) = hardware("gland_in_a_lid.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let steps = steps(&out);
+    let at = |what: &str| {
+        steps
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    let sequence = [
+        "Pre-assemble `lid`, `gland` on their own",
+        "Turn the nut `gland nut` onto `gland`",
+        "Guide the pre-assembled group",
+        "Put in 4 x ISO 4762 M3x10 and tighten",
+    ];
+    for pair in sequence.windows(2) {
+        assert!(at(pair[0]) < at(pair[1]), "{pair:?}: {out}");
+    }
+}
+
+// Value: protects=a nut that comes off its group after its part does is a step of that group: it
+// goes in once the panel is there; fails_when=the group is taken apart until its parts are off and
+// the nut is forgotten (it is then "put in its place" before the block it hangs in, exit 0);
+// why_new=it did; seam=none; no_claim=a nut that no way leads to on the bench.
+#[test]
+fn a_nut_of_a_group_goes_in_after_its_panel() {
+    // The block of the example on a shelf: a roof over the socket, so both slide in together.
+    let shelf = "let shelf = fuse(bx(-30.0mm, 60.0mm, -36.0mm, 36.0mm, -5.0mm, 0.0mm),
+                         bx(-30.0mm, 60.0mm, 30.0mm, 36.0mm, -5.0mm, 42.0mm),
+                         bx(-30.0mm, 60.0mm, -36.0mm, 36.0mm, 37.5mm, 42.0mm));
+        let spot = move(cylinder(1mm, 1mm, z), 40mm, 25mm, 0mm);
+        glue(provide(shelf.s, Seat { d: 1mm }, spot), provide(block.s, Seat { d: 1mm }, spot));
+        return assembly(shelf, block, socket);";
+    let (code, out, err) = edited(
+        &workspace().join("examples/panel_mount_nut.datum"),
+        &[
+            ("return assembly(block, socket);", shelf),
+            ("struct Panel", "struct Seat { d: Length }\nstruct Panel"),
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let steps = steps(&out);
+    let at = |what: &str| {
+        steps
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    assert!(
+        at("start with `block`") < at("Put the nut `socket nut`"),
+        "{out}"
+    );
+    assert!(
+        at("Put the nut `socket nut`") < at("Mount `socket`"),
+        "{out}"
+    );
+}
+
+// Value: protects=a panel nut that slides along its panel is swept past the springs that stand:
+// here its corner would go through a coil, so it goes in before the coil does; fails_when=only a
+// way with a first leg counts as sideways, and the slide is taken for the way along the nut's
+// axis (the nut goes in after the coil, through it); why_new=it did; seam=none; no_claim=a way in
+// beside a spring that is clear of it.
+#[test]
+fn a_nut_goes_in_before_the_spring_beside_its_way() {
+    let (code, out, err) = hardware("nut_beside_a_spring.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let at = |what: &str| {
+        steps(&out)
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    assert!(
+        at("Put the nut `socket nut`") < at("Seat the relaxed spring #0"),
         "{out}"
     );
 }

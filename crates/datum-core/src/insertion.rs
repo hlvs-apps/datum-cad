@@ -1551,23 +1551,19 @@ fn solve_order_located_on(
             }
             if !chain.is_empty() {
                 let mut lines = Vec::new();
-                let (checked, last) = match chain_assemblies(
-                    &geom,
-                    solved,
-                    &placements,
-                    &mut judge,
-                    backend,
-                ) {
-                    Ok(found) => found,
-                    Err(e) => {
-                        outcome = OrderOutcome::Indeterminate;
-                        lines.push(format!(
-                                "the ride's chain could not be measured past the structure's                                  hardware ({})",
+                let (checked, last) =
+                    match chain_assemblies(&geom, solved, &placements, &mut judge, backend) {
+                        Ok(found) => found,
+                        Err(e) => {
+                            outcome = OrderOutcome::Indeterminate;
+                            lines.push(format!(
+                                "the ride's chain could not be measured past the structure's \
+                             hardware ({})",
                                 e.message
                             ));
-                        (Vec::new(), Vec::new())
-                    }
-                };
+                            (Vec::new(), Vec::new())
+                        }
+                    };
                 for (h, way) in last {
                     // (It goes in after the chain it would be in the way of.)
                     let Some(connector) = geom.item(h).map(|i| i.connector) else {
@@ -1648,6 +1644,7 @@ fn solve_order_located_on(
         // The first clear LEAF in member order, else the first clear member — each with the
         // hardware that holds it out first.
         let t_pick = std::time::Instant::now();
+        let mut stranding: Vec<usize> = Vec::new();
         let mut tried = 0usize;
         let (pick, mut any_indeterminate) = pick_candidate(
             &remaining,
@@ -1659,7 +1656,11 @@ fn solve_order_located_on(
             |m| {
                 tried += 1;
                 let t_c = std::time::Instant::now();
-                let st = judge.leave(&geom, backend, m, &state.present).status;
+                let leave = judge.leave(&geom, backend, m, &state.present);
+                if leave.strands {
+                    stranding.push(m);
+                }
+                let st = leave.status;
                 if t_c.elapsed().as_secs_f64() > 2.0 {
                     crate::ride_assembly::note(&format!("    candidate #{m} ({:?})", st), t_c);
                 }
@@ -1675,11 +1676,9 @@ fn solve_order_located_on(
             t_pick,
         );
         if let Some(m) = pick {
-            take_off_hardware(&geom, &mut judge, backend, &mut state, m, maneuvers.len());
-            let way = judge.first_clear(&geom, backend, m, &state.present);
-            chosen[m] = way.map(|k| geom.cands[m][k].axis);
-            chosen_pre[m] = way.and_then(|k| geom.cands[m][k].pre);
-            state.take(m, way);
+            let way = take_out(&geom, &mut judge, backend, &mut state, m, maneuvers.len());
+            chosen[m] = way.map(|c| c.axis);
+            chosen_pre[m] = way.and_then(|c| c.pre);
             continue;
         }
         // Hardware is all that keeps something in: it comes out before (goes in after).
@@ -1900,6 +1899,14 @@ fn solve_order_located_on(
         if freed {
             continue;
         }
+        // A part turned out of its nut although that cannot follow yet: what the part keeps in
+        // may open the nut's way.
+        if let Some(&m) = stranding.iter().min() {
+            let way = take_out(&geom, &mut judge, backend, &mut state, m, maneuvers.len());
+            chosen[m] = way.map(|c| c.axis);
+            chosen_pre[m] = way.and_then(|c| c.pre);
+            continue;
+        }
         if let Some((h, lead, path)) = advanced::hardware_path(&geom, backend, &state.present) {
             state.take_hardware_along(&geom, h, lead, path, maneuvers.len());
             continue;
@@ -2004,6 +2011,21 @@ fn solve_order_located_on(
             ..Default::default()
         };
     }
+}
+
+/// Take member `m` out, the hardware it waits for first: its way.
+fn take_out(
+    geom: &LocatedGeom<'_>,
+    judge: &mut Judge,
+    backend: &mut impl GeometryBackend,
+    state: &mut Dismantling<'_>,
+    m: usize,
+    displaced: usize,
+) -> Option<Candidate> {
+    take_off_hardware(geom, judge, backend, state, m, displaced);
+    let way = judge.first_clear(geom, backend, m, &state.present);
+    state.take(m, way);
+    way.map(|k| geom.cands[m][k])
 }
 
 /// Take out the hardware member `m` waits for ([`Judge::leave`]).
@@ -5309,8 +5331,8 @@ impl SpringSearch<'_> {
     }
 
     /// The first of hardware `h`'s ways out of the state `present` that is clear of what is
-    /// in and of the springs that stand (only straight out past those: the bound of its way
-    /// is a cylinder on its axis). `Err`: a spring in its way.
+    /// in and of the springs that stand (only straight off along its axis past those: the
+    /// bound of its way is a cylinder on it). `Err`: a spring in its way.
     fn hardware_way(
         &mut self,
         backend: &mut impl GeometryBackend,
@@ -5321,7 +5343,8 @@ impl SpringSearch<'_> {
         let springs = self.scene.standing_springs(present);
         let mv = *self.movers[h].get_or_insert_with(|| geom.mover(backend, h));
         for (k, way) in geom.cands[h].iter().enumerate() {
-            if way.pre.is_some() && !springs.is_empty() || geom.on_its_thread(h, k, present) {
+            let aside = geom.item(h).is_none_or(|i| !i.goes_off_along(way));
+            if aside && !springs.is_empty() || geom.on_its_thread(h, k, present) {
                 continue;
             }
             let mark = backend.arena_mark();
@@ -8757,6 +8780,17 @@ impl LocatedGeom<'_> {
                 mv
             }
         };
+        // Every way of a bolt needs its tool in place: judged once, not again along each.
+        let no_tool = |o| {
+            self.tool_spec(m, o)
+                .is_some_and(|spec| self.swept(backend, &spec) == Status::Fail)
+        };
+        if (0..present.len())
+            .filter(|&o| o != m && present[o])
+            .any(no_tool)
+        {
+            return Status::Fail;
+        }
         // A simultaneous press over the hand-press limit blocks this withdrawal outright.
         let press = self.extra[m].press_status(present);
         if press == Status::Fail {
@@ -9328,7 +9362,7 @@ impl LocatedGeom<'_> {
                 spec.allowance,
                 1,
             ) {
-                MeshSweep::Fail => return PairEval::Done(Status::Fail),
+                MeshSweep::Fail => return PairEval::Blocked(spec.key()),
                 MeshSweep::Pending {
                     offsets,
                     indeterminate,
@@ -9346,7 +9380,7 @@ impl LocatedGeom<'_> {
             }
         }
         if pending.is_empty() {
-            PairEval::Done(Status::Pass)
+            PairEval::Clear
         } else {
             PairEval::Pending(pending)
         }
@@ -9419,7 +9453,19 @@ impl LocatedGeom<'_> {
                     .collect::<Vec<_>>()
             })
             .collect();
-        self.prefill_tasks(backend, memos, pending, mv, m, first);
+        self.prefill_tasks(backend, memos, pending, mv, m, first.clone());
+        // One bolt in the way decides a slot, and the others are often as many as the ways: ask
+        // the kernel about the likeliest before all of them are meshed along each way.
+        for (k, o) in first.into_iter().filter(|t| self.item(t.1).is_some()) {
+            if decided(k, memos) || memos[k].get(m, o).is_some() {
+                continue;
+            }
+            let st = self.pair_settled(backend, pending, mv, m, k, o);
+            if let (Status::Fail, Some(b)) = (st, pending.blocks.get_mut(o)) {
+                *b += 1;
+            }
+            memos[k].set(m, o, st);
+        }
         let rest: Vec<(usize, usize)> = ks
             .iter()
             .copied()
@@ -9451,10 +9497,22 @@ impl LocatedGeom<'_> {
         // The meshes (the backend, in a fixed order), then the pure part in parallel.
         let mut table: std::collections::BTreeMap<usize, crate::collide::MeshInstance> =
             Default::default();
-        let specs: Vec<PairSpecs> = tasks
-            .iter()
-            .map(|&(k, o)| self.pair_specs(mv, m, k, o))
-            .collect();
+        // Ways that share a first leg share its sweeps: one known to collide decides its pair,
+        // and with it the slot.
+        let mut blocked: BTreeSet<usize> = BTreeSet::new();
+        let mut open: Vec<((usize, usize), PairSpecs)> = Vec::with_capacity(tasks.len());
+        for (k, o) in tasks {
+            let specs = self.pair_specs(mv, m, k, o);
+            let collides = |s: &SweepSpec| self.sweeps.get(&s.key()) == Some(Status::Fail);
+            if specs.sweeps.iter().any(collides) {
+                memos[k].set(m, o, Status::Fail);
+                blocked.insert(k);
+            } else {
+                open.push(((k, o), specs));
+            }
+        }
+        open.retain(|((k, _), _)| !blocked.contains(k));
+        let (tasks, specs): (Vec<_>, Vec<PairSpecs>) = open.into_iter().unzip();
         let mut want: Vec<Handle> = specs
             .iter()
             .flat_map(|p| &p.sweeps)
@@ -9479,13 +9537,13 @@ impl LocatedGeom<'_> {
         };
         for ((k, o), e) in tasks.into_iter().zip(evals) {
             match e {
-                PairEval::Done(st) => {
-                    if st == Status::Fail {
-                        if let Some(b) = pending.blocks.get_mut(o) {
-                            *b += 1;
-                        }
+                PairEval::Clear => memos[k].set(m, o, Status::Pass),
+                PairEval::Blocked(sweep) => {
+                    self.sweeps.set(sweep, Status::Fail);
+                    if let Some(b) = pending.blocks.get_mut(o) {
+                        *b += 1;
                     }
-                    memos[k].set(m, o, st)
+                    memos[k].set(m, o, Status::Fail);
                 }
                 PairEval::Pending(p) => {
                     pending.map.insert((k, m, o), p);
@@ -11001,8 +11059,10 @@ struct PendingSweep {
 /// The mesh half of one `(moving, candidate, other)` pair verdict ([`LocatedGeom::pair_mesh`]).
 #[derive(Clone, Debug, PartialEq)]
 enum PairEval {
-    /// Decided on the meshes alone.
-    Done(Status),
+    /// No sweep collides, on the meshes alone.
+    Clear,
+    /// A proven collision in this sweep.
+    Blocked(SweepKey),
     /// No proven collision; these sweeps' undecided samples are for the kernel.
     Pending(Vec<PendingSweep>),
     /// Not decidable on meshes (a keyed turn, a body without a mesh): the reference pair.

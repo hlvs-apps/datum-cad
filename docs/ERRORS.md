@@ -905,7 +905,8 @@ goes in as soon as the parts it holds together are in, and later only where it w
 of another part. Tool access counts at that moment. So a bolt under a cover is fine as long as it
 goes in before the cover: the design is accepted, exit `0`, and this warning names the bolts and the
 part that covers them in the finished machine. To loosen those bolts later, that part has to come
-off first.
+off first. The warning says so, too, when the bolts go in on the bench, before their parts are moved
+to their final place, or under a `reference(…)` the machine is set up in.
 ```
 warning[W0369]: the 2 bolts `M4x12` are covered by `cover` (part #2), which goes in later: you can
 put them in, but to loosen them you have to take `cover` (part #2) off first
