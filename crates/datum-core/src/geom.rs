@@ -2768,8 +2768,10 @@ pub trait GeometryBackend {
 
     /// For each ray `[ox, oy, oz, dx, dy, dz]` (direction non-zero) the ray parameters
     /// `t >= 0` (mm along the normalised direction) of every crossing with a face of `h`,
-    /// exact (no mesh); a ray through an edge may report the crossing once per face. The
-    /// default errors.
+    /// exact (no mesh), however narrow the opening it leads into; a ray through an edge may
+    /// report the crossing once per face. A ray that runs along a free-form face or only touches
+    /// one is answered as one right beside it (some 1e-6 mm, 1e-5 mm at an offset surface); where
+    /// that does not tell the crossings either, the whole call is an error. The default errors.
     fn ray_hits(&mut self, _h: Handle, _rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {
         Err(GeometryError::new(
             "this backend does not cast rays (ray_hits unimplemented)",

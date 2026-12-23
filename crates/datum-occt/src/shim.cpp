@@ -147,7 +147,6 @@
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <ShapeFix_ShapeTolerance.hxx>
-#include <IntCurvesFace_ShapeIntersector.hxx>
 #include <gp_Lin.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Section.hxx>
@@ -12899,14 +12898,19 @@ rust::Vec<double> OcctCtx::ray_hits(std::size_t h, rust::Slice<const double> ray
     if (s.IsNull()) {
       throw std::runtime_error("ray_hits: the shape is null");
     }
-    // One intersector per shape (it prepares every face once): consecutive batches on the
-    // same body reuse it. The kept copy of the shape keeps its TShape alive, so `IsSame`
-    // can never match a different shape that reuses the memory.
-    if (!ray_isect || !ray_shape.IsSame(s)) {
-      ray_isect = std::make_shared<IntCurvesFace_ShapeIntersector>();
-      ray_isect->Load(s, 1e-7);
-      ray_shape = s;
+    // One caster per shape (it prepares every face once). A proof asks the same few bodies in
+    // turn, so the last ones are kept, the latest first.
+    const auto kept = std::find_if(ray_casters.begin(), ray_casters.end(),
+                                   [&](const auto& caster) { return caster->casts_at(s); });
+    if (kept != ray_casters.end()) {
+      std::rotate(ray_casters.begin(), kept, kept + 1);
+    } else {
+      ray_casters.insert(ray_casters.begin(), std::make_shared<RayCaster>(s));
+      if (ray_casters.size() > 4) {
+        ray_casters.pop_back();
+      }
     }
+    RayCaster& caster = *ray_casters.front();
     rust::Vec<double> out;
     for (std::size_t i = 0; i < rays.size(); i += 6) {
       const gp_Vec d(rays[i + 3], rays[i + 4], rays[i + 5]);
@@ -12918,14 +12922,10 @@ rust::Vec<double> OcctCtx::ray_hits(std::size_t h, rust::Slice<const double> ray
         throw std::runtime_error("ray_hits: a ray needs a finite origin and direction");
       }
       const gp_Lin line(gp_Pnt(rays[i], rays[i + 1], rays[i + 2]), gp_Dir(d));
-      ray_isect->Perform(line, 0.0, 1e100);
-      if (!ray_isect->IsDone()) {
-        throw std::runtime_error("ray_hits: the intersection failed");
-      }
-      const Standard_Integer n = ray_isect->NbPnt();
-      out.push_back(static_cast<double>(n));
-      for (Standard_Integer k = 1; k <= n; ++k) {
-        out.push_back(ray_isect->WParameter(k));
+      const std::vector<double> crossings = caster.crossings(line);
+      out.push_back(static_cast<double>(crossings.size()));
+      for (double t : crossings) {
+        out.push_back(t);
       }
     }
     return out;

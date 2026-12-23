@@ -16,11 +16,10 @@
 
 #include "rust/cxx.h"
 #include "src/measure.h"
+#include "src/rays.h"
 
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
-
-class IntCurvesFace_ShapeIntersector;
 
 namespace datum_occt {
 
@@ -630,13 +629,12 @@ struct OcctCtx {
   // Whether `h` passes `BRepCheck_Analyzer` (a measurement).
   bool brep_check_valid(std::size_t h);
   // Boundary crossings of rays `[ox, oy, oz, dx, dy, dz]*` with `h`: per ray its count, then
-  // the ray parameters (t >= 0). The intersector of the last shape is kept (`ray_shape`).
+  // the ray parameters (t >= 0). The casters of the last few shapes are kept.
   rust::Vec<double> ray_hits(std::size_t h, rust::Slice<const double> rays);
   // The curves where the plane `p[axis] = offset` cuts `h` (flat, see the definition).
   rust::Vec<double> laser_profile(std::size_t h);
   rust::Vec<double> section_curves(std::size_t h, std::uint8_t axis, double offset);
-  TopoDS_Shape ray_shape;
-  std::shared_ptr<IntCurvesFace_ShapeIntersector> ray_isect;
+  std::vector<std::shared_ptr<RayCaster>> ray_casters;
 
   // Measurement (M2 detail checkers).
   // Minimal distance between two solids (0 when touching/overlapping).
