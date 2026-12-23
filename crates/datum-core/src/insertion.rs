@@ -456,7 +456,8 @@ pub struct InsertionOrder {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JointWay {
     /// The partner of a keyed joint first turns by `angle` (radians, right-handed) about the
-    /// world `axis` through `origin`, then leaves straight.
+    /// world `axis` through `origin`, then leaves straight. (Where the assembly was solved: a
+    /// maneuver moves the axis along.)
     Turned {
         axis: [f64; 3],
         origin: [f64; 3],
@@ -1637,7 +1638,7 @@ fn solve_order_located_on(
                 hardware: if ordered { hardware_steps } else { Vec::new() },
                 stuck_hardware: chain_stuck.into_iter().map(|(_, s)| s).collect(),
                 chain_ways: if ordered { chain_ways } else { Vec::new() },
-                joint_ways: geom.joint_ways(),
+                joint_ways: geom.joint_ways(&maneuvers),
                 ..Default::default()
             };
         }
@@ -2536,7 +2537,7 @@ fn solve_spring_order(
                 spring_steps,
                 subassemblies,
                 carries,
-                joint_ways: geom.joint_ways(),
+                joint_ways: geom.joint_ways(&[]),
                 ..Default::default()
             }
         }
@@ -7599,15 +7600,22 @@ impl LocatedGeom<'_> {
         }
     }
 
-    /// What the members' retained joints add to their ways ([`InsertionOrder::joint_ways`]).
-    fn joint_ways(&self) -> BTreeMap<usize, JointWay> {
+    /// What the members' retained joints add to their ways ([`InsertionOrder::joint_ways`]), where
+    /// the assembly was solved: the `maneuvers` made since have moved the joints along.
+    fn joint_ways(&self, maneuvers: &[Maneuver]) -> BTreeMap<usize, JointWay> {
+        let solved = |m: usize, at: [f64; 3]| {
+            let own = maneuvers.iter().filter(|mv| mv.members.contains(&m));
+            own.fold(at, |at, mv| {
+                std::array::from_fn(|k| at[k] - mv.axis[k] * mv.distance)
+            })
+        };
         (0..self.graph.parts.len())
             .filter_map(|m| match (&self.motions[m], self.cands[m].first()) {
                 (&JointMotion::Keyed { axis, loc, angle }, _) => Some((
                     m,
                     JointWay::Turned {
                         axis,
-                        origin: loc,
+                        origin: solved(m, loc),
                         angle,
                     },
                 )),
@@ -13839,6 +13847,14 @@ mod tests {
             panic!("keyed")
         };
         assert_eq!(loc, [5.0, 5.0, 55.0], "the turn centre moves with #1");
+        let told = geom.joint_ways(std::slice::from_ref(&mv));
+        let Some(JointWay::Turned { origin, .. }) = told.get(&1) else {
+            panic!("{told:?}")
+        };
+        assert_eq!(
+            *origin, [5.0; 3],
+            "the order names its place in the solved pose"
+        );
         let JointMotion::Snap {
             carved_partner,
             carved_self,
