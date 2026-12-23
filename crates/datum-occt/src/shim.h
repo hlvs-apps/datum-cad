@@ -684,7 +684,7 @@ struct OcctCtx {
   rust::Vec<double> section_curves(std::size_t h, std::uint8_t axis, double offset);
   // What casts rays at `s`. Preparing it takes a look at every face, and a proof asks the same few
   // bodies in turn, so the last ones are kept, the latest first.
-  RayCaster& caster_of(const TopoDS_Shape& s);
+  std::shared_ptr<RayCaster> caster_of(const TopoDS_Shape& s);
   std::vector<std::shared_ptr<RayCaster>> ray_casters;
 
   // Measurement (M2 detail checkers).

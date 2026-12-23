@@ -1,9 +1,12 @@
-// The volume two shapes share, measured without a boolean (see overlap.cpp).
+// The volume two shapes share, measured without a boolean (see overlap.cpp), and
+// where it is (see shared_box.cpp).
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <optional>
 
 #include <TopoDS_Shape.hxx>
 #include <gp_XYZ.hxx>
@@ -60,5 +63,10 @@ class Overlap {
   gp_XYZ centre_;
   bool told_ = false;
 };
+
+// A box (xmin, ymin, zmin, xmax, ymax, zmax) that holds what the bodies `a` and `b` share, tightly.
+// Neither may have a curved face (`Skins::flat`). Nothing where that would take long.
+std::optional<std::array<double, 6>> shared_box(const TopoDS_Shape& a, const TopoDS_Shape& b,
+                                                Skins& skins);
 
 }  // namespace datum_occt

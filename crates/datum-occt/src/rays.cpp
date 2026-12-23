@@ -237,6 +237,24 @@ class SplineFace {
   // How far a ray has to move to be told from one that only touches this face.
   double shift() const { return 20.0 * off_; }
 
+  // Whether the polynomials have the parameters the edges of the face are drawn in.
+  bool own_parameters() const {
+    return written_ == Written::Same && !surface_->IsUPeriodic() && !surface_->IsVPeriodic();
+  }
+
+  // The polynomials the face is read as.
+  std::vector<BezierPatch> patches() const {
+    std::vector<BezierPatch> out;
+    for (const Patch& p : patches_) {
+      BezierPatch& to = out.emplace_back(BezierPatch{p.u0, p.u1, p.v0, p.v1, p.nu, p.nv, {}});
+      for (int k = 0; k < p.nu * p.nv; ++k) {
+        const std::array<double, 4>& pole = poles_[p.poles + k];
+        to.poles.push_back({pole[0] / pole[3], pole[1] / pole[3], pole[2] / pole[3], pole[3]});
+      }
+    }
+    return out;
+  }
+
   // Adds where `ray` crosses the face; false when it cannot be told. `aside` grows to how far it
   // must move at least, where that is known.
   bool cross(const Sight& ray, std::vector<double>& out, double& aside) {
@@ -922,6 +940,7 @@ class SplineFace {
   }
 
   // Whether the point `p` at (u, v) of `exact_` lies on the face, its edges included.
+ public:
   bool on_face(const gp_Pnt& p, double u, double v) {
     const gp_Pnt2d at = in_face_parameters(p, u, v);
     if (!tight_side_) {
@@ -952,6 +971,7 @@ class SplineFace {
     return false;
   }
 
+ private:
   gp_Pnt2d in_face_parameters(const gp_Pnt& p, double u, double v) const {
     if (written_ == Written::Extruded) {
       const auto swept = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(surface_);
@@ -1086,6 +1106,22 @@ TopAbs_State RayCaster::side(const gp_Pnt& p, double tol, TopAbs_State guess) {
     }
   }
   refuse("whether a point lies inside cannot be told: what is seen from it does not agree");
+}
+
+struct FreeFormFace::Read {
+  SplineFace face;
+};
+
+FreeFormFace::FreeFormFace(const TopoDS_Face& face) : read_(new Read{SplineFace(face)}) {}
+
+FreeFormFace::~FreeFormFace() = default;
+
+std::vector<BezierPatch> FreeFormFace::patches() const { return read_->face.patches(); }
+
+bool FreeFormFace::own_parameters() const { return read_->face.own_parameters(); }
+
+bool FreeFormFace::holds(const gp_Pnt& p, double u, double v) {
+  return read_->face.on_face(p, u, v);
 }
 
 }  // namespace datum_occt

@@ -1,0 +1,58 @@
+// Where the faces of two shapes cross, found without the kernel's intersections (see
+// crossings.cpp).
+#pragma once
+
+#include <cstddef>
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Shape.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
+
+namespace datum_occt {
+
+// A place where a face of one shape crosses a face of another, both as they stand in the shapes.
+struct Crossing {
+  gp_Pnt at;
+  TopoDS_Face a, b;
+  double sine;   // of the angle between the two there
+  gp_Vec along;  // the line in which they cross
+};
+
+struct Crossings {
+  std::vector<Crossing> found;
+  // Whether everything was looked at: there was time, and every surface could be read.
+  bool complete = true;
+};
+
+// Looks for crossings, and keeps what it read of the faces for the next look. Reads only the shapes.
+class Crosser {
+ public:
+  Crosser();
+  ~Crosser();
+  Crosser(const Crosser&) = delete;
+  Crosser& operator=(const Crosser&) = delete;
+
+  // Every pair of a face of `a` and one of `b` that cross, but for a plane and a plane, cylinder or
+  // cone: a place of each line in which they do, more than one of a long line. With `first` only one
+  // place at all.
+  Crossings between(const TopoDS_Shape& a, const TopoDS_Shape& b, bool first);
+
+  // The distance of `a` and `b`, given what the kernel says it is: `gap` where that is right to
+  // 0.001 mm, else less. For shapes that do not cross. Nothing: not everything could be looked at.
+  std::optional<double> nearer(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap);
+
+  // Whether two of their faces cross, or come within `gap` of each other as far as that can be told
+  // apart, or that could not be found out.
+  bool may_be_within(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap);
+
+ private:
+  struct Faces;
+  std::unique_ptr<Faces> faces_;
+};
+
+}  // namespace datum_occt
