@@ -8,8 +8,12 @@
 //! A row is one expression in the source that sets one number:
 //!
 //!  - a parameter of a module context's constructor (`context c: Cfg = cfg();` gives `c.tb`),
-//!  - a defaulted parameter of a function whose result `fn main` emits,
+//!  - a defaulted parameter of a function `fn main` calls for what it emits,
 //!  - a literal argument in that call.
+//!
+//! What is emitted may be the result itself or anything made from it (`emit rotate(f(20mm), …)`,
+//! `let a = f(20mm); emit union(a, g(3mm).part);`). A call no emitted value is made from gives no
+//! rows, nor does a number that stands in `fn main` outside such a call.
 //!
 //! One expression is one row, however many calls read it: a default two calls leave alone is
 //! one number, and trying another value changes both, as editing it would. Two calls that each
@@ -27,7 +31,11 @@
 //! (`lib::c.tb`), which of several calls of one function, by the `let` it is bound to or else
 //! by its number (`bracket@left.w`, `bracket@2.w`), and which call sets a context that others
 //! leave alone or set too (`lib::maschine.c.tb`). The defaults of two constructors that fill
-//! the same place stand under the constructors.
+//! the same place stand under the constructors, and a default that one call leaves alone and
+//! another does not under `bracket@default`.
+//!
+//! Calls whose result is emitted as it is are named first, then the others. So the key of a
+//! number stays when somebody makes something from the result of one more call.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,7 +44,8 @@ use crate::ast::{
     Arg, Block, ContextDecl, Expr, FnDecl, FnParam, Item, Program, Stmt, StructField, TypeExpr,
 };
 use crate::configure::{
-    emit_source, field_doc, find_struct, is_constant, last_let, number_row, tunable_dim, ArgRow,
+    emit_source, field_doc, find_struct, is_constant, last_binding, last_let, number_row,
+    tunable_dim, ArgRow,
 };
 use crate::context::{module_display, module_of};
 use crate::eval::{numbers_at_calls, unmangle_name, CallNumbers};
@@ -279,6 +288,16 @@ impl<'p> Scope<'p> {
     }
 }
 
+/// Where no `let` can be seen from: the place of a default, which is evaluated for itself.
+const NOWHERE: Scope<'static> = Scope { stmts: &[], at: 0 };
+
+/// What an expression is made from.
+enum Read<'p> {
+    Call(Call<'p>),
+    /// A name it does not bind itself.
+    Name(&'p str),
+}
+
 /// Whose number a row is, which gives it its heading.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Owner<'p> {
@@ -303,6 +322,49 @@ struct Draft<'p> {
     param: &'p str,
     /// Whether it is the default of that parameter, not what the call passes.
     default: bool,
+    from: Origin,
+}
+
+/// How a row was found.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    /// By this call of `fn main`, counted as somebody reads what is emitted.
+    /// `computed`: the emitted value is made from its result and is not the result itself.
+    Call {
+        number: usize,
+        computed: bool,
+    },
+    Context,
+}
+
+impl Origin {
+    /// These are named after all others, so that a key does not change when somebody makes
+    /// something from the result of one more call.
+    fn computed(self) -> bool {
+        matches!(self, Origin::Call { computed: true, .. })
+    }
+}
+
+/// The heading of a row, and its name below it.
+struct Heading {
+    group: String,
+    below: Option<String>,
+}
+
+impl Heading {
+    fn new(group: &str, below: Option<&str>) -> Self {
+        Heading {
+            group: group.to_string(),
+            below: below.map(str::to_string),
+        }
+    }
+
+    fn key(&self) -> String {
+        match &self.below {
+            Some(name) => format!("{}.{name}", self.group),
+            None => self.group.clone(),
+        }
+    }
 }
 
 /// Where the numbers of one call or one struct go.
@@ -321,7 +383,11 @@ struct Place<'p, 'n> {
 struct Finder<'p> {
     loaded: &'p LoadedModule,
     functions: BTreeMap<&'p str, &'p FnDecl>,
+    /// How the modules that are imported are called.
+    modules: BTreeMap<&'p str, String>,
     drafts: Vec<Draft<'p>>,
+    /// How the drafts that come next are found.
+    from: Origin,
     /// The expressions that have their row.
     taken: BTreeSet<Span>,
     /// The calls whose numbers have theirs. Looking into each once is enough, and is what ends
@@ -342,23 +408,50 @@ fn find(loaded: &LoadedModule) -> Vec<Found> {
     let mut finder = Finder {
         loaded,
         functions,
+        modules: module_names(loaded),
         drafts: Vec::new(),
+        from: Origin::Context,
         taken: BTreeSet::new(),
         seen: BTreeSet::new(),
     };
-    let mut emitted = Vec::new();
-    finder.emitted_calls(&main.body, &mut emitted);
-    for call in &emitted {
-        let place = Place {
-            passed: Owner::Call(call.span),
-            left: Owner::Function(&call.function.name.node),
-            prefix: "",
-            doc: None,
+    let mut emitted = Emitted::default();
+    finder.emitted(&main.body.stmts, &mut emitted);
+    let Emitted { direct, read, .. } = emitted;
+    for call in &direct {
+        let same = |c: &Call| c.span == call.span;
+        finder.from = Origin::Call {
+            number: read.iter().position(same).unwrap_or_default(),
+            computed: false,
         };
-        finder.call(*call, place);
+        finder.numbers(*call);
     }
+    finder.from = Origin::Context;
     let entered = finder.contexts(main);
-    finder.named(&emitted, &entered)
+    let mut more = Vec::new();
+    for (number, call) in read.iter().enumerate() {
+        // One that makes a struct for another call has its rows there.
+        if finder.seen.contains(&call.span) {
+            continue;
+        }
+        finder.from = Origin::Call {
+            number,
+            computed: true,
+        };
+        finder.numbers(*call);
+        more.push(*call);
+    }
+    finder.named(&direct, &more, &entered)
+}
+
+/// The calls of user functions `fn main` makes for what it emits.
+#[derive(Default)]
+struct Emitted<'p> {
+    /// Every one, as somebody reads them: emit by emit, a name where it is read.
+    read: Vec<Call<'p>>,
+    /// Those whose result is emitted as it is, or a field of it.
+    direct: Vec<Call<'p>>,
+    /// The statements of `fn main` that were looked into.
+    seen: BTreeSet<usize>,
 }
 
 /// A context where a module that has it is entered from one that has not.
@@ -388,17 +481,100 @@ impl<'p> Finder<'p> {
         })
     }
 
-    /// The calls whose result `fn main` emits, each once.
-    fn emitted_calls(&self, block: &'p Block, out: &mut Vec<Call<'p>>) {
-        let stmts = &block.stmts;
-        for (i, stmt) in stmts.iter().enumerate() {
-            each_block(stmt, &mut |inner| self.emitted_calls(inner, out));
-            let Some((call, at, _)) = emit_source(stmts, i) else {
+    /// The calls for what `fn main` emits. An `emit` stands in no inner block (typeck).
+    fn emitted(&self, stmts: &'p [Stmt], out: &mut Emitted<'p>) {
+        for (at, stmt) in stmts.iter().enumerate() {
+            let Stmt::Emit { value, .. } = stmt else {
                 continue;
             };
-            let call = self.called(call, Scope { stmts, at });
-            out.extend(call.filter(|c| out.iter().all(|known| known.span != c.span)));
+            let direct = emit_source(stmts, at)
+                .and_then(|(call, at, _)| self.called(call, Scope { stmts, at }))
+                .filter(|call| out.direct.iter().all(|known| known.span != call.span));
+            out.direct.extend(direct);
+            self.made_from(value, Scope { stmts, at }, out);
         }
+    }
+
+    /// The calls the value of `e` is made from, also through the statements that bind what it
+    /// names. Each of those is looked into once, however often it is named.
+    fn made_from(&self, e: &'p Expr, scope: Scope<'p>, out: &mut Emitted<'p>) {
+        let mut found = Vec::new();
+        self.reads(e, scope, &mut Vec::new(), &mut found);
+        // The next one to look at is the last.
+        let mut open: Vec<(Read<'p>, Scope<'p>)> = Vec::new();
+        loop {
+            open.extend(found.drain(..).rev());
+            let Some((read, scope)) = open.pop() else {
+                return;
+            };
+            let name = match read {
+                Read::Call(call) => {
+                    out.read.push(call);
+                    continue;
+                }
+                Read::Name(name) => name,
+            };
+            let Some(at) = last_binding(scope.stmts, scope.at, name) else {
+                continue;
+            };
+            if let (true, Stmt::Let { value, .. } | Stmt::LetTuple { value, .. }) =
+                (out.seen.insert(at), &scope.stmts[at])
+            {
+                self.reads(value, Scope { at, ..scope }, &mut Vec::new(), &mut found);
+            }
+        }
+    }
+
+    /// What `e`, which stands at `scope`, is made from, in the order it is written. `inner`:
+    /// the names comprehensions around it bind.
+    fn reads(
+        &self,
+        e: &'p Expr,
+        scope: Scope<'p>,
+        inner: &mut Vec<&'p str>,
+        out: &mut Vec<(Read<'p>, Scope<'p>)>,
+    ) {
+        shared::expr(e, &mut |e| match e {
+            Expr::Ident { name, .. } => {
+                if !inner.contains(&name.as_str()) {
+                    out.push((Read::Name(name), scope));
+                }
+                false
+            }
+            // What is called is a function, never a name somebody bound.
+            Expr::Call { args, .. } => {
+                let call = self.called(e, scope);
+                out.extend(call.map(|call| (Read::Call(call), scope)));
+                for a in args {
+                    self.reads(&a.value, scope, inner, out);
+                }
+                false
+            }
+            Expr::ListComp {
+                elem, var, iter, ..
+            } => {
+                inner.push(&var.node);
+                self.reads(elem, scope, inner, out);
+                inner.pop();
+                shared::for_iter(iter, &mut |e| {
+                    self.reads(e, scope, inner, out);
+                    false
+                });
+                false
+            }
+            _ => true,
+        });
+    }
+
+    /// The rows of a call `fn main` makes.
+    fn numbers(&mut self, call: Call<'p>) {
+        let place = Place {
+            passed: Owner::Call(call.span),
+            left: Owner::Function(&call.function.name.node),
+            prefix: "",
+            doc: None,
+        };
+        self.call(call, place);
     }
 
     /// The numbers one call binds: what it passes, and the defaults it leaves alone.
@@ -524,6 +700,7 @@ impl<'p> Finder<'p> {
             call,
             param,
             default,
+            from: self.from,
         });
     }
 
@@ -661,19 +838,20 @@ impl<'p> Finder<'p> {
         }
     }
 
-    /// The headings, and the drafts as rows below them.
-    fn named(self, emitted: &[Call<'p>], entered: &[Entered<'p>]) -> Vec<Found> {
+    /// The headings, and the drafts as rows below them. `direct`: the calls whose result is
+    /// emitted as it is; `more`: the others `fn main` makes for what it emits.
+    fn named(self, direct: &[Call<'p>], more: &[Call<'p>], entered: &[Entered<'p>]) -> Vec<Found> {
         let setting = |e: &&Entered<'p>| {
             let owner = Owner::SetBy(e.by.span, &e.context.name.node);
             self.drafts.iter().any(|d| d.owner == owner)
         };
-        let mut calls: Vec<Call<'p>> = emitted.to_vec();
+        let mut first: Vec<Call<'p>> = direct.to_vec();
         for call in entered.iter().filter(setting).map(|e| e.by) {
-            if calls.iter().all(|known| known.span != call.span) {
-                calls.push(call);
+            if first.iter().all(|known| known.span != call.span) {
+                first.push(call);
             }
         }
-        let calls = call_names(&calls, |symbol| self.spelled(symbol));
+        let calls = self.call_names(&first, more);
         let of_call = |span: &Span| calls.get(span).cloned().unwrap_or_default();
         let plain = |owner: &Owner<'p>| match owner {
             Owner::Function(symbol) => self.spelled(symbol),
@@ -681,7 +859,10 @@ impl<'p> Finder<'p> {
             Owner::Context(_, name) => name.to_string(),
             Owner::SetBy(span, name) => format!("{}.{name}", of_call(span)),
         };
-        let owners: BTreeSet<Owner<'p>> = self.drafts.iter().map(|d| d.owner).collect();
+        let owners: BTreeSet<Owner<'p>> = (self.drafts.iter())
+            .filter(|d| !d.from.computed())
+            .map(|d| d.owner)
+            .collect();
         let heading = |owner: Owner<'p>| {
             let text = plain(&owner);
             match owner {
@@ -695,107 +876,155 @@ impl<'p> Finder<'p> {
                 _ => text,
             }
         };
-        let headings: BTreeMap<Owner<'p>, String> =
-            owners.iter().map(|o| (*o, heading(*o))).collect();
-        let key = |heading: &str, below: &Option<String>| match below {
-            Some(name) => format!("{heading}.{name}"),
-            None => heading.to_string(),
-        };
-        let mut rows_of: BTreeMap<String, usize> = BTreeMap::new();
-        for d in &self.drafts {
-            *rows_of
-                .entry(key(&headings[&d.owner], &d.below))
-                .or_default() += 1;
-        }
-        // Below its heading: the rows, in the order they were found.
-        let mut groups: Vec<(String, Vec<Found>)> = Vec::new();
-        let mut keys = BTreeSet::new();
-        for d in &self.drafts {
-            let (mut group, mut below) = (headings[&d.owner].clone(), d.below.clone());
-            if d.default && rows_of[&key(&group, &below)] > 1 {
-                // Two constructors make the same struct: each has its own defaults.
-                group = self.spelled(&d.call.function.name.node);
-                below = Some(d.param.to_string());
+        let headings: BTreeMap<Owner<'p>, String> = (self.drafts.iter())
+            .map(|d| (d.owner, heading(d.owner)))
+            .collect();
+        let mut keys: BTreeSet<String> = BTreeSet::new();
+        let mut rows: Vec<(Origin, Found)> = Vec::new();
+        for computed in [false, true] {
+            let plain = |d: &Draft<'p>| Heading::new(&headings[&d.owner], d.below.as_deref());
+            let mut rows_of: BTreeMap<String, usize> = BTreeMap::new();
+            for d in self
+                .drafts
+                .iter()
+                .filter(|d| computed || !d.from.computed())
+            {
+                *rows_of.entry(plain(d).key()).or_default() += 1;
             }
-            let plain = key(&group, &below);
-            let more = (2..).map(|n| format!("{plain}#{n}"));
-            let free = std::iter::once(plain.clone())
-                .chain(more)
-                .find(|key| !keys.contains(key));
-            let key = free.unwrap_or(plain);
-            keys.insert(key.clone());
-            let row = Found {
-                row: TuneRow {
+            for d in self.drafts.iter().filter(|d| computed == d.from.computed()) {
+                let mut at = plain(d);
+                if d.default && rows_of[&at.key()] > 1 {
+                    // Two constructors make the same struct, or a call passes what another
+                    // leaves alone: the default stands under the function that has it.
+                    let function = self.spelled(&d.call.function.name.node);
+                    at = Heading::new(&function, Some(d.param));
+                    if keys.contains(&at.key()) {
+                        at = Heading::new(&format!("{function}@default"), Some(d.param));
+                    }
+                }
+                let more = (2..).map(|n| format!("{}#{n}", at.key()));
+                let mut free = std::iter::once(at.key()).chain(more);
+                let key = free.find(|key| !keys.contains(key)).unwrap_or_default();
+                keys.insert(key.clone());
+                let name = at.below.unwrap_or_else(|| d.arg.name.clone());
+                let row = TuneRow {
                     key,
-                    group: group.clone(),
+                    group: at.group,
                     arg: ArgRow {
-                        name: below.unwrap_or_else(|| d.arg.name.clone()),
+                        name,
                         ..d.arg.clone()
                     },
                     at: d.at,
-                },
-                bound_by: d.call.key(),
-                param: d.param.to_string(),
-            };
-            match groups.iter_mut().find(|(known, _)| *known == group) {
-                Some((_, rows)) => rows.push(row),
-                None => groups.push((group, vec![row])),
+                };
+                let found = Found {
+                    row,
+                    bound_by: d.call.key(),
+                    param: d.param.to_string(),
+                };
+                rows.push((d.from, found));
             }
         }
-        groups.into_iter().flat_map(|(_, rows)| rows).collect()
+        rows.sort_by_key(|(from, _)| match from {
+            Origin::Call { number, .. } => *number,
+            Origin::Context => usize::MAX,
+        });
+        // Heading by heading, each where its first row is.
+        let mut places: BTreeMap<String, usize> = BTreeMap::new();
+        for (_, found) in &rows {
+            let next = places.len();
+            places.entry(found.row.group.clone()).or_insert(next);
+        }
+        let mut found: Vec<Found> = rows.into_iter().map(|(_, found)| found).collect();
+        found.sort_by_key(|f| places[&f.row.group]);
+        found
+    }
+
+    /// What each call is called: the function, and with several calls of it which one. The
+    /// names of `first` do not depend on `more`.
+    fn call_names(&self, first: &[Call<'p>], more: &[Call<'p>]) -> BTreeMap<Span, String> {
+        let mut names = BTreeMap::new();
+        let mut all: Vec<Call<'p>> = Vec::new();
+        for calls in [first, more] {
+            let new = |c: &&Call<'p>| all.iter().all(|known| known.span != c.span);
+            let calls: Vec<Call<'p>> = calls.iter().filter(new).copied().collect();
+            all.extend(&calls);
+            for call in &calls {
+                let symbol = &call.function.name.node;
+                let same: Vec<&Call> = (all.iter())
+                    .filter(|c| c.function.name.node == *symbol)
+                    .collect();
+                let bound = call.scope.bound_to();
+                let of_it = same.iter().filter(|c| c.scope.bound_to() == bound);
+                let own = of_it.count() == 1;
+                let number = same.iter().take_while(|c| c.span != call.span).count() + 1;
+                let name = match bound {
+                    _ if same.len() == 1 => self.spelled(symbol),
+                    Some(bound) if own => format!("{}@{bound}", self.spelled(symbol)),
+                    _ => format!("{}@{number}", self.spelled(symbol)),
+                };
+                names.insert(call.span, name);
+            }
+        }
+        names
+    }
+
+    fn module_name(&self, prefix: &'p str) -> &str {
+        self.modules.get(prefix).map_or(prefix, String::as_str)
     }
 
     /// A function as the entry file calls it, `lib::maschine`.
-    fn spelled(&self, symbol: &str) -> String {
+    fn spelled(&self, symbol: &'p str) -> String {
         match module_of(symbol) {
             "" => symbol.to_string(),
             module => format!("{}::{}", self.module_name(module), unmangle_name(symbol)),
         }
     }
-
-    /// The name of an imported module: its folder or file, with as many of the folders above
-    /// as it takes to tell it from the others (`a/util`, `b/util`).
-    fn module_name(&self, prefix: &str) -> String {
-        let name = module_display(prefix);
-        let modules: BTreeMap<&str, Vec<String>> = (self.loaded.program.iter())
-            .filter_map(|item| match item {
-                Item::Fn(f) => Some((module_of(&f.name.node), f.span)),
-                Item::Context(d) => Some((d.module.as_str(), d.span)),
-                _ => None,
-            })
-            .filter(|(module, _)| !module.is_empty() && module_display(module) == name)
-            .map(|(module, at)| (module, self.folders(&name, at)))
-            .collect();
-        let own = modules.get(prefix).cloned().unwrap_or_default();
-        let tail = |of: &[String], n: usize| of[of.len().saturating_sub(n)..].join("/");
-        (1..=own.len())
-            .map(|n| (tail(&own, n), n))
-            .find(|(text, n)| {
-                let same = |of: &&Vec<String>| tail(of, *n) == *text;
-                modules.values().filter(same).count() == 1
-            })
-            .map_or_else(|| prefix.to_string(), |(text, _)| text)
-    }
-
-    /// The path of the module `name` that holds `at`, down to the module itself.
-    fn folders(&self, name: &str, at: Span) -> Vec<String> {
-        let holds = |f: &&crate::diag::SourceFile| (f.start..=f.start + f.len).contains(&at.start);
-        let Some(file) = self.loaded.files.iter().find(holds) else {
-            return vec![name.to_string()];
-        };
-        let mut path: Vec<String> = (std::path::Path::new(&file.path).components())
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect();
-        path.pop();
-        if path.last().is_none_or(|folder| folder != name) {
-            path.push(name.to_string());
-        }
-        path
-    }
 }
 
-/// An expression no `let` can be seen from: a default, evaluated for itself.
-const NOWHERE: Scope<'static> = Scope { stmts: &[], at: 0 };
+/// The name of every imported module: its folder or file, with as many of the folders above
+/// as it takes to tell it from the others (`a/util`, `b/util`).
+fn module_names(loaded: &LoadedModule) -> BTreeMap<&str, String> {
+    let mut places: BTreeMap<&str, Span> = BTreeMap::new();
+    for item in &loaded.program {
+        let (module, at) = match item {
+            Item::Fn(f) => (module_of(&f.name.node), f.span),
+            Item::Context(d) => (d.module.as_str(), d.span),
+            _ => continue,
+        };
+        places.entry(module).or_insert(at);
+    }
+    places.remove("");
+    let paths: BTreeMap<&str, Vec<String>> = (places.into_iter())
+        .map(|(module, at)| (module, folders(loaded, &module_display(module), at)))
+        .collect();
+    let tail = |of: &[String], n: usize| of[of.len().saturating_sub(n)..].join("/");
+    let name = |(module, own): (&&'_ str, &Vec<String>)| {
+        let alone = |n: &usize| {
+            let same = |of: &&Vec<String>| tail(of, *n) == tail(own, *n);
+            paths.values().filter(same).count() == 1
+        };
+        let n = (1..=own.len()).find(alone);
+        n.map_or_else(|| module.to_string(), |n| tail(own, n))
+    };
+    let names: Vec<String> = paths.iter().map(name).collect();
+    paths.into_keys().zip(names).collect()
+}
+
+/// The path of the module `name` that holds `at`, down to the module itself.
+fn folders(loaded: &LoadedModule, name: &str, at: Span) -> Vec<String> {
+    let holds = |f: &&crate::diag::SourceFile| (f.start..=f.start + f.len).contains(&at.start);
+    let Some(file) = loaded.files.iter().find(holds) else {
+        return vec![name.to_string()];
+    };
+    let mut path: Vec<String> = (std::path::Path::new(&file.path).components())
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    path.pop();
+    if path.last().is_none_or(|folder| folder != name) {
+        path.push(name.to_string());
+    }
+    path
+}
 
 fn each_block<'p>(stmt: &'p Stmt, f: &mut dyn FnMut(&'p Block)) {
     match stmt {
@@ -826,27 +1055,6 @@ fn passed<'p>(f: &'p FnDecl, args: &'p [Arg]) -> Option<Vec<Option<&'p Expr>>> {
         *slots.get_mut(at?)? = Some(&a.value);
     }
     Some(slots)
-}
-
-/// What each call is called: the function, and with several calls of it which one.
-fn call_names(calls: &[Call], spelled: impl Fn(&str) -> String) -> BTreeMap<Span, String> {
-    let mut names = BTreeMap::new();
-    for call in calls {
-        let symbol = &call.function.name.node;
-        let same: Vec<&Call> = (calls.iter())
-            .filter(|c| c.function.name.node == *symbol)
-            .collect();
-        let bound = call.scope.bound_to();
-        let own = same.iter().filter(|c| c.scope.bound_to() == bound).count() == 1;
-        let number = same.iter().take_while(|c| c.span != call.span).count() + 1;
-        let name = match bound {
-            _ if same.len() == 1 => spelled(symbol),
-            Some(bound) if own => format!("{}@{bound}", spelled(symbol)),
-            _ => format!("{}@{number}", spelled(symbol)),
-        };
-        names.insert(call.span, name);
-    }
-    names
 }
 
 fn before_comment(line: &str) -> std::str::Bytes<'_> {
@@ -1004,45 +1212,29 @@ fn main() {
         assert_eq!(row("c.half").default, Some(Quantity::mm(1.5)));
     }
 
-    // Value: protects=a value put into the loaded program IS the edited source, for every row:
-    // the same IR with the same spans, the same cache keys, the same diagnostics;
-    // fails_when=a copy of the expression is missed, a value arrives rounded, or a span moves.
-    #[test]
-    fn a_tried_value_is_the_edited_source() {
-        // As long as what they replace, so that every other span stays where it is.
-        let tried = [
-            ("lib::made.len", "21.5mm", "21.5mm"),
-            ("lib::made.off", "5.123456789mm", "5.123456789mm"),
-            ("lib::made.h", "70.12345mm", "70.12345mm"),
-            ("lib::made.deep", "6.25mm", "6.25mm"),
-            ("lib::made.bore", "3.1mm", "3.1mm"),
-            ("lib::row.n", "7", "7"),
-            ("c.wall", "4.7mm", "4.7mm"),
-            ("c.tilt", "12.3deg", "12.3deg"),
-            ("c.holes", "9", "9"),
-            ("c.half", "1.23456mm", "1.23456mm"),
-            ("s.pitch", "1.75mm", "1.75mm"),
-            // One the design itself forbids.
-            ("c.wall", "0.5mm", "0.5mm"),
-        ];
-        let mut covered = BTreeSet::new();
-        for (key, typed, written) in tried {
-            let (tree, mut loaded) = machine();
-            let entry = tree.path("main");
+    /// Try each `(key, value)` alone on the design `make` writes, and hold it against the same
+    /// design with that value written into the source. The values are not longer than what
+    /// they replace, so that every other span stays where it is.
+    fn same_as_edited(
+        make: &dyn Fn() -> (TempTree, LoadedModule),
+        entry: &str,
+        tried: &[(&str, &str)],
+    ) {
+        for (key, value) in tried {
+            let (tree, mut loaded) = make();
+            let entry = tree.path(entry);
             let model = discover(&loaded);
-            let row = model.row(key).expect(key);
-            covered.insert(key);
-            let at = row.at;
+            let at = model.row(key).expect(key).at;
             let file = (loaded.files.iter())
                 .find(|f| (f.start..f.start + f.len).contains(&at.start))
                 .expect("its file");
-            let mut text = std::fs::read_to_string(&file.path).expect("the source");
-            let place = at.start - file.start..at.end - file.start;
-            assert!(written.len() <= place.len(), "{key}");
-            text.replace_range(place.clone(), &format!("{written:<n$}", n = place.len()));
             let path = file.path.clone();
+            let mut text = std::fs::read_to_string(&path).expect("the source");
+            assert!(value.len() <= at.len(), "{key}");
+            let padded = format!("{value:<n$}", n = at.len());
+            text.replace_range(at.start - file.start..at.end - file.start, &padded);
 
-            let values = BTreeMap::from([(key.to_string(), model.parse(key, typed).expect(key))]);
+            let values = BTreeMap::from([(key.to_string(), model.parse(key, value).expect(key))]);
             let resolved = resolve(&loaded, &model, &values);
             apply(&mut loaded, &model, &values).expect(key);
             let ours = compile(loaded, &entry);
@@ -1052,20 +1244,15 @@ fn main() {
             assert_eq!(resolved, there, "{key}");
             let edited = compile(edited, &entry);
 
-            assert_eq!(
-                ours.accepted(),
-                typed != "0.5mm",
-                "{key}: {:?}",
-                ours.diagnostics
-            );
+            // One value the designs here forbid.
+            let fine = *value != "0.5mm";
+            assert_eq!(ours.accepted(), fine, "{key}: {:?}", ours.diagnostics);
             // The literal's own span ends where the shorter one does.
             let same = |r: &CompileResult| {
                 let whole = format!("{:?}", (&r.design, &r.diagnostics, &r.emits, &r.contexts));
+                let short = format!("{}..{}", at.start, at.start + value.len());
                 whole
-                    .replace(
-                        &format!("{}..{}", at.start, at.start + written.len()),
-                        "HERE",
-                    )
+                    .replace(&short, "HERE")
                     .replace(&format!("{at:?}"), "HERE")
             };
             assert!(same(&ours) == same(&edited), "{key}");
@@ -1073,11 +1260,165 @@ fn main() {
                 |r: &CompileResult| r.design.as_ref().map(crate::geom::memo::shape_digests);
             assert!(digests(&ours) == digests(&edited), "{key}");
         }
-        let (_tree, loaded) = machine();
-        let all: Vec<String> = discover(&loaded).rows.into_iter().map(|r| r.key).collect();
-        assert!(
-            all.iter().all(|key| covered.contains(key.as_str())),
-            "{all:?}"
+        let (_tree, loaded) = make();
+        let model = discover(&loaded);
+        let missing = |row: &&TuneRow| tried.iter().all(|(key, _)| *key != row.key);
+        assert_eq!(model.rows.iter().find(missing), None, "every row is tried");
+        let values = resolve(&loaded, &model, &BTreeMap::new());
+        assert_eq!(values.len(), model.rows.len(), "every row has a value");
+    }
+
+    // Value: protects=a value put into the loaded program IS the edited source, for every row:
+    // the same IR with the same spans, the same cache keys, the same diagnostics;
+    // fails_when=a copy of the expression is missed, a value arrives rounded, or a span moves.
+    #[test]
+    fn a_tried_value_is_the_edited_source() {
+        let tried = [
+            ("lib::made.len", "21.5mm"),
+            ("lib::made.off", "5.123456789mm"),
+            ("lib::made.h", "70.12345mm"),
+            ("lib::made.deep", "6.25mm"),
+            ("lib::made.bore", "3.1mm"),
+            ("lib::row.n", "7"),
+            ("c.wall", "4.7mm"),
+            ("c.tilt", "12.3deg"),
+            ("c.holes", "9"),
+            ("c.half", "1.23456mm"),
+            ("s.pitch", "1.75mm"),
+            ("c.wall", "0.5mm"),
+        ];
+        same_as_edited(&machine, "main", &tried);
+    }
+
+    /// `fn main` works on what the functions make before it emits it.
+    const COMPUTED: &str = "\
+struct Made { body: Solid, len: Length }
+fn plate(w: Length, h: Length = 3.00mm) -> Solid { require(w > 1mm); return box(w, 9mm, h); }
+fn made(l: Length) -> Made { return Made { body: box(l, 2mm, 2mm), len: l * 2 }; }
+fn pair(d: Length) -> (Solid, Solid) { return (box(d, 1mm, 1mm), box(1mm, d, 1mm)); }
+fn off(d: Length) -> Length { return d * 3; }
+fn spots(n: Count) -> [Length] { return [20mm * i for i in 0..n]; }
+fn peg(x: Length, r: Length) -> Solid { return move(box(r, r, r), x, 0mm, 0mm); }
+fn main() {
+    process fdm;
+    let unused = plate(99.0mm);
+    let m = made(12.0mm);
+    let (a, b) = pair(11.0mm);
+    let parts = [plate(13.0mm), m.body];
+    let x = move(rotate(plate(14.0mm, h: 2mm * 2), 0, 0, 1, 180deg), 15mm + off(1.25mm), 0mm, 0mm);
+    emit union(x, a, move(parts[1], m.len, 0mm, 0mm), parts[0]);
+    emit plate(16.0mm);
+    let side = 5.0mm;
+    let p = [peg(spot, side) for spot in spots(2)];
+    let row = union(..p, peg(m.len - 1mm, 2.5mm));
+    emit move(row, 0mm, 50mm, 0mm);
+    emit union(..[peg(7mm * unused, 1.5mm) for unused in 1..4]);
+}
+";
+
+    fn computed() -> (TempTree, LoadedModule) {
+        let tree = TempTree::new();
+        let loaded = load(&tree.write("part.datum", COMPUTED));
+        (tree, loaded)
+    }
+
+    // Value: protects=an emit that is computed gives the numbers of every call it is made
+    // from, in reading order, and of no other; fails_when=a call inside a builtin, a list, a
+    // tuple, an operator, a loop or behind a `let` is missed, or a call nothing emitted
+    // depends on gets rows.
+    #[test]
+    fn what_is_emitted_leads_to_every_call_it_is_made_from() {
+        let (_tree, loaded) = computed();
+        assert_eq!(
+            listed(&loaded),
+            [
+                "plate@x.w = 14.0mm",
+                "plate@x.h = 2mm * 2",
+                "off.d = 1.25mm",
+                "pair.d = 11.0mm",
+                "plate@parts.w = 13.0mm",
+                "made.l = 12.0mm",
+                // The one that is emitted as it is has the plain name.
+                "plate.w = 16.0mm",
+                "plate.h = 3.00mm",
+                "peg@p.x = spot",
+                "peg@p.r = 5.0mm",
+                "spots.n = 2",
+                "peg@row.x = m.len - 1mm",
+                "peg@row.r = 2.5mm",
+                "peg@3.x = 7mm * unused",
+                "peg@3.r = 1.5mm",
+            ]
+        );
+    }
+
+    // Value: protects=the values of a computed emit are the edited source too; fails_when=as
+    // for a call that is emitted as it is.
+    #[test]
+    fn a_tried_value_of_a_computed_emit_is_the_edited_source() {
+        let tried = [
+            ("plate@x.w", "14.5mm"),
+            ("plate@x.h", "4.125mm"),
+            ("off.d", "1.75mm"),
+            ("pair.d", "10.5mm"),
+            ("plate@parts.w", "12.5mm"),
+            ("made.l", "11.5mm"),
+            ("plate.w", "17.5mm"),
+            ("plate.h", "3.25mm"),
+            ("peg@p.x", "4mm"),
+            ("peg@p.r", "4.5mm"),
+            ("spots.n", "3"),
+            ("peg@row.x", "31.5mm"),
+            ("peg@row.r", "3.5mm"),
+            ("peg@3.x", "8.5mm"),
+            ("peg@3.r", "1.7mm"),
+            ("plate@x.w", "0.5mm"),
+        ];
+        same_as_edited(&computed, "part.datum", &tried);
+    }
+
+    // Value: protects=a value somebody pinned keeps its key when `fn main` starts to use more
+    // calls; fails_when=a call that is emitted as it is is renamed because of another one.
+    #[test]
+    fn a_key_stays_when_more_calls_are_used() {
+        let lib = "struct P { d: Length, w: Length }\n\
+            fn small(d: Length = 1mm, w: Length = 2mm) -> P { return P { d: d, w: w }; }\n\
+            fn large(d: Length = 8mm) -> P { return P { d: d, w: 9mm }; }\n\
+            fn part(p: P, h: Length = 3mm) -> Solid { return box(p.d, p.w, h); }\n";
+        let main = |more: &str| {
+            format!("{lib}fn main() {{ process fdm; let a = part(small(w: 5mm), h: 4mm); {more} emit a; }}\n")
+        };
+        let before = rows_of(&main(""));
+        assert_eq!(before, ["part.p.d = 1mm", "part.p.w = 5mm", "part.h = 4mm"]);
+        let after = rows_of(&main(
+            "emit move(part(large()), 9mm, 0mm, 0mm); emit union(part(small(w: 6mm)), a);",
+        ));
+        assert_eq!(
+            after,
+            [
+                "large.d = 8mm",
+                "part@default.h = 3mm",
+                "part@3.p.w = 6mm",
+                "part.p.d = 1mm",
+                "part.p.w = 5mm",
+                "part.h = 4mm",
+            ]
+        );
+    }
+
+    // Value: protects=the walk looks into each statement once; fails_when=a value that is used
+    // twice at every step is followed 2^60 times.
+    #[test]
+    fn a_long_chain_of_values_is_followed_once() {
+        let steps: String = (0..60)
+            .map(|i| format!("let a{} = union(a{i}, move(a{i}, 1mm, 0mm, 0mm)); ", i + 1))
+            .collect();
+        let part = "fn part(w: Length) -> Solid { return box(w, w, w); }\n";
+        assert_eq!(
+            rows_of(&format!(
+                "{part}fn main() {{ process fdm; let a0 = part(2mm); {steps} emit a60; }}\n"
+            )),
+            ["part.w = 2mm"]
         );
     }
 
@@ -1222,7 +1563,7 @@ fn main() {
                 "let t = 9mm; let all = [util::plate(5mm, c: util::cfg(t: t)) for t in [2mm, 4mm]]; \
                  emit all[0];"
             ),
-            ["c.t = t", "c.w = 16mm"]
+            ["util::plate.l = 5mm", "c.t = t", "c.w = 16mm"]
         );
     }
 

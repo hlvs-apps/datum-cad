@@ -477,21 +477,27 @@ pub(crate) fn emit_source(stmts: &[Stmt], at: usize) -> Option<(&Expr, usize, bo
     }
 }
 
-/// What `name` is bound to for the statement `stmts[before]`: the value of the LAST earlier
-/// `let` of it in the same block, and which statement that is. `None`: nothing there binds
-/// it, or a `let (…) = …` does.
+/// What `name` is bound to for the statement `stmts[before]`, and which statement binds it.
+/// `None`: nothing there does ([`last_binding`]), or a `let (…) = …`.
 pub(crate) fn last_let<'p>(
     stmts: &'p [Stmt],
     before: usize,
     name: &str,
 ) -> Option<(&'p Expr, usize)> {
-    let mut earlier = stmts.get(..before)?.iter().enumerate().rev();
-    let (value, at) = earlier.find_map(|(i, s)| match s {
-        Stmt::Let { name: n, value, .. } if n.node == name => Some((Some(value), i)),
-        Stmt::LetTuple { names, .. } if names.iter().any(|n| n.node == name) => Some((None, i)),
+    let at = last_binding(stmts, before, name)?;
+    match &stmts[at] {
+        Stmt::Let { value, .. } => Some((value, at)),
         _ => None,
-    })?;
-    Some((value?, at))
+    }
+}
+
+/// The LAST statement before `stmts[before]` in the same block that binds `name`.
+pub(crate) fn last_binding(stmts: &[Stmt], before: usize, name: &str) -> Option<usize> {
+    stmts.get(..before)?.iter().rposition(|s| match s {
+        Stmt::Let { name: n, .. } => n.node == name,
+        Stmt::LetTuple { names, .. } => names.iter().any(|n| n.node == name),
+        _ => false,
+    })
 }
 
 /// Resolve the function to configure against a LOADED module (its flattened
