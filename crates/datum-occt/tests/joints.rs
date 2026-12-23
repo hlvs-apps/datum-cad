@@ -212,6 +212,11 @@ fn a_socket_cut_open_later_is_caught_by_the_kernel_cross_check() {
         row.kernel
     );
     assert_eq!(row.kernel.cross_check.code, "E0735");
+    let detail = &row.kernel.cross_check.detail;
+    assert!(
+        detail.contains("at the neutral pose the real ball pulls straight out"),
+        "along the opening axis: {detail}"
+    );
 }
 
 #[test]
@@ -272,7 +277,54 @@ fn a_socket_wall_cut_away_later_is_caught_on_every_side() {
         "{:#?}",
         row.kernel.cross_check
     );
+    assert_eq!(row.kernel.cross_check.code, "E0735");
+    // (The half of the hooks that is left still holds it along the opening axis.)
+    let detail = &row.kernel.cross_check.detail;
+    assert!(
+        detail.contains("at the neutral pose, pulled toward (1, "),
+        "sideways: {detail}"
+    );
     assert_eq!(row.status(), Status::Fail);
+}
+
+// Value: protects=the cross-check's PASS never rests on an overlap that is there before the pull; fails_when=a probe the meshes prove blocked at its lift skips the look at the pose itself, or an overlap thinner than the meshes' deviation is read as apart; why_new=the collision meshes now answer the cross-check's probes; seam=none; no_claim=overlaps away from the neutral pose (free_bodies: E0734)
+#[test]
+fn parts_that_overlap_at_the_neutral_pose_are_no_block() {
+    let lip_top = design(&pair("process fdm;", SNAP, "", "")).joints[0]
+        .dims
+        .lip_top;
+    // The hanger's bar sunk into the socket's rim, by 1 mm and by 5 µm.
+    for sunk in [1.0, 0.005] {
+        let hanger = format!(
+            "fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + {}mm), ball)",
+            lip_top - sunk
+        );
+        let r = report(&design(&pair("process fdm;", SNAP, "", &hanger)));
+        let line = &r.rows[0].kernel.cross_check;
+        assert_eq!(line.status, Status::Indeterminate, "{sunk}: {line:#?}");
+        assert!(
+            line.detail
+                .contains("the parts already overlap at the neutral pose"),
+            "{sunk}: {line:#?}"
+        );
+    }
+}
+
+// Value: protects=joints whose probes the meshes prove blocked are decided although the kernel's boolean fails on them; fails_when=the cross-check asks the kernel again for a probe that is proven; why_new=four joints of this chain (cli_ride.rs's chain with a bump in its track) read INDETERMINATE, "cross-check unmeasured: common_volume: the boolean intersection is inconsistent with the point classifier", before the meshes answered the probes: OCCT fails on one of the lifted balls; seam=none; no_claim=other booleans the kernel may fail on
+#[test]
+fn a_probe_the_kernel_cannot_measure_is_decided_by_the_meshes() {
+    let src = include_str!("../../../examples/stand_in_chain.datum").replace(
+        "closed_point_path(concat(right, left), (0, 0, 1))",
+        "closed_point_path(concat(concat(right, [(5mm, r, 0mm), (0mm, r, 5mm), (-5mm, r, 0mm)]), left), (0, 0, 1))",
+    );
+    assert!(src.contains("(0mm, r, 5mm)"));
+    let r = report(&design(&src));
+    assert_eq!(r.rows.len(), 8);
+    for row in &r.rows {
+        let line = &row.kernel.cross_check;
+        assert_eq!(line.status, Status::Pass, "{line:#?}");
+        assert!(line.detail.contains("at all 13 probed"), "{line:#?}");
+    }
 }
 
 #[test]

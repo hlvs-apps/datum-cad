@@ -596,7 +596,9 @@ writing each STEP / STL. For a Fusion export it reports compilation, geometry va
 the gate, obligation discharge, model lowering, each parameter check and script generation.
 `datum export` lowers each structurally IDENTICAL construction once
 (`joint::Canon`) and writes every copy from that solid — the files are byte-identical to
-separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.) The spring checks
+separate builds. (`DATUM_ASSEMBLY_PROFILE=1` lists the joint proofs on a line of their own — how
+many joints, how many of them proven in the kernel, how many equal ones reused, and their time;
+`DATUM_JOINT_PROFILE=1` times their phases.) The spring checks
 of several emitted roots (`spring_report::check_roots`: spring poses, motion, mounting order,
 settled retention — per emitted root, e.g. each pose of a machine; `build`, `verify`,
 `simulate` and the export gate) are MEASURED by a bounded pool, a thread and kernel backend
@@ -652,6 +654,10 @@ or left to the kernel boolean exactly as before. Disagreement with the boolean i
 within the deviation band — below any printable clearance. The insertion search judges a
 member's pairs in parallel (rayon) and replays the reference search's decisions in its order;
 an undecided sample is measured by the kernel only when no proven collision decides its sweep.
+The joint proofs take two certificates from the same meshes, never an estimate: a lifted ball that
+provably overlaps its socket (`collide::proves_overlap`: a blocked probe of the cross-check) and a
+part provably clear of a swept envelope (`collide::clear_of_region`); that a joint opens (`E0735`)
+or that bodies collide (`E0734`) is only ever the kernel's finding.
 `DATUM_MESH_COLLISION=off` (or `0` / `false` / `no`) measures every sample with the kernel as
 before; `DATUM_MESH_DEBUG=1` prints rejected meshes and every sample left to the kernel;
 `DATUM_ASSEMBLY_PROFILE=1` adds the judge counts; `DATUM_INSERTION_DEBUG=1` prints, per stalled

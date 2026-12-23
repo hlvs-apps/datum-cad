@@ -77,6 +77,8 @@ use crate::discharge::Status;
 use crate::ir::{Design, ShapeId};
 use crate::material::Material;
 use crate::process::FdmSettings;
+use crate::profile::Stamp;
+use crate::ride_assembly::note;
 use crate::span::Span;
 use crate::units::Quantity;
 
@@ -4339,25 +4341,30 @@ fn probe_poses(spec: &JointSpec) -> Vec<([[f64; 3]; 3], String)> {
     out
 }
 
-/// `h` (a world-placed solid) turned by the joint-frame rotation `r` about the joint
-/// centre: `W · r · W⁻¹` with `W` the world joint frame.
-fn turn_in_joint(
-    backend: &mut impl crate::geom::GeometryBackend,
-    h: crate::geom::Handle,
-    w: &Transform,
-    r: &[[f64; 3]; 3],
-) -> crate::geom::GeometryResult<crate::geom::Handle> {
+/// The joint-frame rotation `r` as a rotation of the world: `W · r · W⁻¹` with `W` the
+/// rotation of the world joint frame.
+fn joint_turn(w: &Transform, r: &[[f64; 3]; 3]) -> Transform {
     let wr = matmul(&w.rot, r);
     let wt = [
         [w.rot[0][0], w.rot[1][0], w.rot[2][0]],
         [w.rot[0][1], w.rot[1][1], w.rot[2][1]],
         [w.rot[0][2], w.rot[1][2], w.rot[2][2]],
     ];
-    let world = Transform {
+    Transform {
         rot: matmul(&wr, &wt),
         trans: [0.0; 3],
-    };
-    match world.axis_angle() {
+    }
+}
+
+/// `h` (a world-placed solid) turned by the joint-frame rotation `r` about the joint
+/// centre ([`joint_turn`]).
+fn turn_in_joint(
+    backend: &mut impl crate::geom::GeometryBackend,
+    h: crate::geom::Handle,
+    w: &Transform,
+    r: &[[f64; 3]; 3],
+) -> crate::geom::GeometryResult<crate::geom::Handle> {
+    match joint_turn(w, r).axis_angle() {
         Some((_, angle)) if angle.abs() < 1e-12 => Ok(h),
         Some((axis, angle)) => {
             crate::insertion::rotate_about_axis(backend, h, axis, w.trans, angle)
@@ -4441,6 +4448,16 @@ pub fn reach_from(o: [f64; 3], b: &crate::geom::BBox) -> f64 {
 ///    moves at most `r·ρ`; 0 also for a body wholly inside the other, so a positive value
 ///    is never a nested body read as apart). A sampled overlap is `E0734` naming the pose.
 ///
+/// What the parts' COLLISION MESHES ([`crate::collide`]) prove needs no kernel query: that a
+/// lifted mover shares more than the allowance with the receiver (a blocked probe), and that a
+/// part keeps clear of a swept envelope. They prove nothing else: that a pull is NOT blocked,
+/// that bodies overlap or cannot be cleared is the kernel's word alone, and with
+/// `DATUM_MESH_COLLISION=off` the kernel measures everything. A probe on which the kernel's
+/// boolean would fail ("cross-check unmeasured") may so be decided.
+///
+/// Equal joints are proven once ([`KernelOptions::memo`]), and what is dear runs as one batch
+/// over the distinct ones ([`prove_placed`]).
+///
 /// With the dependency-free stub every measurement is an error → INDETERMINATE.
 ///
 /// `graph` is `design`'s root graph — for an earlier deliverable of several, pass a
@@ -4457,9 +4474,9 @@ pub fn prove_kernel(
     if analytic.is_empty() {
         return out;
     }
-    let t0 = std::time::Instant::now();
+    let t_all = Stamp::now();
     let lowered = crate::geom::lower_with_placements(design, backend);
-    profile("lower", t0);
+    profile("lower", t_all);
     let placements = match lowered {
         Ok((_, p)) => p,
         Err(diags) => {
@@ -4487,25 +4504,43 @@ pub fn prove_kernel(
     } else {
         None
     };
-    let mut memo: std::collections::BTreeMap<String, KernelProof> =
-        std::collections::BTreeMap::new();
-    for (site, proof) in analytic {
+    let mut first: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    // The joints to prove, and per joint the one of them whose verdict it takes.
+    let mut distinct: Vec<&(JointSite, AnalyticProof)> = Vec::new();
+    let mut verdict_of: Vec<usize> = Vec::new();
+    for joint in analytic {
         let key = canon
             .as_ref()
-            .and_then(|c| memo_key(design, graph, c, site, proof));
-        if let Some(hit) = key.as_ref().and_then(|k| memo.get(k)) {
-            out.push(KernelProof {
-                connector: site.connector,
-                ..hit.clone()
-            });
-            continue;
+            .and_then(|c| memo_key(design, graph, c, &joint.0, &joint.1));
+        let new = distinct.len();
+        let k = key.map_or(new, |key| *first.entry(key).or_insert(new));
+        if k == new {
+            distinct.push(joint);
         }
-        let k = prove_kernel_one(design, graph, solved, site, proof, &placements, backend);
-        if let Some(key) = key {
-            memo.insert(key, k.clone());
-        }
-        out.push(k);
+        verdict_of.push(k);
     }
+    let t0 = Stamp::now();
+    let placed = distinct
+        .iter()
+        .map(|(site, proof)| place_joint(design, graph, solved, site, proof, &placements, backend))
+        .collect();
+    profile("features", t0);
+    let proofs = prove_placed(design, graph, backend, placed);
+    for ((site, _), k) in analytic.iter().zip(verdict_of) {
+        out.extend(proofs.get(k).map(|proof| KernelProof {
+            connector: site.connector,
+            ..proof.clone()
+        }));
+    }
+    note(
+        &format!(
+            "  joint proofs: {} joints, {} proven in the kernel, {} reused",
+            analytic.len(),
+            distinct.len(),
+            analytic.len() - distinct.len()
+        ),
+        t_all,
+    );
     out
 }
 
@@ -4706,130 +4741,352 @@ fn memo_key(
     ))
 }
 
-fn prove_kernel_one(
-    design: &Design,
+/// One joint placed in the kernel, as its proofs read it.
+struct PlacedJoint<'a> {
+    spec: &'a JointSpec,
+    proof: &'a AnalyticProof,
+    /// The joint's frame in the world.
+    w: Transform,
+    /// The receiver's and the mover's whole parts.
+    receiver: crate::geom::Handle,
+    mover: crate::geom::Handle,
+    /// The parts with their joint features; `None` when a feature could not be placed.
+    parts: Option<JointParts>,
+}
+
+/// The parts of a joint with their placed joint features.
+struct JointParts {
+    receiver: JointPart,
+    mover: JointPart,
+    /// W5c: the LOCK collar's part (it rides with the receiver); `Some(None)` when the joint
+    /// has one whose feature could not be placed.
+    collar: Option<Option<JointPart>>,
+}
+
+impl JointParts {
+    fn iter(&self) -> impl Iterator<Item = &JointPart> {
+        [&self.receiver, &self.mover]
+            .into_iter()
+            .chain(self.collar.iter().flatten())
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut JointPart> {
+        [&mut self.receiver, &mut self.mover]
+            .into_iter()
+            .chain(self.collar.iter_mut().flatten())
+    }
+}
+
+/// One part of a joint.
+struct JointPart {
+    side: JointSide,
+    /// The whole part, placed in the world.
+    part: crate::geom::Handle,
+    /// Its joint feature, placed as the part holds it.
+    feature: crate::geom::Handle,
+    /// What the part is without the feature. Every proof reads this one difference: it is
+    /// among the dearest booleans of the joint.
+    rest: Rest,
+    /// The part's member, and the pose of its own frame in `part`.
+    member: usize,
+    pose: Transform,
+    /// The part's collision mesh ([`crate::collide`]), when it has one: what it PROVES needs
+    /// no kernel query.
+    mesh: Option<crate::collide::MeshInstance>,
+    settings: FdmSettings,
+    material: Option<&'static Material>,
+}
+
+/// Place the joint of `site` in the kernel; `Err` says why it cannot be.
+fn place_joint<'a>(
+    design: &'a Design,
     graph: &crate::assembly::AssemblyGraph,
     solved: &crate::assembly::SolveResult,
     site: &JointSite,
-    proof: &AnalyticProof,
+    proof: &'a AnalyticProof,
     placements: &crate::geom::Placements,
     backend: &mut impl crate::geom::GeometryBackend,
-) -> KernelProof {
-    let not = |why: &str| KernelProof {
-        connector: site.connector,
-        intact: ProofLine::indeterminate(why.to_string(), String::new()),
-        attached: ProofLine::indeterminate(why.to_string(), String::new()),
-        cross_check: ProofLine::indeterminate(why.to_string(), String::new()),
-        free_bodies: ProofLine::indeterminate(why.to_string(), String::new()),
-    };
+) -> Result<PlacedJoint<'a>, &'static str> {
     let (Some(rm), Some(mm)) = (site.receiver, site.mover) else {
-        return not("the joint's parts are not members of the emitted assembly");
+        return Err("the joint's parts are not members of the emitted assembly");
     };
-    let Some(spec) = design.joints.get(site.joint) else {
-        return not("internal: missing joint spec");
+    let spec = design
+        .joints
+        .get(site.joint)
+        .ok_or("internal: missing joint spec")?;
+    let conn = design
+        .connectors
+        .get(site.connector)
+        .ok_or("internal: missing connector")?;
+    let whole = |member: usize| {
+        let part = graph.parts.get(member)?;
+        crate::geom::placement_of(placements, part.shape)
     };
-    let Some(conn) = design.connectors.get(site.connector) else {
-        return not("internal: missing connector");
+    let pose = |member: usize| solved.placement(member).unwrap_or(Transform::IDENTITY);
+    let (Some(s_h), Some(m_h)) = (whole(rm), whole(mm)) else {
+        return Err("a jointed part did not lower to a measurable solid");
     };
-    let (Some(s_h), Some(m_h)) = (
-        graph
-            .parts
-            .get(rm)
-            .and_then(|p| crate::geom::placement_of(placements, p.shape)),
-        graph
-            .parts
-            .get(mm)
-            .and_then(|p| crate::geom::placement_of(placements, p.shape)),
-    ) else {
-        return not("a jointed part did not lower to a measurable solid");
-    };
-    let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, rm) else {
-        return not("the joint's world frame could not be derived");
-    };
-    let t0 = std::time::Instant::now();
+    let w = crate::assembly::world_interface_frame(design, graph, solved, conn.a, rm)
+        .ok_or("the joint's world frame could not be derived")?;
     let f_m = world_feature(design, graph, solved, backend, mm, conn.b);
     let f_s = world_feature(design, graph, solved, backend, rm, conn.a);
     // A joint the assembly ARTICULATES (W6b: a ride poses its links along the track, so a
     // joint between consecutive links is turned away from its neutral pose): the proofs
     // are about the joint itself over its operating set, which is measured from the
     // NEUTRAL pose — bring the mover there (its joint frame onto the receiver's).
-    let (m_h, f_m) = match crate::assembly::world_interface_frame(design, graph, solved, conn.b, mm)
-    {
-        Some(wm) => {
-            let delta = w.compose(&wm.inverse());
-            // (The located walk makes every un-articulated joint coincide to float noise;
-            // such a joint is left exactly as it is.)
-            let neutral =
-                delta.rot_is_identity_within(1e-9) && delta.trans.iter().all(|v| v.abs() <= 1e-6);
-            if neutral {
-                (m_h, f_m)
-            } else {
-                match apply_transform(backend, m_h, &delta) {
-                    Ok(h) => (
-                        h,
-                        f_m.and_then(|f| apply_transform(backend, f, &delta).ok()),
-                    ),
-                    Err(_) => return not("the articulated joint could not be brought to neutral"),
-                }
-            }
-        }
-        None => return not("the joint's world frame could not be derived"),
+    let wm = crate::assembly::world_interface_frame(design, graph, solved, conn.b, mm)
+        .ok_or("the joint's world frame could not be derived")?;
+    let delta = w.compose(&wm.inverse());
+    // (The located walk makes every un-articulated joint coincide to float noise;
+    // such a joint is left exactly as it is.)
+    let neutral = delta.rot_is_identity_within(1e-9) && delta.trans.iter().all(|v| v.abs() <= 1e-6);
+    let (m_h, f_m) = if neutral {
+        (m_h, f_m)
+    } else {
+        let h = apply_transform(backend, m_h, &delta)
+            .map_err(|_| "the articulated joint could not be brought to neutral")?;
+        (
+            h,
+            f_m.and_then(|f| apply_transform(backend, f, &delta).ok()),
+        )
     };
-    profile("features", t0);
-    // W5c: the LOCK collar's part and its placed feature (it rides with the receiver).
-    let lock = site.lock.as_ref().and_then(|ls| {
+    let part = |side, member, part, feature, mfg: &crate::ir::PartManufacturing| JointPart {
+        side,
+        part,
+        feature,
+        // (Built by `measure_parts`.)
+        rest: Err("the difference was not built".into()),
+        member,
+        pose: pose(member),
+        mesh: None,
+        settings: mfg.fdm.unwrap_or(spec.sizing),
+        material: mfg.material,
+    };
+    let collar = site.lock.as_ref().and_then(|ls| {
         let lm = ls.member?;
         let lc = design.connectors.get(ls.connector)?;
-        let l_h = graph
-            .parts
-            .get(lm)
-            .and_then(|p| crate::geom::placement_of(placements, p.shape))?;
+        let l_h = whole(lm)?;
         let f_l = world_feature(design, graph, solved, backend, lm, lc.b);
-        Some((l_h, f_l, ls.mfg.fdm.unwrap_or(spec.sizing), ls.mfg.material))
+        Some(f_l.map(|f_l| part(JointSide::Lock, lm, l_h, f_l, &ls.mfg)))
     });
-    let t0 = std::time::Instant::now();
-    let fdm_r = site.receiver_mfg.fdm.unwrap_or(spec.sizing);
-    let fdm_m = site.mover_mfg.fdm.unwrap_or(spec.sizing);
-    let (m, r) = spec.feature_names();
-    let intact = match (f_m, f_s) {
-        (Some(f_m), Some(f_s)) => (|| -> ProofLine {
-            let (lost_r, tol_r) = match feature_intact(backend, f_s, s_h, r, &fdm_r) {
-                Ok(x) => x,
-                Err(l) => return l,
-            };
-            let (lost_m, tol_m) = match feature_intact(backend, f_m, m_h, m, &fdm_m) {
-                Ok(x) => x,
-                Err(l) => return l,
-            };
-            if let Some((l_h, f_l, fdm_l, _)) = lock {
-                let Some(f_l) = f_l else {
-                    return ProofLine::indeterminate(
-                        "the lock collar could not be placed in the kernel".into(),
-                        String::new(),
-                    );
-                };
-                if let Err(l) = feature_intact(backend, f_l, l_h, "lock", &fdm_l) {
-                    return l;
+    let parts = f_s.zip(f_m).map(|(f_s, f_m)| JointParts {
+        receiver: part(JointSide::Receiver, rm, s_h, f_s, &site.receiver_mfg),
+        mover: JointPart {
+            pose: if neutral {
+                pose(mm)
+            } else {
+                delta.compose(&pose(mm))
+            },
+            ..part(JointSide::Mover, mm, m_h, f_m, &site.mover_mfg)
+        },
+        collar,
+    });
+    Ok(PlacedJoint {
+        spec,
+        proof,
+        w,
+        receiver: s_h,
+        mover: m_h,
+        parts,
+    })
+}
+
+/// A joint placed in the kernel, or why it could not be.
+type Placed<'a> = Result<PlacedJoint<'a>, &'static str>;
+
+/// The kernel proofs of `joints`, in order (the connector of each proof is the caller's to
+/// fill in). What is dear and independent runs as ONE batch over every joint — the parts'
+/// differences, their collision meshes, the integrity overlaps — so distinct joints are proven
+/// side by side; the rest is one joint after the other.
+fn prove_placed(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    backend: &mut impl crate::geom::GeometryBackend,
+    mut joints: Vec<Placed>,
+) -> Vec<KernelProof> {
+    let t0 = Stamp::now();
+    measure_parts(design, graph, backend, &mut joints);
+    profile("rests + meshes", t0);
+    let t0 = Stamp::now();
+    let intact = prove_intact(backend, &joints);
+    profile("integrity", t0);
+    joints
+        .iter()
+        .zip(intact)
+        .map(|(joint, intact)| {
+            let not = |why: &str| ProofLine::indeterminate(why.to_string(), String::new());
+            let (attached, cross_check, free_bodies) = match joint {
+                Err(why) => (not(why), not(why), not(why)),
+                Ok(joint) => {
+                    let t0 = Stamp::now();
+                    let attached = prove_attached(backend, joint, &intact);
+                    profile("attachment", t0);
+                    let t0 = Stamp::now();
+                    let cross_check = cross_check(backend, joint);
+                    profile("cross-check", t0);
+                    let t0 = Stamp::now();
+                    let free_bodies = prove_bodies_free(backend, joint);
+                    profile("free bodies", t0);
+                    (attached, cross_check, free_bodies)
                 }
+            };
+            KernelProof {
+                connector: 0,
+                intact,
+                attached,
+                cross_check,
+                free_bodies,
             }
-            // REVIEW 9 — the other direction: nothing ADDED into the joint's keep-out
-            // space (finger flex room, cavity, insertion path) by either part.
-            for (part, feature, side) in [
-                (s_h, f_s, JointSide::Receiver),
-                (m_h, f_m, JointSide::Mover),
-            ] {
-                let k = keep_out_clear(backend, spec, &w, part, feature, side);
-                if k.status != Status::Pass {
-                    return k;
-                }
-                // W5c: the collar's travel path is free of either part's other material.
+        })
+        .collect()
+}
+
+/// Build what the proofs read of every part of `joints`: its rest and its collision mesh.
+fn measure_parts(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    backend: &mut impl crate::geom::GeometryBackend,
+    joints: &mut [Placed],
+) {
+    let mut parts: Vec<&mut JointPart> = joints
+        .iter_mut()
+        .flatten()
+        .filter_map(|j| j.parts.as_mut())
+        .flat_map(JointParts::iter_mut)
+        .collect();
+    let pairs: Vec<_> = parts.iter().map(|p| (p.part, p.feature)).collect();
+    for (part, rest) in parts.iter_mut().zip(part_rests(backend, &pairs)) {
+        part.rest = rest;
+    }
+    // Meshed in its own frame, once per member: links repeated along a chain are one shape
+    // there, meshed once ([`crate::geom::GeometryBackend::collision_meshes`]), while each placed
+    // copy is a solid of its own. The pose is the one the features are placed by
+    // ([`world_feature`]): a part lying anywhere else fails its integrity (`E0736`). (No mesh
+    // with the mesh collision switched off: the kernel then measures everything.)
+    if !crate::collide::enabled() {
+        return;
+    }
+    let members: std::collections::BTreeSet<usize> = parts.iter().map(|p| p.member).collect();
+    let lowered: Vec<(usize, crate::geom::Handle)> = members
+        .into_iter()
+        .filter_map(|m| {
+            let shape = graph.parts.get(m)?.shape;
+            let (h, _) = crate::geom::lower_shape_to(design, backend, shape).ok()?;
+            Some((m, h))
+        })
+        .collect();
+    let handles: Vec<_> = lowered.iter().map(|&(_, h)| h).collect();
+    let meshes: std::collections::BTreeMap<usize, _> = lowered
+        .iter()
+        .map(|&(m, _)| m)
+        .zip(backend.collision_meshes(&handles))
+        .collect();
+    for part in parts {
+        let mesh = meshes.get(&part.member).and_then(Option::as_ref);
+        part.mesh = mesh.map(|m| m.moved(&part.pose));
+        if profiling() {
+            let size = mesh.map(|m| (m.mesh.triangle_count(), m.mesh.deviation));
+            eprintln!(
+                "[joint-profile]   mesh of the {:?} (triangles, deviation): {size:?}",
+                part.side
+            );
+        }
+    }
+}
+
+fn unplaced() -> ProofLine {
+    ProofLine::indeterminate(
+        "the joint features could not be placed in the kernel".into(),
+        String::new(),
+    )
+}
+
+fn unplaced_lock() -> ProofLine {
+    ProofLine::indeterminate(
+        "the lock collar could not be placed in the kernel".into(),
+        String::new(),
+    )
+}
+
+/// The parts' INTEGRITY, per joint: both features (and the lock collar's) survive in their
+/// parts ([`feature_intact`]), and nothing else of either part lies where the joint needs its
+/// room ([`Zone`]; review 9). Every overlap of every joint is measured in one batch; a verdict
+/// reads its answers in the order of the checks, so the first check that fails is the one
+/// reported.
+fn prove_intact(
+    backend: &mut impl crate::geom::GeometryBackend,
+    joints: &[Placed],
+) -> Vec<ProofLine> {
+    let mut queries = Vec::new();
+    let mut common = |a, b| {
+        queries.push(crate::geom::PairQuery {
+            a,
+            a_at: None,
+            b,
+            b_at: None,
+            measure: crate::geom::PairMeasure::CommonVolume,
+        });
+    };
+    let mut zones: Vec<Vec<Zone>> = Vec::new();
+    for joint in joints {
+        let mut own = Vec::new();
+        if let Ok(PlacedJoint {
+            spec,
+            w,
+            parts: Some(parts),
+            ..
+        }) = joint
+        {
+            parts.iter().for_each(|p| common(p.feature, p.part));
+            for part in [&parts.receiver, &parts.mover] {
+                own.push(Zone::keep_out(backend, spec, w, part));
                 if let Some(lk) = spec.lock() {
-                    let k = lock_path_clear(backend, spec, &lk.dims, &w, part, feature, side);
-                    if k.status != Status::Pass {
-                        return k;
-                    }
+                    own.push(Zone::lock_path(backend, spec, &lk.dims, w, part));
                 }
             }
+            own.iter()
+                .flat_map(Zone::pairs)
+                .for_each(|(rest, k)| common(rest, k));
+        }
+        zones.push(own);
+    }
+    let mut overlaps = backend
+        .pair_queries(&queries)
+        .into_iter()
+        .map(|a| a.first.map_err(|e| e.to_string()));
+    let mut take = |n: usize| -> Vec<Result<f64, String>> { overlaps.by_ref().take(n).collect() };
+    joints
+        .iter()
+        .zip(&zones)
+        .map(|(joint, zones)| {
+            let joint = match joint {
+                Ok(joint) => joint,
+                Err(why) => return ProofLine::indeterminate(why.to_string(), String::new()),
+            };
+            let Some(parts) = &joint.parts else {
+                return unplaced();
+            };
+            let in_parts = take(parts.iter().count());
+            let in_zones: Vec<_> = zones.iter().map(|z| take(z.pairs().count())).collect();
+            let mut kept = Vec::new();
+            for (part, overlap) in parts.iter().zip(in_parts) {
+                match feature_intact(backend, joint.spec, part, overlap) {
+                    Ok(x) => kept.push(x),
+                    Err(line) => return line,
+                }
+            }
+            if matches!(parts.collar, Some(None)) {
+                return unplaced_lock();
+            }
+            for (zone, overlaps) in zones.iter().zip(in_zones) {
+                if let Some(line) = zone.blocked(backend, joint.spec, overlaps) {
+                    return line;
+                }
+            }
+            let [(lost_r, tol_r), (lost_m, tol_m), ..] = kept[..] else {
+                return unplaced();
+            };
+            let (m, r) = joint.spec.feature_names();
             ProofLine::pass(
                 Some(tol_r.min(tol_m) - lost_r.max(lost_m)),
                 format!(
@@ -4842,148 +5099,103 @@ fn prove_kernel_one(
                     num(tol_r.min(tol_m))
                 ),
             )
-        })(),
-        _ => ProofLine::indeterminate(
-            "the joint features could not be placed in the kernel".into(),
-            String::new(),
-        ),
+        })
+        .collect()
+}
+
+/// The ATTACHMENT of a joint's features to their parts ([`feature_attached`] of each): each
+/// part one piece, each feature sharing a real interface with the rest of its part (the contact
+/// area needs the feature intact).
+fn prove_attached(
+    backend: &mut impl crate::geom::GeometryBackend,
+    joint: &PlacedJoint,
+    intact: &ProofLine,
+) -> ProofLine {
+    let Some(parts) = &joint.parts else {
+        return unplaced();
     };
-    profile("integrity", t0);
-    // The features must be ATTACHED: each part one piece, each feature sharing a real
-    // interface with the rest of its part (the contact area needs the feature intact).
-    let t0 = std::time::Instant::now();
-    let attached = match (f_m, f_s) {
-        (Some(f_m), Some(f_s)) => {
-            let intact_ok = intact.status == Status::Pass;
-            let lr = feature_attached(
-                backend,
-                spec,
-                &Attachment {
-                    part: s_h,
-                    feature: f_s,
-                    side: JointSide::Receiver,
-                    settings: &fdm_r,
-                    material: site.receiver_mfg.material,
-                    intact: intact_ok,
-                },
-            );
-            let lm = feature_attached(
-                backend,
-                spec,
-                &Attachment {
-                    part: m_h,
-                    feature: f_m,
-                    side: JointSide::Mover,
-                    settings: &fdm_m,
-                    material: site.mover_mfg.material,
-                    intact: intact_ok,
-                },
-            );
-            let ll = match lock {
-                Some((l_h, Some(f_l), fdm_l, mat_l)) => Some(feature_attached(
-                    backend,
-                    spec,
-                    &Attachment {
-                        part: l_h,
-                        feature: f_l,
-                        side: JointSide::Lock,
-                        settings: &fdm_l,
-                        material: mat_l,
-                        intact: intact_ok,
-                    },
-                )),
-                _ => None,
-            };
-            match (lr, lm, ll) {
-                (Ok((ma, da)), Ok((mb, db)), None) => {
-                    ProofLine::pass(Some(ma.min(mb)), format!("{da}; {db}"))
-                }
-                (Ok((ma, da)), Ok((mb, db)), Some(Ok((mc, dc)))) => {
-                    ProofLine::pass(Some(ma.min(mb).min(mc)), format!("{da}; {db}; {dc}"))
-                }
-                (Err(l), _, _) | (_, Err(l), _) | (_, _, Some(Err(l))) => l,
+    let intact = intact.status == Status::Pass;
+    let mut margin = f64::INFINITY;
+    let mut details = Vec::new();
+    // (Every part is measured; the first that fails, in order, is reported.)
+    let lines: Vec<_> = parts
+        .iter()
+        .map(|p| feature_attached(backend, joint.spec, p, intact))
+        .collect();
+    for line in lines {
+        match line {
+            Ok((m, detail)) => {
+                margin = margin.min(m);
+                details.push(detail);
             }
+            Err(line) => return line,
         }
-        _ => ProofLine::indeterminate(
-            "the joint features could not be placed in the kernel".into(),
-            String::new(),
-        ),
+    }
+    ProofLine::pass(Some(margin), details.join("; "))
+}
+
+/// The FREE MOTION of a joint's bodies: the mover against the receiver's part and — W5c — the
+/// lock collar's ([`free_bodies`]).
+///
+/// The locked collar rides with the receiver — the mover moves against its part too. The collar
+/// feature against the mover's feature is the builder's own pair (the lock proof: the neck — a
+/// peg's key fins — clears its bore up to the tilt stop / over the fit play, the ball sits
+/// inside the cavity), so — as for the socket — the mover's BODY is checked against the whole
+/// collar part (above the clear height, which tops the collar, against its rest only) and the
+/// mover's feature against the collar part's rest.
+fn prove_bodies_free(
+    backend: &mut impl crate::geom::GeometryBackend,
+    joint: &PlacedJoint,
+) -> ProofLine {
+    let PlacedJoint { spec, proof, w, .. } = joint;
+    let Some(parts) = &joint.parts else {
+        return unplaced();
     };
-    profile("attachment", t0);
-    let t0 = std::time::Instant::now();
-    let cross_check = cross_check(backend, spec, &w, s_h, m_h, proof);
-    profile("cross-check", t0);
-    let t0 = std::time::Instant::now();
-    let free_bodies = match (f_m, f_s) {
-        (Some(f_m), Some(f_s)) => {
-            let fb = free_bodies(backend, spec, &w, s_h, m_h, f_s, f_m, None, None);
-            // W5c: the locked collar rides with the receiver — the mover moves against its
-            // part too. The collar feature against the mover's feature is the builder's own
-            // pair (the lock proof: the neck — a peg's key fins — clears its bore up to the
-            // tilt stop / over the fit play, the ball sits inside the cavity), so — as for the socket — the mover's BODY is checked
-            // against the whole collar part (above the clear height, which tops the collar,
-            // against its rest only) and the mover's feature against the collar part's rest.
-            match lock {
-                None => fb,
-                Some(_) if fb.status == Status::Fail => fb,
-                Some((_, None, _, _)) => ProofLine::indeterminate(
-                    "the lock collar could not be placed in the kernel".into(),
-                    String::new(),
-                ),
-                Some((l_h, Some(f_l), _, _)) => {
-                    // Over every REACHABLE pose (review W5c-1): a ball's tilt up to its neck's
-                    // physical stop (a peg's operating set is its fit play already).
-                    let mut reach_spec = spec.clone();
-                    if let (Some(r), JointRange::Ball { tilt, twist }) =
-                        (proof.reach.as_ref(), spec.range)
-                    {
-                        reach_spec.range = JointRange::Ball {
-                            tilt: r.stop.max(tilt),
-                            twist,
-                        };
-                    }
-                    let spec = &reach_spec;
-                    // The mover's feature never reaches outside the collar below its top
-                    // (the lock proof's bound): the collar part's rest there (a bridge to a
-                    // second collar) is exempt from the FEATURE check.
-                    let exempt = spec
-                        .lock()
-                        .and_then(|lk| lock_feature_exempt(backend, spec, &lk.dims, &w));
-                    // B17: the collar is a solid of revolution about the joint axis but for
-                    // its pockets — its TUBE (a sound hull) lets the moving body's free motion
-                    // be certified over two angles instead of three.
-                    let hull = spec
-                        .lock()
-                        .and_then(|lk| collar_hull(backend, &lk.dims, &w));
-                    let fl = free_bodies(backend, spec, &w, l_h, m_h, f_l, f_m, exempt, hull);
-                    match fl.status {
-                        Status::Pass if fb.status == Status::Pass => ProofLine::pass(
-                            fb.margin,
-                            format!("{}; and clear of the lock collar's part", fb.detail),
-                        ),
-                        Status::Pass => fb,
-                        _ => ProofLine {
-                            detail: format!("against the lock collar's part: {}", fl.detail),
-                            ..fl
-                        },
-                    }
-                }
-            }
-        }
-        _ => ProofLine::indeterminate(
-            "the joint features could not be placed in the kernel".into(),
-            String::new(),
-        ),
+    let fb = free_bodies(backend, spec, w, &parts.receiver, &parts.mover, None, None);
+    let collar = match &parts.collar {
+        Some(collar) if fb.status != Status::Fail => collar,
+        _ => return fb,
     };
-    profile("free bodies", t0);
-    KernelProof {
-        connector: site.connector,
-        intact,
-        attached,
-        cross_check,
-        free_bodies,
+    let Some(collar) = collar else {
+        return unplaced_lock();
+    };
+    // Over every REACHABLE pose (review W5c-1): a ball's tilt up to its neck's
+    // physical stop (a peg's operating set is its fit play already).
+    let mut reach_spec = (*spec).clone();
+    if let (Some(r), JointRange::Ball { tilt, twist }) = (proof.reach.as_ref(), spec.range) {
+        reach_spec.range = JointRange::Ball {
+            tilt: r.stop.max(tilt),
+            twist,
+        };
+    }
+    let spec = &reach_spec;
+    // The mover's feature never reaches outside the collar below its top
+    // (the lock proof's bound): the collar part's rest there (a bridge to a
+    // second collar) is exempt from the FEATURE check.
+    let exempt = spec
+        .lock()
+        .and_then(|lk| lock_feature_exempt(backend, spec, &lk.dims, w));
+    // B17: the collar is a solid of revolution about the joint axis but for
+    // its pockets — its TUBE (a sound hull) lets the moving body's free motion
+    // be certified over two angles instead of three.
+    let hull = spec.lock().and_then(|lk| collar_hull(backend, &lk.dims, w));
+    let fl = free_bodies(backend, spec, w, collar, &parts.mover, exempt, hull);
+    match fl.status {
+        Status::Pass if fb.status == Status::Pass => ProofLine::pass(
+            fb.margin,
+            format!("{}; and clear of the lock collar's part", fb.detail),
+        ),
+        Status::Pass => fb,
+        _ => ProofLine {
+            detail: format!("against the lock collar's part: {}", fl.detail),
+            ..fl
+        },
     }
 }
+
+/// What is left of a part without its joint feature: a solid, `None` when nothing is, or why
+/// it could not be measured.
+type Rest = Result<Option<crate::geom::Handle>, String>;
 
 /// REVIEW 10 — what remains of a part once its joint feature is taken away: the
 /// BOOLEAN difference `whole \ feature`, measured (never a comparison of volumes, which
@@ -4993,8 +5205,37 @@ fn part_rest(
     backend: &mut impl crate::geom::GeometryBackend,
     whole: crate::geom::Handle,
     feat: crate::geom::Handle,
-) -> Result<Option<crate::geom::Handle>, String> {
-    match backend.cut(whole, feat) {
+) -> Rest {
+    part_rests(backend, &[(whole, feat)])
+        .pop()
+        .unwrap_or_else(|| Err("the difference was not built".into()))
+}
+
+/// [`part_rest`] of many `(whole, feature)` pairs, the differences built at once.
+fn part_rests(
+    backend: &mut impl crate::geom::GeometryBackend,
+    pairs: &[(crate::geom::Handle, crate::geom::Handle)],
+) -> Vec<Rest> {
+    let jobs: Vec<_> = pairs
+        .iter()
+        .map(|&(whole, feat)| (crate::geom::BooleanOp::Cut, whole, feat))
+        .collect();
+    let cuts = backend.booleans(&jobs);
+    pairs
+        .iter()
+        .zip(cuts)
+        .map(|(&(whole, feat), cut)| rest_of(backend, whole, feat, cut))
+        .collect()
+}
+
+/// The rest [`part_rest`] reads from the difference `cut` = `whole \ feat`.
+fn rest_of(
+    backend: &mut impl crate::geom::GeometryBackend,
+    whole: crate::geom::Handle,
+    feat: crate::geom::Handle,
+    cut: crate::geom::GeometryResult<crate::geom::Handle>,
+) -> Rest {
+    match cut {
         Ok(h) => {
             let v = backend.volume(h).map_err(|e| e.to_string())?;
             if v <= 1e-6 {
@@ -5160,79 +5401,175 @@ fn keep_out_solids(
     Some(out)
 }
 
-/// REVIEW 9 — nothing of `part` but its own joint feature lies in the joint's keep-out
-/// space ([`keep_out_solids`]): `vol((part \ feature) ∩ keep-out) ≤` [`KEEP_OUT_TOL`].
-/// Added material (a collar bracing the fingers, a post in the cavity, a body inside the
-/// socket) is `E0739` — the beam model, the retention proof and the certified insertion
-/// interference no longer describe the part.
-fn keep_out_clear(
+/// Where `h` lies, for a message (`` around x …``); empty when it cannot be measured.
+fn place_of(
     backend: &mut impl crate::geom::GeometryBackend,
-    spec: &JointSpec,
-    w: &Transform,
-    part: crate::geom::Handle,
-    feature: crate::geom::Handle,
+    h: crate::geom::GeometryResult<crate::geom::Handle>,
+) -> String {
+    h.ok()
+        .and_then(|h| backend.measure_bbox(h).ok())
+        .map(|b| {
+            format!(
+                " around x {}..{}, y {}..{}, z {}..{} mm",
+                num(b.min[0]),
+                num(b.max[0]),
+                num(b.min[1]),
+                num(b.max[1]),
+                num(b.min[2]),
+                num(b.max[2])
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// REVIEW 9 — a space of the joint no material of one part but its own joint feature may
+/// occupy: `vol((part \ feature) ∩ space) ≤` [`KEEP_OUT_TOL`].
+///  - The KEEP-OUT space ([`keep_out_solids`]). Added material (a collar bracing the fingers,
+///    a post in the cavity, a body inside the socket) is `E0739` — the beam model, the
+///    retention proof and the certified insertion interference no longer describe the part.
+///  - W5c: the lock collar's TRAVEL PATH ([`crate::joint_lock::lock_envelope`]). Material
+///    there is `E0742` (the collar could not reach — or stay in — its locked position, or the
+///    material braces the fingers).
+struct Zone {
     side: JointSide,
-) -> ProofLine {
-    let whose = side_name(spec, side);
-    let res = (|| -> Result<Option<(f64, String)>, String> {
-        let Some(rest) = part_rest(backend, part, feature)? else {
+    /// The travel path of the collar, not the keep-out space.
+    lock_path: bool,
+    /// The part's rest and the solids that make up the space, placed by the joint frame
+    /// (`None`: the part is its feature alone, nothing can be in the way).
+    space: Result<Option<(crate::geom::Handle, Vec<crate::geom::Handle>)>, String>,
+}
+
+impl Zone {
+    fn keep_out(
+        backend: &mut impl crate::geom::GeometryBackend,
+        spec: &JointSpec,
+        w: &Transform,
+        part: &JointPart,
+    ) -> Zone {
+        let side = part.side;
+        Zone {
+            side,
+            lock_path: false,
+            space: Self::space(backend, w, part, |b| {
+                keep_out_solids(b, spec, side).ok_or("the keep-out space could not be built")
+            }),
+        }
+    }
+
+    fn lock_path(
+        backend: &mut impl crate::geom::GeometryBackend,
+        spec: &JointSpec,
+        ld: &crate::joint_lock::LockDims,
+        w: &Transform,
+        part: &JointPart,
+    ) -> Zone {
+        let c = spec.sizing.running_clearance.value;
+        Zone {
+            side: part.side,
+            lock_path: true,
+            space: Self::space(backend, w, part, |b| {
+                crate::joint_lock::lock_envelope(b, &spec.dims, ld, c)
+                    .map(|envelope| vec![envelope])
+                    .ok_or("the lock's travel envelope could not be built")
+            }),
+        }
+    }
+
+    fn space<B: crate::geom::GeometryBackend>(
+        backend: &mut B,
+        w: &Transform,
+        part: &JointPart,
+        build: impl FnOnce(&mut B) -> Result<Vec<crate::geom::Handle>, &'static str>,
+    ) -> Result<Option<(crate::geom::Handle, Vec<crate::geom::Handle>)>, String> {
+        let Some(rest) = part.rest.clone()? else {
             return Ok(None);
         };
-        let solids =
-            keep_out_solids(backend, spec, side).ok_or("the keep-out space could not be built")?;
-        for k in solids {
-            let k = apply_transform(backend, k, w).map_err(|e| e.to_string())?;
-            let v = backend.common_volume(rest, k).map_err(|e| e.to_string())?;
-            if v > KEEP_OUT_TOL {
-                let place = backend
-                    .intersect(rest, k)
-                    .ok()
-                    .and_then(|x| backend.measure_bbox(x).ok())
-                    .map(|b| {
-                        format!(
-                            " around x {}..{}, y {}..{}, z {}..{} mm",
-                            num(b.min[0]),
-                            num(b.max[0]),
-                            num(b.min[1]),
-                            num(b.max[1]),
-                            num(b.min[2]),
-                            num(b.max[2])
-                        )
-                    })
-                    .unwrap_or_default();
-                return Ok(Some((v, place)));
-            }
+        let placed: Result<Vec<_>, _> = build(backend)?
+            .into_iter()
+            .map(|k| apply_transform(backend, k, w))
+            .collect();
+        Ok(Some((rest, placed.map_err(|e| e.to_string())?)))
+    }
+
+    /// The part's rest against each solid of the space, when there is anything to measure.
+    fn pairs(&self) -> impl Iterator<Item = (crate::geom::Handle, crate::geom::Handle)> + '_ {
+        self.space
+            .iter()
+            .flatten()
+            .flat_map(|(rest, solids)| solids.iter().map(|&k| (*rest, k)))
+    }
+
+    /// The FAIL / INDETERMINATE line of the space for the common volumes `overlaps` of the
+    /// part's rest with each of its solids; `None` when the space is free.
+    fn blocked(
+        &self,
+        backend: &mut impl crate::geom::GeometryBackend,
+        spec: &JointSpec,
+        overlaps: Vec<Result<f64, String>>,
+    ) -> Option<ProofLine> {
+        let whose = side_name(spec, self.side);
+        let unmeasured = |e: &str| {
+            let what = if self.lock_path {
+                "lock path unmeasured"
+            } else {
+                "keep-out space unmeasured"
+            };
+            Some(ProofLine::indeterminate(
+                format!("{what}: {e}"),
+                String::new(),
+            ))
+        };
+        let (rest, solids) = match &self.space {
+            Ok(Some((rest, solids))) => (*rest, solids),
+            Ok(None) => return None,
+            Err(e) => return unmeasured(e),
+        };
+        for (&k, overlap) in solids.iter().zip(overlaps) {
+            let v = match overlap {
+                Ok(v) if v <= KEEP_OUT_TOL => continue,
+                Ok(v) => v,
+                Err(e) => return unmeasured(&e),
+            };
+            let blocking = backend.intersect(rest, k);
+            let place = place_of(backend, blocking);
+            return Some(if self.lock_path {
+                ProofLine::fail(
+                    "E0742",
+                    Some(-v),
+                    format!(
+                        "LOCK BLOCKED: {}mm³ of the {whose}'s part (not the joint feature){place} lies in \
+                         the lock collar's travel path (from its parked position on the flange up to \
+                         its locked position over the finger tips) — the collar cannot be parked or \
+                         locked",
+                        num(v)
+                    ),
+                    "keep the part's other material out of the ring around the socket the collar slides \
+                     in (radius up to `j.receiver_width / 2` + the running clearance, from the flange to \
+                     the collar's top)"
+                        .to_string(),
+                )
+            } else {
+                ProofLine::fail(
+                    "E0739",
+                    Some(-v),
+                    format!(
+                        "material ADDED into the joint's keep-out space on the {whose} side: {}mm³ of the \
+                         part (not the joint feature){place} occupies the {} — the joint's proofs no \
+                         longer describe the part",
+                        num(v),
+                        if spec.style.is_snap() {
+                            "fingers' flex room / cavity / insertion path"
+                        } else {
+                            "cavity / slot / insertion path"
+                        }
+                    ),
+                    "keep the part's other material out of the joint's space (do not fuse collars, \
+                     posts or bodies into the socket / barrel or the room its fingers flex into)"
+                        .to_string(),
+                )
+            });
         }
-        Ok(None)
-    })();
-    match res {
-        Ok(None) => ProofLine::pass(
-            None,
-            "both features are intact and no other material occupies the joint's keep-out \
-             space (flex room, cavity, insertion path) on either side"
-                .to_string(),
-        ),
-        Ok(Some((v, place))) => ProofLine::fail(
-            "E0739",
-            Some(-v),
-            format!(
-                "material ADDED into the joint's keep-out space on the {whose} side: {}mm³ of the \
-                 part (not the joint feature){place} occupies the {} — the joint's proofs no \
-                 longer describe the part",
-                num(v),
-                if spec.style.is_snap() {
-                    "fingers' flex room / cavity / insertion path"
-                } else {
-                    "cavity / slot / insertion path"
-                }
-            ),
-            "keep the part's other material out of the joint's space (do not fuse collars, \
-             posts or bodies into the socket / barrel or the room its fingers flex into)"
-                .to_string(),
-        ),
-        Err(e) => {
-            ProofLine::indeterminate(format!("keep-out space unmeasured: {e}"), String::new())
-        }
+        None
     }
 }
 
@@ -5274,72 +5611,6 @@ fn lock_feature_exempt(
     apply_transform(backend, ring, w).ok()
 }
 
-/// W5c — the lock collar's TRAVEL PATH ([`crate::joint_lock::lock_envelope`]) holds no
-/// material of `part` other than its own joint feature: `E0742` (the collar could not
-/// reach — or stay in — its locked position, or the material braces the fingers).
-fn lock_path_clear(
-    backend: &mut impl crate::geom::GeometryBackend,
-    spec: &JointSpec,
-    ld: &crate::joint_lock::LockDims,
-    w: &Transform,
-    part: crate::geom::Handle,
-    feature: crate::geom::Handle,
-    side: JointSide,
-) -> ProofLine {
-    let whose = side_name(spec, side);
-    let c = spec.sizing.running_clearance.value;
-    let res = (|| -> Result<Option<(f64, String)>, String> {
-        let Some(rest) = part_rest(backend, part, feature)? else {
-            return Ok(None);
-        };
-        let env = crate::joint_lock::lock_envelope(backend, &spec.dims, ld, c)
-            .ok_or("the lock's travel envelope could not be built")?;
-        let env = apply_transform(backend, env, w).map_err(|e| e.to_string())?;
-        let v = backend
-            .common_volume(rest, env)
-            .map_err(|e| e.to_string())?;
-        if v <= KEEP_OUT_TOL {
-            return Ok(None);
-        }
-        let place = backend
-            .intersect(rest, env)
-            .ok()
-            .and_then(|x| backend.measure_bbox(x).ok())
-            .map(|b| {
-                format!(
-                    " around x {}..{}, y {}..{}, z {}..{} mm",
-                    num(b.min[0]),
-                    num(b.max[0]),
-                    num(b.min[1]),
-                    num(b.max[1]),
-                    num(b.min[2]),
-                    num(b.max[2])
-                )
-            })
-            .unwrap_or_default();
-        Ok(Some((v, place)))
-    })();
-    match res {
-        Ok(None) => ProofLine::pass(None, "the lock collar's travel path is clear".to_string()),
-        Ok(Some((v, place))) => ProofLine::fail(
-            "E0742",
-            Some(-v),
-            format!(
-                "LOCK BLOCKED: {}mm³ of the {whose}'s part (not the joint feature){place} lies in \
-                 the lock collar's travel path (from its parked position on the flange up to \
-                 its locked position over the finger tips) — the collar cannot be parked or \
-                 locked",
-                num(v)
-            ),
-            "keep the part's other material out of the ring around the socket the collar slides \
-             in (radius up to `j.receiver_width / 2` + the running clearance, from the flange to \
-             the collar's top)"
-                .to_string(),
-        ),
-        Err(e) => ProofLine::indeterminate(format!("lock path unmeasured: {e}"), String::new()),
-    }
-}
-
 /// The fraction of one extrusion VOXEL (`layer_height × line_width²`) a placed joint
 /// feature may lose in its part before it counts as ALTERED: boolean round-off on the
 /// exact shared faces. An ABSOLUTE, process-derived tolerance — whatever the joint's
@@ -5355,26 +5626,22 @@ pub fn integrity_tolerance(s: &FdmSettings) -> f64 {
     INTACT_VOXEL_FRACTION * s.layer_height.value * s.line_width.value * s.line_width.value
 }
 
-/// REVIEW 1 — the joint feature `f` (world-placed) must survive INTACT in its final
-/// part `part`: `vol(f) − vol(f ∩ part)` within [`integrity_tolerance`] of the part's
-/// settings. A later `cut` (or a trim) that removes any of it — a socket wall, half the
+/// REVIEW 1 — the joint feature `f` (world-placed) of `part` must survive INTACT in it:
+/// `vol(f) − vol(f ∩ part)` (the second measured as `overlap`) within
+/// [`integrity_tolerance`] of the part's settings. A later `cut` (or a trim) that removes any of it — a socket wall, half the
 /// fingers, a lip, a layer-thick slice — would leave the analytic proof reasoning about
 /// geometry that is no longer there: that is `E0736`, naming the feature, the lost
 /// volume and where it was lost. `Ok((lost, tolerance))` when intact; `Err` carries the
 /// FAIL / INDETERMINATE line.
 fn feature_intact(
     backend: &mut impl crate::geom::GeometryBackend,
-    f: crate::geom::Handle,
-    part: crate::geom::Handle,
-    what: &str,
-    settings: &FdmSettings,
+    spec: &JointSpec,
+    part: &JointPart,
+    overlap: Result<f64, String>,
 ) -> Result<(f64, f64), ProofLine> {
-    let measured = (|| -> Result<(f64, f64), String> {
-        let v = backend.volume(f).map_err(|e| e.to_string())?;
-        let c = backend.common_volume(f, part).map_err(|e| e.to_string())?;
-        Ok((v, c))
-    })();
-    let (v, c) = match measured {
+    let what = side_name(spec, part.side);
+    let volume = backend.volume(part.feature).map_err(|e| e.to_string());
+    let (v, c) = match volume.and_then(|v| Ok((v, overlap?))) {
         Ok(x) => x,
         Err(e) => {
             return Err(ProofLine::indeterminate(
@@ -5384,26 +5651,12 @@ fn feature_intact(
         }
     };
     let lost = (v - c).max(0.0);
-    let tol = integrity_tolerance(settings);
+    let tol = integrity_tolerance(&part.settings);
     if lost <= tol {
         return Ok((lost, tol));
     }
-    let place = backend
-        .cut(f, part)
-        .ok()
-        .and_then(|gone| backend.measure_bbox(gone).ok())
-        .map(|b| {
-            format!(
-                " around x {}..{}, y {}..{}, z {}..{} mm",
-                num(b.min[0]),
-                num(b.max[0]),
-                num(b.min[1]),
-                num(b.max[1]),
-                num(b.min[2]),
-                num(b.max[2])
-            )
-        })
-        .unwrap_or_default();
+    let gone = backend.cut(part.feature, part.part);
+    let place = place_of(backend, gone);
     Err(ProofLine::fail(
         "E0736",
         Some(-lost),
@@ -5537,18 +5790,6 @@ pub fn attachment_required(
     }
 }
 
-/// One side of a joint for [`feature_attached`].
-struct Attachment<'a> {
-    part: crate::geom::Handle,
-    feature: crate::geom::Handle,
-    side: JointSide,
-    settings: &'a FdmSettings,
-    material: Option<&'static Material>,
-    /// Whether both features passed the integrity check (the contact-area formula
-    /// needs the feature to lie inside its part).
-    intact: bool,
-}
-
 /// THE ATTACHMENT PROOF of one side: (a) the jointed part is ONE piece of material
 /// ([`crate::geom::GeometryBackend::connected_pieces`]; more is `E0740` — printed, the
 /// stray piece, often the socket or ball itself, simply falls off) and (b) the feature
@@ -5557,11 +5798,13 @@ struct Attachment<'a> {
 /// at least [`attachment_required`] (`E0741` — a hairline, an edge or a point contact
 /// carries no load). `Ok((margin mm², detail))` when attached. The wording names the
 /// side, not the part (a memoized verdict is shared by identical joints of differently
-/// named parts; the diagnostic's head names them).
+/// named parts; the diagnostic's head names them). `intact`: whether both features passed
+/// the integrity check (the contact-area formula needs the feature to lie inside its part).
 fn feature_attached(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
-    a: &Attachment<'_>,
+    a: &JointPart,
+    intact: bool,
 ) -> Result<(f64, String), ProofLine> {
     let (mname, rname) = spec.feature_names();
     let (what, role, face, body) = if a.side == JointSide::Lock {
@@ -5586,7 +5829,6 @@ fn feature_attached(
             "base at `-j.receiver_bottom`",
         )
     };
-    let mark = backend.arena_mark();
     let res = (|| -> Result<Result<(f64, String), ProofLine>, String> {
         let pieces = backend
             .connected_pieces(a.part)
@@ -5610,15 +5852,15 @@ fn feature_attached(
                 ),
             )));
         }
-        let (need, why) = attachment_required(spec, a.side, a.settings, a.material);
-        let Some(rest) = part_rest(backend, a.part, a.feature)? else {
+        let (need, why) = attachment_required(spec, a.side, &a.settings, a.material);
+        let Some(rest) = a.rest.clone()? else {
             // The part IS its feature: nothing to attach to.
             return Ok(Ok((
                 f64::INFINITY,
                 format!("the {what}'s part is one piece: the {what} alone"),
             )));
         };
-        if !a.intact {
+        if !intact {
             return Err(format!(
                 "the {what}'s contact with the rest of its part is not measured on an altered \
                  feature (see `intact`)"
@@ -5669,7 +5911,6 @@ fn feature_attached(
             ),
         )))
     })();
-    let _ = backend.arena_truncate(mark);
     match res {
         Ok(x) => x,
         Err(e) => Err(ProofLine::indeterminate(
@@ -5681,10 +5922,15 @@ fn feature_attached(
 
 /// `DATUM_JOINT_PROFILE=1`: phase timings of the kernel proofs on stderr (a
 /// diagnostic knob of the backend layer; never read by the evaluator).
-fn profile(what: &str, t0: std::time::Instant) {
-    if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
-        eprintln!("[joint-profile] {what}: {:.3}s", t0.elapsed().as_secs_f64());
+fn profile(what: &str, t0: Stamp) {
+    if profiling() {
+        eprintln!("[joint-profile] {what}: {}", t0.report());
     }
+}
+
+/// Whether `DATUM_JOINT_PROFILE=1` is set.
+fn profiling() -> bool {
+    std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1")
 }
 
 /// The joint's own neighbourhood as a world box: the receiver feature's extent and the
@@ -5708,84 +5954,147 @@ fn joint_region(
     apply_transform(backend, b, w).ok()
 }
 
-/// One probe of the cross-check: the posed mover lifted along the opening axis against
-/// the receiver. `Ok(true)` blocked, `Ok(false)` it clears the receiver, `Err` unmeasured.
-///
-/// A retained feature lifted until its centre reaches the lip's top (`decisive`) MUST
-/// overlap the lip, so one boolean there is tried first: an overlap proves the block
-/// (any overlapping offset does). Only when it shows none is the full stepped sweep run
-/// (step ≤ half the thinnest wall, so a lip cannot be stepped over). `check_rest` also
-/// measures the overlap AT the pose (a pre-existing overlap is not a block).
-#[allow(clippy::too_many_arguments)]
-fn probe_lift(
-    backend: &mut impl crate::geom::GeometryBackend,
-    w: &Transform,
-    r: &[[f64; 3]; 3],
-    s: crate::geom::Handle,
-    m: crate::geom::Handle,
-    step: f64,
-    decisive: f64,
-    check_rest: bool,
-    words: &str,
+/// The first lift of the cross-check's stepped sweep (mm).
+const FIRST_LIFT_MM: f64 = 0.05;
+
+/// One probe of the cross-check: the mover at a pose of the joint, lifted along an axis.
+struct Probe {
+    /// The pose, a joint-frame rotation about the joint centre, and its words.
+    rot: [[f64; 3]; 3],
+    words: String,
+    /// The lift's direction (world).
     axis: [f64; 3],
-) -> Result<bool, String> {
-    let posed = turn_in_joint(backend, m, w, r).map_err(|e| e.to_string())?;
-    if check_rest {
-        let v0 = backend.common_volume(posed, s).map_err(|e| e.to_string())?;
-        if v0 > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
-            return Err(format!("the parts already overlap at {words}"));
+    /// The lift at which a retained feature MUST overlap the receiver (for the opening axis:
+    /// its centre at the lip's top).
+    decisive: f64,
+    /// Whether an overlap AT the pose is looked for too (a pre-existing overlap is no block).
+    check_rest: bool,
+}
+
+impl Probe {
+    /// Whether the parts' collision meshes PROVE the probe blocked: at one of the lifts the
+    /// kernel would try ([`Self::lift`]) the mover shares more than the allowance with the
+    /// receiver ([`crate::collide::proves_overlap`]), and at the pose itself — where that is
+    /// asked — the parts are proven apart. `false` proves nothing: the kernel decides.
+    fn mesh_blocks(
+        &self,
+        w: &Transform,
+        s: &crate::collide::MeshInstance,
+        m: &crate::collide::MeshInstance,
+        step: f64,
+    ) -> bool {
+        use crate::collide::{judge_quick, proves_overlap, Quick, Verdict};
+        // About the joint centre `o`: x ↦ R x + (o − R o).
+        let mut pose = joint_turn(w, &self.rot);
+        let turned = pose.apply(w.trans);
+        pose.trans = std::array::from_fn(|k| w.trans[k] - turned[k]);
+        let posed = m.moved(&pose);
+        if self.check_rest
+            && !matches!(
+                judge_quick(&posed, s, crate::insertion::MOTION_CLEARANCE_ALLOWANCE, 1.0),
+                Quick::Done(Verdict::Apart(_))
+            )
+        {
+            return false;
         }
+        let blocked_at = |lift: f64| {
+            let lifted = posed.moved(&Transform {
+                trans: self.axis.map(|a| a * lift),
+                ..Transform::IDENTITY
+            });
+            proves_overlap(&lifted, s, crate::assembly_collision::PRESS_FIT_ALLOWANCE)
+        };
+        // The decisive lift, then a few of the stepped sweep's below it: a direction straight up
+        // is lifted by more than the lip's height. (Not all of them: in a socket cut open every
+        // one is a certificate tried in vain before the kernel's sweep.)
+        let swept = |part: f64| {
+            let steps = (part * self.decisive - FIRST_LIFT_MM) / step;
+            FIRST_LIFT_MM + step * steps.round().max(0.0)
+        };
+        [self.decisive, swept(0.5), swept(0.25), swept(0.75)]
+            .into_iter()
+            .any(blocked_at)
     }
-    let lifted = backend
-        .translate(
-            posed,
-            axis[0] * decisive,
-            axis[1] * decisive,
-            axis[2] * decisive,
-        )
-        .map_err(|e| e.to_string())?;
-    let v = backend
-        .common_volume(lifted, s)
-        .map_err(|e| e.to_string())?;
-    if v > crate::assembly_collision::PRESS_FIT_ALLOWANCE {
-        return Ok(true);
-    }
-    let sb = backend.measure_bbox(s).map_err(|e| e.to_string())?;
-    let mb = backend.measure_bbox(posed).map_err(|e| e.to_string())?;
-    let proj = |b: &crate::geom::BBox| -> (f64, f64) {
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for &x in &[b.min[0], b.max[0]] {
-            for &y in &[b.min[1], b.max[1]] {
-                for &z in &[b.min[2], b.max[2]] {
-                    let p = x * axis[0] + y * axis[1] + z * axis[2];
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                }
+
+    /// The probe in the kernel, the mover `m` against the receiver `s`. `Ok(true)` blocked,
+    /// `Ok(false)` it clears the receiver, `Err` unmeasured.
+    ///
+    /// The `decisive` lift is tried first: an overlap proves the block (any overlapping
+    /// offset does). Only when it shows none is the full stepped sweep run (`step` ≤ half
+    /// the thinnest wall, so a lip cannot be stepped over).
+    fn lift(
+        &self,
+        backend: &mut impl crate::geom::GeometryBackend,
+        w: &Transform,
+        s: crate::geom::Handle,
+        m: crate::geom::Handle,
+        step: f64,
+    ) -> Result<bool, String> {
+        let Probe {
+            rot,
+            words,
+            axis,
+            decisive,
+            check_rest,
+        } = self;
+        let posed = turn_in_joint(backend, m, w, rot).map_err(|e| e.to_string())?;
+        if *check_rest {
+            let v0 = backend.common_volume(posed, s).map_err(|e| e.to_string())?;
+            if v0 > crate::insertion::MOTION_CLEARANCE_ALLOWANCE {
+                return Err(format!("the parts already overlap at {words}"));
             }
         }
-        (lo, hi)
-    };
-    let travel = proj(&sb).1 - proj(&mb).0 + 1.0;
-    // The SHARED lift engine of the nest retention proof (A6: no second prover).
-    let (hits, tainted) = crate::retention::lift_sweep(
-        backend,
-        posed,
-        &mb,
-        axis,
-        &[(0, s, sb)],
-        0.05,
-        travel,
-        step,
-        true,
-    );
-    if !hits.is_empty() {
-        return Ok(true);
+        let lifted = backend
+            .translate(
+                posed,
+                axis[0] * decisive,
+                axis[1] * decisive,
+                axis[2] * decisive,
+            )
+            .map_err(|e| e.to_string())?;
+        let v = backend
+            .common_volume(lifted, s)
+            .map_err(|e| e.to_string())?;
+        if v > crate::assembly_collision::PRESS_FIT_ALLOWANCE {
+            return Ok(true);
+        }
+        let sb = backend.measure_bbox(s).map_err(|e| e.to_string())?;
+        let mb = backend.measure_bbox(posed).map_err(|e| e.to_string())?;
+        let proj = |b: &crate::geom::BBox| -> (f64, f64) {
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for &x in &[b.min[0], b.max[0]] {
+                for &y in &[b.min[1], b.max[1]] {
+                    for &z in &[b.min[2], b.max[2]] {
+                        let p = x * axis[0] + y * axis[1] + z * axis[2];
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                }
+            }
+            (lo, hi)
+        };
+        let travel = proj(&sb).1 - proj(&mb).0 + 1.0;
+        // The SHARED lift engine of the nest retention proof (A6: no second prover).
+        let (hits, tainted) = crate::retention::lift_sweep(
+            backend,
+            posed,
+            &mb,
+            *axis,
+            &[(0, s, sb)],
+            FIRST_LIFT_MM,
+            travel,
+            step,
+            true,
+        );
+        if !hits.is_empty() {
+            return Ok(true);
+        }
+        if tainted {
+            return Err(format!("a lift sample at {words} could not be measured"));
+        }
+        Ok(false)
     }
-    if tainted {
-        return Err(format!("a lift sample at {words} could not be measured"));
-    }
-    Ok(false)
 }
 
 /// The KERNEL CROSS-CHECK: the real parts, lifted along the opening axis at the
@@ -5797,61 +6106,31 @@ fn probe_lift(
 /// space (`E0739`) — and retention is MONOTONE in material outside that space (more
 /// receiver can only block more). Free motion over the whole operating set is certified
 /// separately ([`free_bodies`]: Lipschitz over twist and tilt).
-fn cross_check(
-    backend: &mut impl crate::geom::GeometryBackend,
-    spec: &JointSpec,
-    w: &Transform,
-    s_h: crate::geom::Handle,
-    m_h: crate::geom::Handle,
-    proof: &AnalyticProof,
-) -> ProofLine {
+fn cross_check(backend: &mut impl crate::geom::GeometryBackend, joint: &PlacedJoint) -> ProofLine {
+    let PlacedJoint { spec, proof, w, .. } = joint;
+    let (s_h, m_h) = (joint.receiver, joint.mover);
     let step = (shell(&spec.sizing) / 2.0).clamp(0.05, CROSS_CHECK_STEP_MM);
     // The lift that brings the feature's centre to the lip's top.
     let decisive = spec.dims.lip_top.max(0.5);
-    // Fast path: both parts clipped to the joint's neighbourhood (a subset of the mover
-    // hitting a subset of the receiver is a real block). Any pose the clipped probe
-    // cannot show blocked is re-probed with the WHOLE parts — never a weaker verdict.
-    let clipped = joint_region(backend, spec, w).and_then(|region| {
-        let sc = backend.intersect(s_h, region).ok()?;
-        let mc = backend.intersect(m_h, region).ok()?;
-        Some((sc, mc))
-    });
-    let mark = backend.arena_mark();
-    let mut blocked = 0usize;
-    let mut unblocked: Option<String> = None;
-    let mut unmeasured: Option<String> = None;
-    let poses = probe_poses(spec);
-    for (i, (r, words)) in poses.iter().enumerate() {
-        // A pre-existing overlap at a pose is the free-motion proof's E0734; the
-        // neutral pose (index 0) is measured here too, so a PASS never rests on one.
-        let rest = i == 0;
-        let up = w.z_axis();
-        let mut res = match clipped {
-            Some((sc, mc)) => probe_lift(backend, w, r, sc, mc, step, decisive, rest, words, up),
-            None => Ok(false),
-        };
-        let _ = backend.arena_truncate(mark);
-        if res != Ok(true) {
-            res = probe_lift(backend, w, r, s_h, m_h, step, decisive, rest, words, up);
-            let _ = backend.arena_truncate(mark);
-        }
-        match res {
-            Ok(true) => blocked += 1,
-            Ok(false) => {
-                unblocked.get_or_insert(words.clone());
-            }
-            Err(e) => {
-                unmeasured.get_or_insert(e);
-            }
-        }
-    }
+    let mut probes: Vec<Probe> = probe_poses(spec)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (rot, words))| Probe {
+            rot,
+            words,
+            axis: w.z_axis(),
+            decisive,
+            // A pre-existing overlap at a pose is the free-motion proof's E0734; the
+            // neutral pose (index 0) is measured here too, so a PASS never rests on one.
+            check_rest: i == 0,
+        })
+        .collect();
+    let poses = probes.len();
     // REVIEW 1: not only the opening axis — the feature must be held in EVERY direction
     // (a socket wall cut away lets it slide out sideways). The 26 directions of the cube
     // (faces, edges, corners) at the neutral pose: a retained feature moved by the
     // cavity's radius in any of them must meet the receiver.
-    let neutral = ball_pose(0.0, 0.0, 0.0);
     let lateral = spec.dims.cavity_d / 2.0 + spec.dims.d / 4.0;
-    let mut directions = 0usize;
     for i in -1i32..=1 {
         for j in -1i32..=1 {
             for k in -1i32..=1 {
@@ -5860,33 +6139,73 @@ fn cross_check(
                 }
                 let l = ((i * i + j * j + k * k) as f64).sqrt();
                 let u = [i as f64 / l, j as f64 / l, k as f64 / l];
-                let axis = w.apply_dir(u);
-                let words = format!("the neutral pose, pulled toward ({i}, {j}, {k})");
-                let mut res = match clipped {
-                    Some((sc, mc)) => probe_lift(
-                        backend, w, &neutral, sc, mc, step, lateral, false, &words, axis,
-                    ),
-                    None => Ok(false),
-                };
-                let _ = backend.arena_truncate(mark);
-                if res != Ok(true) {
-                    res = probe_lift(
-                        backend, w, &neutral, s_h, m_h, step, lateral, false, &words, axis,
-                    );
-                    let _ = backend.arena_truncate(mark);
-                }
-                match res {
-                    Ok(true) => directions += 1,
-                    Ok(false) => {
-                        unblocked.get_or_insert(words);
-                    }
-                    Err(e) => {
-                        unmeasured.get_or_insert(e);
-                    }
-                }
+                probes.push(Probe {
+                    rot: ball_pose(0.0, 0.0, 0.0),
+                    words: format!("the neutral pose, pulled toward ({i}, {j}, {k})"),
+                    axis: w.apply_dir(u),
+                    decisive: lateral,
+                    check_rest: false,
+                });
             }
         }
     }
+    // First the parts' collision meshes: a probe whose overlap they PROVE needs no boolean.
+    // They only ever prove a probe BLOCKED; that one is not, or could not be measured, is the
+    // kernel's word alone.
+    let meshes = joint
+        .parts
+        .as_ref()
+        .and_then(|p| p.receiver.mesh.as_ref().zip(p.mover.mesh.as_ref()));
+    let proven: Vec<bool> = {
+        use rayon::prelude::*;
+        probes
+            .par_iter()
+            .map(|probe| meshes.is_some_and(|(s, m)| probe.mesh_blocks(w, s, m, step)))
+            .collect()
+    };
+    // Then both parts clipped to the joint's neighbourhood (a subset of the mover hitting
+    // a subset of the receiver is a real block). Any pose the clipped probe cannot show
+    // blocked is re-probed with the WHOLE parts — never a weaker verdict.
+    let mut clipped = None;
+    let mut blocked = [0usize; 2];
+    let mut unblocked: Option<String> = None;
+    let mut unmeasured: Option<String> = None;
+    for (i, (probe, proven)) in probes.into_iter().zip(proven).enumerate() {
+        let res = if proven {
+            Ok(true)
+        } else {
+            if profiling() {
+                eprintln!("[joint-profile] cross-check in the kernel: {}", probe.words);
+            }
+            let clipped = *clipped.get_or_insert_with(|| {
+                let region = joint_region(backend, spec, w)?;
+                let sc = backend.intersect(s_h, region).ok()?;
+                let mc = backend.intersect(m_h, region).ok()?;
+                Some((sc, mc))
+            });
+            let mark = backend.arena_mark();
+            let mut res = match clipped {
+                Some((sc, mc)) => probe.lift(backend, w, sc, mc, step),
+                None => Ok(false),
+            };
+            let _ = backend.arena_truncate(mark);
+            if res != Ok(true) {
+                res = probe.lift(backend, w, s_h, m_h, step);
+                let _ = backend.arena_truncate(mark);
+            }
+            res
+        };
+        match res {
+            Ok(true) => blocked[usize::from(i >= poses)] += 1,
+            Ok(false) => {
+                unblocked.get_or_insert(probe.words);
+            }
+            Err(e) => {
+                unmeasured.get_or_insert(e);
+            }
+        }
+    }
+    let [blocked, directions] = blocked;
     let analytic_retained = proof.retained.status == Status::Pass;
     if let Some(pose) = unblocked {
         if analytic_retained {
@@ -5923,40 +6242,106 @@ fn cross_check(
     )
 }
 
-/// HALF-SPACE envelope (ball joints, sound): a piece of the mover lying at joint-`z ≥ h`
-/// (measured) and within radius `b` of the joint centre stays, over the tilt cone (the
-/// twist about its own axis keeps a half-space), inside the union of the half-spaces
-/// `{x·n ≥ h}` (`n` in the cone) intersected with the ball of radius `b` — built here as a
-/// solid of revolution (chords inside the spherical cap so it over-covers). The fixed
-/// part keeping a positive SEPARATION from it proves the piece free (never the boundary
-/// distance: a fixed piece wholly INSIDE the envelope touches none of its faces).
-fn halfspace_clear(
-    backend: &mut impl crate::geom::GeometryBackend,
-    spec: &JointSpec,
-    w: &Transform,
-    piece: Piece,
-    fixed: crate::geom::Handle,
-) -> bool {
-    let reach = piece.r_hi;
-    if !reach.is_finite() {
-        return false;
+/// The FIXED body of a free-motion check: its solid, and the collision mesh of a body that
+/// CONTAINS it (its whole part) when there is one.
+#[derive(Clone)]
+struct Fixed {
+    h: crate::geom::Handle,
+    mesh: Option<crate::collide::MeshInstance>,
+}
+
+/// A swept ENVELOPE of a moving piece: a connected region of the joint's twist frame that
+/// holds the piece at every pose of the operating set. A fixed body that keeps a positive
+/// SEPARATION from it (not the boundary distance, which reads a body wholly inside the
+/// envelope as apart) proves the piece free at every pose at once.
+trait Envelope {
+    /// A lower bound of the distance of `p` (twist frame) from the region.
+    fn distance(&self, p: [f64; 3]) -> f64;
+
+    /// A point of the region (twist frame).
+    fn witness(&self) -> [f64; 3];
+
+    /// The region as a solid (twist frame).
+    fn solid(&self, backend: &mut impl crate::geom::GeometryBackend)
+        -> Option<crate::geom::Handle>;
+
+    /// Whether `mesh` PROVES its body clear of the region ([`crate::collide::clear_of_region`]):
+    /// arithmetic on its triangles, no boolean and no distance query. `false` proves nothing.
+    fn clear_by_mesh(&self, frame: &Transform, mesh: &crate::collide::MeshInstance) -> bool {
+        let local = frame.inverse();
+        crate::collide::clear_of_region(mesh, KERNEL_CONTACT_MM, frame.apply(self.witness()), |p| {
+            self.distance(local.apply(p))
+        })
     }
-    let JointRange::Ball { tilt, .. } = spec.range else {
-        return false;
-    };
-    let mark = backend.arena_mark();
-    let ok = (|| -> Option<bool> {
-        let local = apply_transform(backend, piece.h, &w.inverse()).ok()?;
-        let h = tight_box(backend, local)?.min[2];
-        if !(h.is_finite() && h > 0.0) {
-            return Some(false);
-        }
-        let big = reach + 1.0;
+
+    /// Whether the kernel measures `fixed` clear of the region.
+    fn clear_by_kernel(
+        &self,
+        backend: &mut impl crate::geom::GeometryBackend,
+        frame: &Transform,
+        fixed: crate::geom::Handle,
+    ) -> bool {
+        let mark = backend.arena_mark();
+        let clear = self
+            .solid(backend)
+            .and_then(|solid| apply_transform(backend, solid, frame).ok())
+            .and_then(|world| clear_of(backend, world, fixed));
+        let _ = backend.arena_truncate(mark);
+        clear.unwrap_or(false)
+    }
+}
+
+/// How many chords stand for the spherical cap of a [`HalfspaceCap`]'s solid.
+const CAP_CHORDS: usize = 16;
+
+/// HALF-SPACE envelope (ball joints, sound): a piece of the mover lying at joint-`z ≥ h`
+/// (measured) and within radius `reach` of the joint centre stays, over the tilt cone (the
+/// twist about its own axis keeps a half-space), inside the union of the half-spaces
+/// `{x·n ≥ h}` (`n` in the cone) intersected with the ball of radius `reach`.
+struct HalfspaceCap {
+    h: f64,
+    tilt: f64,
+    reach: f64,
+}
+
+impl HalfspaceCap {
+    /// The cap of a piece with the box `bb` (joint frame); `None` when it has none.
+    fn of(spec: &JointSpec, piece: &Piece, bb: &crate::geom::BBox) -> Option<HalfspaceCap> {
+        let JointRange::Ball { tilt, .. } = spec.range else {
+            return None;
+        };
+        let (h, reach) = (bb.min[2], piece.r_hi);
+        (reach.is_finite() && h.is_finite() && h > 0.0).then_some(HalfspaceCap { h, tilt, reach })
+    }
+}
+
+impl Envelope for HalfspaceCap {
+    /// `max_n p·n` over the cone is `|p| cos(θ − tilt)` (`θ` the angle of `p` from the axis;
+    /// `|p|` inside the cone), and the half-spaces' complement is convex, so `h` less that is
+    /// the distance from their union. `h` is taken at the chords of [`Self::solid`].
+    fn distance(&self, p: [f64; 3]) -> f64 {
+        let r = p[0].hypot(p[1]).hypot(p[2]);
+        let theta = p[0].hypot(p[1]).atan2(p[2]);
+        let h = self.h * (self.tilt / (2 * CAP_CHORDS) as f64).cos();
+        (h - r * (theta - self.tilt).max(0.0).cos()).max(r - self.reach)
+    }
+
+    fn witness(&self) -> [f64; 3] {
+        [0.0, 0.0, (self.h + self.reach) / 2.0]
+    }
+
+    /// A solid of revolution (chords inside the spherical cap so it over-covers), clipped to
+    /// the ball.
+    fn solid(
+        &self,
+        backend: &mut impl crate::geom::GeometryBackend,
+    ) -> Option<crate::geom::Handle> {
+        let (h, tilt) = (self.h, self.tilt);
+        let big = self.reach + 1.0;
         let (st, ct) = tilt.sin_cos();
         let mut pts: Vec<(f64, f64)> = vec![(0.0, h)];
-        let n_arc = 16;
-        for i in 1..=n_arc {
-            let a = tilt * i as f64 / n_arc as f64;
+        for i in 1..=CAP_CHORDS {
+            let a = tilt * i as f64 / CAP_CHORDS as f64;
             pts.push((h * a.sin(), h * a.cos()));
         }
         if st > 1e-12 {
@@ -5980,15 +6365,20 @@ fn halfspace_clear(
             .revolve_profile(face, crate::geom::ProfileAxis::Y, std::f64::consts::TAU)
             .ok()?;
         // Only the reach of this piece matters: clip the envelope to its ball.
-        let ball = backend.sphere(2.0 * reach).ok()?;
-        let clipped = backend.intersect(solid, ball).ok()?;
-        let world = apply_transform(backend, clipped, w).ok()?;
-        let d = backend.separation(world, fixed).ok()?;
-        Some(d > KERNEL_CONTACT_MM)
-    })()
-    .unwrap_or(false);
-    let _ = backend.arena_truncate(mark);
-    ok
+        let ball = backend.sphere(2.0 * self.reach).ok()?;
+        backend.intersect(solid, ball).ok()
+    }
+}
+
+/// Whether `a` keeps more than the contact allowance ([`KERNEL_CONTACT_MM`]) from `b` — the
+/// decision every envelope is built for, asked without the distance itself
+/// ([`crate::geom::GeometryBackend::separation_exceeds`]). `None` when it cannot be measured.
+fn clear_of(
+    backend: &mut impl crate::geom::GeometryBackend,
+    a: crate::geom::Handle,
+    b: crate::geom::Handle,
+) -> Option<bool> {
+    backend.separation_exceeds(a, b, KERNEL_CONTACT_MM).ok()
 }
 
 /// The TWIST frame of a joint in the world: `+Z` along the axis the operating set
@@ -6029,32 +6419,30 @@ pub const TIGHT_BOX_INFLATE_MM: f64 = 0.01;
 /// elevation) a piece whose box spans radii `[a, b]`, azimuths `[α0, α1]` and elevations
 /// `[ε0, ε1]` therefore stays inside radii `[a, b]`, azimuths `[α0 + t0 − δ, α1 + t1 + δ]`
 /// and elevations `[ε0 − σ, ε1 + σ]` (`δ = asin(sin σ / cos ε)`, the azimuth a cap of
-/// radius `σ` spans at latitude `ε`; full azimuth near the pole) — built here as the
-/// exact spherical shell intersected with the elevation × azimuth wedge (exact spheres
-/// keep the distance query cheap: a polygonal meridian made it ~10× slower). The fixed part
-/// keeping a positive SEPARATION from it (not the boundary distance, which reads a fixed
-/// piece wholly inside the envelope as apart) proves the piece free for EVERY pose at once.
-fn swept_box_clear(
-    backend: &mut impl crate::geom::GeometryBackend,
-    spec: &JointSpec,
-    w: &Transform,
-    piece: Piece,
-    fixed: crate::geom::Handle,
-) -> bool {
-    use std::f64::consts::{FRAC_PI_2, PI, TAU};
-    // The twist frame: +Z along the twist axis (ball: joint Z; hinge: joint X).
-    let twist_frame = twist_frame(spec, w);
-    let (t0, t1, sigma) = match spec.range {
-        JointRange::Ball { tilt, twist } => {
-            let tw = twist.min(PI);
-            (-tw, tw, tilt)
-        }
-        JointRange::Hinge { lo, hi } => (lo, hi, 0.0),
-    };
-    let mark = backend.arena_mark();
-    let ok = (|| -> Option<bool> {
-        let local = apply_transform(backend, piece.h, &twist_frame.inverse()).ok()?;
-        let bb = tight_box(backend, local)?;
+/// radius `σ` spans at latitude `ε`; full azimuth near the pole).
+struct SweptSector {
+    /// The radii of the spherical shell.
+    r_in: f64,
+    r_out: f64,
+    /// The elevations.
+    el_lo: f64,
+    el_hi: f64,
+    /// The azimuths: from `start` over `span` (a full turn or more: all of them).
+    start: f64,
+    span: f64,
+}
+
+impl SweptSector {
+    /// The sector of a piece with the box `bb` (twist frame).
+    fn of(spec: &JointSpec, piece: &Piece, bb: &crate::geom::BBox) -> SweptSector {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let (t0, t1, sigma) = match spec.range {
+            JointRange::Ball { tilt, twist } => {
+                let tw = twist.min(PI);
+                (-tw, tw, tilt)
+            }
+            JointRange::Hinge { lo, hi } => (lo, hi, 0.0),
+        };
         // Radii.
         let near = (0..3)
             .map(|k| {
@@ -6080,11 +6468,22 @@ fn swept_box_clear(
         // The piece's shell bounds its radii too.
         let near = near.max(piece.r_lo);
         let far = far.min(piece.r_hi);
-        let rho_max = [bb.min[0].abs().max(bb.max[0].abs()), bb.min[1].abs().max(bb.max[1].abs())];
+        let rho_max = [
+            bb.min[0].abs().max(bb.max[0].abs()),
+            bb.min[1].abs().max(bb.max[1].abs()),
+        ];
         let rho_max = rho_max[0].hypot(rho_max[1]);
         // Elevations (atan2(z, ρ) rises with z; for z ≥ 0 it falls with ρ).
-        let e_hi = if bb.max[2] >= 0.0 { bb.max[2].atan2(rho_min) } else { bb.max[2].atan2(rho_max) };
-        let e_lo = if bb.min[2] <= 0.0 { bb.min[2].atan2(rho_min) } else { bb.min[2].atan2(rho_max) };
+        let e_hi = if bb.max[2] >= 0.0 {
+            bb.max[2].atan2(rho_min)
+        } else {
+            bb.max[2].atan2(rho_max)
+        };
+        let e_lo = if bb.min[2] <= 0.0 {
+            bb.min[2].atan2(rho_min)
+        } else {
+            bb.min[2].atan2(rho_max)
+        };
         // Azimuths: an interval attained at the corners when the rectangle misses the axis.
         let full_az = rho_min <= 1e-9;
         let (mut az0, mut az1) = (0.0_f64, TAU);
@@ -6118,18 +6517,78 @@ fn swept_box_clear(
         } else {
             PI
         };
-        let span = if full_az { TAU } else { (az1 - az0) + (t1 - t0) + 2.0 * delta };
+        let span = if full_az {
+            TAU
+        } else {
+            (az1 - az0) + (t1 - t0) + 2.0 * delta
+        };
         let start = az0 + t0 - delta;
         let el_lo = (e_lo - sigma).max(-FRAC_PI_2);
         let el_hi = (e_hi + sigma).min(FRAC_PI_2);
-        // The envelope, EXACT in radius: the spherical shell [near, far] (true spheres —
-        // two analytic faces, so the distance query stays cheap on many-faced parts)
-        // intersected with the elevation × azimuth WEDGE. The wedge's meridian section is
-        // the fan from the centre through `2·far` at `el_lo`, the middle elevation and
-        // `el_hi`: each chord subtends at most 90°, so it stays at radius ≥ 2·far·cos 45°
-        // > far — the fan covers the whole sector out to the shell (x = ρ, y = z).
-        let r_out = far + 0.01;
-        let r_in = (near - 0.01).max(0.0);
+        SweptSector {
+            r_in: (near - 0.01).max(0.0),
+            r_out: far + 0.01,
+            el_lo,
+            el_hi,
+            start,
+            span,
+        }
+    }
+}
+
+impl Envelope for SweptSector {
+    /// The region is an intersection of a shell, two cones about the axis and a wedge of
+    /// azimuths: the largest of the distances from each is a lower bound.
+    fn distance(&self, p: [f64; 3]) -> f64 {
+        use std::f64::consts::{FRAC_PI_2, TAU};
+        // The distance of a point at distance `r` from the edge of an angular region it lies
+        // the angle `off` outside of.
+        let past = |r: f64, off: f64| r * off.clamp(0.0, FRAC_PI_2).sin();
+        let rho = p[0].hypot(p[1]);
+        let r = rho.hypot(p[2]);
+        let el = p[2].atan2(rho);
+        let shell = (self.r_in - r).max(r - self.r_out);
+        let cones = past(r, self.el_lo - el).max(past(r, el - self.el_hi));
+        let wedge = if self.span >= TAU - 1e-9 {
+            0.0
+        } else {
+            // How far past the wedge's end the azimuth lies, and how far before its start.
+            let after = (p[1].atan2(p[0]) - self.start).rem_euclid(TAU) - self.span;
+            past(rho, after.min(TAU - self.span - after))
+        };
+        shell.max(cones).max(wedge)
+    }
+
+    fn witness(&self) -> [f64; 3] {
+        let r = (self.r_in + self.r_out) / 2.0;
+        let el = (self.el_lo + self.el_hi) / 2.0;
+        let az = self.start + self.span / 2.0;
+        [
+            r * el.cos() * az.cos(),
+            r * el.cos() * az.sin(),
+            r * el.sin(),
+        ]
+    }
+
+    /// EXACT in radius: the spherical shell (true spheres — two analytic faces, so the
+    /// distance query stays cheap on many-faced parts; a polygonal meridian made it ~10×
+    /// slower) intersected with the elevation × azimuth WEDGE. The wedge's meridian section is
+    /// the fan from the centre through `2·r_out` at `el_lo`, the middle elevation and `el_hi`:
+    /// each chord subtends at most 90°, so it stays at radius ≥ 2·r_out·cos 45° > r_out — the
+    /// fan covers the whole sector out to the shell (x = ρ, y = z).
+    fn solid(
+        &self,
+        backend: &mut impl crate::geom::GeometryBackend,
+    ) -> Option<crate::geom::Handle> {
+        use std::f64::consts::TAU;
+        let SweptSector {
+            r_in,
+            r_out,
+            el_lo,
+            el_hi,
+            start,
+            span,
+        } = *self;
         let fan = 2.0 * r_out;
         let el_mid = (el_lo + el_hi) / 2.0;
         let mut pts: Vec<(f64, f64)> = vec![(0.0, 0.0)];
@@ -6142,7 +6601,7 @@ fn swept_box_clear(
             pts.remove(0);
         }
         if pts.len() < 3 || el_hi - el_lo < 1e-6 {
-            return Some(false);
+            return None;
         }
         let face = backend.profile(&pts).ok()?;
         let wedge = if span >= TAU - 1e-9 {
@@ -6166,21 +6625,46 @@ fn swept_box_clear(
         } else {
             outer
         };
-        let solid = backend.intersect(shell, wedge).ok()?;
-        let world = apply_transform(backend, solid, &twist_frame).ok()?;
-        let t_d = std::time::Instant::now();
-        let d = backend.separation(world, fixed).ok()?;
-        if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
-            eprintln!(
-                "[joint-profile] swept box: r [{near:.2}, {far:.2}] el [{:.1}, {:.1}] span {:.1} -> d {d:.3} in {:.3}s",
-                el_lo.to_degrees(), el_hi.to_degrees(), span.to_degrees(), t_d.elapsed().as_secs_f64()
-            );
-        }
-        Some(d > KERNEL_CONTACT_MM)
-    })()
-    .unwrap_or(false);
+        backend.intersect(shell, wedge).ok()
+    }
+}
+
+/// Whether a swept envelope of `piece` over the whole operating set ([`HalfspaceCap`],
+/// [`SweptSector`]) keeps clear of `fixed` — asked of the fixed body's collision mesh first,
+/// then, where that proves nothing, of the kernel. `frame`: the joint's twist frame.
+fn piece_clear(
+    backend: &mut impl crate::geom::GeometryBackend,
+    spec: &JointSpec,
+    frame: &Transform,
+    piece: &Piece,
+    fixed: &Fixed,
+) -> bool {
+    let mark = backend.arena_mark();
+    let bb = apply_transform(backend, piece.h, &frame.inverse())
+        .ok()
+        .and_then(|local| tight_box(backend, local));
     let _ = backend.arena_truncate(mark);
-    ok
+    let Some(bb) = bb else { return false };
+    let cap = HalfspaceCap::of(spec, piece, &bb);
+    let sector = SweptSector::of(spec, piece, &bb);
+    let by_mesh = fixed.mesh.as_ref().is_some_and(|mesh| {
+        cap.as_ref().is_some_and(|c| c.clear_by_mesh(frame, mesh))
+            || sector.clear_by_mesh(frame, mesh)
+    });
+    let clear = by_mesh
+        || cap.is_some_and(|c| c.clear_by_kernel(backend, frame, fixed.h))
+        || sector.clear_by_kernel(backend, frame, fixed.h);
+    if profiling() {
+        eprintln!(
+            "[joint-profile] swept box: r [{:.2}, {:.2}] el [{:.1}, {:.1}] span {:.1} -> clear {clear} (by the mesh: {by_mesh})",
+            sector.r_in,
+            sector.r_out,
+            sector.el_lo.to_degrees(),
+            sector.el_hi.to_degrees(),
+            sector.span.to_degrees(),
+        );
+    }
+    clear
 }
 
 /// The region the mover FEATURE can sweep over the operating set (sound): within its
@@ -6357,29 +6841,24 @@ fn halve_piece(
     Some(out)
 }
 
-/// Clear `piece` (at split `depth`) against `fixed` over the WHOLE operating set by its
-/// swept envelopes ([`halfspace_clear`], [`swept_box_clear`]), halving it across its longest
-/// extent (in `frame`) up to [`ENVELOPE_SPLIT_DEPTH`] times — smaller pieces have tighter
+/// Clear `piece` against `fixed` over the WHOLE operating set by its
+/// swept envelopes ([`piece_clear`]), halving it across its longest extent (in `frame`) up to [`ENVELOPE_SPLIT_DEPTH`] times — smaller pieces have tighter
 /// envelopes. Returns how many pieces the envelopes cleared and the ones they could not
 /// (for the certified poses; a failed split keeps the whole piece — never a gap).
 #[allow(clippy::too_many_arguments)]
 fn envelope_clear(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
-    w: &Transform,
     frame: &Transform,
     piece: Piece,
-    depth: usize,
-    fixed: crate::geom::Handle,
+    fixed: &Fixed,
     what: &'static str,
 ) -> (usize, Vec<Pending>) {
     let mut cleared = 0usize;
     let mut left = Vec::new();
-    let mut queue = vec![(piece, depth)];
+    let mut queue = vec![(piece, 0)];
     while let Some((piece, depth)) = queue.pop() {
-        if halfspace_clear(backend, spec, w, piece, fixed)
-            || swept_box_clear(backend, spec, w, piece, fixed)
-        {
+        if piece_clear(backend, spec, frame, &piece, fixed) {
             cleared += 1;
         } else if depth < ENVELOPE_SPLIT_DEPTH {
             match halve_piece(backend, frame, piece) {
@@ -6388,16 +6867,16 @@ fn envelope_clear(
                         queue.push((p, depth + 1));
                     }
                 }
-                None => left.push(Pending::piece(piece, fixed, what)),
+                None => left.push(Pending::piece(piece, fixed.h, what)),
             }
         } else {
-            if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
+            if profiling() {
                 eprintln!(
                     "[joint-profile] pending piece of {what} r [{:.2}, {:.2}]",
                     piece.r_lo, piece.r_hi
                 );
             }
-            left.push(Pending::piece(piece, fixed, what));
+            left.push(Pending::piece(piece, fixed.h, what));
         }
     }
     (cleared, left)
@@ -6408,27 +6887,26 @@ fn free_bodies(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
     w: &Transform,
-    s_h: crate::geom::Handle,
-    m_h: crate::geom::Handle,
-    f_s: crate::geom::Handle,
-    f_m: crate::geom::Handle,
+    fixed: &JointPart,
+    mover: &JointPart,
     feature_exempt: Option<crate::geom::Handle>,
     feature_hull: Option<crate::geom::Handle>,
 ) -> ProofLine {
     let o = w.trans;
     // The two pairs the analytic proof does not cover. A part that IS its feature has
     // no rest (the cut is empty) — that pair is then vacuous.
-    let rest = |backend: &mut _, whole, feat| part_rest(backend, whole, feat);
+    let (s_h, f_m) = (fixed.part, mover.feature);
+    // (What is left of the fixed part lies inside it: clear of the part is clear of the rest.)
+    let fixed_body = |h| Fixed {
+        h,
+        mesh: fixed.mesh.clone(),
+    };
     let unmeasured =
         |e: String| ProofLine::indeterminate(format!("free motion unmeasured: {e}"), String::new());
-    let t_rest = std::time::Instant::now();
-    let m_rest = match rest(backend, m_h, f_m) {
-        Ok(h) => h,
-        Err(e) => return unmeasured(e),
-    };
-    let s_rest = match rest(backend, s_h, f_s) {
-        Ok(h) => h,
-        Err(e) => return unmeasured(e),
+    let t_rest = Stamp::now();
+    let (m_rest, s_rest) = match (&mover.rest, &fixed.rest) {
+        (Ok(m), Ok(s)) => (*m, *s),
+        (Err(e), _) | (_, Err(e)) => return unmeasured(e.clone()),
     };
     // Stage 1 — swept ENVELOPES (sound, a few booleans per piece): everything a piece
     // can reach over the WHOLE operating set, checked once against the other part.
@@ -6436,8 +6914,7 @@ fn free_bodies(
     let mut pending: Vec<Pending> = Vec::new();
     let mut enveloped = 0usize;
     if let Some(mr) = m_rest {
-        profile("  rest cuts", t_rest);
-        let t_p = std::time::Instant::now();
+        let t_p = Stamp::now();
         let frame = twist_frame(spec, w);
         // THE BUILDER'S OWN MATING PAIR, analytically: mover material above the receiver
         // feature's clear height can meet the receiver FEATURE at no pose (its designed
@@ -6448,30 +6925,26 @@ fn free_bodies(
             Some(x) => x,
             None => (None, Some(mr)),
         };
-        let mut queue: Vec<(Piece, usize, Option<crate::geom::Handle>)> = Vec::new();
-        for (body, fixed) in [(below, Some(s_h)), (above, s_rest)] {
+        let mut pieces: Vec<(Piece, crate::geom::Handle)> = Vec::new();
+        for (body, against) in [(below, Some(s_h)), (above, s_rest)] {
             let Some(body) = body else { continue };
-            let Some(fixed) = fixed else {
+            let Some(against) = against else {
                 // Above the clear height with no receiver rest: nothing to meet.
                 enveloped += 1;
                 continue;
             };
             for p in body_pieces(backend, body, &frame, r1) {
-                queue.push((p, 0, Some(fixed)));
+                pieces.push((p, against));
             }
         }
         profile("  body pieces", t_p);
-        queue.reverse();
-        while let Some((piece, depth, fixed)) = queue.pop() {
-            let Some(fixed) = fixed else { continue };
+        for (piece, against) in pieces {
             let (n, left) = envelope_clear(
                 backend,
                 spec,
-                w,
                 &frame,
                 piece,
-                depth,
-                fixed,
+                &fixed_body(against),
                 "the moving part's body",
             );
             enveloped += n;
@@ -6479,7 +6952,7 @@ fn free_bodies(
         }
     }
     profile("  envelopes", t_rest);
-    let t_r = std::time::Instant::now();
+    let t_r = Stamp::now();
     // W5c: a region the mover's FEATURE provably never enters (analytically) is taken out
     // of the receiver's rest for the feature's check only (its body is checked in full).
     let s_rest = match (s_rest, feature_exempt) {
@@ -6499,30 +6972,30 @@ fn free_bodies(
             && (|| -> Option<bool> {
                 let ball = backend.sphere(2.0 * fm_reach).ok()?;
                 let ball = backend.translate(ball, o[0], o[1], o[2]).ok()?;
-                Some(backend.separation(ball, sr).ok()? > KERNEL_CONTACT_MM)
+                clear_of(backend, ball, sr)
             })()
             .unwrap_or(false);
-        // A ball feature never dips below `z = −R` of the joint frame at any tilt (the
-        // ball stays in its sphere; the neck, thinner, starts above the centre): a
-        // receiver body wholly below that plane (exact box) is clear.
-        let below = matches!(spec.kind, JointKind::Ball)
-            && apply_transform(backend, sr, &w.inverse())
-                .ok()
-                .and_then(|l| tight_box(backend, l))
-                .is_some_and(|b| b.max[2] < -(spec.dims.d / 2.0) - KERNEL_CONTACT_MM);
         // The mover feature's swept region over the WHOLE set (a ball: its reach ball
         // above `z = −R`; a hinge: its reach ball within the pin's axial slab — a turn
         // about the axis keeps `x`) against the receiver's rest.
-        let swept_clear = !reach_clear
-            && !below
-            && fm_reach.is_finite()
-            && feature_swept_region(backend, spec, w, f_m, fm_reach)
-                .and_then(|region| backend.separation(region, sr).ok())
-                .is_some_and(|d| d > KERNEL_CONTACT_MM);
-        if reach_clear || below || swept_clear {
+        let swept_clear = reach_clear
+            || fm_reach.is_finite()
+                && feature_swept_region(backend, spec, w, f_m, fm_reach)
+                    .and_then(|region| clear_of(backend, region, sr))
+                    .unwrap_or(false);
+        // A ball feature never dips below `z = −R` of the joint frame at any tilt (the
+        // ball stays in its sphere; the neck, thinner, starts above the centre): a
+        // receiver body wholly below that plane (exact box) is clear.
+        let clear = swept_clear
+            || matches!(spec.kind, JointKind::Ball)
+                && apply_transform(backend, sr, &w.inverse())
+                    .ok()
+                    .and_then(|l| tight_box(backend, l))
+                    .is_some_and(|b| b.max[2] < -(spec.dims.d / 2.0) - KERNEL_CONTACT_MM);
+        if clear {
             enveloped += 1;
         } else {
-            if std::env::var("DATUM_JOINT_PROFILE").is_ok_and(|v| v == "1") {
+            if profiling() {
                 let local = apply_transform(backend, sr, &w.inverse()).ok();
                 let bb = local.and_then(|l| backend.measure_bbox_tight(l).ok());
                 eprintln!("[joint-profile] pending receiver side (feature reach {fm_reach:.2}) rest-local {bb:?}");
@@ -6535,20 +7008,13 @@ fn free_bodies(
             // clear goes to the certified poses, each piece with its own reach.
             let frame = twist_frame(spec, w);
             let r1 = (spec.dims.d / 2.0).max(1.0) + 0.01;
-            let mut queue: Vec<(Piece, usize)> = body_pieces(backend, f_m, &frame, r1)
-                .into_iter()
-                .map(|p| (p, 0))
-                .collect();
-            queue.reverse();
-            while let Some((piece, depth)) = queue.pop() {
+            for piece in body_pieces(backend, f_m, &frame, r1) {
                 let (n, left) = envelope_clear(
                     backend,
                     spec,
-                    w,
                     &frame,
                     piece,
-                    depth,
-                    sr,
+                    &fixed_body(sr),
                     "the moving part's joint feature",
                 );
                 enveloped += n;
@@ -7566,7 +8032,7 @@ pub fn report_for_with(
             scopes: report_scopes,
         };
     }
-    let t_all = std::time::Instant::now();
+    let t_all = Stamp::now();
     let analytic: Vec<(JointSite, AnalyticProof)> = joint_sites_over(design, &graphs)
         .into_iter()
         .filter_map(|site| {
@@ -7896,6 +8362,187 @@ mod tests {
             }
         }
         assert!(k > 1000);
+    }
+
+    /// Numbers in `0..1`, the same in every run.
+    struct Sampler(u64);
+
+    impl Sampler {
+        fn unit(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        fn within(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * self.unit()
+        }
+    }
+
+    /// What a mesh proof ([`Envelope::clear_by_mesh`]) takes from an envelope, checked against
+    /// the points `swept` a piece really reaches: every one lies in the region; the distance is
+    /// a lower bound (no point is said to be further from the region than from any of its
+    /// points); and the region is connected — `path(q, t)` leads from `q` (`t = 0`) to the
+    /// witness (`t = 1`) inside it.
+    fn check_envelope(
+        envelope: &impl Envelope,
+        swept: &[[f64; 3]],
+        path: impl Fn([f64; 3], f64) -> [f64; 3],
+        sampler: &mut Sampler,
+    ) {
+        let apart = |p: [f64; 3], q: [f64; 3]| {
+            ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+        };
+        let witness = envelope.witness();
+        for &q in swept.iter().chain([&witness]) {
+            let d = envelope.distance(q);
+            assert!(d <= 1e-9, "{q:?} is {d} mm outside the region");
+            assert!(apart(path(q, 0.0), q) < 1e-6, "the path starts at {q:?}");
+            assert!(
+                apart(path(q, 1.0), witness) < 1e-6,
+                "and ends at the witness"
+            );
+            for k in 0..=16 {
+                let at = path(q, f64::from(k) / 16.0);
+                let d = envelope.distance(at);
+                assert!(
+                    d <= 1e-9,
+                    "the path from {q:?} leaves the region at {at:?}: {d}"
+                );
+            }
+        }
+        for k in 0..60 {
+            // Far away, and close to a point of the region, where the bound is tight.
+            let near = swept[k % swept.len()];
+            let size = if k % 2 == 0 { 60.0 } else { 3.0 };
+            let p = near.map(|x| x + sampler.within(-size, size));
+            let d = envelope.distance(p);
+            for &q in swept.iter().chain([&witness]) {
+                assert!(d <= apart(p, q) + 1e-9, "{p:?} is not {d} mm from {q:?}");
+            }
+        }
+    }
+
+    /// Straight in radius, elevation and azimuth to `to` = `(r, el, az)`; the azimuths counted
+    /// from `start`.
+    fn spherical_path(q: [f64; 3], to: [f64; 3], start: f64, t: f64) -> [f64; 3] {
+        use std::f64::consts::TAU;
+        let rho = q[0].hypot(q[1]);
+        let mut turn = (q[1].atan2(q[0]) - start).rem_euclid(TAU);
+        if turn > TAU - 1e-6 {
+            turn = 0.0; // on the start edge, a rounding error before it
+        }
+        let from = [rho.hypot(q[2]), q[2].atan2(rho), start + turn];
+        let [r, el, az]: [f64; 3] = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * t);
+        [
+            r * el.cos() * az.cos(),
+            r * el.cos() * az.sin(),
+            r * el.sin(),
+        ]
+    }
+
+    // Value: protects=a mesh proves a moving piece free only over what the piece really sweeps: every pose of the operating set lies in the envelope, its distance never overstates, and the region is connected (one witness decides the side); fails_when=an envelope's distance exceeds the true distance (an arc for a chord, a missing tilt or azimuth margin) or the region leaves out a pose; why_new=the envelopes' distances are new, before only their kernel solids were measured; seam=none; no_claim=the kernel solids of the envelopes
+    #[test]
+    fn every_envelope_holds_the_sweep_and_never_overstates_its_distance() {
+        use std::f64::consts::{PI, TAU};
+        let (_, ball) = proof_of(&ball_src("process fdm;", "10mm, 20deg, 30deg, keyed", ""));
+        let (_, hinge) = proof_of(&hinge_src(
+            "process fdm;",
+            "8mm, 12mm, -30deg, 30deg, keyed",
+            "",
+        ));
+        let range = |tilt: f64, twist: f64| JointRange::Ball { tilt, twist };
+        let cases = [
+            (&ball.joints[0], range(0.35, 0.5)),
+            (&ball.joints[0], range(0.44, TAU)),
+            (&ball.joints[0], range(0.0, 1.6)),
+            (&ball.joints[0], range(0.9, 0.0)),
+            (&hinge.joints[0], JointRange::Hinge { lo: -0.5, hi: 0.5 }),
+            (&hinge.joints[0], JointRange::Hinge { lo: 0.2, hi: 2.9 }),
+        ];
+        let mut sampler = Sampler(0x5eed);
+        let mut caps = 0;
+        for (spec, range) in cases {
+            let spec = JointSpec {
+                range,
+                ..spec.clone()
+            };
+            for _ in 0..150 {
+                let centre: [f64; 3] = std::array::from_fn(|_| sampler.within(-25.0, 25.0));
+                let half: [f64; 3] = std::array::from_fn(|_| sampler.within(0.1, 6.0));
+                let bb = crate::geom::BBox {
+                    min: std::array::from_fn(|k| centre[k] - half[k]),
+                    max: std::array::from_fn(|k| centre[k] + half[k]),
+                };
+                let piece = Piece {
+                    h: crate::geom::Handle(0),
+                    r_lo: 0.0,
+                    r_hi: reach_from([0.0; 3], &bb),
+                };
+                // Points of the piece (its corners among them), each at a pose of the set (the
+                // extremes among them), in the twist frame.
+                let mut swept = Vec::new();
+                for k in 0..48usize {
+                    let mut extreme = |bit: usize, lo: f64, hi: f64| match k {
+                        0..16 if k & bit == 0 => lo,
+                        0..16 => hi,
+                        _ => sampler.within(lo, hi),
+                    };
+                    let p = [
+                        extreme(1, bb.min[0], bb.max[0]),
+                        extreme(2, bb.min[1], bb.max[1]),
+                        extreme(4, bb.min[2], bb.max[2]),
+                    ];
+                    let pose = match range {
+                        JointRange::Ball { tilt, twist } => {
+                            let tw = twist.min(PI);
+                            let (phi, tau) = (extreme(8, 0.0, tilt), extreme(8, -tw, tw));
+                            ball_pose(phi, sampler.within(0.0, TAU), tau)
+                        }
+                        JointRange::Hinge { lo, hi } => {
+                            let turn = Transform::rotation(0.0, 0.0, 1.0, extreme(8, lo, hi));
+                            turn.expect("a turn about the pin").rot
+                        }
+                    };
+                    swept.push(apply(&pose, p));
+                }
+                let sector = SweptSector::of(&spec, &piece, &bb);
+                let to = [
+                    (sector.r_in + sector.r_out) / 2.0,
+                    (sector.el_lo + sector.el_hi) / 2.0,
+                    sector.start + sector.span / 2.0,
+                ];
+                let path = |q, t| spherical_path(q, to, sector.start, t);
+                check_envelope(&sector, &swept, path, &mut sampler);
+                if let Some(cap) = HalfspaceCap::of(&spec, &piece, &bb) {
+                    caps += 1;
+                    // Out along the direction `n` of the cone that `q` lies furthest along, then
+                    // with `n` to the axis: each half-space's part of the ball is convex.
+                    let mid = (cap.h + cap.reach) / 2.0;
+                    let path = |q: [f64; 3], t: f64| {
+                        let az = q[1].atan2(q[0]);
+                        let tilt = q[0].hypot(q[1]).atan2(q[2]).min(cap.tilt);
+                        let out = |tilt: f64| {
+                            [
+                                mid * tilt.sin() * az.cos(),
+                                mid * tilt.sin() * az.sin(),
+                                mid * tilt.cos(),
+                            ]
+                        };
+                        if t <= 0.5 {
+                            let n = out(tilt);
+                            std::array::from_fn(|k| q[k] + (n[k] - q[k]) * 2.0 * t)
+                        } else {
+                            out(tilt * 2.0 * (1.0 - t))
+                        }
+                    };
+                    check_envelope(&cap, &swept, path, &mut sampler);
+                }
+            }
+        }
+        assert!(caps > 100, "{caps}");
     }
 
     fn codes(r: &crate::pipeline::CompileResult) -> Vec<String> {
@@ -8365,7 +9012,7 @@ mod tests {
     #[test]
     fn absurd_sizes_are_rejected_fast_and_sizing_is_fuel_metered() {
         // Review 3: these used to spin for a minute outside the fuel budget.
-        let t = std::time::Instant::now();
+        let t = Stamp::now();
         for body in [
             "process fdm; let j = ball_joint(1000000000000000mm, 45deg, 60deg, keyed); emit j.socket;",
             "process fdm; let j = ball_joint(1000000mm, 20deg, 360deg, snap, petg, 1000000000000N); emit j.socket;",
