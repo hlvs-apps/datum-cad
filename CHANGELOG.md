@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.37.0.0] - 2026-12-23
+
+### Added
+
+- **Mount a carriage together with what it carries.** When a roof over the track keeps the pinion or
+  the cap on a `rail_along` carriage, `datum assembly` puts them together on the bench first and
+  threads the whole unit in along the path. The same goes for a track over its carriage. The steps
+  name the loose parts to hold on the way and the bought parts that have to be on before. Such a
+  machine used to be refused with "no insertion order".
+
+### Changed
+
+- **`volume`, `mass` and `weight` count what overlapping solids share once.** Two 10 mm boxes in a
+  `union` that overlap by half hold 1500 mm³. They used to read 2000 mm³, so `volume(u) >= 1900 mm³`
+  passed. The same goes for patterns and for STEP and STL imports whose bodies overlap. The report
+  names the overlapping pairs. Where it can only give a range and the range does not decide, the
+  result is INDETERMINATE. This holds for curved solids too, where the geometry kernel can miss an
+  overlap: the volume is checked against a second measurement.
+- **A carriage that is blocked on its way in is INDETERMINATE** (exit 3) instead of "no insertion
+  order" (exit 1). The report says what is in the way and what was not tried.
+- A run along a path is also checked against the machine's screws and nuts, and against bought parts
+  on the carriage or the track. A machine that passed can now be INDETERMINATE for one of them.
+
+### Fixed
+
+- **A screw head sits where it really bears.** A screw in a counterbore, or on a low foot beside a
+  wall, was placed on the highest point of the part. That also corrects the assembled STEP, the
+  Fusion export and the FEM of a bolted joint.
+- **Centroids, inertia and the areas of single faces are exact** on parts with many spline spans.
+  The centroid of a coil spring was off by 0.09 mm, the centre of one of its faces by 0.34 mm.
+  `datum inspect` says so when it could not measure something closely. No load on a FEM part was
+  wrong: the shown area of its region could be.
+- `datum robot-plan --infer` picks the same corner on a tub and its lid at any angle. Some pairs
+  were refused with E0481.
+- A `fuse` whose members a connector moves no longer reports the volume of the same part unmoved.
+
 ## [0.36.0.0] - 2026-12-22
 
 ### Added
