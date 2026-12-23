@@ -621,6 +621,29 @@ fn a_bolt_needs_its_hole() {
     }
 }
 
+// Value: protects=the part under a bolt's head lets the whole shank through: a hole as wide as the
+// thread's core there is no order, and the message names the part and both diameters; one exactly
+// as wide as the shank is enough; fails_when=both parts may overlap the thread (ORDERED, exit 0);
+// why_new=they might; seam=none; no_claim=a clamped part with a thread of its own (rejected too).
+#[test]
+fn the_part_under_the_head_lets_the_shank_through() {
+    let with = |hole: &str| {
+        let clearance = "cylinder(4.5mm, 10mm, z)";
+        hardware("recessed_bolt_under_cover.datum", &[(clearance, hole)])
+    };
+    let (code, out, err) = with("cylinder(3.3mm, 10mm, z)");
+    assert_eq!(code, Some(1), "{out}\n{err}");
+    assert!(
+        out.contains(
+            "`ISO 4762 M4x12` cannot be put in: its shank is 4 mm thick, and `plate` (part #1) \
+             leaves it a hole of only 3.3 mm"
+        ),
+        "{out}"
+    );
+    let (code, out, err) = with("cylinder(4mm, 10mm, z)");
+    assert_eq!(code, Some(0), "{out}\n{err}");
+}
+
 // Value: protects=a bolt already in is in the way of the part that comes after it: here the part
 // goes in first and the bolt through its hole, and with that hole too narrow there is no order;
 // fails_when=a straight way in is swept past the parts alone (the slide goes through the bolt's
