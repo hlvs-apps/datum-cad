@@ -46,9 +46,12 @@ impl LayoutArgs {
                 Ok(Some(ApartRequest::Explode(Explode { amount, by })))
             }
             (None, Some(step)) => {
-                let Some(step) = step.checked_sub(1).and_then(|s| u32::try_from(s).ok()) else {
+                // Its number is one more, and that must fit too.
+                let from_0 = step.checked_sub(1).and_then(|s| u32::try_from(s).ok());
+                let Some(step) = from_0.filter(|s| *s < u32::MAX) else {
                     return Err(format!(
-                        "the steps are counted from 1: there is no `step` {step}"
+                        "the steps are counted from 1: there is no `step` {step} (at most {})",
+                        u32::MAX
                     ));
                 };
                 if self.section.is_some() {
@@ -61,6 +64,11 @@ impl LayoutArgs {
             }
         }
     }
+}
+
+/// Step `step`, which counts from 0, as everybody reads it.
+fn number(step: u32) -> u64 {
+    u64::from(step) + 1
 }
 
 /// Whether `scene` has what is asked for: `Err` says what it has instead.
@@ -124,7 +132,7 @@ fn assembly(scene: &Scene, of: Option<&str>) -> Option<u32> {
 
 /// A step that is there: its number from 1, of how many, and what is done in it.
 pub struct Step {
-    pub number: usize,
+    pub number: u64,
     pub of: usize,
     pub text: String,
 }
@@ -179,13 +187,13 @@ fn pick(mounting: &Mounting, scene: &Scene, step: u32) -> Result<Step, String> {
     let of = mounting.steps.len();
     match mounting.steps.get(step as usize) {
         Some(found) => Ok(Step {
-            number: step as usize + 1,
+            number: number(step),
             of,
             text: found.text.clone(),
         }),
         None => Err(format!(
             "nothing was changed: the mounting has {of} steps, so there is no `step` {}",
-            u64::from(step) + 1
+            number(step)
         )),
     }
 }
@@ -221,7 +229,7 @@ pub fn applied(request: &ApartRequest, step: Option<&Step>) -> String {
         (ApartRequest::Step { step, .. }, None) => format!(
             "step {} of the mounting, as soon as the viewer has worked out the order, which can \
              take minutes; the layout tool waits for it and says what the step is",
-            step + 1
+            number(*step)
         ),
     }
 }
@@ -268,7 +276,7 @@ pub fn text(apart: &Apart) -> String {
             format!(
                 "showing step {} of {of} of the mounting{done}: \"{text}\", without the parts \
                  that come later",
-                step + 1
+                number(*step)
             )
         }
     }
@@ -289,11 +297,39 @@ pub fn json(apart: &Apart, generation: u64) -> Value {
             done,
             text,
         } => json!({
-            "step": step + 1,
+            "step": number(*step),
             "of": of,
             "step_of": node_id(*assembly, generation),
             "done": done,
             "text": text,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(step: i64) -> Result<Option<ApartRequest>, String> {
+        LayoutArgs {
+            step: Some(step),
+            ..LayoutArgs::default()
+        }
+        .apart()
+    }
+
+    /// `open` says which step comes before anybody knows how many there are.
+    #[test]
+    fn a_step_number_is_one_that_can_be_counted_to() {
+        const LAST: i64 = u32::MAX as i64;
+        for (number, said) in [(1, "step 1 of"), (LAST, "step 4294967295 of")] {
+            let request = step(number).unwrap().unwrap();
+            assert!(applied(&request, None).starts_with(said), "{number}");
+        }
+        for number in [LAST + 1, LAST + 2, i64::MAX, 0, i64::MIN] {
+            let why = step(number).unwrap_err();
+            let needed = format!("there is no `step` {number}");
+            assert!(why.contains(&needed) && why.contains("4294967295"), "{why}");
+        }
     }
 }
