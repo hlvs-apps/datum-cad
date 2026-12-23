@@ -455,16 +455,20 @@ fn state(ui: &mut Ui, panel: &ParamsPanel, around: &Around) {
     let down = egui::Layout::left_to_right(egui::Align::Center);
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), high), down, |ui| {
         ui.set_min_height(high);
-        let small = |text: &str| RichText::new(text).small();
+        // Cut off rather than wider than the panel, which would grow with it.
+        let say = |ui: &mut Ui, text: &str, color| {
+            let text = RichText::new(text).small().color(color);
+            ui.add(egui::Label::new(text).truncate());
+        };
         let since = panel.waiting().or(around.building);
         let left = since.map(|since| CALM - (around.now - since));
         if left.is_some_and(|left| left <= 0.0) {
             ui.add(egui::Spinner::new().size(12.0));
-            ui.label(small("The picture still shows the earlier values").color(t.weak));
+            say(ui, "Still showing the earlier values", t.weak);
             return;
         }
         if around.failed {
-            ui.label(small("These values do not build").color(t.error));
+            say(ui, "These values do not build", t.error);
         }
         if let Some(left) = left {
             ui.ctx().request_repaint_after_secs(left as f32);

@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use datum_core::configure::{display_unit, parse_value, render_value, ArgModel, ArgRow};
 use datum_core::diag::SourceMap;
-use datum_core::tune;
+use datum_core::span::Span;
+use datum_core::tune::{self, TuneRow};
 use datum_core::units::Quantity;
 use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf, SourceRef};
 use tokio::sync::{oneshot, Mutex};
@@ -35,11 +36,10 @@ pub(super) enum Of {
 
 /// One number that can be tried.
 struct Row {
-    /// Its name in the panel, and what the build takes a value for it under.
-    key: String,
-    /// The heading, and its name there.
+    /// Its key is its name in the panel, and what the build takes a value for it under.
+    tune: TuneRow,
+    /// The heading, and its name there. The arguments of a single function have none.
     group: Option<(String, String)>,
-    arg: ArgRow,
     /// The expression that sets it.
     source: Option<SourceRef>,
     /// What the source alone sets it to.
@@ -166,7 +166,7 @@ impl PanelState {
     }
 
     fn row(&self, key: &str) -> Option<&Row> {
-        self.rows.iter().find(|row| row.key == key)
+        self.rows.iter().find(|row| row.tune.key == key)
     }
 
     /// Those in force.
@@ -198,7 +198,7 @@ impl PanelState {
         // A formula that gives the value since the last edit has it too. But it follows the other
         // pins, so only when all of them are like that is the picture the same without them.
         let gives = |rows: &[Row], name: &String, value: &String| {
-            let row = rows.iter().find(|row| row.key == *name);
+            let row = rows.iter().find(|row| row.tune.key == *name);
             row.is_some_and(|row| row.comes_to(value))
         };
         let new = |(name, value)| gives(&self.rows, name, value) && !gives(&before, name, value);
@@ -228,7 +228,7 @@ impl PanelState {
                 continue;
             };
             self.given.retain(|change| change.name != name);
-            let row = self.rows.iter().find(|row| row.key == name);
+            let row = self.rows.iter().find(|row| row.tune.key == name);
             self.given.extend(row.map(|row| row.change(&value)));
         }
     }
@@ -286,21 +286,21 @@ impl PanelState {
             None => (&self.pins, &none),
         };
         let rows = self.rows.iter().map(|row| {
-            let value = self.values.get(&row.key).or(row.own.as_ref());
+            let value = self.values.get(&row.tune.key).or(row.own.as_ref());
             let [value, own] = [value, row.own.as_ref()].map(|q| q.map(|q| row.number(q)));
             ParamRow {
-                name: row.key.clone(),
+                name: row.tune.key.clone(),
                 group: row.group.clone(),
                 source: row.source.clone(),
-                doc: row.arg.description.clone(),
-                dimension: row.arg.dim.type_name().into_owned(),
-                unit: display_unit(row.arg.dim).spelling.to_string(),
+                doc: row.tune.arg.description.clone(),
+                dimension: row.tune.arg.dim.type_name().into_owned(),
+                unit: display_unit(row.tune.arg.dim).spelling.to_string(),
                 value,
                 own,
-                pin: pins.get(&row.key).cloned(),
-                formula: row.arg.formula.clone(),
+                pin: pins.get(&row.tune.key).cloned(),
+                formula: row.tune.arg.formula.clone(),
                 range: range(own, value),
-                error: errors.get(&row.key).cloned(),
+                error: errors.get(&row.tune.key).cloned(),
             }
         });
         Some(Params {
@@ -319,16 +319,20 @@ impl PanelState {
 
 impl Row {
     fn parse(&self, value: &str) -> Result<Quantity, String> {
-        parse_value(&self.arg.name, value, self.arg.dim)
+        self.tune.parse(value)
     }
 
     /// In the unit it is shown in, without the noise of the conversion (90.00000000000001°).
     fn number(&self, q: &Quantity) -> f64 {
-        (display_unit(self.arg.dim).from_canonical(q.value) * 1e9).round() / 1e9
+        (display_unit(self.tune.arg.dim).from_canonical(q.value) * 1e9).round() / 1e9
     }
 
     fn spelled(&self, q: &Quantity) -> String {
-        format!("{}{}", self.number(q), display_unit(self.arg.dim).spelling)
+        format!(
+            "{}{}",
+            self.number(q),
+            display_unit(self.tune.arg.dim).spelling
+        )
     }
 
     /// Whether the source alone gives this value, whatever it writes there.
@@ -342,11 +346,11 @@ impl Row {
 
     fn change(&self, to: &str) -> ParamChange {
         ParamChange {
-            name: self.key.clone(),
+            name: self.tune.key.clone(),
             source: self.source.clone(),
             from: self.own.as_ref().map(|q| self.spelled(q)),
             to: to.to_string(),
-            formula: self.arg.formula.clone(),
+            formula: self.tune.arg.formula.clone(),
         }
     }
 }
@@ -365,11 +369,10 @@ impl Reading {
         let sources = SourceMap::new(name, loaded.source.clone(), loaded.files.clone());
         let mut places = Places::new(&sources, design);
         let rows = model.rows.iter().map(|row| Row {
-            key: row.key.clone(),
+            tune: row.clone(),
             group: Some((row.group.clone(), row.arg.name.clone())),
             source: places.at(row.at),
             own: own.get(&row.key).copied(),
-            arg: row.arg.clone(),
         });
         let rows: Vec<Row> = rows.collect();
         let resolve = |pins: &_| tune::resolve(&loaded, &model, pins);
@@ -389,12 +392,19 @@ impl Reading {
         };
         let own = evaluate(&BTreeMap::new());
         let mut places = Places::new(&target.sources, design);
-        let rows = target.model.rows.iter().map(|row| Row {
-            key: row.name.clone(),
-            group: None,
-            source: row.set_at.or(row.declared_at).and_then(|at| places.at(at)),
-            own: own.get(&row.name).copied().or(row.default),
-            arg: row.clone(),
+        let rows = target.model.rows.iter().map(|row| {
+            let at = row.set_at.or(row.declared_at).unwrap_or(Span::new(0, 0));
+            Row {
+                tune: TuneRow {
+                    key: row.name.clone(),
+                    group: String::new(),
+                    arg: row.clone(),
+                    at,
+                },
+                group: None,
+                source: places.at(at),
+                own: own.get(&row.name).copied().or(row.default),
+            }
         });
         let rows = rows.collect();
         Self::with(rows, own, pins, evaluate)
@@ -407,7 +417,7 @@ impl Reading {
         resolve: impl Fn(&BTreeMap<String, Quantity>) -> BTreeMap<String, Quantity>,
     ) -> Self {
         let mut pins = pins.clone();
-        let row = |name: &String| rows.iter().find(|row| row.key == *name);
+        let row = |name: &String| rows.iter().find(|row| row.tune.key == *name);
         pins.retain(|name, value| row(name).is_some_and(|row| row.parse(value).is_ok()));
         let values = match quantities(&rows, &pins) {
             Ok(pins) if !pins.is_empty() => resolve(&pins),
@@ -466,15 +476,15 @@ fn quantities(
     let mut good = BTreeMap::new();
     let mut bad = BTreeMap::new();
     for row in rows {
-        let Some(value) = pins.get(&row.key) else {
+        let Some(value) = pins.get(&row.tune.key) else {
             continue;
         };
         match row.parse(value) {
             Ok(q) => {
-                good.insert(row.key.clone(), q);
+                good.insert(row.tune.key.clone(), q);
             }
             Err(why) => {
-                bad.insert(row.key.clone(), why);
+                bad.insert(row.tune.key.clone(), why);
             }
         }
     }
@@ -488,9 +498,9 @@ fn quantities(
 /// `pins` without those the source has as they are. One that stands in the place of a formula
 /// stays also where both come to the same: the formula would follow the others.
 fn without_effect(rows: &[Row], mut pins: Pins) -> Pins {
-    let row = |name: &String| rows.iter().find(|row| row.key == *name);
+    let row = |name: &String| rows.iter().find(|row| row.tune.key == *name);
     pins.retain(|name, value| {
-        !row(name).is_some_and(|row| row.arg.formula.is_none() && row.comes_to(value))
+        !row(name).is_some_and(|row| row.tune.arg.formula.is_none() && row.comes_to(value))
     });
     pins
 }
@@ -499,7 +509,7 @@ fn without_effect(rows: &[Row], mut pins: Pins) -> Pins {
 fn changes(rows: &[Row], pins: &Pins) -> Vec<ParamChange> {
     let pinned = rows
         .iter()
-        .filter_map(|row| Some((row, pins.get(&row.key)?)));
+        .filter_map(|row| Some((row, pins.get(&row.tune.key)?)));
     pinned.map(|(row, value)| row.change(value)).collect()
 }
 

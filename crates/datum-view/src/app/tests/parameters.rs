@@ -475,7 +475,7 @@ fn only_a_build_that_takes_long_is_worth_a_word() {
     rig.must_say("Build 12");
     confirm(&mut rig);
     rig.must_say("Building…");
-    rig.must_say("The picture still shows the earlier values");
+    rig.must_say("Still showing the earlier values");
     let row = rig.h.get_by_label("width slider").rect();
     rig.server.get().tuned();
     frames(&mut rig, 2);

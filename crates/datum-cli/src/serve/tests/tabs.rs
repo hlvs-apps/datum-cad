@@ -426,7 +426,8 @@ async fn a_tab_resets_the_parameters() {
         bench.last_call()
     );
 
-    // Without a panel there is nothing to reset, and the tab hears that.
+    // Without parameters there is nothing to reset, and the tab hears that.
+    bench.put("design.datum", b"fn main() {}\n");
     bench.session.open(bench.plain()).await.unwrap();
     tab.say(&ClientMsg::ResetParams).await;
     assert_eq!(tab.until(failed).await.0, "parameters");
@@ -783,4 +784,60 @@ async fn the_module_is_compressed_for_browsers_that_take_it() {
             "{head}"
         );
     }
+}
+
+// Value: protects=the rows a tab gets say how many of ITS changes they have, after the build for
+// them was announced, and a drag in one tab reaches the other; fails_when=the count is shared, or
+// comes before "building", so that a page takes the old picture for the new one; why_new=new
+// field; seam=real sockets, fake child; no_claim=what the page does with it (parameters.rs there)
+#[tokio::test]
+async fn each_tab_hears_which_of_its_changes_the_rows_have() {
+    let bench = Bench::new().await;
+    bench.open_panel(BTreeMap::new()).await.unwrap();
+    bench.show().await;
+    let mut one = Browser::connect(&bench).await;
+    one.greeting().await;
+    let mut two = Browser::connect(&bench).await;
+    two.greeting().await;
+    let point = bench.pause_point("point");
+    bench.build("meet point; good");
+    let change = |w: &str, live| ClientMsg::SetParams {
+        pins: pins(&[("w", w)]),
+        live,
+    };
+    one.say(&change("30mm", true)).await;
+    let mut building = false;
+    let heard = one
+        .until(|msg| match msg {
+            ServerMsg::Build(b) => {
+                building = matches!(b.state, BuildState::Running { .. });
+                None
+            }
+            ServerMsg::Params { params: Some(p) } => Some(p.heard),
+            _ => None,
+        })
+        .await;
+    assert_eq!((heard, building), (1, true));
+    let rows = |msg| match msg {
+        ServerMsg::Params { params: Some(p) } => {
+            let w = p.rows.into_iter().find(|r| r.name == "w")?;
+            Some((p.heard, w.pin?))
+        }
+        _ => None,
+    };
+    assert_eq!(two.until(rows).await, (0, "30mm".to_string()));
+    two.say(&change("31mm", true)).await;
+    assert_eq!(two.until(rows).await, (1, "31mm".to_string()));
+    assert_eq!(one.until(rows).await, (1, "31mm".to_string()));
+    let held = point.reached().await;
+    bench.build("good");
+    held.release();
+    // The first picture never comes with word that nothing is being built.
+    let generation = one
+        .until(|msg| match msg {
+            ServerMsg::Build(b) if matches!(b.state, BuildState::Done { .. }) => Some(b.generation),
+            _ => None,
+        })
+        .await;
+    assert_eq!(generation, 3);
 }

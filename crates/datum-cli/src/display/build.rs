@@ -41,7 +41,8 @@ pub(crate) struct BuildArgs {
     pub deflection: Option<f64>,
     /// Build this part function alone (the parameter panel) instead of `fn main`.
     pub function: Option<String>,
-    /// `name=value` arguments for `function`.
+    /// `name=value`: arguments for `function`, else parameters of the whole design
+    /// ([`datum_core::tune`]).
     pub sets: Vec<String>,
     /// The wrapper the panel saves to: an earlier one is left out.
     pub wrapper: Option<PathBuf>,
@@ -93,7 +94,7 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
     let name = design.display().to_string();
     let compiled = match &args.function {
         None => {
-            let r = crate::compile_input(design);
+            let r = crate::compile_changed(design, |loaded| try_values(loaded, &args.sets));
             Compiled {
                 source: r.source_map(&name),
                 emits: r
@@ -322,6 +323,37 @@ struct Emit {
     shape: Option<ShapeId>,
     /// Which one, in [`Design::standard_parts`].
     standard_part: Option<usize>,
+}
+
+/// Put the values to try into the loaded design. What does not fit is an error where the
+/// number is written, like any other.
+fn try_values(loaded: &mut LoadedModule, sets: &[String]) {
+    if sets.is_empty() || loaded.has_errors() {
+        return;
+    }
+    let model = datum_core::tune::discover(loaded);
+    let mut values = BTreeMap::new();
+    let mut misfits = Vec::new();
+    for set in sets {
+        let value =
+            crate::split_set(set).and_then(|(key, text)| Ok((key, model.parse(key, text)?)));
+        match value {
+            Ok((key, value)) => {
+                values.insert(key.to_string(), value);
+            }
+            Err(why) => misfits.push((set, why)),
+        }
+    }
+    if let Err(why) = datum_core::tune::apply(loaded, &model, &values) {
+        misfits.push((&sets[0], why));
+    }
+    loaded
+        .diagnostics
+        .extend(misfits.into_iter().map(|(set, why)| {
+            let row = set.split_once('=').and_then(|(key, _)| model.row(key));
+            let at = row.map_or(Span::new(0, 0), |row| row.at);
+            datum_core::Diagnostic::error(why, at).with_code("E0477")
+        }));
 }
 
 /// The parameter panel's build: one part function run with the pinned arguments, as `datum
