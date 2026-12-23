@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.41.0.0] - 2026-12-24
+
+### Added
+
+- **Text on parts.** `text_profile("M6", 5mm)` gives the letters as a profile: `extrude` it, then `cut` it into a
+  part or `fuse` it on. The built-in technical lettering looks like engraved machine labels, drawn from exact
+  lines and arcs, with `ä ö ü ß Ø µ ± × °` and every keyboard character. `stroke:` sets the width of the
+  lines, `align:` places several lines (`\n`) `left`, `center` or `right`, and `\t` makes columns.
+- **Your own fonts.** `import_font brand "fonts/Brand.ttf";` loads a TrueType or OpenType font of the project, used
+  as `text_profile("ACME", 8mm, font: brand)`. datum never takes a font of the system and never swaps one in.
+- **Text is a value.** A `Text` can be stored, passed to functions and kept in lists and structs, so one
+  function labels ten parts. `label("Ø", d, " x ", 20mm)` joins text and numbers: lengths with `mm`,
+  angles with `°`, at most three decimals. `text_width(…)` tells how wide a text is, for a `require`.
+- **Two warnings for texts.** `W0540`: the letters come out mirrored. `W0541`: a text is cut right through and
+  the centres of its `O` or `A` fall out. `W0542` says when a number in a label prints as `0` but is not.
+- **Labels in Fusion.** The technical lettering arrives as sketches of exact lines and arcs; place and depth
+  follow the parameters. `W0910` names the parameters a text was made from: a new text needs a new push.
+  Letters of a font file arrive as a fixed body.
+
+### Changed
+
+- **Escapes in strings.** `\"`, `\\`, `\n` and `\t` work in every string; any other character after a backslash is
+  `E0541`. Write paths with `/`.
+- `Text` and `Font` are names of the language now: a struct cannot be called that any more.
+- **The assembly check is faster where small details lie near long curved faces.** Faces and edges that are proven
+  apart stay out of the kernel's intersection, and a joint's free motion is proven from the mesh first. A
+  machine on a swept track took 107 instead of 128 s of CPU time; labels on it cost 34 s instead of 119.
+
 ## [0.40.0.1] - 2026-12-23
 
 ### Fixed
