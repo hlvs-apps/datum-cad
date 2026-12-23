@@ -92,6 +92,9 @@ pub struct Key {
 /// So many mm of way count as much as a turn of one radian where a way is timed.
 const RADIAN_MM: f64 = 8.0;
 
+/// Two orientations are the same within rounding, radians.
+const SAME_TURN: f64 = 1e-6;
+
 /// A sampled way is as near as this to its curve: mm at the pivot, and radians.
 const CURVE: (f64, f64) = (0.01, 2e-4);
 
@@ -314,7 +317,7 @@ fn inwards(mut out: Vec<Transform>, may_trim: bool) -> (Option<Vec3>, Vec<Transf
     if let [.., a, b] = out.as_slice() {
         let leg = sub(b.trans, a.trans);
         let length = norm(leg);
-        if may_trim && turn_between(a, b) < 1e-9 && length > 1e-9 {
+        if may_trim && turn_between(a, b) < SAME_TURN && length > 1e-9 {
             from = Some(scale(leg, 1.0 / length));
             out.pop();
         }
@@ -972,7 +975,11 @@ fn rolled_in(
         })
         .collect();
     let begin: Vec<Move> = (coming..items.len())
-        .filter(|&k| !alike(pivots[k], &stands[k], &first.1[k]))
+        .filter(|&k| {
+            let (stands, begins) = (&stands[k], &first.1[k]);
+            let off = norm(sub(stands.apply(pivots[k]), begins.apply(pivots[k])));
+            off > 1e-9 || turn_between(stands, begins) > SAME_TURN
+        })
         .map(|k| {
             let turn = one_in_quarters(pivots[k], vec![stands[k], first.1[k]]);
             Move::along(items[k].clone(), None, pivots[k], turn)

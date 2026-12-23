@@ -164,6 +164,12 @@ impl Mounting {
 }
 
 impl Track {
+    /// Whether two keys are the same place.
+    fn same(&self, a: &super::Key, b: &super::Key) -> bool {
+        let [a, b] = [a, b].map(|k| Pose::about(self.pivot, k.pose.turn, k.pose.shift));
+        a.inverse().then(&b).is_near(END_MM, UNIT)
+    }
+
     fn check(&self) -> Checked {
         need(!self.keys.is_empty(), "the number of keys")?;
         let pivot = near(&self.pivot);
@@ -178,6 +184,9 @@ impl Track {
             fits
         });
         need(in_order, "a key's moment")?;
+        let mut pairs = self.keys.windows(2);
+        let still = pairs.all(|k| k[0].at < k[1].at || self.same(&k[0], &k[1]));
+        need(still, "a key's moment, which is another's too: its pose")?;
         let quarter = std::f64::consts::FRAC_1_SQRT_2 - UNIT;
         let far = |k: &[super::Key]| likeness(k[0].pose.turn, k[1].pose.turn) >= quarter;
         need(self.keys.windows(2).all(far), "the turn between two keys")

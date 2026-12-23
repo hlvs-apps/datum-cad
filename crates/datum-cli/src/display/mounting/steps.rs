@@ -19,7 +19,6 @@ use datum_view_proto::{
 };
 
 use super::super::math::{dot, norm, sub};
-use super::super::tree::joined;
 use super::{internal, Settled};
 
 type Vec3 = [f64; 3];
@@ -29,6 +28,9 @@ const GAP: f64 = 0.05;
 
 /// A way through a corner of less than this is straight on: the cosine.
 const STRAIGHT: f64 = 1.0 - 1e-6;
+
+/// Two orientations are the same within rounding, radians.
+const SAME_TURN: f64 = 1e-6;
 
 /// So many seconds a quarter turn takes, a way from outside, and one as long as the whole
 /// assembly. (The viewer decides how long a step takes; these are the shares of what is done in
@@ -46,6 +48,7 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
         bodies: &bodies,
         stands: BTreeMap::new(),
         bench: BTreeMap::new(),
+        waiting: BTreeSet::new(),
         far: BTreeMap::new(),
         comes: BTreeMap::new(),
     };
@@ -178,7 +181,7 @@ impl Bodies {
     /// The diagonal of all of it.
     fn size(&self) -> f64 {
         let all = self.0.values().flat_map(|b| &b.boxes).copied();
-        let all = all.reduce(joined);
+        let all = all.reduce(BBox::joined);
         all.map_or(0.0, |b| norm(sub(b.max, b.min)))
     }
 }
@@ -200,6 +203,8 @@ struct Stage<'a> {
     stands: BTreeMap<Item, Pose>,
     /// Where on the bench what is put together there is.
     bench: BTreeMap<Item, Pose>,
+    /// What is still there.
+    waiting: BTreeSet<Item>,
     /// How far out what comes from outside starts, by step and stage.
     far: BTreeMap<(usize, usize), f64>,
     /// How everything comes: its way out, from its last motion from outside on the machine or on
@@ -215,6 +220,9 @@ struct Out {
     /// It is the whole way, not only where it leads.
     whole: bool,
 }
+
+/// [`clear_along`] or [`clear_beyond`].
+type Clear = fn(&[BBox], Vec3, &[BBox], f64) -> f64;
 
 /// The motion of one item during a step: runs of keys, each with the point it turns about.
 type Runs = Vec<(Vec3, Vec<(f64, Pose)>)>;
@@ -233,6 +241,9 @@ impl Stage<'_> {
         };
         for come in &told.brings {
             self.stands.insert(come.item, frame(self, &come.item));
+            if on_bench {
+                self.waiting.insert(come.item);
+            }
         }
         let mut runs: BTreeMap<Item, Runs> = BTreeMap::new();
         let mut time = 0.0;
@@ -240,15 +251,8 @@ impl Stage<'_> {
             let far = match self.far.get(&(i, k)) {
                 Some(far) => *far,
                 None => {
-                    let moving: BTreeSet<Item> = items(moves).collect();
-                    let others = self.stands.iter().filter(|(x, _)| !moving.contains(x));
-                    let taken = others.flat_map(|(x, pose)| self.bodies.boxed(x, *pose));
-                    self.start(
-                        moves,
-                        &taken.collect::<Vec<_>>(),
-                        clear_beyond,
-                        &|item, pose| self.bodies.boxed(item, pose).collect(),
-                    )?
+                    let taken = self.on_the_machine(&items(moves).collect());
+                    self.begin((i, k), moves, &taken, clear_beyond)?
                 }
             };
             let arrives = match moves.iter().any(|m| m.from.is_some()) {
@@ -283,6 +287,9 @@ impl Stage<'_> {
                     }
                     if let Some((_, end)) = way.last() {
                         self.stands.insert(*item, *end);
+                    }
+                    if !on_bench && !m.way.is_empty() {
+                        self.waiting.remove(item);
                     }
                     runs.entry(*item).or_default().push((m.pivot, way));
                 }
@@ -352,21 +359,9 @@ impl Stage<'_> {
             for (k, moves) in step.stages.iter().enumerate() {
                 let taken = there.iter();
                 let taken = taken.flat_map(|(x, pose)| self.bodies.boxed(x, *pose));
-                let far = self.start(
-                    moves,
-                    &taken.collect::<Vec<_>>(),
-                    clear_along,
-                    &|item, p| self.bodies.boxed(item, p).collect(),
-                )?;
-                self.far.insert((s, k), far);
-                for m in moves.iter() {
-                    let Some(first) = m.way.first() else { continue };
-                    let out = m.from.unwrap_or_default().map(|v| v * far);
-                    let start = pose(&first.pose)?.then(&Pose::shifted(out));
-                    for item in &m.items {
-                        let begin = self.bodies.boxed(item, start);
-                        room.entry(*item).or_default().extend(begin);
-                    }
+                let far = self.begin((s, k), moves, &taken.collect::<Vec<_>>(), clear_along)?;
+                for (item, way) in self.swept(moves, far)? {
+                    room.entry(item).or_default().push(way);
                 }
             }
             for come in &step.brings {
@@ -375,14 +370,18 @@ impl Stage<'_> {
                 room.entry(come.item).or_default().extend(own);
             }
         }
-        // What stands on the machine by then.
-        let mut taken: Vec<BBox> = Vec::new();
-        for (item, pose) in &self.stands {
-            taken.extend(self.bodies.boxed(item, *pose));
-        }
-        for step in &self.told[i..j] {
-            let machine = step.brings.iter().filter(|_| step.place == Place::Machine);
-            taken.extend(machine.flat_map(|c| self.bodies.boxed(&c.item, Pose::STILL)));
+        // What stands on the machine by then, and the ways of what comes to it until then.
+        let mut machine = self.on_the_machine(&BTreeSet::new());
+        let mut taken = machine.clone();
+        for (s, step) in self.told.iter().enumerate().take(j + 1).skip(i) {
+            let before = if s == j { k } else { step.stages.len() };
+            let on_it = step.stages.iter().enumerate().take(before);
+            for (k, moves) in on_it.filter(|_| step.place == Place::Machine) {
+                let far = self.begin((s, k), moves, &machine, clear_beyond)?;
+                taken.extend(self.swept(moves, far)?.into_iter().map(|x| x.1));
+            }
+            let brings = step.brings.iter().filter(|_| step.place == Place::Machine);
+            machine.extend(brings.flat_map(|c| self.bodies.boxed(&c.item, Pose::STILL)));
         }
         let far = self.start(moves, &taken, clear_beyond, &|item, pose| {
             let room = room.get(item).map(Vec::as_slice).unwrap_or_default();
@@ -398,13 +397,55 @@ impl Stage<'_> {
         Some(())
     }
 
+    /// The boxes of what is on the machine, but for the `moving`. What waits on the bench is in
+    /// nobody's way: it was put where the ways to the machine are free.
+    fn on_the_machine(&self, moving: &BTreeSet<Item>) -> Vec<BBox> {
+        let there = self.stands.iter();
+        let there = there.filter(|(x, _)| !moving.contains(x) && !self.waiting.contains(x));
+        there
+            .flat_map(|(x, pose)| self.bodies.boxed(x, *pose))
+            .collect()
+    }
+
+    /// How far out the `moves` of a stage begin, from now on.
+    fn begin(
+        &mut self,
+        stage: (usize, usize),
+        moves: &[Move],
+        taken: &[BBox],
+        clear: Clear,
+    ) -> Option<f64> {
+        let own = |item: &Item, pose| self.bodies.boxed(item, pose).collect();
+        let far = self.start(moves, taken, clear, &own)?;
+        self.far.insert(stage, far);
+        Some(far)
+    }
+
+    /// The boxes around the straight way everything goes from `far` out, down to its end.
+    fn swept(&self, moves: &[Move], far: f64) -> Option<Vec<(Item, BBox)>> {
+        let mut out = Vec::new();
+        for m in moves {
+            let (Some(first), Some(last)) = (m.way.first(), m.way.last()) else {
+                continue;
+            };
+            let by = m.from.unwrap_or_default().map(|v| v * far);
+            let begins = pose(&first.pose)?.then(&Pose::shifted(by));
+            for (item, end) in m.items.iter().map(|x| (x, &last.pose)) {
+                let ends = self.bodies.boxed(item, pose(end)?);
+                let way = self.bodies.boxed(item, begins).chain(ends);
+                out.extend(way.reduce(BBox::joined).map(|b| (*item, b)));
+            }
+        }
+        Some(out)
+    }
+
     /// How far out of the first pose of their ways the `moves` from outside begin, all as far:
     /// each clear of `taken`.
     fn start(
         &self,
         moves: &[Move],
         taken: &[BBox],
-        clear: fn(&[BBox], Vec3, &[BBox], f64) -> f64,
+        clear: Clear,
         boxes: &dyn Fn(&Item, Pose) -> Vec<BBox>,
     ) -> Option<f64> {
         let mut far = 0.0_f64;
@@ -527,7 +568,7 @@ fn out_of(m: &Move) -> Option<Option<Out>> {
         let (axis, angle) = keys[0].pose.compose(&keys[1].pose.inverse()).axis_angle()?;
         let to = along.map(|v| v / far.max(1e-12));
         // A screw comes out with its turns, whether they are shown or not.
-        turns |= angle > 1e-9 && (far < 1e-9 || dot(axis, to).abs() < STRAIGHT);
+        turns |= angle > SAME_TURN && (far < 1e-9 || dot(axis, to).abs() < STRAIGHT);
         if far > 1e-9 {
             leg(to, pair[0]);
         }
@@ -563,7 +604,7 @@ fn travel(home: &Pose) -> (Vec3, Vec<Key>) {
 fn track(runs: Runs, all: f64) -> (Vec3, Vec<Key>) {
     let turns = |keys: &[(f64, Pose)]| {
         let mut pairs = keys.windows(2);
-        pairs.any(|p| turn_between(&p[0].1, &p[1].1) > 1e-9)
+        pairs.any(|p| turn_between(&p[0].1, &p[1].1) > SAME_TURN)
     };
     let pivot = runs.iter().find(|(_, keys)| turns(keys));
     let pivot = pivot.or(runs.first()).map_or([0.0; 3], |r| r.0);
@@ -582,7 +623,9 @@ fn track(runs: Runs, all: f64) -> (Vec3, Vec<Key>) {
                 shift: sub(there, pivot),
             },
         };
-        if out.last() != Some(&key) {
+        // (Where one motion ends the next one begins.)
+        let last: Option<&Key> = out.last();
+        if last.is_none_or(|l| l.at < at || !near(&l.pose, &key.pose)) {
             out.push(key);
         }
     };
@@ -608,6 +651,11 @@ fn track(runs: Runs, all: f64) -> (Vec3, Vec<Key>) {
         }
     }
     (pivot, out)
+}
+
+/// The same but for rounding.
+fn near(a: &Pose, b: &Pose) -> bool {
+    norm(sub(a.shift, b.shift)) < 1e-9 && turn_between(a, b) < SAME_TURN
 }
 
 /// The angle between two poses.

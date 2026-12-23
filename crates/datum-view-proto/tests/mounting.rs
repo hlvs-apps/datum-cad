@@ -852,7 +852,7 @@ fn a_body_goes_on_from_where_it_was_left() {
 #[test]
 fn a_broken_mounting_is_refused_when_it_is_read() {
     type Break = fn(&mut Mounting);
-    let broken: [(&str, Break); 26] = [
+    let broken: [(&str, Break); 27] = [
         ("assembly's node", |m| m.assembly = 9),
         ("number of steps", |m| m.steps.clear()),
         ("number of steps", |m| {
@@ -882,6 +882,18 @@ fn a_broken_mounting_is_refused_when_it_is_read() {
         }),
         ("goes on from", |m| {
             m.steps[6].tracks[0].keys[0].pose = shift(0.0, 0.0, 0.01);
+        }),
+        // At one moment it is in one place.
+        ("another's too", |m| {
+            let keys = &mut m.steps[1].tracks[0].keys;
+            let last = keys[keys.len() - 1];
+            keys.insert(
+                keys.len() - 1,
+                Key {
+                    pose: shift(0.0, 0.0, 1.0),
+                    ..last
+                },
+            );
         }),
         // Put down without a motion it is in its place.
         ("goes on from", |m| {

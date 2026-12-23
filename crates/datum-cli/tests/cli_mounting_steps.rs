@@ -364,7 +364,7 @@ fn goes_through_nothing(design: &Path) {
     let mut mounted = 0;
     for m in shown.mounted() {
         mounted += 1;
-        assert_eq!(collisions(&shown, m, 4), Vec::<String>::new());
+        assert_eq!(collisions(&shown, m, 2), Vec::<String>::new());
     }
     assert!(mounted > 0, "{:?}", shown.mountings);
 }
@@ -418,11 +418,11 @@ fn a_track_over_its_carriage() {
 fn a_way_that_was_not_checked_is_noticed() {
     let shown = shown(&fixture("mounting/under_the_roof.datum")).unwrap();
     let good = shown.mounted().next().unwrap();
-    assert_eq!(collisions(&shown, good, 4), Vec::<String>::new());
+    assert_eq!(collisions(&shown, good, 2), Vec::<String>::new());
     let broken = |change: &dyn Fn(&mut Track)| {
         let mut m = good.clone();
         change(&mut m.steps[1].tracks[0]);
-        collisions(&shown, &m, 4)
+        collisions(&shown, &m, 2)
     };
     // Straight up through the roof, without the corner.
     let straight = broken(&|t| {
