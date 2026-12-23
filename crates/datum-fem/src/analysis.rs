@@ -102,15 +102,17 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fieldcraft_model::progress::{self, Progress};
+
 use crate::cache::ResultCache;
 use crate::case::{FacetClassifier, NoClassifier};
 use crate::error::FemError;
 use crate::geom::Vec3;
 use crate::material::{Material, Zone};
-use crate::mesh::{CurvatureRefinement, CurvatureSizing, LocalSize};
+use crate::mesh::{CurvatureRefinement, LocalSize};
 use crate::solve::{
-    cmp_point, solve_level, EdgeZone, Extremum, FixtureExclusion, LayerPeak, Limits, Problem,
-    SafetyFactor, SingularEdge, Solution, StressDirection,
+    cmp_point, solve_level, EdgeZone, Extremum, FixtureExclusion, LayerPeak, Level, Limits,
+    Problem, SafetyFactor, SingularEdge, Solution, StressDirection,
 };
 use crate::tools::Toolchain;
 
@@ -946,18 +948,18 @@ impl Engine {
         classifier: &mut dyn FacetClassifier,
     ) -> Result<Solution, FemError> {
         let scratch = self.scratch()?;
-        let dir = scratch.path().join("solve");
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| FemError::io(format!("create {}", dir.display()), e))?;
+        let level = Level {
+            h,
+            local: Vec::new(),
+            curvature: CurvatureRefinement::default().at(h, 1.0),
+            work_dir: scratch.path().join("solve"),
+        };
         solve_level(
-            &self.tools,
             problem,
             h,
-            &[],
-            CurvatureRefinement::default().at(h, 1.0),
+            || level.mesh(&self.tools, problem.geometry, limits),
             exclusion.distance(h),
-            limits,
-            &dir,
+            limits.timeout,
             classifier,
         )
     }
@@ -1006,38 +1008,45 @@ impl Engine {
         let scratch = self.scratch()?;
         let h = settings.mesh_size;
         let excl = settings.exclusion.distance(h);
-        let coarse = level(
-            &self.tools,
-            problem,
-            h,
-            &settings.local_sizes,
-            settings.curvature.at(h, 1.0),
-            excl,
-            settings,
-            scratch.path(),
-            "h0",
-            classifier,
-        )?;
+        let limits = &settings.limits;
+        let level = |name: &str, factor: f64| {
+            let h = h * factor;
+            Level {
+                h,
+                local: settings
+                    .local_sizes
+                    .iter()
+                    .map(|l| LocalSize {
+                        size: l.size * factor,
+                        ..*l
+                    })
+                    .collect(),
+                curvature: settings.curvature.at(h, factor),
+                work_dir: scratch.path().join(name),
+            }
+        };
         let r = settings.convergence.refinement;
-        let h1 = h * r;
-        let local1: Vec<LocalSize> = settings
-            .local_sizes
-            .iter()
-            .map(|l| LocalSize {
-                size: l.size * r,
-                ..*l
-            })
-            .collect();
-        let refined = level(
-            &self.tools,
+        let (base, fine) = (level("h0", 1.0), level("h1", r));
+        // Gmsh uses one thread, so the refined mesh is made while the base level is solved.
+        let (coarse, fine_mesh) = meanwhile(
+            || fine.mesh(&self.tools, problem.geometry, limits),
+            || {
+                solve_level(
+                    problem,
+                    h,
+                    || base.mesh(&self.tools, problem.geometry, limits),
+                    excl,
+                    limits.timeout,
+                    classifier,
+                )
+            },
+        )?;
+        let refined = solve_level(
             problem,
-            h1,
-            &local1,
-            settings.curvature.at(h1, r),
+            h * r,
+            || fine_mesh,
             excl,
-            settings,
-            scratch.path(),
-            "h1",
+            limits.timeout,
             classifier,
         )?;
         let convergence = convergence(&coarse, &refined, &settings.convergence, problem.material);
@@ -1068,33 +1077,25 @@ impl Engine {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn level(
-    tools: &Toolchain,
-    problem: &Problem<'_>,
-    h: f64,
-    local: &[LocalSize],
-    curvature: Option<CurvatureSizing>,
-    excl: f64,
-    settings: &Settings,
-    root: &Path,
-    name: &str,
-    classifier: &mut dyn FacetClassifier,
-) -> Result<Solution, FemError> {
-    let dir = root.join(name);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| FemError::io(format!("create {}", dir.display()), e))?;
-    solve_level(
-        tools,
-        problem,
-        h,
-        local,
-        curvature,
-        excl,
-        &settings.limits,
-        &dir,
-        classifier,
-    )
+/// Run `ahead` on a thread of its own during `first`: the result of `first` and whatever
+/// `ahead` came to. When `first` fails, `ahead` is cancelled and its error returned at once.
+fn meanwhile<A: Send, B>(
+    ahead: impl FnOnce() -> A + Send,
+    first: impl FnOnce() -> Result<B, FemError>,
+) -> Result<(B, A), FemError> {
+    let stop = Progress::new();
+    std::thread::scope(|scope| {
+        let token = stop.clone();
+        let ahead = std::thread::Builder::new()
+            .name("fem-mesh".into())
+            .spawn_scoped(scope, move || progress::scoped(Some(token), ahead))
+            .map_err(|e| FemError::io("start the thread of the refined mesh", e))?;
+        let first = first().inspect_err(|_| stop.cancel())?;
+        let ahead = ahead
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        Ok((first, ahead))
+    })
 }
 
 /// A scratch directory that is deleted on drop unless `keep`.
@@ -1212,6 +1213,38 @@ mod tests {
 
     fn gate(c: &Solution, r: &Solution) -> Convergence {
         convergence(c, r, &ConvergencePolicy::default(), &material())
+    }
+
+    // Value: protects=a defect found on the base level is reported at once, not after the
+    // refined mesh that is made meanwhile, and leaves no Gmsh process behind; fails_when=the
+    // refined mesh is not cancelled (the error waits for it) or its own failure hides the
+    // base level's; no_claim=the time saved when both levels succeed.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_base_level_stops_the_refined_mesh() {
+        use crate::process::run_bounded;
+        use crate::Stage;
+        let dir = tempfile::tempdir().unwrap();
+        let sleep = || {
+            let mut cmd = std::process::Command::new("sleep");
+            cmd.arg("60");
+            run_bounded(
+                cmd,
+                dir.path(),
+                "sleep",
+                Stage::Mesh,
+                Duration::from_secs(90),
+            )
+            .map_err(FemError::from)
+        };
+        let start = Instant::now();
+        let failed: Result<((), _), _> =
+            meanwhile(sleep, || Err(FemError::invalid("the base level")));
+        assert_eq!(failed.unwrap_err(), FemError::invalid("the base level"));
+        assert!(start.elapsed() < Duration::from_secs(30));
+
+        let (first, ahead) = meanwhile(|| 7, || Ok("base")).unwrap();
+        assert_eq!((first, ahead), ("base", 7));
     }
 
     #[test]
