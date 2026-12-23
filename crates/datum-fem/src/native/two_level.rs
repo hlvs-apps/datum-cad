@@ -478,8 +478,6 @@ mod tests {
         }
     }
 
-    /// The graph Laplacian has positive diagonal and three rigid translation
-    /// modes. Its nullspace must be detected even when the load is zero.
     // Value: protects=a system whose factor is over the budget is solved iteratively, and both ways give the solution of the system as it was asked; fails_when=the fallback gets the reordered system or a lost right side, or either way puts an unknown in another's place; why_new=the direct solve reorders the condensed system before it factors it; seam=none; no_claim=when a real part goes over the budget
     #[test]
     fn a_factor_over_the_budget_is_solved_iteratively_to_the_same_solution() {
@@ -515,6 +513,8 @@ mod tests {
         );
     }
 
+    /// The graph Laplacian has positive diagonal and three rigid translation
+    /// modes. Its nullspace must be detected even when the load is zero.
     #[test]
     fn an_unrestrained_body_with_zero_load_is_singular() {
         let mesh = tet();

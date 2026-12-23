@@ -4966,6 +4966,15 @@ fn measure_parts(
     if !crate::collide::enabled() {
         return;
     }
+    // Every lowering reads an imported file again: a design with one has the very solids of the
+    // proofs meshed, never another version of them.
+    if !design.imported_assets.is_empty() {
+        let placed: Vec<_> = parts.iter().map(|p| p.part).collect();
+        for (part, mesh) in parts.into_iter().zip(backend.collision_meshes(&placed)) {
+            part.mesh = mesh;
+        }
+        return;
+    }
     let members: std::collections::BTreeSet<usize> = parts.iter().map(|p| p.member).collect();
     let lowered: Vec<(usize, crate::geom::Handle)> = members
         .into_iter()

@@ -2301,8 +2301,10 @@ fn judge_inner(
     let bbox_b_in_a = mb.bb.moved(&rel);
     let bbox_a_in_b = ma.bb.moved(&inv);
     let mut deep: Vec<Deep> = Vec::new();
-    // Whole components inside the other mesh (no surface contact at all for them), and the
-    // most of what one of them PROVABLY shares with it.
+    // Whole components inside the other mesh, and the most of what one of them PROVABLY shares
+    // with it: only while the surfaces keep apart by more than round-off. In contact, a
+    // component that no triangle crosses may still leave the other body where its edges end
+    // exactly on that one's surface.
     let mut contained = false;
     let mut contained_volume = 0.0_f64;
     // What a shell encloses is not all material: the voids of either body may lie in it.
@@ -2363,11 +2365,11 @@ fn judge_inner(
                                 depth,
                             });
                             if !crossed.contains(&(ci as u32)) && comp.volume > 0.0 {
-                                // No surface of this outer shell crosses the other: all of
-                                // it lies inside.
                                 contained = true;
-                                contained_volume =
-                                    contained_volume.max(comp.volume - comp.area * band - voids);
+                                if d > PLANE_EPS {
+                                    contained_volume = contained_volume
+                                        .max(comp.volume - comp.area * band - voids);
+                                }
                             }
                             break;
                         }
@@ -3485,6 +3487,69 @@ mod tests {
         let cavity = boxes(&[([0.0; 3], [30.0; 3])], &[([4.05; 3], [5.15; 3])]);
         assert!(both(&cube, &block));
         assert!(!both(&cube, &cavity));
+    }
+
+    // Value: protects=a part that only dips into another is never taken for one that lies wholly inside it; fails_when=a component with a vertex inside and no PROPER crossing counts as contained although its edges end exactly on the other's surface; why_new=proves_overlap makes the contained volume a PASS; seam=none; no_claim=how small an overlap is still proven
+    #[test]
+    fn a_part_whose_edges_end_on_the_others_surface_is_not_contained() {
+        // A bar of 2 x 2 x 10 with a ring of edges round it, sunk in a block as far as the ring:
+        // that lies in the block's top face, so no triangle crosses it. The tower beside it is
+        // the block's too: the bar is within its box.
+        let other = boxes(
+            &[
+                ([0.0; 3], [30.0; 3]),
+                ([20.0, 0.0, 31.0], [30.0, 30.0, 60.0]),
+            ],
+            &[],
+        );
+        let bar = |sunk: f64| {
+            let ring = (30.0 - sunk + 0.1).max(30.0 * f64::from(sunk < 10.0));
+            let z = [30.0 - sunk, ring, 40.0 - sunk];
+            let corner = [[5.0, 5.0], [7.0, 5.0], [7.0, 7.0], [5.0, 7.0]];
+            let pos: Vec<V> = (0..12)
+                .map(|n| [corner[n % 4][0], corner[n % 4][1], z[n / 4]])
+                .collect();
+            let mut tris = vec![[0, 2, 1], [0, 3, 2], [8, 9, 10], [8, 10, 11]];
+            for k in [0, 4] {
+                for i in 0..4 {
+                    let (a, b) = (k + i, k + (i + 1) % 4);
+                    tris.extend([[a, b, b + 4], [a, b + 4, a + 4]]);
+                }
+            }
+            inst(CollisionMesh::new(&pos, &tris, 0.0).expect("bar"))
+        };
+        for (a, b) in [(&bar(0.1), &other), (&other, &bar(0.1))] {
+            assert!(!proves_overlap(a, b, 1.0), "0.4 mm³");
+            assert_ne!(judge(a, b, 1.0, 1.0), Verdict::Collide, "0.4 mm³");
+        }
+        // Nor when round-off takes the ring off the face, whichever way both are turned.
+        let mut turned = 0;
+        for k in 0..400 {
+            let t = f64::from(k);
+            let axis = [t.sin(), (2.0 * t).cos(), (3.0 * t).sin()];
+            let Some(mut at) = Transform::rotation(axis[0], axis[1], axis[2], 0.7 + t) else {
+                continue;
+            };
+            at.trans = [37.3 * t, -11.7, 0.1 * t];
+            for depth in [0.1, 0.02] {
+                let (bar, other) = (bar(depth).moved(&at), other.moved(&at));
+                assert!(!proves_overlap(&bar, &other, 1.0), "turn {k}");
+                assert!(!proves_overlap(&other, &bar, 1.0), "turn {k}");
+                turned += 1;
+            }
+        }
+        assert!(turned > 700, "{turned}");
+        // Deeper it is no contact either; wholly inside, the surfaces apart, it is proven.
+        for (a, b) in [(&bar(2.0), &other), (&other, &bar(2.0))] {
+            let verdict = judge(a, b, 1.0, 1.0);
+            assert!(
+                matches!(verdict, Verdict::Collide | Verdict::Unsure),
+                "{verdict:?}"
+            );
+        }
+        for (a, b) in [(&bar(15.0), &other), (&other, &bar(15.0))] {
+            assert!(proves_overlap(a, b, 1.0));
+        }
     }
 
     // Value: protects=a mesh proves a body clear of a swept envelope only when the REAL body keeps the margin from it; fails_when=clear_of_region forgets the mesh's deviation or the margin, ignores the mesh's pose, reads a region wholly inside the solid as clear (no surface near it), or an undefined distance as far; why_new=clear_of_region is new; seam=none; no_claim=the lower bounds of the envelopes themselves (joint.rs)

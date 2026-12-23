@@ -354,6 +354,24 @@ fn a_broken_joint_of_a_chain_fails_alone() {
     }
 }
 
+// Value: protects=the joints of a design with an imported file, whose placed solids are meshed themselves, are proven as those of the same design without one; fails_when=such a mesh is moved by its part's pose a second time, or the links of a ride are not meshed where their neutral pose puts them; why_new=an imported file is read once for the proofs and their meshes; seam=none; no_claim=a file that changes while datum reads it
+#[test]
+fn an_imported_file_in_the_design_changes_no_joint_proof() {
+    let src = include_str!("../../../examples/stand_in_chain.datum");
+    let import = concat!(
+        "import_geometry plug \"",
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/vendor/plug.step\";\n"
+    );
+    let with = design(&format!("{import}{src}"));
+    assert!(!with.imported_assets.is_empty());
+    let (with, without) = (report(&with), report(&design(src)));
+    assert_eq!(with.rows.len(), 8);
+    for (a, b) in with.rows.iter().zip(&without.rows) {
+        assert_eq!(a.kernel, b.kernel);
+    }
+}
+
 #[test]
 fn a_socket_trimmed_to_thin_fingers_is_not_intact() {
     // Review 1 variant: trimming the socket to |y| > 6 mm thins half the fingers — the
