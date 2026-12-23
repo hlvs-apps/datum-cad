@@ -2,8 +2,10 @@
 //!
 //! Every number comes from the kernel's shapes, never from the triangles on screen.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
+use datum_core::discharge::{body_volume, PHYSICAL_RELATIVE_EPSILON};
 use datum_core::geom::display::{self, ClosestPoints, SubShape};
 use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, PointClass};
 use datum_core::inspect::CurveKind;
@@ -42,6 +44,8 @@ pub(crate) struct Exact {
 pub(crate) struct Solid {
     pub handle: Handle,
     pub faces: std::ops::Range<u32>,
+    /// [`Body::piece_of`].
+    pub piece_of: u32,
 }
 
 /// Something to measure from: a kernel shape and the box it lies in.
@@ -113,6 +117,7 @@ impl Exact {
             }
             bodies.push(Body {
                 node: b.node,
+                piece_of: b.piece_of,
                 handle,
                 faces: b.faces[0]..b.faces[1],
                 edges: b.edges[0]..b.edges[1],
@@ -306,9 +311,14 @@ impl Exact {
                     Some(solids) => self.volume(&solids)?,
                     None => None,
                 };
+                // Bounds that are nearer to each other than a volume is told are one number.
+                let one = |(low, high)| high - low <= PHYSICAL_RELATIVE_EPSILON * high;
                 Ok(Measurement {
                     area: bbox.is_some().then_some(area),
-                    volume,
+                    volume: volume
+                        .filter(|v| one(*v))
+                        .map(|(low, high)| 0.5 * (low + high)),
+                    volume_between: volume.filter(|v| !one(*v)).map(|(low, high)| [low, high]),
                     bbox,
                     ..Measurement::default()
                 })
@@ -316,28 +326,51 @@ impl Exact {
         }
     }
 
-    /// The volume of `solids` together; `None` when one of them is open and bounds none.
-    fn volume(&mut self, solids: &[Solid]) -> GeometryResult<Option<f64>> {
+    /// The volume of `solids` together, at least and at most; `None` when one of them is open and
+    /// bounds none, or a mesh does not say what is inside. What the solids of one body share counts
+    /// once.
+    fn volume(&mut self, solids: &[Solid]) -> GeometryResult<Option<(f64, f64)>> {
         // Two faces at every edge: closed. The others are looked at shell by shell, as `datum
-        // inspect` does. That takes many times as long, so the small ones go first: one open
-        // solid answers for all.
-        let closed = |s: &&Solid| {
+        // inspect` does. That takes long, so the small ones go first: one open solid answers for all.
+        let closed = |s: &Solid| {
             (self.scene.edges.iter())
                 .filter(|e| e.count > 0 && e.faces.iter().any(|f| s.faces.contains(f)))
                 .all(|e| e.faces.len() == 2)
         };
-        let (closed, mut doubtful): (Vec<&Solid>, Vec<&Solid>) = solids.iter().partition(closed);
+        let mut doubtful: Vec<&Solid> = solids.iter().filter(|s| !closed(s)).collect();
         doubtful.sort_by_key(|s| s.faces.len());
-        let mut total = 0.0;
         for s in doubtful {
-            let survey = self.backend.survey(s.handle)?;
-            if !survey.open.is_empty() {
+            if !self.backend.survey(s.handle)?.open.is_empty() {
                 return Ok(None);
             }
-            total += survey.volume;
         }
-        for s in closed {
-            total += self.backend.volume(s.handle)?;
+        let mut bodies: BTreeMap<u32, Vec<Handle>> = BTreeMap::new();
+        for s in solids {
+            bodies.entry(s.piece_of).or_default().push(s.handle);
+        }
+        let mark = self.backend.arena_mark();
+        let total = self.volume_of_bodies(bodies.into_values());
+        let _ = self.backend.arena_truncate(mark);
+        total
+    }
+
+    fn volume_of_bodies(
+        &mut self,
+        bodies: impl Iterator<Item = Vec<Handle>>,
+    ) -> GeometryResult<Option<(f64, f64)>> {
+        let mut total = (0.0, 0.0);
+        for solids in bodies {
+            let body = match solids[..] {
+                [one] => one,
+                _ => self.backend.compound(&solids)?,
+            };
+            let (low, high) = match body_volume(&mut self.backend, body) {
+                Ok(held) => held,
+                // It has a volume, but not one that says what is inside.
+                Err(_) if self.backend.volume(body).is_ok() => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            total = (total.0 + low, total.1 + high);
         }
         Ok(Some(total))
     }
@@ -629,6 +662,7 @@ impl Exact {
             vec![Solid {
                 handle: body.handle,
                 faces: body.faces.clone(),
+                piece_of: body.piece_of,
             }]
         };
         let handles = self.backend.solids_of(body.handle)?;
@@ -640,6 +674,7 @@ impl Exact {
                 solids.push(Solid {
                     handle,
                     faces: first..first + n,
+                    piece_of: body.piece_of,
                 });
                 first += n;
             }

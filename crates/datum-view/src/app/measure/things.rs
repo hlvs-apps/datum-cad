@@ -236,6 +236,9 @@ fn rows(m: &Measurement) -> Vec<(&'static str, String)> {
     put("Length", m.length.map(words::mm));
     put("Area", m.area.map(|a| format!("{} mm²", words::num(a))));
     put("Volume", m.volume.map(|a| format!("{} mm³", words::num(a))));
+    let between =
+        |[low, high]: [f64; 2]| format!("{} to {} mm³", words::num(low), words::num(high));
+    put("Volume", m.volume_between.map(between));
     put("Size", m.bbox.map(|b| words::size(&b)));
     out
 }

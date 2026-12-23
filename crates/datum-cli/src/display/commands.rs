@@ -156,6 +156,7 @@ fn save(mut built: Built, packing: Packing, made: &Made, dir: &Path) -> Result<(
         saved.push(SavedBody {
             file,
             node: b.node,
+            piece_of: b.piece_of,
             faces: [b.faces.start, b.faces.end],
             edges: [b.edges.start, b.edges.end],
         });

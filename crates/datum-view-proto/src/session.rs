@@ -606,7 +606,11 @@ pub struct Measurement {
     pub diameter: Option<f64>,
     pub length: Option<f64>,
     pub area: Option<f64>,
+    /// What the solids of one body share counts once, as in a `volume` obligation; the parts of an
+    /// assembly are added up.
     pub volume: Option<f64>,
+    /// The two bounds of that volume, where it is known no closer.
+    pub volume_between: Option<[f64; 2]>,
     pub bbox: Option<BBox>,
 }
 

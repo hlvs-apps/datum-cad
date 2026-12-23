@@ -370,6 +370,52 @@ fn a_pattern_copy_has_its_own_node_and_volume() {
     assert_eq!(pegs, 5);
 }
 
+// Value: protects=the size of a node is what its solids hold together, as `datum verify` counts a
+// `volume`: what the members of a `union` or the solids of one part share is there once, the parts of
+// an `assembly` keep their own; fails_when=the solids are added up (issue #69: 2000 mm³ for the two
+// boxes below), an assembly loses what its parts share, or one bound stands for a volume that is
+// known only between two; why_new=every other node measured here holds solids that are apart;
+// seam=the real build and query children; no_claim=curved solids (datum-occt discharge.rs)
+#[test]
+fn what_the_solids_of_a_part_share_is_measured_once() {
+    let of = |parts: &str| {
+        let s = show_source(&format!(
+            "fn main() {{
+                 let a = box(10mm, 10mm, 10mm);
+                 let b = move(box(10mm, 10mm, 10mm), 5mm, 0mm, 0mm);
+                 let c = move(box(10mm, 10mm, 10mm), 2mm, 0mm, 5mm);
+                 let all = {parts};
+                 emit all;
+             }}"
+        ));
+        s.check();
+        let whole = s.measure(Target::Node { node: 0 }, None);
+        (s, whole)
+    };
+    let holds = |m: &Measurement, volume: f64| {
+        let told = m.volume.is_some_and(|v| (v - volume).abs() < 1e-3);
+        assert!(told && m.volume_between.is_none(), "{volume}: {m:?}");
+    };
+    let (s, whole) = of("union(a, b)");
+    holds(&whole, 1500.0);
+    // Each of them is a part of its own in the tree, and has its own size.
+    for name in ["a", "b"] {
+        let node = s.node(name);
+        holds(&s.measure(Target::Node { node }, None), 1000.0);
+    }
+    // One part of two solids, and that part in an assembly.
+    holds(&of("move(union(a, b), 0mm, 0mm, 3mm)").1, 1500.0);
+    holds(&of("assembly(a, b)").1, 2000.0);
+    holds(&of("assembly(union(a, b), c)").1, 2500.0);
+    // Three in one place.
+    let three = of("union(a, b, c)").1;
+    let [low, high] = three.volume_between.expect("two bounds");
+    assert!(
+        three.volume.is_none() && low < 2050.0 && 2050.0 < high,
+        "{three:?}"
+    );
+}
+
 #[test]
 fn an_assembly_is_shown_assembled_with_its_screws() {
     let s = show(&example("bolted_assembly"), &[]);
