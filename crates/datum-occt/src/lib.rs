@@ -20,6 +20,7 @@ use datum_core::geom::{
     PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut,
     Segment2D, SegmentSweepSpec, SolidOverlap, SpineSample, SweepPiece, TriMesh,
 };
+use datum_core::text::Edge;
 use shared_meshes::MeshOf;
 
 mod brep;
@@ -304,6 +305,7 @@ mod ffi {
         fn profile_ellipse(self: Pin<&mut OcctCtx>, rx: f64, ry: f64) -> Result<usize>;
         fn profile_spline(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
         fn profile_outline(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn profile_area(self: Pin<&mut OcctCtx>, pts: &[f64], loops: &[usize]) -> Result<usize>;
         fn face_surface_types(self: Pin<&mut OcctCtx>, h: usize, out: &mut Vec<u8>) -> Result<()>;
         fn offset_profile(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn fillet_profile(
@@ -3034,6 +3036,17 @@ mod replace {
     }
 }
 
+/// A vertex of an exact outline and the edge that leaves it, as the shim's `outline_wire` reads it.
+fn outline_record(at: (f64, f64), edge: Edge) -> [f64; 7] {
+    let (kind, a, b) = match edge {
+        Edge::Line => (0.0, (0.0, 0.0), (0.0, 0.0)),
+        Edge::Arc { through } => (1.0, through, (0.0, 0.0)),
+        Edge::Quad { control } => (2.0, control, (0.0, 0.0)),
+        Edge::Cubic { first, second } => (3.0, first, second),
+    };
+    [at.0, at.1, kind, a.0, a.1, b.0, b.1]
+}
+
 impl GeometryBackend for OcctBackend {
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
         self.ctx
@@ -3291,19 +3304,32 @@ impl GeometryBackend for OcctBackend {
         &mut self,
         outline: &[datum_core::geom::OutlinePoint],
     ) -> GeometryResult<Handle> {
-        // Interleaved [x, y, arc, tx, ty] per vertex (arc = 1: the edge to the next vertex
-        // is the exact circular arc through (tx, ty)); the shim builds true circle edges.
-        let mut flat = Vec::with_capacity(outline.len() * 5);
-        for v in outline {
-            let (arc, t) = match v.arc_through {
-                Some(t) => (1.0, t),
-                None => (0.0, (0.0, 0.0)),
-            };
-            flat.extend_from_slice(&[v.at.0, v.at.1, arc, t.0, t.1]);
-        }
+        let records: Vec<f64> = outline
+            .iter()
+            .flat_map(|v| {
+                let edge = v
+                    .arc_through
+                    .map_or(Edge::Line, |through| Edge::Arc { through });
+                outline_record(v.at, edge)
+            })
+            .collect();
         self.ctx
             .pin_mut()
-            .profile_outline(&flat)
+            .profile_outline(&records)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn profile_area(&mut self, area: &datum_core::text::Area) -> GeometryResult<Handle> {
+        let loops: Vec<usize> = area.loops().map(|l| l.vertices.len()).collect();
+        let records: Vec<f64> = area
+            .loops()
+            .flat_map(|l| &l.vertices)
+            .flat_map(|v| outline_record(v.at, v.edge))
+            .collect();
+        self.ctx
+            .pin_mut()
+            .profile_area(&records, &loops)
             .map(Handle)
             .map_err(err)
     }

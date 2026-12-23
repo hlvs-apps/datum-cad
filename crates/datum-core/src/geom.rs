@@ -1582,6 +1582,16 @@ pub trait GeometryBackend {
         self.profile(&polygon)
     }
 
+    /// Build a planar FACE in the `Z = 0` plane from one area of a `text_profile`: its outer
+    /// loop with its holes, every edge exact (a line, a circular arc, a Bézier curve). The OCCT
+    /// backend REQUIRES a valid face of positive area. The default errors: a polygon without
+    /// the holes would be another shape.
+    fn profile_area(&mut self, _area: &crate::text::Area) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build letters (profile_area unimplemented)",
+        ))
+    }
+
     /// Offset the planar profile FACE `face` by `distance` mm in its own plane —
     /// OUTWARD for a positive distance (convex corners become ROUND arcs), inward for a
     /// negative one — returning a new planar face. The OCCT backend uses
@@ -3693,6 +3703,12 @@ impl GeometryBackend for StubBackend {
         }
         Ok(self.push(StubNode::Profile {
             points: polygon.len(),
+        }))
+    }
+
+    fn profile_area(&mut self, area: &crate::text::Area) -> GeometryResult<Handle> {
+        Ok(self.push(StubNode::Profile {
+            points: area.loops().map(|l| l.vertices.len()).sum(),
         }))
     }
 
