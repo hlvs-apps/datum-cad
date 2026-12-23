@@ -699,7 +699,7 @@ fn both_searches_agree_on_the_hardware() {
 // Value: protects=the bolts of a design with a ride: what a link carries is bolted on the bench,
 // before the cap over the bolt; a bolt in the way of the chain goes in after it; and there is no
 // order when a bolt has no room of its own, hits another link of the closed chain, or is all that
-// tells its link from one that fits through; fails_when=bolts are judged past their own link
+// tells its link from one that fits through; one into a `reference(…)` on a link waits for the chain; fails_when=bolts are judged past their own link
 // alone, or with everything a link ever carries already on it, or links alike but for their bolts
 // share one verdict, or the circulation moves the chain without its bolts; why_new=no design had
 // both a ride and a bolt; seam=none; no_claim=how a carried part without a bolt gets onto its
@@ -742,6 +742,11 @@ fn bolts_on_and_beside_a_rides_chain() {
         (
             one_washer.clone(),
             "link 5's tag5 collides with cover while threaded along the path",
+        ),
+        // (Under the roof there is no room for its tool then.)
+        (
+            edited(&[("let tag5 = tag(top)", "let tag5 = reference(tag(top))")]),
+            "`cover` (part #2) is in the way of its tool",
         ),
     ];
     std::thread::scope(|s| {
@@ -788,6 +793,21 @@ fn bolts_on_and_beside_a_rides_chain() {
                 assert!(order.detail.contains(why), "{}", order.detail);
             });
         }
+        // A bought tag: its bolt goes in when the chain is where it stays.
+        s.spawn(|| {
+            let design = design_of(&edited(&[(
+                "let tag7 = tag(top)",
+                "let tag7 = reference(tag(top))",
+            )]));
+            let graph = build_graph(&design);
+            let solved = solve(&design, &graph);
+            let order = solve_order(&design, &graph, &solved, &mut OcctBackend::new());
+            assert!(order.is_ordered(), "{}", order.detail);
+            let steps = instructions(&design, &graph, &solved, &order).steps;
+            let at = |what: &str| steps.iter().position(|s| s.text.contains(what));
+            let (closed, bolt) = (at("that closes the chain"), at("holds `tag7` to `b7`"));
+            assert!(closed.is_some() && closed < bolt, "{steps:#?}");
+        });
         // Round and round, only the higher bolt meets the roof.
         s.spawn(|| {
             let design = design_of(&one_washer);
