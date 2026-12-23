@@ -81,14 +81,21 @@ it follows: [`FUSION.md`](FUSION.md).
   (centre + diameter), `Ellipse` (centre + full diameters along u and v), `Rect` (corner + width, height), `Polygon` (closed polyline),
   `Outline` (closed chain of `Line` / three-point `Arc` segments — an arc may carry its
   radius expression), `Chain` (open chain: a sweep path), `Spline` (open, through model
-  points). A PROFILE sketch holds closed curves only (the first is the outer boundary, the
-  rest holes); a PATH sketch exactly one open curve.
+  points). A PROFILE sketch holds closed curves only; a PATH sketch exactly one open curve.
+- **Areas**: a profile sketch fills one or more AREAS, each its outer boundary followed by the
+  holes in it (`II` two areas, `8` one with two holes, `Ä` three with one hole);
+  `Sketch::area_starts` holds where in `curves` each area after the first starts, empty for one
+  area. Two areas are clear of each other, or one lies in a hole of the other to any depth (the
+  ring and the letter of an `@`); their order says nothing. They hold lines, arcs and circles,
+  no ellipse. An `Extrude` takes all areas in one feature (`New`: the slot then holds one body
+  per area); every other feature takes a sketch of one area. `validate` refuses areas that touch
+  or overlap at the defaults, `evaluate` at its point (`datum_core::areas::check_areas`).
 - **Features** (`FeatureKind`), in timeline order:
 
 | Feature | Neutral meaning |
 | --- | --- |
 | `Sketch` | curves on a plane (above) |
-| `Extrude` | the profile moved `distance` along (`Positive`) / against (`Negative`) the plane normal; `op` New / Join / Cut / Intersect a body slot |
+| `Extrude` | the profile, all its areas, moved `distance` along (`Positive`) / against (`Negative`) the plane normal; `op` New / Join / Cut / Intersect a body slot |
 | `Revolve` | about a coordinate axis by `angle`, right-handed (datum: CCW about +Z from the X-Z half-plane) |
 | `Sweep` | profile along a path sketch |
 | `Loft` | through 2+ profile sketches, in order |
@@ -266,7 +273,7 @@ stripped, `MCP.IO` STEP into a new empty directory, `datum inspect` against `dat
 connector frame and every joint's numbers, plus every parameter's value, every guard's status
 and every occurrence's POSE in the root's frame (`poses`: by its joint, else its placement
 chain), with the FREE parameters at `point` (missing → default). Setting a derived parameter or an unknown
-name is an `issue`, never a silent value. Later phases compare it with datum's IR at
+name is an `issue`, never a silent value, and so are areas of a sketch that touch there. Later phases compare it with datum's IR at
 perturbed points.
 
 ## 5. Targets — `ParamTarget`
@@ -292,6 +299,7 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | --- | --- | --- | --- | --- |
 | parameter / derived / range / description | P (the description, the documents it changes and the range as the comment; every guard checked by the scripts; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
 | sketch: line / 3-pt arc / circle / ellipse / rect / polygon | P (fully dimensioned) | P (curve components, recomputed) | P (sketcher constraints) | P (sketcher) |
+| sketch of several areas | P (one extrude; the areas found by the curves Fusion's profiles share, [FUSION.md §4.3](FUSION.md#43-several-filled-areas-in-one-sketch)) | unassessed | unassessed | unassessed |
 | spline path | p (fixed points) | P | p | p |
 | extrude | P | P | P (Pad / Pocket) | P |
 | revolve | P | P | P (Shaft / Groove) | P |
@@ -408,6 +416,17 @@ the same document, and datum was built at the same values (`datum configure --he
 | pegboard ASSEMBLY (2 parts, the peg twice) | 0 / 0 per component vs `datum export`; occurrences vs `datum assembly -o`: identical | bodies 0 / 0 (w 80, peg_h 15); poses FIXED: pegs stay at x 15 / 45, datum moves them to 20 / 60 | 2 components, 3 occurrences (`base:1`, `peg:1`, `peg:2`); both pegs follow the one definition |
 | nested | structure | — | `bracket:1+plate:1/2`, `lid:1`, purchased `cap_screw_M8x40:1/2` with its part number |
 | frozen block joined to a parametric plate (second session) | 0 / 0 | 0 / 0 (plate_t 3 → 6) | the frozen body sits in the timeline (`frozen_block`) and the join recomputes on the plate change |
+| `label_ii`: `II`, two areas extruded as one tool, moved and cut | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 2 profiles, 2 tool bodies |
+| `label_8`: `8`, one area with two holes, engraved | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 3 profiles |
+| `label_ae`: `Ä`, three areas and one hole, raised | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 4 profiles |
+| `label_at`: areas nested like an `@`, raised | 0 / 0 | 0 / 0 (t 4, depth 1, ring 17) | 5 profiles, 3 of them filled |
+
+The four label cases (cloud engine `Latest`, 2026-12-23) were checked in the script by the datum
+check (FUSION.md §12) against datum's build of the source, and again after the changed
+parameters: volume and area agree to 5e-11 mm³ and 1.2e-11 mm², where a surface 1e-4 mm off allows
+about 0.2 mm³ and 0.05 mm². `cargo test -p datum-occt --test param_replay -- --ignored` writes these
+scripts and datum's numbers into `$DATUM_FUSION_OUT`. The four ran in one call, each in a
+document of its own.
 
 **`datum export --target fusion` (the lowered examples, third session, engine `Latest`).** The
 CLI's own `<design>.fusion.ts` (comment lines stripped when sent), then `MCP.IO` STEP into a new

@@ -198,6 +198,55 @@ fn every_golden_case_is_replayed() {
     }
 }
 
+/// Writes, per label case, into `$DATUM_FUSION_OUT`: `<case>.ts` (the build script, which checks
+/// the part in Fusion against datum's own build of the source, FUSION.md §12), `<case>.set.ts`
+/// (the changed parameters) and `<case>.set.json` (datum's build there: solids, volume, area,
+/// box, and the bounds of volume and area).
+#[test]
+#[ignore = "writes the Fusion acceptance scripts into $DATUM_FUSION_OUT"]
+fn write_the_label_acceptance_scripts() {
+    use datum_core::param::check::check_bindings;
+    use datum_param::lower::cx::LowerCx;
+    use datum_param::target::EmitOptions;
+    use datum_param::targets::fusion::{emit_calls, set_parameters_script, MAX_CALL_BYTES};
+    let out = PathBuf::from(std::env::var("DATUM_FUSION_OUT").expect("set DATUM_FUSION_OUT"));
+    std::fs::create_dir_all(&out).expect("create the output directory");
+    let write = |name: String, text: &str| std::fs::write(out.join(&name), text).expect(&name);
+    for (case, mut model, scope) in models::cases() {
+        if !case.starts_with("label_") {
+            continue;
+        }
+        let path = source_of(case);
+        let input = CompileInput::Path(&path);
+        let expect = |values: &BTreeMap<String, Quantity>| -> PartExpect {
+            let c = compile_parametric(input, None, values);
+            let r = check_bindings(input, None, values);
+            let mut b = backend();
+            let mut cx = LowerCx::new(&c, &r, &mut b, case).expect("a lowering");
+            cx.measure_shape(c.root.expect("a root")).expect("measured")
+        };
+        model.components[0].expect = Some(expect(&BTreeMap::new()));
+        let options = EmitOptions {
+            stem: case.to_string(),
+            ..EmitOptions::default()
+        };
+        let files = emit_calls(&model, &options, MAX_CALL_BYTES).expect("emits");
+        assert_eq!(files.len(), 1, "{case}: one call");
+        write(format!("{case}.ts"), &files[0].contents);
+        let values = point(&models::changes(case));
+        let set = set_parameters_script(&model, &values, &scope, case).expect("a set script");
+        write(format!("{case}.set.ts"), &set);
+        let e = expect(&values);
+        let (dv, da) = e.tolerances(SURFACE_TOL_MM);
+        let row = format!(
+            "[{}, {:?}, {:?}, {:?}, {:?}, {dv:?}, {da:?}]\n",
+            e.solids, e.volume, e.area, e.min, e.max
+        );
+        write(format!("{case}.set.json"), &row);
+        println!("{case}: at the changed parameters {row}");
+    }
+}
+
 /// `Scope::Component`: the peg alone, in its own frame, at both points — datum's peg.
 #[test]
 fn a_single_component_replays_alone_like_datums_part() {
