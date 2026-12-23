@@ -123,9 +123,9 @@ pub(super) fn draw(built: &mut Built, subject: &Subject<'_>) -> GeometryResult<S
     let layout = layout
         .ok_or_else(|| GeometryError::new("internal: the parts and their list fit on no sheet"))?;
     note("exploded sheet: layout", started);
-    let seen = picture.seen();
-    let hidden = (1..).zip(&picture.rows).zip(&seen);
-    let hidden = hidden.filter(|(_, seen)| **seen == 0);
+    let told = picture.told();
+    let hidden = (1..).zip(&picture.rows).zip(&told);
+    let hidden = hidden.filter(|(_, told)| **told == 0);
     Ok(Sheet {
         layout,
         rows: list.len(),

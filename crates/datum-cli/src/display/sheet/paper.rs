@@ -44,25 +44,47 @@ pub(super) struct Row {
 /// of a body in the open are never less than two thirds of it.
 const SHOWS: f64 = 0.3;
 
+/// And of this much, the end of a shank behind a plate, one can still tell that it is there.
+const PEEPS: f64 = 0.1;
+
 impl Shown {
-    pub fn is_seen(&self) -> bool {
+    fn shows(&self, share: f64) -> bool {
         let points = |lines: &[Line]| lines.concat();
         let all = [points(&self.seen), points(&self.hidden)].concat();
         let Some(box_) = around(&all) else {
             return false;
         };
         let seen: f64 = self.seen.iter().map(|l| length(*l)).sum();
-        seen > SHOWS * 2.0 * (box_.w + box_.h)
+        seen > share * 2.0 * (box_.w + box_.h)
     }
 }
 
 impl Picture {
-    /// How many pieces of each row one sees something of.
+    /// How many pieces of each row show themselves.
+    #[cfg(test)]
     pub fn seen(&self) -> Vec<usize> {
-        let seen = self.bodies.iter().filter(|b| b.is_seen());
+        self.showing(SHOWS)
+    }
+
+    /// How many of each one sees anything of: the others are hidden.
+    pub fn told(&self) -> Vec<usize> {
+        self.showing(PEEPS)
+    }
+
+    fn showing(&self, share: f64) -> Vec<usize> {
+        let seen = self.bodies.iter().filter(|b| b.shows(share));
         let seen: BTreeSet<(usize, usize)> = seen.filter_map(|b| b.piece).collect();
         let of = |row: usize| seen.iter().filter(|(r, _)| *r == row).count();
         (0..self.rows.len()).map(of).collect()
+    }
+
+    /// What the number of each row points at: what shows itself, and where nothing of it does, what
+    /// peeps out.
+    pub fn pointed_at(&self) -> Vec<bool> {
+        let whole = self.showing(SHOWS);
+        let share = |row: usize| if whole[row] > 0 { SHOWS } else { PEEPS };
+        let of = |b: &Shown| b.piece.is_some_and(|(row, _)| b.shows(share(row)));
+        self.bodies.iter().map(of).collect()
     }
 }
 
@@ -142,7 +164,7 @@ fn notes(picture: &Picture) -> Vec<String> {
         _ if seen == 0 => " (hidden)".to_string(),
         hidden => format!(" ({hidden} of {} hidden)", row.count),
     };
-    picture.rows.iter().zip(picture.seen()).map(note).collect()
+    picture.rows.iter().zip(picture.told()).map(note).collect()
 }
 
 /// The picture and the list on a sheet.
@@ -291,9 +313,10 @@ impl Placed {
         size: usize,
     ) -> Option<Vec<(usize, Balloon)>> {
         let mut leads: Vec<Leads> = vec![Leads::new(); picture.rows.len()];
-        for (at, body) in self.bodies.iter().enumerate() {
-            let body = &picture.bodies[*body];
-            if let Some((row, _)) = body.piece.filter(|_| body.is_seen()) {
+        let pointed_at = picture.pointed_at();
+        for (at, i) in self.bodies.iter().enumerate() {
+            let body = &picture.bodies[*i];
+            if let Some((row, _)) = body.piece.filter(|_| pointed_at[*i]) {
                 let lines = body.seen.iter().map(|l| self.to(l)).collect();
                 leads[row].push((at, lines));
             }
