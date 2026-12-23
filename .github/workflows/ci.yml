@@ -16,9 +16,9 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_TERM_COLOR: never
-  # FieldCraft optimises its solver for its own tests, but cargo takes profiles from the
-  # workspace root only: without this the FEM tests solve unoptimised and hit their 600 s limit.
-  OPTIMISED_DEPENDENCIES: profile.dev.package."*".opt-level=3
+  # The commands the tests run spend much of their time in datum-core (4 to 8 times less when it is
+  # optimised). Its own tests are quick to run and slow to optimise, so they link a plain copy.
+  OPTIMISED_CORE: profile.dev.package.datum-core.opt-level=2
   DEBIAN_FRONTEND: noninteractive
   # No gate reads these: every job that runs one deletes them first. A push to main that changes
   # only them is proven by the run before it.
@@ -150,7 +150,7 @@ jobs:
         if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
         run: |
           find target -type d -path '*/build/datum-*' -prune -exec rm -rf {} +
-          rm -rf target/debug/*datum* target/tmp target/ci-*
+          rm -rf target/debug/*datum* target/core/debug/*datum* target/tmp target/core/tmp target/ci-*
           du -sh target
       - &save-dependencies
         name: Save the compiled dependencies
@@ -188,7 +188,11 @@ jobs:
           restore-keys: dependencies-
       - *wait-for-packages
       - name: Build all tests
-        run: cargo --config "$OPTIMISED_DEPENDENCIES" test --workspace --no-run --message-format=json-render-diagnostics > /tmp/messages.json
+        run: |
+          cargo test -p datum-core --no-run --target-dir target/core --message-format=json-render-diagnostics > /tmp/core.json &
+          cargo --config "$OPTIMISED_CORE" test --workspace --exclude datum-core --no-run --message-format=json-render-diagnostics > /tmp/others.json
+          wait $!
+          cat /tmp/core.json /tmp/others.json > /tmp/messages.json
       - name: Pack
         run: |
           python3 .github/scripts/shard_tests.py pack /tmp/messages.json ci-tests.tar.zst
@@ -201,7 +205,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Doc tests
-        run: cargo --config "$OPTIMISED_DEPENDENCIES" test --workspace --doc
+        run: cargo --config "$OPTIMISED_CORE" test --workspace --doc
       - *keep-dependencies
       - *save-dependencies
 
