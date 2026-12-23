@@ -217,6 +217,7 @@ mod ffi {
     unsafe extern "C++" {
         include!("src/shim.h");
         include!("src/boolean.h");
+        include!("src/facets.h");
 
         type OcctCtx;
         /// Shapes moved out of one context's arena, on their way into another's.
@@ -743,6 +744,7 @@ mod ffi {
             other_lens: &mut Vec<u64>,
         ) -> Result<ImportResult>;
         fn import_stl(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
+        fn mesh_triangles(ctx: &OcctCtx, h: usize) -> Result<Vec<f64>>;
         // Resolve + measure a mate feature (Pillar 5 Phase 3). A FREE function (like the
         // importers) because it returns the shared `MateResult` struct. `mate_code` is 0
         // = outer cylinder, 1 = bore cylinder, 2 = seating face — matching
@@ -4652,6 +4654,12 @@ impl GeometryBackend for OcctBackend {
 
     fn build_brep(&mut self, desc: &BrepDesc) -> GeometryResult<Handle> {
         self.brep_rebuild(desc)
+    }
+
+    fn mesh_triangles(&mut self, h: Handle) -> GeometryResult<Vec<[[f64; 3]; 3]>> {
+        let flat = ffi::mesh_triangles(&self.ctx, h.0).map_err(err)?;
+        let (corners, _) = flat.as_chunks::<3>();
+        Ok(corners.as_chunks::<3>().0.to_vec())
     }
 
     fn ray_hits(&mut self, h: Handle, rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {

@@ -636,7 +636,7 @@ pub(crate) fn tool_room(
             .ok_or("the located bolt's mate frame could not be derived; left indeterminate")?;
         let (diameter, length) = dims()?;
         let under_head = clamped
-            .and_then(|h| crate::assembly_export::bearing_face(design, conn, &w, h, backend).ok())
+            .and_then(|h| crate::bearing::bearing_face(design, conn, &w, h, backend).ok())
             .map_or(0.0, |z| z + washer);
         let axis = w.z_axis();
         return Ok(ToolRoom {

@@ -28,6 +28,8 @@
 
 #include "src/overlap.h"
 
+#include "src/facets.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -185,35 +187,6 @@ void bend(Patch& patch, const GeomAdaptor_Surface& surface) {
   // and the face is as much higher or lower there as it is inclined to the triangle (by 4 `slope`
   // at an edge, where the height is 0; the product is largest between).
   patch.lean = 1.6 * most * slope;
-}
-
-// The corners of a flat face with three straight edges (a facet of an STL).
-bool facet(const TopoDS_Face& face, std::array<gp_XYZ, 3>& at) {
-  const BRepAdaptor_Surface surface(face, Standard_False);
-  if (surface.GetType() != GeomAbs_Plane) {
-    return false;
-  }
-  int n = 0;
-  for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next(), ++n) {
-    const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
-    if (n == 3 || BRep_Tool::Degenerated(edge) ||
-        BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line) {
-      return false;
-    }
-    at[n] = BRep_Tool::Pnt(TopExp::FirstVertex(edge, Standard_True)).XYZ();
-  }
-  if (n != 3) {
-    return false;
-  }
-  const gp_Ax3 plane = surface.Plane().Position();
-  gp_XYZ out = plane.XDirection().XYZ().Crossed(plane.YDirection().XYZ());
-  if (face.Orientation() == TopAbs_REVERSED) {
-    out.Reverse();
-  }
-  if ((at[1] - at[0]).Crossed(at[2] - at[0]).Dot(out) < 0.0) {
-    std::swap(at[1], at[2]);
-  }
-  return true;
 }
 
 // The largest tolerance of the edges and corners of `face`.
