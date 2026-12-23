@@ -690,3 +690,117 @@ fn the_check_bounds_are_the_surface_tolerance_times_area_and_turning() {
         + 4.0 * std::f64::consts::PI * eps * eps;
     assert!((grown_a - 600.0) <= da, "{grown_a}");
 }
+
+/// A sketch of `areas`, each its loops as squares `(corner, size)` (mm, a corner on the
+/// diagonal), moved along u by parameter `x`, and an extrude of it.
+fn squares(areas: &[&[(f64, f64)]], x: f64) -> (ModelBuilder, ComponentId, FeatureId) {
+    let mut b = ModelBuilder::new("t");
+    b.param("x", mm(x)).unwrap();
+    let c = b.component("t", ComponentRole::Made);
+    let body = b.body(c, "t");
+    let areas = areas
+        .iter()
+        .map(|loops| {
+            loops
+                .iter()
+                .map(|(at, size)| Curve::Rect {
+                    corner: b.p2(&format!("{at}mm + x"), &format!("{at}mm")).unwrap(),
+                    width: b.e(&format!("{size}mm")).unwrap(),
+                    height: b.e(&format!("{size}mm")).unwrap(),
+                })
+                .collect()
+        })
+        .collect();
+    let profile = b.sketch_areas(c, "s", SketchPlane::Base(BasePlane::XZ), areas);
+    let distance = b.e("2mm").unwrap();
+    b.feature(
+        c,
+        "e",
+        FeatureKind::Extrude {
+            profile,
+            distance,
+            direction: ExtentDirection::Positive,
+            op: BodyOp::New(body),
+        },
+    );
+    (b, c, profile)
+}
+
+fn refusals(b: ModelBuilder) -> Vec<String> {
+    match b.finish() {
+        Err(BuildError::Invalid(errs)) => errs.iter().map(|e| e.to_string()).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+// Value: protects=a sketch of several areas is refused where its areas touch, a hole is outside
+// its area or an area has no curve, and by every feature but an extrude; fails_when=Fusion or the
+// replay fills other areas than the model says; seam=ParamModel::validate; no_claim=a sketch of
+// one area, whose holes are not checked here
+#[test]
+fn a_sketch_of_several_areas_keeps_them_apart() {
+    // A ring, and in its hole another area with a hole of its own.
+    let nested: &[&[(f64, f64)]] = &[&[(0.0, 20.0), (1.0, 18.0)], &[(5.0, 8.0), (6.0, 2.0)]];
+    let m = squares(nested, 0.0).0.finish().unwrap();
+    let FeatureKind::Sketch(s) = &m.components[0].features[0].kind else {
+        panic!("a sketch");
+    };
+    assert_eq!(s.area_starts, [2]);
+    let loops: Vec<usize> = s.by_area(&s.curves).iter().map(|a| a.len()).collect();
+    assert_eq!(loops, [2, 2]);
+    for (areas, says) in [
+        (
+            &[&[(0.0, 5.0)][..], &[(5.0, 5.0)]] as &[&[(f64, f64)]],
+            "t/s: area 2 touches or overlaps area 1",
+        ),
+        (
+            &[&[(0.0, 5.0)], &[(10.0, 5.0), (30.0, 1.0)]],
+            "t/s: hole 1 of area 2 is not inside its area, clear of its other holes",
+        ),
+        (
+            &[&[(0.0, 5.0)], &[]],
+            "t/s: every area needs an outer boundary of its own",
+        ),
+    ] {
+        assert_eq!(refusals(squares(areas, 0.0).0), [says]);
+    }
+    let (mut b, c, profile) = squares(nested, 5.0);
+    let body = b.body(c, "r");
+    let angle = b.e("90deg").unwrap();
+    let revolve = FeatureKind::Revolve {
+        profile,
+        axis: Axis::Z,
+        angle,
+        op: BodyOp::New(body),
+    };
+    b.feature(c, "r", revolve);
+    let says = "t/r: sketch #0 holds 2 areas: only an extrude takes several";
+    assert_eq!(refusals(b), [says]);
+}
+
+// Value: protects=areas that touch at another parameter value are an issue there, so no replay
+// builds them; fails_when=only the defaults are checked; seam=ParamModel::evaluate
+#[test]
+fn areas_that_a_parameter_brings_together_are_an_issue_at_that_point() {
+    let mut b = ModelBuilder::new("t");
+    b.param("gap", mm(2.0)).unwrap();
+    let c = b.component("t", ComponentRole::Made);
+    let circle = |b: &mut ModelBuilder, u: &str| {
+        vec![Curve::Circle {
+            center: b.p2(u, "0mm").unwrap(),
+            diameter: b.e("4mm").unwrap(),
+        }]
+    };
+    let areas = vec![circle(&mut b, "0mm"), circle(&mut b, "4mm + gap")];
+    b.sketch_areas(c, "s", SketchPlane::Base(BasePlane::XY), areas);
+    let m = b.finish().unwrap();
+    let at = |gap: f64| m.evaluate(&[("gap".to_string(), mm(gap))].into()).issues;
+    assert_eq!(at(0.001), []);
+    for gap in [0.0, -1.0] {
+        let issue = EvalIssue {
+            site: "t/s".to_string(),
+            error: "area 2 touches or overlaps area 1".to_string(),
+        };
+        assert_eq!(at(gap), [issue]);
+    }
+}
