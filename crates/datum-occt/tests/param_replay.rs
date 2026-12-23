@@ -165,6 +165,7 @@ golden! {
     one_area_with_two_holes_reproduces_datum: "label_8" => models::label_8;
     three_areas_and_a_hole_reproduce_datum: "label_ae" => models::label_ae;
     areas_nested_in_holes_reproduce_datum: "label_at" => models::label_at;
+    the_letters_of_a_text_reproduce_datum: "label_text" => models::label_text;
 }
 
 /// The golden list is complete: every case of `models::cases()` is checked here.
@@ -186,6 +187,7 @@ fn every_golden_case_is_replayed() {
         "label_8",
         "label_ae",
         "label_at",
+        "label_text",
         // Their own tests below:
         "pegboard_peg",
         "nested",

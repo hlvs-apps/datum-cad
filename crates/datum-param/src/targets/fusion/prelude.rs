@@ -417,6 +417,42 @@ function polyIn(f: Frame, uv: number[]) {
   for (let i = 2; i < n; i++) prev = L.addByTwoPoints(prev.endSketchPoint, at(f, uv[2 * i], uv[2 * i + 1]));
   L.addByTwoPoints(prev.endSketchPoint, first.startSketchPoint);
 }
+// The letters of a text, drawn AT their places like `polyAt`: `rows` = [shape, u, v, u, v, …], a
+// shape its areas, an area its loops (boundary, then holes), a loop its vertices [u, v], or
+// [u, v, tu, tv] where an arc through (tu, tv) leaves. `stamp`, the hash of all that, tells an edit
+// in place that they are the ones it has (FUSION.md §14.3). Returns how many loops each area has.
+function letters(f: Frame, rows: any[][], stamp: string): number[] {
+  const loops: number[] = [];
+  f.sk.isComputeDeferred = true;
+  try {
+    for (const [shape, ...to] of rows) for (let i = 0; i < to.length; i += 2) for (const area of shape) {
+      for (const ring of area) ringAt(f, ring, to[i], to[i + 1]);
+      loops.push(area.length);
+    }
+  } finally { f.sk.isComputeDeferred = false; }
+  f.sk.attributes.add('datum', 'letters', stamp);
+  return loops;
+}
+// One loop of a letter moved by (u, v): every curve from the last one's end point. A sketch point of
+// its own per vertex takes twice as long.
+function ringAt(f: Frame, ring: number[][], u: number, v: number) {
+  const C = f.sk.sketchCurves, ps = ring.map((q) => at(f, q[0] + u, q[1] + v)), n = ps.length;
+  let first: any = null, end: any = ps[0];
+  ring.forEach((q, k) => {
+    const a = ps[k], b = ps[(k + 1) % n], to = k === n - 1 ? first : b;
+    let c: any, back = false;
+    if (q.length === 2) c = C.sketchLines.addByTwoPoints(end, to);
+    else {
+      const m = at(f, q[2] + u, q[3] + v);
+      c = C.sketchArcs.addByThreePoints(end, m, to);
+      // Fusion's arcs run counterclockwise: a clockwise one ends where it starts.
+      back = (m.x - a.x) * (b.y - a.y) < (m.y - a.y) * (b.x - a.x);
+    }
+    const ends = back ? [c.endSketchPoint, c.startSketchPoint] : [c.startSketchPoint, c.endSketchPoint];
+    if (!k) first = ends[0];
+    end = ends[1];
+  });
+}
 // A chain of lines / three-point arcs from `s` = [u, v, ue, ve]; each segment is
 // ['L', u, v, ue, ve] or ['A', mu, mv, mue, mve, u, v, ue, ve, radius ('' = pin the
 // mid point)]. `closed`: the last segment ends at the start. Returns the curves in order.

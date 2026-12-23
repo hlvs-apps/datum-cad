@@ -2,6 +2,8 @@
 
 use std::f64::consts::FRAC_PI_2;
 
+use crate::geom::OutlinePoint;
+
 /// The edge that leaves a [`LoopVertex`], to the next vertex (the last one's to the first).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Edge {
@@ -120,6 +122,22 @@ impl Loop {
             .iter()
             .enumerate()
             .map(move |(i, v)| (v.at, v.edge, self.vertices[(i + 1) % n].at))
+    }
+
+    /// The loop as a closed chain of lines and arcs, `None` with a Bézier curve in it.
+    pub fn outline(&self) -> Option<Vec<OutlinePoint>> {
+        let point = |v: &LoopVertex| {
+            let arc_through = match v.edge {
+                Edge::Line => None,
+                Edge::Arc { through } => Some(through),
+                Edge::Quad { .. } | Edge::Cubic { .. } => return None,
+            };
+            Some(OutlinePoint {
+                at: v.at,
+                arc_through,
+            })
+        };
+        self.vertices.iter().map(point).collect()
     }
 
     /// The loop moved by `d`.

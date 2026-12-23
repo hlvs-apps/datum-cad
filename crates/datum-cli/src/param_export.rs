@@ -686,8 +686,8 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 format!(
                     "exported parameter `{}` changes no Fusion document: everything it drives is \
                      held at its value at export (a pose its joint does not follow, W0920; a \
-                     frozen number, W0901) — set in Fusion it moves nothing (its comment says \
-                     `→ –`); re-export at another value, or leave it out (`--param`)",
+                     frozen number, W0901; the letters of a text, W0910) — set in Fusion it \
+                     moves nothing (its comment says `→ –`); re-export at another value, or leave it out (`--param`)",
                     p.name
                 ),
                 p.declared_at.unwrap_or(datum_core::span::Span::new(0, 0)),

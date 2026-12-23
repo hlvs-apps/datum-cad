@@ -804,3 +804,96 @@ fn areas_that_a_parameter_brings_together_are_an_issue_at_that_point() {
         assert_eq!(at(gap), [issue]);
     }
 }
+
+// Value: protects=a sketch of letters is refused where it holds something else too, letters touch,
+// one has no shape or a curve no writer draws, and by every feature but an extrude; fails_when=Fusion
+// draws a Bézier curve as a line or makes one area of two letters; seam=ParamModel::validate;
+// no_claim=the letters of a font, which the lowering freezes
+#[test]
+fn a_sketch_of_letters_holds_letters_that_are_apart() {
+    use datum_core::text::{Edge, LetterSource, PlacedLetter, Technical};
+    let pen = Technical {
+        height: 5.0,
+        stroke: 0.7,
+    };
+    let letter = |shape: usize, x: f64| PlacedLetter {
+        ch: 'I',
+        shape,
+        at: (x, 0.0),
+    };
+    let text = TextProfile {
+        content: "II".to_string(),
+        shapes: vec![pen.shape(u32::from('I'))],
+        letters: vec![letter(0, 0.0), letter(0, 2.0)],
+    };
+    let made = |text: &TextProfile, plane: SketchPlane, curve: bool, revolve: bool| {
+        let mut b = ModelBuilder::new("t");
+        let c = b.component("t", ComponentRole::Made);
+        let body = b.body(c, "t");
+        let mut sketch = Sketch::of_letters(plane, text.clone());
+        if curve {
+            let circle = Curve::Circle {
+                center: b.p2("50mm", "0mm").unwrap(),
+                diameter: b.e("4mm").unwrap(),
+            };
+            sketch.curves.push(circle);
+        }
+        let profile = b.feature(c, "s", FeatureKind::Sketch(sketch));
+        let op = BodyOp::New(body);
+        let kind = if revolve {
+            FeatureKind::Revolve {
+                profile,
+                axis: Axis::Z,
+                angle: b.e("90deg").unwrap(),
+                op,
+            }
+        } else {
+            FeatureKind::Extrude {
+                profile,
+                distance: b.e("1mm").unwrap(),
+                direction: ExtentDirection::Positive,
+                op,
+            }
+        };
+        b.feature(c, "f", kind);
+        b
+    };
+    let xz = SketchPlane::Base(BasePlane::XZ);
+    assert!(made(&text, xz, false, false).finish().is_ok());
+    let changed = |change: &dyn Fn(&mut TextProfile)| {
+        let mut text = text.clone();
+        change(&mut text);
+        refusals(made(&text, xz, false, false))
+    };
+    for (found, says) in [
+        (
+            refusals(made(&text, xz, true, false)),
+            "t/s: a sketch of letters holds nothing else",
+        ),
+        (
+            refusals(made(&text, xz, false, true)),
+            "t/f: sketch #0 holds letters: only an extrude takes them",
+        ),
+        (
+            changed(&|t| t.letters[1] = letter(0, 0.5)),
+            "t/s: area 2 touches or overlaps area 1",
+        ),
+        (
+            changed(&|t| t.letters[1] = letter(1, 2.0)),
+            "t/s: letter 1 has no shape",
+        ),
+        (
+            changed(&|t| t.letters.clear()),
+            "t/s: the sketch holds no letter",
+        ),
+        (
+            changed(&|t| {
+                let vertex = &mut t.shapes[0].areas[0].outer.vertices[0];
+                vertex.edge = Edge::Quad { control: vertex.at };
+            }),
+            "t/s: letter 0 has a curve that is neither a line nor an arc",
+        ),
+    ] {
+        assert_eq!(found, [says]);
+    }
+}

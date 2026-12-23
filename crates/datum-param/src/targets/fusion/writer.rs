@@ -320,6 +320,8 @@ struct Writer<'m> {
     plan: super::fold::Plan,
     /// The pose the next frozen body is built at (a fold).
     frozen_at: Option<super::fold::Rigid>,
+    /// The letter shapes the sketches draw, by the name of their constant.
+    letter_shapes: BTreeMap<String, String>,
 }
 
 impl<'m> Writer<'m> {
@@ -728,6 +730,12 @@ impl<'m> Writer<'m> {
             nums(&f3.v)
         );
         self.line(&l);
+        if let Some(text) = &s.letters {
+            // (no parameter moves letters in their plane: `fold::drawable`)
+            let by = (off[0].c, off[1].c);
+            let drawn = super::letters::arguments(text, by, &mut self.letter_shapes);
+            self.line(&format!("const n{ci}_{fi} = letters({fv}, {drawn});"));
+        }
         for (k, c) in s.curves.iter().enumerate() {
             let cs = format!("{site}.curves[{k}]");
             match c {
@@ -885,7 +893,7 @@ impl<'m> Writer<'m> {
     }
 
     /// What a feature takes of profile sketch `fid`: `profileOf(s…, loops)`, or for a sketch of
-    /// several areas `areasOf(s…, [loops of each])`.
+    /// several areas `areasOf(s…, [loops of each])` (letters: what drew them says how many).
     fn profile(&self, ci: usize, fid: FeatureId) -> String {
         let sketch = match self.model.components[ci]
             .features
@@ -896,6 +904,7 @@ impl<'m> Writer<'m> {
             _ => None,
         };
         match sketch {
+            Some(s) if s.letters.is_some() => format!("areasOf(s{ci}_{f}, n{ci}_{f})", f = fid.0),
             Some(s) if !s.area_starts.is_empty() => {
                 let loops: Vec<String> = s
                     .by_area(&s.curves)
@@ -3135,6 +3144,7 @@ fn build_script_mode(
         library: library.map(str::to_string),
         plan: super::fold::Plan::default(),
         frozen_at: None,
+        letter_shapes: BTreeMap::new(),
     };
     w.line("const t0 = Date.now();");
     w.line("const app = adsk.core.Application.get();");
@@ -3291,6 +3301,9 @@ fn build_script_mode(
             s.push_str(f);
             s.push('\n');
         }
+    }
+    for (name, shape) in &w.letter_shapes {
+        let _ = writeln!(s, "const {name} = {shape};");
     }
     s.push_str(&body);
     Ok(BuildScript {

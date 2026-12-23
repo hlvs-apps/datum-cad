@@ -927,6 +927,22 @@ pub struct Skeleton {
     pub parts: Vec<crate::ir::Part>,
 }
 
+impl Skeleton {
+    /// The same with every text emptied. No slot names a number of a letter, so one that moved
+    /// would read as another structure: what a text was made from is recorded apart
+    /// ([`super::ParamRecord::texts`]).
+    pub fn without_letters(mut self) -> Skeleton {
+        for p in &mut self.profiles {
+            if let Profile::Text(text) = p {
+                text.content.clear();
+                text.shapes.clear();
+                text.letters.clear();
+            }
+        }
+        self
+    }
+}
+
 /// The [`Skeleton`] of `design`.
 pub fn skeleton(design: &Design) -> Skeleton {
     let zero = |q: &mut Quantity| *q = Quantity::new(0.0, q.dim);

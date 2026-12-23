@@ -780,11 +780,11 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
             } => {
                 let sk = sketch_of(comp, *profile)?;
                 let fr = self.frame(comp, &sk.plane)?;
-                let loops = sketch_loops(&mut self.ev, sk)?;
+                let areas = sketch_areas(&mut self.ev, sk)?;
                 let d = self.num(*distance)?;
                 let negative = *direction == ExtentDirection::Negative;
-                let mut solids = Vec::with_capacity(sk.area_starts.len() + 1);
-                for area in sk.by_area(&loops) {
+                let mut solids = Vec::with_capacity(areas.len());
+                for area in &areas {
                     solids.push(self.area(area, |b, face| {
                         let face = if negative {
                             kernel(b.translate(face, 0.0, 0.0, -d))?
