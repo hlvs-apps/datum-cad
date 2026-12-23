@@ -634,9 +634,10 @@ fn the_kernel_separation_of_bare_nested_solids_and_loose_faces_is_zero() {
 }
 
 // Value: protects=the pruned search and its exhaustive reference agree on every order with
-// hardware in it: the members, the bolts' and nuts' places, their ways, and what is stuck;
+// hardware in it: the members, the bolts' and nuts' places, their ways, and what is stuck; a bolt
+// waits for a part its head would stop, also where it has no position;
 // fails_when=a box gate, a memo or the mesh judgement treats an item of hardware otherwise than
-// the reference sweeps it; why_new=hardware is swept by the same tables as the parts now;
+// the reference sweeps it, or the order does not ask whether a part passes a bolt's head; why_new=hardware is swept by the same tables as the parts now;
 // seam=none; no_claim=a design with a mechanism or springs.
 #[test]
 fn both_searches_agree_on_the_hardware() {
@@ -649,26 +650,46 @@ fn both_searches_agree_on_the_hardware() {
     };
     let nut = include_str!("../../../examples/panel_mount_nut.datum");
     let washer = include_str!("../../../examples/glued_assembly.datum");
-    let cases = [
-        (bolted("recessed_bolt_under_cover"), 2, 0),
-        (bolted("bolt_in_the_way"), 1, 0),
-        (bolted("one_bolt_waits"), 2, 0),
-        (bolted("mixed_bolts"), 5, 0),
-        (bolted("bolt_under_roof"), 0, 1),
-        (bolted("roof_of_the_clamped"), 0, 1),
-        (nut.to_string(), 1, 0),
-        (washer.to_string(), 3, 0),
+    // The ring lies round the post, under the bolt's head: that is wider than its bore.
+    let ring = r#"
+        struct Bore { d: Length, fit: FitClass }
+        fn main() { process cnc_mill; emit posted(); }
+        fn drilled(d: Length) -> Solid {
+            let body = bore_hole(cylinder(d, 6mm, datum_z()), 8mm, datum_z());
+            provide(body.bore, Bore { d: 8mm, fit: H12 });
+            return body;
+        }
+        fn posted() -> Part {
+            let base = drilled(40mm);
+            let post = drilled(12mm);
+            let ring = move(bore_hole(cylinder(30mm, 4mm, datum_z()), 12.5mm, datum_z()), 0mm, 0mm, 6mm);
+            bolt(base.bore, post.bore, cap_screw(M8, 20));
+            return assembly(base, post, ring);
+        }
+    "#;
+    // How many parts are in when each piece goes in, and how many cannot.
+    let cases: [(String, &[usize], usize); 10] = [
+        (bolted("recessed_bolt_under_cover"), &[2, 2], 0),
+        (bolted("bolt_in_the_way"), &[3], 0),
+        (bolted("one_bolt_waits"), &[2, 3], 0),
+        (bolted("mixed_bolts"), &[2, 2, 2, 2, 2], 0),
+        (bolted("bolt_under_roof"), &[], 1),
+        (bolted("roof_of_the_clamped"), &[], 1),
+        (nut.to_string(), &[1], 0),
+        (washer.to_string(), &[4, 4, 4], 0),
         (
             include_str!("../../../examples/blocked_screw.datum").to_string(),
-            0,
+            &[],
             2,
         ),
+        (ring.to_string(), &[3], 0),
     ];
-    for (src, steps, stuck) in cases {
+    for (src, after, stuck) in cases {
         let order = order_both_searches(&src);
+        let found: Vec<usize> = order.hardware.iter().map(|h| h.after).collect();
         assert_eq!(
-            (order.hardware.len(), order.stuck_hardware.len()),
-            (steps, stuck),
+            (&found[..], order.stuck_hardware.len()),
+            (after, stuck),
             "{order:#?}"
         );
         assert_eq!(order.is_ordered(), stuck == 0, "{}", order.detail);
