@@ -343,7 +343,7 @@ pub(super) fn probe_travel(
                 backend,
                 j,
                 posed.view(),
-                (carriages, tracks),
+                (carriages, tracks, &[]),
                 (u_end, u_out, dir),
             )
             .unwrap_or_else(|why| {
@@ -363,7 +363,7 @@ pub(super) fn probe_travel(
             j,
             (u_start, to),
             posed.view(),
-            &present,
+            (&present, &[]),
             &|a, b| (mover(a) && still(b)) || (mover(b) && still(a)),
         );
         n += run.samples;

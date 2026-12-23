@@ -245,12 +245,11 @@ fn bolted_assembly_has_a_collision_free_insertion_order_against_built_geometry()
 }
 
 #[test]
-fn a_clear_three_plate_stack_orders_every_plate_against_built_geometry() {
-    // The three-plate stack of `blocked_screw.datum` is geometrically sound (each
-    // plate seats flush above the previous): inserting them ground-up, each straight
-    // down +Z onto the one below without crossing it, is collision-free against real
-    // OCCT geometry. (The stack is UNFASTENABLE — see the accessibility test — but it
-    // is INSERTABLE: the two checks are independent.)
+fn a_three_plate_stack_has_no_order_with_its_bolts_against_built_geometry() {
+    // The three-plate stack of `blocked_screw.datum`: the plates alone would go down one
+    // after the other, but the top plate's 8 mm bore does not pass the 13 mm heads of the
+    // bolts under it, and with it on, no tool reaches them. So the plates and their bolts
+    // have no order: neither first works.
     let design = design_of(BLOCKED_SCREW);
     let graph = build_graph(&design);
     let solved = solve(&design, &graph);
@@ -258,12 +257,16 @@ fn a_clear_three_plate_stack_orders_every_plate_against_built_geometry() {
     let report = solve_order(&design, &graph, &solved, &mut backend);
     assert_eq!(
         report.outcome,
-        OrderOutcome::Ordered,
-        "the stack inserts cleanly bottom-up: {}",
+        OrderOutcome::Blocked,
+        "the top plate and the lower bolts keep each other out: {}",
         report.detail
     );
-    assert_eq!(report.order, vec![0, 1, 2], "ground, then middle, then top");
-    assert!(report.blocked.is_empty());
+    let stuck: Vec<_> = report
+        .stuck_hardware
+        .iter()
+        .map(|s| (s.connector, s.blocker))
+        .collect();
+    assert_eq!(stuck, vec![(0, Some(2)), (1, Some(2))], "{report:?}");
 }
 
 #[test]

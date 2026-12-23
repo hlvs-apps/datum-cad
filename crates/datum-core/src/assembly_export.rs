@@ -712,20 +712,7 @@ pub fn fastener_pose(
         let Some(b_handle) = clamped else {
             return Err("the clamped part did not build".into());
         };
-        let local = place(backend, b_handle, &w.inverse()).map_err(|e| e.message)?;
-        let bounds = backend.measure_bbox(local).map_err(|e| e.message)?;
-        let seat = if let Some(washer) = conn.washer() {
-            let ring = design
-                .standard_parts
-                .get(washer)
-                .ok_or("its washer is missing")?;
-            washer_seat(backend, local, &bounds, &ring.envelope).map_err(|e| e.message)?
-        } else {
-            bounds.max[2]
-        };
-        if !seat.is_finite() {
-            return Err("the clamped part's extent is not finite".into());
-        }
+        let seat = bearing_face(design, conn, &w, b_handle, backend)?;
         let d = w.z_axis();
         let off = seat - shank_offset;
         Transform {
@@ -756,8 +743,53 @@ pub fn fastener_pose(
     Ok(pose)
 }
 
-/// Height of the clamped material under the washer's bearing annulus in the mate frame.
-fn washer_seat(
+/// How far out along the `+Z` of its mate frame `w` a LOCATED bolt's head — or the washer
+/// under it — bears on the clamped part, whose placed solid is `clamped` (mm): the outermost
+/// material under its bearing annulus, so a head in a counterbore sits in it. A head with no
+/// material under it (a hole wider than the head) keeps the part's outermost face.
+pub(crate) fn bearing_face(
+    design: &Design,
+    conn: &crate::ir::Connector,
+    w: &Transform,
+    clamped: Handle,
+    backend: &mut impl GeometryBackend,
+) -> Result<f64, String> {
+    let local = place(backend, clamped, &w.inverse()).map_err(|e| e.message)?;
+    let bounds = backend.measure_bbox(local).map_err(|e| e.message)?;
+    let seat = if let Some(washer) = conn.washer() {
+        let ring = design
+            .standard_parts
+            .get(washer)
+            .ok_or("its washer is missing")?;
+        annulus_seat(backend, local, &bounds, &ring.envelope).map_err(|e| e.message)?
+    } else {
+        let top = bounds.max[2];
+        let under_head = conn
+            .fastener()
+            .and_then(|i| design.standard_parts.get(i))
+            .and_then(|p| {
+                let [head, shank] =
+                    ["head_diameter", "nominal"].map(|k| p.dimensions.get(k).map(|q| q.value));
+                Some(Envelope::AnnularRing {
+                    outer_diameter: Quantity::mm(head?),
+                    bore: Quantity::mm(shank?),
+                    width: Quantity::mm(1.0),
+                })
+            })
+            .and_then(|ring| annulus_seat(backend, local, &bounds, &ring).ok());
+        // (The two measures of a plain outer face agree to the kernel's tolerance.)
+        under_head.filter(|&z| z < top - 1e-6).unwrap_or(top)
+    };
+    if seat.is_finite() {
+        Ok(seat)
+    } else {
+        Err("the clamped part's extent is not finite".into())
+    }
+}
+
+/// Height of the clamped material under a bearing annulus (a washer's, a screw head's) in the
+/// mate frame.
+fn annulus_seat(
     backend: &mut impl GeometryBackend,
     clamped: Handle,
     bounds: &BBox,

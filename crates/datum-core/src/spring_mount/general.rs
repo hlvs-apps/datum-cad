@@ -3,6 +3,7 @@ use super::{shift, MountAction, Scene, Solid, SpringStep};
 use crate::assembly::Transform;
 use crate::diag::Diagnostic;
 use crate::geom::{BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
+use crate::insertion::hardware::Hardware;
 use crate::ir::Design;
 use crate::mechanism::place;
 use crate::spring::{
@@ -329,15 +330,11 @@ impl GeneralInstalled {
                 }
             }
         }
-        for h in scene
-            .hardware
-            .iter()
-            .filter(|h| h.members.into_iter().all(|m| Scene::present(present, m)))
-        {
-            let solid = h
+        for h in scene.fitted_pieces(present) {
+            let (solid, _) = h
                 .solid
                 .ok_or_else(|| fail("the mounting hardware is unmeasured".into(), false))?;
-            if !clear(backend, solid.handle, fixed, false)? {
+            if !clear(backend, solid, fixed, false)? {
                 return Err(fail(
                     format!("leaf mounting envelope reaches hardware `{}`", h.name),
                     false,
@@ -792,15 +789,11 @@ impl GeneralInstalled {
                 .members
                 .get(moving)
                 .ok_or_else(|| GeometryError::new("finished torsion hub is unavailable"))?;
-            let carried_hardware = scene
-                .hardware
-                .iter()
-                .filter(|h| h.members.into_iter().all(|m| Scene::present(installed, m)))
-                .map(|h| {
-                    h.solid.map(|s| s.handle).ok_or_else(|| {
-                        GeometryError::new(format!("hardware `{}` is unmeasured", h.name))
-                    })
-                });
+            let carried_hardware = scene.fitted_pieces(installed).map(|h| {
+                h.solid.map(|s| s.0).ok_or_else(|| {
+                    GeometryError::new(format!("hardware `{}` is unmeasured", h.name))
+                })
+            });
             let members = scene
                 .members
                 .iter()
@@ -939,12 +932,9 @@ impl GeneralInstalled {
         if hub_side
             .iter()
             .any(|&i| i != self.pose.members.b && Scene::present(transition.present, i))
-            || scene.hardware.iter().any(|h| {
-                h.members.contains(&self.pose.members.b)
-                    && h.members
-                        .into_iter()
-                        .all(|i| Scene::present(transition.present, i))
-            })
+            || scene
+                .fitted(transition.present)
+                .any(|h| h.members.contains(&self.pose.members.b))
         {
             return Ok(None);
         }
@@ -1367,23 +1357,54 @@ impl Scene<'_> {
         moving: usize,
         spring: &GeneralInstalled,
     ) -> GeometryResult<()> {
-        for h in self.hardware.iter().filter(|h| {
-            h.members.contains(&moving) && h.members.into_iter().all(|m| Self::present(present, m))
-        }) {
-            let (Some(solid), Some(frame)) = (h.solid, h.axis) else {
+        for h in self.fitted(present).filter(|h| h.members.contains(&moving)) {
+            Self::hardware_past(backend, h, spring.body)?;
+        }
+        Ok(())
+    }
+
+    /// The way in of hardware `h` past every general spring in the state `present`.
+    pub(super) fn general_hardware_way_in(
+        &self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        h: &Hardware,
+    ) -> Result<(), Diagnostic> {
+        for s in &self.general {
+            let body = if s.installed(present) {
+                s.body
+            } else {
+                match s.mount {
+                    Mount::Leaf(_, leaf) if s.relaxed_leaf(present) => leaf,
+                    _ => continue,
+                }
+            };
+            Self::hardware_past(backend, h, body)
+                .map_err(|e| s.pose.diagnostic(self.design, e.message, "W0832"))?;
+        }
+        Ok(())
+    }
+
+    fn hardware_past(
+        backend: &mut impl GeometryBackend,
+        h: &Hardware,
+        body: Solid,
+    ) -> GeometryResult<()> {
+        for h in h.pieces.iter().map(|p| (p.solid, h.axis, &p.name)) {
+            let (Some((_, bounds)), Some(frame), _) = h else {
                 return Err(GeometryError::new(format!(
                     "approach of hardware `{}` is unmeasured",
-                    h.name
+                    h.2
                 )));
             };
             let inverse = frame.inverse();
             let mut radius = 0.0_f64;
             let mut low = f64::INFINITY;
-            for [x, y, z] in super::corners(solid.bounds).map(|p| inverse.apply(p)) {
+            for [x, y, z] in super::corners(bounds).map(|p| inverse.apply(p)) {
                 radius = radius.max(x.hypot(y));
                 low = low.min(z);
             }
-            let high = super::corners(spring.body.bounds)
+            let high = super::corners(body.bounds)
                 .into_iter()
                 .map(|p| inverse.apply(p)[2])
                 .fold(low, f64::max);
@@ -1397,10 +1418,10 @@ impl Scene<'_> {
                     backend,
                     &frame.compose(&Transform::translation(0.0, 0.0, low)),
                 )?;
-                if overlap(backend, hdl, spring.body.handle)? {
+                if overlap(backend, hdl, body.handle)? {
                     return Err(GeometryError::new(format!(
                         "approach of hardware `{}` meets the spring envelope",
-                        h.name
+                        h.2
                     )));
                 }
             }
@@ -1414,18 +1435,16 @@ impl Scene<'_> {
         present: &[bool],
         swept: &[Handle],
     ) -> GeometryResult<()> {
-        for h in &self.hardware {
-            if h.members.iter().all(|&m| Self::present(present, m)) {
-                let solid = h.solid.ok_or_else(|| {
-                    GeometryError::new(format!("hardware `{}` is unmeasured", h.name))
-                })?;
-                for &probe in swept {
-                    if overlap(backend, probe, solid.handle)? {
-                        return Err(GeometryError::new(format!(
-                            "installation envelope meets hardware `{}`",
-                            h.name
-                        )));
-                    }
+        for h in self.fitted_pieces(present) {
+            let (solid, _) = h.solid.ok_or_else(|| {
+                GeometryError::new(format!("hardware `{}` is unmeasured", h.name))
+            })?;
+            for &probe in swept {
+                if overlap(backend, probe, solid)? {
+                    return Err(GeometryError::new(format!(
+                        "installation envelope meets hardware `{}`",
+                        h.name
+                    )));
                 }
             }
         }
