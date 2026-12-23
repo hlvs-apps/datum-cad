@@ -91,6 +91,7 @@ fn step(text: &str, brings: &[u32], tracks: Vec<Track>) -> Step {
         text: text.into(),
         brings: brings.into(),
         tracks,
+        ..Step::default()
     }
 }
 
@@ -281,6 +282,75 @@ fn after_the_last_step_everything_is_in_its_place() {
         pose_at(&scene, &Mounting::default(), 0, 0.5),
         Arrangement::default()
     );
+}
+
+/// The lid's bolt goes into the table, which was turned on a joint for the mounting: it is there
+/// from that step on, on the lid it is fixed to, and one sees that it is not what the step is about.
+#[test]
+fn what_a_step_is_fixed_to_is_there_and_not_marked() {
+    let (scene, mut all) = (machine(), proven());
+    let m = &mut all.assemblies[0];
+    m.steps[5].references = vec![8];
+    let node = 8;
+    let pose = shift(0.0, 0.0, 8.0);
+    m.homes.push(Moved { node, pose });
+    m.steps[6].tracks[0].nodes.push(8);
+    all.check().unwrap();
+    assert!(all.fits(&scene));
+    let m = &all.assemblies[0];
+    let before = pose_at(&scene, m, 4, 1.0);
+    assert!(before.hidden.contains(&8) && before.pose(8).is_none());
+    for u in [0.0, 0.5, 1.0] {
+        let now = pose_at(&scene, m, 5, u);
+        assert_eq!((&now.hidden[..], &now.marked[..]), (&[][..], &[7][..]));
+        assert_eq!(at(&now, 8, [0.0; 3]), [0.0, 0.0, 8.0]);
+    }
+    let down = pose_at(&scene, m, 6, 0.75);
+    assert_eq!(at(&down, 8, [0.0; 3]), at(&down, 6, [0.0; 3]));
+    assert_eq!(down.marked, [6, 7]);
+    let from = m.beginnings();
+    assert_eq!(from.pose(8), Some(&pose), "the camera makes room for it");
+
+    // Read back it is the same, and one that nothing is fixed to does not take part.
+    let sent = serde_json::to_string(&all).unwrap();
+    let read: Mountings = serde_json::from_str(&sent).unwrap();
+    assert_eq!(read.assemblies[0].steps[5].references, [8]);
+    let sent = serde_json::to_string(&proven()).unwrap();
+    assert!(!sent.contains("references"), "{sent}");
+
+    let refused = |change: &dyn Fn(&mut Mounting)| {
+        let mut all = all.clone();
+        change(&mut all.assemblies[0]);
+        all.check().unwrap_err().to_string()
+    };
+    let no_reference = "a reference of a step";
+    for (what, change) in [
+        (
+            no_reference,
+            (|m| m.steps[5].references = vec![9]) as fn(&mut Mounting),
+        ),
+        (no_reference, |m| m.steps[4].references = vec![8]),
+        // The lid is mounted.
+        (no_reference, |m| m.steps[5].references = vec![8, 6]),
+        ("where a body is mounted", |m| m.steps[5].references.clear()),
+        ("moves before it comes", |m| {
+            m.steps[4].tracks[0].nodes.push(8);
+        }),
+        ("goes on from", |m| {
+            m.steps[5].tracks.push(slide(&[8], shift(0.0, 0.0, 1.0)));
+            m.steps[6].tracks[0].keys[0].pose = shift(0.0, 0.0, 0.01);
+        }),
+        ("after the last step", |m| {
+            m.steps[6].tracks[0].nodes.pop();
+        }),
+    ] {
+        let why = refused(&change);
+        assert!(why.contains(what), "{what}: {why}");
+    }
+    // What stands there is known to the scene as such.
+    let mut other = scene.clone();
+    other.assemblies[0].references.clear();
+    assert!(!all.fits(&other));
 }
 
 /// Whatever another assembly shows would stand in the way of this one.

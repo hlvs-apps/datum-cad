@@ -547,12 +547,8 @@ impl Motions<'_> {
             })
             .collect();
         let run = Replay::new(self.design, self.graph, &now, &present, (m, th))?;
-        // (Environment geometry is swept along, but it is no part of the steps.)
-        let mut movers = run.movers();
-        movers
-            .iter_mut()
-            .for_each(|x| x.members.retain(|&k| self.at(k).is_some()));
-        movers.retain(|x| !x.members.is_empty());
+        // (With the environment geometry that was swept along: the step names it.)
+        let movers = run.movers();
         let poses = |u: f64| -> Option<Vec<Transform>> {
             let all = run.at(u)?;
             let of = |mover: &Mover| {
@@ -571,7 +567,8 @@ impl Motions<'_> {
             .collect();
         // (Home to the last digit.)
         let home = movers.iter().map(|x| {
-            let k = x.members.first().copied().unwrap_or(m);
+            let mut own = x.members.iter().copied();
+            let k = own.find(|&k| self.at(k).is_some()).unwrap_or(m);
             shift(self.standing_member(k, self.order.maneuvers.len()))
         });
         samples.last_mut()?.1 = home.collect();

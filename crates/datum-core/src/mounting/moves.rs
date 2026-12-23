@@ -32,6 +32,10 @@ pub struct Step {
     pub place: Place,
     /// What is there from this step on. Everything comes in exactly one step.
     pub brings: Vec<Come>,
+    /// What is not mounted (`reference(…)`) and is there from this step on, the first whose words
+    /// fix something to it. It is on [`Come::onto`] and goes along with that in all `stages` from
+    /// here on.
+    pub references: Vec<Come>,
     /// What moves, stage after stage; the moves of one stage at the same time.
     pub stages: Vec<Vec<Move>>,
 }

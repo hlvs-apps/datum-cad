@@ -76,10 +76,7 @@ impl Writer<'_> {
     /// How a bought part is named on the bench of `members`, which `m` begins: one that hangs on
     /// another part belongs there. One outside the unit is named only where it is in by then.
     pub(super) fn bought_on(&self, k: usize, m: usize, members: &[usize]) -> String {
-        let env = |k: usize| {
-            let part = self.graph.parts.get(k);
-            part.is_some_and(|p| self.design.is_environment(p.shape))
-        };
+        let env = |k: usize| self.is_reference(k);
         let holds = crate::insertion::threading::holders(self.design, self.graph, &env, k);
         let is_in = |p: &usize| self.place(*p) < self.place(m) && self.place(*p).is_some();
         let mut all = members

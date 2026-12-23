@@ -155,8 +155,10 @@ only that opens.
 
 **Mounting** (B) plays the mounting step by step, once the order is found: Space plays and pauses,
 ← and → go one step back and on, and the list jumps to any step. Parts that are not in yet are
-hidden, those of the step are marked. The card says what datum has checked and what it has not. For
-a design without a proven order there are no steps; the card names the parts that are stuck, and why.
+hidden, those of the step are marked. What is not mounted (`reference(…)`: the field, a bought
+servo) is there from the first step that fixes something to it, else after the last one. The card
+says what datum has checked and what it has not. For a design without a proven order there are no
+steps; the card names the parts that are stuck, and why.
 While parts are away from their places, nothing can be measured or cut. On a phone both are behind
 one button.
 

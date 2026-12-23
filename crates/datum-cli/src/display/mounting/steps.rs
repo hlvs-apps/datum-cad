@@ -7,12 +7,15 @@
 //!
 //! What is put together on its own ([`Place::Bench`]) stands where the step that takes it to the
 //! machine begins, with room around it for what is still to be put onto it.
+//!
+//! What is not mounted (`reference(…)`) comes with the step that names it and goes where the part
+//! it is on goes. On the machine it is in nobody's way: it is the room that stands in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::assembly::{connector_is_located, Transform};
 use datum_core::insertion::{HardwareKind, HardwareStep};
-use datum_core::mounting::moves::{Item, Move, Place, Step as Told};
+use datum_core::mounting::moves::{Come, Item, Move, Place, Step as Told};
 use datum_core::mounting_pose::Deliverable;
 use datum_core::spring_pose::resolve_poses;
 use datum_view_proto::{
@@ -55,6 +58,9 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
         comes: BTreeMap::new(),
         onto: BTreeMap::new(),
         home: BTreeSet::new(),
+        references: (told.iter().flat_map(|s| &s.references))
+            .map(|r| r.item)
+            .collect(),
     };
     let steps = (0..told.len()).map(|i| stage.step(i));
     let steps: Option<Vec<Step>> = steps.collect();
@@ -67,7 +73,7 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
         no_order: None,
         ways,
         group_ways,
-        homes: bodies.homes(),
+        homes: bodies.homes(&stage.stands),
         steps,
         checked,
         not_checked,
@@ -177,8 +183,9 @@ impl Bodies {
         Bodies(out)
     }
 
-    fn homes(&self) -> Vec<Moved> {
-        let bodies = self.0.values().filter(|b| !b.home.is_still());
+    /// Of all that is `there`.
+    fn homes(&self, there: &BTreeMap<Item, Pose>) -> Vec<Moved> {
+        let bodies = self.away(there);
         let of = |b: &Body| {
             let pose = b.home;
             let nodes = b.nodes.clone().into_iter();
@@ -187,6 +194,12 @@ impl Bodies {
         let mut homes: Vec<Moved> = bodies.flat_map(of).collect();
         homes.sort_by_key(|m| m.node);
         homes
+    }
+
+    /// What is mounted somewhere else than the scene has it.
+    fn away<'a>(&'a self, there: &'a BTreeMap<Item, Pose>) -> impl Iterator<Item = &'a Body> {
+        let bodies = self.0.iter().filter(|(x, _)| there.contains_key(x));
+        bodies.map(|(_, b)| b).filter(|b| !b.home.is_still())
     }
 
     /// The boxes of `item` when it stands like `pose`.
@@ -233,6 +246,8 @@ struct Stage<'a> {
     /// What has been in its place on the machine once: however it moves then is no part of its
     /// way in.
     home: BTreeSet<Item>,
+    /// What is there and is not mounted.
+    references: BTreeSet<Item>,
 }
 
 /// A way out of a place.
@@ -295,6 +310,15 @@ impl Stage<'_> {
             true => stage.bench.get(item).copied().unwrap_or_default(),
             false => Pose::STILL,
         };
+        for r in &told.references {
+            let laid = self.bench.get(&r.item).filter(|_| on_bench);
+            let on = r.onto.and_then(|o| self.stands.get(&o));
+            let stands = laid.or(on).copied().unwrap_or_default();
+            if laid.is_some() {
+                self.waiting.insert(r.item);
+            }
+            self.stands.insert(r.item, stands);
+        }
         for come in &told.brings {
             self.onto.extend(come.onto.map(|o| (come.item, o)));
             self.stands.insert(come.item, frame(self, &come.item));
@@ -373,7 +397,7 @@ impl Stage<'_> {
             time = ends;
         }
         // What is only laid out on the bench does not move, and is not in its place either.
-        for come in &told.brings {
+        for come in told.brings.iter().chain(&told.references) {
             let stands = self.stands.get(&come.item).copied().unwrap_or_default();
             if !runs.contains_key(&come.item) && !stands.is_still() {
                 runs.insert(come.item, vec![([0.0; 3], vec![(0.0, stands)])]);
@@ -382,7 +406,7 @@ impl Stage<'_> {
         let mut tracks: Vec<Track> = Vec::new();
         if told.place == Place::Travel {
             // Everything back from its home to where the scene has it.
-            for body in self.bodies.0.values().filter(|b| !b.home.is_still()) {
+            for body in self.bodies.away(&self.stands) {
                 add_track(&mut tracks, &body.nodes, travel(&body.home));
             }
         }
@@ -395,13 +419,14 @@ impl Stage<'_> {
                 add_track(&mut tracks, &body.nodes, track(runs, time));
             }
         }
-        let brings = told
-            .brings
-            .iter()
-            .filter_map(|c| self.bodies.0.get(&c.item));
+        let nodes = |comes: &[Come]| -> Vec<u32> {
+            let bodies = comes.iter().filter_map(|c| self.bodies.0.get(&c.item));
+            bodies.flat_map(|b| &b.nodes).copied().collect()
+        };
         Some(Step {
             text: told.text.clone(),
-            brings: brings.flat_map(|b| &b.nodes).copied().collect(),
+            brings: nodes(&told.brings),
+            references: nodes(&told.references),
             tracks,
         })
     }
@@ -447,6 +472,11 @@ impl Stage<'_> {
             let own = step.brings.iter().any(|c| group.contains(&c.item));
             if step.place != Place::Bench || !own {
                 continue;
+            }
+            for r in step.references.iter().filter(|r| group.contains(&r.item)) {
+                there.insert(r.item, Pose::STILL);
+                let own = self.bodies.boxed(&r.item, Pose::STILL);
+                room.entry(r.item).or_default().extend(own);
             }
             for (k, moves) in step.stages.iter().enumerate() {
                 let taken = there.iter();
@@ -500,6 +530,7 @@ impl Stage<'_> {
     /// nobody's way: it was put where the ways to the machine are free.
     fn on_the_machine(&self, moving: &BTreeSet<Item>) -> Vec<BBox> {
         let there = self.stands.iter();
+        let there = there.filter(|(x, _)| !self.references.contains(x));
         let there = there.filter(|(x, _)| !moving.contains(x) && !self.waiting.contains(x));
         there
             .flat_map(|(x, pose)| self.bodies.boxed(x, *pose))

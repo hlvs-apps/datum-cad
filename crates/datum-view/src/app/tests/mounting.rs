@@ -111,6 +111,7 @@ fn order(s: &Scene) -> Mountings {
         text: STEPS[i].into(),
         brings,
         tracks,
+        ..Step::default()
     };
     let checked = |w: &Way| Way {
         checked: true,

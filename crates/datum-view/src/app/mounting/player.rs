@@ -182,6 +182,7 @@ mod tests {
                     keys: (0..keys).map(key).collect(),
                 }],
             },
+            ..Step::default()
         }
     }
 

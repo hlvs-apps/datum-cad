@@ -3,6 +3,7 @@
 
 mod chain;
 mod hardware;
+mod references;
 mod springs;
 mod threading;
 
@@ -185,6 +186,7 @@ impl<'a> Writer<'a> {
         self.undo_lines();
         let mut steps = vec![base];
         steps.extend(self.numbered());
+        references::go_along(&mut steps);
         steps
     }
 
@@ -357,10 +359,12 @@ impl<'a> Writer<'a> {
             ),
         };
         let bought = |k: usize| self.bought_on(k, m, &sub.members);
-        let first = put_on_first(self.order.threadings.get(&m), &bought);
+        let threading = self.order.threadings.get(&m);
+        let first = put_on_first(threading, &bought);
         Step {
             place: Place::Bench,
             brings: vec![Come::onto(Item::Member(m), onto)],
+            references: threading.map_or(Vec::new(), |th| self.not_mounted(&th.with)),
             ..Step::said(begin + &first)
         }
     }
@@ -569,6 +573,10 @@ impl<'a> Writer<'a> {
         };
         // A carriage threaded in along its path from an open end, or its track over it.
         let threaded = order.threadings.get(&m);
+        // What the words below fix something to, that is no step's own.
+        let with = threaded.map_or(&[][..], |th| &th.with);
+        let others: Vec<usize> = now.iter().map(|&(_, o)| o).collect();
+        let references = self.not_mounted(&[with, &others].concat());
         // The primary action: the strongest connector to a placed part (the one a threaded part
         // is led by, of several paths it rides).
         let led = |c: usize| threaded.is_some_and(|th| th.connector == c);
@@ -670,6 +678,7 @@ impl<'a> Writer<'a> {
                 None => Place::Machine,
             },
             brings: vec![Come::onto(Item::Member(m), onto)],
+            references,
             stages: self.motions.member(m, |o| placed.contains(&o)),
         }
     }
@@ -719,7 +728,7 @@ impl<'a> Writer<'a> {
     }
 
     /// All lines in their order, their references to each other as step numbers.
-    fn numbered(mut self) -> Vec<Step> {
+    fn numbered(&mut self) -> Vec<Step> {
         // Stable order: by assembly position; a part's line before an undo at the same place, and
         // hardware between the undo steps it went in between. A chain goes in after what was
         // fastened to its links on the bench, and before what goes in after it.

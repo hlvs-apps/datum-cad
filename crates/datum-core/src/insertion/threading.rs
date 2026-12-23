@@ -220,7 +220,17 @@ pub(crate) fn holders(
 ) -> Vec<bool> {
     // From a part to one that holds it: whatever ties them, and a guide to what rides on it.
     let up = |e: &AssemblyEdge, to: usize| ties(design, e) || guides(design, e) && to == e.a;
-    let chain = joined(graph, &[k], env, &up);
+    held_by(graph, env, k, &up)
+}
+
+/// The same over the edges that lead `up` to the member across.
+fn held_by(
+    graph: &AssemblyGraph,
+    env: &dyn Fn(usize) -> bool,
+    k: usize,
+    up: &dyn Fn(&AssemblyEdge, usize) -> bool,
+) -> Vec<bool> {
+    let chain = joined(graph, &[k], env, up);
     let mut out = vec![false; chain.len()];
     for e in &graph.edges {
         for (from, to) in [(e.a, e.b), (e.b, e.a)] {
@@ -228,6 +238,25 @@ pub(crate) fn holders(
         }
     }
     out
+}
+
+/// The part that the environment geometry `k` goes along with: of those it is fixed to the one that
+/// is first in `place`, and where it is fixed to none, of those it hangs on ([`holders`]).
+pub(crate) fn carrier(
+    design: &Design,
+    graph: &AssemblyGraph,
+    env: &dyn Fn(usize) -> bool,
+    place: &dyn Fn(usize) -> Option<usize>,
+    k: usize,
+) -> Option<usize> {
+    let fixed = held_by(graph, env, k, &|e, _| fixes(design, e));
+    [fixed, holders(design, graph, env, k)]
+        .iter()
+        .find_map(|holds| {
+            let holds = (0..holds.len()).filter(|&m| holds[m]);
+            holds.filter_map(|m| Some((place(m)?, m))).min()
+        })
+        .map(|(_, m)| m)
 }
 
 /// What leaves when `m` is run along its path past `other`. Alone: `m`, where nothing but
