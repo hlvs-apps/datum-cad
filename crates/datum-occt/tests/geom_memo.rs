@@ -3,28 +3,23 @@
 //! outcome, placements, volumes, bounding boxes, centroids, warnings, obligation
 //! verdicts, collision verdicts, channel verdicts, and byte-identical STEP / STL files —
 //! with it on (the OCCT default) and off (`DATUM_GEOM_MEMO=off`, here
-//! `OcctBackend::set_geom_memo(false)`). Checked on EVERY example and on the
-//! many-identical-parts fixture (`tests/fixtures/link_chain.datum`), whose 128 links
+//! `OcctBackend::set_geom_memo(false)`). Checked on EVERY example by `build_ways.rs`, and here
+//! on the many-identical-parts fixture (`tests/fixtures/link_chain.datum`), whose 128 links
 //! must stay 128 members with their own placements (OV7). Plus the arena interaction:
 //! a kept shape lives outside the truncatable arena, so no stale handle ever comes back.
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use common::observe::{bits, measure, observe};
+use common::scratch;
 use datum_core::assembly::{build_graph, solve};
-use datum_core::assembly_collision::check_collisions;
-use datum_core::channel::check_channels;
-use datum_core::discharge::discharge;
-use datum_core::geom::{
-    lower_shape_to, lower_with_placements_with_warnings, GeometryBackend, Handle,
-};
+use datum_core::geom::{lower_shape_to, lower_with_placements_with_warnings, GeometryBackend};
 use datum_core::ir::Design;
-use datum_core::pipeline::{compile, compile_path};
+use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn backend(memo: bool) -> OcctBackend {
     let mut b = OcctBackend::new();
@@ -93,8 +88,8 @@ fn repeated_booleans_keep_fuse_member_placements() {
         "the second copy reuses both booleans: {stats:?}"
     );
     let dir = scratch("booleans");
-    let (off, _) = observe(&design, false, &dir.join("off"), false);
-    let (on, _) = observe(&design, true, &dir.join("on"), false);
+    let off = observe(&design, &mut backend(false), &dir.join("off"), false);
+    let on = observe(&design, &mut backend(true), &dir.join("on"), false);
     assert_eq!(on, off);
 
     let cache_path = dir.join("cache");
@@ -106,16 +101,16 @@ fn repeated_booleans_keep_fuse_member_placements() {
     let mut warm = backend(false);
     warm.set_geom_cache_dir(Some(cache_path));
     let lowered = lower_with_placements_with_warnings(&design, &mut warm).expect("warm lowering");
-    let mut measurements = format!("root {}\n", measure(&mut warm, lowered.handle));
-    for (id, h) in lowered.placements {
-        measurements += &format!("{id:?} {}\n", measure(&mut warm, h));
-    }
+    let root = format!("root {}", measure(&mut warm, lowered.handle));
+    let placed = lowered.placements.into_iter();
+    let placed: Vec<_> = placed.map(|(id, h)| (id, measure(&mut warm, h))).collect();
     let stats = warm.geom_cache_stats();
     assert!(
         stats.hits >= 10,
         "both copies read their cached booleans: {stats:?}"
     );
-    assert_eq!(measurements, off.lowering);
+    assert_eq!(root, off.lowering[0]);
+    assert_eq!(placed, off.placements);
     std::fs::remove_dir_all(dir).expect("remove scratch");
 }
 
@@ -204,224 +199,6 @@ fn cached_cut_keeps_each_nested_union_operand_placement() {
     assert_eq!(cold, fresh);
     assert_eq!(warm, fresh);
     assert_eq!(stats.hits, 6, "five ordinary hits and the cached cut");
-}
-
-/// A process-unique scratch directory (never asserted on, removed at the end).
-fn scratch(tag: &str) -> PathBuf {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "datum_geom_memo_{tag}_{}_{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    dir
-}
-
-/// Every example: each `.datum` file (recursively) and each sub-directory (as a module),
-/// exactly the golden snapshot's case list (`crates/datum-cli/tests/golden_check.rs`).
-fn example_paths() -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .expect("read examples/")
-            .map(|e| e.expect("dir entry").path())
-            .collect();
-        entries.sort();
-        for p in entries {
-            let probe = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("_p5p3_probe_"));
-            if p.is_dir() {
-                out.push(p.clone());
-                walk(&p, out);
-            } else if p.extension().and_then(|e| e.to_str()) == Some("datum") && !probe {
-                out.push(p);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(&workspace_root().join("examples"), &mut out);
-    out
-}
-
-/// `f64`s compared by BIT PATTERN: the memo must not move a single ulp.
-fn bits(v: &[f64]) -> Vec<u64> {
-    v.iter().map(|x| x.to_bits()).collect()
-}
-
-/// A measured shape: volume, bbox and centroid, each as bits (or the error text).
-fn measure(b: &mut OcctBackend, h: Handle) -> String {
-    let v = b.volume(h).map(|v| bits(&[v]));
-    let bb = b.measure_bbox(h).map(|bb| {
-        bits(&[
-            bb.min[0], bb.min[1], bb.min[2], bb.max[0], bb.max[1], bb.max[2],
-        ])
-    });
-    let c = b.centroid(h).map(|c| bits(&c));
-    format!("{v:?} {bb:?} {c:?}")
-}
-
-/// Everything observable about one design, built on one backend.
-#[derive(Debug, PartialEq)]
-struct Observed {
-    /// The lowering outcome: placements (shape id + measurements) and warnings, or the
-    /// rendered diagnostics.
-    lowering: String,
-    step: Option<Vec<u8>>,
-    stl: Option<Vec<u8>>,
-    /// Obligation / collision / channel reports (each re-lowers on the same backend, so
-    /// with the memo on they run on reused geometry).
-    discharge: String,
-    collisions: String,
-    channels: String,
-}
-
-/// Build `design` on a fresh backend (memo on/off) and record everything observable;
-/// `full` also runs the obligation / collision / channel checks.
-fn observe(design: &Design, memo: bool, dir: &Path, full: bool) -> (Observed, Duration) {
-    let started = Instant::now();
-    let mut b = backend(memo);
-    let (lowering, root) = match lower_with_placements_with_warnings(design, &mut b) {
-        Ok(l) => {
-            let mut s = format!("root {}\n", measure(&mut b, l.handle));
-            for (id, h) in &l.placements {
-                s += &format!("{id:?} {}\n", measure(&mut b, *h));
-            }
-            for w in &l.warnings {
-                s += &format!("warning {:?} {:?} {}\n", w.code, w.span, w.message);
-            }
-            (s, Some(l.handle))
-        }
-        Err(diags) => (
-            diags
-                .iter()
-                .map(|d| format!("error {:?} {:?} {}\n", d.code, d.span, d.message))
-                .collect(),
-            None,
-        ),
-    };
-    let (step, stl) = match root {
-        Some(h) => {
-            std::fs::create_dir_all(dir).expect("mode dir");
-            // The same file NAME in every mode: it is pinned into the STEP header.
-            let step_path = dir.join("part.step");
-            let stl_path = dir.join("part.stl");
-            let step = b
-                .write_step(h, &step_path)
-                .ok()
-                .and_then(|_| std::fs::read(&step_path).ok());
-            let stl = b
-                .write_stl(h, &stl_path, 0.1)
-                .ok()
-                .and_then(|_| std::fs::read(&stl_path).ok());
-            (step, stl)
-        }
-        None => (None, None),
-    };
-    let (mut discharged, mut collisions, mut channels) =
-        (String::new(), String::new(), String::new());
-    if full {
-        discharged = format!("{:?}", discharge(design, &mut b));
-        let graph = build_graph(design);
-        collisions = format!("{:?}", check_collisions(design, &graph, &mut b));
-        channels = format!("{:?}", check_channels(design, &mut b));
-    }
-    (
-        Observed {
-            lowering,
-            step,
-            stl,
-            discharge: discharged,
-            collisions,
-            channels,
-        },
-        started.elapsed(),
-    )
-}
-
-/// Compare one example with the memo on and off; the differences found (empty = same).
-fn compare_example(path: &Path, base: &Path) -> Option<(Vec<String>, bool, Duration, Duration)> {
-    let r = compile_path(path);
-    let design = r.design?;
-    let name = path
-        .strip_prefix(workspace_root().join("examples"))
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('/', "__");
-    let (off, d_off) = observe(&design, false, &base.join(&name).join("off"), true);
-    let (on, d_on) = observe(&design, true, &base.join(&name).join("on"), true);
-    // A second memo-off build tells whether the export is byte-deterministic at all;
-    // where it is, the memo-on file must match it byte for byte.
-    let (off2, _) = observe(&design, false, &base.join(&name).join("off2"), false);
-    let mut diffs = Vec::new();
-    let mut check = |what: &str, same: bool| {
-        if !same {
-            diffs.push(format!("{name}: {what} differs with the memo on"));
-        }
-    };
-    check("lowering", on.lowering == off.lowering);
-    check("discharge", on.discharge == off.discharge);
-    check("collisions", on.collisions == off.collisions);
-    check("channels", on.channels == off.channels);
-    let step_deterministic = off.step.is_some() && off.step == off2.step;
-    if step_deterministic {
-        check("STEP bytes", on.step == off.step);
-    }
-    if off.stl == off2.stl {
-        check("STL bytes", on.stl == off.stl);
-    }
-    Some((diffs, step_deterministic, d_off, d_on))
-}
-
-#[test]
-fn every_example_builds_identically_with_and_without_the_memo() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
-    let base = scratch("examples");
-    let paths = example_paths();
-    // Independent backends per example, so the examples run on a few worker threads
-    // (results are collected by example index — the report order is deterministic).
-    let results: Mutex<Vec<Option<_>>> = Mutex::new((0..paths.len()).map(|_| None).collect());
-    let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, 8);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(path) = paths.get(i) else { break };
-                let r = compare_example(path, &base);
-                results.lock().expect("results")[i] = Some(r);
-            });
-        }
-    });
-    let results = results.into_inner().expect("results");
-    let (mut compared, mut byte_checked) = (0, 0);
-    let (mut t_off, mut t_on) = (Duration::ZERO, Duration::ZERO);
-    let mut failures = Vec::new();
-    for r in results.into_iter().flatten().flatten() {
-        let (diffs, step_checked, d_off, d_on) = r;
-        compared += 1;
-        byte_checked += usize::from(step_checked);
-        t_off += d_off;
-        t_on += d_on;
-        failures.extend(diffs);
-    }
-    eprintln!(
-        "geom memo: {compared} examples compared ({byte_checked} byte-checked STEP); \
-         memo off {t_off:?}, memo on {t_on:?}"
-    );
-    let _ = std::fs::remove_dir_all(&base);
-    assert!(compared >= 40, "only {compared} examples evaluated");
-    assert!(
-        byte_checked >= 30,
-        "only {byte_checked} byte-deterministic STEP exports"
-    );
-    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// The committed fixture with `n` links.

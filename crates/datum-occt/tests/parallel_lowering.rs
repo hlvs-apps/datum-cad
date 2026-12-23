@@ -4,8 +4,8 @@
 //! cache's gates (`tests/geom_memo.rs`, `tests/geom_cache.rs`): the same placements in the
 //! same order (each shape's volume, bounding box and centroid to the bit), the same warnings
 //! and untraced parts, byte-identical STEP and STL files — on every example (its design and
-//! its assembly check view), on a design built to have many jobs, with the persistent
-//! geometry cache cold and warm, and with one worker or many. (A worker builds afresh what
+//! its assembly check view: `build_ways.rs`), and here on a design built to have many jobs, with
+//! the persistent geometry cache cold and warm, and with one worker or many. (A worker builds afresh what
 //! the walk might have copied from its memo, and the reverse: the B-rep data structure of a
 //! copy and of a build differ as they do with the memo on and off, never the geometry.)
 //! Plus the STEP product import that keeps the file's other products from the same
@@ -13,10 +13,11 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use datum_core::geom::{lower_with_placements_with_warnings, GeometryBackend, Handle};
+use common::observe::{observe as observe_on, Observed};
+use datum_core::geom::GeometryBackend;
 use datum_core::ir::Design;
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
@@ -38,102 +39,9 @@ fn backend(parallel: bool) -> OcctBackend {
     b
 }
 
-fn bits(v: &[f64]) -> Vec<u64> {
-    v.iter().map(|x| x.to_bits()).collect()
-}
-
-/// A shape's volume, bounding box and centroid, each as bits (or the error text).
-fn measure(b: &mut OcctBackend, h: Handle) -> String {
-    let v = b.volume(h).map(|v| bits(&[v]));
-    let bb = b.measure_bbox(h).map(|bb| {
-        bits(&[
-            bb.min[0], bb.min[1], bb.min[2], bb.max[0], bb.max[1], bb.max[2],
-        ])
-    });
-    let c = b.centroid(h).map(|c| bits(&c));
-    format!("{v:?} {bb:?} {c:?}")
-}
-
-/// Everything a lowering hands its callers, and the files its result exports to.
-#[derive(Debug, PartialEq)]
-struct Observed {
-    /// The root, every placement in order, the warnings and untraced parts — or the error
-    /// diagnostics — one line each.
-    lowering: Vec<String>,
-    step: Option<Vec<u8>>,
-    stl: Option<Vec<u8>>,
-}
-
-impl Observed {
-    /// What differs from `serial`, for the failure message (empty = nothing).
-    fn diff(&self, serial: &Observed) -> String {
-        let mut out = String::new();
-        if self.lowering.len() != serial.lowering.len() {
-            out += &format!(
-                "{} lowering lines vs {}; ",
-                self.lowering.len(),
-                serial.lowering.len()
-            );
-        }
-        for (a, b) in self.lowering.iter().zip(&serial.lowering) {
-            if a != b {
-                out += &format!("`{a}` vs `{b}`; ");
-            }
-        }
-        if self.step != serial.step {
-            out += "STEP bytes; ";
-        }
-        if self.stl != serial.stl {
-            out += "STL bytes; ";
-        }
-        out
-    }
-}
-
 /// Lower `design` on `b` and record what it hands out; the files go to `dir`.
 fn observe(design: &Design, b: &mut OcctBackend, dir: &Path) -> Observed {
-    let (lowering, root) = match lower_with_placements_with_warnings(design, b) {
-        Ok(l) => {
-            let mut lines = vec![format!("root {}", measure(b, l.handle))];
-            for &(id, h) in &l.placements {
-                lines.push(format!("{id:?} {}", measure(b, h)));
-            }
-            for w in &l.warnings {
-                lines.push(format!("warning {:?} {:?} {}", w.code, w.span, w.message));
-            }
-            lines.push(format!("untraced {:?}", l.untraced));
-            (lines, Some(l.handle))
-        }
-        Err(diags) => (
-            diags
-                .iter()
-                .map(|d| format!("error {:?} {:?} {}", d.code, d.span, d.message))
-                .collect(),
-            None,
-        ),
-    };
-    let (step, stl) = match root {
-        Some(h) => {
-            std::fs::create_dir_all(dir).expect("mode dir");
-            // The same file NAME in every mode: it is pinned into the STEP header.
-            let (step_path, stl_path) = (dir.join("part.step"), dir.join("part.stl"));
-            let step = b
-                .write_step(h, &step_path)
-                .ok()
-                .and_then(|_| std::fs::read(&step_path).ok());
-            let stl = b
-                .write_stl(h, &stl_path, 0.1)
-                .ok()
-                .and_then(|_| std::fs::read(&stl_path).ok());
-            (step, stl)
-        }
-        None => (None, None),
-    };
-    Observed {
-        lowering,
-        step,
-        stl,
-    }
+    observe_on(design, b, dir, false)
 }
 
 /// [`observe`] on a parallel backend, and the jobs its lowering adopted.
@@ -193,7 +101,7 @@ fn a_parallel_lowering_is_the_serial_one() {
         serial.lowering
     );
     assert!(serial.step.is_some() && serial.stl.is_some());
-    assert!(parallel == serial, "{}", parallel.diff(&serial));
+    assert!(parallel == serial, "{:?}", parallel.differences(&serial));
 }
 
 // Value: protects=the parallel result does not depend on how many workers ran (one worker for every job, or one per group) — the jobs are planned from the IR and adopted in walk order; fails_when=a result depends on which worker lowered which group or when it finished; why_new=parallel lowering is new; seam=rayon's thread count (the worker limit); no_claim=none.
@@ -211,7 +119,11 @@ fn the_number_of_workers_changes_nothing() {
         let out = dir.join(format!("t{threads}"));
         let (seen, jobs) = pool.install(|| observe_parallel(&design, &mut backend(true), &out));
         assert!(jobs >= 3, "{threads} threads: jobs adopted ({jobs})");
-        assert!(seen == serial, "{threads} threads: {}", seen.diff(&serial));
+        assert!(
+            seen == serial,
+            "{threads} threads: {:?}",
+            seen.differences(&serial)
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -238,116 +150,38 @@ fn a_parallel_lowering_through_the_cache_is_the_serial_one() {
     let hits = warm_backend.geom_cache_stats().hits;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(cold_jobs >= 3, "cold: jobs adopted ({cold_jobs})");
-    assert!(cold == serial_cold, "cold: {}", cold.diff(&serial_cold));
-    assert!(warm == serial_warm, "warm: {}", warm.diff(&serial_warm));
+    assert!(
+        cold == serial_cold,
+        "cold: {:?}",
+        cold.differences(&serial_cold)
+    );
+    assert!(
+        warm == serial_warm,
+        "warm: {:?}",
+        warm.differences(&serial_warm)
+    );
     // The walk itself reads the root union back from the cache warm (nothing left to job).
     assert!(hits >= 1, "the warm lowering read the cache ({hits} hits)");
 }
 
-/// Every example: each `.datum` file (recursively) and each sub-directory (as a module).
-fn example_paths() -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .expect("read examples/")
-            .map(|e| e.expect("dir entry").path())
-            .collect();
-        entries.sort();
-        for p in entries {
-            let probe = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("_p5p3_probe_"));
-            if p.is_dir() {
-                out.push(p.clone());
-                walk(&p, out);
-            } else if p.extension().and_then(|e| e.to_str()) == Some("datum") && !probe {
-                out.push(p);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
-        &mut out,
-    );
-    out
-}
-
-// Value: protects=every example's design and assembly check view (screwed parts turned into their envelopes after the walk, printed threads as cylinders) lower in parallel exactly as serially; fails_when=a real design has a job the planner wrongly thinks closed (a shared node, a sub-shape reference from outside, a kind reading another part) or the check view's substitution reads a placement an adopted job recorded differently; why_new=parallel lowering is new; seam=none; no_claim=designs outside examples/.
+// Value: protects=the comparison of every example (`build_ways.rs`) is not vacuous: real designs
+// have parts the planner gives to workers, and the walk adopts them; fails_when=the planner finds
+// no job in a design anybody would write; why_new=there the workers depend on what other tests
+// leave free; seam=rayon's thread count (the worker limit); no_claim=how many jobs there should be.
 #[test]
-fn every_example_lowers_in_parallel_exactly_as_serially() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
+fn examples_have_parts_for_the_workers() {
     let _alone = one_at_a_time();
-    let base = common::scratch("parallel_examples");
-    let paths = example_paths();
-    let failures: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let (compared, jobs, byte_checked) = (
-        AtomicUsize::new(0),
-        AtomicUsize::new(0),
-        AtomicUsize::new(0),
-    );
-    let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, 6);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(path) = paths.get(i) else { break };
-                let Some(design) = compile_path(path).design else {
-                    continue;
-                };
-                let check = datum_core::mechanism::check_view(&design);
-                for (view, d) in [("design", &design), ("check", &check)] {
-                    let dir = base.join(format!("{i}-{view}"));
-                    let mut serial = observe(d, &mut backend(false), &dir.join("serial"));
-                    let again = observe(d, &mut backend(false), &dir.join("again"));
-                    let (mut parallel, n) =
-                        observe_parallel(d, &mut backend(true), &dir.join("parallel"));
-                    // Where the export is not byte-deterministic at all, only the lowering
-                    // is compared (as the memo and cache gates do).
-                    for (s, a, p) in [
-                        (&mut serial.step, &again.step, &mut parallel.step),
-                        (&mut serial.stl, &again.stl, &mut parallel.stl),
-                    ] {
-                        if s != a {
-                            *s = None;
-                            *p = None;
-                        } else if s.is_some() {
-                            byte_checked.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    compared.fetch_add(1, Ordering::Relaxed);
-                    jobs.fetch_add(n as usize, Ordering::Relaxed);
-                    if parallel != serial {
-                        failures.lock().expect("failures").push(format!(
-                            "{}: {view}: {}",
-                            path.display(),
-                            parallel.diff(&serial)
-                        ));
-                    }
-                }
-            });
-        }
-    });
-    let _ = std::fs::remove_dir_all(&base);
-    let failures = failures.into_inner().expect("failures");
-    let (compared, jobs) = (compared.into_inner(), jobs.into_inner());
-    let byte_checked = byte_checked.into_inner();
-    eprintln!(
-        "parallel lowering: {compared} lowerings compared ({byte_checked} byte-checked \
-         exports), {jobs} jobs adopted"
-    );
-    assert!(compared >= 80, "only {compared} lowerings compared");
-    assert!(
-        byte_checked >= 60,
-        "only {byte_checked} byte-checked exports"
-    );
-    assert!(jobs >= 10, "only {jobs} jobs adopted across the examples");
-    assert!(failures.is_empty(), "{failures:#?}");
+    let dir = common::scratch("parallel_examples");
+    for name in ["glued_assembly", "import_connect", "infer_bayonet_assembly"] {
+        let path = format!("../../examples/{name}.datum");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        let design = compile_path(&path).design.expect("a design");
+        let serial = observe(&design, &mut backend(false), &dir.join("serial"));
+        let (seen, jobs) = observe_parallel(&design, &mut backend(true), &dir.join("parallel"));
+        assert!(jobs >= 1, "{name}: no job adopted");
+        assert!(seen == serial, "{name}: {:?}", seen.differences(&serial));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // Value: protects=an import of one STEP product that also keeps the file's other products (one transfer instead of one per product) keeps each exactly as its own import reads it — the same exact B-rep bytes and file hash, served as a cache hit — and leaves an absent one to its own import's error; fails_when=the other products are found differently (another walk, another location), kept when their own import would not cache them, or keyed under another snapshot; why_new=the multi-product transfer is new; seam=GeometryBackend::import_step_product_among; no_claim=STEP files with external references (never cached either way).

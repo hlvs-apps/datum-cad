@@ -14,7 +14,11 @@
 //!   and quarter arcs in datum and in the model alike (the rounded rectangle, which no
 //!   example uses parametrically, has its own inline cases).
 //!
-//! `--nocapture` prints the per-case table and the totals.
+//! `--nocapture` prints the per-case table.
+
+#[macro_use]
+#[path = "../../datum-cli/tests/in_parts/mod.rs"]
+mod in_parts;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -316,131 +320,135 @@ fn check_geometry(
     geometry
 }
 
-#[test]
-fn every_example_part_lowers_to_a_model_that_reproduces_datum() {
-    let mut problems: Vec<String> = Vec::new();
-    let (mut parts, mut features, mut frozen, mut fixed, mut numbers, mut geometry) =
-        (0, 0, 0, 0, 0, 0);
-    let mut parametric_parts = 0;
-    let only = std::env::var("DATUM_LOWER_ONLY").ok();
-    let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
-    // Every example, every accepted golden fixture, every Fusion acceptance source.
-    let mut corpus = inputs_under(&workspace().join("examples"));
-    corpus.extend(inputs_under(
+/// How many parts certainly lower in some of the files.
+const PARTS_OF: [(&str, usize); 8] = [
+    ("examples/bayonet_mount.datum", 5),
+    ("examples/glued_assembly.datum", 3),
+    ("examples/path_rail_drive.datum", 1),
+    ("examples/stand_in_chain.datum", 1),
+    ("examples/sub_assembly.datum", 4),
+    (
+        "crates/datum-cli/tests/golden/positive/w3a_modeling_vocabulary.datum",
+        5,
+    ),
+    ("crates/datum-param/tests/acceptance/loft.datum", 1),
+    ("crates/datum-param/tests/acceptance/pegboard.datum", 1),
+];
+
+/// Every example, every accepted golden fixture, every Fusion acceptance source.
+fn lowers_and_reproduces(part: usize, parts: usize) {
+    let mut cases = inputs_under(&workspace().join("examples"));
+    cases.extend(inputs_under(
         &workspace().join("crates/datum-cli/tests/golden/positive"),
     ));
-    corpus.extend(inputs_under(
+    cases.extend(inputs_under(
         &workspace().join("crates/datum-param/tests/acceptance"),
     ));
-    for path in corpus {
-        let rel = path
-            .strip_prefix(workspace())
-            .unwrap_or(&path)
-            .display()
-            .to_string();
-        if only.as_deref().is_some_and(|o| !rel.contains(o)) {
+    for (file, _) in PARTS_OF {
+        assert!(cases.contains(&workspace().join(file)), "{file} is no case");
+    }
+    in_parts::check_part("part lowering", &cases, part, parts, |_, path| {
+        let mut problems = Vec::new();
+        let lowered = parts_of(path, &mut problems);
+        let known = PARTS_OF.iter().find(|(f, _)| workspace().join(f) == path);
+        let least = known.map_or(0, |k| k.1);
+        if lowered < least {
+            problems.push(format!("only {lowered} of {least} parts lowered"));
+        }
+        problems
+    });
+}
+
+check_in_parts!(
+    every_example_part_lowers_to_a_model_that_reproduces_datum,
+    lowers_and_reproduces
+);
+
+/// Lowers every part `path` can configure and checks its model; returns how many there are.
+fn parts_of(path: &Path, problems: &mut Vec<String>) -> usize {
+    let mut parts = 0;
+    let rel = path.strip_prefix(workspace()).unwrap_or(path).display();
+    for f in configurable_fns(path) {
+        let input = CompileInput::Path(path);
+        let c = compile_parametric(input, Some(&f), &BTreeMap::new());
+        let Some(root) = c.root else {
+            continue;
+        };
+        if c.design.is_none() {
             continue;
         }
-        for f in configurable_fns(&path) {
-            let input = CompileInput::Path(&path);
-            let c = compile_parametric(input, Some(&f), &BTreeMap::new());
-            let Some(root) = c.root else {
-                continue;
-            };
-            if c.design.is_none() {
-                continue;
-            }
-            // datum must build the part itself (a fragment that only an assembly
-            // completes is no part).
-            {
-                let mut b = backend();
-                let design = c.design.as_ref().unwrap();
-                if datum_core::geom::lower_shape_to(design, &mut b, root).is_err() {
-                    continue;
-                }
-            }
-            let r = check_bindings(input, Some(&f), &BTreeMap::new());
-            if r.has_internal_errors() || r.function.is_none() {
+        // datum must build the part itself (a fragment that only an assembly
+        // completes is no part).
+        {
+            let mut b = backend();
+            let design = c.design.as_ref().unwrap();
+            if datum_core::geom::lower_shape_to(design, &mut b, root).is_err() {
                 continue;
             }
-            let case = format!("{rel} :: {f}");
-            let low = match lower(&c, &r, &f) {
-                Ok(l) => l,
-                Err(e) => {
-                    problems.push(format!("{case}: lowering failed: {e}"));
-                    continue;
-                }
-            };
-            parts += 1;
-            let (nf, nz, nx) = model_counts(&low.model);
-            for f in &low.model.components[0].features {
-                *kinds.entry(f.kind.construct().name()).or_default() += 1;
-            }
-            features += nf;
-            frozen += nz;
-            fixed += nx;
-            if nz == 0 {
-                parametric_parts += 1;
-            }
-            // The Fusion writer builds every lowered model.
-            {
-                use datum_param::target::{EmitOptions, ParamTarget, Scope};
-                let options = EmitOptions {
-                    scope: Scope::Component(ComponentId(0)),
-                    ..EmitOptions::default()
-                };
-                if let Err(e) =
-                    datum_param::targets::fusion::FusionTarget.emit(&low.model, &options)
-                {
-                    problems.push(format!("{case}: the Fusion writer refuses the model: {e}"));
-                }
-            }
-            // Deterministic: the same model again.
-            match lower(&c, &r, &f) {
-                Ok(again) if again.model == low.model && again.diagnostics == low.diagnostics => {}
-                Ok(_) => problems.push(format!("{case}: a second lowering differs")),
-                Err(e) => problems.push(format!("{case}: the second lowering failed: {e}")),
-            }
-            // Numbers: the default point and every moved point.
-            let default = c.record().map(|r| r.point()).unwrap_or_default();
-            match check_numbers(input, &f, &low, &default, true) {
-                Ok(n) => numbers += n,
-                Err(e) => problems.push(format!("{case}: at the default point: {e}")),
-            }
-            for (p, pt) in moved_points(&c, &r) {
-                if let Err(e) = check_numbers(input, &f, &low, &pt, false) {
-                    problems.push(format!("{case}: `{p}` moved: {e}"));
-                }
-            }
-            let follow = followed(&low.model);
-            geometry += check_geometry(input, &f, &c, &r, &low, root, &case, &mut problems);
-            let why: Vec<&str> = low
-                .diagnostics
-                .iter()
-                .filter(|d| d.code.as_deref() == Some("W0910"))
-                .map(|d| d.message.as_str())
-                .collect();
-            println!(
-                "{case}: {nf} features, {nz} frozen, {nx} fixed, follows [{}]{}",
-                follow.join(", "),
-                if why.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n    {}", why.join("\n    "))
-                }
-            );
         }
+        let r = check_bindings(input, Some(&f), &BTreeMap::new());
+        if r.has_internal_errors() || r.function.is_none() {
+            continue;
+        }
+        let case = format!("{rel} :: {f}");
+        let low = match lower(&c, &r, &f) {
+            Ok(l) => l,
+            Err(e) => {
+                problems.push(format!("{case}: lowering failed: {e}"));
+                continue;
+            }
+        };
+        parts += 1;
+        let (nf, nz, nx) = model_counts(&low.model);
+        // The Fusion writer builds every lowered model.
+        {
+            use datum_param::target::{EmitOptions, ParamTarget, Scope};
+            let options = EmitOptions {
+                scope: Scope::Component(ComponentId(0)),
+                ..EmitOptions::default()
+            };
+            if let Err(e) = datum_param::targets::fusion::FusionTarget.emit(&low.model, &options) {
+                problems.push(format!("{case}: the Fusion writer refuses the model: {e}"));
+            }
+        }
+        // Deterministic: the same model again.
+        match lower(&c, &r, &f) {
+            Ok(again) if again.model == low.model && again.diagnostics == low.diagnostics => {}
+            Ok(_) => problems.push(format!("{case}: a second lowering differs")),
+            Err(e) => problems.push(format!("{case}: the second lowering failed: {e}")),
+        }
+        // Numbers: the default point and every moved point.
+        let mut numbers = 0;
+        let default = c.record().map(|r| r.point()).unwrap_or_default();
+        match check_numbers(input, &f, &low, &default, true) {
+            Ok(n) => numbers = n,
+            Err(e) => problems.push(format!("{case}: at the default point: {e}")),
+        }
+        for (p, pt) in moved_points(&c, &r) {
+            if let Err(e) = check_numbers(input, &f, &low, &pt, false) {
+                problems.push(format!("{case}: `{p}` moved: {e}"));
+            }
+        }
+        let follow = followed(&low.model);
+        let compared = check_geometry(input, &f, &c, &r, &low, root, &case, problems);
+        let why: Vec<&str> = low
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("W0910"))
+            .map(|d| d.message.as_str())
+            .collect();
+        println!(
+            "{case}: {nf} features, {nz} frozen, {nx} fixed, {numbers} numbers checked, \
+             {compared} geometry comparisons, follows [{}]{}",
+            follow.join(", "),
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!("\n    {}", why.join("\n    "))
+            }
+        );
     }
-    println!(
-        "TOTAL: {parts} parts ({parametric_parts} fully parametric), {features} features, \
-         {frozen} frozen bodies, {fixed} fixed numbers, {numbers} numbers checked, \
-         {geometry} geometry comparisons"
-    );
-    println!("FEATURES: {kinds:?}");
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
-    if only.is_none() {
-        assert!(parts > 30, "only {parts} parts lowered");
-    }
+    parts
 }
 
 /// `rounded_rect_profile` through every consumer the lowering makes parametric — the

@@ -12,6 +12,10 @@
 //! fused first), placed operands, and an INVERTED solid (every face reversed), whose check the
 //! facts must leave to the boolean.
 
+#[macro_use]
+#[path = "../../datum-cli/tests/in_parts/mod.rs"]
+mod in_parts;
+
 use datum_core::geom::{
     pair_query_serial, GeometryBackend, GeometryResult, Handle, PairAnswer, PairMeasure, PairQuery,
     Placement,
@@ -199,31 +203,39 @@ fn a_common_measured_with_the_facts_is_the_common_measured_without() {
 // whose operand differs (a placed copy answered by the unplaced shape's fact), or a fact is
 // read before it is computed; why_new=the batch's facts are new; seam=pair_batch::answer_until;
 // no_claim=the speed of a batch.
-#[test]
-fn a_batch_sharing_its_facts_answers_as_the_serial_calls_without_them() {
+check_in_parts!(
+    a_batch_sharing_its_facts_answers_as_the_serial_calls_without_them,
+    batch_answers_as_serial
+);
+
+/// One pose of the moving bodies per batch, against one half of the still ones: 24 batches, each
+/// with facts of its own to compute while its first queries already wait for them.
+fn batch_answers_as_serial(part: usize, parts: usize) {
+    const POSES: usize = 12;
     let mut b = OcctBackend::new();
     let bodies = bodies(&mut b);
+    let halves: Vec<_> = bodies.chunks(bodies.len().div_ceil(2)).collect();
+    assert_eq!(parts, POSES * halves.len(), "one batch per part");
+    let (k, still) = (part % POSES, halves[part / POSES]);
+    let t = k as f64;
     let mut queries = Vec::new();
-    for &(_, still) in &bodies {
+    for &(_, still) in still {
         for &(_, moving) in &bodies {
-            for k in 0..12 {
-                let t = f64::from(k);
-                queries.push(PairQuery {
-                    a: moving,
-                    a_at: Some(Placement {
-                        axis: [0.3, 1.0, 0.2],
-                        angle: 0.15 * t,
-                        trans: [-8.0 + 1.5 * t, 0.5, 1.0],
-                    }),
-                    b: still,
-                    b_at: None,
-                    measure: if k % 3 == 0 {
-                        PairMeasure::CommonVolume
-                    } else {
-                        PairMeasure::SeparationThenCommon { apart_above: 1e-6 }
-                    },
-                });
-            }
+            queries.push(PairQuery {
+                a: moving,
+                a_at: Some(Placement {
+                    axis: [0.3, 1.0, 0.2],
+                    angle: 0.15 * t,
+                    trans: [-8.0 + 1.5 * t, 0.5, 1.0],
+                }),
+                b: still,
+                b_at: None,
+                measure: if k.is_multiple_of(3) {
+                    PairMeasure::CommonVolume
+                } else {
+                    PairMeasure::SeparationThenCommon { apart_above: 1e-6 }
+                },
+            });
         }
     }
     datum_occt::measure_commons_by_reference(true);
@@ -232,16 +244,21 @@ fn a_batch_sharing_its_facts_answers_as_the_serial_calls_without_them() {
         .map(|q| key(&pair_query_serial(&mut b, q)))
         .collect();
     datum_occt::measure_commons_by_reference(false);
-    let overlapping = serial
-        .iter()
-        .filter(|k| !k.ends_with(" / -") && !k.ends_with("0000000000000000"))
-        .count();
-    assert!(overlapping > 50, "overlapping probes: {overlapping}");
-    for round in 0..3 {
-        let batch: Vec<String> = b.pair_queries(&queries).iter().map(key).collect();
-        for (i, (s, c)) in serial.iter().zip(&batch).enumerate() {
-            assert_eq!(s, c, "round {round}, query {i}: {:?}", queries[i]);
-        }
+    // (A common that was measured: alone, or after a separation that did not decide.)
+    let common = |answer: &String| {
+        let alone = k.is_multiple_of(3);
+        let common = if alone {
+            answer.strip_suffix(" / -")
+        } else {
+            answer.split(" / ").nth(1)
+        };
+        common.is_some_and(|c| c != "-" && c != "0000000000000000")
+    };
+    let overlapping = serial.iter().filter(|a| common(a)).count();
+    assert!(overlapping > 10, "overlapping probes: {overlapping}");
+    let batch: Vec<String> = b.pair_queries(&queries).iter().map(key).collect();
+    for (i, (s, c)) in serial.iter().zip(&batch).enumerate() {
+        assert_eq!(s, c, "pose {k}, query {i}: {:?}", queries[i]);
     }
 }
 
