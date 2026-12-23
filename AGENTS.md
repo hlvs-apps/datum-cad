@@ -558,6 +558,13 @@ picks a free display, `-terminate` ends it with the process, `-nolisten tcp`, a 
 another executable). No `xvfb-run` wrapper. Without Xvfb those renders are `E0471`, which
 names the install.
 
+Two threads that write to the same thing INSIDE the kernel show only in a kernel that was
+built with ThreadSanitizer: build OCCT 7.9 with `-fsanitize=thread`, point
+`DATUM_OCCT_PREFIX` / `DATUM_OCCT_LIBDIR` at it, build with `CXXFLAGS=-fsanitize=thread` and
+`RUSTFLAGS="-C link-arg=-ltsan -C link-arg=-fuse-ld=bfd"` into a target folder of its own, and run
+with `LD_PRELOAD=libtsan.so.2 setarch -R`. The Rust code is not instrumented, so a report counts only
+where both sides are kernel frames.
+
 `datum-cli` contains the browser viewer, compiled by its build script, so it needs Rust's
 wasm target: `rustup target add wasm32-unknown-unknown` (the build says so when it is
 missing). A clean build takes longer because of it; later builds compile the viewer again
@@ -573,6 +580,8 @@ Everything builds and tests **natively** — no container:
   headers in `/usr/include/opencascade` and the libraries in the multiarch dir
   (`/usr/lib/x86_64-linux-gnu`) on its own.
 - **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
+  A boolean of two cones that are parallel along one line can still run for ever there
+  (`datum-occt/src/cone_crossing.cpp`).
 - **Anything else**: `DATUM_OCCT_PREFIX=<prefix>` (holds `include/opencascade`;
   `OPENCASCADE_ROOT` works too) and, when the libraries are not in `<prefix>/lib`,
   `<prefix>/lib/<multiarch>` or `<prefix>/lib64`, `DATUM_OCCT_LIBDIR=<dir>`. A lib

@@ -3896,6 +3896,7 @@ fn a_small_hole_in_a_one_metre_block_is_cut() {
 }
 
 // Value: protects=the program itself cuts two cones that are parallel along one line, with the volume of the same solid whose cones begin at another angle; fails_when=the constructor of `cone_crossing.cpp` is linked into the kernel's tests but not into `datum`; why_new=`datum build` of this design never came back; seam=none; no_claim=none
+#[cfg(not(target_os = "macos"))] // see `cone_crossing.cpp`
 #[test]
 fn a_cut_of_two_turned_cones_comes_back() {
     let volume = |a: &str, b: &str| {

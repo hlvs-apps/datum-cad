@@ -3,6 +3,9 @@
 //! Two cones that are parallel along one line cross in curves that OCCT cuts there, and rounding
 //! left a piece between two angles a last digit apart. The answer they are held against is that of
 //! the same cones begun at another angle, which moves the cut to where rounding does no harm.
+//!
+//! Not on macOS: a library there cannot be given another function this way.
+#![cfg(not(target_os = "macos"))]
 
 use std::sync::mpsc;
 use std::time::Duration;
