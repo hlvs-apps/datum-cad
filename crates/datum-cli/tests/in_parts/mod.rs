@@ -26,10 +26,7 @@ pub fn examples() -> Vec<PathBuf> {
                     out.push(p.clone());
                 }
                 walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "datum")
-                && name != "main.datum"
-                && !name.starts_with("_p5p3_probe_")
-            {
+            } else if p.extension().is_some_and(|x| x == "datum") && name != "main.datum" {
                 out.push(p);
             }
         }

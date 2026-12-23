@@ -39,29 +39,28 @@ jobs:
       build_cache: ${{ steps.build_cache.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v7
-      - &inputs
-        name: Hash of all files but the unread ones
-        id: inputs
-        run: echo "hash=$(git ls-files -s -- . $(printf ':!%s ' $UNREAD) | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Find a green run of this workflow that tested the same files
+      - name: Find a green run of this workflow on the same files
         id: find
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUTS: ${{ steps.inputs.outputs.hash }}
+        # Which commit a run was for is GitHub's word, not the run's; the same files hold the same
+        # workflow. The run's record then says that it tested that commit as it is: a pull request
+        # behind its base is tested merged with it.
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-tree&per_page=20" --jq '.artifacts[]
-            | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)
-            | .workflow_run.id' > runs.txt
-          for run in $(cat runs.txt); do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.path) \(.status) \(.conclusion)"')
-            [ "$state" = ".github/workflows/ci.yml completed success" ] || continue
-            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name tested-tree --dir "record-$run"
-            [ "$(jq -r .inputs "record-$run/tree.json")" = "$INPUTS" ] || continue
+          files() { git ls-tree -r "$1" | awk -F'\t' -v unread="$UNREAD" 'BEGIN { split(unread, u, " "); for (i in u) skip[u[i]] } !($2 in skip)' | sha256sum; }
+          wanted=$(files HEAD)
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&per_page=10" --jq '.workflow_runs[]
+            | select(.head_repository.id == .repository.id) | "\(.id) \(.head_sha)"' > runs.txt
+          while read -r run sha; do
+            git fetch -q --depth=1 origin "$sha" || continue
+            [ "$(files "$sha")" = "$wanted" ] || continue
+            gh run download "$run" --name tested-tree --dir "record-$run" || continue
+            [ "$(jq -r .tree "record-$run/tree.json")" = "$(git rev-parse "$sha^{tree}")" ] || continue
             echo "run=$run" >> "$GITHUB_OUTPUT"
             echo "Run $run tested these files: https://github.com/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
             break
-          done
+          done < runs.txt
       # Pull requests read main's caches only, so a job whose cache is missing there still runs.
       - name: Look for main's cache of the lint job
         id: lint_cache
@@ -133,6 +132,9 @@ jobs:
           restore-keys: lint-
       - name: Format
         run: cargo fmt --all --check
+      - name: The shard runner's own tests
+        if: ${{ !cancelled() }}
+        run: python3 -B .github/scripts/test_shard_tests.py
       - name: Clippy, browser viewer
         if: ${{ !cancelled() }}
         run: cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
@@ -271,21 +273,18 @@ jobs:
           else
             [ "$results" = "success success success" ]
           fi
-      # /gstack-ship takes this run for a local one of the same files (.gstack/pregate.json), and
-      # `proven` for a run on main. A run that skipped a gate records nothing.
+      # /gstack-ship takes this run for a local one of the same files (.gstack/pregate.json). A run
+      # that skipped a gate records nothing.
       - uses: actions/checkout@v7
-      - *inputs
       - name: Record what was tested
         if: ${{ !env.PROVEN_BY }}
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          INPUTS: ${{ steps.inputs.outputs.hash }}
         run: |
           git ls-files 'crates/*/tests/*.rs' 'crates/*/src/*.rs' | jq -R . | jq -s \
             --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
             --arg event "$GITHUB_EVENT_NAME" --arg sha "$GITHUB_SHA" --arg head "$HEAD_SHA" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
-            --arg inputs "$INPUTS" \
-            '{run_id: $run, run_attempt: $attempt, event: $event, sha: $sha, head_sha: $head, tree: $tree, inputs: $inputs, files: .}' > tree.json
+            '{run_id: $run, run_attempt: $attempt, event: $event, sha: $sha, head_sha: $head, tree: $tree, files: .}' > tree.json
           jq 'del(.files)' tree.json
       - uses: actions/upload-artifact@v7
         if: ${{ !env.PROVEN_BY }}

@@ -852,7 +852,8 @@ time, and finding none leaves the verdict as it was. `DATUM_INSERTION_EXHAUSTIVE
 / `yes`) runs the original exhaustive search instead (`OrderSearch::Exhaustive`). The
 only allowed difference: an unmeasurable sample on provably separated geometry is a
 proven clear sample (the collision prefilter's rule). `datum-cli/tests/cli_every_design.rs`
-compares both modes' `datum assembly` output and exit code on every example, the W5
+compares both modes' `datum assembly` output and exit code on every example (but `path_rail_drive`,
+too long for it: two short path rails with the same joints stand in), the W5
 goldens, the link chain/stair fixtures and the glue frame/corner/shim fixtures (every operand and
 declaration order; `crates/datum-occt/tests/fixtures/glue_*.datum`); `cli_insertion_search.rs`
 checks those orders agree, and bounds a 64-link assembly at 60 s. The

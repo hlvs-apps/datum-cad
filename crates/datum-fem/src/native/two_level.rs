@@ -480,6 +480,41 @@ mod tests {
 
     /// The graph Laplacian has positive diagonal and three rigid translation
     /// modes. Its nullspace must be detected even when the load is zero.
+    // Value: protects=a system whose factor is over the budget is solved iteratively, and both ways give the solution of the system as it was asked; fails_when=the fallback gets the reordered system or a lost right side, or either way puts an unknown in another's place; why_new=the direct solve reorders the condensed system before it factors it; seam=none; no_claim=when a real part goes over the budget
+    #[test]
+    fn a_factor_over_the_budget_is_solved_iteratively_to_the_same_solution() {
+        let mesh = tet();
+        // The first corner is held; the unknowns come in an order of their own.
+        let eq: Vec<usize> = (0..27).map(|i| 3 + (i * 10) % 27).collect();
+        let entry = |i: usize, j: usize| match (eq[i], eq[j]) {
+            (a, b) if a == b => 20.0 + 0.5 * a as f64,
+            (a, b) => -0.1 * (1 + a * b % 5) as f64,
+        };
+        let matrix = || Csr {
+            n: 27,
+            ptr: (0..=27).map(|i| 27 * i).collect(),
+            idx: (0..27).flat_map(|_| 0..27).collect(),
+            val: (0..27 * 27).map(|e| entry(e / 27, e % 27)).collect(),
+        };
+        let rhs: Vec<f64> = (0..27).map(|i| 1.0 + eq[i] as f64).collect();
+        // The whole system fills 378 entries, the coarse one 171.
+        let small = 200;
+        for budget in [100_000, small] {
+            let mut x = rhs.clone();
+            let kind = datum_cudss::SolveKind::Single;
+            super::super::solve_spd(matrix(), &mut x, budget, kind, &mesh, &eq).expect("solved");
+            for (i, want) in rhs.iter().enumerate() {
+                let got: f64 = (0..27).map(|j| entry(i, j) * x[j]).sum();
+                assert!((got - want).abs() < 1e-6, "budget {budget}, row {i}: {got}");
+            }
+        }
+        let upper = UpperColumns::from_symmetric(&matrix());
+        assert!(
+            Factor::new(&upper, small).is_err(),
+            "the second budget is too small"
+        );
+    }
+
     #[test]
     fn an_unrestrained_body_with_zero_load_is_singular() {
         let mesh = tet();

@@ -327,6 +327,33 @@ fn a_probe_the_kernel_cannot_measure_is_decided_by_the_meshes() {
     }
 }
 
+// Value: protects=each joint of a chain gets its OWN verdict when another one is broken; fails_when=the overlaps of all joints, measured in one batch, are handed out to the wrong joint, or equal joints share the broken one's proof; why_new=the kernel proofs of all distinct joints now run as one batch; seam=none; no_claim=a mover's mesh turned about its ball's axis (a ball looks the same)
+#[test]
+fn a_broken_joint_of_a_chain_fails_alone() {
+    // Half of the front socket of the third link is cut away: joint 2 (a2 to b3).
+    let src = include_str!("../../../examples/stand_in_chain.datum");
+    let whole = "let (a2, a2r, a2f) = cup_link(j, pitch);";
+    assert!(src.contains(whole));
+    let src = src.replace(
+        whole,
+        "let (a2w, a2r, a2f) = cup_link(j, pitch);
+    let a2 = cut(a2w, move(box(20mm, 30mm, 60mm), pitch, -15mm, 4mm));",
+    );
+    let r = report(&design(&src));
+    assert_eq!(r.rows.len(), 8);
+    for (k, row) in r.rows.iter().enumerate() {
+        let kernel = &row.kernel;
+        let found = (kernel.intact.code, kernel.cross_check.code);
+        if k == 2 {
+            assert_eq!(found, ("E0736", "E0735"), "joint {k}: {kernel:#?}");
+        } else {
+            for line in [&kernel.intact, &kernel.attached, &kernel.cross_check] {
+                assert_eq!(line.status, Status::Pass, "joint {k}: {kernel:#?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_socket_trimmed_to_thin_fingers_is_not_intact() {
     // Review 1 variant: trimming the socket to |y| > 6 mm thins half the fingers — the

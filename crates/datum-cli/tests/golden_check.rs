@@ -159,7 +159,7 @@ fn example_cases(root: &Path) -> Vec<Case> {
                     arg: rel(root, &p),
                 });
                 walk(root, base, &p, out);
-            } else if is_datum_file(&p) && !is_test_scratch(&p) {
+            } else if is_datum_file(&p) {
                 out.push(Case {
                     name: name(),
                     arg: rel(root, &p),
@@ -171,14 +171,6 @@ fn example_cases(root: &Path) -> Vec<Case> {
     let mut out = Vec::new();
     walk(root, &base, &base, &mut out);
     out
-}
-
-/// A temp probe another test binary (`datum-core`'s integration tests) writes into
-/// `examples/` for a moment — never a shipped example.
-fn is_test_scratch(p: &Path) -> bool {
-    p.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with("_p5p3_probe_"))
 }
 
 /// Every fixture of `group`: each top-level `.datum` file and each top-level directory

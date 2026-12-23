@@ -61,10 +61,11 @@ fn compile_example(name: &str) -> CompileResult {
 
 /// Compile a SOURCE STRING that needs to live INSIDE the repo (e.g. it `import_geometry`s
 /// a committed `examples/vendor/*.step` fixture, which the E0389 sandbox requires to be
-/// under the project root). Writes the source to a uniquely-named temp `.datum` file in
-/// `examples/`, compiles it through the module-aware pipeline, then removes the temp file.
+/// under the project root: the parent of the file's directory). Writes the source to a
+/// uniquely-named temp `.datum` file in `crates/`, where no test lists designs, compiles it
+/// through the module-aware pipeline, then removes the temp file.
 fn compile_source_in_repo(src: &str) -> CompileResult {
-    let dir = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    let dir = format!("{}/..", env!("CARGO_MANIFEST_DIR"));
     let name = format!(
         "_p5p3_probe_{}_{}.datum",
         std::process::id(),

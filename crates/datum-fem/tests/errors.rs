@@ -159,6 +159,22 @@ fn element_cap_counted_on_the_mesh() {
     }
 }
 
+// Value: protects=a refined mesh that cannot be made is an error of the analysis, though the base level solved; fails_when=the error of the mesh made during the base solve is dropped or a result is reported from the base level alone; why_new=the refined mesh is made beside the base solve; seam=none; no_claim=which of two errors is reported (a_failing_base_level_stops_the_refined_mesh)
+#[test]
+fn a_refined_mesh_over_the_element_cap_is_an_error() {
+    let mut s = Settings::with_mesh_size(5.0);
+    let whole = analyze(&bar(), &good_case(), &s).expect("both levels under the default cap");
+    let (base, refined) = (whole.coarse.elements, whole.refined.elements);
+    assert!(refined > base + 1, "{base} and {refined} elements");
+    s.limits.element_cap = refined as u64 - 1;
+    match analyze(&bar(), &good_case(), &s).unwrap_err() {
+        FemError::ElementCapExceeded { count, cap, .. } => {
+            assert!(count > cap && cap == refined as u64 - 1, "{count} of {cap}")
+        }
+        other => panic!("expected a cap error, got {other:?}"),
+    }
+}
+
 #[test]
 fn empty_force_selection() {
     let case = LoadCase::new("t").fix("root", plane_x(0.0)).force(

@@ -669,6 +669,19 @@ fn a_split_part_is_compared_with_its_one_piece_part_contact_and_tied() {
     ] {
         assert!(stdout.contains(want), "missing `{want}`:\n{all}");
     }
+    // The limit it is held against is three times the one-piece part's deflection, the smaller
+    // one of its two mesh levels.
+    let limit: f64 = stdout
+        .lines()
+        .find(|l| l.starts_with("PASS: max_deflection(joint, bend) <= 3 * max_deflection"))
+        .and_then(|l| l.split("satisfies required <= ").nth(1))
+        .and_then(|l| l.split(|c: char| c.is_whitespace() || c == 'm').next())
+        .and_then(|l| l.parse().ok())
+        .unwrap_or_else(|| panic!("no limit:\n{all}"));
+    assert!(
+        (0.95..=1.0).contains(&(limit / (3.0 * one))),
+        "limit {limit}, one piece {one}\n{all}"
+    );
     let gap = number_after(&stdout, "note: joint / bend: joint gap ");
     assert!(gap > 0.0, "the bent strips open a gap\n{all}");
     // The one-piece part's sharp step corner and clamp edge do not leave it NOT CONVERGED.

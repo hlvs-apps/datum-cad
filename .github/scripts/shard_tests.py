@@ -215,6 +215,9 @@ def run(index, count):
     times = json.loads(TIMES.read_text()) if TIMES.exists() else {}
     shards = assign(split(manifest, times), count)
     total = sum(len(binary["tests"]) for binary in manifest)
+    if sorted((*j.key[:2], t) for s in shards for j in s for t in j.tests) != sorted(
+            (b["name"], b["exe"], t) for b in manifest for t in b["tests"]):
+        sys.exit("the shards do not hold every test exactly once")
     print(f"suite: {total} tests; expected minutes per shard, with every core busy: "
           f"{[round(max(sum(j.load for j in s) / CORES, max((j.wall for j in s), default=0)) / 60, 1) for s in shards]}")
     model = re.search(r"^model name\s*: (.+)$", Path("/proc/cpuinfo").read_text(), re.M)

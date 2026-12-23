@@ -208,34 +208,37 @@ check_in_parts!(
     batch_answers_as_serial
 );
 
-/// One pose of the moving bodies per batch, against one half of the still ones: a batch per
-/// part, each with facts of its own to compute while its first queries already wait for them.
+/// The moving bodies at two poses each (a placed copy never answered by the other's facts)
+/// against a quarter of the still ones: a batch per part, each with facts of its own to compute
+/// while its first queries already wait for them.
 fn batch_answers_as_serial(part: usize, parts: usize) {
-    const POSES: usize = 24;
+    const PAIRS: usize = 12;
     let mut b = OcctBackend::new();
     let bodies = bodies(&mut b);
-    let halves: Vec<_> = bodies.chunks(bodies.len().div_ceil(2)).collect();
-    assert_eq!(parts, POSES * halves.len(), "one batch per part");
-    let (k, still) = (part % POSES, halves[part / POSES]);
-    let t = 0.5 * k as f64;
+    let quarters: Vec<_> = bodies.chunks(bodies.len().div_ceil(4)).collect();
+    assert_eq!(parts, PAIRS * quarters.len(), "one batch per part");
+    let (k, still) = (part % PAIRS, quarters[part / PAIRS]);
     let mut queries = Vec::new();
     for &(_, still) in still {
         for &(_, moving) in &bodies {
-            queries.push(PairQuery {
-                a: moving,
-                a_at: Some(Placement {
-                    axis: [0.3, 1.0, 0.2],
-                    angle: 0.15 * t,
-                    trans: [-8.0 + 1.5 * t, 0.5, 1.0],
-                }),
-                b: still,
-                b_at: None,
-                measure: if k.is_multiple_of(3) {
-                    PairMeasure::CommonVolume
-                } else {
-                    PairMeasure::SeparationThenCommon { apart_above: 1e-6 }
-                },
-            });
+            for pose in [k, k + PAIRS] {
+                let t = 0.5 * pose as f64;
+                queries.push(PairQuery {
+                    a: moving,
+                    a_at: Some(Placement {
+                        axis: [0.3, 1.0, 0.2],
+                        angle: 0.15 * t,
+                        trans: [-8.0 + 1.5 * t, 0.5, 1.0],
+                    }),
+                    b: still,
+                    b_at: None,
+                    measure: if k.is_multiple_of(3) {
+                        PairMeasure::CommonVolume
+                    } else {
+                        PairMeasure::SeparationThenCommon { apart_above: 1e-6 }
+                    },
+                });
+            }
         }
     }
     datum_occt::measure_commons_by_reference(true);

@@ -2301,8 +2301,17 @@ fn judge_inner(
     let bbox_b_in_a = mb.bb.moved(&rel);
     let bbox_a_in_b = ma.bb.moved(&inv);
     let mut deep: Vec<Deep> = Vec::new();
-    // Whole components inside the other mesh (no surface contact at all for them).
+    // Whole components inside the other mesh (no surface contact at all for them), and the
+    // most of what one of them PROVABLY shares with it.
+    let mut contained = false;
     let mut contained_volume = 0.0_f64;
+    // What a shell encloses is not all material: the voids of either body may lie in it.
+    // (All of them are taken off, wherever they are: too much never proves too much.)
+    let band = ma.deviation + mb.deviation;
+    let voids: f64 = (ma.comps.iter().chain(&mb.comps))
+        .filter(|c| c.volume < 0.0)
+        .map(|c| c.volume.abs() + c.area * band)
+        .sum();
     let mut unknown = false;
     let (xs, cofaces) = if d > 0.0 {
         (Vec::new(), Vec::new())
@@ -2356,9 +2365,9 @@ fn judge_inner(
                             if !crossed.contains(&(ci as u32)) && comp.volume > 0.0 {
                                 // No surface of this outer shell crosses the other: all of
                                 // it lies inside.
-                                contained_volume = contained_volume.max(
-                                    comp.volume.abs() - comp.area * (ma.deviation + mb.deviation),
-                                );
+                                contained = true;
+                                contained_volume =
+                                    contained_volume.max(comp.volume - comp.area * band - voids);
                             }
                             break;
                         }
@@ -2384,7 +2393,6 @@ fn judge_inner(
             // proves them apart at all: two nearly tangent cylinders have disjoint
             // inscribed meshes while their real surfaces overlap, by a volume that grows
             // with their length. A closer pair is the kernel's.
-            let band = ma.deviation + mb.deviation;
             if d <= band {
                 unsure_note(|| {
                     format!("meshes apart by {d:.5}, within the deviation band {band:.5}")
@@ -2532,7 +2540,9 @@ fn judge_inner(
         allowance,
         contained_volume,
     );
-    if v != Verdict::Unsure || !cofaces.is_empty() || contained_volume > 0.0 || ask == Ask::Proof {
+    // (The overlap's region below is sought from the crossings: a component that lies wholly
+    // inside is the kernel's.)
+    if v != Verdict::Unsure || !cofaces.is_empty() || contained || ask == Ask::Proof {
         return Done(v);
     }
     // No proof either way. The overlap's region (when it can be bounded) passes the pose
@@ -3433,6 +3443,48 @@ mod tests {
             }
         }
         assert!(proven > 20, "{proven}");
+    }
+
+    /// The mesh of the boxes `solid`, with the cavities `voids`.
+    fn boxes(solid: &[(V, V)], voids: &[(V, V)]) -> MeshInstance {
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        for (k, &(lo, hi)) in solid.iter().chain(voids).enumerate() {
+            let (p, t) = box_raw(lo, hi);
+            let n = pos.len() as u32;
+            pos.extend(p);
+            tris.extend(t.iter().map(|&[a, b, c]| {
+                if k < solid.len() {
+                    [n + a, n + b, n + c]
+                } else {
+                    [n + a, n + c, n + b]
+                }
+            }));
+        }
+        inst(CollisionMesh::new(&pos, &tris, 0.0).expect("boxes"))
+    }
+
+    // Value: protects=a part that lies wholly inside another shares only its MATERIAL with it, less the other's cavities; fails_when=the volume a shell encloses is taken for material (a joint probe passes on a hollow part, or on a cavity in the part around it); why_new=proves_overlap makes the contained volume a PASS; seam=none; no_claim=how much of an overlap with cavities is still proven
+    #[test]
+    fn a_contained_part_shares_its_material_not_what_its_shell_encloses() {
+        let block = boxes(&[([0.0; 3], [30.0; 3])], &[]);
+        let hollow = |size: V, wall: f64| {
+            let (lo, hi) = ([4.0; 3], add([4.0; 3], size));
+            let w = [wall; 3];
+            boxes(&[(lo, hi)], &[(add(lo, w), sub(hi, w))])
+        };
+        let both = |a: &MeshInstance, b: &MeshInstance| {
+            let proven = proves_overlap(a, b, 1.0);
+            assert_eq!(proves_overlap(b, a, 1.0), proven);
+            proven
+        };
+        // 0.46 mm³ of material in a shell round 2 mm³; 488 mm³ in one round 1000.
+        assert!(!both(&hollow([1.0, 1.0, 2.0], 0.05), &block));
+        assert!(both(&hollow([10.0; 3], 1.0), &block));
+        // A cube of 1.73 mm³ round a cavity of 1.33 mm³ of the block it lies in.
+        let cube = boxes(&[([4.0; 3], [5.2; 3])], &[]);
+        let cavity = boxes(&[([0.0; 3], [30.0; 3])], &[([4.05; 3], [5.15; 3])]);
+        assert!(both(&cube, &block));
+        assert!(!both(&cube, &cavity));
     }
 
     // Value: protects=a mesh proves a body clear of a swept envelope only when the REAL body keeps the margin from it; fails_when=clear_of_region forgets the mesh's deviation or the margin, ignores the mesh's pose, reads a region wholly inside the solid as clear (no surface near it), or an undefined distance as far; why_new=clear_of_region is new; seam=none; no_claim=the lower bounds of the envelopes themselves (joint.rs)

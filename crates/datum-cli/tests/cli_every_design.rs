@@ -242,7 +242,7 @@ fn compare(design: &Path, dir: &Path, spread: bool) -> Vec<String> {
         let cache = dir.join("default");
         let default = datum("assembly", design, Some(&cache), &[LANES]);
         let gate = gate_verdict(&cache);
-        let mut out = the_cache_replays(design, dir, &cache, &default, gate.as_ref());
+        let mut out = the_cache_replays(design, &cache, &default);
         let spreads = [
             ("two lanes", ("DATUM_ASSEMBLY_LANES", "2")),
             ("one lane", ("DATUM_ASSEMBLY_LANES", "1")),
@@ -278,13 +278,7 @@ fn cache_with(dir: PathBuf, gate: Option<&(PathBuf, Vec<u8>)>) -> PathBuf {
 
 /// A second `datum assembly` on `cache`, which the run `default` filled, and `datum verify` on it
 /// report what the runs that measure report, from the stored reports.
-fn the_cache_replays(
-    design: &Path,
-    dir: &Path,
-    cache: &Path,
-    default: &Run,
-    gate: Option<&(PathBuf, Vec<u8>)>,
-) -> Vec<String> {
+fn the_cache_replays(design: &Path, cache: &Path, default: &Run) -> Vec<String> {
     let replay = datum("assembly", design, Some(cache), &[]);
     let mut out = replay.differences("the replay", default);
     let stored = default.units("stored");
@@ -303,9 +297,8 @@ fn the_cache_replays(
     if !replay.units("stored").is_empty() {
         out.push(format!("the replay stored {:?}", replay.units("stored")));
     }
-    // The spring checks measured by `datum verify` itself.
-    let own = gate.map(|_| cache_with(dir.join("verify"), gate));
-    let measured = datum("verify", design, own.as_deref(), &[]);
+    // Everything measured by `datum verify` itself.
+    let measured = datum("verify", design, None, &[]);
     for how in ["a verify after the assembly", "a second verify"] {
         let verify = datum("verify", design, Some(cache), &[]);
         out.extend(verify.differences(how, &measured));
