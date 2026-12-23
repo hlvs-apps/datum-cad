@@ -326,6 +326,8 @@
  "datum-fem/cache local_refinement_resolves_a_small_patch_the_base_mesh_misses": 9,
  "datum-fem/zones sparse_infill_box_beam_matches_thin_wall_theory": 13,
  "datum-occt/assembly tangent_gear_pair_does_not_collide_against_built_geometry": 10,
+ "datum-occt/assembly_located bolts_on_and_beside_a_rides_chain": 65,
+ "datum-occt/assembly_located both_searches_agree_on_the_hardware": 32,
  "datum-occt/boolean_consistency a_post_beside_a_swept_track_overlaps_only_by_its_pegs": 11,
  "datum-occt/boolean_operands a_fuse_of_a_bar_and_a_twisted_loft_keeps_both_over_every_overlap": 6,
  "datum-occt/boolean_operands a_large_group_weighs_the_sum_of_its_parts": 17,
