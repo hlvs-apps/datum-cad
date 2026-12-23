@@ -427,16 +427,15 @@ fn a_track_over_its_carriage() {
     goes_through_nothing(&design);
 }
 
-/// The measurement must be able to fail: the same steps with one way bent.
+/// The measurement must be able to fail: the steps of `a_screw_round_a_corner` with one way bent.
 #[test]
 fn a_way_that_was_not_checked_is_noticed() {
     let shown = shown(&fixture("mounting/under_the_roof.datum")).unwrap();
     let good = shown.mounted().next().unwrap();
-    assert_eq!(collisions(&shown, good, 2), Vec::<String>::new());
     let broken = |change: &dyn Fn(&mut Track)| {
         let mut m = good.clone();
         change(&mut m.steps[1].tracks[0]);
-        collisions(&shown, &m, 2)
+        collisions(&shown, &m, 1)
     };
     // Straight up through the roof, without the corner.
     let straight = broken(&|t| {
