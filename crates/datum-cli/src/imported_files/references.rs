@@ -36,16 +36,16 @@ impl References {
         let mut record = Vec::new();
         while let Some(token) = tokens.next()? {
             match token {
-                Token::Mark(b';') => {
+                Lexeme::Mark(b';') => {
                     records.add(&record);
                     record.clear();
                 }
                 // `END-ISO-10303-21;`: the kernel skips what comes after it.
-                Token::Word(Word::End) if record.is_empty() => break,
+                Lexeme::Word(Word::End) if record.is_empty() => break,
                 token if record.len() < 3 || is_of_interest(&record) && record.len() <= LONGEST => {
                     record.push(token);
                 }
-                Token::Word(word) if word.refers() => records.unusual(),
+                Lexeme::Word(word) if word.refers() => records.unusual(),
                 _ => {}
             }
         }
@@ -93,7 +93,7 @@ impl Word {
 type Text = Option<Vec<u8>>;
 
 #[derive(Clone, Debug, PartialEq)]
-enum Token {
+enum Lexeme {
     /// `#12`; `None`: a number the kernel has no room for.
     Id(Option<i32>),
     Word(Word),
@@ -119,30 +119,30 @@ impl<R: BufRead> Tokens<R> {
         Ok(byte)
     }
 
-    fn next(&mut self) -> io::Result<Option<Token>> {
+    fn next(&mut self) -> io::Result<Option<Lexeme>> {
         while let Some(byte) = self.byte()? {
             return Ok(Some(match byte {
                 b' ' | b'\t' | b'\r' | b'\n' | 0 => continue,
                 b'/' => {
                     self.again = self.byte()?;
                     if self.again != Some(b'*') {
-                        return Ok(Some(Token::Mark(byte)));
+                        return Ok(Some(Lexeme::Mark(byte)));
                     }
                     self.again = None;
                     self.comment()?;
                     continue;
                 }
                 b'\'' => match self.text()? {
-                    Some(text) => Token::Text(text),
+                    Some(text) => Lexeme::Text(text),
                     None => return Ok(None),
                 },
                 b'#' => {
                     let digits = self.run(Vec::new(), |b| b.is_ascii_digit())?;
                     let digits = std::str::from_utf8(&digits).ok();
-                    Token::Id(digits.and_then(|d| d.parse().ok()))
+                    Lexeme::Id(digits.and_then(|d| d.parse().ok()))
                 }
-                b if is_word(b) => Token::Word(Word::of(&self.run(vec![b], is_word)?)),
-                mark => Token::Mark(mark),
+                b if is_word(b) => Lexeme::Word(Word::of(&self.run(vec![b], is_word)?)),
+                mark => Lexeme::Mark(mark),
             }));
         }
         Ok(None)
@@ -209,8 +209,8 @@ fn is_word(byte: u8) -> bool {
 }
 
 /// `#12 = DOCUMENT_FILE …`
-fn is_of_interest(record: &[Token]) -> bool {
-    matches!(record, [Token::Id(_), Token::Mark(b'='), Token::Word(word), ..]
+fn is_of_interest(record: &[Lexeme]) -> bool {
+    matches!(record, [Lexeme::Id(_), Lexeme::Mark(b'='), Lexeme::Word(word), ..]
         if word.refers() || *word == Word::Document)
 }
 
@@ -248,10 +248,10 @@ impl Records {
     }
 
     /// The tokens up to a `;`.
-    fn add(&mut self, record: &[Token]) {
-        let refers = |t: &Token| matches!(t, Token::Word(word) if word.refers());
+    fn add(&mut self, record: &[Lexeme]) {
+        let refers = |t: &Lexeme| matches!(t, Lexeme::Word(word) if word.refers());
         let added = match record {
-            [Token::Id(Some(id)), Token::Mark(b'='), Token::Word(word), inside @ ..]
+            [Lexeme::Id(Some(id)), Lexeme::Mark(b'='), Lexeme::Word(word), inside @ ..]
                 if is_of_interest(record) && !inside.iter().any(refers) =>
             {
                 self.add_entity(*id, *word, inside)
@@ -263,7 +263,7 @@ impl Records {
         }
     }
 
-    fn add_entity(&mut self, id: i32, word: Word, inside: &[Token]) -> Option<()> {
+    fn add_entity(&mut self, id: i32, word: Word, inside: &[Lexeme]) -> Option<()> {
         let parameters = parameters(inside)?;
         let parameter = |i: usize| parameters.get(i).copied().unwrap_or_default();
         match word {
@@ -332,41 +332,41 @@ impl Records {
 }
 
 /// What stands between the commas of `(…)`.
-fn parameters(inside: &[Token]) -> Option<Vec<&[Token]>> {
-    let [Token::Mark(b'('), inside @ .., Token::Mark(b')')] = inside else {
+fn parameters(inside: &[Lexeme]) -> Option<Vec<&[Lexeme]>> {
+    let [Lexeme::Mark(b'('), inside @ .., Lexeme::Mark(b')')] = inside else {
         return None;
     };
     let mut depth = 0;
     let mut closed_early = false;
     let parameters = inside.split(|token| {
         match token {
-            Token::Mark(b'(') => depth += 1,
-            Token::Mark(b')') => depth -= 1,
+            Lexeme::Mark(b'(') => depth += 1,
+            Lexeme::Mark(b')') => depth -= 1,
             _ => {}
         }
         closed_early |= depth < 0;
-        depth == 0 && *token == Token::Mark(b',')
+        depth == 0 && *token == Lexeme::Mark(b',')
     });
     let parameters = parameters.collect();
     (depth == 0 && !closed_early).then_some(parameters)
 }
 
 /// The strings in it, none for a `$`: the kernel then has no name either.
-fn texts(tokens: &[Token]) -> Vec<Text> {
-    let text = |token: &Token| match token {
-        Token::Text(text) => Some(text.clone()),
+fn texts(tokens: &[Lexeme]) -> Vec<Text> {
+    let text = |token: &Lexeme| match token {
+        Lexeme::Text(text) => Some(text.clone()),
         _ => None,
     };
     tokens.iter().filter_map(text).collect()
 }
 
 /// The numbers of a reference or of a list of them; `None` when there is anything else in it.
-fn ids(tokens: &[Token]) -> Option<Vec<i32>> {
+fn ids(tokens: &[Lexeme]) -> Option<Vec<i32>> {
     let mut ids = Vec::new();
     for token in tokens {
         match token {
-            Token::Id(id) => ids.push((*id)?),
-            Token::Mark(b'(' | b')' | b',' | b'$') => {}
+            Lexeme::Id(id) => ids.push((*id)?),
+            Lexeme::Mark(b'(' | b')' | b',' | b'$') => {}
             _ => return None,
         }
     }
