@@ -523,6 +523,18 @@ fn a_search_without_an_answer_says_why() {
     }
 }
 
+/// `datum configure` has no such option.
+#[test]
+fn without_an_agent_nobody_is_told_of_the_option_for_more_time() {
+    let mut server = FakeServer::with(machine(12));
+    server.agent = AgentLink::Absent;
+    let mut rig = Rig::new(server);
+    rig.click("Explode");
+    rig.answer(Err(QueryError::TimeLimit { seconds: 300.0 }));
+    rig.must_say("Not checked: it took longer than 300 s.");
+    assert!(!rig.says("--build-timeout"));
+}
+
 /// An answer for another scene would move parts anywhere.
 #[test]
 fn an_answer_that_does_not_fit_the_scene_is_none() {

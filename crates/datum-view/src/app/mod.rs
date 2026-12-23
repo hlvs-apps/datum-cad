@@ -1542,6 +1542,7 @@ impl ViewerApp {
         let around = mounting::cards::Around {
             scene: &scene,
             online: self.link.online(),
+            alone: self.alone,
             now: self.now,
         };
         match self.stage.tool {

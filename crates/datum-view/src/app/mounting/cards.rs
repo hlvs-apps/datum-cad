@@ -23,6 +23,8 @@ const STEPS: f32 = 8.0;
 pub struct Around<'a> {
     pub scene: &'a Scene,
     pub online: bool,
+    /// Without an agent: `datum configure` has a fixed time limit.
+    pub alone: bool,
     /// The app's clock.
     pub now: f64,
 }
@@ -155,7 +157,7 @@ fn working(ui: &Ui, stage: &Stage, around: &Around) -> String {
 fn failed(ui: &mut Ui, what: &str, why: &QueryError, around: &Around, out: &mut Vec<Action>) {
     let t = tokens(ui);
     let more = match why {
-        QueryError::TimeLimit { .. } => ". datum allows more with --build-timeout",
+        QueryError::TimeLimit { .. } if !around.alone => ". datum allows more with --build-timeout",
         _ => "",
     };
     let why_text = why.to_string();
