@@ -1,10 +1,13 @@
 //! Connect the rigid path search to assembly states and their existing mates.
 
 use super::rigid_path::{self, JointTrial, Solid};
-use super::{BBox, GeometryBackend, LocatedGeom, PathJoint, RigidPath, RigidWaypoint, Withdrawal};
-use crate::assembly::SolveResult;
+use super::threading::Threading;
+use super::{
+    BBox, GeometryBackend, Handle, LocatedGeom, PathJoint, RigidPath, RigidWaypoint, Withdrawal,
+};
+use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
-use crate::ir::ConnectorKind;
+use crate::ir::{ConnectorKind, Design};
 use std::collections::BTreeMap;
 
 pub(super) fn plain(geom: &LocatedGeom<'_>, m: usize) -> bool {
@@ -103,11 +106,17 @@ pub(super) fn components(geom: &LocatedGeom<'_>, present: &[bool]) -> Vec<Vec<us
     groups.into_values().collect()
 }
 
+/// One step out of the machine: a part, or a group that is put together on the bench first.
 pub(super) struct Removal {
     pub base: usize,
-    /// From the last mounted bench part to the first, followed by the base separately.
-    pub bench: Vec<(usize, Withdrawal)>,
-    pub path: RigidPath,
+    /// From the last mounted bench part to the first, followed by the base separately (`None`:
+    /// threaded onto the others, [`Removal::threadings`]).
+    pub bench: Vec<(usize, Option<Withdrawal>)>,
+    /// The base's way out: along this path, or along a `rail_along`'s ([`Removal::threadings`]).
+    pub path: Option<RigidPath>,
+    pub threadings: Vec<(usize, Threading)>,
+    /// The parts a threading leaves behind with nothing that holds them.
+    pub left: Vec<usize>,
 }
 
 /// How the search for a path with turns ended without one.
@@ -130,11 +139,37 @@ struct Blocker {
 }
 
 /// A bolt, washer or panel nut that is in: both parts it fastens are.
-struct Hardware {
+pub(crate) struct Hardware {
+    pub name: String,
     /// The member it moves with.
-    owner: usize,
-    members: [usize; 2],
-    solid: Solid,
+    pub owner: usize,
+    pub members: [usize; 2],
+    pub solid: Solid,
+}
+
+/// The hardware that is in, where the `solved` pose has it (`members`: the parts' geometry
+/// there). `None`: one of them could not be placed or measured.
+pub(super) fn hardware(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    members: &[Option<Handle>],
+    present: &[bool],
+    backend: &mut impl GeometryBackend,
+) -> Option<Vec<Hardware>> {
+    crate::assembly_collision::spring_hardware(design, graph, solved, members, backend)
+        .into_iter()
+        .filter(|item| item.members.iter().all(|&m| present[m]))
+        .map(|item| {
+            let handle = item.handle.ok()?;
+            Some(Hardware {
+                name: item.name,
+                owner: item.owner?,
+                members: item.members,
+                solid: (handle, super::member_box(backend, handle)?),
+            })
+        })
+        .collect()
 }
 
 pub(super) struct RigidAssembly<'a, 'g> {
@@ -187,27 +222,15 @@ impl RigidAssembly<'_, '_> {
             return Err(NoPath::NotSearched);
         }
         if has_hardware {
-            for item in crate::assembly_collision::spring_hardware(
+            hardware = self::hardware(
                 geom.design,
                 geom.graph,
                 self.solved,
                 &members,
+                present,
                 backend,
-            ) {
-                let (Some(owner), Ok(handle)) = (item.owner, item.handle) else {
-                    return Err(NoPath::NotSearched);
-                };
-                if item.members.iter().all(|&m| present[m]) {
-                    let Some(bounds) = super::member_box(backend, handle) else {
-                        return Err(NoPath::NotSearched);
-                    };
-                    hardware.push(Hardware {
-                        owner,
-                        members: item.members,
-                        solid: (handle, bounds),
-                    });
-                }
-            }
+            )
+            .ok_or(NoPath::NotSearched)?;
         }
         let mut not_on_the_bench = false;
         // Try cheap poses first. Add nearby joint coordinates before spending
@@ -330,7 +353,13 @@ impl RigidAssembly<'_, '_> {
                     };
                     let base = super::group_base(geom, group);
                     if let Some(bench) = self.bench_order(backend, group, base, &hardware) {
-                        return Ok(Removal { base, bench, path });
+                        return Ok(Removal {
+                            base,
+                            bench,
+                            path: Some(path),
+                            threadings: Vec::new(),
+                            left: Vec::new(),
+                        });
                     }
                     not_on_the_bench = true;
                 }
@@ -351,67 +380,17 @@ impl RigidAssembly<'_, '_> {
         group: &[usize],
         base: usize,
         hardware: &[Hardware],
-    ) -> Option<Vec<(usize, Withdrawal)>> {
+    ) -> Option<Vec<(usize, Option<Withdrawal>)>> {
         let mut present: Vec<_> = (0..self.present.len())
             .map(|m| group.contains(&m))
             .collect();
         let mut bench = Vec::new();
         for _ in 1..group.len() {
-            let (m, withdrawal) = group
-                .iter()
-                .copied()
-                .filter(|&m| present[m] && m != base)
-                .find_map(|m| {
-                    self.bench_withdrawal(backend, m, &present, hardware)
-                        .map(|w| (m, w))
-                })?;
+            let (m, withdrawal) = bench_step(self.geom, backend, base, &present, hardware)?;
             present[m] = false;
-            bench.push((m, withdrawal));
+            bench.push((m, Some(withdrawal)));
         }
         Some(bench)
-    }
-
-    /// The first straight way `m` leaves the others of its group on the bench: clear on the
-    /// samples and, like a group's own way in, continuously between them. The bolts and nuts
-    /// that fasten the others to each other are in.
-    fn bench_withdrawal(
-        &self,
-        backend: &mut impl GeometryBackend,
-        m: usize,
-        present: &[bool],
-        hardware: &[Hardware],
-    ) -> Option<Withdrawal> {
-        let geom = self.geom;
-        let body = geom.sboxes[m]?;
-        let others: Vec<(Solid, bool)> = remaining(present, &[m])
-            .map(|o| Some(((geom.handles[o], geom.sboxes[o]?), geom.coax.contains(m, o))))
-            .chain(
-                hardware
-                    .iter()
-                    .filter(|h| h.members.iter().all(|&o| o != m && present[o]))
-                    .map(|h| Some((h.solid, false))),
-            )
-            .collect::<Option<_>>()?;
-        (0..geom.cands[m].len())
-            .find(|&k| {
-                let way = geom.cands[m][k];
-                way.pre.is_none()
-                    && geom.status_exhaustive_along(backend, m, k, present) == Status::Pass
-                    && others.iter().all(|&((other, bounds), coaxial)| {
-                        super::continuous_slide_status(
-                            backend,
-                            geom.handles[m],
-                            &body,
-                            other,
-                            &bounds,
-                            way.axis,
-                            way.retraction,
-                            super::PRESS_FIT_ALLOWANCE,
-                            coaxial,
-                        ) == Status::Pass
-                    })
-            })
-            .map(|k| (geom.cands[m][k].axis, None))
     }
 
     fn joints(&self, moving: &[usize]) -> Vec<Blocker> {
@@ -512,4 +491,100 @@ fn box_gap(a: BBox, b: BBox) -> f64 {
     (0..3)
         .map(|i| (a.min[i] - b.max[i]).max(b.min[i] - a.max[i]))
         .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// The first of the `present` parts of a group that leaves the others on the bench, where the
+/// `base` stays, and its way. The parts that hold no other are tried first: mounted the other way
+/// round, a part goes onto the one that holds it.
+pub(super) fn bench_step(
+    geom: &LocatedGeom<'_>,
+    backend: &mut impl GeometryBackend,
+    base: usize,
+    present: &[bool],
+    hardware: &[Hardware],
+) -> Option<(usize, Withdrawal)> {
+    let parents = crate::assembly::parent_edges(geom.graph);
+    let mut left: Vec<usize> = remaining(present, &[base]).collect();
+    left.sort_by_key(|&m| super::has_dependents(geom.graph, &parents, present, m));
+    left.into_iter()
+        .find_map(|m| Some((m, bench_way(geom, backend, m, present, hardware)?)))
+}
+
+/// The first way `m` leaves the others of its group on the bench, straight or round one corner:
+/// clear on the samples and, like a group's own way in, continuously between them. The `hardware`
+/// that fastens the others to each other is in. A part with a motion of its own (a snap, a keyed
+/// turn, a lock collar's slide) has none here.
+pub(super) fn bench_way(
+    geom: &LocatedGeom<'_>,
+    backend: &mut impl GeometryBackend,
+    m: usize,
+    present: &[bool],
+    hardware: &[Hardware],
+) -> Option<Withdrawal> {
+    if !plain(geom, m) {
+        return None;
+    }
+    let own = (geom.handles[m], geom.sboxes[m]?);
+    let others: Vec<usize> = remaining(present, &[m]).collect();
+    let theirs = solids(geom, others.iter().copied())?;
+    let bolts = hardware
+        .iter()
+        .filter(|h| h.members.iter().all(|&k| k != m && present[k]));
+    let bolts: Vec<Solid> = bolts.map(|h| h.solid).collect();
+    let mover = geom.mover(backend, m);
+    let way = geom.cands[m].iter().enumerate().find(|&(k, way)| {
+        // Out of its seat, where a printed screw's engaged thread is no obstacle and a coaxial seat
+        // is excused, as on the samples; round the corner nothing is.
+        let leg = way.pre.unwrap_or((way.axis, way.retraction));
+        let whole = |cut: Option<(Handle, Option<BBox>)>, body: Solid| match cut {
+            Some((h, b)) => Some((h, b?)),
+            None => Some(body),
+        };
+        // (Each pair judged as the pruned search judges it, whichever search asks.)
+        others
+            .iter()
+            .all(|&o| geom.pair_pruned(backend, &mover, m, k, o) == Status::Pass)
+            && others.iter().zip(&theirs).all(|(&o, &its)| {
+                whole(geom.hole_cut(o, m, leg.0), its)
+                    .zip(whole(geom.hole_cut(m, o, leg.0.map(|x| -x)), own))
+                    .is_some_and(|(its, own)| {
+                        slides_clear(backend, own, its, leg, geom.coax.contains(m, o))
+                    })
+            })
+            && bolts
+                .iter()
+                .all(|&b| slides_clear(backend, own, b, leg, false))
+            && way.pre.is_none_or(|(axis, travel)| {
+                let Ok(h) = super::translate_sample(backend, own.0, axis, travel) else {
+                    return false;
+                };
+                let at_corner = (h, super::shifted_box(&own.1, axis, travel));
+                theirs.iter().chain(&bolts).all(|&s| {
+                    slides_clear(backend, at_corner, s, (way.axis, way.retraction), false)
+                })
+            })
+    });
+    way.map(|(_, way)| (way.axis, way.pre))
+}
+
+/// Whether `body` moved along `axis` by `travel` is certified clear of `other` all the way
+/// ([`super::continuous_slide_status`]).
+fn slides_clear(
+    backend: &mut impl GeometryBackend,
+    (body, bounds): Solid,
+    (other, its): Solid,
+    (axis, travel): ([f64; 3], f64),
+    excused: bool,
+) -> bool {
+    super::continuous_slide_status(
+        backend,
+        body,
+        &bounds,
+        other,
+        &its,
+        axis,
+        travel,
+        super::PRESS_FIT_ALLOWANCE,
+        excused,
+    ) == Status::Pass
 }

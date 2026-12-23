@@ -1169,21 +1169,24 @@ fn rigid_clusters_where(
     graph: &AssemblyGraph,
     edge_is_present: impl Fn(&crate::assembly::AssemblyEdge) -> bool,
 ) -> Vec<usize> {
+    connector_clusters_where(design, graph, edge_is_present, |c| is_rigid(c.kind))
+}
+
+/// Whether a connector of this kind is rigid ([`rigid_clusters`]).
+pub(crate) fn is_rigid(kind: crate::ir::ConnectorKind) -> bool {
     use crate::ir::ConnectorKind as K;
-    connector_clusters_where(design, graph, edge_is_present, |c| {
-        matches!(
-            c.kind,
-            K::Screw { .. }
-                | K::Glued
-                | K::Attach
-                | K::Bolted { .. }
-                | K::BoltedWithWasher { .. }
-                | K::PanelMount
-                | K::Bayonet { .. }
-                | K::Peg { .. }
-                | K::Lock { .. }
-        )
-    })
+    matches!(
+        kind,
+        K::Screw { .. }
+            | K::Glued
+            | K::Attach
+            | K::Bolted { .. }
+            | K::BoltedWithWasher { .. }
+            | K::PanelMount
+            | K::Bayonet { .. }
+            | K::Peg { .. }
+            | K::Lock { .. }
+    )
 }
 
 /// Conservative six-DOF paths for transferring preload between members.
