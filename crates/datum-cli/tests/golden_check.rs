@@ -46,7 +46,9 @@
 //!     assembly's part to a shape in no emitted deliverable (issue #28: a second builder
 //!     call, screwed but fused into nothing).
 //!   * `text__<case>` — texts: the escapes of a string (`E0541`, `E0201` in a name), what a
-//!     `Text` is not (`E0110`, `E0100`, `E0112`, `E0118`, `E0200`) and its length (`E0540`).
+//!     `Text` is not (`E0110`, `E0100`, `E0112`, `E0118`, `E0200`), what cannot be set on a part
+//!     (`E0540`), the options (`E0542`) and sizes (`E0543`) of `text_profile`, and a text where one
+//!     outline is needed (`E0545`).
 //!   * `units__<test>[__n]` — source-level mirrors of the negative `units.rs` tests
 //!     (those drive the `Quantity` API directly, so they have no source of their own),
 //!     plus `units__comparison_needs_equal_dimensions` (an R7 preserved rule).
@@ -63,7 +65,7 @@
 //!   math builtins, derived parameter defaults, `require`/`ensure` outcomes, a solved
 //!   assembly, (W2) process settings + materials, (W3a) the modeling vocabulary —
 //!   sphere, general revolve, point paths, comprehensions — (W4b) FEM load cases and
-//!   `concat`, and texts (values, `label`, its `W0542`), so a change that shifts a NUMBER
+//!   `concat`, and texts (values, `label`, its `W0542`, `text_profile`), so a change that shifts a NUMBER
 //!   (not just a diagnostic) is caught.
 //!
 //! **Snapshot body.** The command, the exit status, then each stream's raw byte length +

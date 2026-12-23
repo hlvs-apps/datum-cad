@@ -2,7 +2,7 @@
 // carries a small table.
 //
 //   datum check examples/text_label.datum
-//   datum configure examples/text_label.datum --render out
+//   datum export examples/text_label.datum -o parts
 
 /// A plate with one hole. Its name and the hole size are engraved beside the hole.
 fn plate(
