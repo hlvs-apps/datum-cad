@@ -245,6 +245,34 @@ pub(crate) fn hardware(
     out
 }
 
+/// `placements` with `hardware` on them, each piece (the members it is fixed to, its solid) one
+/// body with the first of its members, but with what a ride's link carries rather than the link:
+/// of a link's own body the checks of the chain leave out its snaps and its neighbours.
+pub(crate) fn on_members(
+    design: &Design,
+    graph: &AssemblyGraph,
+    mut placements: Placements,
+    hardware: &[(Vec<usize>, Handle)],
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<Placements> {
+    let links: Vec<usize> = crate::ride::setups(design, graph)
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s.links)
+        .collect();
+    for (members, solid) in hardware {
+        let carried = members.iter().find(|m| !links.contains(m));
+        let Some(owner) = carried.or(members.first()) else {
+            continue;
+        };
+        let shape = graph.parts[*owner].shape;
+        for (_, body) in placements.iter_mut().filter(|(s, _)| *s == shape) {
+            *body = backend.compound(&[*body, *solid])?;
+        }
+    }
+    Ok(placements)
+}
+
 type Boxed = (Handle, Option<BBox>);
 
 /// Hardware taken out, in that order, each along its candidate way: `(item, way)`; and what is
@@ -673,28 +701,6 @@ impl LocatedGeom<'_> {
             .filter(|&h| present[h])
             .filter_map(|h| self.item(h).map(|i| (i.mounted.clone(), i.home)))
             .collect()
-    }
-
-    /// `placements` with the hardware on them, but for the items `without`: each member that
-    /// carries some as one body with it.
-    pub(super) fn fitted(
-        &self,
-        placements: &Placements,
-        without: &[usize],
-        backend: &mut impl GeometryBackend,
-    ) -> GeometryResult<Placements> {
-        let mut out = placements.clone();
-        for h in self.hardware().filter(|h| !without.contains(h)) {
-            let Some(item) = self.item(h) else { continue };
-            let Some(owner) = item.mounted.first() else {
-                continue;
-            };
-            let shape = self.graph.parts[*owner].shape;
-            for (_, body) in out.iter_mut().filter(|(s, _)| *s == shape) {
-                *body = backend.compound(&[*body, item.home])?;
-            }
-        }
-        Ok(out)
     }
 
     /// Whether connector edge `e` joins its two members in the state `present`: a bolt or a

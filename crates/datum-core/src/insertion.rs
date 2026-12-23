@@ -2077,8 +2077,17 @@ fn chain_assemblies(
                 .filter_map(|h| Some((h, judge.first_clear(geom, backend, h, &everything)?)))
                 .collect(),
         };
-        let late: Vec<usize> = last.iter().map(|x| x.0).collect();
-        let fitted = geom.fitted(placements, &late, backend)?;
+        let mut early = everything.clone();
+        for &(h, _) in &last {
+            early[h] = false;
+        }
+        let fitted = hardware::on_members(
+            geom.design,
+            geom.graph,
+            placements.clone(),
+            &geom.standing_fittings(&early),
+            backend,
+        )?;
         let checked =
             crate::ride_assembly::check(geom.design, geom.graph, solved, &fitted, backend);
         Ok((checked, last))

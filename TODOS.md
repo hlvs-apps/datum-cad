@@ -253,8 +253,9 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 - **[P3] Bolts are not in the collision / retention / motion checks**  
   The insertion order measures every bolt in its place and on its way against the parts and the other
   hardware there, so a bolt that overlaps something is no order. The collision table does not list
-  it, the retention proof does not count a bolt head as a stop, and the motion sweep moves panel nuts
-  with their panel but no bolts: a carriage that runs into a bolt head is not found.
+  it, the retention proof does not count a bolt head as a stop, and the motion sweep of a mechanism moves
+  panel nuts with their panel but no bolts: a carriage that runs into a bolt head is not found. (The
+  circulation of a ride has the located ones.)
   _Fix: carry each located bolt with its owner in `check_collisions` and in the motion sweep, as
   `panel_mount` nuts are._
 - **[P2] A bolt that never reaches its thread is ordered**  
