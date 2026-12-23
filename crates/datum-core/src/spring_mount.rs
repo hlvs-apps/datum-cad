@@ -35,7 +35,8 @@ pub struct SpringStep {
     /// A HELD closing member ([`hold`]): the member that ends its hold, which lasts from
     /// `closer`'s insertion until that member is in. A property of `closer`, not of this
     /// spring: the LAST member that any spring it closes waits for, the same on every step of
-    /// that closer ([`hold::mark_holds`]).
+    /// that closer ([`hold::mark_holds`]). `None` with `release_at_stop` set: `closer` closes
+    /// this spring alone, and its hold lasts to the end of the order.
     pub held_until: Option<usize>,
 }
 

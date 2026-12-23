@@ -858,6 +858,94 @@ fn a_closing_member_held_for_two_springs_is_released_once_after_the_last_part() 
     );
 }
 
+// Value: protects=a pad that one leaf pushes against a rail stop only the last part (the keeper)
+// brings is held until that part is in, also when the pad's other spring is secured as the pad
+// goes in; fails_when=the first declared leaf decides for the pad ("5. Release the preload on
+// `pad`" before "6. Bond `keeper`", as printed with exit 0), or a coil beside the leaf says "hold
+// until the closure is secured"; why_new=the leaf tests close one leaf per pad, and the kernel-free
+// test takes the steps as given; seam=`release_at_stop` in `mark_holds`; no_claim=the other
+// declaration order (`springs_on_one_closing_member_are_released_together`).
+#[test]
+fn a_pad_is_held_for_the_leaf_that_waits_for_its_rail_stop() {
+    let example = include_str!("../../../examples/printed_leaf_spring.datum");
+    let design = |pad: &str, stand: &str, spring: &str| {
+        let src = example
+            .replace(
+                "cut(cut(move(box(21mm, 20mm, 3mm), 28mm, 0mm, 0mm), bore), slot);",
+                &format!(
+                    "{pad}
+    {stand}
+    stand.material = petg;
+    stand.print_up = (0, 0, 1);
+    glue(provide(stand.pad, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 31.5mm, 39.5mm, 4.5mm)),
+         provide(pad.stand, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 31.5mm, 39.5mm, 0mm)));
+    {spring}"
+                ),
+            )
+            .replace("assembly(base, pad, keeper)", "assembly(base, stand, pad, keeper)");
+        assert!(src.contains(pad) && src.contains("(base, stand, pad"));
+        src
+    };
+    let check = |src: &str, held: &[&str]| {
+        let (out, err) = assemble(src, 0);
+        assert!(
+            out.contains("insert parts #1, #2, #3; #2 is held until #3 is in\n"),
+            "{out}"
+        );
+        assert!(!err.contains("W0832"), "{err}");
+        let steps = mounting(&out);
+        let keeper = held.len() + 4;
+        let until = format!("HOLD `pad` there until `keeper` is in (step {keeper}).");
+        let holds = lines_with(steps, &until);
+        assert!(
+            holds.len() == held.len() && holds.iter().zip(held).all(|(l, h)| l.starts_with(h)),
+            "{steps}"
+        );
+        let releases = lines_with(steps, "elease the ");
+        assert!(
+            steps.contains(&format!("\n{keeper}. Bond `keeper` to `base`"))
+                && releases.len() == 1
+                && releases[0].starts_with(&format!(
+                    "{}. Release the hold on `pad`: with `keeper` in, ",
+                    keeper + 1
+                ))
+                && !steps.contains("is secured"),
+            "{steps}"
+        );
+    };
+    // A second leaf, on a stand bonded to the pad: declared first, so it is spring #0.
+    check(
+        &design(
+            "cut(cut(fuse(move(box(21mm, 60mm, 3mm), 28mm, 0mm, 0mm),
+                          move(box(32mm, 30mm, 3mm), 28mm, 30mm, 0mm)), bore), slot);",
+            "let leaf2 = move(printed_leaf(18mm, 8mm, 1.2mm, 4mm, 1.5mm, 4mm), 36mm, 45mm, 0mm);
+    let stand = fuse(move(box(6mm, 14mm, 8.5mm), 30mm, 38mm, -4mm), leaf2);",
+            "let tip2 = move(cylinder(1mm, 1mm, datum_z()), 54mm, 45mm, 0mm);
+    leaf_between(leaf2, provide(pad.tip2, Seat { d: 3mm }, tip2));",
+        ),
+        &["3. Bring `pad` in down (−Z) to preload the integral leaf #0 on `stand` by 1 mm"],
+    );
+    // A coil on the stand instead: secured with the bond, while the leaf still waits.
+    check(
+        &design(
+            "cut(cut(fuse(move(box(21mm, 60mm, 3mm), 28mm, 0mm, 0mm),
+                          move(box(36mm, 32mm, 3mm), 28mm, 29mm, 0mm)), bore), slot);
+    let pad = cut(pad, move(cylinder(17mm, 5mm, datum_z()), 50mm, 45mm, -1mm));",
+            "let rod = move(cylinder(16.3mm, 13mm, datum_z()), 50mm, 45mm, -7.5mm);
+    let stand = fuse(move(box(7mm, 14mm, 15mm), 30mm, 38mm, -10.5mm),
+                     move(box(32mm, 32mm, 3mm), 30mm, 29mm, -10.5mm), rod);",
+            "let eye = move(cylinder(17mm, 5mm, datum_z()), 50mm, 45mm, 0mm);
+    spring(provide(stand.seat, Seat { d: 20mm }, rod), provide(pad.seat, Seat { d: 20mm }, eye),
+           printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1)),
+           spring_rod(provide(stand.rod, Seat { d: 16.3mm }, rod), 0.6mm));",
+        ),
+        &[
+            "3. Seat spring #0 on `stand`",
+            "4. Bring `pad` in down (−Z) to preload the integral leaf #1 on `base` by 1 mm",
+        ],
+    );
+}
+
 // Value: protects=a held closing member is released only onto guides that really hold it: the
 // finished pin inside its bore (not a declared `slide` between locators) and its spin locked;
 // fails_when=`end_stops` accepts a declared slide range end with a bearing face and nothing in

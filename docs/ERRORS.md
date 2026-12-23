@@ -3377,7 +3377,8 @@ measurably on one of them. The mounting instructions then say to HOLD the member
 the last of those parts is in (naming its step), and one release step after it says to let
 any adhesive joint carrying the push cure first. A member that closes several springs is let
 go once, when the last of them has its push taken (a spring on a loose stand waits for the
-part that fastens the stand). The coil's guide
+part that fastens the stand; a printed leaf whose pad is stopped only by its finished rail
+stop waits for the last part of the order). The coil's guide
 must be fastened to the first seat before the closing member compresses the coil, held or
 not ("printed coil guide must be fixed to the first seat during installation"); when the
 closing member provably cannot go in once that guide is in, the verdict is the determinate

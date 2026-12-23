@@ -21,8 +21,9 @@
 //!
 //! The hold is the closing member's, not a spring's. Springs that share a closing member and a
 //! push share its end stops, but each has its own first seat, and a seat may be fastened to the
-//! stops later than another (a loose stand that a clamp ties down last): the member is let go
-//! only when the LAST of its springs is released ([`mark_holds`]).
+//! stops later than another (a loose stand that a clamp ties down last), and a printed leaf may
+//! wait for the rail stop of the finished assembly: the member is let go only when the LAST of
+//! its springs is released ([`mark_holds`]).
 //!
 //! Only a spring released in the FINISHED assembly may be held (else nothing ever takes the
 //! push), at most [`MAX_HELD`] closing member is held at a time (one pair of hands), and a
@@ -48,18 +49,23 @@ const STOP_EPS: f64 = 1e-6;
 /// member's spin about them (the accepted geometry tolerance).
 const SPIN_LOCK_MM: f64 = 1e-3;
 
-/// Set [`SpringStep::held_until`] on the finished mounting `order`: a closing member with a
-/// spring in `releases` (spring site → the member whose insertion releases it) is held until
-/// the last of those members is in, and every spring step of it says so — also one released
-/// earlier or at once, whose own text would let the closing member go too soon. A leaf on the
-/// same closing member that opens onto its rail stop after the last step
-/// ([`SpringStep::release_at_stop`]) keeps it held to the end of the order.
+/// Set [`SpringStep::held_until`] on the finished mounting `order`: a closing member is held
+/// until the LAST of its springs is released, and every spring step of it says so — also one
+/// released earlier or at once, whose own text would let the closing member go too soon. A
+/// spring in `releases` (spring site → the member whose insertion releases it) is released
+/// there. A leaf that opens onto its rail stop ([`SpringStep::release_at_stop`]) is released at
+/// the end of the order, where that stop is proved; when it is the closing member's only
+/// spring, its own step says that and nothing is marked.
 pub(crate) fn mark_holds(
     steps: &mut [SpringStep],
     releases: &BTreeMap<usize, usize>,
     order: &[usize],
 ) {
     let released_at = |s: &SpringStep| {
+        let shares = |o: &&SpringStep| o.closer == s.closer;
+        if s.release_at_stop.is_some() && steps.iter().filter(shares).count() > 1 {
+            return order.len().checked_sub(1);
+        }
         let member = releases.get(&s.site)?;
         order.iter().position(|m| m == member)
     };
@@ -69,11 +75,6 @@ pub(crate) fn mark_holds(
         if let Some(at) = released_at(s) {
             let end = ends.entry(s.closer).or_insert(at);
             *end = at.max(*end);
-        }
-    }
-    for s in steps.iter().filter(|s| s.release_at_stop.is_some()) {
-        if let Some(end) = ends.get_mut(&s.closer) {
-            *end = order.len().saturating_sub(1);
         }
     }
     for s in steps {
