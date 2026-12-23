@@ -551,6 +551,12 @@ fn a_note_says_what_nobody_has_checked() {
     }];
     all.check().unwrap();
     assert_eq!(standing(&all, Units::Groups), Standing::Proven);
+    // Of one that says no direction nobody knows more than that it goes in somehow.
+    let mut vague = proven();
+    let way = &mut vague.assemblies[0].ways[2];
+    (way.onto, way.out) = (None, None);
+    vague.check().unwrap();
+    assert_eq!(standing(&vague, Units::Parts), Standing::NotProven);
     // Without an order it comes apart all the same, along the connectors.
     let none = Mountings {
         nodes: 9,
@@ -741,6 +747,44 @@ fn a_mounting_and_what_a_view_showed_survive_the_wire() {
     // A view of everything in its place says nothing about it.
     let text = serde_json::to_string(&ViewState::default()).unwrap();
     assert!(!text.contains("apart"), "{text}");
+}
+
+/// A body that the answer has forgotten would be hidden in every step and after the last one.
+#[test]
+fn a_mounting_fits_only_the_scene_it_brings_in_whole() {
+    let scene = machine();
+    let whole = proven();
+    assert!(whole.fits(&scene));
+    let mut short = proven();
+    let m = &mut short.assemblies[0];
+    m.ways.pop();
+    m.homes.pop();
+    m.steps.iter_mut().for_each(|s| {
+        s.brings.retain(|n| *n != 7);
+        s.tracks
+            .iter_mut()
+            .for_each(|t| t.nodes.retain(|n| *n != 7));
+    });
+    short.check().unwrap();
+    assert!(!short.fits(&scene));
+    // Without an order nothing is brought in, and that is an answer too.
+    let none = Mountings {
+        nodes: 9,
+        assemblies: vec![Mounting {
+            no_order: Some(NoOrder::default()),
+            ..Mounting::default()
+        }],
+    };
+    assert!(none.fits(&scene));
+    let other = Mountings { nodes: 8, ..none };
+    assert!(
+        !other.fits(&scene)
+            && !Mountings {
+                nodes: 9,
+                ..Default::default()
+            }
+            .fits(&scene)
+    );
 }
 
 #[test]

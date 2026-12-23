@@ -150,7 +150,8 @@ impl Explosion {
             onto: w.onto.and_then(|o| index.get(&o).copied()),
             first: w.first,
             out: w.out,
-            checked: w.checked,
+            // Which way one without a direction goes is found here, and nobody has checked that.
+            checked: w.checked && w.out.is_some(),
         };
         let starts: Vec<Start> = (ways.iter().enumerate())
             .map(|(i, w)| Start {

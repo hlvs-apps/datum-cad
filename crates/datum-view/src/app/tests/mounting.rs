@@ -534,6 +534,20 @@ fn an_answer_that_does_not_fit_the_scene_is_none() {
     rig.must_say("Not checked: the server answered something else");
 }
 
+/// A part whose way in is no straight line leaves some other way, and that is nobody's proof.
+#[test]
+fn a_part_that_does_not_go_in_like_this_is_said() {
+    let mut rig = Rig::mounted();
+    rig.click("Explode");
+    let mut order = order(&rig.scene());
+    order.assemblies[0].ways[3].checked = false;
+    rig.answer(Ok(order));
+    rig.must_say("Not proven: not every part goes in this way");
+    // Of the groups that is another matter.
+    rig.click("Groups");
+    rig.must_say("Not proven: not every group goes in as one");
+}
+
 #[test]
 fn closing_the_cards_stops_the_search() {
     let mut rig = Rig::mounted();
@@ -1118,6 +1132,22 @@ fn the_agent_shows_a_step() {
     rig.server.get().say(layout(3, 40));
     rig.settle();
     rig.must_say("Step 3 of 4");
+    // A new build has other steps: the server says it again, and nothing is shown of it.
+    rig.server.get().rebuilt(machine(13));
+    let again = Layout {
+        generation: 13,
+        request: 3,
+        apart: Some(ApartSpec::Step {
+            assembly: 0,
+            step: 40,
+        }),
+        ..Layout::default()
+    };
+    rig.server.get().say(ServerMsg::Layout(again));
+    rig.settle();
+    rig.found();
+    rig.must_say("4 steps. Press play, or choose one.");
+    rig.is_together();
 }
 
 // ---------------------------------------------------------------------------
