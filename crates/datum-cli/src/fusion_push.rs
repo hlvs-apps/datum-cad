@@ -4440,12 +4440,12 @@ fn incremental(
             .iter()
             .find(|(n, _)| n == name)
             .filter(|_| saved.is_some_and(|f| f.may_resume(w)));
-        let edit = match edits.iter().find(|(n, _)| n == name) {
-            Some((_, p)) if skip.is_none() => {
-                Some(p).filter(|_| std::fs::read_to_string(p).is_ok_and(|t| compares_faces(&t)))
-            }
-            _ => None,
-        };
+        let edit = edits
+            .iter()
+            .find(|(n, _)| n == name)
+            .filter(|_| skip.is_none())
+            .map(|(_, p)| p)
+            .filter(|p| std::fs::read_to_string(p).is_ok_and(|t| compares_faces(&t)));
         if let Some(reason) = skip {
             println!("part `{name}`: skip scratch build ({reason})");
         } else if existing.is_none() || edit.is_none() {
