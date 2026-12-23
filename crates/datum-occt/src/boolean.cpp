@@ -15,6 +15,12 @@
 // the result against its faces, to raise the tolerances that say too little, and then does not touch
 // those of an operand.
 //
+// The intersections before that stay on one thread. The pairs of faces could run side by side and
+// give the same result, but it does not pay: checking a curve against its surfaces takes a lock of
+// the whole process for every point (`OCC_CATCH_SIGNALS`), so a changed machine took as long as
+// before and nearly twice the CPU time. Edges against faces share a context per thread, which
+// carries state from one pair to the next.
+//
 // So `BooleanBuilder` runs the steps of `BOPAlgo_BOP` in their order, and puts the solids together
 // itself where every shell is known to be the outside of one (`OuterShells`). Any other case (a
 // hole, a warning, a face left over) goes the kernel's own way from the start of that step.
