@@ -374,8 +374,22 @@ pub fn instructions(
         let mut now: Vec<(usize, usize)> = Vec::new(); // (connector, other member)
                                                        // (when the later partner comes in, the step reference for it)
         let mut later: Vec<(usize, usize)> = Vec::new();
+        // The bought parts that are on a threaded unit before its own parts go on.
+        let bought: &[usize] = group
+            .and_then(|g| order.subassemblies.get(g)?.members.first())
+            .and_then(|base| order.threadings.get(base))
+            .map_or(&[], |th| &th.with);
         for e in graph.edges.iter().filter(|e| e.a == m || e.b == m) {
             let other = if e.a == m { e.b } else { e.a };
+            if bought.contains(&other) {
+                // (`attach` is no step: it only says where a bought part is. One that does not fix
+                // the two to each other may lead to a bought part on what stands.)
+                let kind = design.connectors[e.connector].kind;
+                if kind != ConnectorKind::Attach && crate::retention::is_rigid(kind) {
+                    now.push((e.connector, other));
+                }
+                continue;
+            }
             if group.is_some() && group_of.get(other).copied().flatten() != group {
                 continue;
             }
@@ -422,12 +436,23 @@ pub fn instructions(
                 .iter()
                 .map(|&x| format!("`{}`", name(x)))
                 .collect();
+            // One that hangs on another part belongs there, not on this one.
+            let env = |k: usize| crate::insertion::environment(design, graph.parts[k].shape);
+            let bought = |k: usize| {
+                let holds = crate::insertion::threading::holders(design, graph, &env, k);
+                let all = sub.members.iter().copied().chain(0..holds.len());
+                match all.into_iter().find(|&p| holds[p]) {
+                    Some(p) if p != m => format!("`{}` (on `{}`)", name(k), name(p)),
+                    _ => format!("`{}`", name(k)),
+                }
+            };
             lines.push((
                 step_idx,
                 format!(
-                    "Pre-assemble {} on their own (they go in together later): start with `{}`.",
+                    "Pre-assemble {} on their own (they go in together later): start with `{}`.{}",
                     who.join(", "),
-                    name(m)
+                    name(m),
+                    put_on_first(order.threadings.get(&m), &bought)
                 ),
             ));
             line_kind.push(LineKind::Part);
@@ -524,32 +549,8 @@ pub fn instructions(
             (Some(d), None, _) => format!(", moving {d}"),
             _ => String::new(),
         };
-        // A carriage threaded in along its path from an open end, or its track over it (`th`'s
-        // arc lengths are the carriage's in it).
+        // A carriage threaded in along its path from an open end, or its track over it.
         let threaded = order.threadings.get(&m);
-        let over = threaded.filter(|th| th.track == m).and_then(|th| {
-            let e = graph.edges.iter().find(|e| e.connector == th.connector)?;
-            let ConnectorKind::PathRail { joint } = design.connectors.get(th.connector)?.kind
-            else {
-                return None;
-            };
-            Some((th.connector, name(e.b), joint))
-        });
-        let moving = match (threaded, &over) {
-            (Some(th), Some((_, carriage, _))) => format!(
-                ", the {} of its path (s = {}mm) first, until `{carriage}` is at its seat at s = {}mm",
-                if th.entry <= 0.0 { "start" } else { "end" },
-                fmt(th.entry),
-                fmt(th.seat)
-            ),
-            (Some(th), None) => format!(
-                ", in at the {} of its path (s = {}mm) and along the path to its seat at s = {}mm",
-                if th.entry <= 0.0 { "start" } else { "end" },
-                fmt(th.entry),
-                fmt(th.seat)
-            ),
-            (None, _) => moving,
-        };
         // The primary action: the strongest connector to a placed part (the one a threaded part
         // is led by, of several paths it rides).
         let led = |c: usize| threaded.is_some_and(|th| th.connector == c);
@@ -568,15 +569,15 @@ pub fn instructions(
             .map(|&(_, o)| o);
         for (i, &(c, o)) in now.iter().enumerate() {
             if i == 0 {
-                let text = match &over {
-                    Some((rail, carriage, joint)) if *rail == c => format!(
-                        "Thread `{}` over `{carriage}` as its track (`{carriage}` {})",
-                        name(m),
-                        range_words(design, *joint).trim_start_matches("it ")
-                    ),
-                    _ => action(design, graph, c, m, o, &name),
-                };
-                parts.push(format!("{text}{moving}."));
+                let threading = threaded.filter(|th| th.connector == c);
+                parts.push(
+                    threading
+                        .and_then(|th| threading_line(design, graph, th, &[m], &name))
+                        .map(|line| line + &put_on_first(threading, &|k| format!("`{}`", name(k))))
+                        .unwrap_or_else(|| {
+                            format!("{}{moving}.", action(design, graph, c, m, o, &name))
+                        }),
+                );
             } else if dovetail_onto == Some(o) && is_dovetail(c) {
                 continue;
             } else if dovetail_onto.is_some()
@@ -658,6 +659,11 @@ pub fn instructions(
             }
             joins.sort_by_key(|&(c, x, o)| (rank(design, c), c, x, o));
             let what = group_name(&sub.members, &name);
+            // Threaded onto its path as one (or its track over the carriage), led by its base.
+            let threaded = sub.members.first().and_then(|b| order.threadings.get(b));
+            joins.retain(|j| threaded.is_none_or(|th| th.connector != j.0));
+            let threading =
+                threaded.and_then(|th| threading_line(design, graph, th, &sub.members, &name));
             // A CARRIER GROUP goes in as one through the closing member; what it is fastened
             // to outside the group comes with the home stroke, as a single guide's does.
             let carrier = order
@@ -671,19 +677,21 @@ pub fn instructions(
             let mut text = match (closer, carrier) {
                 (Some(c), _) => carry_closer_line(order, c, &what, &d, &name),
                 (None, Some(c)) => carry_guide_line(c, &what, &d, &sub.members, &name),
-                (None, None) => sub
-                    .members
-                    .first()
-                    .and_then(|b| order.rigid_paths.get(b))
-                    .map_or_else(
-                        || format!("Insert {what} as one unit, moving {d}."),
-                        |path| rigid_path_line(&format!("{what} as one unit"), path, &name),
-                    ),
+                (None, None) => threading.clone().unwrap_or_else(|| {
+                    sub.members
+                        .first()
+                        .and_then(|b| order.rigid_paths.get(b))
+                        .map_or_else(
+                            || format!("Insert {what} as one unit, moving {d}."),
+                            |path| rigid_path_line(&format!("{what} as one unit"), path, &name),
+                        )
+                }),
             };
-            if carrier.is_some()
+            if (carrier.is_some() || threading.is_some())
                 && graph.edges.iter().any(|e| {
-                    sub.members.contains(&e.a)
-                        && sub.members.contains(&e.b)
+                    let on = |k: usize| sub.members.contains(&k) || bought.contains(&k);
+                    on(e.a)
+                        && on(e.b)
                         && design.connectors[e.connector].kind == ConnectorKind::Glued
                 })
             {
@@ -1056,6 +1064,89 @@ fn carry_guide_line(
     format!(
         "Push {what} in, moving {d}, through `{closer}` and {} until {stops} `{closer}`.",
         and_list(&sites)
+    )
+}
+
+/// The line of `members` threaded in as one (`th`, its arc lengths the carriage's in the track): the
+/// first one is the carriage run along its path from an open end, or the track over it.
+fn threading_line(
+    design: &Design,
+    graph: &AssemblyGraph,
+    th: &crate::insertion::threading::Threading,
+    members: &[usize],
+    name: &dyn Fn(usize) -> String,
+) -> Option<String> {
+    let e = graph.edges.iter().find(|e| e.connector == th.connector)?;
+    let ConnectorKind::PathRail { joint } = design.connectors.get(th.connector)?.kind else {
+        return None;
+    };
+    let (track, carriage) = (name(e.a), name(e.b));
+    let end = if th.entry <= 0.0 { "start" } else { "end" };
+    let (entry, seat) = (fmt(th.entry), fmt(th.seat));
+    let range = range_words(design, joint);
+    let travels = range.trim_start_matches("it ");
+    let names: Vec<String> = members.iter().map(|&m| format!("`{}`", name(m))).collect();
+    let (what, it) = match names.as_slice() {
+        [one] => (one.clone(), "it".to_string()),
+        _ => (
+            format!("{} as one unit", and_list(&names)),
+            format!("`{carriage}`"),
+        ),
+    };
+    let mut line = if members.first() == Some(&e.a) {
+        format!(
+            "Thread {what} over `{carriage}` as its track (`{carriage}` {travels}), the {end} of its \
+             path (s = {entry}mm) first, until `{carriage}` is at its seat at s = {seat}mm."
+        )
+    } else {
+        format!(
+            "Thread {what} onto its guide on `{track}` ({it} {travels}), in at the {end} of its path \
+             (s = {entry}mm) and along the path to its seat at s = {seat}mm."
+        )
+    };
+    // What only lies, turns or slides on the others stays where it is by hand, also where a part
+    // that goes in later fastens it (environment geometry on them may).
+    let here: Vec<bool> = (0..graph.parts.len())
+        .map(|k| members.contains(&k) || th.with.contains(&k))
+        .collect();
+    let fixed = crate::retention::rigid_clusters_present(design, graph, &here);
+    let loose: Vec<String> = members
+        .iter()
+        .zip(names)
+        .filter(|(&m, _)| fixed.get(m) != members.first().and_then(|&b| fixed.get(b)))
+        .map(|(_, n)| n)
+        .collect();
+    if !loose.is_empty() {
+        line.push_str(&format!(
+            " Keep {} in place on the way: nothing fastens {} to the others.",
+            and_list(&loose),
+            if loose.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    Some(line)
+}
+
+/// The sentence that says which environment geometry was in on a threading: it follows the step, or
+/// the line that begins the unit that is threaded (its parts may go onto a bought one). `shown`:
+/// how such a part is named there.
+fn put_on_first(
+    th: Option<&crate::insertion::threading::Threading>,
+    shown: &dyn Fn(usize) -> String,
+) -> String {
+    let with: Vec<String> = th
+        .into_iter()
+        .flat_map(|th| &th.with)
+        .map(|&k| shown(k))
+        .collect();
+    let (it, goes) = match with.len() {
+        0 => return String::new(),
+        1 => ("it", "it goes"),
+        _ => ("them", "they go"),
+    };
+    format!(
+        " The way in was checked with {} in place: put {it} there first (whether {goes} in \
+         afterwards is not checked).",
+        and_list(&with)
     )
 }
 
@@ -1523,6 +1614,78 @@ fn main() {
             "{text}"
         );
     }
+
+    // Value: protects=the step that threads a unit names every part nothing in the unit fastens;
+    // fails_when=a clamp that goes in LATER, glued to the plate and the carriage, counts: the plate
+    // only turns on its pin on the way in and the instruction does not say to hold it;
+    // why_new=every loose part of the tests stayed loose; seam=none; no_claim=that the search finds
+    // this order (the lines alone, kernel-free, on a hand-made order)
+    #[test]
+    fn a_part_that_is_fastened_only_later_is_held_while_its_unit_is_threaded() {
+        let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let path = point_path([(0mm, 0mm, 0mm), (60mm, 0mm, 0mm)], (0, 0, 1));
+    let track = move(box(60mm, 10mm, 2mm), 0mm, -5mm, -4mm);
+    let carriage = move(box(20mm, 10mm, 4mm), 20mm, -5mm, 0mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 1mm }, on_path(m, path, 30mm)), path, 20mm, 40mm);
+    let plate = move(box(4mm, 4mm, 4mm), 28mm, -2mm, 4mm);
+    pivot(provide(carriage.a, Seat { d: 1mm }, move(m, 30mm, 0mm, 4mm)), provide(plate.a, Seat { d: 1.2mm }, move(m, 30mm, 0mm, 4mm)));
+    let clamp = move(box(4mm, 4mm, 4mm), 32mm, -2mm, 4mm);
+    glue(provide(plate.c, Seat { d: 1mm }, move(m, 32mm, 0mm, 5mm)), provide(clamp.p, Seat { d: 1mm }, move(m, 32mm, 0mm, 5mm)));
+    glue(provide(carriage.c, Seat { d: 1mm }, move(m, 34mm, 0mm, 4mm)), provide(clamp.c, Seat { d: 1mm }, move(m, 34mm, 0mm, 4mm)));
+    emit assembly(track, carriage, plate, clamp);
+}
+"#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let up = Some([0.0, 0.0, 1.0]);
+        let mut order = InsertionOrder {
+            order: vec![0, 1, 2, 3],
+            withdrawals: vec![None, None, up, up],
+            withdrawal_pre: vec![None; 4],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![1, 2],
+                axis: [0.0; 3],
+            }],
+            threadings: std::collections::BTreeMap::from([(
+                1,
+                crate::insertion::threading::Threading {
+                    connector: 0,
+                    entry: 0.0,
+                    seat: 30.0,
+                    samples: 2,
+                    with: Vec::new(),
+                },
+            )]),
+            ..Default::default()
+        };
+        let text = instructions(&d, &g, &solved, &order).render();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[3].starts_with("4. Thread `carriage` and `plate` as one unit onto its guide")
+                && lines[3].ends_with(
+                    " Keep `plate` in place on the way: nothing fastens it to the others."
+                ),
+            "{text}"
+        );
+        // The clamp a bought part that was on it: it does fasten the plate, and has to be there
+        // before that goes on.
+        order.threadings.values_mut().for_each(|t| t.with = vec![3]);
+        let text = instructions(&d, &g, &solved, &order).render();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[1].ends_with(
+                "start with `carriage`. The way in was checked with `clamp` in place: put it there \
+                 first (whether it goes in afterwards is not checked)."
+            ) && lines[3].ends_with("to its seat at s = 30mm."),
+            "{text}"
+        );
+    }
+
     // Value: protects=springs on one closing member are let go together: one release, at the last
     // part any of them waits for (the end of the order for a leaf that opens onto its rail stop),
     // whichever spring is declared first; fails_when=the first leaf decides for the others

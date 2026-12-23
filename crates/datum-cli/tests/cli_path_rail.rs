@@ -132,6 +132,34 @@ fn the_example_with_the_track_travelling_over_its_carriage_passes_too() {
     );
 }
 
+// Value: protects=the machine of issue #47 end to end: a roof over the stretch the carriage travels
+// keeps its pinion and its cap on it, so the three are put together on the bench and threaded in
+// as one unit, the pinion rolling on the curved rack, before the end stop closes the way;
+// fails_when=the carriage is only threaded once it is bare: NO-ORDER (E0737's verdict) for a
+// machine that can be mounted; why_new=the example's track is open above; seam=none;
+// no_claim=other loads (path_rail_loaded)
+#[test]
+fn a_carriage_under_a_roof_is_threaded_in_with_its_pinion_and_cap() {
+    let dir = scratch("roof");
+    let roofed = example().replace(
+        "    return Track { part: fuse(body, rack, wall), rack: rack };",
+        "    let roof = sweep(polygon_profile([(-20.0mm, 19.5mm), (20.0mm, 19.5mm), (20.0mm, 23.0mm), (-20.0mm, 23.0mm)]), sub_path(path, 30.0mm, 100.0mm));\n    return Track { part: fuse(body, rack, wall, roof), rack: rack };",
+    );
+    assert_ne!(roofed, example(), "the roof was not put on");
+    let src = write(&dir, "roof.datum", &roofed);
+    let (code, out) = run(&dir, &["assembly", &src]);
+    assert_eq!(code, Some(0), "{out}");
+    let steps = "Mounting instructions (verified order):
+1. Place `part-0` (the base).
+2. Pre-assemble `carriage`, `pinion`, `cap` on their own (they go in together later): start with `carriage`.
+3. Lay `pinion` onto its pin on `carriage` (it turns freely), moving along (0.257, 0.099, -0.961).
+4. Bond `cap` to `carriage` with adhesive, moving along (0.257, 0.099, -0.961).
+5. Allow the group's adhesive joints to cure. Thread `carriage`, `pinion` and `cap` as one unit onto its guide on `part-0` (`carriage` travels along its path from s = 30mm to s = 80mm), in at the start of its path (s = 0mm) and along the path to its seat at s = 56.85mm. Keep `pinion` in place on the way: nothing fastens it to the others.
+6. Bond `stop` to `part-0` with adhesive, moving along (0.005, 0.000, -1.000).
+";
+    assert!(out.contains(steps), "{out}");
+}
+
 // Value: protects=the static phase check of a rack-driven pinion; fails_when=a pinion with a
 // tooth facing a rack tooth passes `datum check` or the message misses the s / the fix;
 // why_new=rack_drive is new; seam=none; no_claim=the sweep's own collision of the same pinion

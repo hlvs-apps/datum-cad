@@ -720,7 +720,7 @@ pub enum PairMotion {
 const MATE_OUTER: u8 = 0;
 
 /// The world-space VOLUMETRIC centroid (true center of mass, mm) of a solid — the reference
-/// the M1 mating-axis SIGN is pinned from ([`canonicalize_axis_sign`]). This is the GProp
+/// the M1 mating-axis SIGN is pinned from ([`canonicalize_axis_sign`]). This is the
 /// volume centroid ([`GeometryBackend::centroid`]), NOT the AABB midpoint: for an ASYMMETRIC
 /// part the box center can sit on the OPPOSITE side of the static from the true centroid,
 /// flipping the extraction sense / `+θ`-vs-`−θ`, so the contract requires the real centroid.

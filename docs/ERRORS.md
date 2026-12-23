@@ -2213,7 +2213,8 @@ cancels at computation checkpoints and waits for an active library call to retur
 
 #### W0804 — FEM pipeline failure (or a numerically zero response)
 gmsh could not mesh the part, the structural solver failed, a part / region did not build, or another pipeline
-step failed. Also a MEASURED case whose stresses are numerically zero (below a millionth of the
+step failed. A region whose exact area the kernel cannot measure to a part in a million is one, too (`` … an
+area could not be measured closely enough … ``): the mesh's selection could not be checked against it. Also a MEASURED case whose stresses are numerically zero (below a millionth of the
 largest applied traction `|F| / area`) under a nonzero load — loads that cancel each other in a
 way `E0802` cannot see, e.g. opposite forces on two coincident region solids: `` … the stress is
 numerically zero … the loads cancel each other … never a measurement ``. Exit 3, never a pass.
@@ -3590,7 +3591,7 @@ disambiguation.
 | E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate) |
 | E0449 | — | `.face_…/.edge_… names a construction face/edge of an IMPORTED solid` (a tagged in-place edit — `shell`, selective `fillet_edges`/`chamfer_edges` — of a bought part with no construction history; `union`/`bore_hole`/`cut` and the all-edges `fillet`/`chamfer` via `.edge_all` are fine) |
 | E0450 | — | `.mate_outer/.mate_bore/.mate_face` resolves to **zero** mate features on the imported solid (the import analogue of E0434) |
-| E0451 | — | `.mate_*` is **ambiguous** — two equally-dominant mate features of different size tie after the canonical resolution (never a silent pick) |
+| E0451 | — | `.mate_*` is **ambiguous** — two equally-dominant mate features at the same place tie after the canonical resolution (never a silent pick) |
 | E0452 | — | `pocket_to_fit`/`insertion_bevel` fit class is **invalid** (no defined interference against the implicit `H7` datum hole — chiefly a second hole where a shaft is wanted) |
 | E0453 | — | `insertion_bevel` **lead-in** is non-positive, or ≥ the part's measured engagement depth (the bevel would consume the whole insertion) |
 | E0454 | — | `insertion_bevel` **clearance** is non-positive, or ≥ the lead-in (too large to form a valid ramp) |
@@ -3823,7 +3824,7 @@ disambiguation.
   is only defined on a foreign solid). The import analogue of E0434. **Fix:** name a mate feature the part
   actually has (a cylindrical plug exposes `.mate_outer`; a flat exposes `.mate_face`), or fall back to the
   boolean-and-measure workflow (Phase 2).
-- **`E0451` (geom): a `.mate_*` is ambiguous.** Two equally-dominant mate features of **different size** tie
+- **`E0451` (geom): a `.mate_*` is ambiguous.** Two equally-dominant mate features **at the same place** tie
   after the §3 canonical resolution — the part has no single dominant mating envelope, so naming one would be
   a silent guess. **Fix:** the part has no unambiguous mate of that kind; design against a specific feature
   with a boolean/connector instead, or pick a part whose mating envelope is unambiguous.
