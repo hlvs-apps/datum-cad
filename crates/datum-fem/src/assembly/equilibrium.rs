@@ -6,7 +6,7 @@ use crate::case::ResolvedCase;
 use fieldcraft_fem::{DofLayout, DofSet, Elasticity, Formulation, Solid, ThermalStrain};
 use fieldcraft_model::ElementKind;
 use fieldcraft_solver::constraints::{Budget, Reduction, Row, Source};
-use fieldcraft_solver::ordering::{fill_reducing_order, nested_dissection};
+use fieldcraft_solver::ordering::nested_dissection;
 use fieldcraft_solver::sparse::{add_block, Csr, NodeGraph};
 use rayon::prelude::*;
 use std::collections::BTreeSet;
@@ -201,7 +201,7 @@ impl<'a> System<'a> {
         let order = if datum_cudss::prefers_gpu(n.saturating_mul(3)) {
             nested_dissection(&model.mesh.nodes, &graph.adjacency)
         } else {
-            fill_reducing_order(&model.mesh.nodes, &graph.adjacency)
+            crate::native::fill_reducing_order(&model.mesh.nodes, &graph.adjacency)
         };
         let budget = Budget {
             max_bytes: limits.max_factor_entries.saturating_mul(8),

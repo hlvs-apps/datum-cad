@@ -11,12 +11,22 @@ const EXPOSED_ROOT: &str = include_str!("fixtures/spring-review-p3e/leaf_exposed
 const COIL_FEM: &str = include_str!("fixtures/spring-review-p3e/coil_fem.datum");
 
 fn run(source: &Path, command: &str, args: &[&str], code: i32) -> (String, String) {
+    run_with(source, command, args, &[("DATUM_FEM_CACHE", "off")], code)
+}
+
+fn run_with(
+    source: &Path,
+    command: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    code: i32,
+) -> (String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_datum"))
         .arg(command)
         .arg(source)
         .args(args)
         .env("DATUM_GATE_CACHE", "off")
-        .env("DATUM_FEM_CACHE", "off")
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -318,28 +328,6 @@ fn leaf_fem_corroborates_the_worst_rail_pose_before_assembled_export() {
     assert!(step.is_file());
 }
 
-#[test]
-fn coil_fem_disagreement_is_indeterminate_and_blocks_export() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("coil.datum");
-    let step = dir.path().join("assembly.step");
-    fs::write(&source, COIL_FEM).unwrap();
-    let (report, diagnostics) = run(
-        &source,
-        "assembly",
-        &["--fem", "-o", step.to_str().unwrap()],
-        3,
-    );
-    assert!(diagnostics.contains("W0833"), "{diagnostics}");
-    assert!(
-        diagnostics.contains("printed coil FEM does not corroborate the model")
-            && diagnostics.contains("analytic 0.900000 mm, tolerance 20%"),
-        "{diagnostics}"
-    );
-    assert!(!report.contains("PASS: spring #0 FEM"), "{report}");
-    assert!(!step.exists());
-}
-
 // Value: protects=the per-part print plan of a design with NAMED parts (LANGUAGE.md §7.5) and a
 // printed coil: each named part's file stem is exactly its name with its member beside it, the
 // coil keeps its own counted print, and every stem is distinct — a named part claims its stem
@@ -416,16 +404,38 @@ fn named_parts_claim_their_stems_before_the_printed_coil_print() {
     assert!(coil.contains("z 0.0000..14.0000"), "{coil}");
 }
 
+// Value: protects=a printed coil whose FEM disagrees with its model by more than 20 % is
+// INDETERMINATE: `datum simulate -o` still writes and names the field of the solve, and
+// `datum assembly --fem` writes no STEP; fails_when=the disagreement passes or is an error,
+// the field is dropped with the verdict, the export goes ahead, `assembly --fem` does not run
+// the check, or the two commands ask for different analyses (the result cache then holds
+// two); no_claim=the size of the disagreement. One solve serves both commands: they share
+// the FEM result cache, which returns the numbers it stored.
 #[test]
-fn simulate_reports_the_printed_coil_field_it_wrote() {
+fn a_disagreeing_coil_fem_writes_its_field_and_blocks_the_export() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("coil.datum");
     let out = dir.path().join("fields");
+    let step = dir.path().join("assembly.step");
+    let cache = dir.path().join("cache");
     fs::write(&source, COIL_FEM).unwrap();
-    // The cross-check disagrees (INDETERMINATE), but the solver ran: its
-    // field is written and named, exactly as a load case's.
-    let (report, diagnostics) = run(&source, "simulate", &["-o", out.to_str().unwrap()], 3);
-    assert!(diagnostics.contains("W0833"), "{diagnostics}");
+    let env = [
+        ("DATUM_FEM_CACHE", cache.to_str().unwrap()),
+        ("DATUM_FEM_CACHE_MAX_MB", "2048"),
+    ];
+    let entries = || fs::read_dir(&cache).unwrap().count();
+    let disagrees = |diagnostics: &str| {
+        assert!(diagnostics.contains("W0833"), "{diagnostics}");
+        assert!(
+            diagnostics.contains("printed coil FEM does not corroborate the model")
+                && diagnostics.contains("analytic 0.900000 mm, tolerance 20%"),
+            "{diagnostics}"
+        );
+    };
+
+    let args = ["-o", out.to_str().unwrap()];
+    let (report, diagnostics) = run_with(&source, "simulate", &args, &env, 3);
+    disagrees(&diagnostics);
     assert!(!diagnostics.contains("E0811"), "{diagnostics}");
     let vtu = out.join("spring-1-pose-1.vtu");
     assert!(
@@ -433,6 +443,14 @@ fn simulate_reports_the_printed_coil_field_it_wrote() {
         "{report}"
     );
     assert!(vtu.is_file());
+    assert_eq!(entries(), 1);
+
+    let args = ["--fem", "-o", step.to_str().unwrap()];
+    let (report, diagnostics) = run_with(&source, "assembly", &args, &env, 3);
+    disagrees(&diagnostics);
+    assert!(!report.contains("PASS: spring #0 FEM"), "{report}");
+    assert!(!step.exists());
+    assert_eq!(entries(), 1, "both commands analyse the same coil");
 }
 
 #[test]

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use fieldcraft_fem::{DofLayout, DofSet, Elasticity, Formulation, Solid};
 use fieldcraft_model::{progress, ElementKind};
 use fieldcraft_solver::cholesky::{Factor, FactorError, UpperColumns};
-use fieldcraft_solver::ordering::{fill_reducing_order, nested_dissection};
+use fieldcraft_solver::ordering::{fill, graph_dissection, nested_dissection};
 use fieldcraft_solver::sparse::{Csr, NodeGraph};
 use rayon::prelude::*;
 
@@ -82,6 +82,74 @@ pub(crate) struct Fields {
     pub ip_stress: Vec<[[f64; 6]; 4]>,
 }
 
+/// Reorder the translations of `k` in node blocks (`dofs`: the original translation of every
+/// row) and return the order with the reordered matrix. A multilevel separator sees the
+/// actual condensed couplings across member interfaces and folds; a plane cutting the
+/// coordinates, or an order found before the ties were condensed, can create enormous
+/// dense fronts.
+fn dissect(k: &Csr, dofs: &[usize]) -> Result<(Vec<usize>, Csr), FemError> {
+    let mut by_node = std::collections::BTreeMap::<usize, usize>::new();
+    let mut block = Vec::with_capacity(k.n);
+    let mut blocks = Vec::<Vec<usize>>::new();
+    for (i, &dof) in dofs.iter().enumerate() {
+        let b = *by_node.entry(dof / 3).or_insert_with(|| {
+            blocks.push(Vec::new());
+            blocks.len() - 1
+        });
+        block.push(b);
+        blocks[b].push(i);
+    }
+    let mut ptr = vec![0i32];
+    let mut idx = Vec::new();
+    let mut neighbours = Vec::new();
+    for rows in &blocks {
+        neighbours.clear();
+        for &i in rows {
+            neighbours.extend(k.row(i).0.iter().map(|&j| block[j] as i32));
+        }
+        neighbours.sort_unstable();
+        neighbours.dedup();
+        idx.extend_from_slice(&neighbours);
+        ptr.push(
+            i32::try_from(idx.len()).map_err(|_| failure("node graph exceeds 32-bit indexing"))?,
+        );
+    }
+    let pattern = feral_metis::CscPattern {
+        n: blocks.len(),
+        col_ptr: &ptr,
+        row_idx: &idx,
+    };
+    let order = feral_metis::metis_order(&pattern)
+        .map_err(|e| failure(format!("elimination order: {e:?}")))?;
+    let order: Vec<_> = order
+        .iter()
+        .flat_map(|&node| blocks[node as usize].iter().copied())
+        .collect();
+    let mut position = vec![0; k.n];
+    for (new, &old) in order.iter().enumerate() {
+        position[old] = new;
+    }
+    let mut ordered = Csr {
+        n: k.n,
+        ptr: vec![0],
+        idx: Vec::with_capacity(k.idx.len()),
+        val: Vec::with_capacity(k.val.len()),
+    };
+    let mut row = Vec::new();
+    for &old in &order {
+        let (cols, values) = k.row(old);
+        row.clear();
+        row.extend(cols.iter().zip(values).map(|(&j, &v)| (position[j], v)));
+        row.sort_unstable_by_key(|&(j, _)| j);
+        for &(j, v) in &row {
+            ordered.idx.push(j);
+            ordered.val.push(v);
+        }
+        ordered.ptr.push(ordered.idx.len());
+    }
+    Ok((order, ordered))
+}
+
 /// Solve on the selected backend. Large systems and over-budget CPU factors
 /// use the quadratic-to-linear preconditioner on the original reduced system.
 pub(crate) fn solve_spd(
@@ -101,7 +169,9 @@ pub(crate) fn solve_spd(
     {
         return Ok(());
     }
-    let upper = UpperColumns::from_symmetric(&k);
+    let (order, ordered) = dissect(&k, eq_dof)?;
+    let upper = UpperColumns::from_symmetric(&ordered);
+    drop(ordered);
     let factor = match Factor::new(&upper, max_factor_entries) {
         Ok(factor) => factor,
         Err(FactorError::TooLarge { .. } | FactorError::OutOfMemory { .. }) => {
@@ -112,7 +182,28 @@ pub(crate) fn solve_spd(
     };
     drop(k);
     drop(upper);
-    factor.solve(rhs).map_err(failure)
+    let mut x: Vec<f64> = order.iter().map(|&i| rhs[i]).collect();
+    factor.solve(&mut x).map_err(failure)?;
+    for (&i, x) in order.iter().zip(x) {
+        rhs[i] = x;
+    }
+    Ok(())
+}
+
+/// FieldCraft's `ordering::fill_reducing_order`, its two candidates worked out at the same
+/// time: the nested dissection by coordinate planes or by the graph's levels, whichever
+/// fills the factor less (the planes on a tie).
+pub(crate) fn fill_reducing_order(nodes: &[Vec3], adjacency: &[Vec<usize>]) -> Vec<usize> {
+    let filled = |order: Vec<usize>| (fill(adjacency, &order), order);
+    let ((planes, by_planes), (levels, by_levels)) = rayon::join(
+        || filled(nested_dissection(nodes, adjacency)),
+        || filled(graph_dissection(adjacency)),
+    );
+    if levels < planes {
+        by_levels
+    } else {
+        by_planes
+    }
 }
 
 /// Homogeneous fixtures remove all three translations of a node. Build the
@@ -386,6 +477,46 @@ mod tests {
                 assert!((got - want).abs() < 1e-9);
             }
         }
+    }
+
+    // Value: protects=the elimination order (every last digit of a solution depends on it) is
+    // the one FieldCraft chooses, whichever candidate wins; fails_when=the candidates are
+    // compared the other way round, or a tie takes the graph's order; no_claim=the speed.
+    #[test]
+    fn the_order_is_the_one_fieldcraft_chooses() {
+        // A flat plate of nodes (planes win) and the same nodes rolled up ten times
+        // round (a plane cuts it many times: the graph's levels win).
+        let (rows, columns) = (12, 400);
+        let adjacency: Vec<Vec<usize>> = (0..rows * columns)
+            .map(|v| {
+                let (r, c) = (v / columns, v % columns);
+                let near = |a: usize, n: usize| a.saturating_sub(1)..(a + 2).min(n);
+                near(r, rows)
+                    .flat_map(|r| near(c, columns).map(move |c| r * columns + c))
+                    .collect()
+            })
+            .collect();
+        let place = |f: &dyn Fn(f64, f64) -> Vec3| -> Vec<Vec3> {
+            (0..rows * columns)
+                .map(|v| f((v / columns) as f64, (v % columns) as f64))
+                .collect()
+        };
+        let plate = place(&|r, c| [c, r, 0.0]);
+        let roll = place(&|r, c| {
+            let angle = 20.0 * std::f64::consts::PI * c / columns as f64;
+            let radius = 5.0 + 0.01 * c;
+            [radius * angle.cos(), radius * angle.sin(), 0.1 * r]
+        });
+        let mut chosen = Vec::new();
+        for nodes in [&plate, &roll] {
+            let order = fill_reducing_order(nodes, &adjacency);
+            assert_eq!(
+                order,
+                fieldcraft_solver::ordering::fill_reducing_order(nodes, &adjacency)
+            );
+            chosen.push(order == nested_dissection(nodes, &adjacency));
+        }
+        assert_eq!(chosen, [true, false], "each candidate wins once");
     }
 
     #[test]
