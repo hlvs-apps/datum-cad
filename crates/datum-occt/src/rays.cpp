@@ -78,6 +78,8 @@
 #include <gp_Vec.hxx>
 #include <gp_XYZ.hxx>
 
+#include "src/bounds.h"
+
 namespace datum_occt {
 namespace {
 
@@ -1014,17 +1016,9 @@ struct RayCaster::Faces {
   }
 };
 
-namespace {
-
-bool closed_form(const TopoDS_Face& face) {
-  return BRepAdaptor_Surface(face, Standard_False).GetType() <= GeomAbs_Torus;
-}
-
-}  // namespace
-
 bool has_free_form_face(const TopoDS_Shape& s) {
   for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
-    if (!closed_form(TopoDS::Face(ex.Current()))) {
+    if (free_form(ex.Current())) {
       return true;
     }
   }
@@ -1035,11 +1029,11 @@ RayCaster::RayCaster(const TopoDS_Shape& s) : faces_(std::make_unique<Faces>()) 
   faces_->shape = s;
   for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
     const TopoDS_Face face = TopoDS::Face(ex.Current());
-    if (closed_form(face)) {
-      faces_->closed_form.push_back(new IntCurvesFace_Intersector(face, TOUCH));
-    } else {
+    if (free_form(face)) {
       faces_->splines.push_back(std::make_unique<SplineFace>(face));
       faces_->shift = std::max(faces_->shift, faces_->splines.back()->shift());
+    } else {
+      faces_->closed_form.push_back(new IntCurvesFace_Intersector(face, TOUCH));
     }
   }
 }

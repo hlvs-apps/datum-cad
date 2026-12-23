@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/bounds.h"
 #include "src/shim.h"
 
 #include <TopTools_IndexedMapOfShape.hxx>
@@ -99,8 +100,6 @@ double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parall
 TopoDS_Shape private_operand(const TopoDS_Shape& s, const char* what);
 bool face_normal_on_edge(const TopoDS_Edge& edge, const TopoDS_Face& face, double frac,
                          gp_Vec& normal);
-bool sound_atom_box(const TopoDS_Shape& x, int kind, std::array<double, 6>& r);
-double box_distance(const std::array<double, 6>& a, const std::array<double, 6>& b);
 void collect_piece_probes(const TopoDS_Shape& s, std::vector<gp_Pnt>& probes);
 bool holds_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner,
                   const BoundaryIndex* outer_index);

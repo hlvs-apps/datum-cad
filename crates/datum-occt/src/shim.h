@@ -856,8 +856,9 @@ void set_gap_reference(bool on);
 // has no engine).
 std::uint64_t gap_engine_queries();
 // TESTS: `true` measures this thread's commons without operand facts (`SolidFacts`): every
-// boolean checks its solids for inversion itself, every operand volume is measured anew (the
-// same values, bit for bit).
+// boolean checks its solids for inversion itself, every operand volume is measured anew; and
+// also intersects the faces and edges that are proven apart (`NearFiller`). The same values, bit
+// for bit.
 void set_common_reference(bool on);
 // TESTS: `false` runs this thread's booleans without the section lines `boolean_of` draws
 // into twisted walls: the kernel's own, wrong, result then meets the consistency check.
@@ -866,6 +867,10 @@ void check_boolean_volume(std::uint8_t kind, rust::Slice<const double> values,
                           rust::Slice<const double> errors);
 // TESTS: how many booleans on this thread left their inverted-solid check to the facts.
 std::uint64_t common_checks_skipped();
+// TESTS: how many pairs of sub-shapes the commons on this thread left out as apart (`NearFiller`).
+std::uint64_t common_pairs_left_out();
+// TESTS: how many pairs of sub-shapes `separation_exceeds` measured on this thread.
+std::uint64_t separation_pairs_measured();
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.
 std::uint64_t last_facts_shapes();
 rust::String occt_version();
