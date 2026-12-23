@@ -7,10 +7,16 @@
 //!   cache (in this process or the next), lowered by a worker, moved.
 //! - What is not known is said to be approximate, never guessed and never missing.
 
+#[macro_use]
+#[path = "../../datum-cli/tests/in_parts/mod.rs"]
+mod in_parts;
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use common::NO_DESIGN;
 use datum_core::assembly::Transform;
 use datum_core::assembly_export::plan_deliverable;
 use datum_core::geom::origin::{FaceOrigin, OriginStep};
@@ -621,13 +627,9 @@ fn assert_same(design: &Design, found: &AllOrigins, expected: &AllOrigins, how: 
     }
 }
 
-/// The lowerings of a process share one limit on workers, so the tests that need some take
-/// turns.
-fn workers_for_me() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+/// The lowerings of a process share one limit on workers: they read, the test that needs to get
+/// some writes.
+static WORKERS: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 /// One way to come by the shapes of a design.
 fn backend(memo: bool, parallel: bool, cache: Option<&Path>) -> OcctBackend {
@@ -644,7 +646,10 @@ fn backend(memo: bool, parallel: bool, cache: Option<&Path>) -> OcctBackend {
 /// building each: copies of what was built, worker threads, and a geometry cache that keeps
 /// what is dear (as every user's does), all of it, or has it already.
 fn on_every_way(mut check: impl FnMut(&str, &mut OcctBackend)) {
-    check("workers", &mut backend(true, true, None));
+    {
+        let _shared = WORKERS.read();
+        check("workers", &mut backend(true, true, None));
+    }
     let dir = || tempfile::tempdir().expect("tempdir");
     let (some, all) = (dir(), dir());
     let mut b = backend(true, false, Some(some.path()));
@@ -678,7 +683,6 @@ const MANY: &str = "
 // path carries the table separately; seam=none; no_claim=none
 #[test]
 fn every_way_to_come_by_a_shape_gives_the_same_origins() {
-    let _turn = workers_for_me();
     let design = source(MANY);
     let expected = all_origins(&design, &mut backend(false, false, None)).expect("lowers");
     let check = |b: &mut OcctBackend, how: &str| {
@@ -693,7 +697,10 @@ fn every_way_to_come_by_a_shape_gives_the_same_origins() {
 
     let adopted = jobs_adopted();
     let mut workers = backend(true, true, None);
-    check(&mut workers, "a worker");
+    {
+        let _alone = WORKERS.write();
+        check(&mut workers, "a worker");
+    }
     assert!(jobs_adopted() > adopted, "no worker lowered anything");
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -935,29 +942,6 @@ fn held_against_the_geometry(
     (checked, wrong)
 }
 
-/// Every example (each file, each sub-directory as a module).
-fn examples() -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let entries = std::fs::read_dir(dir).expect("read examples/");
-        let mut entries: Vec<PathBuf> = entries.map(|e| e.expect("entry").path()).collect();
-        entries.sort();
-        for p in entries {
-            if p.is_dir() {
-                out.push(p.clone());
-                walk(&p, out);
-            } else if p.extension().is_some_and(|e| e == "datum") {
-                out.push(p);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
-        &mut out,
-    );
-    out
-}
-
 /// One part of a deliverable as the viewer shows it.
 struct Shown {
     part: ShapeId,
@@ -1055,39 +1039,24 @@ fn an_example(path: &Path) -> Tally {
 // operation the fixtures do not, a history names the wrong operand, or a node of a design built
 // on the side (a spring, a seal) is taken for one of this design; why_new=the fixtures are
 // small; seam=none; no_claim=designs outside examples/
-#[test]
-fn the_examples_have_exact_origins_on_every_path() {
-    let _turn = workers_for_me();
-    let paths = examples();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-    let mut all = Tally::default();
-    std::thread::scope(|scope| {
-        let work = || {
-            let mut all = Tally::default();
-            while let Some(path) =
-                paths.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-            {
-                let one = an_example(path);
-                all.designs += one.designs;
-                all.faces += one.faces;
-                all.exact += one.exact;
-                all.held += one.held;
-            }
-            all
-        };
-        let running: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-        for one in running {
-            let one = one.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-            all.designs += one.designs;
-            all.faces += one.faces;
-            all.exact += one.exact;
-            all.held += one.held;
+check_in_parts!(the_examples_have_exact_origins_on_every_path, exact_origins);
+
+fn exact_origins(part: usize, parts: usize) {
+    let cases = in_parts::examples();
+    in_parts::check_part("face origins", &cases, part, parts, |_, path| {
+        let name = in_parts::example_name(path);
+        let all = an_example(path);
+        eprintln!("{name}: {all:?}");
+        // (What is purchased has no geometry.)
+        let purchased = ["ball_bearing.datum", "cap_screw.datum"].contains(&name.as_str());
+        if (all.designs == 0) != (purchased || NO_DESIGN.contains(&name.as_str())) {
+            return vec![format!("{} deliverables shown", all.designs)];
         }
+        if all.held * 10 < all.exact * 9 {
+            return vec![format!("too few faces held against the geometry: {all:?}")];
+        }
+        Vec::new()
     });
-    eprintln!("{all:?}");
-    assert!(all.designs > 40, "{all:?}");
-    assert!(all.held * 10 > all.exact * 9, "{all:?}");
 }
 
 /// Two leaves of one build on a base with a hole. The numbers of the other pieces are those the
@@ -1361,7 +1330,6 @@ fn shared_part(seed: u64) -> String {
 // left out, few)
 #[test]
 fn parts_that_share_shapes_have_true_origins_on_every_path() {
-    let _turn = workers_for_me();
     let (mut built, mut exact, mut held) = (0, 0, 0);
     let seeds = 1..=60;
     for seed in seeds.clone() {

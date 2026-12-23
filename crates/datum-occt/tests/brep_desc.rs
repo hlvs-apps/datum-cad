@@ -7,39 +7,19 @@
 //! (gears, point-path sweeps, imported STEP / STL parts). The description is deterministic,
 //! and every one becomes a Fusion frozen body (`datum-param`) deterministically.
 
-use std::path::{Path, PathBuf};
+#[macro_use]
+#[path = "../../datum-cli/tests/in_parts/mod.rs"]
+mod in_parts;
+mod common;
 
+use std::path::PathBuf;
+
+use common::NO_DESIGN;
 use datum_core::geom::{lower, BrepCurve, BrepDesc, BrepSurface, GeometryBackend, Handle};
 use datum_core::inspect::Survey;
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
 use datum_param::targets::fusion::brep::frozen_body_ts;
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// Every example (each file, each sub-directory as a module), as the memo gate walks them.
-fn example_paths() -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .expect("read examples/")
-            .map(|e| e.expect("dir entry").path())
-            .collect();
-        entries.sort();
-        for p in entries {
-            if p.is_dir() {
-                out.push(p.clone());
-                walk(&p, out);
-            } else if p.extension().and_then(|e| e.to_str()) == Some("datum") {
-                out.push(p);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(&workspace_root().join("examples"), &mut out);
-    out
-}
 
 fn backend() -> OcctBackend {
     let mut b = OcctBackend::new();
@@ -337,37 +317,28 @@ fn an_imported_periodic_bspline_face_round_trips() {
 }
 
 /// Every example that builds round-trips — gears, point-path sweeps, imported STEP / STL.
-#[test]
-fn every_example_round_trips_exactly() {
-    let mut report = Vec::new();
-    let mut fails = Vec::new();
-    for path in example_paths() {
-        let Some(design) = compile_path(&path).design else {
-            continue;
-        };
-        let name = path
-            .strip_prefix(workspace_root().join("examples"))
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .into_owned();
+fn round_trips(part: usize, parts: usize) {
+    let cases = in_parts::examples();
+    in_parts::check_part("B-rep description", &cases, part, parts, |_, path| {
+        let name = in_parts::example_name(path);
         let mut b = backend();
-        let Ok(h) = lower(&design, &mut b) else {
-            continue;
+        let design = compile_path(path).design;
+        let Some(h) = design.and_then(|d| lower(&d, &mut b).ok()) else {
+            let known = NO_DESIGN.contains(&name.as_str());
+            return if known {
+                vec![]
+            } else {
+                vec!["it does not build".into()]
+            };
         };
         match round_trip(&mut b, &name, h) {
-            Ok(line) => report.push(line),
-            Err(e) => fails.push(e),
+            Ok(line) => {
+                eprintln!("{line}");
+                Vec::new()
+            }
+            Err(e) => vec![e],
         }
-    }
-    eprintln!("{}", report.join("\n"));
-    assert!(
-        fails.is_empty(),
-        "round trips failed:\n{}",
-        fails.join("\n")
-    );
-    assert!(
-        report.len() > 30,
-        "too few examples built: {}",
-        report.len()
-    );
+    });
 }
+
+check_in_parts!(every_example_round_trips_exactly, round_trips);

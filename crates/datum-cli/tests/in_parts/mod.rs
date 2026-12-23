@@ -1,9 +1,54 @@
 //! A check of many designs as many small tests. One test that loops over every example runs
 //! on one machine, however many a CI run has; its parts spread over the test threads of one
-//! machine and over the shards of a CI run (`.github/scripts/shard_tests.py`).
+//! machine and over the shards of a CI run (`.github/scripts/shard_tests.py`). `datum-occt`'s
+//! tests include this file too.
+#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// Every example: each `.datum` file (recursively) and each module directory, sorted. A module's
+/// `main.datum` is not listed again: it is the same design (`datum-occt/tests/build_ways.rs`
+/// checks that). Nor are `examples/vendor` as a module (it holds imported assets and their
+/// sources) and the probe files another test (`datum-core/tests/integration.rs`) may be writing
+/// there right now.
+pub fn examples() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("read examples/")
+            .map(|e| e.expect("dir entry").path())
+            .collect();
+        entries.sort();
+        for p in entries {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if p.is_dir() {
+                if name != "vendor" {
+                    out.push(p.clone());
+                }
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "datum")
+                && name != "main.datum"
+                && !name.starts_with("_p5p3_probe_")
+            {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        &mut out,
+    );
+    assert!(out.len() >= 65, "the example list looks wrong: {out:?}");
+    out
+}
+
+/// The path of an [`examples`] entry below `examples/`.
+pub fn example_name(path: &Path) -> String {
+    let name = path.to_string_lossy();
+    let below = name.split_once("/examples/").map(|(_, below)| below);
+    below.unwrap_or(&name).to_string()
+}
 
 /// `check_in_parts!(name, check)` makes the tests `name::part_00`, `name::part_01`, … Each
 /// calls `check(part, parts)`, which hands its whole case list to [`check_part`].
@@ -39,7 +84,7 @@ macro_rules! check_in_parts {
 
 /// Runs `compare` on every `parts`-th case, starting at `part`. `compare` gets the case's
 /// index in the whole list and returns the differences it found. Fails with every case that
-/// differs, not only the first.
+/// differs, not only the first. `DATUM_TEST_ONLY=<text>` runs only the cases whose path has it.
 pub fn check_part(
     what: &str,
     cases: &[PathBuf],
@@ -47,8 +92,12 @@ pub fn check_part(
     parts: usize,
     compare: impl Fn(usize, &Path) -> Vec<String>,
 ) {
+    let only = std::env::var("DATUM_TEST_ONLY").unwrap_or_default();
     let mut failures = Vec::new();
     for (n, path) in cases.iter().enumerate().skip(part).step_by(parts) {
+        if !path.to_string_lossy().contains(&only) {
+            continue;
+        }
         let start = Instant::now();
         let differences = compare(n, path);
         eprintln!(
@@ -57,7 +106,8 @@ pub fn check_part(
             path.display()
         );
         if !differences.is_empty() {
-            failures.push(format!("{}: {}", path.display(), differences.join("; ")));
+            let differences = differences.join("\n  ");
+            failures.push(format!("{}\n  {differences}", path.display()));
         }
     }
     assert!(
