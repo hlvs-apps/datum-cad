@@ -1,7 +1,7 @@
 //! A text in the kernel: letters from hand-made outlines, extruded, engraved and raised.
 //!
 //! Volumes are compared with closed forms or with `union_area`, which knows neither datum's union
-//! of outlines nor the kernel. No builtin is needed: the profile goes into the design as it is.
+//! of outlines nor the kernel. Where no builtin is needed, the profile goes into the design as it is.
 
 mod common;
 
@@ -10,6 +10,7 @@ use datum_core::diag::Diagnostic;
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower, lower_shape_to, GeometryBackend, Handle};
 use datum_core::ir::{Design, Profile, Quantity, ShapeId};
+use datum_core::pipeline::compile;
 use datum_core::text::{Area, Edge, LetterSource, Technical, TextProfile};
 use datum_core::{geom_stub, Span};
 use datum_occt::{OcctBackend, SurfaceType};
@@ -575,4 +576,68 @@ fn two_runs_write_the_same_step() {
         assert!(written(&t, 0) == written(&t, 1), "{}", t.content);
     }
     std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The design of `fn part() -> Solid { <body> }`.
+fn source(body: &str) -> Design {
+    let src = format!("fn main() {{ process fdm; emit part(); }} fn part() -> Solid {{ {body} }}");
+    let made = compile(&src);
+    assert!(made.accepted(), "{body}: {:?}", made.diagnostics);
+    made.design.expect("a design")
+}
+
+/// The only text of a design.
+fn text_of(d: &Design) -> &TextProfile {
+    let mut texts = d.profiles.iter().filter_map(|p| match p {
+        Profile::Text(t) => Some(t.as_ref()),
+        _ => None,
+    });
+    let one = texts.next().expect("a text");
+    assert!(texts.next().is_none());
+    one
+}
+
+// Value: protects=the builtin puts readable letters where it says: engraved and raised to the exact
+// depth, centred, as wide as text_width; fails_when=the profile is not centred, the stroke or the
+// height is not the one asked for, or a letter is missing; why_new=the other tests make their
+// profiles by hand; no_claim=several lines
+#[test]
+fn a_text_profile_engraves_and_raises() {
+    let call = "text_profile(\"M6 Ä\", 5mm, stroke: 0.8mm)";
+    let build = |b: &mut OcctBackend, body: &str| {
+        let d = source(body);
+        let area: f64 = placed_areas(text_of(&d)).iter().map(Area::area).sum();
+        let h = lower(&d, b).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        assert!(b.brep_check_valid(h).expect("checked"), "{body}");
+        (h, area)
+    };
+    let mut b = fresh();
+    let (letters, area) = build(&mut b, &format!("return extrude({call}, 1mm, datum_z());"));
+    // M, 6, A and its two dots.
+    assert_eq!(b.connected_pieces(letters).expect("pieces"), 5);
+    let size = b.measure_bbox_tight(letters).expect("a box");
+    let width = compile(
+        "fn w() -> Length { return text_width(\"M6 Ä\", 5mm, stroke: 0.8mm); }
+         fn main() { process fdm; emit box(w(), 1mm, 1mm); }",
+    );
+    let block = lower(&width.design.expect("a design"), &mut b).expect("a box");
+    let wide = b.measure_bbox_tight(block).expect("a box");
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} {b}");
+    near(size.max[0] - size.min[0], wide.max[0] - wide.min[0]);
+    near(size.max[0], -size.min[0]);
+    // The baseline is half a capital below the middle.
+    near(size.min[1], -2.5);
+
+    let plate = "box(40mm, 20mm, 3mm)";
+    let text = format!("extrude({call}, 1mm, datum_z())");
+    let (engraved, _) = build(
+        &mut b,
+        &format!("return cut({plate}, move({text}, 20mm, 10mm, 2.4mm));"),
+    );
+    same_volume(&mut b, engraved, 2400.0 - 0.6 * area, 0.0, "engraved");
+    let (raised, _) = build(
+        &mut b,
+        &format!("return fuse({plate}, move({text}, 20mm, 10mm, 2.6mm));"),
+    );
+    same_volume(&mut b, raised, 2400.0 + 0.6 * area, 0.0, "raised");
 }
