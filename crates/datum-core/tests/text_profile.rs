@@ -172,15 +172,6 @@ fn many_labels_run_out_of_fuel() {
         assert_eq!(codes(&labels(10_000)), ["E0300"]);
         assert!(labels(10).accepted());
     }
-    // Letters are made anew for every size, which costs more than setting them.
-    let sizes = |n: usize| {
-        part(&format!(
-            "let all = [text_width(\"Wg@8\", 5mm + 0.001mm * i) for i in 0..{n}];
-             return box(1mm, 1mm, 1mm);"
-        ))
-    };
-    assert_eq!(codes(&sizes(2_000)), ["E0300"]);
-    assert!(sizes(100).accepted());
 }
 
 // Value: protects=the same source gives the same letters, whole sizes of them, and the options work

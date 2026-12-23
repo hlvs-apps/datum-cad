@@ -562,6 +562,25 @@ mod tests {
         assert_eq!(untracked[0].0.value, 3f64.atan2(8.0));
     }
 
+    // Value: protects=a letter is paid for when it is made, once for its size; fails_when=many sizes
+    // cost as little as one, and a design makes letters for minutes, or a letter is made for every
+    // text; why_new=making a letter takes as long as thousands of steps; no_claim=the time
+    #[test]
+    fn letters_of_a_new_size_are_paid_for() {
+        let run = |height: &str| {
+            let source = format!(
+                "fn probe() -> Length {{
+                     let all = [text_width(\"W\", {height}) for i in 0..20];
+                     return all[0];
+                 }}"
+            );
+            let (value, diagnostics) = probe(&source, &[], 9_000);
+            (value.is_some(), diagnostics.len())
+        };
+        assert_eq!(run("5mm"), (true, 0));
+        assert_eq!(run("5mm + 0.001mm * i"), (false, 1));
+    }
+
     // Value: protects=an export knows every parameter a text on a part was made from: in its content,
     // its height and its stroke; fails_when=the builtin forgets one, and the part keeps old letters
     // without a warning; why_new=the test above records by hand; no_claim=the warning of the export

@@ -92,7 +92,7 @@ pub struct TextProfile {
     pub letters: Vec<PlacedLetter>,
 }
 
-/// `{:?}` has every bit, because the gate cache hashes a design that way. `{:#?}` is short and rounded to
+/// `{:?}` has every bit, because the gate cache and the Fusion export hash it. `{:#?}` is short and rounded to
 /// a millionth of a µm: it is what the golden file of a design shows, and letters have golden files
 /// of their own.
 impl fmt::Debug for LetterShape {
@@ -123,8 +123,16 @@ impl fmt::Debug for LetterShape {
 impl fmt::Debug for PlacedLetter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let PlacedLetter { ch, shape, at } = self;
-        let (x, y) = if f.alternate() { shortened(*at) } else { *at };
-        write!(f, "{ch:?} is shape {shape} at ({x:?}, {y:?})")
+        if !f.alternate() {
+            return f
+                .debug_struct("PlacedLetter")
+                .field("ch", ch)
+                .field("shape", shape)
+                .field("at", at)
+                .finish();
+        }
+        let (x, y) = shortened(*at);
+        write!(f, "{ch:?} is shape {shape} at ({x}, {y})")
     }
 }
 
