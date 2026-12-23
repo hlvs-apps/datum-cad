@@ -168,7 +168,8 @@ pub struct Step {
     pub text: String,
     /// The bodies that are there from this step on. Every body comes exactly once.
     pub brings: Vec<u32>,
-    /// What moves, all at the same time. A body stays where its last track left it.
+    /// What moves, all at the same time. A body stays where its last track left it, and its next
+    /// one begins there; only when it comes it may begin anywhere.
     pub tracks: Vec<Track>,
 }
 
