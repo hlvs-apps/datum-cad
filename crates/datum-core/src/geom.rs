@@ -60,6 +60,7 @@ use crate::ir::{
     SubShapeRef,
 };
 use crate::span::Span;
+use crate::text::centres;
 
 pub mod asset;
 pub mod brep;
@@ -6938,8 +6939,22 @@ fn lower_root(
             // handle the discharge engine can measure. This is the load-bearing step that
             // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
             lowerer.place_fit_obligation_operands();
-            let mut placements = lowerer.placements;
-            let mut warnings = lowerer.warnings;
+            let mut placements = std::mem::take(&mut lowerer.placements);
+            let mut warnings = std::mem::take(&mut lowerer.warnings);
+            for part in centres::parts_to_measure(design, root) {
+                let Some(placed) = placement_of(&placements, part) else {
+                    continue;
+                };
+                let pieces = lowerer.backend.connected_pieces(placed).ok();
+                if pieces.is_some_and(|n| n < 2) {
+                    continue;
+                }
+                // In its own frame, where its letters can be found.
+                if let Ok(Some(own)) = lowerer.lower_shape(part) {
+                    let backend = &mut *lowerer.backend;
+                    warnings.extend(centres::warnings(backend, design, part, own, pieces));
+                }
+            }
             // The assembly CHECK VIEW: every screwed part is checked as its turn
             // envelope (its final angle is not controlled); the retention view: as its
             // turn core. One it cannot turn stays at its modeled angle (W0771), and every

@@ -6,10 +6,12 @@
 //! [`TextProfile`].
 
 pub(crate) mod call;
+pub(crate) mod centres;
 mod font;
 pub(crate) mod label;
 pub(crate) mod layout;
 mod lettering;
+pub(crate) mod mirrored;
 mod outline;
 pub(crate) mod size;
 mod solid;
@@ -22,6 +24,7 @@ pub use outline::{Area, Bounds, Edge, Loop, LoopVertex};
 pub(crate) use solid::extrude;
 
 use crate::diag::Diagnostic;
+use crate::ir::{Design, Profile, ShapeId, ShapeKind};
 use crate::span::Span;
 
 /// The most characters a text has.
@@ -37,6 +40,17 @@ pub fn needs_one_outline(what: &str, span: Span) -> Diagnostic {
         span,
     )
     .with_code("E0545")
+}
+
+/// The text that `shape` raises to solids, and how high.
+pub(crate) fn raised(design: &Design, shape: ShapeId) -> Option<(&TextProfile, f64)> {
+    let ShapeKind::Extrude { profile, height } = &design.shapes.get(shape.0)?.kind else {
+        return None;
+    };
+    match design.profiles.get(profile.0)? {
+        Profile::Text(text) => Some((text, height.value)),
+        _ => None,
+    }
 }
 
 /// One shape of a letter at its final size (mm). Its origin is the pen position on the baseline.
