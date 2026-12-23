@@ -253,14 +253,21 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   A missing or too short hole is found, a too short bolt is not.  
   _Fix: compare the bolt's tip with the mating plane of the part it is screwed into, from where the head
   really sits (`insertion/hardware.rs`); no engagement is a rejection that names both lengths._  
-  _Source: review of the bolts in the mounting order (2026-12-23)._
+  _Source: review of the bolts in the mounting order (2026-12-23), issue #72._
 - **[P3] A gland in a lid that also closes a spring ends INDETERMINATE**  
   **Priority:** P3  
   The spring mounting search cannot bring in a closing part with something fastened to it, so
   `datum assembly` exits 3. Before panel nuts were part of the order it exited 0 without looking at the nut.
   Without the spring the same lid, gland and nut go in together (`gland_in_a_lid.datum`).  
   _Fix: let the spring search move a closing part together with what is pre-assembled on it._  
-  _Source: review of the bolts in the mounting order (2026-12-23)._
+  _Source: review of the bolts in the mounting order (2026-12-23), issue #73._
+- **[P2] A part shut inside a link of a chain is ordered**  
+  **Priority:** P2  
+  What a link carries goes along with it, and nothing checks how it gets onto the link: a part that the link
+  closes in on all sides is ORDERED, with or without bolts. Bolts and nuts on a link are checked.  
+  _Fix: put every link together with what it carries on the bench first, as a pre-assembled group is
+  (the chain loop in `insertion.rs`, `insertion/bench.rs`)._  
+  _Source: tests of bolts on a chain (2026-12-23), issue #76._
 - **[P3] Thread-forming screws for plastics (DIN 7981 / ISO 7049, or a generic
   `thread_forming(M2, 6)`)** — not modeled; `cap_screw(M2, 6)` into a pilot hole stands in.
 - **[P3] Legacy (un-located) bolts all export on the `+Z` stack axis** — two legacy bolts on
