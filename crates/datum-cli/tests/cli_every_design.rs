@@ -50,17 +50,15 @@ const SHORTCUTS: [Shortcut; 5] = [
         off: ("DATUM_SHARED_MESHES", "off"),
         too_heavy: &[],
     },
-    // The two short path rails have the joints of `path_rail_drive`, which is searched
-    // exhaustively (about 1 000 CPU seconds, release; these two 550 more).
+    // `path_rail_drive` takes too long without the next two: the exhaustive search about 1 000 CPU
+    // seconds on one thread, its sweeps past a rack of a few dozen teeth without the meshes about
+    // 11 000 (650 s wall on 16 cores, release) instead of 25.
+    // `designs::path_rail_clear` / `path_rail_barred` have the same joints on a short track; what
+    // the example itself reports is pinned by `cli_path_rail.rs`.
     Shortcut {
         off: ("DATUM_INSERTION_EXHAUSTIVE", "1"),
-        too_heavy: &["path_rail_clear.datum", "path_rail_barred.datum"],
+        too_heavy: &["path_rail_drive.datum"],
     },
-    // `path_rail_drive` sweeps a carriage, a pinion and their run-off past a swept track with a
-    // rack of a few dozen teeth: about 11 000 CPU seconds without the meshes (650 s wall on 16
-    // cores, release), 25 s with them. `designs::path_rail_clear` / `path_rail_barred` have the
-    // same joints on a short track; the meshes' verdicts on the example itself are pinned by
-    // `cli_path_rail.rs`.
     Shortcut {
         off: ("DATUM_MESH_COLLISION", "off"),
         too_heavy: &["path_rail_drive.datum"],
