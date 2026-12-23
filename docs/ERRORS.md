@@ -3932,8 +3932,8 @@ disambiguation.
   kernel to measure, so it fires under the default `occt` build, not the stub. An operand whose solids
   overlap *each other* is `E0417`.
 - **`E0469` (check / geom): degenerate cone.** A `cone(base_diameter, top_diameter, height, axis)` whose dimensions
-  cannot build a valid frustum. `lower_cone` rejects, before any geometry is built (the no-silent-failures
-  invariant), any of: a non-positive `height`; a **negative** diameter; **both** diameters zero (a
+  cannot build a valid frustum. Rejected before any geometry is built (the no-silent-failures
+  invariant) is any of: a non-positive `height`; a **negative** diameter; **both** diameters zero (a
   zero-radius "cone" is a line with no volume); or the two diameters **equal** — an equal-Ø cone is just a
   cylinder, so it is rejected so authors reach for `cylinder` instead. Exactly **one** diameter `0` is
   **valid** — that is a true point-tipped cone (e.g. a 90° countersink tip). **Fix:** make the two diameters
