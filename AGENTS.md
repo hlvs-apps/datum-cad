@@ -756,7 +756,8 @@ change reads them back instead of building them (the yoke of `hardware/hochhaus-
 computes a CONTENT DIGEST of every cacheable shape (`memo::content_digests`: the memo's pure
 kinds without its closed-subtree rule, plus `fuse` / `union` in a design without connectors,
 assemblies, joints, rides or FEM cases whose members no obligation measures —
-`geom::cacheable_compound`), asks the cache BEFORE building one (a hit skips the subtree) and
+`geom::cacheable_compound`; plus imports and what is built on or measures one, keyed by the
+imported file's content, below), asks the cache BEFORE building one (a hit skips the subtree) and
 stores every shape that took ≥ 40 ms, with the origins of its faces in front of it
 (`geom::origin::OriginTable`: which construction node made each face, for the viewer's picks;
 every build records them, and a table that does not fit its shape is dropped, never the shape).
@@ -780,11 +781,16 @@ re-derive (`brep_bytes`), and stores a shape only when its bytes read back to a 
 writes the same bytes — so outputs are byte-identical hit or miss
 (`datum-occt/tests/geom_cache.rs` compares off / cold / warm on every example).
 
-A named product imported from a self-contained STEP can also use this cache. On each
-lookup datum reads the file again and keys the product by its name and the file bytes.
-OCCT transfers that same snapshot on a miss. STEP files with external references use
-the path reader on every build. The snapshot optimization currently covers files up to
-64 MiB. A miss transfers the file ONCE for every product the design imports from it
+Imports (`crates/datum-core/src/geom/asset.rs`): the digest of an `import_geometry` /
+`import_assembly` holds the SHA-256 of the file's bytes, its format and the `#product`, never
+the path, so an edited file is a miss and the same file elsewhere a hit. A lowering with the
+cache on reads every imported file once, before it walks the design (kept per process by the
+file's stamp), and opens no STEP reader for a part that is read back. An import returns the hash
+of the bytes it built from; when the file was replaced after the digests were made, nothing
+built on it is stored (`Lowerer::note_import`). A shape that carries triangles (a tessellated
+STEP) is not stored either. The backend stores a named product itself, under the digest its
+import has, and only from a self-contained STEP of up to 64 MiB: a STEP with external
+references is read by path on every build, and nothing built on it is kept. A miss transfers the file ONCE for every product the design imports from it
 (`GeometryBackend::import_step_product_among`): the other products are kept as their own
 imports would read them, one transfer at a time per process, so a check lane or a lowering
 worker that misses the same product reads it back instead of transferring the file again.

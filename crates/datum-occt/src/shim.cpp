@@ -514,6 +514,10 @@ struct CheckedBoolean {
 // `volume`'s measure of a shape (defined with it).
 static Integral volume_of(const TopoDS_Shape& shape);
 
+// Whether a face or an edge of `s` holds triangles or polygons (defined with the content keys).
+// The exact bytes of a shape leave them out.
+static bool carries_mesh(const TopoDS_Shape& s);
+
 std::size_t OcctCtx::push(const TopoDS_Shape& s, FaceHist hist) {
   if (shapes.size() >= HANDLE_SLOT_MASK) {
     throw std::runtime_error("the shape arena is full (2^32 shapes)");
@@ -1373,6 +1377,8 @@ rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) {
     throw std::runtime_error("OCCT brep_bytes: unknown C++ exception");
   }
 }
+
+bool OcctCtx::has_mesh(std::size_t h) const { return carries_mesh(at(h)); }
 
 std::size_t OcctCtx::brep_load(rust::Slice<const std::uint8_t> bytes) {
   try {
@@ -13014,32 +13020,38 @@ rust::Vec<double> OcctCtx::section_curves(std::size_t h, std::uint8_t axis, doub
   }
 }
 
-ImportResult import_step(OcctCtx& ctx, rust::Str path) {
+// A reader's input from bytes in memory.
+static std::istringstream stream_of(rust::Slice<const std::uint8_t> bytes) {
+  return std::istringstream(
+      std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+}
+
+// Everything in a STEP file whose bytes are `bytes` (`path` only names it): the bytes the caller
+// hashed are the ones the kernel reads, whatever happens to the file meanwhile. This reader
+// follows no reference to another file. Throws on a malformed file and on one without a shape,
+// never returns a half or null one. The caller holds `exchange_mutex`.
+static TopoDS_Shape read_step(rust::Str path, rust::Slice<const std::uint8_t> bytes) {
+  std::istringstream input = stream_of(bytes);
+  STEPControl_Reader reader;
+  if (reader.ReadStream(to_std(path).c_str(), input) != IFSelect_RetDone) {
+    throw std::runtime_error("STEP read failed (file missing or malformed)");
+  }
+  check_step_instance_tree(reader.Model());
+  // TransferRoots returns the number of transferred roots; zero means no solid.
+  if (reader.TransferRoots() < 1) {
+    throw std::runtime_error("STEP transfer produced no solid");
+  }
+  TopoDS_Shape shape = reader.OneShape();
+  if (shape.IsNull()) {
+    throw std::runtime_error("STEP read produced a null shape");
+  }
+  return shape;
+}
+
+std::size_t OcctCtx::import_step(rust::Str path, rust::Slice<const std::uint8_t> bytes) {
   try {
-    const std::string p = to_std(path);
-    // Hash the BYTES first (also validates the file is openable) — the content
-    // hash pins the exact asset that is built (Pillar 5 §4.2).
-    std::string hash = hash_file_bytes(p);
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    STEPControl_Reader reader;
-    // ReadFile -> gate on IFSelect_RetDone: a missing/unreadable/malformed STEP
-    // never proceeds (throws -> a Rust Err), never a half/null shape.
-    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
-      throw std::runtime_error("STEP read failed (file missing or malformed)");
-    }
-    check_step_instance_tree(reader.Model());
-    // TransferRoots returns the number of transferred roots; zero means no solid.
-    if (reader.TransferRoots() < 1) {
-      throw std::runtime_error("STEP transfer produced no solid");
-    }
-    TopoDS_Shape shape = reader.OneShape();
-    if (shape.IsNull()) {
-      throw std::runtime_error("STEP read produced a null shape");
-    }
-    ImportResult r;
-    r.handle = ctx.push(shape);
-    r.hash = rust::String(hash);
-    return r;
+    return push(read_step(path, bytes));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT STEP import: ") +
                              e.GetMessageString());
@@ -13106,24 +13118,6 @@ static TopoDS_Shape find_step_product(const Handle(XCAFDoc_ShapeTool)& shapes,
   return found;
 }
 
-// Whether a found product carries no tessellation. The persistent B-rep representation
-// omits triangulations, so a product whose STEP file supplies one is never cached.
-static bool step_product_has_no_mesh(const TopoDS_Shape& found) {
-  bool clean = true;
-  TopLoc_Location meshLoc;
-  for (TopExp_Explorer ex(found, TopAbs_FACE); clean && ex.More(); ex.Next()) {
-    clean = BRep_Tool::Triangulations(TopoDS::Face(ex.Current()), meshLoc).IsEmpty();
-  }
-  for (TopExp_Explorer ex(found, TopAbs_EDGE); clean && ex.More(); ex.Next()) {
-    const auto edge = TopoDS::Edge(ex.Current());
-    Handle(Poly_PolygonOnTriangulation) polygon;
-    Handle(Poly_Triangulation) mesh;
-    BRep_Tool::PolygonOnTriangulation(edge, polygon, mesh, meshLoc);
-    clean = polygon.IsNull() && BRep_Tool::Polygon3D(edge, meshLoc).IsNull();
-  }
-  return clean;
-}
-
 // One transfer of the STEP file, then `product` pushed into the arena and, when
 // `other_bytes` / `other_lens` are given, each product of `others` collected from the SAME
 // document as exact B-rep bytes (see `import_step_product_with` in shim.h).
@@ -13147,8 +13141,7 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
       // Read the same byte snapshot that names the cache entry. If the file
       // references other files, use the normal path reader so OCCT resolves
       // those references as usual and never cache the result.
-      std::istringstream input(std::string(reinterpret_cast<const char*>(snapshot.data()),
-                                           snapshot.size()));
+      std::istringstream input = stream_of(snapshot);
       if (reader.ReadStream(p.c_str(), input) == IFSelect_RetDone) {
         STEPConstruct_ExternRefs refs(reader.Reader().WS());
         refs.LoadExternRefs();
@@ -13176,7 +13169,7 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
     // The persistent B-rep representation omits triangulations. Preserve any
     // tessellation supplied by the STEP file by leaving its product uncached.
     const bool file_reusable = reusable && reader.ExternFiles().IsEmpty();
-    reusable = file_reusable && step_product_has_no_mesh(found);
+    reusable = file_reusable && !carries_mesh(found);
     if (other_bytes != nullptr && other_lens != nullptr) {
       for (const std::string& other : others) {
         std::uint64_t len = UINT64_MAX;
@@ -13189,7 +13182,7 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
             o = find_step_product(shapes, other);
           }
           if (!o.IsNull() && TopExp_Explorer(o, TopAbs_SOLID).More() &&
-              step_product_has_no_mesh(o)) {
+              !carries_mesh(o)) {
             const std::string bytes = exact_brep_write(o);
             TopoDS_Shape back;
             if (exact_brep_read(bytes, back) && exact_brep_write(back) == bytes) {
@@ -13250,6 +13243,10 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path) {
     StlAPI_Reader reader;
     if (!reader.Read(shape, p.c_str()) || shape.IsNull()) {
       throw std::runtime_error("STL read failed (file missing, malformed, or empty)");
+    }
+    // (This reader opens the file itself, so the hash is only its when the file stayed.)
+    if (hash_file_bytes(p) != hash) {
+      throw std::runtime_error("the STL file changed while it was read");
     }
     ImportResult r;
     r.handle = ctx.push(shape);
@@ -13315,24 +13312,11 @@ static bool solid_key_equal(const SolidKey& a, const SolidKey& b) {
          std::fabs(a.cz - b.cz) <= ctol && std::fabs(a.vol - b.vol) <= vtol;
 }
 
-rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path) {
+rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path,
+                                                rust::Slice<const std::uint8_t> bytes) {
   try {
-    const std::string p = to_std(path);
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    STEPControl_Reader reader;
-    // Read + gate exactly like `import_step`: a missing/unreadable/malformed STEP never
-    // proceeds (throws -> a Rust Err), never a half/null shape.
-    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
-      throw std::runtime_error("STEP read failed (file missing or malformed)");
-    }
-    check_step_instance_tree(reader.Model());
-    if (reader.TransferRoots() < 1) {
-      throw std::runtime_error("STEP transfer produced no solid");
-    }
-    TopoDS_Shape shape = reader.OneShape();
-    if (shape.IsNull()) {
-      throw std::runtime_error("STEP read produced a null shape");
-    }
+    const TopoDS_Shape shape = read_step(path, bytes);
     // EXPLODE into distinct solids. Zero separable solids (a surface/shell-only STEP, or a
     // mesh) is E0448 — nothing to split into assembly members.
     std::vector<TopoDS_Shape> solids = explode_solids(shape);

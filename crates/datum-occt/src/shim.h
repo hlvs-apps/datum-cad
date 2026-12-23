@@ -187,6 +187,8 @@ struct OcctCtx {
   // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
   rust::Vec<std::uint8_t> brep_bytes(std::size_t h);
   std::size_t brep_load(rust::Slice<const std::uint8_t> bytes);
+  // Whether shape `h` holds triangles or polygons, which `brep_bytes` leaves out.
+  bool has_mesh(std::size_t h) const;
   // Parallel lowering: MOVE every shape created since the mark (len, epoch) out of the
   // arena into a bundle, in arena order, and write their handles to `handles`; the arena
   // is then truncated to the mark (every one of those handles is stale here afterwards).
@@ -607,7 +609,8 @@ struct OcctCtx {
   // throws "E0466: …" rather than an arbitrary order. A missing/malformed file throws
   // (-> a Rust Err), never a crash. Returns the member handles (a `rust::Vec`, which a
   // member method may return); the content hash is computed Rust-side.
-  rust::Vec<std::size_t> import_assembly(rust::Str path);
+  // (`path` and `bytes` as in `import_step`.)
+  rust::Vec<std::size_t> import_assembly(rust::Str path, rust::Slice<const std::uint8_t> bytes);
 
   // `datum inspect` (measurements only, nothing is built).
   // Every solid of a STEP file at its place in the file, pushed in file order (free shapes,
@@ -743,10 +746,13 @@ struct OcctCtx {
   // measurement (returns f64): a failure throws (-> a Rust Err), like `volume`.
   double bounding_extent(std::size_t h, double dx, double dy, double dz);
 
-  // (Import — `import_step` / `import_stl` — is declared as a FREE function in the
-  // cxx bridge, not a member here, because it returns the shared `ImportResult`
-  // struct which is only defined AFTER this header is included in the generated
-  // bridge. See `import_step`/`import_stl` in lib.rs + shim.cpp.)
+  // Every shape of a STEP file (Pillar 5), read from its `bytes` (`path` only names it).
+  // Gates on STEPControl_Reader's done-flag + a non-null OneShape: a malformed file, or one
+  // without a shape, throws (-> a Rust Err), never a crash or a half/null shape.
+  std::size_t import_step(rust::Str path, rust::Slice<const std::uint8_t> bytes);
+  // (`import_step_product` / `import_stl` are FREE functions in the cxx bridge, not members
+  // here, because they return the shared `ImportResult` struct, which is only defined AFTER
+  // this header is included in the generated bridge.)
 
   // Export.
   void write_step(std::size_t h, rust::Str path);
@@ -873,11 +879,9 @@ void set_x_authorization(rust::Slice<const std::uint8_t> cookie);
 // Import readers (Pillar 5) — FREE functions (see the note in `OcctCtx`). Read a
 // foreign B-rep from `path` into `ctx`'s arena, returning {handle, content_hash}:
 // the imported solid's arena index + a deterministic FNV-1a hash of the file BYTES.
-// `import_step` gates on STEPControl_Reader's done-flag + a non-null OneShape;
 // `import_stl` reads the mesh into a TopoDS_Shape via StlAPI_Reader. A missing/
 // malformed file, or a reader yielding no solid, throws (-> a Rust Err), never a
 // crash or half/null shape.
-ImportResult import_step(OcctCtx& ctx, rust::Str path);
 // One product / sub-assembly of a STEP file, by name (`import_geometry x "f.stp#name";`).
 ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product,
                                  rust::Slice<const std::uint8_t> snapshot, bool& reusable);
