@@ -50,7 +50,7 @@ fn build<B: GeometryBackend>(
     text: &TextProfile,
     height: f64,
 ) -> Result<Handle, Failed> {
-    let mut steps = Steps::new();
+    let steps = Steps::new();
     let all = || (0..text.letters.len()).collect::<Vec<_>>();
     let mut shapes: Vec<Pieces> = vec![Vec::new(); text.shapes.len()];
     // Every area of every letter: the letter, and the area's place in its shape.
@@ -63,7 +63,7 @@ fn build<B: GeometryBackend>(
         })?;
         let pieces = &mut shapes[letter.shape];
         if pieces.is_empty() {
-            let united = union(&shape.areas, &mut steps).map_err(|e| (vec![i], e))?;
+            let united = union(&shape.areas, &steps).map_err(|e| (vec![i], e))?;
             pieces.extend(united.into_iter().map(|area| (area, None)));
         }
         if pieces.is_empty() {
@@ -84,7 +84,7 @@ fn build<B: GeometryBackend>(
     for group in groups {
         let group: Vec<(usize, usize)> = group.into_iter().map(|g| areas[g]).collect();
         solids.extend(
-            group_solids(backend, text, &mut shapes, &group, height, &mut steps).map_err(|e| {
+            group_solids(backend, text, &mut shapes, &group, height, &steps).map_err(|e| {
                 let mut letters: Vec<usize> = group.iter().map(|&(i, _)| i).collect();
                 letters.dedup();
                 (letters, e)
@@ -104,7 +104,7 @@ fn group_solids<B: GeometryBackend>(
     shapes: &mut [Pieces],
     group: &[(usize, usize)],
     height: f64,
-    steps: &mut Steps,
+    steps: &Steps,
 ) -> GeometryResult<Vec<Handle>> {
     let placed: Vec<Area> = group
         .iter()

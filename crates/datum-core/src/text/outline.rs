@@ -96,9 +96,18 @@ impl Area {
 
     /// The area moved by `d`.
     pub fn moved(&self, d: (f64, f64)) -> Area {
+        self.map(|l| l.moved(d))
+    }
+
+    /// The area `k` times as large, about the origin.
+    pub fn scaled(&self, k: f64) -> Area {
+        self.map(|l| l.scaled(k))
+    }
+
+    fn map(&self, f: impl Fn(&Loop) -> Loop) -> Area {
         Area {
-            outer: self.outer.moved(d),
-            holes: self.holes.iter().map(|h| h.moved(d)).collect(),
+            outer: f(&self.outer),
+            holes: self.holes.iter().map(f).collect(),
         }
     }
 }
@@ -115,16 +124,22 @@ impl Loop {
 
     /// The loop moved by `d`.
     pub fn moved(&self, d: (f64, f64)) -> Loop {
-        let to = |p: (f64, f64)| (p.0 + d.0, p.1 + d.1);
+        self.map(|p| (p.0 + d.0, p.1 + d.1))
+    }
+
+    /// The loop `k` times as large, about the origin.
+    pub fn scaled(&self, k: f64) -> Loop {
+        self.map(|p| (p.0 * k, p.1 * k))
+    }
+
+    /// The loop with every point put through `f`.
+    fn map(&self, f: impl Fn((f64, f64)) -> (f64, f64)) -> Loop {
+        let moved = |v: &LoopVertex| LoopVertex {
+            at: f(v.at),
+            edge: v.edge.map(&f),
+        };
         Loop {
-            vertices: self
-                .vertices
-                .iter()
-                .map(|v| LoopVertex {
-                    at: to(v.at),
-                    edge: v.edge.map(to),
-                })
-                .collect(),
+            vertices: self.vertices.iter().map(moved).collect(),
         }
     }
 
@@ -201,7 +216,7 @@ fn edge_bounds(from: (f64, f64), edge: Edge, to: (f64, f64)) -> Bounds {
 }
 
 /// An edge between its two ends, as a curve over t from 0 to 1.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Curve {
     pub from: (f64, f64),
     pub edge: Edge,
@@ -223,6 +238,18 @@ impl Curve {
             to,
             circle,
         }
+    }
+
+    /// The same curve from its other end.
+    pub fn turned(&self) -> Curve {
+        let edge = match self.edge {
+            Edge::Cubic { first, second } => Edge::Cubic {
+                first: second,
+                second: first,
+            },
+            same => same,
+        };
+        Curve::new(self.to, edge, self.from)
     }
 
     /// The curve as a cubic Bézier curve; not for an arc.
