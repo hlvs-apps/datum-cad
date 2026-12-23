@@ -11,9 +11,9 @@ pub struct OpenArgs {
     /// The `.datum` file or module folder to show. Best an absolute path; a relative one
     /// counts from the folder this server was started in.
     pub design: String,
-    /// Leave out to show what `fn main` emits. A part function (`bracket` or
-    /// `alias::bracket`) shows that part alone and gives the user a panel to try its
-    /// parameters.
+    /// Leave out to show what `fn main` emits, with the parameters of the whole design in the
+    /// user's panel. A part function (`bracket` or `alias::bracket`) shows that part alone,
+    /// with its own parameters.
     #[serde(default)]
     pub function: Option<String>,
     /// How the user should see it first, as in the `layout` tool.

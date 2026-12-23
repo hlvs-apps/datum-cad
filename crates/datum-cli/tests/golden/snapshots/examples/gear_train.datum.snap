@@ -64,6 +64,9 @@ args of `gear_train`: Ok(
                 declared_at: Some(
                     1788..1810,
                 ),
+                set_at: Some(
+                    1805..1810,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -80,6 +83,9 @@ args of `gear_train`: Ok(
                 group: None,
                 declared_at: Some(
                     1812..1829,
+                ),
+                set_at: Some(
+                    1824..1829,
                 ),
             },
         ],

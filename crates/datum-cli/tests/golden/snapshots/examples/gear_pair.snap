@@ -59,6 +59,7 @@ args of `gear_pair`: Ok(
                 declared_at: Some(
                     950..964,
                 ),
+                set_at: None,
             },
             ArgRow {
                 name: "z1",
@@ -71,6 +72,7 @@ args of `gear_pair`: Ok(
                 declared_at: Some(
                     966..975,
                 ),
+                set_at: None,
             },
             ArgRow {
                 name: "z2",
@@ -83,6 +85,7 @@ args of `gear_pair`: Ok(
                 declared_at: Some(
                     977..986,
                 ),
+                set_at: None,
             },
             ArgRow {
                 name: "pa",
@@ -95,6 +98,7 @@ args of `gear_pair`: Ok(
                 declared_at: Some(
                     988..997,
                 ),
+                set_at: None,
             },
         ],
         structs: [],

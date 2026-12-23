@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.40.0.0] - 2026-12-23
+
+### Added
+
+- **Change the parameters of any design in the viewer.** Every opened design has a panel with its
+  numbers: those of its contexts, the defaults of the functions `fn main` calls, and the numbers in
+  those calls. Drag a slider or type, and the model follows, while you drag if the design builds
+  quickly. Each number says where the source sets it. The source is never touched.
+- **"Send to agent"** hands the values you like to the agent in one click, each with its place in the
+  source, the old and the new value. The agent edits the source; there is no button that does.
+- The agent is told when a build has values that are not in the source: `show`, `measure`, `lookup`,
+  `section`, `render`, `user_view` and an exploded `layout` start with `TRIED VALUES`.
+  `TRIED VALUES FAIL` says that such a value fails and not the source, and `NOT IN THE SOURCE` names a
+  value you sent that is still missing.
+- New parts appear in the viewer while the build still runs. In an exploded view the parts stay on
+  their ways while you try values; the mounting order is worked out again when you stop.
+
+### Changed
+
+- **A changed value is on screen much sooner.** From the new value to the finished picture, over a
+  50 Mbit/s link and on a busy computer: a machine of 231 parts took 41 to 49 s and takes 15 to 17 s,
+  one of 21 parts took 37 s and takes 8 to 12 s. On a calm computer the build itself takes 5 to 8 s.
+  The geometry is the same to the byte.
+  - Parts built on an imported STEP or STL are kept between builds.
+  - A cut looks only at the faces it changes, where the kernel used to look at all of them.
+  - Meshes are kept per part and per face. A part that only moved is not meshed again.
+  - The browser gets only the parts it does not have, compressed: about 2 MB instead of 99 MB.
+
+  The first two also make `datum build`, `verify`, `assembly` and `export` faster.
+- The faces of a part are meshed one by one for the viewer. Exported STL and 3MF files are as before.
+
 ## [0.39.0.0] - 2026-12-23
 
 ### Added

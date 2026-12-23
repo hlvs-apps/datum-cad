@@ -35,7 +35,7 @@ impl Fixture {
     fn at(design: &std::path::Path) -> Fixture {
         let args = BuildArgs::default();
         let compiled = compile(design, &args);
-        let Outcome::Built(mut built) = construct(design, &args, &compiled) else {
+        let Outcome::Built(mut built) = construct(design, &args, &compiled, None) else {
             panic!("it is a good design")
         };
         let members = Members::of(&built.scene, std::mem::take(&mut built.assembled));

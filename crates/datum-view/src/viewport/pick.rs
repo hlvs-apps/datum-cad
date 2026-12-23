@@ -146,8 +146,7 @@ impl Picker<'_> {
     fn first_of(&self, ray: &Ray, body: Option<u32>, reach: &mut f64, best: &mut Option<Nearest>) {
         let same = self.model.size() * 1e-7;
         let shear = Shear::new(ray.dir);
-        let triangles = &self.model.triangle_bvh;
-        triangles.cast_in(body, ray, reach, |i, reach| {
+        self.model.cast_in(body, ray, reach, |i, reach| {
             let face = self.model.triangle_face[i as usize];
             if !self.shown.faces[face as usize] {
                 return;
@@ -276,9 +275,8 @@ impl Picker<'_> {
             let reach = if smooth { SMOOTH_REACH } else { EDGE_REACH };
             consider(nearest_on(a, b, ray), reach, false);
         };
-        for bvh in &self.model.piece_bvhs {
-            bvh.around_in(body, ray, |b| self.radius(view, b), &mut look);
-        }
+        let radius = |b: &Aabb, _| self.radius(view, b);
+        (self.model).pieces_around_in(body, ray, radius, &mut look);
     }
 
     /// Whether nothing is drawn in front of a point of an edge. `slack` (mm): how far the point
@@ -354,8 +352,7 @@ impl Picker<'_> {
     fn blocking(&self, ray: &Ray, body: Option<u32>, mut reach: f64) -> Option<u32> {
         let shear = Shear::new(ray.dir);
         let mut found = None;
-        let triangles = &self.model.triangle_bvh;
-        triangles.cast_in(body, ray, &mut reach, |i, reach| {
+        self.model.cast_in(body, ray, &mut reach, |i, reach| {
             if found.is_none() && self.blocks(&shear, ray, i, *reach) {
                 // One is enough: the search ends where nothing is near enough any more.
                 found = Some(i);

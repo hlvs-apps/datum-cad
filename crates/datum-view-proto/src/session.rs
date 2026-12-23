@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Apart, ApartSpec, BBox, ChainStep, Curve, Face, Mountings, NodeRole, SourceRef, Surface,
+    Apart, ApartSpec, BBox, ChainStep, ChunkId, Curve, Face, Mountings, NodeRole, SourceRef,
+    Surface,
 };
 
 // ---------------------------------------------------------------------------
@@ -17,8 +18,18 @@ use crate::{
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
     /// The first frame of every connection. The server answers with its own
-    /// [`ServerMsg::Hello`] and then the whole current state.
-    Hello { proto: u8 },
+    /// [`ServerMsg::Hello`] and then the whole current state. `holds`: the chunks of scenes the
+    /// viewer has from an earlier connection ([`crate::Assembler::holds`]); they are not sent.
+    Hello {
+        proto: u8,
+        #[serde(default)]
+        holds: Vec<ChunkId>,
+    },
+    /// Something of a scene that was sent is of no use. The viewer does not hold `chunks`, whatever
+    /// the server believes. `again`: send the scene and the bodies of the running build once more.
+    /// The viewer asks for that at most once in a build and for a chunk, or the two could go on for
+    /// ever.
+    Unusable { chunks: Vec<ChunkId>, again: bool },
     /// The Reload button: build the opened design again.
     Reload,
     /// The user pressed Send.
@@ -36,8 +47,19 @@ pub enum ClientMsg {
     /// Nobody waits for the answer to this query any more: it does not come, and the work on it
     /// is stopped unless another page waits for the same.
     Cancel { request: u64 },
-    /// Parameter panel: these pins replace all earlier ones; the server rebuilds.
-    SetParams { pins: BTreeMap<String, String> },
+    /// Parameter panel: these pins replace all earlier ones; the server rebuilds. `live`: the
+    /// user is still dragging, so this waits for the build that runs instead of ending it.
+    ///
+    /// `edited`: what the user has set or taken back since the last change, each with the
+    /// [`ParamRow::since`] of the row it was done in. All the others the viewer only repeats from
+    /// its rows, which can be older than those the server has: there it counts whether the server
+    /// still holds them. Without it all are new.
+    SetParams {
+        pins: BTreeMap<String, String>,
+        live: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edited: Option<BTreeMap<String, u64>>,
+    },
     /// Parameter panel: drop every pin and rebuild.
     ResetParams,
     /// Parameter panel: write the wrapper file for the current pins.
@@ -56,6 +78,9 @@ pub struct ViewerMessage {
     pub picks: Vec<PickContext>,
     /// What the user measured and attached: "make this 10 mm".
     pub measurements: Vec<MeasureContext>,
+    /// The values the user tried in the parameter panel and wants in the source ("Send to
+    /// agent").
+    pub parameters: Vec<ParamChange>,
     /// What the 3D view showed when they pressed Send. What it showed at each click is in the
     /// picks: between two clicks the user turns the model.
     pub view: ViewState,
@@ -323,7 +348,7 @@ pub enum NamedView {
 // Server to viewer
 // ---------------------------------------------------------------------------
 
-/// The scene itself is not here: it comes as a binary frame ([`crate::codec`]).
+/// The scene itself is not here: it comes in binary frames ([`crate::codec`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
@@ -380,6 +405,8 @@ pub struct BuildStatus {
     pub shown: Option<u64>,
     /// The last build that came to an end, well or not. While one runs this is an earlier one.
     pub finished: Option<u64>,
+    /// The values the scene on screen was built with that the source does not have.
+    pub tried: Vec<ParamChange>,
 }
 
 impl BuildStatus {
@@ -642,21 +669,56 @@ impl std::fmt::Display for QueryError {
 }
 
 // ---------------------------------------------------------------------------
-// The parameter panel (`datum configure`)
+// The parameter panel
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Params {
-    /// The part function being tuned.
-    pub function: String,
+    pub of: ParamsOf,
     pub rows: Vec<ParamRow>,
-    /// The wrapper file [`ClientMsg::SaveParams`] writes.
-    pub output: String,
+    /// So many [`ClientMsg::SetParams`] and [`ClientMsg::ResetParams`] of this connection are in
+    /// these rows, so an answer to an earlier one is not taken for one to the last.
+    pub heard: u64,
+}
+
+/// Whose parameters the panel shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "of", rename_all = "snake_case")]
+pub enum ParamsOf {
+    /// The design as it was opened.
+    Design,
+    /// One part function, shown alone.
+    Function {
+        function: String,
+        /// The wrapper file [`ClientMsg::SaveParams`] writes.
+        output: String,
+    },
+}
+
+/// A value the user tried instead of the source's. Like a pick it holds everything there is to
+/// say, so a rebuild cannot change what it was about.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParamChange {
+    /// [`ParamRow::name`].
+    pub name: String,
+    /// The expression that sets it now, which is what the agent edits.
+    pub source: Option<SourceRef>,
+    /// What that comes to, with its unit; `None`: nothing sets it.
+    pub from: Option<String>,
+    /// The value tried, as typed (`4mm`).
+    pub to: String,
+    /// The formula the value replaces.
+    pub formula: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParamRow {
+    /// Unique in the panel; the key of a pin.
     pub name: String,
+    /// The heading it stands under and its name there; `None`: it stands by itself.
+    pub group: Option<(String, String)>,
+    /// The expression that sets it.
+    pub source: Option<SourceRef>,
     /// The author's `///` text.
     pub doc: Option<String>,
     /// `Length`, `Angle`, `Count`.
@@ -665,6 +727,8 @@ pub struct ParamRow {
     pub unit: String,
     /// The value in the current build, in `unit`.
     pub value: Option<f64>,
+    /// What the source alone sets it to, in `unit`; `None`: nothing does, or it cannot be told.
+    pub own: Option<f64>,
     /// The user's pin as typed (`62.5mm`); `None`: the default or formula decides.
     pub pin: Option<String>,
     /// The default is a formula over other parameters.
@@ -673,6 +737,9 @@ pub struct ParamRow {
     pub range: Option<[f64; 2]>,
     /// Why the pin was refused.
     pub error: Option<String>,
+    /// The build since which `name` means this number. After an edit of the source the same name
+    /// can be that of another call; then nothing set in the row before is meant for this one.
+    pub since: u64,
 }
 
 impl Surface {

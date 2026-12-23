@@ -52,6 +52,9 @@ args of `square_to_round`: Ok(
                 declared_at: Some(
                     1476..1498,
                 ),
+                set_at: Some(
+                    1492..1498,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -68,6 +71,9 @@ args of `square_to_round`: Ok(
                 group: None,
                 declared_at: Some(
                     1504..1526,
+                ),
+                set_at: Some(
+                    1520..1526,
                 ),
             },
             ArgRow {
@@ -86,6 +92,9 @@ args of `square_to_round`: Ok(
                 declared_at: Some(
                     1532..1561,
                 ),
+                set_at: Some(
+                    1555..1561,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -102,6 +111,9 @@ args of `square_to_round`: Ok(
                 group: None,
                 declared_at: Some(
                     1567..1590,
+                ),
+                set_at: Some(
+                    1584..1590,
                 ),
             },
         ],

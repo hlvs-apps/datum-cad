@@ -4,8 +4,8 @@
 use super::*;
 use datum_view_proto::{
     AgentLink, Apart, ApartWhy, Arrangement, Camera, Explode, MeasureContext, MeasureKind,
-    MeasuredEnd, Measurement, MessageState, Moved, Pose, SectionPlane, Standing, MAX_MEASUREMENTS,
-    MAX_MESSAGE_TEXT, MAX_PICKS,
+    MeasuredEnd, Measurement, MessageState, Moved, ParamChange, Pose, SectionPlane, Standing,
+    MAX_MEASUREMENTS, MAX_MESSAGE_TEXT, MAX_PARAMETERS, MAX_PICKS,
 };
 use std::task::Poll;
 
@@ -434,6 +434,17 @@ async fn a_message_with_impossible_numbers_is_refused() {
     assert!(matches!(refused, Err(SessionError::Refused(why)) if why.contains("at most 100")));
     many.picks.pop();
     many.measurements = vec![many.measurements[0].clone(); MAX_MEASUREMENTS];
+    let value = ParamChange {
+        name: "c.tb".into(),
+        source: None,
+        from: None,
+        to: "4mm".into(),
+        formula: None,
+    };
+    many.parameters = vec![value; MAX_PARAMETERS + 1];
+    let refused = bench.session.send_message(many.clone()).await;
+    assert!(matches!(refused, Err(SessionError::Refused(why)) if why.contains("101 values")));
+    many.parameters.pop();
     bench.session.send_message(many).await.unwrap();
 
     // A build that is gone cannot be asked, and nothing is looked up in it either.

@@ -17,6 +17,7 @@ pub fn conversation() -> Vec<MessageRecord> {
             text: text.into(),
             picks,
             measurements: vec![],
+            parameters: vec![],
             view: ViewState::default(),
         },
         state,

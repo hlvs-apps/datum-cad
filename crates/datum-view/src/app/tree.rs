@@ -176,7 +176,9 @@ pub struct Seen<'a> {
 
 /// Draw the tree; returns the node under the pointer.
 pub fn show(ui: &mut Ui, tree: &mut Tree, seen: &Seen, out: &mut Vec<Action>) -> Option<u32> {
-    filter_box(ui, tree);
+    if filter_box(ui, &mut tree.filter, "Find a part, a step or a line") {
+        tree.fresh = false;
+    }
     // Under the rows, and its room is always kept: above them it pushed every row down at the
     // first click on an eye, and the second click met the eye of another part.
     let foot = egui::Layout::bottom_up(egui::Align::Min);
@@ -248,26 +250,26 @@ fn list(ui: &mut Ui, tree: &mut Tree, seen: &Seen, out: &mut Vec<Action>) -> Opt
     hovered
 }
 
-fn filter_box(ui: &mut Ui, tree: &mut Tree) {
+/// What to look for in a list; whether it changed.
+pub fn filter_box(ui: &mut Ui, filter: &mut String, hint: &str) -> bool {
     ui.horizontal(|ui| {
-        let clear = !tree.filter.is_empty();
+        let clear = !filter.is_empty();
         let width = ui.available_width() - if clear { 32.0 } else { 0.0 };
         let r = ui.add(
-            egui::TextEdit::singleline(&mut tree.filter)
-                .hint_text("Find a part, a step or a line")
+            egui::TextEdit::singleline(filter)
+                .hint_text(hint)
                 .align(Align2::LEFT_CENTER)
                 .desired_width(width),
         );
-        let r = r.accessible_name("Find a part, a step or a line");
-        let mut changed = r.changed();
-        if clear && icons::button(ui, Icon::Close, "Clear the search", "", false).clicked() {
-            tree.filter.clear();
-            changed = true;
+        let r = r.accessible_name(hint);
+        let emptied =
+            clear && icons::button(ui, Icon::Close, "Clear the search", "", false).clicked();
+        if emptied {
+            filter.clear();
         }
-        if changed {
-            tree.fresh = false;
-        }
-    });
+        r.changed() || emptied
+    })
+    .inner
 }
 
 fn row_id(node: u32) -> egui::Id {

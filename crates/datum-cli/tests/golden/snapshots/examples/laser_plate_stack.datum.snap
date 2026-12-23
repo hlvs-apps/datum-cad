@@ -55,6 +55,9 @@ args of `window_plate_stack`: Ok(
                 declared_at: Some(
                     297..316,
                 ),
+                set_at: Some(
+                    313..316,
+                ),
             },
         ],
         structs: [],

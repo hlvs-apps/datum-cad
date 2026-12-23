@@ -4,6 +4,7 @@
 mod connection;
 mod cutting;
 mod demo;
+mod early;
 mod fakes;
 mod full_screen;
 mod measuring;
@@ -11,7 +12,7 @@ mod messaging;
 mod model_only;
 mod mounting;
 mod panels;
-mod parameters;
+pub(in crate::app) mod parameters;
 mod picking;
 mod pointing;
 mod shots;

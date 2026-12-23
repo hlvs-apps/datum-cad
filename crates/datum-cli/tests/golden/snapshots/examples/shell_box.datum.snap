@@ -52,6 +52,9 @@ args of `cup`: Ok(
                 declared_at: Some(
                     1538..1560,
                 ),
+                set_at: Some(
+                    1554..1560,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -68,6 +71,9 @@ args of `cup`: Ok(
                 group: None,
                 declared_at: Some(
                     1566..1588,
+                ),
+                set_at: Some(
+                    1582..1588,
                 ),
             },
             ArgRow {
@@ -86,6 +92,9 @@ args of `cup`: Ok(
                 declared_at: Some(
                     1594..1617,
                 ),
+                set_at: Some(
+                    1611..1617,
+                ),
             },
             ArgRow {
                 name: "wall",
@@ -102,6 +111,9 @@ args of `cup`: Ok(
                 group: None,
                 declared_at: Some(
                     1623..1643,
+                ),
+                set_at: Some(
+                    1638..1643,
                 ),
             },
         ],

@@ -65,11 +65,12 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use datum_core::discharge::Status;
+use datum_core::geom::asset::FileStamp;
 use datum_core::ir::{Design, ShapeId};
 use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
-use crate::imported_files::{changed_asset, fingerprints, FileStamp};
+use crate::imported_files::{changed_asset, fingerprints};
 use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).

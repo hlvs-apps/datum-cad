@@ -12,6 +12,7 @@
 //! A "body" is what moves as one: a part, a bolt, a washer, a nut, a spring. It is named by its
 //! node, and everything below that node goes with it.
 
+mod carry;
 mod check;
 mod explode;
 mod pose;
@@ -423,6 +424,9 @@ pub enum Standing {
     /// Read off the connectors, and nobody has looked further yet.
     #[default]
     NotChecked,
+    /// Those of an earlier build with other values ([`Mountings::carried`]). Nobody has looked yet
+    /// whether they still hold.
+    Earlier,
     /// Everything leaves the way it goes in.
     Proven,
     /// Not everything does: there is no mounting order, or a group does not go in as one.

@@ -52,6 +52,9 @@ args of `pinion`: Ok(
                 declared_at: Some(
                     1239..1261,
                 ),
+                set_at: Some(
+                    1256..1261,
+                ),
             },
             ArgRow {
                 name: "teeth",
@@ -68,6 +71,9 @@ args of `pinion`: Ok(
                 group: None,
                 declared_at: Some(
                     1267..1284,
+                ),
+                set_at: Some(
+                    1282..1284,
                 ),
             },
             ArgRow {
@@ -86,6 +92,9 @@ args of `pinion`: Ok(
                 declared_at: Some(
                     1290..1307,
                 ),
+                set_at: Some(
+                    1302..1307,
+                ),
             },
             ArgRow {
                 name: "face",
@@ -103,6 +112,9 @@ args of `pinion`: Ok(
                 declared_at: Some(
                     1313..1334,
                 ),
+                set_at: Some(
+                    1328..1334,
+                ),
             },
             ArgRow {
                 name: "helix",
@@ -119,6 +131,9 @@ args of `pinion`: Ok(
                 group: None,
                 declared_at: Some(
                     1340..1360,
+                ),
+                set_at: Some(
+                    1355..1360,
                 ),
             },
         ],

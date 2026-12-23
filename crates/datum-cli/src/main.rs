@@ -1169,13 +1169,15 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// §11.4); a broken one rejects the compile with its own diagnostics (the result's source is
 /// then the calibration's files).
 fn compile_input(file: &Path) -> CompileResult {
-    compile_calibrated(file, load_calibration(file))
+    compile_changed(file, load_calibration(file), |_| {})
 }
 
-/// [`compile_input`] with the calibration `loaded` of `file`.
-fn compile_calibrated(
+/// [`compile_input`] with the calibration `loaded` of `file`, and of the module as `change` leaves
+/// it.
+pub(crate) fn compile_changed(
     file: &Path,
     loaded: datum_core::calibration::discover::Loaded,
+    change: impl Fn(&mut datum_core::module::LoadedModule) + Sync,
 ) -> CompileResult {
     if loaded.has_errors() {
         return CompileResult {
@@ -1187,7 +1189,10 @@ fn compile_calibrated(
     }
     let calibration = loaded.calibration;
     let compile = || {
-        datum_core::pipeline::compile_path_up_to_calibrated(
+        let mut loaded = datum_core::module::load(file);
+        change(&mut loaded);
+        datum_core::pipeline::compile_loaded(
+            loaded,
             file,
             datum_core::pipeline::Phase::Check,
             &std::collections::BTreeMap::new(),
@@ -1511,11 +1516,15 @@ fn parse_set(
     spec: &str,
     model: &datum_core::configure::ArgModel,
 ) -> Result<(String, datum_core::units::Quantity), String> {
-    let (name, valstr) = spec
-        .split_once('=')
-        .ok_or_else(|| format!("`--set {spec}` must be `name=value`"))?;
+    let (name, valstr) = split_set(spec)?;
     let q = configure::parse_pin(model, name, valstr)?;
     Ok((name.to_string(), q))
+}
+
+/// The two halves of `--set name=value`.
+pub(crate) fn split_set(spec: &str) -> Result<(&str, &str), String> {
+    spec.split_once('=')
+        .ok_or_else(|| format!("`--set {spec}` must be `name=value`"))
 }
 
 /// Compile, then (when `-o` is given) lower the IR to geometry and export it.

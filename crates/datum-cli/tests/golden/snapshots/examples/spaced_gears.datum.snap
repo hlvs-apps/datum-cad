@@ -64,6 +64,9 @@ args of `spaced_gears`: Ok(
                 declared_at: Some(
                     1811..1833,
                 ),
+                set_at: Some(
+                    1828..1833,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -80,6 +83,9 @@ args of `spaced_gears`: Ok(
                 group: None,
                 declared_at: Some(
                     1835..1849,
+                ),
+                set_at: Some(
+                    1847..1849,
                 ),
             },
             ArgRow {
@@ -98,6 +104,9 @@ args of `spaced_gears`: Ok(
                 declared_at: Some(
                     1851..1865,
                 ),
+                set_at: Some(
+                    1863..1865,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -114,6 +123,9 @@ args of `spaced_gears`: Ok(
                 group: None,
                 declared_at: Some(
                     1867..1884,
+                ),
+                set_at: Some(
+                    1879..1884,
                 ),
             },
         ],

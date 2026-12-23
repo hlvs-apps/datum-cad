@@ -11,6 +11,7 @@ use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, SectionPl
 
 use super::build::{build, compile, construct, BuildArgs, Built, Outcome};
 use super::mounting::{self, Made, Members};
+use super::packing::Packing;
 use super::protocol::{
     Ask, Legend, Missing, RenderSpec, Reply, SavedBody, BODIES_FILE, DESIGN_FILE, DIAGNOSTICS_FILE,
     MEMBERS_FILE, MISSING_FILE, SCENE_FILE, SOURCES_FILE, SUMMARY_FILE,
@@ -105,7 +106,7 @@ fn json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, Failed> {
 }
 
 fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
-    own_stdout()?;
+    let out = own_stdout()?;
     exists(&a.design)?;
     std::fs::create_dir_all(&a.out)
         .map_err(|e| usage(format!("cannot create `{}`: {e}", a.out.display())))?;
@@ -120,7 +121,8 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
     let mut sources = compiled.sources(&a.design, a.wrapper.as_deref());
     let list = a.out.join(SOURCES_FILE);
     write(&list, &json(&sources)?)?;
-    let outcome = construct(&a.design, &args, &compiled);
+    let packing = Packing::new(a.early.then(|| (a.out.clone(), out)));
+    let outcome = construct(&a.design, &args, &compiled, Some(&packing));
     if sources.written_meanwhile() {
         write(&list, &json(&sources)?)?;
     }
@@ -134,21 +136,23 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
                 design: a.design.clone(),
                 args,
             };
-            save(*built, &made, &a.out).map(|()| ExitCode::SUCCESS)
+            save(*built, packing, &made, &a.out).map(|()| ExitCode::SUCCESS)
         }
     }
 }
 
-fn save(mut built: Built, made: &Made, dir: &Path) -> Result<(), Failed> {
+fn save(mut built: Built, packing: Packing, made: &Made, dir: &Path) -> Result<(), Failed> {
     use datum_core::geom::GeometryBackend;
     let started = datum_core::profile::Stamp::now();
+    let file = |i: usize| format!("body-{i}.shape");
+    let to = (built.bodies.iter().enumerate())
+        .map(|(i, b)| (b.handle, dir.join(file(i))))
+        .collect::<Vec<_>>();
+    let written = built.backend.save_shapes(&to);
     let mut saved = Vec::with_capacity(built.bodies.len());
-    for (i, b) in built.bodies.iter().enumerate() {
-        let file = format!("body-{i}.shape");
-        built
-            .backend
-            .save_shape(b.handle, &dir.join(&file))
-            .map_err(|e| usage(format!("cannot write `{file}`: {}", e.message)))?;
+    for ((i, b), written) in built.bodies.iter().enumerate().zip(written) {
+        let file = file(i);
+        written.map_err(|e| usage(format!("cannot write `{file}`: {}", e.message)))?;
         saved.push(SavedBody {
             file,
             node: b.node,
@@ -156,7 +160,7 @@ fn save(mut built: Built, made: &Made, dir: &Path) -> Result<(), Failed> {
             edges: [b.edges.start, b.edges.end],
         });
     }
-    let scene = datum_view_proto::encode_scene(&built.scene)
+    let scene = datum_view_proto::scene_file(&built.scene, &packing.into_chunks())
         .map_err(|e| usage(format!("internal: {e}")))?;
     write(&dir.join(BODIES_FILE), &json(&saved)?)?;
     write(&dir.join(MISSING_FILE), &json(&built.missing)?)?;
@@ -309,7 +313,7 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     let emit = emit.transpose()?;
     // The kernel reads the imported files for the drawing, and once more for the order.
     let mut sources = compiled.sources(&a.file, None);
-    let mut built = good(&a.file, construct(&a.file, &args, &compiled))?;
+    let mut built = good(&a.file, construct(&a.file, &args, &compiled, None))?;
     let Some((design, emit)) = emit else {
         return Err(usage("internal: a design with errors was built"));
     };
