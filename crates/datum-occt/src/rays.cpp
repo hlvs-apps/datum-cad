@@ -41,6 +41,7 @@
 #include <BRepTools.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <BRep_Tool.hxx>
+#include <ElCLib.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomAdaptor_Surface.hxx>
 #include <GeomConvert.hxx>
@@ -52,12 +53,15 @@
 #include <Geom_BezierSurface.hxx>
 #include <Geom_Conic.hxx>
 #include <Geom_Line.hxx>
+#include <Geom_OffsetCurve.hxx>
+#include <Geom_OffsetSurface.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_SurfaceOfRevolution.hxx>
 #include <Geom_SweptSurface.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <IntCurvesFace_Intersector.hxx>
+#include <Precision.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -322,12 +326,9 @@ class SplineFace {
   std::vector<std::array<double, 4>> parts_;
 
   void read_surface() {
-    surface_ = BRep_Tool::Surface(face_);
-    while (auto trimmed = Handle(Geom_RectangularTrimmedSurface)::DownCast(surface_)) {
-      surface_ = trimmed->BasisSurface();
-    }
+    surface_ = whole(BRep_Tool::Surface(face_));
     if (auto splines = Handle(Geom_BSplineSurface)::DownCast(surface_)) {
-      return take(splines);
+      return take(covered(splines));
     }
     if (auto bezier = Handle(Geom_BezierSurface)::DownCast(surface_)) {
       return take(GeomConvert::SurfaceToBSplineSurface(bezier));
@@ -356,14 +357,86 @@ class SplineFace {
     approximate();
   }
 
+  // A curve and a surface without the trims in them, at any depth. Their parameters stay. OCCT
+  // leaves a trim inside an offset surface when it joins the two faces at a seam (and writes it to
+  // STEP): the face then reaches past the trim, and the surface no longer says that it closes.
+  static Handle(Geom_Curve) whole(Handle(Geom_Curve) curve) {
+    while (auto trimmed = Handle(Geom_TrimmedCurve)::DownCast(curve)) {
+      curve = trimmed->BasisCurve();
+    }
+    if (auto offset = Handle(Geom_OffsetCurve)::DownCast(curve)) {
+      const Handle(Geom_Curve) basis = whole(offset->BasisCurve());
+      if (basis != offset->BasisCurve()) {
+        return new Geom_OffsetCurve(basis, offset->Offset(), offset->Direction(), Standard_True);
+      }
+    }
+    return curve;
+  }
+
+  static Handle(Geom_Surface) whole(Handle(Geom_Surface) surface) {
+    while (auto trimmed = Handle(Geom_RectangularTrimmedSurface)::DownCast(surface)) {
+      surface = trimmed->BasisSurface();
+    }
+    if (auto offset = Handle(Geom_OffsetSurface)::DownCast(surface)) {
+      const Handle(Geom_Surface) basis = whole(offset->BasisSurface());
+      if (basis != offset->BasisSurface()) {
+        return new Geom_OffsetSurface(basis, offset->Offset(), Standard_True);
+      }
+    } else if (auto turned = Handle(Geom_SurfaceOfRevolution)::DownCast(surface)) {
+      const Handle(Geom_Curve) basis = whole(turned->BasisCurve());
+      if (basis != turned->BasisCurve()) {
+        return new Geom_SurfaceOfRevolution(basis, turned->Axis());
+      }
+    } else if (auto drawn = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(surface)) {
+      const Handle(Geom_Curve) basis = whole(drawn->BasisCurve());
+      if (basis != drawn->BasisCurve()) {
+        return new Geom_SurfaceOfLinearExtrusion(basis, drawn->Direction());
+      }
+    }
+    return surface;
+  }
+
+  // The spans of `splines` the face lies on: a small face cut from a large imported surface does not
+  // pay for all of it, face after face. Cut at knots the surface has, so not a number changes.
+  Handle(Geom_BSplineSurface) covered(const Handle(Geom_BSplineSurface)& splines) const {
+    if (splines->IsUPeriodic() || splines->IsVPeriodic()) {
+      return splines;
+    }
+    double su0, su1, sv0, sv1, u0, u1, v0, v1;
+    splines->Bounds(su0, su1, sv0, sv1);
+    BRepTools::UVBounds(face_, u0, u1, v0, v1);
+    if (!(u0 < u1 && v0 < v1)) {
+      return splines;
+    }
+    widen(u0, u1, su0, su1, false);
+    widen(v0, v1, sv0, sv1, false);
+    double from_u = su0, to_u = su1, from_v = sv0, to_v = sv1;
+    for (int i = splines->FirstUKnotIndex(); i <= splines->LastUKnotIndex(); ++i) {
+      const double k = splines->UKnot(i);
+      from_u = k <= u0 ? k : from_u;
+      to_u = k >= u1 ? std::min(to_u, k) : to_u;
+    }
+    for (int i = splines->FirstVKnotIndex(); i <= splines->LastVKnotIndex(); ++i) {
+      const double k = splines->VKnot(i);
+      from_v = k <= v0 ? k : from_v;
+      to_v = k >= v1 ? std::min(to_v, k) : to_v;
+    }
+    if (!(from_u < to_u && from_v < to_v) ||
+        (from_u == su0 && to_u == su1 && from_v == sv0 && to_v == sv1)) {
+      return splines;
+    }
+    Handle(Geom_BSplineSurface) part = Handle(Geom_BSplineSurface)::DownCast(splines->Copy());
+    part->Segment(from_u, to_u, from_v, to_v);
+    return part;
+  }
+
   static void widen(double& from, double& to, double least, double most, bool periodic) {
     const double more = 0.01 * (to - from);
     from -= more;
     to += more;
     if (periodic) {
       if (to - from >= most - least) {
-        from = least;
-        to = most;
+        to = from + (most - least);  // (one turn, from where the face's own parameters begin)
       }
     } else {
       from = std::max(from, least);
@@ -400,10 +473,15 @@ class SplineFace {
     }
   }
 
-  // How far to move a range that starts at `from`, by whole turns, so that it starts within the
-  // surface's own first turn from `least` to `most`.
-  static double turns(double from, double least, double most, bool periodic) {
-    return periodic ? -std::floor((from - least) / (most - least)) * (most - least) : 0.0;
+  // How far OCCT moves the range `from` to `to` when it trims a surface that closes on itself
+  // after `least` to `most`: into the first turn, a start within 1e-9 of the seam onto it.
+  static double turns(double from, double to, double least, double most, bool periodic) {
+    if (!periodic) {
+      return 0.0;
+    }
+    double a = from, b = to;
+    ElCLib::AdjustPeriodic(least, most, std::min(0.5 * (to - from), Precision::PConfusion()), a, b);
+    return a - from;
   }
 
   void approximate(double u0, double u1, double v0, double v1, int halvings) {
@@ -412,8 +490,8 @@ class SplineFace {
     // refuses it. So the range is moved here, and the patches are moved back to the face's.
     double su0, su1, sv0, sv1;
     surface_->Bounds(su0, su1, sv0, sv1);
-    const double pu = turns(u0, su0, su1, surface_->IsUPeriodic());
-    const double pv = turns(v0, sv0, sv1, surface_->IsVPeriodic());
+    const double pu = turns(u0, u1, su0, su1, surface_->IsUPeriodic());
+    const double pv = turns(v0, v1, sv0, sv1, surface_->IsVPeriodic());
     // (Not asked to keep the slopes too: at a tip there are none along the side drawn together.)
     const GeomConvert_ApproxSurface fit(
         new Geom_RectangularTrimmedSurface(surface_, u0 + pu, u1 + pu, v0 + pv, v1 + pv),

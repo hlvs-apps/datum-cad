@@ -287,6 +287,40 @@ fn a_ray_along_a_long_spline_wall_crosses_every_opening() {
 }
 
 #[test]
+fn a_face_on_a_part_of_a_long_wall_is_crossed_where_it_is() {
+    // Value: protects=a face that covers a few spans of a surface, whose other spans the ray caster
+    // leaves out, shows the same crossings as the surface has there, up to the face's own ends;
+    // fails_when=the spans are cut short (a crossing near an end is lost) or keep other parameters
+    // (all are); why_new=the whole surface was unpacked for every small face on it, half a gigabyte
+    // for one of 1000 x 1000 poles (review of the fix of issue #53); seam=none; no_claim=the memory
+    let mut b = OcctBackend::new();
+    let outline = Outline::new(400, 1.7, -0.001, 0.6, 60.4..61.6);
+    let wall = built(&mut b, &jaw(&outline, 7.0, 6.0, 8.0));
+    for (x0, x1) in [(60.0, 62.0), (60.95, 61.05), (0.0, 0.3), (99.8, 100.0)] {
+        let slab = b.box3(x1 - x0, 20.0, 20.0).unwrap();
+        let slab = b.translate(slab, x0, -5.0, 0.0).unwrap();
+        let slice = b.intersect(wall, slab).unwrap();
+        for step in 0..=40 {
+            let x = x0 + 1e-4 + (x1 - x0 - 2e-4) * f64::from(step) / 40.0;
+            let got = &b
+                .ray_hits(slice, &[along([x, -3.0], 7.0, PI / 2.0)])
+                .unwrap()[0];
+            let really = [outline.at(x) + 3.0, 10.0];
+            assert!(
+                same(got, &really, 1e-6),
+                "x = {x}: {got:?}, really {really:?}"
+            );
+        }
+        for x in [x0 - 1e-3, x1 + 1e-3] {
+            let got = &b
+                .ray_hits(slice, &[along([x, -3.0], 7.0, PI / 2.0)])
+                .unwrap()[0];
+            assert!(got.is_empty(), "beside the slice at x = {x}: {got:?}");
+        }
+    }
+}
+
+#[test]
 fn points_beside_an_opening_are_told_inside_from_outside() {
     // Value: protects=whether a point lies in the material is right beside an opening in a long
     // spline wall (`datum inspect --ray` reads the stretches between two crossings with it);
@@ -650,6 +684,59 @@ fn half_a_turned_body_with_an_offset_face_answers_every_ray() {
         }
         let missed = &b.ray_hits(h, &[[-20.0, -1.0, z, 1.0, 0.0, 0.0]]).unwrap()[0];
         assert!(missed.is_empty(), "z = {z}: {missed:?}");
+    }
+}
+
+#[test]
+fn a_joined_offset_face_past_its_inner_trim_is_crossed_where_it_is() {
+    // Value: protects=an offset face whose surface carries a trim inside (OCCT leaves one when it
+    // joins the faces at a seam, and STEP keeps it) shows every crossing, also past that trim;
+    // fails_when=the face's range is cut back to the inner trim: from inside the wall is not seen at
+    // all, from outside the crossings are odd in number; why_new=found by the second review of the
+    // fix of issue #53, silent; seam=none; no_claim=rays along the flat side
+    //
+    // The fixture, written by OCCT: a spline round r = 20 to 23 mm turned about z, offset 0.5 mm,
+    // the half x >= 0 kept, its faces joined. Turned, so at one height the wall is as far from the
+    // axis everywhere.
+    let mut b = OcctBackend::new();
+    let h = fixture(
+        &mut b,
+        include_bytes!("fixtures/joined_offset_turning.step.gz"),
+    );
+    for (z, wall) in [
+        (10.0, Some(21.502_423)),
+        (4.0, None),
+        (13.0, None),
+        (17.0, None),
+    ] {
+        let mut radius = wall;
+        for step in -17..=17 {
+            let a = f64::to_radians(5.0 * f64::from(step) + 0.7);
+            let (c, s) = (a.cos(), a.sin());
+            let out = &b.ray_hits(h, &[[c, s, z, c, s, 0.0]]).unwrap()[0];
+            assert_eq!(out.len(), 1, "z = {z}, {a}: {out:?}");
+            let r = *radius.get_or_insert(1.0 + out[0]);
+            assert!(
+                (1.0 + out[0] - r).abs() < 1e-5,
+                "z = {z}, {a}: {out:?}, really {r}"
+            );
+            let back = &b
+                .ray_hits(h, &[[40.0 * c, 40.0 * s, z, -c, -s, 0.0]])
+                .unwrap()[0];
+            assert!(
+                same(back, &[40.0 - r, 40.0], 1e-5),
+                "z = {z}, {a}: {back:?}"
+            );
+            let at = |r: f64| [r * c, r * s, z];
+            let classes = b
+                .classify_points(h, &[at(r - 0.5), at(r + 0.5)], 1e-6)
+                .unwrap();
+            assert_eq!(
+                classes,
+                [PointClass::Inside, PointClass::Outside],
+                "z = {z}, {a}"
+            );
+        }
     }
 }
 
