@@ -1,5 +1,5 @@
-//! ONE comparison over every design: the examples, the W5 joint goldens, the spring fixtures and
-//! the designs `designs/mod.rs` writes. `datum assembly` prints the same report — stdout, stderr
+//! ONE comparison over every design: the examples, the W5 joint goldens, the fixtures and the
+//! designs `designs/mod.rs` writes. `datum assembly` prints the same report — stdout, stderr
 //! and exit code, byte for byte — whichever way it comes by it:
 //!
 //! - with every shortcut off ([`SHORTCUTS`]): nothing read from a cache, the checks one after the
@@ -9,8 +9,8 @@
 //! - by default, every check lane running, while it fills a verdict cache;
 //! - replayed from that cache; and `datum verify` after it reports what a `datum verify` that
 //!   measures reports;
-//! - with two lanes, with one, and in sequence with shared meshes (the designs in the repository:
-//!   those a test writes are there for the searches and the meshes).
+//! - with two lanes, with one, and in sequence with shared meshes (not the fixtures and the written
+//!   designs that are there for the searches and the meshes).
 //!
 //! Each of these is computed once per design. The runs that only spread the checks differently
 //! take the GATE VERDICT (the joint proofs and jointed orders, `src/gate_cache.rs`) from the
@@ -32,38 +32,52 @@ mod designs;
 struct Shortcut {
     /// The switch that turns it off.
     off: (&'static str, &'static str),
-    /// Designs too slow for this file without it.
-    too_heavy: &'static [&'static str],
+    /// Designs whose reference has it on, by file name: too slow for this file without it, or
+    /// beyond what the way without it can find.
+    kept_for: &'static [&'static str],
 }
 
 const SHORTCUTS: [Shortcut; 5] = [
     // Shapes and pair measurements an earlier run left in the persistent geometry cache.
     Shortcut {
         off: ("DATUM_GEOM_CACHE", "off"),
-        too_heavy: &[],
+        kept_for: &[],
     },
     Shortcut {
         off: ("DATUM_CONCURRENT_PHASES", "off"),
-        too_heavy: &[],
+        kept_for: &[],
     },
     Shortcut {
         off: ("DATUM_SHARED_MESHES", "off"),
-        too_heavy: &[],
+        kept_for: &[],
     },
     // `path_rail_drive` takes too long without the next two: the exhaustive search about 1 000 CPU
     // seconds on one thread, its sweeps past a rack of a few dozen teeth without the meshes about
     // 11 000 (650 s wall on 16 cores, release) instead of 25.
     // `designs::path_rail_clear` / `path_rail_barred` have the same joints on a short track; what
     // the example itself reports is pinned by `cli_path_rail.rs`.
+    // The exhaustive search takes a part out along straight ways only: where one comes in round a
+    // corner it finds no order (`under_the_roof`) or one with more moves (`under_the_board`). That
+    // the ways round the corner are clear is measured in `cli_mounting_steps.rs`.
     Shortcut {
         off: ("DATUM_INSERTION_EXHAUSTIVE", "1"),
-        too_heavy: &["path_rail_drive.datum"],
+        kept_for: &[
+            "path_rail_drive.datum",
+            "under_the_roof.datum",
+            "under_the_board.datum",
+        ],
     },
+    // A distance the kernel measures counts for more of the work the search for a path with turns
+    // may do than one between meshes: with those alone it ends before it is through `zigzag`.
     Shortcut {
         off: ("DATUM_MESH_COLLISION", "off"),
-        too_heavy: &["path_rail_drive.datum"],
+        kept_for: &["path_rail_drive.datum", "zigzag.datum"],
     },
 ];
+
+/// The one fixture left out: it takes ten minutes here. `bolted_chain`, `threaded_chain` and the
+/// example `stand_in_chain` are rides too, and `cli_ride.rs` simulates this one.
+const LEFT_OUT: &str = "chain_bend";
 
 /// Every check lane, whatever memory is free: the default run.
 const LANES: (&str, &str) = ("DATUM_ASSEMBLY_LANES", "3");
@@ -72,7 +86,7 @@ const LANES: (&str, &str) = ("DATUM_ASSEMBLY_LANES", "3");
 struct Run {
     code: Option<i32>,
     stdout: String,
-    /// Without the profile lines and the gate cache's note that it reused its verdict.
+    /// Without the profile lines and the gate cache's notes that it reused a verdict.
     stderr: String,
     /// What the verdict cache said it did.
     cache: Vec<String>,
@@ -111,6 +125,8 @@ fn datum(command: &str, design: &Path, cache: Option<&Path>, env: &[(&str, &str)
             run.cache.push(did.trim_end().to_string());
         } else if line.starts_with("note: gate verdict reused from cache") {
             run.gate_reused = true;
+        } else if line.starts_with("note: motion verdict reused from cache") {
+            // (`datum verify` asks for the circulation of a ride that is threaded.)
         } else if cache.is_none() || !line.starts_with("[assembly-profile]") {
             run.stderr.push_str(line);
         }
@@ -213,8 +229,13 @@ fn the_same_every_way(part: usize, parts: usize) {
     let dir = designs::scratch("every_design");
     let mut cases = in_parts::examples();
     cases.extend(designs::w5_goldens());
-    cases.extend(designs::spring_fixtures());
-    let in_the_repository = cases.len();
+    let (searched, fixtures): (Vec<PathBuf>, Vec<PathBuf>) = designs::fixtures()
+        .into_iter()
+        .filter(|f| !f.ends_with(LEFT_OUT))
+        .partition(|f| designs::is_for_the_search(f));
+    cases.extend(fixtures);
+    let spread = cases.len();
+    cases.extend(searched);
     for n in [4, 8, 16] {
         cases.push(designs::link_fixture(&dir, n, false));
         cases.push(designs::link_fixture(&dir, n, true));
@@ -226,7 +247,7 @@ fn the_same_every_way(part: usize, parts: usize) {
     cases.extend(designs::shim_fixtures(&dir));
     cases.extend(designs::mechanism_fixtures(&dir));
     in_parts::check_part("every way", &cases, part, parts, |n, design| {
-        compare(design, &dir.join(format!("case{n}")), n < in_the_repository)
+        compare(design, &dir.join(format!("case{n}")), n < spread)
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -235,7 +256,7 @@ fn the_same_every_way(part: usize, parts: usize) {
 /// to spread the checks between all lanes and the reference's one after the other.
 fn compare(design: &Path, dir: &Path, spread: bool) -> Vec<String> {
     let name = design.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let off = SHORTCUTS.iter().filter(|s| !s.too_heavy.contains(&name));
+    let off = SHORTCUTS.iter().filter(|s| !s.kept_for.contains(&name));
     let off: Vec<(&str, &str)> = off.map(|s| s.off).collect();
     std::thread::scope(|scope| {
         let reference = scope.spawn(|| datum("assembly", design, None, &off));

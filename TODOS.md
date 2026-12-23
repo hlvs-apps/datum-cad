@@ -238,12 +238,36 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   The planner's motions are straight `−Z` inserts; a located part seats along its mate axis.
   _Fix: take the Insert axis from `assembly::located_withdrawal_axis` and re-derive the feeder-frame
   grasp for a tilted seat._
-- **[P3] Bolts are not in the collision / retention / straight insertion checks**  
-  They are written to the assembled STEP (head on the highest clamped material under its
-  washer or its own head, measured in the mate frame), but the checks
-  do not measure a bolt against the members. Washers and panel nuts are measured against them, and
-  the path and spring searches count the hardware already in. _Fix: add placed envelopes as statics
-  in collision + insertion (excluding their own clamped pair)._
+- **[P3] Bolts are not in the collision / retention / motion checks**  
+  The insertion order measures every bolt in its place and on its way against the parts and the other
+  hardware there, so a bolt that overlaps something is no order. The collision table does not list
+  it, the retention proof does not count a bolt head as a stop, and the motion sweep of a mechanism moves
+  panel nuts with their panel but no bolts: a carriage that runs into a bolt head is not found. (The
+  circulation of a ride has the located ones.)
+  _Fix: carry each located bolt with its owner in `check_collisions` and in the motion sweep, as
+  `panel_mount` nuts are._
+- **[P2] A bolt that never reaches its thread is ordered**  
+  **Priority:** P2  
+  `cap_screw(M3, 12)` through a 16 mm lid ends inside the lid, and `datum assembly` still says ORDERED and
+  counts the lid as held (exit 0). The same happens when the head comes to rest on a wall beside its seat.
+  A missing or too short hole is found, a too short bolt is not.  
+  _Fix: compare the bolt's tip with the mating plane of the part it is screwed into, from where the head
+  really sits (`insertion/hardware.rs`); no engagement is a rejection that names both lengths._  
+  _Source: review of the bolts in the mounting order (2026-12-23), issue #72._
+- **[P3] A gland in a lid that also closes a spring ends INDETERMINATE**  
+  **Priority:** P3  
+  The spring mounting search cannot bring in a closing part with something fastened to it, so
+  `datum assembly` exits 3. Before panel nuts were part of the order it exited 0 without looking at the nut.
+  Without the spring the same lid, gland and nut go in together (`gland_in_a_lid.datum`).  
+  _Fix: let the spring search move a closing part together with what is pre-assembled on it._  
+  _Source: review of the bolts in the mounting order (2026-12-23), issue #73._
+- **[P2] A part shut inside a link of a chain is ordered**  
+  **Priority:** P2  
+  What a link carries goes along with it, and nothing checks how it gets onto the link: a part that the link
+  closes in on all sides is ORDERED, with or without bolts. Bolts and nuts on a link are checked.  
+  _Fix: put every link together with what it carries on the bench first, as a pre-assembled group is
+  (the chain loop in `insertion.rs`, `insertion/bench.rs`)._  
+  _Source: tests of bolts on a chain (2026-12-23), issue #76._
 - **[P3] Thread-forming screws for plastics (DIN 7981 / ISO 7049, or a generic
   `thread_forming(M2, 6)`)** — not modeled; `cap_screw(M2, 6)` into a pilot hole stands in.
 - **[P3] Legacy (un-located) bolts all export on the `+Z` stack axis** — two legacy bolts on
@@ -593,16 +617,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   fastenings._
   _Source: issue #28, the carry (2026-12-11)._
 
-- **[P2] A straight withdrawal does not meet the bolts already in**  
-  **Priority:** P2  
-  The located insertion search sweeps a part against the other parts, not against bolts,
-  washers and panel nuts. A cover with a 9.4 mm hole is ORDERED sliding in over an M3 head
-  (5.5 mm) that stands in its way, also before the path search was added. The path search
-  itself and its bench steps do count them (`insertion/advanced.rs`, `bench_bolt.datum`), and
-  so do the spring search's groups.  
-  _Fix: sweep every straight candidate against the hardware whose two parts are in._  
-  _Source: path search /ship review, second pass (2026-12-14)._
-
 - **[P2] A rail stop is found on the centred axial path only**  
   **Priority:** P2  
   `retention.rs` `axial_sweep` (code from main) treats a hit on the centred axial path as a
@@ -630,17 +644,15 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   - `rail` connectors are trusted as keyed (the DOF model removes Rz): a round pin declared
     `rail` passes the end-stop spin lock. The two-slide spin lock counts any axis spacing
     over 1e-3 mm.
-  - Group and single-part withdrawals are not swept against installed hardware (bolt heads,
-    nuts) on parts that stay.
   - A tenon narrower than a keyhole neck ends INDETERMINATE, not FAIL.
   - A long close-clearance slide of a group member can run out of the 4,096-pose budget
     and end INDETERMINATE; each such pose runs up to three exact kernel queries.
   - `passive_swept_clear` uses `interval_travel`'s three-pose travel bound (code from main).
-  - One dense `PairMemo` per group axis (n² entries).
+  - One dense `PairMemo` per group axis (n² entries, the hardware counted in).
   - `enable_holds` keys its memo without `axial_compression`; a group's line does not say
     how long it must be held; group trials share the 256-state search budget.
-  - The panel-mount line names socket and panel the wrong way round when the socket is a
-    group's base ("Mount `plate` through `socket`").  
+  - Without a modelled nut, the panel-mount line names socket and panel the wrong way round when
+    the socket is a group's base ("Mount `plate` through `socket`").  
   _Fix: each item on its own; none certifies an unproven verdict today except where noted
   as trusted declarations._  
   _Source: issue #28 verdicts /ship review (2026-12-11)._
@@ -740,17 +752,6 @@ the cloud refused every call (HTTP 429).
 **Priority:** P1
 **Depends on:** None
 
-### Tool access of a bolt that goes in on the bench
-
-**What:** Check it against the parts of its pre-assembled group, not against the finished machine.
-
-**Why:** A plate bolted to a carriage under a roof is ordered, but reads OBSTRUCTED (exit 1).
-
-**Effort:** S
-**Issue:** #68
-**Priority:** P2
-**Depends on:** None
-
 ### Other places add up the volumes of overlapping solids
 
 **What:** `datum optimize` (mass budget and objective), the viewer's size of a node, `probe_spin` (`retention.rs`) and the reseat check (`motion_infer.rs`). Also: `weight <= x` on a part with sparse infill is a hard FAIL although the printed part is lighter.
@@ -771,7 +772,7 @@ the cloud refused every call (HTTP 429).
 
 ### A part supplied as STL under a bolt
 
-**What:** Read the height under a screw head or a washer off the triangles of an STL, without a boolean (`bearing_height` in `assembly_export.rs`).
+**What:** Read the height under a screw head or a washer off the triangles of an STL, without a boolean (`annulus_seat` in `assembly_export.rs`).
 
 **Why:** A washer on an STL part is refused (E0504, no assembled STEP), and a bare head sits on the part's highest point, also over a counterbore. (And `volume` is INDETERMINATE where a round STL of many thousand long triangles meets a curved face.)
 
@@ -840,6 +841,14 @@ the cloud refused every call (HTTP 429).
 **Effort:** M
 **Priority:** P3
 **Depends on:** None
+
+## Deferred from the exploded views and mounting steps (2026-12-23)
+
+### The viewer's build does not know `--printer`
+**Priority:** P2
+**What:** Pass the `--printer` of `datum configure` on to the build child of the viewer.
+**Why:** `datum configure --printer x` shows the threads of the project's default printer, not those `datum export --printer x` prints.
+**Context:** `command` in `crates/datum-cli/src/serve/build.rs` starts `__display-build` without it. Issue #78.
 
 ## Completed
 
@@ -972,12 +981,11 @@ the cloud refused every call (HTTP 429).
 
 - **[P3] Panel-nut collision coverage**
   **Priority:** P3
-  A `panel_mount(hole, part, nut)` nut is measured against every MEMBER except its own part. It
-  is not measured against other panel nuts or bolted fastener envelopes, and nothing proves the
+  A `panel_mount(hole, part, nut)` nut is measured against every MEMBER except its own part
+  (against bolts and other nuts by the insertion order). Nothing proves the
   part's body actually reaches through the nut (a too-short body passes, because the nut–part
   overlap is skipped as thread engagement).
-  _Fix: add nut–nut / nut–fastener rows in `assembly_collision::check_panel_nuts`; flag a nut with
-  NO overlap with its own part (or no body inside its bore) as INDETERMINATE._
+  _Fix: flag a nut with no body of its own part inside its bore as INDETERMINATE._
   _Source: FIX-3 post-implementation review._
 
 ## Retained joints / FEM / kinematics (deferred, 2026-11-24, eng-review on design-hand-cranked-conveyor-belt)

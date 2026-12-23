@@ -124,8 +124,12 @@ pub fn decode_scene(bytes: &[u8]) -> Result<Scene, ProtoError> {
     Ok(scene)
 }
 
+/// Refuses a value that does not fit the rest.
+pub(crate) fn bad(what: &str) -> Result<(), ProtoError> {
+    Err(ProtoError::Decode(format!("{what} out of range")))
+}
+
 fn check(s: &Scene) -> Result<(), ProtoError> {
-    let bad = |what: &str| Err(ProtoError::Decode(format!("{what} out of range")));
     let m = &s.mesh;
     if m.normals.len() != m.positions.len() {
         return bad("the number of normals");
@@ -163,7 +167,7 @@ fn check(s: &Scene) -> Result<(), ProtoError> {
     if m.edge_ends.len() != s.edges.len() {
         return bad("the number of edge ends");
     }
-    Ok(())
+    s.assemblies.iter().try_for_each(|a| a.check(s.nodes.len()))
 }
 
 struct Reader<'a>(&'a [u8]);

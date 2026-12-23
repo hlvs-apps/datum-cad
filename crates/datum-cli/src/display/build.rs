@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{layout_warnings, leaf_members, member_display_names};
 use datum_core::assembly_export::{hardware, plan_deliverable, DeliverablePlan};
-use datum_core::ast::{Item, Program};
+use datum_core::ast::{self, Item};
+use datum_core::calibration::discover::{Loaded, Sought};
 use datum_core::configure::ConfigureError;
 use datum_core::diag::SourceMap;
 use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface};
@@ -28,14 +29,17 @@ use datum_core::units::Quantity;
 use datum_core::{Severity, Span};
 use datum_occt::OcctBackend;
 use datum_view_proto::{BBox, Curve, Diagnostic, Edge, Face, NodeRole, Scene, Surface};
+use serde::{Deserialize, Serialize};
 
+use super::mounting::{self, Assembled};
 use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
-use super::tree::{add_boxes, joined, Tree};
-use crate::serve::sources::{name, Folder, Source, Sources};
+use super::tree::{add_boxes, Tree};
+use super::ways::{self, Placed, PlacedFastener, PlacedNut, PlacedSpring};
+use crate::sources::{name, Folder, LookedFor, Program, Source, Sources};
 
 /// What to build.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct BuildArgs {
     /// One chord tolerance for every part, mm; `None`: by the size of each ([`deflection`]).
     pub deflection: Option<f64>,
@@ -59,6 +63,8 @@ pub(crate) struct Built {
     pub summary: Summary,
     pub bodies: Vec<Body>,
     pub missing: Vec<Missing>,
+    /// One for each of [`Scene::assemblies`].
+    pub assembled: Vec<Assembled>,
     pub backend: OcctBackend,
 }
 
@@ -84,16 +90,20 @@ fn deflection(diagonal: f64) -> f64 {
 
 /// Build `design` for display.
 pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
-    construct(design, args, compile(design, args))
+    construct(design, args, &compile(design, args))
 }
 
 /// The first half: read and check the source.
 pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
     let started = Stamp::now();
     let name = design.display().to_string();
-    let compiled = match &args.function {
+    // Its printed threads are built with the printer calibration (LANGUAGE.md §11.4).
+    let mut printers = crate::load_calibration(design);
+    let sought = std::mem::take(&mut printers.sought);
+    let mut compiled = match &args.function {
         None => {
-            let r = crate::compile_input(design);
+            let r = crate::compile_calibrated(design, printers);
+            let project = r.project.as_ref();
             Compiled {
                 source: r.source_map(&name),
                 emits: r
@@ -101,23 +111,28 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
                     .iter()
                     .map(|e| Emit {
                         name: e.name.clone(),
+                        span: e.span,
                         shape: e.shape,
                         standard_part: e.standard_part,
                     })
                     .collect(),
+                no_registry: (project.filter(|p| !p.registry_exists))
+                    .map(|p| p.registry_path.clone()),
                 program: r.program,
                 diagnostics: r.diagnostics,
                 design: r.design,
+                sought: Vec::new(),
             }
         }
-        Some(function) => compile_function(design, &name, function, args),
+        Some(function) => compile_function(design, &name, function, args, printers),
     };
+    compiled.sought = sought;
     note("display: compile", started);
     compiled
 }
 
 /// The second half: the geometry and the scene.
-pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> Outcome {
+pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: &Compiled) -> Outcome {
     let mut places = Places::new(&compiled.source, design);
     let is_error = |d: &&datum_core::Diagnostic| d.severity == Severity::Error;
     let title = design
@@ -148,6 +163,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
             },
             bodies: Vec::new(),
             missing: Vec::new(),
+            assembled: Vec::new(),
             backend: OcctBackend::new(),
         }));
     }
@@ -159,10 +175,9 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
     };
     // Notes ("2 obligations deferred") are about checks this build does not run.
     let mut warnings = places.diagnostics(
-        &compiled
-            .diagnostics
-            .into_iter()
+        &(compiled.diagnostics.iter())
             .filter(|d| d.severity == Severity::Warning)
+            .cloned()
             .collect::<Vec<_>>(),
     );
     let names = Names::of(&compiled.program);
@@ -176,6 +191,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         own_boxes: BTreeMap::new(),
         deflection: args.deflection,
         missing: Vec::new(),
+        assembled: Vec::new(),
         unmeshed: Vec::new(),
     };
     let mut part_names = std::collections::BTreeSet::new();
@@ -200,6 +216,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         backend,
         own_boxes,
         missing,
+        assembled,
         mut unmeshed,
         ..
     } = scene;
@@ -221,21 +238,47 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         summary,
         bodies,
         missing,
+        assembled,
         backend,
     }))
 }
 
 pub(crate) struct Compiled {
     source: SourceMap,
-    program: Program,
+    program: ast::Program,
     diagnostics: Vec<datum_core::Diagnostic>,
     design: Option<Design>,
     emits: Vec<Emit>,
+    /// What decided about the printer calibration.
+    sought: Vec<Sought>,
+    /// Where the project would have its name registry.
+    no_registry: Option<PathBuf>,
 }
 
 impl Compiled {
-    /// Every file the build depends on, absolute: what the loader read, and the STEP and STL
-    /// files the kernel will. Ask before the kernel runs.
+    /// The design and the shapes it emits. `None` for one with errors.
+    pub(crate) fn emitted(&self) -> Option<(&Design, Vec<ShapeId>)> {
+        let is_error = |d: &datum_core::Diagnostic| d.severity == Severity::Error;
+        let design = (self.design.as_ref()).filter(|_| !self.diagnostics.iter().any(is_error))?;
+        Some((design, self.emits.iter().filter_map(|e| e.shape).collect()))
+    }
+
+    /// The deliverable a command writes into the one file `output`; why there is none.
+    pub(crate) fn only_emit(&self, output: &Path) -> Result<&Emit, String> {
+        crate::only_emit(&self.emits, |e| &e.name, output)
+    }
+
+    /// `found` as the viewer and the terminal show it, with its place in the source.
+    pub(crate) fn placed(
+        &self,
+        design: &Path,
+        found: &[datum_core::Diagnostic],
+    ) -> Vec<Diagnostic> {
+        Places::new(&self.source, design).diagnostics(found)
+    }
+
+    /// Everything the build depends on, its files absolute: what the loader read, and the STEP and
+    /// STL files the kernel will, with those that a STEP file names. Ask before the kernel runs.
     pub(crate) fn sources(&self, design: &Path, wrapper: Option<&Path>) -> Sources {
         let absolute = |path: &Path| std::path::absolute(path).ok().map(|p| clean(&p));
         let mut files = Vec::new();
@@ -269,19 +312,32 @@ impl Compiled {
                     }
                 }
             }
-            files.push(Source::read_as(&path, text));
+            // A missing one is an error of this build, not a file that could change.
+            if !text.is_empty() || path.is_file() {
+                files.push(Source::read_as(&path, text));
+            }
         }
-        let imported = self.program.iter().filter_map(|item| match item {
-            Item::ImportGeometry(d) => Some(&d.path.node),
-            Item::ImportAssembly(d) => Some(&d.path.node),
-            _ => None,
-        });
-        let imported = imported.filter_map(|path| absolute(Path::new(path)));
-        files.extend(imported.map(|path| Source::now(&path)));
-        // A missing one is an error of this build, not a file that could change.
-        files.retain(|file| file.path.is_file());
+        // Whether the kernel follows what it names: only the reader that knows products does.
+        let mut imported: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        for item in &self.program {
+            let (path, follows) = match item {
+                Item::ImportGeometry(d) => (&d.path.node, d.product.is_some()),
+                Item::ImportAssembly(d) => (&d.path.node, false),
+                _ => continue,
+            };
+            if let Some(path) = absolute(Path::new(path)).filter(|path| path.is_file()) {
+                *imported.entry(path).or_default() |= follows;
+            }
+        }
+        let (followed, alone): (Vec<_>, Vec<_>) = imported.into_iter().partition(|i| i.1);
+        files.extend(alone.iter().map(|(path, _)| Source::by_kernel(path)));
+        let followed = followed.into_iter().map(|(path, _)| path);
+        files.extend(Source::imported(followed.collect()));
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        files.dedup_by(|a, b| a.path == b.path);
+        // Read twice, with an edit in between: both stay, and one of them shows it.
+        files.dedup();
+
+        let looked_for = self.looked_for(design);
 
         // The loader took the files beside a design that is one file, or it did not.
         let design = absolute(design).filter(|design| !design.is_dir());
@@ -311,13 +367,45 @@ impl Compiled {
         };
         Sources {
             files,
+            looked_for,
             folders: read.into_iter().map(folder).collect(),
+            printer: crate::printer_flag().map(str::to_string),
+            made_by: Program::current(),
         }
+    }
+
+    /// What lies above the design, or would.
+    fn looked_for(&self, design: &Path) -> Vec<LookedFor> {
+        // As it is written: the way up from it is the loader's.
+        let mut folder = std::path::absolute(design).unwrap_or_default();
+        if !folder.is_dir() {
+            folder.pop();
+        }
+        let above = self.sought.iter().map(|sought| LookedFor {
+            name: sought.name.to_string(),
+            folder: folder.clone(),
+            upwards: true,
+            found: sought.path.as_deref().map(|path| match &sought.text {
+                Some(text) => Source::read_as(path, text),
+                None => Source::now(path),
+            }),
+        });
+        let registry = self.no_registry.iter().filter_map(|path| {
+            let path = std::path::absolute(path).ok()?;
+            Some(LookedFor {
+                name: name(&path),
+                folder: path.parent()?.to_path_buf(),
+                upwards: false,
+                found: None,
+            })
+        });
+        above.chain(registry).collect()
     }
 }
 
-struct Emit {
-    name: String,
+pub(crate) struct Emit {
+    pub name: String,
+    pub span: Span,
     /// `None`: a purchased part emitted on its own.
     shape: Option<ShapeId>,
     /// Which one, in [`Design::standard_parts`].
@@ -327,7 +415,13 @@ struct Emit {
 /// The parameter panel's build: one part function run with the pinned arguments, as `datum
 /// configure` runs it. The panel checked the function and the pins when the user opened it, so
 /// what does not fit any more is an edit of the source, and an error like any other there.
-fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs) -> Compiled {
+fn compile_function(
+    design: &Path,
+    name: &str,
+    function: &str,
+    args: &BuildArgs,
+    printers: Loaded,
+) -> Compiled {
     let loaded = match &args.wrapper {
         Some(wrapper) => crate::configure::load_without(design, wrapper),
         None => datum_core::module::load(design),
@@ -339,6 +433,8 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
         program: loaded.program.clone(),
         design: None,
         emits: Vec::new(),
+        sought: Vec::new(),
+        no_registry: None,
     };
     if loaded.has_errors() {
         return out;
@@ -350,9 +446,7 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
             return out;
         }
     };
-    // Its printed threads are built with the printer calibration, as `datum configure` builds
-    // them (LANGUAGE.md §11.4); a broken one is the error, with its own source.
-    let printers = crate::load_calibration(design);
+    // As for `datum configure`, a broken calibration is the error, with its own source.
     if printers.has_errors() {
         out.source = printers.source_map();
         out.diagnostics = printers.diagnostics;
@@ -398,6 +492,7 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
     match eval.root {
         Some(root) => out.emits.push(Emit {
             name: function.to_string(),
+            span: Span::new(0, 0),
             shape: Some(root),
             standard_part: None,
         }),
@@ -473,6 +568,7 @@ struct Assembling {
     own_boxes: BTreeMap<u32, BBox>,
     deflection: Option<f64>,
     missing: Vec<Missing>,
+    assembled: Vec<Assembled>,
     /// Why each [`Missing::Part`] is.
     unmeshed: Diagnostics,
 }
@@ -519,8 +615,11 @@ impl Assembling {
             self.missing.push(Missing::Hardware(group));
         }
         let mut new = Vec::with_capacity(plan.items.len());
+        let mut placed = Placed::default();
         for (part, item) in graph.parts.iter().zip(&plan.items) {
-            if let Some(&node) = top.members.get(&part.shape) {
+            let node = top.members.get(&part.shape).copied();
+            placed.members.push(node);
+            if let Some(node) = node {
                 new.push(NewBody::of(node, Some(part.shape), item.handle));
             }
         }
@@ -531,6 +630,12 @@ impl Assembling {
             let (kind, span) = (part.designation.clone(), part.span);
             let source = tree.places.at(span);
             let node = tree.add_part(top.group, NodeRole::Part, &fastener.name, kind, source);
+            let conn = &tree.design().connectors[graph.edges[fastener.edge].connector];
+            placed.fasteners.push(PlacedFastener {
+                node,
+                edge: fastener.edge,
+                washer: conn.washer() == Some(fastener.part),
+            });
             new.push(NewBody::of(node, None, item.handle));
         }
         for (nut, item) in named.nuts.iter().zip(&mut items) {
@@ -549,6 +654,10 @@ impl Assembling {
                     (node, None)
                 }
             };
+            placed.nuts.push(PlacedNut {
+                node,
+                connector: nut.site.connector,
+            });
             new.push(NewBody::of(node, made_from, item.handle));
         }
         for (site, item) in plan.spring_sites.iter().zip(&mut items) {
@@ -560,7 +669,23 @@ impl Assembling {
                 None => item.name.clone(),
             };
             let node = tree.add_part(top.group, NodeRole::Part, &name, "spring".into(), source);
+            placed.springs.push(PlacedSpring { node, site: site.0 });
             new.push(NewBody::of(node, None, item.handle));
+        }
+        if let Some(group) = top.group {
+            let started = Stamp::now();
+            let assembly = ways::assembly(tree, group, &graph, &solved, &placed);
+            if assembly.is_some() {
+                self.assembled.push(Assembled {
+                    node: group,
+                    shape: root.0,
+                    names: mounting::names(tree.design(), &graph),
+                    whole: !no_hardware,
+                    placed,
+                });
+            }
+            self.scene.assemblies.extend(assembly);
+            note("display: which way every body comes off", started);
         }
         self.add_bodies(tree, new)?;
         Ok(warnings)
@@ -747,7 +872,7 @@ impl Assembling {
             };
             self.own_boxes
                 .entry(at)
-                .and_modify(|b| *b = joined(*b, bbox))
+                .and_modify(|b| *b = b.joined(bbox))
                 .or_insert(bbox);
             self.scene.faces.push(Face {
                 node: at,

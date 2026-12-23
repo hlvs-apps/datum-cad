@@ -3669,12 +3669,16 @@ fn emitted_vs_built(main_body: &str) -> std::path::PathBuf {
         "struct Hole {{ d: Length }}
         fn plates() -> Part {{
             let axis: Axis = datum_z();
-            let base = box(60.0mm, 30.0mm, 6.0mm);
+            let holes = fuse(move(cylinder(2.5mm, 40.0mm, axis), 10.0mm, 15.0mm, -20.0mm),
+                             move(cylinder(2.5mm, 40.0mm, axis), 50.0mm, 15.0mm, -20.0mm));
+            let base = cut(box(60.0mm, 30.0mm, 6.0mm), holes);
             let h1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 6.0mm);
             let h2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 6.0mm);
             provide(base.h1, Hole {{ d: 3.0mm }}, h1);
             provide(base.h2, Hole {{ d: 3.0mm }}, h2);
-            let lid = box(60.0mm, 30.0mm, 2.0mm);
+            let wide = fuse(move(cylinder(3.4mm, 40.0mm, axis), 10.0mm, 15.0mm, -20.0mm),
+                            move(cylinder(3.4mm, 40.0mm, axis), 50.0mm, 15.0mm, -20.0mm));
+            let lid = cut(box(60.0mm, 30.0mm, 2.0mm), wide);
             let k1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 0.0mm);
             let k2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 0.0mm);
             provide(lid.h1, Hole {{ d: 3.0mm }}, k1);

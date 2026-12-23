@@ -7,7 +7,7 @@
 use super::fakes::done;
 use super::*;
 
-fn shoot(rig: &mut Rig, name: &str) {
+pub fn shoot(rig: &mut Rig, name: &str) {
     let dir = std::env::var_os("DATUM_VIEW_SHOTS").expect("the folder to write to");
     let image = rig.h.render().expect("a renderer");
     std::fs::create_dir_all(&dir).unwrap();
@@ -39,7 +39,7 @@ fn shots() {
 
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let mut rig = Rig::sized(FakeServer::with(demo::scene(12)), [1280.0, 800.0], theme);
-        rig.key(egui::Key::M);
+        measuring::things(&mut rig);
         rig.hit("bore_hole", 0, "");
         rig.hit("bore_hole", 2, "");
         measuring::answer(&mut rig);
@@ -84,6 +84,8 @@ fn shots() {
     server.agent = AgentLink::Absent;
     let mut rig = Rig::new(server);
     shoot(&mut rig, "configure");
+
+    mounting::shots_of_the_cards();
 }
 
 /// A phone and a tablet, held both ways.

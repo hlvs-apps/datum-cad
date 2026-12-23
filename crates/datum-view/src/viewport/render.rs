@@ -7,7 +7,9 @@
 //! ```
 //!
 //! What changes with the pointer (colours, hidden, marks) lives in two small textures with
-//! one texel per face and per edge, so the mesh is uploaded once per scene.
+//! one texel per face and per edge, so the mesh is uploaded once per scene. So does where the
+//! bodies stand when they are not in their places, with two texels per body: the vertex shader
+//! moves every point there before it does anything else with it.
 
 use std::ops::Range;
 
@@ -19,7 +21,7 @@ use super::camera::View;
 use super::gizmo::axis_colors;
 use super::marks::{flag, CapColor, States};
 use super::math::*;
-use super::model::{Cut, Model};
+use super::model::{Apart, Cut, Model};
 use super::pick::EDGE_LIFT;
 use super::plane::{spacing, Plane, FAR, FLAT};
 use super::section::Section;
@@ -58,6 +60,7 @@ struct Frame {
     selected: [f32; 4],
     marked: [f32; 4],
     hovered: [f32; 4],
+    moving: [f32; 4],
     top: [f32; 4],
     bottom: [f32; 4],
     grid_u: [f32; 4],
@@ -106,6 +109,8 @@ pub struct Theme {
     pub selected: [u8; 3],
     pub marked: [u8; 3],
     pub hovered: [u8; 3],
+    /// What a step of the mounting is about.
+    pub moving: [u8; 3],
     pub top: [u8; 3],
     pub bottom: [u8; 3],
 }
@@ -118,6 +123,7 @@ impl Theme {
                 selected: [36, 144, 255],
                 marked: [255, 148, 28],
                 hovered: [150, 205, 255],
+                moving: [40, 210, 140],
                 top: [64, 70, 79],
                 bottom: [33, 37, 43],
             }
@@ -127,6 +133,7 @@ impl Theme {
                 selected: [0, 112, 240],
                 marked: [245, 124, 0],
                 hovered: [92, 170, 250],
+                moving: [0, 158, 96],
                 top: [250, 251, 253],
                 bottom: [214, 221, 229],
             }
@@ -183,10 +190,18 @@ struct StateTextures {
     sizes: [u32; 2],
     faces: wgpu::Texture,
     edges: wgpu::Texture,
-    bind: wgpu::BindGroup,
     /// Triangle index ranges of all marked faces.
     runs: Vec<Range<u32>>,
     marked_edges: Vec<u32>,
+}
+
+/// Which body each face and edge is of, and where the bodies stand.
+struct BodyTextures {
+    faces: wgpu::Texture,
+    edges: wgpu::Texture,
+    poses: wgpu::Texture,
+    /// Around all of them where they stand, when some are not in their places.
+    apart: Option<Aabb>,
 }
 
 struct CapBuffers {
@@ -222,6 +237,9 @@ pub struct Renderer {
     pipelines: Pipelines,
     mesh: Option<MeshBuffers>,
     states: StateTextures,
+    bodies: BodyTextures,
+    /// All of these textures.
+    bind: wgpu::BindGroup,
     caps: Option<CapBuffers>,
     targets: Option<Targets>,
 }
@@ -242,6 +260,7 @@ impl Renderer {
             },
             count: None,
         };
+        let float = wgpu::TextureSampleType::Float { filterable: false };
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("datum viewport scene"),
             entries: &[
@@ -257,9 +276,11 @@ impl Renderer {
                 },
                 texture(1, wgpu::ShaderStages::VERTEX, wgpu::TextureSampleType::Uint),
                 texture(2, wgpu::ShaderStages::VERTEX, wgpu::TextureSampleType::Uint),
+                texture(3, wgpu::ShaderStages::VERTEX, wgpu::TextureSampleType::Uint),
+                texture(4, wgpu::ShaderStages::VERTEX, wgpu::TextureSampleType::Uint),
+                texture(5, wgpu::ShaderStages::VERTEX, float),
             ],
         });
-        let float = wgpu::TextureSampleType::Float { filterable: false };
         let compose_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("datum viewport compose"),
             entries: &[
@@ -274,7 +295,9 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let pipelines = pipelines(device, &shader, &scene_layout, &compose_layout);
-        let states = state_textures(device, &scene_layout, &frame, [1, 1]);
+        let states = state_textures(device, [1, 1]);
+        let bodies = body_textures(device, queue, [&[], &[]], 1);
+        let bind = scene_textures(device, &scene_layout, &frame, &states, &bodies);
         Renderer {
             device: device.clone(),
             queue: queue.clone(),
@@ -284,6 +307,8 @@ impl Renderer {
             pipelines,
             mesh: None,
             states,
+            bodies,
+            bind,
             caps: None,
             targets: None,
         }
@@ -293,6 +318,9 @@ impl Renderer {
     pub fn set_model(&mut self, model: &Model) -> Result<(), String> {
         self.mesh = None;
         self.caps = None;
+        let slots = [&model.face_slot[..], &model.edge_slot[..]];
+        self.bodies = body_textures(&self.device, &self.queue, slots, model.bodies.len());
+        self.rebind();
         let m = &model.scene.mesh;
 
         let mut face_of = vec![0u32; m.positions.len()];
@@ -407,16 +435,44 @@ impl Renderer {
             })
     }
 
+    fn rebind(&mut self) {
+        let (states, bodies) = (&self.states, &self.bodies);
+        self.bind = scene_textures(
+            &self.device,
+            &self.scene_layout,
+            &self.frame,
+            states,
+            bodies,
+        );
+    }
+
+    /// Where the bodies stand; `None`: all in their places.
+    pub fn set_poses(&mut self, apart: Option<&Apart>) {
+        self.bodies.apart = apart.map(|a| a.bounds);
+        let Some(apart) = apart else {
+            return;
+        };
+        let texels = apart.bodies.iter().flat_map(|b| match b.pose {
+            None => [[0.0, 0.0, 0.0, 1.0], [0.0; 4]],
+            Some((pose, _)) => {
+                let [x, y, z] = narrow(pose.shift);
+                [pose.turn.map(|v| v as f32), [x, y, z, 1.0]]
+            }
+        });
+        write_texels(&self.queue, &self.bodies.poses, texels.collect());
+    }
+
     /// Colours and marks of all faces and edges.
     pub fn set_states(&mut self, model: &Model, states: &States) {
         let sizes = [states.faces.len() as u32, states.edges.len() as u32];
         if self.states.sizes != sizes {
-            self.states = state_textures(&self.device, &self.scene_layout, &self.frame, sizes);
+            self.states = state_textures(&self.device, sizes);
+            self.rebind();
         }
-        write_states(&self.queue, &self.states.faces, &states.faces);
-        write_states(&self.queue, &self.states.edges, &states.edges);
+        write_texels(&self.queue, &self.states.faces, states.faces.clone());
+        write_texels(&self.queue, &self.states.edges, states.edges.clone());
 
-        const ANY: u8 = flag::SELECTED | flag::HOVERED | flag::MARKED;
+        const ANY: u8 = flag::SELECTED | flag::HOVERED | flag::MARKED | flag::MOVING;
         let mut runs: Vec<Range<u32>> = Vec::new();
         for (f, s) in states.faces.iter().enumerate() {
             if s[3] & ANY == 0 || s[3] & flag::HIDDEN != 0 {
@@ -530,11 +586,10 @@ impl Renderer {
         };
         let any_marks = !self.states.runs.is_empty();
         let bounds = self.mesh.as_ref().map(|m| m.bounds);
-        self.queue.write_buffer(
-            &self.frame,
-            0,
-            bytemuck::bytes_of(&frame(shot, bounds, any_marks)),
-        );
+        let mut frame = frame(shot, self.bodies.apart.or(bounds), any_marks);
+        frame.flags[3] = f32::from(u8::from(self.bodies.apart.is_some()));
+        self.queue
+            .write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
 
         let mut encoder = self
             .device
@@ -558,7 +613,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.states.bind, &[]);
+            pass.set_bind_group(0, &self.bind, &[]);
             if let Some(mesh) = &self.mesh {
                 self.draw_scene(&mut pass, mesh, shot);
             }
@@ -570,7 +625,7 @@ impl Renderer {
                 ..Default::default()
             });
             if let Some(mesh) = self.mesh.as_ref().filter(|_| any_marks) {
-                pass.set_bind_group(0, &self.states.bind, &[]);
+                pass.set_bind_group(0, &self.bind, &[]);
                 pass.set_pipeline(&self.pipelines.mask);
                 mesh.bind(&mut pass);
                 for run in &self.states.runs {
@@ -584,7 +639,7 @@ impl Renderer {
                 color_attachments: &[attachment(&targets.picture_view, None)],
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.states.bind, &[]);
+            pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &targets.bind, &[]);
             pass.set_pipeline(&self.pipelines.compose);
             pass.draw(0..3, 0..1);
@@ -766,6 +821,7 @@ fn frame(shot: &Shot, bounds: Option<Aabb>, any_marks: bool) -> Frame {
         selected: rgba(theme.selected, 1.0),
         marked: rgba(theme.marked, 1.0),
         hovered: rgba(theme.hovered, 1.0),
+        moving: rgba(theme.moving, 1.0),
         top: rgba(theme.top, 1.0),
         bottom: rgba(theme.bottom, 1.0),
         ..grid
@@ -822,77 +878,114 @@ fn rows(items: u32) -> u32 {
     items.div_ceil(STATE_WIDTH).max(1)
 }
 
-fn state_textures(
+/// A texture the vertex shader looks things up in, by number.
+fn table(
     device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    frame: &wgpu::Buffer,
-    sizes: [u32; 2],
-) -> StateTextures {
+    label: &str,
+    format: wgpu::TextureFormat,
+    items: usize,
+) -> wgpu::Texture {
     let max = device.limits().max_texture_dimension_2d;
-    let texture = |label, items| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: STATE_WIDTH,
-                height: rows(items).min(max),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        })
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: STATE_WIDTH,
+            height: rows(items as u32).min(max),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn state_textures(device: &wgpu::Device, sizes: [u32; 2]) -> StateTextures {
+    let texture = |label, items: u32| {
+        table(
+            device,
+            label,
+            wgpu::TextureFormat::Rgba8Uint,
+            items as usize,
+        )
     };
-    let faces = texture("face states", sizes[0]);
-    let edges = texture("edge states", sizes[1]);
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("datum viewport scene"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(
-                    &faces.create_view(&Default::default()),
-                ),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(
-                    &edges.create_view(&Default::default()),
-                ),
-            },
-        ],
-    });
     StateTextures {
         sizes,
-        faces,
-        edges,
-        bind,
+        faces: texture("face states", sizes[0]),
+        edges: texture("edge states", sizes[1]),
         runs: Vec::new(),
         marked_edges: Vec::new(),
     }
 }
 
-fn write_states(queue: &wgpu::Queue, texture: &wgpu::Texture, states: &[[u8; 4]]) {
-    if states.is_empty() {
+/// `slots`: the body of every face and edge.
+fn body_textures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    slots: [&[u32]; 2],
+    bodies: usize,
+) -> BodyTextures {
+    let [faces, edges] = [("face bodies", slots[0]), ("edge bodies", slots[1])].map(|(l, s)| {
+        let texture = table(device, l, wgpu::TextureFormat::R32Uint, s.len());
+        write_texels(queue, &texture, s.to_vec());
+        texture
+    });
+    // WebGL2 has this format without an extension, to look up, not to blend or to draw into.
+    let format = wgpu::TextureFormat::Rgba32Float;
+    BodyTextures {
+        faces,
+        edges,
+        poses: table(device, "poses", format, 2 * bodies),
+        apart: None,
+    }
+}
+
+fn scene_textures(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    frame: &wgpu::Buffer,
+    states: &StateTextures,
+    bodies: &BodyTextures,
+) -> wgpu::BindGroup {
+    let textures = [
+        &states.faces,
+        &states.edges,
+        &bodies.faces,
+        &bodies.edges,
+        &bodies.poses,
+    ];
+    let views = textures.map(|t| t.create_view(&Default::default()));
+    let mut entries = vec![wgpu::BindGroupEntry {
+        binding: 0,
+        resource: frame.as_entire_binding(),
+    }];
+    entries.extend((1..).zip(&views).map(|(binding, v)| wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(v),
+    }));
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("datum viewport scene"),
+        layout,
+        entries: &entries,
+    })
+}
+
+/// Fill a [`table`] from its first item on.
+fn write_texels<T: Pod>(queue: &wgpu::Queue, texture: &wgpu::Texture, mut texels: Vec<T>) {
+    if texels.is_empty() {
         return;
     }
     let width = STATE_WIDTH as usize;
-    let height = rows(states.len() as u32).min(texture.height());
-    let mut texels = states.to_vec();
-    texels.resize(width * height as usize, [0; 4]);
+    let height = rows(texels.len() as u32).min(texture.height());
+    texels.resize(width * height as usize, T::zeroed());
     queue.write_texture(
         texture.as_image_copy(),
         bytemuck::cast_slice(&texels),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(4 * STATE_WIDTH),
+            bytes_per_row: Some(std::mem::size_of::<T>() as u32 * STATE_WIDTH),
             rows_per_image: None,
         },
         wgpu::Extent3d {

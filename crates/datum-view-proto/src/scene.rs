@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::Assembly;
+
 /// One successful display build.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
@@ -18,6 +20,8 @@ pub struct Scene {
     pub nodes: Vec<Node>,
     pub faces: Vec<Face>,
     pub edges: Vec<Edge>,
+    /// What can be taken apart; a design of single parts has none.
+    pub assemblies: Vec<Assembly>,
     #[serde(skip)]
     pub mesh: Mesh,
 }
@@ -82,6 +86,16 @@ pub struct Node {
 pub struct BBox {
     pub min: [f64; 3],
     pub max: [f64; 3],
+}
+
+impl BBox {
+    /// The smallest box around both.
+    pub fn joined(self, other: BBox) -> BBox {
+        BBox {
+            min: std::array::from_fn(|k| self.min[k].min(other.min[k])),
+            max: std::array::from_fn(|k| self.max[k].max(other.max[k])),
+        }
+    }
 }
 
 /// One step of a node's build chain.

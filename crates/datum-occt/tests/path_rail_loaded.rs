@@ -591,7 +591,9 @@ fn the_bolts_of_a_unit_and_of_what_stands_are_in_the_way() {
     let (order, text) = over("15.6mm");
     assert!(order.is_ordered(), "{order:#?}");
     assert_eq!(benches(&order), [[1, 2]]);
-    assert!(text.contains("3. Bolt `plate` to `carriage`"), "{text}");
+    let bolted = "3. Place `plate` on `carriage`, moving down (−Z).
+4. Put in 1 x ISO 4762 M3x6 and tighten: it holds `plate` to `carriage`";
+    assert!(text.contains(bolted), "{text}");
     let (order, _) = over("14mm");
     assert!(
         order.is_indeterminate() && order.detail.contains("`track` and `ISO 4762 M3x6` collide"),
@@ -625,20 +627,35 @@ fn the_bolts_of_a_unit_and_of_what_stands_are_in_the_way() {
         ("ORDER", "track, carriage, plate, strap"),
     ]);
     assert!(order.is_ordered(), "{order:#?}");
-    // A bare carriage, and a strap in the floor half under its block, bolted down in its way.
-    let (order, _) = mounted(&[
-        (
-            "FLOOR",
-            ", move(box(18.4mm, 6.4mm, 3mm), hx - 20.2mm, 3.8mm, -2.2mm), move(cylinder(3.4mm, 12mm, z), hx - 15mm, 7mm, -9mm)",
-        ),
-        (
-            "MORE",
-            r#"let strap = cut(move(box(18mm, 6mm, 2mm), hx - 20mm, 4mm, -2.2mm), move(cylinder(3.4mm, 12mm, z), hx - 15mm, 7mm, -9mm));
+    // A bare carriage, and a strap in the floor half under its block, bolted down in its way: the
+    // bolt goes in once the carriage is past it.
+    let strapped = |tongue: &str| {
+        mounted(&[
+            ("BLOCK", tongue),
+            (
+                "FLOOR",
+                ", move(box(18.4mm, 6.4mm, 3mm), hx - 20.2mm, 3.8mm, -2.2mm), move(cylinder(3.4mm, 12mm, z), hx - 15mm, 7mm, -9mm)",
+            ),
+            (
+                "MORE",
+                r#"let strap = cut(move(box(18mm, 6mm, 2mm), hx - 20mm, 4mm, -2.2mm), move(cylinder(3.4mm, 12mm, z), hx - 15mm, 7mm, -9mm));
     let shank = move(cylinder(3mm, 1mm, z), hx - 15mm, 7mm, -2.2mm);
     bolt(provide(track.strap, Seat { d: 3mm }, shank), provide(strap.track, Seat { d: 3mm }, shank), cap_screw(M3, 6));"#,
-        ),
-        ("ORDER", "track, carriage, plate, strap"),
-    ]);
+            ),
+            ("ORDER", "track, carriage, plate, strap"),
+        ])
+    };
+    let (order, text) = strapped("");
+    assert!(order.is_ordered(), "{order:#?}");
+    let past = order.order.iter().position(|&m| m == 1).expect("in it");
+    assert!(order.hardware[0].after > past, "{order:#?}");
+    let held = "3. Thread `carriage`";
+    assert!(
+        text.contains(held) && text.contains("4. Put in 1 x ISO 4762 M3x6"),
+        "{text}"
+    );
+    // With a tongue of the block over it then, it has to be in before.
+    let (order, _) = strapped(", move(box(9mm, 6mm, 3mm), -18mm, 4mm, 6mm)");
     assert!(
         order.is_indeterminate()
             && order

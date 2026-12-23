@@ -26,7 +26,8 @@ use tokio::task::JoinHandle;
 use super::build::{self, Finished, Outcome};
 use super::child::Spawner;
 use super::handle::{
-    Answered, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus, Shown, Unread,
+    Answered, ApartRequest, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus,
+    Shown, Unread,
 };
 use super::http::HttpServer;
 use super::layout::{self, Wanted};
@@ -34,7 +35,7 @@ use super::messages::{Accepted, Messages};
 use super::numbers::{self, Counts};
 use super::outbox::Outbox;
 use super::panel::{Compiler, PanelState, Reading};
-use super::query::{Desk, Question, Setup};
+use super::query::{Desk, Question, Setup, Work};
 use super::render;
 use super::sources::Sources;
 use super::workdir::{GenDir, Workdir};
@@ -60,8 +61,10 @@ pub(super) enum Cmd {
         reply: Reply<Result<u64, SessionError>>,
     },
     SetLayout {
+        /// The build it was worked out for, when it is good for no other.
+        of: Option<u64>,
         request: LayoutRequest,
-        reply: Reply<LayoutResult>,
+        reply: Reply<Result<LayoutResult, SessionError>>,
     },
     /// Claim every queued message; with none there and `wait`, the next one.
     Inbox {
@@ -226,7 +229,9 @@ struct Shows {
     frame: Bytes,
     sources: Arc<Sources>,
     dir: Arc<GenDir>,
-    desk: Option<Desk>,
+    /// Who measures, and who looks for the mounting order; each once somebody asked.
+    measuring: Option<Desk>,
+    mounting: Option<Desk>,
 }
 
 impl Shows {
@@ -385,17 +390,8 @@ impl Session {
             Cmd::Reload { reply } => {
                 let _ = reply.send(self.build(Trigger::Reload));
             }
-            Cmd::SetLayout { request, reply } => {
-                let shown = self.shows.as_ref().map(|s| &*s.scene);
-                self.layouts += 1;
-                self.layout = Some(Wanted {
-                    number: self.layouts,
-                    ids: shown.map_or_else(Default::default, |s| layout::ids(&request, s)),
-                    request,
-                    camera_due: true,
-                });
-                let (layout, unknown) = self.send_layout();
-                let _ = reply.send(LayoutResult { layout, unknown });
+            Cmd::SetLayout { of, request, reply } => {
+                let _ = reply.send(self.set_layout(of, request));
             }
             Cmd::Inbox { wait, reply } => {
                 self.inbox.push(reply);
@@ -688,7 +684,8 @@ impl Session {
                     frame: built.frame,
                     sources: sources.clone(),
                     dir: built.dir,
-                    desk: None,
+                    measuring: None,
+                    mounting: None,
                 });
                 self.status.shown = Some(ended.generation);
                 if let (Some(panel), Some(reading)) = (&mut self.panel, ended.reading) {
@@ -792,12 +789,16 @@ impl Session {
         let Some(shows) = self.shows.take() else {
             return;
         };
+        // A step is one of this build, the rest of the layout is for every one.
+        if let Some(wanted) = &mut self.layout {
+            (wanted.request.apart).take_if(|apart| matches!(apart, ApartRequest::Step { .. }));
+        }
         let counts = shows.counts();
         self.kept.insert(shows.generation, (shows.dir, counts));
         self.forget();
-        if let Some(desk) = shows.desk {
-            self.reaping.push(desk.retire(why));
-        }
+        let desks = [shows.measuring, shows.mounting].into_iter().flatten();
+        self.reaping
+            .extend(desks.map(|desk| desk.retire(why.clone())));
     }
 
     /// Delete the files of builds that nothing points to any more: no message without an answer
@@ -834,14 +835,24 @@ impl Session {
             }));
             return;
         }
-        let desk = shows.desk.get_or_insert_with(|| {
+        let work = Work::on(&query);
+        if work == Work::Mounting && shows.scene.assemblies.is_empty() {
+            let _ = reply.send(Err(QueryError::OnePart));
+            return;
+        }
+        let desk = match work {
+            Work::Measure => &mut shows.measuring,
+            Work::Mounting => &mut shows.mounting,
+        };
+        let desk = desk.get_or_insert_with(|| {
             Desk::open(
                 self.spawner.clone(),
                 Setup {
+                    work,
                     exe: self.cfg.datum_exe.clone(),
                     generation: shows.generation,
                     dir: shows.dir.clone(),
-                    timeout: self.cfg.build_timeout,
+                    timeout: work.limit(self.cfg.build_timeout),
                 },
             )
         });
@@ -866,6 +877,26 @@ impl Session {
         let (cancel, cancelled) = oneshot::channel();
         let task = tokio::spawn(render::run(self.spawner.clone(), job, cancelled, reply));
         self.drawing.push(Running { cancel, task });
+    }
+
+    fn set_layout(
+        &mut self,
+        of: Option<u64>,
+        request: LayoutRequest,
+    ) -> Result<LayoutResult, SessionError> {
+        let shown = self.shows.as_ref().map(|s| &*s.scene);
+        if of.is_some() && of != shown.map(|s| s.generation) {
+            return Err(SessionError::Rebuilt);
+        }
+        self.layouts += 1;
+        self.layout = Some(Wanted {
+            number: self.layouts,
+            ids: shown.map_or_else(Default::default, |s| layout::ids(&request, s)),
+            request,
+            camera_due: true,
+        });
+        let (layout, unknown) = self.send_layout();
+        Ok(LayoutResult { layout, unknown })
     }
 
     /// The remembered layout for the scene on screen, sent to the tabs. Its camera goes out

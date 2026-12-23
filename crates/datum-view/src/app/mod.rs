@@ -17,6 +17,7 @@ mod link;
 mod measure;
 mod messages;
 mod model_only;
+mod mounting;
 mod overlay;
 mod panels;
 mod params;
@@ -51,6 +52,7 @@ use self::measure::card;
 use self::measure::{Act, Entry, Measure};
 use self::messages::{Attached, Draft, Refused};
 use self::model_only::ModelOnly;
+use self::mounting::{Stage, Tool};
 use self::panels::{At, Side};
 use self::params::ParamsPanel;
 pub use self::screen::{Esc, ScreenNews};
@@ -146,6 +148,8 @@ pub struct ViewerApp {
     /// The result whose number in the view the pointer is on.
     on_label: Option<usize>,
     section: Section,
+    /// Pulled apart, or at a step of the mounting.
+    stage: Stage,
     /// When a click in the view last moved the cut.
     recut: f64,
     scrolling: Scrolling,
@@ -254,6 +258,8 @@ enum Action {
     /// Something about the measuring tool alone.
     Measuring(Act),
     Section(bool),
+    /// Something about how the parts stand.
+    Stage(mounting::Act),
     CutAcross(Along),
     CutFace,
     Unmark,
@@ -346,6 +352,7 @@ impl ViewerApp {
             drawn: Vec::new(),
             on_label: None,
             section: Section::default(),
+            stage: Stage::default(),
             recut: f64::NEG_INFINITY,
             scrolling: Scrolling::Auto,
             draft: Draft::default(),
@@ -410,7 +417,10 @@ impl ViewerApp {
                 LinkEvent::Online => self.resync(),
                 LinkEvent::Msg(m) => self.heard(*m),
                 LinkEvent::Scene(s) => self.new_scene(*s),
-                LinkEvent::Lost => self.measure.forget_asked(),
+                LinkEvent::Lost => {
+                    self.measure.forget_asked();
+                    self.stage.search.forget_asked();
+                }
                 LinkEvent::Garbage(why) => self.toasts.add(
                     self.now,
                     Tone::Bad,
@@ -523,8 +533,12 @@ impl ViewerApp {
                 self.agent = Some(link);
             }
             ServerMsg::Answer { request, result } => {
-                if let Some(scene) = &self.scene {
-                    self.measure.answer(scene, request, result);
+                if let Some(scene) = self.scene.clone() {
+                    if self.stage.search.answer(&scene, request, &result) {
+                        self.order_known(&scene);
+                        return;
+                    }
+                    self.measure.answer(&scene, request, result);
                     self.measured_better();
                 }
             }
@@ -634,6 +648,8 @@ impl ViewerApp {
             self.measure.clear();
             self.measure.board.home();
             self.section.forget();
+            self.clear_stage();
+            self.stage.forget();
             self.scene = None;
             self.look.hidden.clear();
             self.look.highlight.clear();
@@ -668,6 +684,7 @@ impl ViewerApp {
             self.look.highlight = tree::carried(&self.look.highlight, old, &scene);
             self.section.rebuilt(old, &scene);
             self.measure.board.rebuilt(old, &scene);
+            let mounted = self.stage.rebuilt(&scene);
             let what = match (cleared, measured, self.draft.kept.is_empty()) {
                 (true, _, false) => " Your message still refers to what you picked before.",
                 (true, _, true) => " The selection was cleared.",
@@ -675,7 +692,11 @@ impl ViewerApp {
                 _ => "",
             };
             self.toasts.forget("Build ");
-            let text = format!("Build {} is here.{what}", scene.generation);
+            let back = match mounted {
+                true => " The mounting starts again, all parts are in place.",
+                false => "",
+            };
+            let text = format!("Build {} is here.{what}{back}", scene.generation);
             self.toasts.add(self.now, Tone::Info, text);
         }
         self.tree.set_scene(old.as_deref(), &scene);
@@ -688,6 +709,7 @@ impl ViewerApp {
         self.view.set_scene(scene.clone());
         self.scene = Some(scene);
         self.visibility();
+        self.put_in_place();
         // The camera is the user's. But who makes a part longer wants to see its end.
         if self.tuned && whole && !self.view.shows_all(&self.look) {
             self.view.fit(&[], &self.look);
@@ -712,6 +734,7 @@ impl ViewerApp {
                 .push(above && !self.look.hidden.contains(&(i as u32)));
         }
         self.section.measure(scene, &self.shown);
+        self.stage.sort_anew();
     }
 
     /// The agent arranged the view.
@@ -740,6 +763,7 @@ impl ViewerApp {
         self.colors = palette::node_colors(&scene, l.color_by);
         self.visibility();
         self.section.set(l.section, &scene, &self.shown);
+        self.arranged_apart(&scene, &l, current);
         self.look.section = self.section.plane();
         match l.camera {
             Some(CameraSpec::Exact { camera }) => self.view.set_camera(camera),
@@ -859,9 +883,9 @@ impl ViewerApp {
         }
         let (only, room) = (self.only.on, self.room);
         let room = match only {
-            true => room,
+            true => self.beside_the_steps(ui, room),
             false if filled || self.unsettled => ui.ctx().content_rect(),
-            false => middle,
+            false => self.beside_the_steps(ui, middle),
         };
         if let Some(done) = self.toasts.show(ui, room, self.now, only) {
             self.note_done(done);
@@ -878,6 +902,7 @@ impl ViewerApp {
                 query,
             });
         }
+        self.ask_for_the_order();
         self.refer();
         if ui.memory(|m| m.has_focus(messages::box_id())) {
             self.wrote = self.now;
@@ -1226,7 +1251,9 @@ impl ViewerApp {
         }
         self.look.section = self.section.plane();
         self.look.arrow = self.section.arrow();
-        self.look.covered.top = overlay::covered(ui, self.room.width(), &self.section);
+        self.look.covered.top = self.covered(ui, self.room.width());
+        self.clear_of_the_steps(ui, rect);
+        self.arrange(ui);
         (self.look.cube_down, self.look.no_cube) = self.cube(ui);
         self.look.quiet = self.only.on && self.only.quiet;
         self.look_measured();
@@ -1239,6 +1266,9 @@ impl ViewerApp {
                 })
                 .inner;
             self.section.pull(output.pull);
+            if output.camera_moved || output.side.is_some() {
+                self.camera_is_theirs();
+            }
             if let Some(side) = output.side {
                 self.measure.board.look_from(side);
             }
@@ -1265,14 +1295,56 @@ impl ViewerApp {
         self.notice(ui, rect);
     }
 
+    /// How far down from the upper edge of a view so wide the tools and what hangs below them
+    /// reach.
+    fn covered(&self, ui: &Ui, view: f32) -> f32 {
+        overlay::covered(ui, view, &self.section) + mounting::cards::covered(ui, &self.stage)
+    }
+
+    /// Where the steps of the mounting lie over the model: at the side of it if that leaves it half
+    /// of the view, else below it. Not by their height, which is another one at every step.
+    fn clear_of_the_steps(&mut self, ui: &Ui, view: Rect) {
+        self.look.below = 0.0;
+        let shown = self.stage.tool == Some(Tool::Mounting);
+        let card = overlay::place(ui, mounting::cards::MOUNTING).filter(|_| shown);
+        let Some(card) = card.filter(|c| c.intersects(view)) else {
+            return;
+        };
+        if view.right() - card.right() > 0.5 * view.width() {
+            let left = &mut self.look.covered.left;
+            *left = left.max(card.right() - view.left());
+        } else {
+            self.look.below = view.bottom() - card.top();
+        }
+    }
+
+    /// What of `room` the steps of the mounting leave for notes.
+    fn beside_the_steps(&self, ui: &Ui, mut room: Rect) -> Rect {
+        let shown = self.stage.tool == Some(Tool::Mounting);
+        let card = overlay::place(ui, mounting::cards::MOUNTING).filter(|_| shown);
+        match card.filter(|c| c.intersects(room)) {
+            Some(c) if room.right() - c.right() > 360.0 => room.min.x = c.right(),
+            Some(c) => room.max.y = c.top() + 28.0,
+            None => {}
+        }
+        room
+    }
+
     /// How far down the view cube is, to be clear of the tools, and whether there is no room for it.
     fn cube(&self, ui: &Ui) -> (f32, bool) {
-        let down = match overlay::under_the_cube(ui, self.room, &self.section) {
+        let explode = self.stage.tool == Some(Tool::Explode);
+        let down = match overlay::under_the_cube(ui, self.room, &self.section, explode) {
             true => self.look.covered.top,
             false => 0.0,
         };
-        let card = self.measure.on && !self.in_sight(At::Right);
-        (down, card && overlay::on_the_cube(ui, self.room, down))
+        let card = match self.stage.tool {
+            Some(Tool::Mounting) => Some(mounting::cards::MOUNTING),
+            _ => (self.measure.on && !self.in_sight(At::Right)).then_some("measure"),
+        };
+        (
+            down,
+            card.is_some_and(|id| overlay::on_the_cube(ui, self.room, down, id)),
+        )
     }
 
     /// What of measuring is in the view: the results, also when the tool is closed, the grid, and
@@ -1281,7 +1353,8 @@ impl ViewerApp {
         let towards = self.view.camera().map(|c| geo::sub(c.eye, c.target));
         let by_hand = self.section.by_hand;
         self.measure.follow(towards, self.look.section, by_hand);
-        let (drawn, dimensions) = match &self.scene {
+        // A length from place to place says nothing of parts that are elsewhere now.
+        let (drawn, dimensions) = match self.scene.as_ref().filter(|_| !self.stage.is_apart()) {
             Some(s) => self.measure.dimensions(s).into_iter().unzip(),
             None => Default::default(),
         };
@@ -1363,7 +1436,7 @@ impl ViewerApp {
         if in_tree.is_none() {
             let alt = ui.input(|i| i.modifiers.alt);
             self.look.hovered = output.hover.map(|h| match (self.measure.on, h.snap) {
-                (true, Snap::Corner(p)) => Marked::Point(p),
+                (true, Snap::Corner(at)) => Marked::PointOn { node: h.node, at },
                 (true, Snap::Edge(e)) => Marked::Edge(e),
                 (true, Snap::Face(f)) => Marked::Face(f),
                 (false, _) if alt => Marked::Face(h.face),
@@ -1403,7 +1476,7 @@ impl ViewerApp {
             if let Some(h) = &click.hit {
                 // "Click a flat face or a bore", it says: then that is what the click is for.
                 if self.section.ask.is_none() || !self.recut(&scene, h) {
-                    self.measure.pick(&scene, measure::target_of(h));
+                    self.measure.pick(&scene, measure::target_of(h), h.node);
                 }
             }
             return;
@@ -1458,20 +1531,38 @@ impl ViewerApp {
             measuring: self.measure.on,
             grid: self.measure.board.always,
             section: &mut self.section,
+            scene: &scene,
+            stage: &self.stage,
             color_by: self.look.color_by,
             camera: self.view.camera(),
             scrolling: self.scrolling,
             alone,
         };
-        overlay::toolbar(ui, rect, &mut tools, out);
+        let under = overlay::toolbar(ui, rect, &mut tools, out);
+        let around = mounting::cards::Around {
+            scene: &scene,
+            online: self.link.online(),
+            alone: self.alone,
+            now: self.now,
+        };
+        match self.stage.tool {
+            Some(Tool::Explode) => {
+                mounting::cards::explode(ui, rect, under, &self.stage, &around, out);
+            }
+            Some(Tool::Mounting) => {
+                let top = self.covered(ui, rect.width());
+                mounting::cards::mounting(ui, rect, top, &self.stage, &around, out);
+            }
+            None => {}
+        }
         // The numbers are in the panel on the right; over the model they would hide it.
         if self.measure.on && !self.in_sight(At::Right) {
             let around = self.around_measuring();
-            let top = overlay::covered(ui, rect.width(), &self.section);
+            let top = self.covered(ui, rect.width());
             let hovered = card::floating(ui, rect, top, &self.measure, &around, out);
             self.measure.hovered = hovered.or(self.measure.hovered);
         }
-        if !self.measure.on && !self.measure.entries.is_empty() {
+        if !self.measure.on && !self.measure.entries.is_empty() && self.stage.tool.is_none() {
             card::kept(ui, rect, &self.measure, out);
         }
         let names: Vec<&str> = self
@@ -1481,8 +1572,12 @@ impl ViewerApp {
             .filter_map(|n| scene.nodes.get(*n as usize))
             .map(|n| n.name.as_str())
             .collect();
-        overlay::marks(ui, rect, &names, out);
-        if !self.readout.is_empty() && (!self.measure.on || self.in_sight(At::Right)) {
+        let steps = self.stage.tool == Some(Tool::Mounting);
+        if !steps || rect.width() >= SLIM {
+            overlay::marks(ui, rect, &names, out);
+        }
+        let corner = !steps && (!self.measure.on || self.in_sight(At::Right));
+        if !self.readout.is_empty() && corner {
             overlay::readout(ui, rect, &self.readout);
         }
     }
@@ -1544,6 +1639,18 @@ impl ViewerApp {
         if pressed(Key::S) {
             out.push(Action::Section(!self.section.on));
         }
+        for (key, tool) in [(Key::E, Tool::Explode), (Key::B, Tool::Mounting)] {
+            if pressed(key) {
+                out.push(self.stage.press(tool).1);
+            }
+        }
+        // Who walks through the controls with the keyboard presses and moves them with these.
+        if ui.memory(|m| m.focused().is_none()) {
+            let keys = [Key::Space, Key::ArrowLeft, Key::ArrowRight];
+            let key = keys.into_iter().find(|k| pressed(*k));
+            let act = key.and_then(|k| self.stage.key(self.scene.as_ref()?, k));
+            out.extend(act.map(Action::Stage));
+        }
         if pressed(Key::F) {
             out.push(Action::Fit);
         }
@@ -1592,9 +1699,22 @@ impl ViewerApp {
             self.act_on_session(ctx, action);
             return;
         };
+        let theirs = matches!(
+            action,
+            Action::Zoom(_) | Action::Fit | Action::Look(_) | Action::Perspective(_)
+        );
+        if theirs {
+            self.camera_is_theirs();
+        }
         match action {
+            // By key: the buttons are off then.
+            Action::Measure(true) | Action::Section(true) if self.stage.blocks().is_some() => {
+                let why = self.stage.blocks().unwrap_or_default();
+                self.toasts.add(self.now, Tone::Info, format!("{why}."));
+            }
+            Action::Stage(act) => self.act_on_stage(&scene, act),
             Action::Pick { node, .. } if self.measure.on && self.measure.things => {
-                self.measure.pick(&scene, Target::Node { node });
+                self.measure.pick(&scene, Target::Node { node }, node);
             }
             Action::Pick { node, add } => {
                 let view = Some(self.view_state());
@@ -1644,6 +1764,7 @@ impl ViewerApp {
                 self.colors = palette::node_colors(&scene, by);
             }
             Action::Measure(true) => {
+                self.clear_stage();
                 self.measure.enter();
                 self.look.hovered = None;
             }
@@ -1675,6 +1796,7 @@ impl ViewerApp {
             }
             Action::Measuring(act) => self.measure.act(&act),
             Action::Section(true) => {
+                self.clear_stage();
                 self.section.open();
                 if self.section.plane().is_none() {
                     self.cut_across(self.section.along, &scene);
@@ -1798,6 +1920,7 @@ impl ViewerApp {
             hidden_nodes: self.look.hidden.iter().copied().collect(),
             section: self.section.plane(),
             color_by: self.look.color_by,
+            apart: self.stage.seen(),
         }
     }
 

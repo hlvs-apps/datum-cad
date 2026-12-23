@@ -1,0 +1,40 @@
+// `key` lies in a closed chamber of `base` and leaves it turned, through the slit. Two bolts hold
+// it to `field`, which is not mounted: they are the key's alone, and the roof covers their heads.
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let floor = move(box(60mm, 60mm, 5mm), -60mm, 10mm, -5mm);
+    let roof = move(box(60mm, 60mm, 5mm), -60mm, 10mm, 12.5mm);
+    let left = move(box(5mm, 60mm, 20mm), -60mm, 10mm, -5mm);
+    let right = move(box(7mm, 60mm, 20mm), -5mm, 10mm, -5mm);
+    let back = move(box(60mm, 5mm, 20mm), -60mm, 10mm, -5mm);
+    let face_a = move(box(26mm, 5mm, 20mm), -60mm, 65mm, -5mm);
+    let face_b = move(box(26mm, 5mm, 20mm), -26mm, 65mm, -5mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin, floor, roof, left, right, back, face_a, face_b);
+    let wide = cylinder(3.4mm, 7mm, datum_z());
+    let holes = fuse(move(wide, -36mm, 40mm, 2.5mm), move(wide, -24mm, 40mm, 2.5mm));
+    let key = cut(move(box(20mm, 5mm, 5mm), -40mm, 37.5mm, 3.5mm), holes);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let deck = move(marker, 44mm, 12mm, 36mm);
+    let top = move(marker, 44mm, 12mm, 0mm);
+    let spot = move(marker, -30mm, 40mm, 3.5mm);
+    glue(provide(base.key, Seat { d: 1mm }, spot), provide(key.seat, Seat { d: 1mm }, spot));
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(a, b, coil, spring_rod(rod, 0.7mm));
+    let tapped = cylinder(2.5mm, 5mm, datum_z());
+    let taps = fuse(move(tapped, -36mm, 40mm, -1mm), move(tapped, -24mm, 40mm, -1mm));
+    let field = reference(cut(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm), taps));
+    let at1 = move(marker, -36mm, 40mm, 3.5mm);
+    let at2 = move(marker, -24mm, 40mm, 3.5mm);
+    bolt(provide(field.one, Seat { d: 3mm }, at1), provide(key.one, Seat { d: 3mm }, at1), cap_screw(M3, 8));
+    bolt(provide(field.two, Seat { d: 3mm }, at2), provide(key.two, Seat { d: 3mm }, at2), cap_screw(M3, 8));
+    emit assembly(base, key, cap, field);
+}

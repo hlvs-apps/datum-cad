@@ -645,10 +645,9 @@ impl Scene<'_> {
                 .all(|(i, s)| plan.springs.contains(&i) || !s.installed(present))
             && !self.springs.iter().any(|s| Self::installed(s, present))
             && !self.general.iter().any(|s| s.relaxed_leaf(present))
-            && !self.hardware.iter().any(|h| {
+            && !self.fitted(present).any(|h| {
                 let home = h.members.first().copied().and_then(&unit_of);
-                h.members.iter().all(|&m| Self::present(present, m))
-                    && h.members.iter().any(|&m| unit_of(m).is_some())
+                h.members.iter().any(|&m| unit_of(m).is_some())
                     && !(home.is_some() && h.members.iter().all(|&m| unit_of(m) == home))
             })
             && plan.springs.iter().all(|&i| {
@@ -734,24 +733,23 @@ impl Scene<'_> {
                 // Installed hardware: what stays meets the fixed tube; what rides with the
                 // group meets the tube relative to it (below).
                 let mut riding = Vec::new();
-                for h in &self.hardware {
-                    if !h.members.iter().all(|&m| Self::present(present, m)) {
-                        continue;
-                    }
-                    let solid = h.solid.ok_or_else(|| {
+                let pieces = self
+                    .fitted(present)
+                    .flat_map(|h| h.pieces.iter().map(move |p| (h.members, p)));
+                for (members, h) in pieces {
+                    let (solid, _) = h.solid.ok_or_else(|| {
                         GeometryError::new(format!("hardware `{}` is unmeasured", h.name))
                     })?;
-                    if h.members.iter().all(|&m| unit(m)) {
+                    if members.iter().all(|&m| unit(m)) {
                         // It rides with its own unit: over that unit's travel (the furthest of
                         // them when no member of it moves, which cannot happen).
-                        let travel = h
-                            .members
+                        let travel = members
                             .iter()
                             .filter_map(|&m| travel_of(m))
                             .fold(f64::NEG_INFINITY, f64::max);
                         let travel = if travel.is_finite() { travel } else { furthest };
-                        riding.push((solid.handle, h.name.clone(), travel));
-                    } else if overlap(backend, fixed, solid.handle)? {
+                        riding.push((solid, h.name.clone(), travel));
+                    } else if overlap(backend, fixed, solid)? {
                         return Ok(Some(format!(
                             "the carried coil's envelope meets hardware `{}`",
                             h.name

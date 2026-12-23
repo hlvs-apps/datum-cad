@@ -847,3 +847,110 @@ fn a_seeded_maneuver_trial_finds_what_an_unseeded_one_finds() {
         );
     }
 }
+
+/// `datum assembly` on `src`: the exit code, the report, and the steps of its mounting
+/// instructions.
+fn mounted(name: &str, src: &str) -> (Option<i32>, String, Vec<String>) {
+    let dir = scratch(name);
+    let path = write(&dir, "design.datum", src);
+    let (code, out) = run(&["assembly", &path]);
+    let steps = out
+        .lines()
+        .skip_while(|l| !l.starts_with("Mounting instructions"))
+        .skip(1)
+        .take_while(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+        .map(str::to_string)
+        .collect();
+    (code, out, steps)
+}
+
+// Value: protects=the bolts are steps of the mounting instructions, with size and count: the same
+// bolts of the same two parts one step, other bolts one of their own, and equal bolts two steps
+// when one of them has to wait for another part, each said to be where it is; fails_when=a
+// bolted part is mounted without a word of its bolts, or the count joins bolts that do not
+// follow each other; why_new=there were no steps for bolts; seam=none; no_claim=bolts with a
+// washer of another size.
+#[test]
+fn bolts_are_steps_with_size_and_count() {
+    let mixed = include_str!("fixtures/hardware/mixed_bolts.datum");
+    let (code, out, steps) = mounted("bolt_steps", mixed);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(
+        steps,
+        [
+            "1. Place `frame` (the base).",
+            "2. Place `lid` on `frame`, moving down (−Z).",
+            "3. Put in 4 x ISO 4762 M4x12 and tighten: they hold `lid` to `frame` and go in down (−Z).",
+            "4. Put in 1 x ISO 4762 M3x10 and tighten: it holds `lid` to `frame` and goes in down (−Z).",
+        ],
+    );
+    let waits = include_str!("fixtures/hardware/one_bolt_waits.datum");
+    let (code, out, steps) = mounted("bolt_waits", waits);
+    assert_eq!(code, Some(0), "{out}");
+    let put_in: Vec<(usize, &String)> = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.contains("Put in 1 x ISO 4762 M4x10 and tighten"))
+        .collect();
+    let slide = steps.iter().position(|s| s.contains("Bond `slide`"));
+    let [(first, a), (second, b)] = put_in[..] else {
+        panic!("two steps: {steps:#?}");
+    };
+    assert!(Some(first) < slide && slide < Some(second), "{steps:#?}");
+    assert!(a.contains("at (-15, 0, 0) mm"), "{a}");
+    assert!(b.contains("at (15, 0, 0) mm"), "{b}");
+    // Washers are named with their bolt.
+    let washers = mixed.replace("cap_screw(M4, 12))", "cap_screw(M4, 12), plain_washer(M4))");
+    let (code, out, steps) = mounted("washer_steps", &washers);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        steps[2].starts_with("3. Put in 4 x ISO 4762 M4x12, each with ISO 7089"),
+        "{steps:#?}"
+    );
+}
+
+// Value: protects=a panel nut goes in by a way of its own: through the block's side window and up
+// against the panel, before the part that is screwed into it; with the window too narrow it
+// cannot go in at all; fails_when=a nut may only move along its axis (the window design is rejected),
+// or is not looked at (the narrow one is accepted); why_new=it was not; seam=none;
+// no_claim=turning the part while the nut is held.
+#[test]
+fn a_panel_nut_goes_in_through_its_window() {
+    let example = include_str!("../../../examples/panel_mount_nut.datum");
+    let (code, out, steps) = mounted("panel_nut", example);
+    assert_eq!(code, Some(0), "{out}");
+    let nut = steps
+        .iter()
+        .position(|s| s.contains("Put the nut `socket nut` in its place behind `block`"))
+        .unwrap_or_else(|| panic!("no step for the nut: {out}"));
+    assert!(
+        steps[nut].contains("moving toward −X, then 1 mm up (+Z)")
+            && steps[nut].contains(&format!("until `socket` is in (step {})", nut + 2)),
+        "{steps:#?}"
+    );
+    assert!(steps[nut + 1].contains("Mount `socket` through `block`, into its nut"));
+    // The window narrower than the nut: a room without a way in.
+    let window = "bx(0.0mm, 51.0mm, -18.5mm, 18.5mm, top - plate_t - room_h, top - plate_t)";
+    let closed = "bx(0.0mm, 51.0mm, -10.0mm, 10.0mm, top - plate_t - room_h, top - plate_t)";
+    assert!(example.contains(window), "the example changed");
+    let (code, out, _) = mounted("panel_nut_closed", &example.replace(window, closed));
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("`socket nut` cannot be put in: `block` (part #0) is in its way"),
+        "{out}"
+    );
+    // No body below the panel in the way: the nut comes from behind, after the part.
+    let open = example.replace(
+        "move(cylinder(31.5mm, 22.0mm, z), 0.0mm, 0.0mm, -1.0mm)",
+        "move(cylinder(40.0mm, 22.0mm, z), 0.0mm, 0.0mm, -1.0mm)",
+    );
+    let (code, out, steps) = mounted("panel_nut_open", &open);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        steps
+            .last()
+            .is_some_and(|s| s.contains("Turn the nut `socket nut` onto `socket`")
+                && s.contains("moving up (+Z)")),
+        "{steps:#?}"
+    );
+}
