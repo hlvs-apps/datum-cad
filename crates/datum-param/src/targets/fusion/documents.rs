@@ -765,10 +765,13 @@ pub type CheckStep = (String, String);
 /// 1. `set`: the parameter set in the PARAMETERS document, saved, closed;
 /// 2. `part <name>`, for every part that reads the parameter (a feature's or a joint
 ///    origin's expression: a part whose holes only move keeps its volume and box) or whose
-///    geometry datum builds differently there: the part
+///    geometry (its measurements, or the exact geometry of a frozen body in it) datum builds
+///    differently there: the part
 ///    document opened, its references updated (the derived `<name>_Ref` must carry the new
 ///    value — `datum: reference not updated` otherwise, the runner retries), recomputed,
-///    checked against datum's build there (`checkPart`, the 1e-4 mm surface tolerance),
+///    checked against datum's build there (`checkPart`, the 1e-4 mm surface tolerance, and a
+///    frozen body datum builds differently there by its stamp, `checkFrozen`: no parameter
+///    moves it, and a hole moved inside it keeps every measurement),
 ///    saved, closed — a part datum has no measurement of there is updated and saved all the
 ///    same, its step reporting `followed: null` and why (`not_checked`), never left out;
 /// 3. `assembly`: the assembly document opened, its references updated, recomputed — its
@@ -777,7 +780,8 @@ pub type CheckStep = (String, String);
 /// 4. `reset`, `part <name> back`, `assembly back`: the same back at the exported value (the
 ///    assembly saved there).
 ///
-/// `Err`: the moved model has another occurrence structure (its insert rows differ).
+/// `Err`: the moved model has another occurrence structure (its insert rows differ), or a part of
+/// it with a frozen body cannot be written.
 pub fn parameter_check_scripts(
     model: &ParamModel,
     moved: &ParamModel,
@@ -835,11 +839,24 @@ pub fn parameter_check_scripts(
     // references follow the parameter — but NOT CHECKED (`followed: null`, the step says so):
     // never left out.
     let sites = joint_sites(model);
-    let mut changed: Vec<(String, Option<String>, Option<String>)> = Vec::new();
-    let mut moved_components = BTreeMap::new();
-    for component in &moved.components {
-        moved_components.entry(&component.name).or_insert(component);
+    struct Changed {
+        name: String,
+        /// The check rows at the moved value and at the exported one.
+        there: Option<String>,
+        back: Option<String>,
+        /// The stamps of its frozen bodies there, when one is another than at the export.
+        frozen: Option<Vec<String>>,
     }
+    let mut changed: Vec<Changed> = Vec::new();
+    let mut moved_components = BTreeMap::new();
+    for (i, component) in moved.components.iter().enumerate() {
+        let at = (ComponentId(i), component);
+        moved_components.entry(&component.name).or_insert(at);
+    }
+    let exact = |m: &ParamModel, c: ComponentId, name: &str| {
+        super::writer::frozen_numbers(m, c)
+            .map_err(|e| format!("part `{name}`, for the check of {param}: {e:?}"))
+    };
     for (c, name) in parts {
         let reads = component_reads(model, &sites, c.0, param);
         let ra = model
@@ -849,10 +866,19 @@ pub fn parameter_check_scripts(
             .map(expect_row);
         let rb = moved_components
             .get(name)
-            .and_then(|m| m.expect.as_ref())
+            .and_then(|(_, m)| m.expect.as_ref())
             .map(expect_row);
-        if reads || ra != rb {
-            changed.push((name.clone(), rb, ra));
+        let frozen = match moved_components.get(name) {
+            Some((id, _)) => other_frozen(&exact(model, *c, name)?, &exact(moved, *id, name)?),
+            None => None,
+        };
+        if reads || ra != rb || frozen.is_some() {
+            changed.push(Changed {
+                name: name.clone(),
+                there: rb,
+                back: ra,
+                frozen,
+            });
         }
     }
     let head =
@@ -923,11 +949,20 @@ pub fn parameter_check_scripts(
             e = num(expect),
         )
     };
-    let part = |name: &str, row: Option<&str>, expect: f64, tag: &str| -> String {
+    let part = |name: &str,
+                row: Option<&str>,
+                frozen: Option<&[String]>,
+                expect: f64,
+                tag: &str|
+     -> String {
+        let frozen = frozen.map_or(String::new(), |stamps| {
+            let stamps: Vec<String> = stamps.iter().map(|s| js(s)).collect();
+            format!(" checkFrozen({}, [{}]);", js(name), stamps.join(", "))
+        });
         let check = match row {
             Some(row) => format!(
                 "\x20 let check: any = null, followed = true;\n\
-                 \x20 try {{ check = {f}({n}, d.rootComponent, {row}); }} catch (err) {{ followed = \
+                 \x20 try {{ check = {f}({n}, d.rootComponent, {row});{frozen} }} catch (err) {{ followed = \
                  false; check = {{ part: {n}, mismatch: String(err) }}; }}\n\
                  \x20 if (!doc.save('datum: ' + {w})) throw new Error('cannot save ' + {n});\n\
                  \x20 doc.close(false);\n\
@@ -1047,22 +1082,41 @@ pub fn parameter_check_scripts(
     let (e1, e0) = (value.value * factor, decl.default.value * factor);
     let _ = unit;
     let mut out: Vec<CheckStep> = vec![("set".into(), set(&v1, e1, "set"))];
-    for (n, moved_row, _) in &changed {
-        out.push((
-            format!("part {n}"),
-            part(n, moved_row.as_deref(), e1, "moved"),
-        ));
+    for c in &changed {
+        let script = part(
+            &c.name,
+            c.there.as_deref(),
+            c.frozen.as_deref(),
+            e1,
+            "moved",
+        );
+        out.push((format!("part {}", c.name), script));
     }
     out.push(("assembly".into(), assembly(&r1, false, "moved")));
     out.push(("reset".into(), set(&v0, e0, "reset")));
-    for (n, _, default_row) in &changed {
-        out.push((
-            format!("part {n} back"),
-            part(n, default_row.as_deref(), e0, "back"),
-        ));
+    for c in &changed {
+        let script = part(&c.name, c.back.as_deref(), None, e0, "back");
+        out.push((format!("part {} back", c.name), script));
     }
     out.push(("assembly back".into(), assembly(&r0, true, "back")));
     Ok(out)
+}
+
+/// The stamps of the frozen bodies `there` (their numbers, `writer::frozen_numbers`) when one is
+/// another body than `here`, to 1e-9 of each number (a build at another value may round
+/// differently: such a body keeps the stamp of `here`, the one the document carries).
+fn other_frozen(here: &[Vec<f64>], there: &[Vec<f64>]) -> Option<Vec<String>> {
+    let same = |a: &Vec<f64>, b: &Vec<f64>| {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-9)
+    };
+    let kept = |(i, b): (usize, &Vec<f64>)| here.get(i).filter(|a| same(a, b));
+    if here.len() == there.len() && there.iter().enumerate().all(|t| kept(t).is_some()) {
+        return None;
+    }
+    let stamp = |t: (usize, &Vec<f64>)| {
+        super::brep::frozen_stamp(kept(t).map_or(t.1.as_slice(), Vec::as_slice), None)
+    };
+    Some(there.iter().enumerate().map(stamp).collect())
 }
 
 /// A pose in Fusion's frame (`writer::up`: `U · [r | t] · Uᵀ`): 9 rotation entries (full
