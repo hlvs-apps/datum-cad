@@ -148,11 +148,12 @@ impl Stage {
         if self.tool != Some(Tool::Mounting) || steps.is_empty() {
             return None;
         }
+        use Key::{ArrowLeft, ArrowRight, Space};
         match key {
-            Key::Space if self.player.runs() => Some(Act::Pause),
-            Key::Space => Some(Act::Play),
-            Key::ArrowLeft => Some(Act::Back),
-            Key::ArrowRight => self.player.next(steps).map(Act::Show),
+            Space if self.player.runs() => Some(Act::Pause),
+            Space => Some(Act::Play),
+            ArrowLeft => Some(Act::Back),
+            ArrowRight => self.player.next(steps).map(Act::Show),
             _ => None,
         }
     }
