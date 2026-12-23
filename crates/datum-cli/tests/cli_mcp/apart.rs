@@ -80,11 +80,49 @@ impl Agent {
         );
     }
 
-    /// How many searches there were.
-    fn searches(&self) -> usize {
+    /// The searches there were, by their processes.
+    fn pids(&self) -> Vec<u32> {
         let pids = std::fs::read_to_string(self.dir.path().join("mounting.pids"));
-        pids.map_or(0, |all| all.lines().count())
+        pids.map_or_else(
+            |_| Vec::new(),
+            |all| all.lines().map(|l| l.parse().unwrap()).collect(),
+        )
     }
+
+    fn searches(&self) -> usize {
+        self.pids().len()
+    }
+
+    /// Ask for a step, and cancel the call once this many searches have begun.
+    async fn gives_up_on_a_step(&self, searches: usize) {
+        const SAID: &str = "cancelled by the client";
+        let before = log(self.dir.path()).matches(SAID).count();
+        let call = CallToolRequest::new(params("layout", json!({"step": 1})));
+        let request = ClientRequest::CallToolRequest(call);
+        let peer = self.service.peer();
+        let asked = peer.send_cancellable_request(request, PeerRequestOptions::no_options());
+        let asked = asked.await.unwrap();
+        until(|| self.searches() == searches).await;
+        asked.cancel(None).await.unwrap();
+        until(|| log(self.dir.path()).matches(SAID).count() > before).await;
+    }
+}
+
+async fn until(holds: impl Fn() -> bool) {
+    soon(async {
+        while !holds() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+fn alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+async fn ends(pid: u32) {
+    until(|| !alive(pid)).await;
 }
 
 /// What the next layout with the parts apart asks for.
@@ -203,6 +241,45 @@ async fn the_agent_shows_a_step_and_hears_what_it_is() {
     );
     assert_eq!(agent.searches(), 1);
     agent.close().await;
+}
+
+/// Clients have a limit of their own for a call, and a search may take longer than that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_outlives_the_call_that_asked_for_it() {
+    let mut scene = tower();
+    let (agent, _tab) = showing(&scene).await;
+    let waits =
+        |from: &str| format!("read -r _; until [ -e \"$here/go\" ]; do sleep 0.02; done; {from}");
+    agent.found(Ok(steps()));
+    agent.put("mounting.sh", waits("cat \"$here/reply.json\""));
+
+    agent.gives_up_on_a_step(1).await;
+    let [first] = agent.pids()[..] else {
+        panic!("one search")
+    };
+    assert!(alive(first));
+    agent.put("go", "");
+    ends(first).await;
+    // Nobody was there when it was found.
+    let (said, _) = agent.ok("layout", json!({"step": 2})).await;
+    assert!(said.contains("step 2 of 2 of the mounting"), "{said}");
+    assert_eq!(agent.searches(), 1);
+
+    // A newer build has no use for it, nor has the end.
+    std::fs::remove_file(agent.dir.path().join("go")).unwrap();
+    scene.nodes[5].name = "cover".into();
+    agent.scene(&scene);
+    for searches in [2, 3] {
+        agent.ok("show", json!({})).await;
+        agent.gives_up_on_a_step(searches).await;
+        assert!(alive(agent.pids()[searches - 1]));
+        if searches == 3 {
+            ends(agent.pids()[1]).await;
+        }
+    }
+    let last = agent.pids()[2];
+    agent.close().await;
+    ends(last).await;
 }
 
 /// The user needs the link now, not when the order is found.

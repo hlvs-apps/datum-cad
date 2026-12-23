@@ -111,7 +111,8 @@ fn tool_list() -> Vec<Tool> {
              (plate.datum:42) or current id (node:4@3; face:12@3 stands for the whole step that \
              made the face). Returns what was applied; a name that does not exist comes back \
              with the closest ones. The first step after a build waits for the search for the \
-             mounting order, up to minutes, and then says what is done in it; explode never waits.",
+             mounting order, up to minutes, and then says what is done in it. If that is longer \
+             than you can wait, call it again later: the search goes on. explode never waits.",
             false,
         ),
         tool::<InboxArgs>(
