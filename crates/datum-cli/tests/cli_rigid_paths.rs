@@ -271,6 +271,24 @@ fn a_bolt_under_the_frames_roof_goes_in_on_the_bench() {
     );
 }
 
+// Value: protects=the bolts of a single part that comes in turned, beside a spring: they hold it to
+// a `reference(…)`, so they go in on the bench and in the steps before the part does; fails_when=a
+// part on its own is taken for one without hardware (ORDERED, and no word of the bolts); why_new=it
+// was; seam=none; no_claim=whether the reference leaves the bolts room.
+#[test]
+fn a_part_comes_in_turned_with_its_own_bolts() {
+    let out = assemble(&fixture("bolted_key.datum"), 0);
+    let at = |what: &str| {
+        out.find(what)
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    at("ORDERED: a collision-free");
+    assert!(
+        at("Put in 2 x ISO 4762 M3x8") < at("Guide `key` as one unit"),
+        "{out}"
+    );
+}
+
 // Value: protects=two parts stuck at once: the order they are listed in does not decide whether
 // the one that can leave is found; fails_when=they share one work limit and the first spends it;
 // why_new=it did; seam=none; no_claim=more than two at once (they share the same total).
