@@ -19,14 +19,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`volume`, `mass` and `weight` count what overlapping solids share once.** Two 10 mm boxes in a
   `union` that overlap by half hold 1500 mm³. They used to read 2000 mm³, so `volume(u) >= 1900 mm³`
   passed. The same goes for patterns and for STEP and STL imports whose bodies overlap. Where the
-  verdict depends on it, the report names the overlapping pairs. Where it can only give a range and the range does not decide, the
-  result is INDETERMINATE. This holds for curved solids too, where the geometry kernel can miss an
-  overlap: the volume is checked against a second measurement.
+  verdict depends on it, the report names the overlapping pairs. Where it can only give a range and
+  the range does not decide, the result is INDETERMINATE. This holds for curved solids too, where the geometry kernel can miss an
+  overlap: the volume is checked against a second measurement. A round STL of many thousand triangles
+  that meets a curved body is INDETERMINATE: supply it as STEP (#71).
 - **A carriage that is blocked on its way in is INDETERMINATE** (exit 3) instead of "no insertion
   order" (exit 1). The report says what is in the way and what was not tried.
 - A run along a path is also checked against the machine's screws and nuts, and against bought parts
-  on what goes in and on a carriage that stands. A machine that passed can now be INDETERMINATE for
-  one of them. A bought part on a track that stands is still not checked.
+  on what goes in and on a carriage that stands. So are the steps that put a unit
+  together. A machine that passed can now be INDETERMINATE for one of them. A bought part on a track
+  that stands is still not checked.
 
 ### Fixed
 

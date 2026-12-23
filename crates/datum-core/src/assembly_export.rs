@@ -677,9 +677,10 @@ fn plan_placed(
 /// head) with its head bearing on the clamped part or the washer. The bearing height is
 /// measured in the mate frame on `clamped` (member `e.b`'s placed solid), within the footprint
 /// of the washer or of the head itself: a head in a counterbore, or on a low foot beside a
-/// wall, sits where the material under it ends, not on the part's highest point. A legacy (un-located) bolt sits on the `+Z` stack axis with
-/// its head on top of the stack. The one pose both assembled STEPs and the parametric export
-/// place a fastener at. `Err` carries the reason (the caller localizes it, `E0504`).
+/// wall, sits where the material under it ends, not on the part's highest point. (On an STL
+/// a head without a washer sits on the highest point.) A legacy (un-located) bolt sits on the `+Z`
+/// stack axis with its head on top of the stack. The one pose both assembled STEPs and the
+/// parametric export place a fastener at. `Err` carries the reason (the caller localizes it, `E0504`).
 pub fn fastener_pose(
     design: &Design,
     graph: &AssemblyGraph,
@@ -731,10 +732,13 @@ pub fn fastener_pose(
                 bore,
                 width: outer_diameter,
             };
-            // (A head with nothing under it, over a hole wider than itself, stays on top.)
-            bearing_height(backend, local, &bounds, &head)
-                .map_err(|e| e.message)?
-                .unwrap_or(bounds.max[2])
+            // A head with nothing under it, over a hole wider than itself, stays on top. So does
+            // one on a mesh (an STL): that has no solid the kernel could cut.
+            let seat = match bearing_height(backend, local, &bounds, &head) {
+                Err(_) if backend.survey(local).is_ok_and(|s| s.solids == 0) => None,
+                seat => seat.map_err(|e| e.message)?,
+            };
+            seat.unwrap_or(bounds.max[2])
         } else {
             bounds.max[2]
         };

@@ -439,13 +439,24 @@ pub fn instructions(
                 .iter()
                 .map(|&x| format!("`{}`", name(x)))
                 .collect();
+            // One that hangs on a part which goes on later belongs there, not on this one.
+            let bought = |k: usize| {
+                let holds = |&p: &usize| {
+                    let mut edges = graph.edges.iter();
+                    edges.any(|e| [e.a, e.b] == [k, p] || [e.a, e.b] == [p, k])
+                };
+                match sub.members.iter().copied().find(holds) {
+                    Some(p) if p != m => format!("`{}` (on `{}`)", name(k), name(p)),
+                    _ => format!("`{}`", name(k)),
+                }
+            };
             lines.push((
                 step_idx,
                 format!(
                     "Pre-assemble {} on their own (they go in together later): start with `{}`.{}",
                     who.join(", "),
                     name(m),
-                    put_on_first(order.threadings.get(&m), &name)
+                    put_on_first(order.threadings.get(&m), &bought)
                 ),
             ));
             line_kind.push(LineKind::Part);
@@ -566,7 +577,7 @@ pub fn instructions(
                 parts.push(
                     threading
                         .and_then(|th| threading_line(design, graph, th, &[m], &name))
-                        .map(|line| line + &put_on_first(threading, &name))
+                        .map(|line| line + &put_on_first(threading, &|k| format!("`{}`", name(k))))
                         .unwrap_or_else(|| {
                             format!("{}{moving}.", action(design, graph, c, m, o, &name))
                         }),
@@ -1080,15 +1091,16 @@ fn threading_line(
 }
 
 /// The sentence that says which environment geometry was in on a threading: it follows the step, or
-/// the line that begins the unit that is threaded (its parts may go onto a bought one).
+/// the line that begins the unit that is threaded (its parts may go onto a bought one). `shown`:
+/// how such a part is named there.
 fn put_on_first(
     th: Option<&crate::insertion::threading::Threading>,
-    name: &dyn Fn(usize) -> String,
+    shown: &dyn Fn(usize) -> String,
 ) -> String {
     let with: Vec<String> = th
         .into_iter()
         .flat_map(|th| &th.with)
-        .map(|&k| format!("`{}`", name(k)))
+        .map(|&k| shown(k))
         .collect();
     let (it, goes) = match with.len() {
         0 => return String::new(),

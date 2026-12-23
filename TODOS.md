@@ -815,9 +815,20 @@ the cloud refused every call (HTTP 429).
 **Priority:** P2
 **Depends on:** None
 
+### A part supplied as STL under a bolt
+
+**What:** Read the height under a screw head or a washer off the triangles of an STL, without a boolean (`bearing_height` in `assembly_export.rs`).
+
+**Why:** A washer on an STL part is refused (E0504, no assembled STEP), and a bare head sits on the part's highest point, also over a counterbore. (And `volume` is INDETERMINATE where a round STL of many thousand long triangles meets a curved face.)
+
+**Effort:** S
+**Issue:** #71
+**Priority:** P2
+**Depends on:** None
+
 ### Smaller limits found on the way
 
-**What:** (1) A carriage on a `rest` is run out from under a rider that then has to be held by hand; try the parts that leave nothing without a hold first (`threading.rs`, `thread_out`). (2) The pruned and the exhaustive search give different steps for a key under a roof: an L-shaped way against a path with turns. (3) `region_overlap` can lose a piece of a FEM region in the kernel's common (7 of 9802 mm² on the printed coil spring). (4) The order of `import_assembly`'s members hangs on the last digits where their centres stand level (`solid_before` in `shim.cpp`). (5) A loading pocket or an open top of a guide is not searched as a way in.
+**What:** (1) A carriage on a `rest` is run out from under a rider that then has to be held by hand; try the parts that leave nothing without a hold first (`threading.rs`, `thread_out`). (2) The pruned and the exhaustive search give different steps for a key under a roof: an L-shaped way against a path with turns. (3) `region_overlap` can lose a piece of a FEM region in the kernel's common (7 of 9802 mm² on the printed coil spring). (4) The order of `import_assembly`'s members hangs on the last digits where their centres stand level (`solid_before` in `shim.cpp`). (5) A loading pocket or an open top of a guide is not searched as a way in. (6) The step of a part that turns on the shaft of a bought part of its unit does not name that part (`mounting.rs`).
 
 **Effort:** M
 **Priority:** P3

@@ -335,3 +335,47 @@ fn bolt_rejects_mismatched_washers_and_non_washers_under_the_head() {
         );
     }
 }
+
+// Value: protects=a bolt that clamps a part supplied as STL is placed, on top of it, and the assembled
+// STEP is written; fails_when=the place of its head is asked of a boolean alone, which makes no solid
+// of a mesh: E0504, exit 1; why_new=every other clamped part is a solid; seam=none; no_claim=a
+// counterbore in an STL (the head sits on the highest point) and a washer on one (E0504)
+#[test]
+fn a_bolt_that_clamps_an_stl_part_is_placed() {
+    let dir = std::env::temp_dir().join(format!("datum_stl_cover_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let (stl, source) = (dir.join("cover.stl"), dir.join("machine.datum"));
+    let mut b = OcctBackend::new();
+    let cover = b.box3(20.0, 20.0, 10.0).expect("box");
+    let hole = b.cylinder(4.5, 12.0).expect("hole");
+    let hole = b.translate(hole, 10.0, 10.0, -1.0).expect("move");
+    let cover = b.cut(cover, hole).expect("cover");
+    let cover = b.translate(cover, 0.0, 0.0, 20.0).expect("move");
+    b.write_stl(cover, &stl, 0.1).expect("write stl");
+    let text = r#"
+        struct Hole { d: Length }
+        import_geometry cover "cover.stl";
+        fn main() {
+            let at = move(cylinder(4mm, 1mm, datum_z()), 10mm, 10mm, 20mm);
+            let base = cut(box(20mm, 20mm, 20mm), move(cylinder(3.3mm, 20mm, datum_z()), 10mm, 10mm, 5mm));
+            bolt(provide(base.h, Hole { d: 4mm }, at), provide(cover.h, Hole { d: 4mm }, at), cap_screw(M4, 16));
+            emit assembly(base, cover);
+        }
+    "#;
+    std::fs::write(&source, text).expect("write the design");
+    let compiled = compile_path(&source);
+    assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+    let d = compiled.design.expect("design");
+    let g = build_graph(&d);
+    let plan = plan_assembly_export(&d, &g, &solve(&d, &g), &mut b);
+    for file in [&stl, &source] {
+        let _ = std::fs::remove_file(file);
+    }
+    let _ = std::fs::remove_dir(&dir);
+    let plan = plan.expect("every bolt placed");
+    assert_eq!((plan.members, plan.fasteners), (2, 1));
+    let screw = b.measure_bbox(plan.items[2].handle).expect("bbox");
+    // The shank from the cover's top down, the head on it.
+    assert!((screw.min[2] - 14.0).abs() < 1e-3, "{screw:?}");
+    assert!((screw.max[2] - 34.0).abs() < 1e-3, "{screw:?}");
+}

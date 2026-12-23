@@ -93,7 +93,7 @@ pub struct Threading {
     /// The samples the certified sweep took.
     pub samples: usize,
     /// The environment geometry that was in on the run: on what goes in, or on a carriage that
-    /// stands ([`carried`]).
+    /// stands ([`carried`]), or on the unit it goes onto.
     pub with: Vec<usize>,
 }
 
@@ -129,6 +129,7 @@ pub(super) fn thread_out(
         now: &moved_aside(solved, maneuvers),
         handles: &handles,
         present,
+        bought: &[],
         fixed: 0,
     };
     let mut unsure = None;
@@ -285,6 +286,8 @@ struct State<'a, 'g> {
     /// The members' geometry at the solved pose.
     handles: &'a [Option<Handle>],
     present: &'a [bool],
+    /// On the bench: the environment geometry on those that are in. It stands or goes with them.
+    bought: &'a [bool],
     /// The member that stays whatever leaves: the ground, or the base of a group on the bench.
     fixed: usize,
 }
@@ -383,7 +386,10 @@ impl State<'_, '_> {
         }
         // The environment geometry on it, and on the carriages that stand, is in for the run.
         let env = |k: usize| self.environment(k);
-        let on_carriages = carried(design, graph, (&|k| self.on(k), &env), self.fixed, group);
+        let mut on_carriages = carried(design, graph, (&|k| self.on(k), &env), self.fixed, group);
+        for (on, bought) in on_carriages.iter_mut().zip(self.bought) {
+            *on |= bought;
+        }
         let with: Vec<usize> = (0..n)
             .filter(|&k| env(k) && (group[k] || on_carriages[k]))
             .collect();
@@ -477,14 +483,14 @@ impl State<'_, '_> {
             });
             if r.status == Status::Pass {
                 let own = (0..n).map(|k| group[k] && self.on(k)).collect();
-                let Some(bought) = self.bought(backend, group) else {
+                let Some(bought) = self.bought_bodies(backend, group, &hardware) else {
                     return Thread::Unsure(format!(
                         "{who}: the environment geometry on it could not be measured"
                     ));
                 };
                 hardware.extend(bought);
                 // (The same for the other end.)
-                return match self.bench(backend, m, own, &hardware) {
+                return match self.bench(backend, m, own, (group, &hardware)) {
                     Ok((bench, mut threadings)) => {
                         let threading = Threading {
                             connector: edge.connector,
@@ -567,19 +573,24 @@ impl State<'_, '_> {
         (0..group.len()).filter(|&k| hung[k] && !group[k]).collect()
     }
 
-    /// The environment geometry of `group` on the bench. It is on the group's parts before the others
-    /// go on (the instructions say so), and in the way of every part that goes on past it; one that
-    /// hangs on a single part goes along with that. So it is given once for every part it is joined
-    /// to. `None`: one could not be measured.
-    fn bought(&self, backend: &mut impl GeometryBackend, group: &[bool]) -> Option<Vec<Hardware>> {
+    /// The environment geometry of `group` on the bench, with the `hardware` that fastens it. It is
+    /// on the group's parts before the others go on (the instructions say so), and in the way of every
+    /// part that goes on past it; one that hangs on a single part goes along with that. So it is given
+    /// once for every part it is joined to; what fastens it to a part, only where that one is in too.
+    /// `None`: one could not be measured.
+    fn bought_bodies(
+        &self,
+        backend: &mut impl GeometryBackend,
+        group: &[bool],
+        hardware: &[Hardware],
+    ) -> Option<Vec<Hardware>> {
         let (design, graph) = (self.geom.design, self.geom.graph);
         let env = |k: usize| group[k] && self.environment(k);
-        let tied = |e: &AssemblyEdge, _: usize| ties(design, e);
         let mut bought = Vec::new();
         for k in (0..group.len()).filter(|&k| env(k)) {
             let handle = self.handles.get(k).copied().flatten()?;
             let solid = (handle, backend.measure_bbox(handle).ok()?);
-            let chain = joined(graph, &[k], &env, &tied);
+            let chain = joined(graph, &[k], &env, &|e, _| ties(design, e));
             let holds = |p: usize| {
                 let mut edges = graph.edges.iter().filter(|e| ties(design, e));
                 edges.any(|e| chain[e.a] && e.b == p || chain[e.b] && e.a == p)
@@ -591,6 +602,15 @@ impl State<'_, '_> {
                     members: [p, p],
                     solid,
                 });
+                for h in hardware.iter().filter(|h| h.members.contains(&k)) {
+                    let other = h.members.into_iter().find(|&q| self.on(q)).unwrap_or(p);
+                    bought.push(Hardware {
+                        name: h.name.clone(),
+                        owner: p,
+                        members: [p, other],
+                        solid: h.solid,
+                    });
+                }
             }
         }
         Some(bought)
@@ -605,7 +625,7 @@ impl State<'_, '_> {
         backend: &mut impl GeometryBackend,
         base: usize,
         mut present: Vec<bool>,
-        hardware: &[Hardware],
+        (group, hardware): (&[bool], &[Hardware]),
     ) -> Result<(Vec<(usize, Option<Withdrawal>)>, Vec<(usize, Threading)>), String> {
         let (mut bench, mut threadings) = (Vec::new(), Vec::new());
         loop {
@@ -619,8 +639,17 @@ impl State<'_, '_> {
                 present[m] = false;
                 continue;
             }
+            let (design, graph) = (self.geom.design, self.geom.graph);
+            let mine: Vec<usize> = (0..group.len()).filter(|&k| present[k]).collect();
+            let within = |k: usize| present[k] || group[k] && self.environment(k);
+            let mut bought = joined(graph, &mine, &within, &|e, _| ties(design, e));
+            bought
+                .iter_mut()
+                .zip(&present)
+                .for_each(|(b, on)| *b &= !on);
             let alone = State {
                 present: &present,
+                bought: &bought,
                 fixed: base,
                 ..*self
             };

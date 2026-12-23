@@ -412,7 +412,8 @@ fn a_bought_part_of_a_unit_goes_along() {
 fn a_bought_part_goes_onto_the_unit_with_what_it_hangs_on() {
     // Value: protects=a part that goes onto a unit on the bench takes the bought part on it along;
     // fails_when=only the part itself is swept, and a tag that reaches under the block goes through
-    // it; why_new=the servo above hangs on the block, which stays; seam=none; no_claim=a way round
+    // it; or the steps say to put the tag on the block, before the plate it hangs on is there;
+    // why_new=the servo above hangs on the block, which stays; seam=none; no_claim=a way round
     // a corner (undecided)
     let tagged = |foot: &str| {
         let more = format!(
@@ -427,14 +428,117 @@ fn a_bought_part_goes_onto_the_unit_with_what_it_hangs_on() {
             ("ORDER", "track, carriage, plate, tag"),
         ])
     };
-    let (order, _) = tagged("");
+    let (order, text) = tagged("");
     assert!(order.is_ordered(), "{order:#?}");
     assert_eq!(benches(&order), [[1, 2]]);
+    let line = "start with `carriage`. The way in was checked with `tag` (on `plate`) in place";
+    assert!(text.contains(line), "{text}");
     let (order, _) = tagged(", move(box(4mm, 3.6mm, 0.5mm), hx - 2mm, -13.6mm, 0.3mm)");
     assert!(
         order.is_indeterminate() && order.detail.contains("#2 could not be shown to go onto it"),
         "{order:#?}"
     );
+}
+
+#[test]
+fn what_fastens_a_bought_part_is_in_the_way_on_the_bench() {
+    // Value: protects=the nut of a bought lamp is on the unit with it: a plate whose cap would have to
+    // pass it does not go on, nor one that carries lamp and nut past a lip of the block;
+    // fails_when=only the lamp's own body is there, and a unit that cannot be put together is ordered;
+    // why_new=the servo and the tag above are fastened by nothing that takes room; seam=none
+    const PANEL: (&str, &str) = (
+        "fn main() {",
+        "struct Panel { d: Length, t: Length }\nfn main() {",
+    );
+    let half = ", move(box(l - 20mm, 14mm, 3mm), 15mm, -18mm, 19.5mm)";
+    let lamp = |on: &str, body: &str, at: &str, fixed: &str| {
+        format!(
+            "let lamp = reference(fuse({body}));
+    let at = {at};
+    let nut = cut(extrude(regular_profile(6, 8mm), 2mm, z), move(cylinder(5mm, 4mm, z), 0mm, 0mm, -1mm));
+    {fixed}(provide({on}.lamp, Panel {{ d: 5mm, t: 2mm }}, at), provide(lamp.flange, Panel {{ d: 5mm, t: 2mm }}, at){});",
+            if fixed == "panel_mount" { ", nut" } else { "" }
+        )
+    };
+    // On the block, under the plate's cap.
+    let under = |fixed: &str| {
+        let body = "move(cylinder(5.8mm, 1.5mm, z), hx, 3.5mm, 12.5mm), move(cylinder(4.8mm, 5mm, z), hx, 3.5mm, 13.5mm)";
+        let at = "move(rotate(m, 1, 0, 0, 180deg), hx, 3.5mm, 14mm)";
+        mounted(&[
+            PANEL,
+            ("ROOF", half),
+            ("BLOCK", ", move(box(6mm, 8.2mm, 2mm), -3mm, 0mm, 14mm), move(box(6mm, 1mm, 7mm), -3mm, 8mm, 9mm)"),
+            ("HOLES", ", move(cylinder(5mm, 9mm, z), 0mm, 3.5mm, 11mm)"),
+            ("PIN", "move(box(2mm, 2mm, 8mm), 5mm, -9mm, 2.2mm), move(box(2.5mm, 2.5mm, 9mm), 3mm, -7mm, 10mm), \
+                cut(move(box(11.6mm, 15.5mm, 5mm), -5.8mm, -5mm, 14.3mm), fuse(move(box(6.4mm, 9.4mm, 2.5mm), -3.2mm, -0.2mm, 14mm), \
+                move(box(9.8mm, 10.7mm, 2.8mm), -4.9mm, -1.5mm, 15.8mm)))"),
+            ("MORE", &lamp("carriage", body, at, fixed)),
+            ("ORDER", "track, carriage, plate, lamp"),
+        ])
+        .0
+    };
+    // On the plate, under two lips of the block.
+    let over = |fixed: &str| {
+        let body = "move(cylinder(5.8mm, 1.5mm, z), hx, 3.5mm, 16mm), move(cylinder(4.8mm, 5mm, z), hx, 3.5mm, 11.5mm)";
+        mounted(&[
+            PANEL,
+            ("ROOF", half),
+            ("BLOCK", ", move(box(1mm, 9mm, 6.5mm), -5.9mm, 0mm, 9mm), move(box(1mm, 9mm, 6.5mm), 4.9mm, 0mm, 9mm), \
+                move(box(2.5mm, 9mm, 1mm), -5.9mm, 0mm, 14.5mm), move(box(2.5mm, 9mm, 1mm), 3.4mm, 0mm, 14.5mm)"),
+            ("PIN", "move(box(2mm, 2mm, 8mm), 5mm, -9mm, 2.2mm), move(box(4mm, 2mm, 6mm), -3mm, -7mm, 10mm), \
+                cut(move(box(6mm, 14mm, 2mm), -3mm, -7mm, 14mm), move(cylinder(5mm, 9mm, z), 0mm, 3.5mm, 11mm))"),
+            ("MORE", &lamp("plate", body, "move(m, hx, 3.5mm, 16mm)", fixed)),
+            ("ORDER", "track, carriage, plate, lamp"),
+        ])
+        .0
+    };
+    for (nut, none) in [
+        (under("panel_mount"), under("glue")),
+        (over("panel_mount"), over("glue")),
+    ] {
+        assert!(
+            nut.is_indeterminate() && nut.detail.contains("#2 could not be shown to go onto it"),
+            "{nut:#?}"
+        );
+        assert!(none.is_ordered(), "{none:#?}");
+        assert_eq!(benches(&none), [[1, 2]]);
+    }
+}
+
+#[test]
+fn a_bought_part_on_a_track_of_the_unit_is_in_the_way_on_the_bench() {
+    // Value: protects=a second carriage goes onto the track of a unit past the bought arch that is on
+    // it; fails_when=the arch is nowhere once the unit is put together: a carriage too tall for it
+    // is threaded through it; why_new=a bought part was in the way on a carriage alone; seam=none
+    let arched = |tall: &str| {
+        let more = format!(
+            r#"let key = move(box(3.8mm, 2.8mm, 3mm), hx - 1.9mm, 4.1mm, -2.4mm);
+    let under = move(m, hx, 5.5mm, -2.4mm);
+    glue(provide(track.key, Seat {{ d: 1mm }}, under), provide(key.track, Seat {{ d: 1mm }}, under));
+    let two = move(fuse(move(box(6mm, 21mm, {tall}), -3mm, -12mm, 1mm), move(box(6mm, 4mm, 4mm), -3mm, -2mm, -6mm), move(box(6mm, 2.4mm, 5.5mm), -3mm, -1.2mm, -4mm)), hx + 26mm, 0mm, 0mm);
+    rail_along(track, provide(two.rail, Seat {{ d: 4mm }}, on_path(m, path, hx + 26mm)), path, 44mm, 49mm);
+    let arch = reference(fuse(move(box(3mm, 35.8mm, 3mm), 2mm, -17.9mm, 20mm), move(box(3mm, 20mm, 9mm), 2mm, -10mm, 12.8mm)));
+    let foot = move(m, 3.5mm, 16mm, 20mm);
+    glue(provide(track.arch, Seat {{ d: 1mm }}, foot), provide(arch.foot, Seat {{ d: 1mm }}, foot));"#
+        );
+        mounted(&[
+            ("LONG", "60mm"),
+            ("RANGE", "19mm, 30mm"),
+            ("FLOOR", ", move(box(4mm, 3mm, 3mm), hx - 2mm, 4mm, -2.5mm)"),
+            ("PIN", "move(box(1mm, 1mm, 1mm), 0mm, -11mm, 10.5mm)"),
+            ("MORE", &more),
+            ("ORDER", "carriage, track, plate, two, arch, key"),
+        ])
+    };
+    let (order, text) = arched("11mm");
+    assert!(order.is_ordered(), "{order:#?}");
+    assert_eq!(benches(&order), [[1, 3, 5]]);
+    assert!(
+        text.contains("The way in was checked with `arch` in place"),
+        "{text}"
+    );
+    let (order, _) = arched("14mm");
+    assert!(order.is_indeterminate(), "{order:#?}");
 }
 
 #[test]
