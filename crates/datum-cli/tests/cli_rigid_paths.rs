@@ -12,6 +12,11 @@ fn fixture(filename: &str) -> PathBuf {
 }
 
 fn assemble(source: &Path, expected: i32) -> String {
+    assemble_and_warn(source, expected).0
+}
+
+/// The report, and what `datum` warned of.
+fn assemble_and_warn(source: &Path, expected: i32) -> (String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_datum"))
         .env("DATUM_GATE_CACHE", "off")
         .arg("assembly")
@@ -19,12 +24,9 @@ fn assemble(source: &Path, expected: i32) -> String {
         .output()
         .unwrap();
     let out = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.code() == Some(expected),
-        "{out}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    out.into_owned()
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.code() == Some(expected), "{out}\n{err}");
+    (out.into_owned(), err.into_owned())
 }
 
 #[test]
@@ -233,6 +235,40 @@ fn a_cover_does_not_slide_into_a_bolt_on_the_bench() {
         let out = assemble(&path, 1);
         assert!(!out.contains("ORDERED: a collision-free"), "{out}");
     }
+}
+
+// Value: protects=a bolt between two parts of a group that only the bench gives access to: it goes
+// in there, before the group goes into a frame whose roof covers its head, with a warning that
+// names the frame; fails_when=the bolt is judged in the finished machine (OBSTRUCTED, NO-ORDER,
+// exit 1), or nobody is told that the frame has to come off to loosen it; why_new=it was;
+// seam=none; no_claim=how the bolt is loosened.
+#[test]
+fn a_bolt_under_the_frames_roof_goes_in_on_the_bench() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(fixture("bench_bolt.datum")).unwrap();
+    let closed = source.replace(
+        "cut(frame0, move(cylinder(9.6mm, 20mm, z), 0mm, 0mm, 5mm))",
+        "frame0",
+    );
+    assert_ne!(source, closed);
+    let path = dir.path().join("closed.datum");
+    std::fs::write(&path, closed).unwrap();
+    let (out, err) = assemble_and_warn(&path, 0);
+    let at = |what: &str| {
+        out.find(what)
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    at("ORDERED: a collision-free");
+    at("`frame` (part #0) covers it in its final place: REACHABLE");
+    assert!(
+        at("Put in 1 x ISO 4762 M3x6") < at("Guide the pre-assembled group"),
+        "{out}"
+    );
+    assert_eq!(err.matches("[W0369]").count(), 1, "{err}");
+    assert!(
+        err.contains("the bolt `M3x6` is covered by `frame` (part #0)"),
+        "{err}"
+    );
 }
 
 // Value: protects=two parts stuck at once: the order they are listed in does not decide whether
