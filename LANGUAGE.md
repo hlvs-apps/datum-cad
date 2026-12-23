@@ -1006,6 +1006,12 @@ Positional arguments only; a list is spread (`label(..parts)`).
 - A value that is **not zero but prints as `0`** gives the warning `W0542` with the call that shows it,
   e.g. `label(a / 1mm * 1000, "µm")`. The text is made and the exit code stays the same.
 
+One warning looks at the text on the **finished part**; the exit code stays the same.
+
+- **`W0540`**: it comes out mirrored, because there is an odd number of `mirror`s between the text and the
+  part. Mirror the part first, then put the text on it. Turning a text never mirrors it, so
+  `rotate(text, 1, 0, 0, 180deg)` is right for the underside.
+
 `datum configure`, `--set` and the parametric export set numbers only. A `Text` argument keeps its
 value there: its default, or what the exported call passes. `--set name=…` on one is `E0477`, and one
 without a value is `E0478`.
@@ -4695,7 +4701,7 @@ The W3 modeling vocabulary (§8.1): `E0492` a `sphere` with a non-positive diame
 `point_path` / `closed_point_path` (eval), `E0495` a point-path sweep whose path runs along `up`
 (kernel), `E0496` a point-path sweep that folds / self-intersects (kernel), `E0497` a list
 comprehension (or `concat`) longer than 100000 elements (eval, §6.1). Texts (§6.4): `E0540` a
-`Text` over 256 characters, `W0542` (a **warning**) a value that is not zero and prints as `0`. `E0485` also covers
+`Text` over 256 characters, and the **warnings** `W0540` a text that comes out mirrored, `W0542` a value that is not zero and prints as `0`. `E0485` also covers
 `asin`/`acos` outside `[-1, 1]`.
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:

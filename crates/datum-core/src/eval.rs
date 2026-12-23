@@ -1619,6 +1619,8 @@ impl<'a> Evaluator<'a> {
         if self.aborted || self.thread_rerun.is_some() {
             return;
         }
+        self.diagnostics
+            .extend(crate::text::mirrored::warnings(&self.design, &roots));
         self.check_calibrated_pairs();
         if self.aborted {
             return;
@@ -2696,6 +2698,8 @@ impl<'a> Evaluator<'a> {
         if self.aborted || self.thread_rerun.is_some() {
             return;
         }
+        self.diagnostics
+            .extend(crate::text::mirrored::warnings(&self.design, &roots));
         self.check_calibrated_pairs();
         if self.aborted {
             return;
