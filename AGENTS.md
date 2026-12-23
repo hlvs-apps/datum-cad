@@ -445,6 +445,7 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
   src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_mesh.cpp `display_mesh` (triangles by face ordinal + exact face / edge facts, meshed on a private copy so an export's bytes never change), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
   src/measure.cpp            every volume and area: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), common_volume() and the check of every boolean read it
+  src/overlap.cpp            what two shapes share, measured on their triangles and with its error, without a boolean: what the kernel's answer is held against where an OBLIGATION is decided (proven_common_volume(), proven_separation(), interference_within(), volume_overlaps())
   src/shared_meshes.rs       the process-wide collision-mesh share: each meshing built once per process, keyed by every input (exact shape bytes, deflection, acceptance bound); measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
   tests/                     discharge, export, optimize, assembly, structural (FEM), viewer (viewer.rs) and face origin (face_origins.rs) tests
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)
@@ -868,14 +869,14 @@ insertion check measures OCCT's boolean common. A common holding at least half o
 smaller operand is VERIFIED against the point classifier (interior points of the result
 must lie in both operands): OCCT's exact boolean can return a whole operand as "inside"
 when B-spline faces meet in a hard configuration (a post's pegs entering a swept track).
-Every common of solids with curved faces, an empty one too, is held against its operands
-along 16 lines per axis through both (`contradicts_lines`): OCCT can lose the line in which two
-curved faces cross and return nothing, or a part. One whose faces end so far from their edges
-that the gaps may hide a tenth of it is none either (`hidden_in_gaps`). The proof that two
-solids are apart (`apart_by`, `separation`) asks the same lines, because the extrema find no gap
-of 0 between faces that cross in a ring within both.
 An inconsistent common is recomputed with a fuzzy value of 1e-5 / 1e-4 mm and verified
 again; still inconsistent is an error (INDETERMINATE), never a confident collision.
+Where an OBLIGATION is decided (`proven_common_volume`, `proven_separation`,
+`interference_within`, `volume_overlaps`) the kernel's answer, an empty common too, is also held
+against a measurement that uses no boolean (`Overlap`, `src/overlap.cpp`): OCCT can lose the line
+in which two faces cross and return nothing, a part or too much, and its extrema find no gap of 0
+between faces that cross in a ring within both. The collision, insertion, motion and joint checks
+do without: there such a pair can still read as clear.
 Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs`.
 
 **Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with

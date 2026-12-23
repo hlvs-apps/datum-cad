@@ -532,10 +532,9 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 - **Measurable** — the compiler measures it like any solid: it is a valid operand of the
   obligation metrics (`clearance`/`interference`, §8.2) and of the DFM / discharge machinery, and
   its mate Ø is measured by `pocket_to_fit` (§8.1). An STL (triangle faces, no solid) is
-  measured as the solid its mesh bounds; a mesh that bounds none (open, with bodies that overlap at
-  an edge they share, or with a closed surface inside another, such as a cavity) makes
-  `interference` / `clearance` wherever it meets another body INDETERMINATE (exit `3`), never a
-  pass.
+  measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, or with a
+  closed surface inside another, such as a cavity) makes `interference` / `clearance` wherever it
+  meets another body INDETERMINATE (exit `3`), never a pass.
 - **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
   untouched and the *result* of the boolean is your own editable solid. An STL is a surface without a
   solid: a `cut` or `intersect` that meets it leaves the surface open, which is `E0417`. Bring a
@@ -2121,7 +2120,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | **only inside `obligation(...)`** — direct use is `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
-| `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
+| `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the bodies its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³), what the solids of one part share counted once; an assembly sums its parts — same restriction as `clearance` (`E0313`) |
 | `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one), what the solids of one part share counted once (below) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
@@ -2145,29 +2144,39 @@ obligation(2 * weight(chain) <= hold, fdm);         // PROVEN: the hold carries 
 obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 g
 ```
 
-A sum of separate parts is one `assembly(...)` of them: each keeps its whole volume. To these
-metrics a `union(...)` is ONE part, and so is an import or a pattern: where its solids overlap, what
-they share counts once, as if they were fused, and the report names the pairs. Members that
+A sum of separate parts is one `assembly(...)` of them: each keeps its whole volume, as often as it
+stands there. To these metrics a `union(...)` is ONE part, and so is an import or a pattern: where
+its solids overlap, what they share counts once, and the report names the pairs. Members that
 connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
 does, as the measured part itself places them; where two deliverables place them differently, both
-count. What each two solids share says what they hold together exactly, unless three of them
-may overlap in one place, two of different materials overlap, or two overlap by less than 0.001 mm.
-Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
-INDETERMINATE — `fuse` the solids to measure it.
+count.
+
+Whatever the solids share, they hold together no more than all of them added up, and no less than
+the largest one. An obligation that both of these decide alike needs no more, and the report gives the
+two (`whatever its solids share`). Else what each two of them share is measured. That gives one
+number, unless three of them may share one place, two of different materials overlap, or two overlap
+by less than 0.001 mm: then the volume lies between two bounds, both reported, and an obligation that
+they do not decide is INDETERMINATE. The same holds, with the reason, where what two solids share
+cannot be measured:
+
+- the kernel gets it wrong, which solids nearly in one place or two rings above each other can make
+  it do. What it says is held against a second measurement, made without a boolean. So it is for an
+  `interference` or a `clearance` obligation, but not in the collision, insertion and motion checks.
+  (Solids that enter each other by less than about 0.001 mm may count as touching);
+- one of the two is a mesh with a cavity, and they touch or enter each other (a body in the cavity,
+  or beside the mesh, shares nothing).
 
 Without the kernel (the dependency-free stub) every such obligation is INDETERMINATE (exit `3`),
 never a number; so is one on
 
-- solids whose shared volume the kernel gets wrong, which curved solids nearly in one place or two
-  rings above each other can make it do: what it returns is held against the solids along lines
-  through both (as for `interference` and the collision checks);
 - a part that holds a union below a `move`, whose members connectors place in one emitted deliverable
   and not, or elsewhere, in another;
 - an import with an open surface (a sheet, a mesh with a hole), which encloses no volume;
-- a mesh with a surface that faces inwards and is no cavity, or whose bodies overlap at an edge they
-  share (bodies that only touch there are told apart): export them apart, or as STEP.
+- a mesh with a surface that passes through itself, or faces inwards and is no cavity, or with
+  bodies that overlap beside a cavity or at an edge they share (bodies that only touch there are
+  told apart): export them apart, or as STEP.
 
-A mesh whose ONE surface passes through itself is not noticed: where it does, its volume counts
+One SOLID whose surface passes through itself is not noticed: where it does, its volume counts
 twice. The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
 of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only
 an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in the
