@@ -377,8 +377,20 @@ pub fn instructions(
         let mut now: Vec<(usize, usize)> = Vec::new(); // (connector, other member)
                                                        // (when the later partner comes in, the step reference for it)
         let mut later: Vec<(usize, usize)> = Vec::new();
+        // The bought parts that are on a threaded unit before its own parts go on.
+        let bought: &[usize] = group
+            .and_then(|g| order.subassemblies.get(g)?.members.first())
+            .and_then(|base| order.threadings.get(base))
+            .map_or(&[], |th| &th.with);
         for e in graph.edges.iter().filter(|e| e.a == m || e.b == m) {
             let other = if e.a == m { e.b } else { e.a };
+            if bought.contains(&other) {
+                // (`attach` is no step: it only says where a bought part is.)
+                if design.connectors[e.connector].kind != ConnectorKind::Attach {
+                    now.push((e.connector, other));
+                }
+                continue;
+            }
             if group.is_some() && group_of.get(other).copied().flatten() != group {
                 continue;
             }
@@ -668,8 +680,9 @@ pub fn instructions(
             };
             if (carrier.is_some() || threading.is_some())
                 && graph.edges.iter().any(|e| {
-                    sub.members.contains(&e.a)
-                        && sub.members.contains(&e.b)
+                    let on = |k: usize| sub.members.contains(&k) || bought.contains(&k);
+                    on(e.a)
+                        && on(e.b)
                         && design.connectors[e.connector].kind == ConnectorKind::Glued
                 })
             {

@@ -355,7 +355,7 @@ fn what_is_fixed_to_a_carriage_is_in_the_way_though_it_is_never_mounted() {
 fn a_bought_part_of_a_unit_goes_along() {
     // Value: protects=environment geometry on a unit is swept with it, and ties what is fastened to it
     // to the unit; fails_when=a servo passes through an arch over the mouth, the horn glued to it is
-    // left behind, goes on through the servo, or the step says that nothing fastens it; why_new=as
+    // left behind, goes on through the servo, or no step says that it is glued to it; why_new=as
     // a bare carriage's; seam=none
     let servo = |arch: &str, body: &str| {
         let arch = roof(&format!(", move(box(6mm, 10mm, 7.4mm), 4mm, {arch})"));
@@ -401,7 +401,8 @@ fn a_bought_part_of_a_unit_goes_along() {
     assert!(
         text.contains(
             "start with `carriage`. The way in was checked with `servo` in place: put it there first"
-        ) && text.contains("Thread `carriage` and `horn` as one unit onto its guide")
+        ) && text.contains("Bond `horn` to `servo` with adhesive, moving down")
+            && text.contains("Allow the group's adhesive joints to cure. Thread `carriage` and `horn` as one unit onto its guide")
             && !text.contains("nothing fastens"),
         "{text}"
     );
