@@ -711,6 +711,33 @@ fn a_nut_of_a_group_goes_in_after_its_panel() {
     );
 }
 
+// Value: protects=a nut that no straight way brings behind its panel is turned on the way: here it
+// goes in on edge through a slot and is laid flat inside, and its step lists those poses and the
+// last leg; fails_when=the search for a path with turns leaves hardware out (NO-ORDER for a machine
+// somebody can build), or its step says only that the nut is put in its place; why_new=no design
+// had such a nut; seam=none; no_claim=how it is held there.
+#[test]
+fn a_nut_that_only_goes_in_on_edge_is_guided_through_its_poses() {
+    let (code, out, err) = hardware("nut_through_a_slot.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let steps = steps(&out);
+    assert_eq!(steps.len(), 3, "{steps:#?}");
+    let nut = steps[1];
+    assert!(
+        nut.starts_with("2. Put the nut `socket nut` in its place behind `block`"),
+        "{nut}"
+    );
+    let poses = [
+        "through these poses in order",
+        "-10.000000) mm at 90.000000° about (1.000000, 0.000000, 0.000000) → ",
+        "-10.000000) mm at seated orientation. From the last pose it goes up (+Z) into its place.",
+    ];
+    for part in poses {
+        assert!(nut.contains(part), "no `{part}`: {nut}");
+    }
+    assert!(steps[2].contains("Mount `socket`"), "{steps:#?}");
+}
+
 // Value: protects=a panel nut that slides along its panel is swept past the springs that stand:
 // here its corner would go through a coil, so it goes in before the coil does; fails_when=only a
 // way with a first leg counts as sideways, and the slide is taken for the way along the nut's

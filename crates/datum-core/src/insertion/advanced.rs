@@ -605,10 +605,11 @@ pub(super) fn hardware_path(
                 offset: lead.0.map(|d| d * lead.1),
                 ..Default::default()
             };
+            let on_a_thread = !geom.loose(h, present);
             let mark = backend.arena_mark();
             let found = [true, false]
                 .into_iter()
-                .find_map(|seed_only| search.find(backend, start, true, seed_only));
+                .find_map(|seed_only| search.find(backend, start, on_a_thread, seed_only));
             backend.arena_truncate(mark).ok()?;
             if let Some(path) = found {
                 return Some((h, lead, path));
