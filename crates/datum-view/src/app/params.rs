@@ -23,8 +23,8 @@ use super::{words, Action};
 const IDLE: f64 = 0.3;
 
 /// While the user drags, the next values are built as soon as the picture of the last ones is
-/// there, if the faster of the last two builds took no longer than this. (The faster one: a build
-/// that is slow for once changes nothing.)
+/// there, if the faster of the last two builds took no longer than this, and else when they hold
+/// still or let go. (The faster one: a build that is slow for once changes nothing.)
 const QUICK: f64 = 2.0;
 
 /// A build that runs longer than this is worth a word; before that it would only flicker.
@@ -90,7 +90,7 @@ impl ParamsPanel {
     /// The server sent the rows again.
     pub fn received(&mut self, params: Option<&Params>) {
         let Some(p) = params else {
-            return self.reset();
+            return self.forget();
         };
         self.heard = p.heard;
         let to_come = |e: &Edit| e.sent.is_none_or(|n| n > p.heard);
@@ -102,7 +102,7 @@ impl ParamsPanel {
         }
     }
 
-    /// A new connection, or no parameters any more: the server's state counts.
+    /// A new connection: the server's state counts, and both count the changes from the start.
     pub fn reset(&mut self) {
         *self = ParamsPanel {
             took: self.took,
@@ -113,7 +113,8 @@ impl ParamsPanel {
         };
     }
 
-    /// Another design comes: nothing of this one says anything about it.
+    /// Another design comes, or this one has no parameters any more: nothing said about the old
+    /// ones means anything to the next. The changes are counted on.
     pub fn forget(&mut self) {
         *self = Self {
             sent: self.sent,
@@ -221,14 +222,12 @@ impl ParamsPanel {
             None if done && behind => false,
             None => return None,
             Some(_) if done => false,
-            Some(_) if self.dragging() && self.quick() => {
-                if self.flight.is_some() {
-                    return None;
-                }
-                true
-            }
+            // One build at a time, and none is ended before its picture is there: that is also
+            // how it comes out that they are quick, when the first one of all was not.
+            Some(_) if self.dragging() && self.flight.is_some() => return None,
+            Some(_) if self.dragging() && self.quick() => true,
             Some(since) if now - since < IDLE => return None,
-            Some(_) => false,
+            Some(_) => self.dragging(),
         };
         let pins = self.pins(p);
         self.went_out(now, live);
@@ -730,7 +729,12 @@ fn source(ui: &mut Ui, r: &ParamRow, changed: bool, follows: bool) {
                 .on_hover_text(&at.excerpt);
         }
         if let Some(said) = said {
-            ui.label(small(said));
+            // A formula can be long; the rest stays in one piece.
+            let mode = match r.formula {
+                Some(_) => egui::TextWrapMode::Wrap,
+                None => egui::TextWrapMode::Extend,
+            };
+            ui.add(egui::Label::new(small(said)).wrap_mode(mode));
         }
     });
 }
@@ -880,6 +884,27 @@ mod tests {
         ] {
             assert_eq!(typed(text, unit), v, "{text}");
         }
+    }
+
+    // Value: protects=on one connection the changes are counted through, also over a design without
+    // parameters, as the server does it; fails_when=the count starts again with the next design, so
+    // that rows from before a change are taken for the answer to it; why_new=new numbers;
+    // seam=none; no_claim=a new connection (tests/parameters.rs)
+    #[test]
+    fn a_change_waits_for_its_own_answer_after_another_design_was_open() {
+        let mut p = crate::app::tests::parameters::params();
+        let mut panel = ParamsPanel::default();
+        panel.edit("width", Some("130mm".into()), 0.0);
+        assert!(panel.due(&p, 0.0, true).is_some());
+        p.heard = 1;
+        panel.received(Some(&p));
+        assert_eq!(panel.pin(&p.rows[0]), Some("120mm"));
+        panel.received(None);
+        panel.received(Some(&p));
+        panel.edit("width", Some("140mm".into()), 1.0);
+        assert!(panel.due(&p, 1.0, true).is_some());
+        panel.received(Some(&p));
+        assert_eq!(panel.pin(&p.rows[0]), Some("140mm"));
     }
 
     #[test]

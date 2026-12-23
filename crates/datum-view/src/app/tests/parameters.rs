@@ -401,12 +401,36 @@ fn a_build_that_is_slow_for_once_does_not_end_the_live_mode() {
     build(&mut rig, 20);
     step(&mut rig);
     assert_eq!(rig.server.get().pins().len(), 2, "slow by now");
-    // Holding still is as good as letting go, and this time it is quick.
+    // Holding still asks for a build all the same, and this time it is quick.
     frames(&mut rig, 3);
-    assert_eq!(rig.server.get().live(), [true, true, false]);
+    assert_eq!(rig.server.get().live(), [true; 3]);
     build(&mut rig, 0);
     step(&mut rig);
-    assert_eq!(rig.server.get().live(), [true, true, false, true]);
+    assert_eq!(rig.server.get().live(), [true; 4]);
+}
+
+// Value: protects=on a design whose first build was slow (nothing in the cache) the drag still
+// becomes live: a build asked for by holding still runs to its picture, however the finger moves
+// on; fails_when=every pause ends the build of the one before, so that no picture ever comes and
+// no quick build is ever noticed; why_new=seen in a real browser; seam=FakeServer; no_claim=time
+#[test]
+fn moving_on_after_a_pause_leaves_the_build_alone() {
+    let mut rig = rig_of(40.0);
+    let finger = Finger::down(&mut rig, 0.1);
+    frames(&mut rig, 3);
+    assert_eq!(rig.server.get().live(), [true]);
+    for x in [0.2, 0.3] {
+        finger.to(&mut rig, x);
+        frames(&mut rig, 3);
+    }
+    assert_eq!(rig.server.get().pins().len(), 1);
+    rig.server.get().tuning();
+    let mut p = rig.server.get().params.clone().unwrap();
+    p.rows[0].pin = Some("92mm".into());
+    rig.server.get().set_params(p);
+    rig.server.get().tuned();
+    frames(&mut rig, 2);
+    assert_eq!(rig.server.get().live(), [true, true]);
 }
 
 // Value: protects=a value that does not build is passed over while dragging: the next one is

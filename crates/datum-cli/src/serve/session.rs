@@ -292,7 +292,7 @@ pub(super) struct Session {
     design: Option<PathBuf>,
     /// There is one as soon as a design is open.
     panel: Option<Box<PanelState>>,
-    /// What its rows were read from; `None` when a build has failed since.
+    /// What its rows were read from; `None` when that is not the source any more.
     panel_from: Option<Arc<Sources>>,
     /// The messages up to this one are about an earlier panel.
     panel_after: u64,
@@ -654,6 +654,7 @@ impl Session {
         let replaced = self.stop_build();
         // This one has the newest pins.
         self.again = false;
+        self.finished_with.clear();
         self.status.generation += 1;
         let generation = self.status.generation;
         let panel = self.panel.as_ref().map(|p| p.job(&design));
@@ -789,7 +790,11 @@ impl Session {
         }
         self.running = None;
         let sources = Arc::new(ended.finished.sources);
-        self.panel_from = None;
+        // A pin that does not fit the source would fail again.
+        let fits = |reading: &Reading| reading.pins == self.built_with;
+        if !ended.reading.as_ref().is_some_and(fits) {
+            self.panel_from = None;
+        }
         self.finished_with = match (&ended.reading, &self.panel) {
             (Some(reading), _) => reading.changes(),
             (None, Some(panel)) => panel.changes(&self.built_with),

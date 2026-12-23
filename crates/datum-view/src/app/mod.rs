@@ -1245,7 +1245,7 @@ impl ViewerApp {
                     alone: self.alone,
                     ended,
                     building: (trigger == Some(Trigger::Params)).then_some(self.build_since),
-                    failed: held > 0 && build.is_some_and(|b| b.stale()),
+                    failed: held > 0 && self.tuned && build.is_some_and(|b| b.stale()),
                     asked: asked(&self.outbox, &self.messages, self.agent, self.link.online()),
                     now: self.now,
                 };
