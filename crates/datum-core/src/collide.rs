@@ -3552,6 +3552,127 @@ mod tests {
         }
     }
 
+    // Value: protects=what proves_overlap proves is there, measured exactly on solids whose edges lie on each other's faces almost everywhere (hollow ones, several pieces, one inside the other); fails_when=any rule that makes an overlap PROVEN counts more than the bodies share: a cavity, a part that only dips in, a ball that leaves one of them; why_new=two reviews each found one such rule by thinking of the shape; seam=none; no_claim=curved bodies and their deviation
+    #[test]
+    fn no_overlap_of_cube_solids_is_proven_that_is_not_there() {
+        use rayon::prelude::*;
+        let proven: usize = (1..=16_u64).into_par_iter().map(cube_solids).sum();
+        assert!(proven > 100, "{proven} proven to two fifths");
+    }
+
+    /// 125 pairs of solids drawn from `seed`: how many overlaps are proven to two fifths.
+    fn cube_solids(seed: u64) -> usize {
+        const N: usize = 4;
+        type Cubes = [[[bool; N]; N]; N];
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut random = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        // The faces between a cube that is there and one that is not, two triangles each.
+        let mesh = |cubes: &Cubes| {
+            let there = |c: [i32; 3]| {
+                let at = c.map(|x| usize::try_from(x).ok().filter(|&x| x < N));
+                matches!(at, [Some(x), Some(y), Some(z)] if cubes[x][y][z])
+            };
+            let (mut pos, mut tris): (Vec<V>, Vec<[u32; 3]>) = (Vec::new(), Vec::new());
+            for n in 0..(N * N * N) as i32 {
+                let n3 = N as i32;
+                let c = [n % n3, n / n3 % n3, n / n3 / n3];
+                for (axis, up) in (0..3).flat_map(|axis| [(axis, 0), (axis, 1)]) {
+                    let mut beside = c;
+                    beside[axis] += 2 * up - 1;
+                    if !there(c) || there(beside) {
+                        continue;
+                    }
+                    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                    let first = pos.len() as u32;
+                    for (du, dv) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                        let mut p = c;
+                        p[axis] += up;
+                        p[u] += du;
+                        p[v] += dv;
+                        pos.push(p.map(f64::from));
+                    }
+                    let [a, b, c, d] = [0, 1, 2, 3].map(|k| first + k);
+                    if up == 1 {
+                        tris.extend([[a, b, c], [a, c, d]]);
+                    } else {
+                        tris.extend([[a, c, b], [a, d, c]]);
+                    }
+                }
+            }
+            CollisionMesh::new(&pos, &tris, 0.0).map(inst)
+        };
+        let mut proven = 0;
+        for _ in 0..125 {
+            // A box of cubes, half of them whole; from the others some are taken out, mostly from
+            // the inside.
+            let mut solid = || {
+                let whole = random(2) == 0;
+                let lo = [0, 1, 2].map(|_| if whole { 0 } else { random(2) as usize });
+                let hi = [0, 1, 2].map(|k| match whole {
+                    true => N,
+                    false => lo[k] + 1 + random((N - lo[k]) as u64) as usize,
+                });
+                let holes = random(2) * random(8);
+                let mut cubes = [[[false; N]; N]; N];
+                for (x, y, z) in (lo[0]..hi[0]).flat_map(|x| {
+                    (lo[1]..hi[1]).flat_map(move |y| (lo[2]..hi[2]).map(move |z| (x, y, z)))
+                }) {
+                    let inner = [x, y, z].iter().all(|&c| c == 1 || c == 2);
+                    cubes[x][y][z] = random(8) >= holes / if inner { 1 } else { 4 };
+                }
+                cubes
+            };
+            let (a, b) = (solid(), solid());
+            let (Some(ma), Some(mb)) = (mesh(&a), mesh(&b)) else {
+                continue; // (cubes that meet in an edge alone: no solid's surface)
+            };
+            // b moved by thirds of a cube and made smaller or not: 1/3 fits into a cavity.
+            let scale = [1.0, 1.0 / 3.0][random(2) as usize];
+            let by = [0, 1, 2].map(|_| (random(13) as f64 - 3.0) / 3.0);
+            let small: Vec<V> = mb.mesh.verts.iter().map(|p| p.map(|c| c * scale)).collect();
+            let Some(mb) = CollisionMesh::new(&small, &mb.mesh.tris, 0.0) else {
+                continue;
+            };
+            let mb = inst(mb).moved(&Transform {
+                trans: by,
+                ..Transform::IDENTITY
+            });
+            let cells = |cubes: &Cubes| -> Vec<V> {
+                (0..N * N * N)
+                    .map(|n| [n % N, n / N % N, n / N / N])
+                    .filter(|&[x, y, z]| cubes[x][y][z])
+                    .map(|c| c.map(|x| x as f64))
+                    .collect()
+            };
+            let shared: f64 = cells(&a)
+                .iter()
+                .flat_map(|p| cells(&b).into_iter().map(move |q| (*p, q)))
+                .map(|(p, q)| {
+                    (0..3)
+                        .map(|k| {
+                            let lo = q[k] * scale + by[k];
+                            ((p[k] + 1.0).min(lo + scale) - p[k].max(lo)).max(0.0)
+                        })
+                        .product::<f64>()
+                })
+                .sum();
+            for (x, y) in [(&ma, &mb), (&mb, &ma)] {
+                let all = (1.000_001 * shared).max(1.0e-3);
+                assert!(
+                    !proves_overlap(x, y, all),
+                    "more than {shared}: {a:?} {b:?} {scale} {by:?}"
+                );
+                proven += usize::from(shared > 0.0 && proves_overlap(x, y, 0.4 * shared));
+            }
+        }
+        proven
+    }
+
     // Value: protects=a mesh proves a body clear of a swept envelope only when the REAL body keeps the margin from it; fails_when=clear_of_region forgets the mesh's deviation or the margin, ignores the mesh's pose, reads a region wholly inside the solid as clear (no surface near it), or an undefined distance as far; why_new=clear_of_region is new; seam=none; no_claim=the lower bounds of the envelopes themselves (joint.rs)
     #[test]
     fn a_body_is_clear_of_a_region_only_beyond_the_margin_and_its_deviation() {
