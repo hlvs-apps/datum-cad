@@ -639,6 +639,33 @@ fn a_part_does_not_slide_through_a_bolt_that_is_in() {
     );
 }
 
+// Value: protects=a gland in the lid of a closed box is mounted the way it is done by hand: into
+// the lid with its nut on the bench, then the lid goes on and is bolted down; fails_when=the
+// search turns the gland out first and finds the nut shut in the box, so that nothing holds or
+// frees the lid (NO-ORDER for a box anybody can close); why_new=it did; seam=none; no_claim=a
+// nut that has to wait shut in for its part.
+#[test]
+fn a_gland_goes_into_the_lid_with_its_nut_before_the_lid_goes_on() {
+    let (code, out, err) = hardware("gland_in_a_lid.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let steps = steps(&out);
+    let at = |what: &str| {
+        steps
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    let sequence = [
+        "Pre-assemble `lid`, `gland` on their own",
+        "Turn the nut `gland nut` onto `gland`",
+        "Guide the pre-assembled group",
+        "Put in 4 x ISO 4762 M3x10 and tighten",
+    ];
+    for pair in sequence.windows(2) {
+        assert!(at(pair[0]) < at(pair[1]), "{pair:?}: {out}");
+    }
+}
+
 // Value: protects=a panel nut that slides along its panel is swept past the springs that stand:
 // here its corner would go through a coil, so it goes in before the coil does; fails_when=only a
 // way with a first leg counts as sideways, and the slide is taken for the way along the nut's

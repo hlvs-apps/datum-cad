@@ -1627,6 +1627,7 @@ fn solve_order_located_on(
         // The first clear LEAF in member order, else the first clear member — each with the
         // hardware that holds it out first.
         let t_pick = std::time::Instant::now();
+        let mut stranding: Vec<usize> = Vec::new();
         let mut tried = 0usize;
         let (pick, mut any_indeterminate) = pick_candidate(
             &remaining,
@@ -1638,7 +1639,11 @@ fn solve_order_located_on(
             |m| {
                 tried += 1;
                 let t_c = std::time::Instant::now();
-                let st = judge.leave(&geom, backend, m, &state.present).status;
+                let leave = judge.leave(&geom, backend, m, &state.present);
+                if leave.strands {
+                    stranding.push(m);
+                }
+                let st = leave.status;
                 if t_c.elapsed().as_secs_f64() > 2.0 {
                     crate::ride_assembly::note(&format!("    candidate #{m} ({:?})", st), t_c);
                 }
@@ -1654,11 +1659,9 @@ fn solve_order_located_on(
             t_pick,
         );
         if let Some(m) = pick {
-            take_off_hardware(&geom, &mut judge, backend, &mut state, m, maneuvers.len());
-            let way = judge.first_clear(&geom, backend, m, &state.present);
-            chosen[m] = way.map(|k| geom.cands[m][k].axis);
-            chosen_pre[m] = way.and_then(|k| geom.cands[m][k].pre);
-            state.take(m, way);
+            let way = take_out(&geom, &mut judge, backend, &mut state, m, maneuvers.len());
+            chosen[m] = way.map(|c| c.axis);
+            chosen_pre[m] = way.and_then(|c| c.pre);
             continue;
         }
         // Hardware is all that keeps something in: it comes out before (goes in after).
@@ -1879,6 +1882,14 @@ fn solve_order_located_on(
         if freed {
             continue;
         }
+        // A part turned out of its nut although that cannot follow yet: what the part keeps in
+        // may open the nut's way.
+        if let Some(&m) = stranding.iter().min() {
+            let way = take_out(&geom, &mut judge, backend, &mut state, m, maneuvers.len());
+            chosen[m] = way.map(|c| c.axis);
+            chosen_pre[m] = way.and_then(|c| c.pre);
+            continue;
+        }
         if let Some((h, lead, path)) = advanced::hardware_path(&geom, backend, &state.present) {
             state.take_hardware_along(&geom, h, lead, path, maneuvers.len());
             continue;
@@ -1983,6 +1994,21 @@ fn solve_order_located_on(
             ..Default::default()
         };
     }
+}
+
+/// Take member `m` out, the hardware it waits for first: its way.
+fn take_out(
+    geom: &LocatedGeom<'_>,
+    judge: &mut Judge,
+    backend: &mut impl GeometryBackend,
+    state: &mut Dismantling<'_>,
+    m: usize,
+    displaced: usize,
+) -> Option<Candidate> {
+    take_off_hardware(geom, judge, backend, state, m, displaced);
+    let way = judge.first_clear(geom, backend, m, &state.present);
+    state.take(m, way);
+    way.map(|k| geom.cands[m][k])
 }
 
 /// Take out the hardware member `m` waits for ([`Judge::leave`]).
