@@ -929,7 +929,8 @@ pub const SCRATCH_MARK: &str = "@datum-scratch@";
 /// point's position, every circle's radius and every free move's transform of `S` is set in
 /// `T` — Fusion carries every face along, as for a parameter change, so a joint made outside
 /// on a raw face keeps it. Anything else differs: `datum: not editable: …` (the runner
-/// rebuilds the document).
+/// rebuilds the document). So do other letters: a letter has no dimensions, and its curves do not
+/// keep their form while their points are moved one by one.
 ///
 /// A frozen body has no values to set: its exact geometry must be the new build's already, by the
 /// stamp on its base feature (`brep::frozen_stamp`). In a document of an older export without
@@ -1028,10 +1029,12 @@ function datumEdit(T: any, S: any): any {
   const bad = (why: string) => { throw new Error('datum: not editable: ' + why); };
   const a = datumTimeline(T), b = datumTimeline(S), n = a.length;
   if (n !== b.length) bad('the timeline has ' + n + ' items, the new build ' + b.length);
+  const letters = (s: any) => { const v = s.attributes.itemByName('datum', 'letters'); return v ? v.value : ''; };
   const SK = adsk.fusion.Sketch.classType(), MV = adsk.fusion.MoveFeature.classType(), BF = adsk.fusion.BaseFeature.classType();
   for (let i = 0; i < n; i++) {
     const x = a[i], y = b[i];
     if (!x || !y || x.objectType !== y.objectType) bad('timeline item ' + i + ' is of another kind');
+    if (x.objectType === SK && letters(x) !== letters(y)) bad('the letters of sketch ' + y.name + ' changed');
     if (x.objectType === SK && datumSketchSig(x) !== datumSketchSig(y)) bad('sketch ' + y.name + ' has other curves');
     if (x.objectType === SK && x.name !== y.name) x.name = y.name;
     let nx = -1, ny = -1;

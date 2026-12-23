@@ -419,8 +419,9 @@ function polyIn(f: Frame, uv: number[]) {
 }
 // The letters of a text, drawn AT their places like `polyAt`: `rows` = [shape, u, v, u, v, …], a
 // shape its areas, an area its loops (boundary, then holes), a loop its vertices [u, v], or
-// [u, v, tu, tv] where an arc through (tu, tv) leaves. Returns how many loops each area drawn has.
-function letters(f: Frame, rows: any[][]): number[] {
+// [u, v, tu, tv] where an arc through (tu, tv) leaves. `stamp`, the hash of all that, tells an edit
+// in place that they are the ones it has (FUSION.md §14.3). Returns how many loops each area has.
+function letters(f: Frame, rows: any[][], stamp: string): number[] {
   const loops: number[] = [];
   f.sk.isComputeDeferred = true;
   try {
@@ -429,6 +430,7 @@ function letters(f: Frame, rows: any[][]): number[] {
       loops.push(area.length);
     }
   } finally { f.sk.isComputeDeferred = false; }
+  f.sk.attributes.add('datum', 'letters', stamp);
   return loops;
 }
 // One loop of a letter moved by (u, v): every curve from the last one's end point. A sketch point of

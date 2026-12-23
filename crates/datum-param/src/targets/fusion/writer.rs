@@ -732,8 +732,9 @@ impl<'m> Writer<'m> {
         self.line(&l);
         if let Some(text) = &s.letters {
             // (no parameter moves letters in their plane: `fold::drawable`)
-            let rows = super::letters::rows(text, (off[0].c, off[1].c), &mut self.letter_shapes);
-            self.line(&format!("const n{ci}_{fi} = letters({fv}, {rows});"));
+            let by = (off[0].c, off[1].c);
+            let drawn = super::letters::arguments(text, by, &mut self.letter_shapes);
+            self.line(&format!("const n{ci}_{fi} = letters({fv}, {drawn});"));
         }
         for (k, c) in s.curves.iter().enumerate() {
             let cs = format!("{site}.curves[{k}]");

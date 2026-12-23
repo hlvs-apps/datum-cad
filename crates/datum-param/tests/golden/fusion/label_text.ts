@@ -197,8 +197,9 @@ function rectIn(f: Frame, ls: any, u0: number, v0: number, w: number, h: number,
 }
 // The letters of a text, drawn AT their places like `polyAt`: `rows` = [shape, u, v, u, v, …], a
 // shape its areas, an area its loops (boundary, then holes), a loop its vertices [u, v], or
-// [u, v, tu, tv] where an arc through (tu, tv) leaves. Returns how many loops each area drawn has.
-function letters(f: Frame, rows: any[][]): number[] {
+// [u, v, tu, tv] where an arc through (tu, tv) leaves. `stamp`, the hash of all that, tells an edit
+// in place that they are the ones it has (FUSION.md §14.3). Returns how many loops each area has.
+function letters(f: Frame, rows: any[][], stamp: string): number[] {
   const loops: number[] = [];
   f.sk.isComputeDeferred = true;
   try {
@@ -207,6 +208,7 @@ function letters(f: Frame, rows: any[][]): number[] {
       loops.push(area.length);
     }
   } finally { f.sk.isComputeDeferred = false; }
+  f.sk.attributes.add('datum', 'letters', stamp);
   return loops;
 }
 // One loop of a letter moved by (u, v): every curve from the last one's end point. A sketch point of
@@ -423,7 +425,7 @@ function run() {
   b0_0 = named(bodiesOf(f0_1), 'label_text');
   // text sketch: sketch
   const s0_2 = frame(root, root.xYConstructionPlane, 'text sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
-  const n0_2 = letters(s0_2, [[G_d4a12b81ee6da050a, 6.889285714, 7.5, 19.332142857, 7.5], [G_daa2a1039b03f0132, 11.503571429, 7.5, 15.417857143, 7.5], [G_de729446e35e23f72, 25.196428571, 7.5], [G_dad21cfcf39c1bd33, 29.310714286, 7.5]]);
+  const n0_2 = letters(s0_2, [[G_d4a12b81ee6da050a, 6.889285714, 7.5, 19.332142857, 7.5], [G_daa2a1039b03f0132, 11.503571429, 7.5, 15.417857143, 7.5], [G_de729446e35e23f72, 25.196428571, 7.5], [G_dad21cfcf39c1bd33, 29.310714286, 7.5]], 'd0642fae6e68fa749');
   // text: extrude
   const f0_3 = extrude(root, s0_2, areasOf(s0_2, n0_2), '{depth}', true, 0, null, '{t} - {depth}');
   b0_1 = named(bodiesOf(f0_3), 'text');

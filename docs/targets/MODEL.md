@@ -90,6 +90,10 @@ it follows: [`FUSION.md`](FUSION.md).
   no ellipse. An `Extrude` takes all areas in one feature (`New`: the slot then holds one body
   per area); every other feature takes a sketch of one area. `validate` refuses areas that touch
   or overlap at the defaults, `evaluate` at its point (`datum_core::areas::check_areas`).
+- **Letters**: a profile sketch may hold the letters of a text instead of curves
+  (`Sketch::letters`, a `datum_core::text::TextProfile`): every distinct shape once and where it
+  stands, lines and arcs, in numbers no parameter moves. Every area of every letter is one of the
+  sketch's; only an `Extrude` takes it. A target needs each shape once.
 - **Features** (`FeatureKind`), in timeline order:
 
 | Feature | Neutral meaning |
@@ -420,13 +424,13 @@ the same document, and datum was built at the same values (`datum configure --he
 | `label_8`: `8`, one area with two holes, engraved | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 3 profiles |
 | `label_ae`: `Ä`, three areas and one hole, raised | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 4 profiles |
 | `label_at`: areas nested like an `@`, raised | 0 / 0 | 0 / 0 (t 4, depth 1, ring 17) | 5 profiles, 3 of them filled |
+| `label_text`: `OTTO Ä8` in the technical lettering, engraved | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 6 letters of 4 shapes, 8 areas |
 
-The four label cases (cloud engine `Latest`, 2026-12-23) were checked in the script by the datum
+The label cases (cloud engine `Latest`, 2026-12-23) were checked in the script by the datum
 check (FUSION.md §12) against datum's build of the source, and again after the changed
 parameters: volume and area agree to 5e-11 mm³ and 1.2e-11 mm², where a surface 1e-4 mm off allows
 about 0.2 mm³ and 0.05 mm². `cargo test -p datum-occt --test param_replay -- --ignored` writes these
-scripts and datum's numbers into `$DATUM_FUSION_OUT`. The four ran in one call, each in a
-document of its own.
+scripts and datum's numbers into `$DATUM_FUSION_OUT`.
 
 **`datum export --target fusion` (the lowered examples, third session, engine `Latest`).** The
 CLI's own `<design>.fusion.ts` (comment lines stripped when sent), then `MCP.IO` STEP into a new
@@ -504,6 +508,7 @@ features is one frozen body.
 | `revolve(w, h, a)` | rectangle (0, 0, w, h) on XZ, `Revolve` about Z | parametric |
 | `revolve(profile, a, off)` | the profile on XZ at u = x + off (turned half a turn when it lies on the −X side, like the kernel), `Revolve` about Z | parametric |
 | `extrude` | profile on XY, `Extrude` +height | parametric |
+| `extrude(text_profile(…), h)` | the letters on XY in one or more sketches (`Sketch::letters`; at most 10 000 characters of numbers each, all letters of one shape in one sketch), an `Extrude` +height per sketch | height and every `move` parametric, the letters as they are at export (`W0910` names what they depend on); letters of a font file (Bézier curves) and letters that touch → frozen |
 | `loft` | section k on XY offset by `height · k / (n − 1)`, `Loft` | parametric; the loft surface is the target's (below); polygon sections whose vertices lie at different fractions of their outlines → frozen (`loft_skin_differs`: Fusion lofts by arc length, datum vertex to vertex, FUSION.md §13.1) |
 | `sweep(profile, arc_path(r, a))` | profile on XY + the exact arc (0, 0) → (r(1 − cos a/2), r sin a/2) → (r(1 − cos a), r sin a) on XZ, `Sweep` | parametric |
 | `sweep` along a helix — a printed thread's groove | sweep along the helix (fixed NURBS pieces) with a guide rail (FUSION.md §1) | the helix fixed at export |
@@ -539,6 +544,7 @@ Profiles (closed sketch curves):
 | `offset_profile` of a polygon / rect / regular, or of a fillet of one | `Outline`: the MITRED offset polygon rounded with `r ± d` per corner (`|d|` where the moved edges part, none where a round is consumed) — exactly the kernel's `GeomAbs_Arc` offset; an edge that vanishes → frozen |
 | `offset_profile` of a circle / rounded rect | the concentric circle / the grown rounded rectangle |
 | an offset of a builder outline / of an offset | frozen |
+| `text_profile` | `Sketch::letters` (§2), in an `extrude` only |
 
 Not added to the model: an offset curve, a profile fillet and a regular polygon were
 planned as model curves (FUSION.md §4.2 has the recipes). They are not needed: every one is

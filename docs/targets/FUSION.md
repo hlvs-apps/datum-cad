@@ -1351,7 +1351,10 @@ structure, a check that fails, an error) closes the document unsaved and goes on
 A FROZEN body has no values to set, so before anything is set its exact geometry must be the new
 build's already: the `frozen` stamp (§14.1) of each base feature equal in both timelines, else
 `datum: not editable: frozen body … changed`. An unchanged one does not stop the edit of another
-feature.
+feature. Nor have the letters of a text (§4.3): the sketch that holds them is stamped with their
+hash (`datum` / `letters`), and other letters, or the same ones elsewhere, are
+`datum: not editable: the letters of sketch … changed`. The part is then rebuilt from the group that
+draws them on (2.).
 
 A document saved by datum v0.36.0.0 or older has no such stamp, and its frozen bodies may be old
 ones although the document is stamped current (the edit compared their volume and area only). Its
