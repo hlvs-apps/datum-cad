@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use super::mounting::{self, Assembled};
 use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
-use super::tree::{add_boxes, joined, Tree};
+use super::tree::{add_boxes, Tree};
 use super::ways::{self, Placed, PlacedFastener, PlacedNut, PlacedSpring};
 use crate::serve::sources::{name, Folder, Source, Sources};
 
@@ -793,7 +793,7 @@ impl Assembling {
             };
             self.own_boxes
                 .entry(at)
-                .and_modify(|b| *b = joined(*b, bbox))
+                .and_modify(|b| *b = b.joined(bbox))
                 .or_insert(bbox);
             self.scene.faces.push(Face {
                 node: at,

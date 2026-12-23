@@ -106,8 +106,8 @@ impl Mountings {
 }
 
 impl Mounting {
-    /// `count`: the nodes of its scene. Every body comes exactly once, and after the last step it
-    /// is where the scene has it.
+    /// `count`: the nodes of its scene. Every body comes exactly once, goes on from where it was
+    /// left, and after the last step it is where the scene has it.
     pub fn check(&self, count: usize) -> Checked {
         need((self.assembly as usize) < count, "an assembly's node")?;
         let bodies = bodies(&self.ways, count)?;
@@ -133,17 +133,26 @@ impl Mounting {
         need(known, "where a body is mounted")?;
 
         let mut there = BTreeSet::new();
+        // Where the last track of each body has left it.
+        let mut left: BTreeMap<u32, Pose> = BTreeMap::new();
         for step in &self.steps {
             for b in &step.brings {
                 need(bodies.contains(b), "a body of a step")?;
                 need(there.insert(*b), "a body that comes twice")?;
             }
+            let comes: BTreeSet<u32> = step.brings.iter().copied().collect();
             let mut moving = BTreeSet::new();
             for track in &step.tracks {
                 track.check()?;
                 for n in &track.nodes {
                     need(there.contains(n), "a body that moves before it comes")?;
                     need(moving.insert(*n), "a body with two ways at once")?;
+                    // One that was there cannot begin somewhere else. Its home is the same for
+                    // both, so that makes no difference.
+                    let was = left.insert(*n, track.at(1.0)).unwrap_or(Pose::STILL);
+                    let jump = was.inverse().then(&track.at(0.0));
+                    let goes_on = comes.contains(n) || jump.is_near(END_MM, UNIT);
+                    need(goes_on, "the place a body goes on from")?;
                 }
             }
         }

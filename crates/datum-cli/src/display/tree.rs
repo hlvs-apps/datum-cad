@@ -312,21 +312,13 @@ impl<'a> Tree<'a> {
 pub(crate) fn add_boxes(nodes: &mut [Node], own: &BTreeMap<u32, BBox>) {
     for i in (0..nodes.len()).rev() {
         if let Some(&b) = own.get(&(i as u32)) {
-            nodes[i].bbox = Some(nodes[i].bbox.map_or(b, |a| joined(a, b)));
+            nodes[i].bbox = Some(nodes[i].bbox.map_or(b, |a| a.joined(b)));
         }
         // Parents come first, so by now `i` has the boxes of everything below it.
         if let (Some(b), Some(p)) = (nodes[i].bbox, nodes[i].parent) {
             let above = &mut nodes[p as usize].bbox;
-            *above = Some(above.map_or(b, |a| joined(a, b)));
+            *above = Some(above.map_or(b, |a| a.joined(b)));
         }
-    }
-}
-
-/// The smallest box around both.
-pub(crate) fn joined(a: BBox, b: BBox) -> BBox {
-    BBox {
-        min: std::array::from_fn(|i| a.min[i].min(b.min[i])),
-        max: std::array::from_fn(|i| a.max[i].max(b.max[i])),
     }
 }
 

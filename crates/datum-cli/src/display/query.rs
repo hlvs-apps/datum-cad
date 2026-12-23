@@ -16,7 +16,6 @@ use datum_view_proto::{
 use super::build::{Body, Built};
 use super::math::{cross, dot, norm, sub};
 use super::protocol::{Missing, SavedBody, BODIES_FILE, MISSING_FILE, SCENE_FILE};
-use super::tree::joined;
 use crate::inspect::MAX_COORDINATE_MM;
 
 /// Two directions closer than this (rad) are parallel. Placements are products of rotation
@@ -709,7 +708,7 @@ impl Exact {
         self.scene.faces[faces.start as usize..faces.end as usize]
             .iter()
             .map(|f| f.bbox)
-            .reduce(joined)
+            .reduce(BBox::joined)
     }
 
     fn check_node(&self, node: u32) -> GeometryResult<()> {

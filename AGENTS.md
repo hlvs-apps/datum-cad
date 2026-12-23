@@ -271,8 +271,8 @@ what is left out, and `first = 9` gets the next.
 `layout(explode = 0.6)` pulls the parts of an assembly apart, each along the way it goes in; with
 `explode_by = "groups"` the groups the source makes come apart first and then open.
 `layout(step = 3)` shows step 3 of the mounting and tells you its text and how many there are. The
-first `step` after a build waits for the search for the mounting order, which can take minutes;
-`show` never searches, and `explode` does not wait: it starts along the connectors and takes over
+first `step` after a build waits for the search for the mounting order, which can take minutes. A
+client that gives up waiting does not stop it: call `layout` again later. `show` never searches, and `explode` does not wait: it starts along the connectors and takes over
 the proven ways when they are known. When there is no order the answer names the stuck parts, and
 only `explode` works. A message from such a view says so: which step and its text, or how far
 exploded and whether the ways are proven. Its positions are those of the assembled design, not

@@ -649,7 +649,7 @@ impl ViewerApp {
             self.measure.board.home();
             self.section.forget();
             self.clear_stage();
-            self.stage.search.renew();
+            self.stage.forget();
             self.scene = None;
             self.look.hidden.clear();
             self.look.highlight.clear();
@@ -1542,6 +1542,7 @@ impl ViewerApp {
         let around = mounting::cards::Around {
             scene: &scene,
             online: self.link.online(),
+            alone: self.alone,
             now: self.now,
         };
         match self.stage.tool {
