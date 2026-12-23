@@ -7,7 +7,7 @@
 
 use super::camera::{Ray, View};
 use super::math::*;
-use super::model::{Model, Shown};
+use super::model::{Apart, Model, Shown};
 use super::section::Section;
 use super::{Hit, Snap};
 
@@ -48,7 +48,10 @@ impl Picker<'_> {
         let snapped = self.snap(&ray);
         let cut = surface.is_some_and(|s| s.cut);
         let (face, point) = match (&surface, &snapped) {
-            (Some(s), _) => (s.face, ray.at(s.t)),
+            (Some(s), _) => {
+                let body = self.model.face_slot.get(s.face as usize);
+                (s.face, self.shown.home(body, ray.at(s.t)))
+            }
             // Just beside the silhouette: the edge still counts.
             (None, Some(s)) => {
                 let edge = self.model.scene.edges.get(s.edge as usize)?;
@@ -112,12 +115,52 @@ impl Picker<'_> {
     /// The first visible triangle before `reach`. Of faces in the same place the one
     /// turned to the viewer wins, then the lower index, so the answer never flickers.
     fn first_face(&self, ray: &Ray, mut reach: f64) -> Option<Surface> {
+        let mut best = None;
+        match &self.shown.apart {
+            None => self.first_of(ray, None, &mut reach, &mut best),
+            Some(apart) => {
+                for (from, body, ray) in self.bodies_on(apart, ray) {
+                    if from <= reach {
+                        self.first_of(&ray, Some(body), &mut reach, &mut best);
+                    }
+                }
+            }
+        }
+        best.map(|(t, _, face, triangle)| Surface {
+            t,
+            face,
+            triangle,
+            cut: false,
+        })
+    }
+
+    /// The bodies whose boxes the ray meets, nearest first: from where on, which, and the ray as
+    /// seen from the body in its place. On both the same `t` is the same point.
+    fn bodies_on<'a>(
+        &'a self,
+        apart: &'a Apart,
+        ray: &'a Ray,
+    ) -> impl Iterator<Item = (f64, u32, Ray)> + 'a {
+        let met = apart.along(ray, |_| 0.0).into_iter();
+        met.filter(|(_, body)| self.is_shown(*body))
+            .map(|(from, body)| {
+                let pose = apart.bodies[body as usize].pose;
+                (from, body, pose.map_or(*ray, |(_, back)| ray.moved(&back)))
+            })
+    }
+
+    fn is_shown(&self, body: u32) -> bool {
+        self.shown.nodes[self.model.bodies[body as usize] as usize]
+    }
+
+    /// Look for a nearer triangle than `best`, of one body or of all of them.
+    fn first_of(&self, ray: &Ray, body: Option<u32>, reach: &mut f64, best: &mut Option<Nearest>) {
         let same = self.model.size() * 1e-7;
         let shear = Shear::new(ray.dir);
-        let mut best: Option<(f64, bool, u32, u32)> = None;
-        self.model.triangle_bvh.cast(ray, &mut reach, |i, reach| {
+        self.model.triangle_bvh.cast(ray, reach, |i, reach| {
             let face = self.model.triangle_face[i as usize];
-            if !self.shown.faces[face as usize] {
+            let other = body.is_some_and(|b| self.model.face_slot[face as usize] != b);
+            if other || !self.shown.faces[face as usize] {
                 return;
             }
             let c = self.model.corners(i);
@@ -134,7 +177,7 @@ impl Picker<'_> {
                 }
             }
             let away = dot(normal, ray.dir) > 0.0;
-            let better = best.is_none_or(|(bt, baway, bface, _)| {
+            let better = best.is_none_or(|(bt, baway, bface, _): Nearest| {
                 if (t - bt).abs() > same {
                     t < bt
                 } else {
@@ -142,30 +185,59 @@ impl Picker<'_> {
                 }
             });
             if better {
-                best = Some((t, away, face, i));
+                *best = Some((t, away, face, i));
                 *reach = reach.min(t + same);
             }
         });
-        best.map(|(t, _, face, triangle)| Surface {
-            t,
-            face,
-            triangle,
-            cut: false,
-        })
+    }
+
+    /// How far (mm) around the ray a corner in the box would still be caught.
+    fn radius(&self, view: &View, b: &Aabb) -> f64 {
+        // The far end of the box, where a point covers the most mm.
+        let far = along(b.center(), view.back, -length(b.half()));
+        CORNER_REACH * view.mm_per_point(far, self.size)
     }
 
     fn snap(&self, ray: &Ray) -> Option<Snapped> {
-        let reach = CORNER_REACH;
         let mut found: Vec<Candidate> = Vec::new();
-        let per_point = |p: Vec3| self.view.mm_per_point(p, self.size);
-        let radius = |b: &Aabb| {
-            // The far end of the box, where a point covers the most mm.
-            let far = along(b.center(), self.view.back, -length(b.half()));
-            reach * per_point(far)
-        };
+        match &self.shown.apart {
+            None => self.catch(ray, self.view, None, &mut found),
+            Some(apart) => {
+                let near = apart.along(ray, |b| self.radius(self.view, b)).into_iter();
+                for (_, body) in near.filter(|(_, body)| self.is_shown(*body)) {
+                    let Some((pose, back)) = apart.bodies[body as usize].pose else {
+                        self.catch(ray, self.view, Some(body), &mut found);
+                        continue;
+                    };
+                    let from = found.len();
+                    let view = self.view.moved(&back);
+                    self.catch(&ray.moved(&back), &view, Some(body), &mut found);
+                    (found[from..].iter_mut()).for_each(|c| c.seen = pose.point(c.seen));
+                }
+            }
+        }
+        // Corners first, then what is nearest to the pointer, then to the viewer.
+        found.sort_by(|x, y| {
+            (y.snapped.corner)
+                .cmp(&x.snapped.corner)
+                .then(x.points.total_cmp(&y.points))
+                .then(x.t.total_cmp(&y.t))
+                .then(x.snapped.edge.cmp(&y.snapped.edge))
+        });
+        found
+            .iter()
+            .find(|c| self.in_sight(c.seen, 0.0))
+            .map(|c| c.snapped)
+    }
+
+    /// Everything on the edges that is near the ray, of one body or of all of them. `ray` and
+    /// `view` as seen from where it is in the design.
+    fn catch(&self, ray: &Ray, view: &View, body: Option<u32>, found: &mut Vec<Candidate>) {
+        let per_point = |p: Vec3| view.mm_per_point(p, self.size);
         let mut look = |i: u32| {
             let piece = &self.model.pieces[i as usize];
-            if !self.shown.edges[piece.edge as usize] {
+            let other = body.is_some_and(|b| self.model.edge_slot[piece.edge as usize] != b);
+            if other || !self.shown.edges[piece.edge as usize] {
                 return;
             }
             let (mut a, mut b) = (wide(piece.a), wide(piece.b));
@@ -199,6 +271,7 @@ impl Picker<'_> {
                             edge: piece.edge,
                             corner: is_corner,
                         },
+                        seen: p,
                         points,
                         t,
                     });
@@ -214,20 +287,8 @@ impl Picker<'_> {
             consider(nearest_on(a, b, ray), reach, false);
         };
         for bvh in &self.model.piece_bvhs {
-            bvh.around(ray, radius, &mut look);
+            bvh.around(ray, |b| self.radius(view, b), &mut look);
         }
-        // Corners first, then what is nearest to the pointer, then to the viewer.
-        found.sort_by(|x, y| {
-            (y.snapped.corner)
-                .cmp(&x.snapped.corner)
-                .then(x.points.total_cmp(&y.points))
-                .then(x.t.total_cmp(&y.t))
-                .then(x.snapped.edge.cmp(&y.snapped.edge))
-        });
-        found
-            .iter()
-            .find(|c| self.in_sight(c.snapped.point, 0.0))
-            .map(|c| c.snapped)
     }
 
     /// Whether nothing is drawn in front of a point of an edge. `slack` (mm): how far the point
@@ -267,12 +328,22 @@ impl Picker<'_> {
     }
 
     /// Whether any visible triangle is hit before `reach`.
-    fn is_blocked(&self, ray: &Ray, mut reach: f64) -> bool {
+    fn is_blocked(&self, ray: &Ray, reach: f64) -> bool {
+        match &self.shown.apart {
+            None => self.is_blocked_by(ray, None, reach),
+            Some(apart) => self.bodies_on(apart, ray).any(|(from, body, ray)| {
+                from <= reach && self.is_blocked_by(&ray, Some(body), reach)
+            }),
+        }
+    }
+
+    fn is_blocked_by(&self, ray: &Ray, body: Option<u32>, mut reach: f64) -> bool {
         let shear = Shear::new(ray.dir);
         let mut blocked = false;
         self.model.triangle_bvh.cast(ray, &mut reach, |i, reach| {
             let face = self.model.triangle_face[i as usize];
-            if blocked || !self.shown.faces[face as usize] {
+            let other = body.is_some_and(|b| self.model.face_slot[face as usize] != b);
+            if blocked || other || !self.shown.faces[face as usize] {
                 return;
             }
             let c = self.model.corners(i);
@@ -296,13 +367,19 @@ impl Picker<'_> {
 
 #[derive(Clone, Copy, Debug)]
 struct Snapped {
+    /// In the design.
     point: Vec3,
     edge: u32,
     corner: bool,
 }
 
+/// How far along the ray, whether it is turned away from the viewer, face and triangle.
+type Nearest = (f64, bool, u32, u32);
+
 struct Candidate {
     snapped: Snapped,
+    /// Where the point is seen: with its body, which may stand somewhere else than in the design.
+    seen: Vec3,
     /// From the pointer, on the screen.
     points: f64,
     t: f64,

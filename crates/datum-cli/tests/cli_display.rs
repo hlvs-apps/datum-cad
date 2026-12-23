@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use datum_view_proto::{
-    decode_scene, Answer, ChainStep, ColorBy, Curve, Diagnostic, Found, Measurement, NodeRole,
-    Query, QueryError, Scene, SectionPlane, Surface, Target,
+    decode_scene, Answer, ChainStep, ColorBy, Curve, Diagnostic, Explosion, Found, Measurement,
+    NodeRole, Query, QueryError, Scene, SectionPlane, Surface, Target, Units,
 };
 
 // The files the child processes exchange with their parent, as the server compiles them.
@@ -1683,4 +1683,158 @@ fn what_random_views_catch_is_where_the_kernel_says() {
         println!("{w}");
     }
     assert!(wrong.is_empty(), "{} points are not there", wrong.len());
+}
+
+/// The ways of an assembly in words: body, what it goes onto, and which way it comes off.
+fn ways(shown: &Shown, assembly: usize) -> Vec<String> {
+    let name = |n: u32| shown.scene.nodes[n as usize].name.as_str();
+    let direction = |out: [f64; 3]| {
+        let k = (0..3).find(|k| out[*k].abs() > 1.0 - 1e-9);
+        let sign = |k: usize| if out[k] > 0.0 { "+" } else { "-" };
+        k.map_or(format!("{out:.2?}"), |k| {
+            sign(k).to_string() + ["x", "y", "z"][k]
+        })
+    };
+    let ways = shown.scene.assemblies[assembly].ways.iter();
+    ways.map(|w| {
+        assert!(
+            !w.checked && w.first == [0.0; 3],
+            "read off the connectors only"
+        );
+        let onto = w.onto.map_or("-", name);
+        let out = w.out.map_or("-".into(), direction);
+        format!("{} | {onto} | {out}", name(w.node))
+    })
+    .collect()
+}
+
+#[test]
+fn the_scene_says_which_way_every_body_comes_off() {
+    // The bolts of the bracket belong to it, and are in before the cover goes over them.
+    let nested = show(&example("sub_assembly.datum"), &[]);
+    assert_eq!(
+        ways(&nested, 0),
+        [
+            "br/a | - | -",
+            "br/b | br/a | +z",
+            "ISO 4762 M8x40 | br/b | +z",
+            "ISO 4762 M8x40-2 | br/b | +z",
+            "cover | br/b | +z",
+            "ISO 4762 M8x40-3 | cover | +z",
+            "ISO 4762 M8x40-4 | cover | +z",
+        ]
+    );
+    let name = |n: u32| nested.scene.nodes[n as usize].name.as_str();
+    let [group] = &nested.scene.assemblies[0].groups[..] else {
+        panic!("{:?}", nested.scene.assemblies[0].groups);
+    };
+    let bodies: Vec<&str> = group.bodies.iter().map(|b| name(*b)).collect();
+    let own = ["br/a", "br/b", "ISO 4762 M8x40", "ISO 4762 M8x40-2"];
+    assert_eq!((name(group.node), &bodies[..]), ("br", &own[..]));
+
+    let nut = show(&example("panel_mount_nut.datum"), &[]);
+    let wanted = [
+        "block | - | -",
+        "socket | block | +z",
+        "socket nut | block | -z",
+    ];
+    assert_eq!(ways(&nut, 0), wanted);
+    assert_eq!(nut.scene.assemblies[0].groups, []);
+
+    // A spring goes onto its seat before the part that closes it. Each emit is an assembly.
+    let two = show(&example("compression_spring_travel.datum"), &[]);
+    assert_eq!(two.scene.assemblies.len(), 2);
+    let wanted = [
+        "base | - | -",
+        "spring-1 | base | +z",
+        "plunger | base | +z",
+    ];
+    assert_eq!(ways(&two, 0)[..3], wanted);
+
+    // The halves of a living hinge and the web between them are one print.
+    let hinge = show(&example("printed_living_hinge.datum"), &[]);
+    let wanted = [
+        "base | - | -",
+        "living-hinge-web-1 | base | -",
+        "lid | base | -",
+    ];
+    assert_eq!(ways(&hinge, 0), wanted);
+    let whole = Explosion::new(&hinge.scene, None, Units::Parts, 1.0, &|_| true);
+    assert!(!whole.at(1.0).displaces());
+
+    // One part alone cannot be taken apart.
+    let single = show(&example("bushing.datum"), &[]);
+    assert_eq!(single.scene.assemblies, []);
+}
+
+#[test]
+fn a_washer_is_under_its_bolt_and_a_reference_stays() {
+    let s = show_source(
+        "struct Hole { d: Length }
+        fn plate(w: Length) -> Solid {
+            let body = bore_hole(cylinder(w, 6mm, datum_z()), 9mm, datum_z());
+            provide(body.inner, Hole { d: 9mm });
+            return body;
+        }
+        fn stack() -> Part {
+            let base = plate(60mm);
+            let cover = plate(40mm);
+            let table = reference(move(box(400mm, 400mm, 20mm), -200mm, -200mm, -20mm));
+            bolt(base.inner, cover.inner, cap_screw(M8, 20), plain_washer(M8));
+            return assembly(base, cover, table);
+        }
+        fn main() { process fdm; emit stack(); }",
+    );
+    let wanted = [
+        "base | - | -",
+        "cover | base | +z",
+        "ISO 7089 M8 | cover | +z",
+        "ISO 4762 M8x20 | ISO 7089 M8 | +z",
+    ];
+    assert_eq!(ways(&s, 0), wanted);
+    let references = s.scene.assemblies[0].references.iter();
+    let names: Vec<&str> = references
+        .map(|n| s.scene.nodes[*n as usize].name.as_str())
+        .collect();
+    assert_eq!(names, ["table"]);
+}
+
+/// Nothing is left within something else.
+#[test]
+fn a_design_comes_all_apart_along_its_connectors() {
+    let check = |design: &str| {
+        let scene = show(&example(design), &[]).scene;
+        for by in [Units::Parts, Units::Groups] {
+            let apart = Explosion::new(&scene, None, by, 1.0, &|_| true).at(1.0);
+            assert!(apart.displaces(), "{design}");
+            let bodies = scene.assemblies.iter().flat_map(|a| &a.ways);
+            let place = |w: &datum_view_proto::Way| {
+                let b = scene.nodes[w.node as usize].bbox.expect("a box");
+                (w.node, apart.pose(w.node).map_or(b, |p| p.boxed(&b)))
+            };
+            let boxes: Vec<_> = bodies.map(place).collect();
+            for (i, (a, p)) in boxes.iter().enumerate() {
+                for (b, q) in &boxes[i + 1..] {
+                    let into = |k: usize| p.max[k].min(q.max[k]) - p.min[k].max(q.min[k]);
+                    let deep = (0..3).map(into).fold(f64::INFINITY, f64::min);
+                    assert!(deep < 2e-3, "{design} {by:?}: {a} is {deep} mm in {b}");
+                }
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for design in [
+            "sub_assembly.datum",
+            "blocked_screw.datum",
+            "glued_assembly.datum",
+            "panel_mount_nut.datum",
+            "path_rail_drive.datum",
+            "spring_plunger.datum",
+            "torsion_spring.datum",
+            // Without a connector between them.
+            "import_move_rotate.datum",
+        ] {
+            s.spawn(move || check(design));
+        }
+    });
 }

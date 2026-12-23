@@ -69,14 +69,14 @@ pub use palette::{node_colors, palette_color};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use datum_view_proto::{Camera, ColorBy, NamedView, Scene, SectionPlane};
+use datum_view_proto::{Arrangement, Camera, ColorBy, NamedView, Scene, SectionPlane};
 use egui::{pos2, Color32, PointerButton, Pos2, Rect, Sense, TextureId, Vec2};
 use egui_wgpu::wgpu;
 
 use camera::{Motion, View};
 use marks::{CapColor, Marks};
-use math::Vec3;
-use model::{Model, Shown};
+use math::{Aabb, Vec3};
+use model::{Apart, Model, Shown};
 use pick::Picker;
 use plane::Plane;
 use render::{Renderer, Shot, Theme};
@@ -121,6 +121,17 @@ pub struct Look {
 }
 
 impl Look {
+    /// Without what only makes sense while every body is in its place.
+    fn of_displaced(&self) -> Look {
+        Look {
+            section: None,
+            arrow: None,
+            dimensions: Vec::new(),
+            pointing: None,
+            ..self.clone()
+        }
+    }
+
     /// What of the view is between the panels that lie over it.
     fn open(&self, view: Rect) -> Rect {
         let Covered { left, right, .. } = self.covered;
@@ -302,6 +313,8 @@ pub struct Viewport {
     gestures: Gestures,
     /// What two fingers on a touchpad, or Shift and the wheel, have hold of.
     held: Option<Drag>,
+    /// Where the bodies stand, what is not there yet, and what a step is about.
+    arrangement: Arrangement,
     seen: Option<Seen>,
     hover: Option<Hovered>,
     aimed: Option<Aiming>,
@@ -420,6 +433,7 @@ impl Viewport {
             scrolling: Scrolling::Auto,
             gestures: Gestures::default(),
             held: None,
+            arrangement: Arrangement::default(),
             seen: None,
             hover: None,
             aimed: None,
@@ -449,22 +463,51 @@ impl Viewport {
         });
     }
 
-    /// Stub until the branch that draws displaced bodies is merged.
-    pub fn set_arrangement(&mut self, _arrangement: &datum_view_proto::Arrangement) {}
-
-    /// Stub, as above.
-    pub fn displaced(&self) -> bool {
-        false
+    /// Let the bodies stand like this from the next picture on, until another arrangement or scene
+    /// comes: an empty one puts everything in its place. What it hides is hidden besides
+    /// [`Look::hidden`], what it marks gets a colour of its own.
+    ///
+    /// While [`Self::displaced`] the view shows neither a cut nor measurements, whatever the look
+    /// says: both speak of the design, where the bodies are not.
+    pub fn set_arrangement(&mut self, arrangement: &Arrangement) {
+        if self.arrangement == *arrangement {
+            return;
+        }
+        let before = std::mem::replace(&mut self.arrangement, arrangement.clone());
+        self.hover = None;
+        self.aimed = None;
+        self.drawn = None;
+        let only_moved = before.hidden == arrangement.hidden
+            && before.marked == arrangement.marked
+            && before.displaces()
+            && arrangement.displaces();
+        match (&self.model, &mut self.seen) {
+            // As for every picture of something that moves: the colours stay as they are.
+            (Some(model), Some(seen)) if only_moved => {
+                seen.shown.apart = Apart::new(model, arrangement);
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.renderer.set_poses(seen.shown.apart.as_ref());
+                }
+            }
+            _ => self.seen = None,
+        }
     }
 
-    /// Show another scene. The camera stays where it is, except for the first scene, which
-    /// is framed.
+    /// Whether some body is not in its place. What is seen of it is then not where it is in the
+    /// design; [`Hit::point`] and [`Hit::snap`] say where that is.
+    pub fn displaced(&self) -> bool {
+        self.arrangement.displaces()
+    }
+
+    /// Show another scene, everything in its place. The camera stays where it is, except for the
+    /// first scene, which is framed.
     pub fn set_scene(&mut self, scene: Arc<Scene>) {
         let model = Model::new(scene);
         if let Some(gpu) = &mut self.gpu {
             self.trouble = gpu.renderer.set_model(&model).err();
         }
         self.scene_count += 1;
+        self.arrangement = Arrangement::default();
         // The next build is where the last one was. Another model may be somewhere else, and must
         // not swing around a point outside of it.
         self.middle = self.middle.filter(|m| model.bounds.holds(m.deep));
@@ -498,6 +541,8 @@ impl Viewport {
             self.framing = Framing::Done;
             self.fitted = true;
         }
+        let in_place = self.displaced().then(|| look.of_displaced());
+        let look = in_place.as_ref().unwrap_or(look);
         self.follow(rect, ui.ctx().content_rect(), look);
         // The arrow comes before all else: this very picture shows the plane where it puts it.
         let mut pulling = self.stand.held();
@@ -903,7 +948,7 @@ impl Viewport {
         let Some(model) = &self.model else {
             return Vec::new();
         };
-        let shown = Shown::new(model, &look.hidden, None);
+        let shown = shown(model, &look.hidden, None, &self.arrangement);
         if !nodes.is_empty() {
             let wanted = model.at_or_below(|n| nodes.contains(&n));
             let c = corners(model, Some(&shown), Some(&wanted));
@@ -932,7 +977,8 @@ impl Viewport {
         let (shown, section) = match self.seen.take() {
             Some(s) if same_geometry => (s.shown, s.section),
             _ => {
-                let shown = Shown::new(model, &look.hidden, look.section.as_ref());
+                let cut = look.section.as_ref();
+                let shown = shown(model, &look.hidden, cut, &self.arrangement);
                 let section = Section::new(model, &shown);
                 self.hover = None;
                 self.aimed = None;
@@ -940,7 +986,15 @@ impl Viewport {
             }
         };
         if let Some(gpu) = &mut self.gpu {
-            upload_look(&mut gpu.renderer, model, &shown, section.as_ref(), look);
+            let moving = &self.arrangement.marked;
+            upload_look(
+                &mut gpu.renderer,
+                model,
+                &shown,
+                section.as_ref(),
+                look,
+                moving,
+            );
         }
         self.drawn = None;
         self.seen = Some(Seen {
@@ -982,7 +1036,7 @@ impl Viewport {
         let Some(model) = self.model.as_ref().filter(|m| !m.bounds.is_empty()) else {
             return self.camera.target;
         };
-        let c = model.bounds.center();
+        let c = self.bounds(model).center();
         let deep = math::dot(math::sub(c, self.camera.target), self.camera.back);
         math::along(self.camera.target, self.camera.back, deep)
     }
@@ -999,8 +1053,15 @@ impl Viewport {
     }
 
     fn zoom_limits(&self) -> [f64; 2] {
-        let s = self.model.as_ref().map_or(1.0, Model::size);
+        let bounds = self.model.as_ref().map(|m| self.bounds(m));
+        let s = bounds.map_or(1.0, |b| model::size_of(&b));
         [s * 1e-4, s * 50.0]
+    }
+
+    /// Around everything, where it stands.
+    fn bounds(&self, model: &Model) -> Aabb {
+        let apart = self.seen.as_ref().and_then(|s| s.shown.apart.as_ref());
+        apart.map_or(model.bounds, |a| a.bounds)
     }
 
     /// Drags, wheel and gestures. Whether the camera moved.
@@ -1349,6 +1410,23 @@ impl Drop for Gpu {
     }
 }
 
+/// What can be seen of the model with its bodies as they stand. A cut goes through the design, so
+/// there is none while they are not in their places.
+fn shown(
+    model: &Model,
+    hidden: &BTreeSet<u32>,
+    cut: Option<&SectionPlane>,
+    arrangement: &Arrangement,
+) -> Shown {
+    let hidden: BTreeSet<u32> = hidden.iter().chain(&arrangement.hidden).copied().collect();
+    let apart = Apart::new(model, arrangement);
+    let cut = cut.filter(|_| apart.is_none());
+    Shown {
+        apart,
+        ..Shown::new(model, &hidden, cut)
+    }
+}
+
 /// The corners of the boxes of all faces that are `shown` and below a `wanted` node.
 fn corners(model: &Model, shown: Option<&Shown>, wanted: Option<&[bool]>) -> Vec<Vec3> {
     model
@@ -1361,7 +1439,14 @@ fn corners(model: &Model, shown: Option<&Shown>, wanted: Option<&[bool]>) -> Vec
                 && wanted.is_none_or(|w| w.get(f.node as usize) == Some(&true))
                 && !model.face_box[*i].is_empty()
         })
-        .flat_map(|(i, _)| model.face_box[i].corners())
+        .flat_map(|(i, _)| {
+            let corners = model.face_box[i].corners();
+            let apart = shown.and_then(|s| s.apart.as_ref());
+            match apart.and_then(|a| a.bodies[model.face_slot[i] as usize].pose) {
+                Some((pose, _)) => corners.map(|c| pose.point(c)),
+                None => corners,
+            }
+        })
         .collect()
 }
 
@@ -1372,7 +1457,9 @@ fn upload_look(
     shown: &Shown,
     section: Option<&Section>,
     look: &Look,
+    moving: &[u32],
 ) {
+    renderer.set_poses(shown.apart.as_ref());
     let mut nodes = [Vec::new(), Vec::new()];
     let mut faces = [Vec::new(), Vec::new()];
     let mut edges = [Vec::new(), Vec::new()];
@@ -1395,6 +1482,7 @@ fn upload_look(
         hovered_edges: &edges[0],
         selected_edges: &edges[1],
         marked_nodes: &marked,
+        moving_nodes: moving,
     };
     let colors = node_colors(&model.scene, look.color_by);
     renderer.set_states(model, &marks::states(model, shown, &colors, &marks));

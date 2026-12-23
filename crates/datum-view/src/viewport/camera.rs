@@ -3,7 +3,7 @@
 //! The view is kept as its three axes plus the point looked at and the picture height, all
 //! in `f64`. Screen positions are in points from the top left corner of the view.
 
-use datum_view_proto::{Camera, NamedView};
+use datum_view_proto::{Camera, NamedView, Pose};
 
 use super::math::*;
 
@@ -73,6 +73,15 @@ pub struct Ray {
 impl Ray {
     pub fn at(&self, t: f64) -> Vec3 {
         along(self.origin, self.dir, t)
+    }
+
+    /// The same line where everything stands like `pose`, with the same `t`.
+    pub fn moved(&self, pose: &Pose) -> Ray {
+        Ray {
+            origin: pose.point(self.origin),
+            dir: pose.direction(self.dir),
+            t_min: self.t_min,
+        }
     }
 }
 
@@ -148,6 +157,18 @@ impl View {
             up,
             back,
             ..self
+        }
+    }
+
+    /// The same camera where everything stands like `pose`: what stood in front of it and was
+    /// moved along is seen in the same place.
+    pub fn moved(&self, pose: &Pose) -> View {
+        View {
+            right: pose.direction(self.right),
+            up: pose.direction(self.up),
+            back: pose.direction(self.back),
+            target: pose.point(self.target),
+            ..*self
         }
     }
 
