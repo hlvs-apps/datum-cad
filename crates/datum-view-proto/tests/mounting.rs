@@ -551,12 +551,14 @@ fn a_note_says_what_nobody_has_checked() {
     }];
     all.check().unwrap();
     assert_eq!(standing(&all, Units::Groups), Standing::Proven);
-    // Of one that says no direction nobody knows more than that it goes in somehow.
-    let mut vague = proven();
+    // Which way one without a direction goes is found here, also within its group.
+    let mut vague = all.clone();
     let way = &mut vague.assemblies[0].ways[2];
     (way.onto, way.out) = (None, None);
     vague.check().unwrap();
-    assert_eq!(standing(&vague, Units::Parts), Standing::NotProven);
+    for by in [Units::Parts, Units::Groups] {
+        assert_eq!(standing(&vague, by), Standing::NotProven, "{by:?}");
+    }
     // Without an order it comes apart all the same, along the connectors.
     let none = Mountings {
         nodes: 9,
