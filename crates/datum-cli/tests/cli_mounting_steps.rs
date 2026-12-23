@@ -466,11 +466,22 @@ fn the_ways_are_in_the_order_things_come_to_the_machine() {
     let shown = shown(&fixture("mounting/carried_group.datum")).unwrap();
     let m = shown.mounted().next().unwrap();
     let names: Vec<&str> = m.ways.iter().map(|w| shown.name(w.node)).collect();
-    let at = |name: &str| names.iter().position(|n| n.contains(name)).unwrap();
-    let order = ["base", "coil", "lid", "hanger", "rod1", "rod2"].map(at);
-    assert!(order.is_sorted(), "{names:?}");
-    let onto = m.ways[at("hanger")].onto.map(|n| shown.name(n));
+    let order = [
+        "base", "spring-1", "spring-2", "lid", "hanger", "rod1", "rod2",
+    ];
+    assert_eq!(names, order);
+    let onto = m.ways[4].onto.map(|n| shown.name(n));
     assert_eq!(onto, Some("lid"));
+}
+
+#[test]
+fn a_bolt_that_cannot_go_in_is_named() {
+    let shown = shown(&fixture("hardware/bolt_under_roof.datum")).unwrap();
+    let none = shown.mountings.assemblies[0].no_order.as_ref().unwrap();
+    let stuck: Vec<&str> = none.stuck.iter().map(|n| shown.name(*n)).collect();
+    let bolt = |n: &&str| n.starts_with("ISO 4762");
+    assert!(stuck.iter().any(bolt), "{stuck:?}: {}", none.why);
+    assert!(none.why.contains("cannot be put in"), "{}", none.why);
 }
 
 // ---------------------------------------------------------------------------
