@@ -122,6 +122,7 @@ pub mod param;
 // them into a drawing view. Both are OCCT-free (std + crate types only).
 pub mod dimension;
 pub mod placement;
+pub mod tree_walk;
 
 // Buildability pillar (VISION.md Pillar 6): design-for-manufacture (DFM) checks.
 // Kernel-agnostic — measures a manufacturability obligation (v1: minimum wall of a
