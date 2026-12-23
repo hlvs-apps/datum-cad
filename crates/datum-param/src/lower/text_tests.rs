@@ -179,3 +179,31 @@ fn a_changed_text_is_another_structure() {
         "{main}"
     );
 }
+
+// Value: protects=letters are drawn where constants take them, their depth and start following the
+// parameters, and a place that follows a parameter stays a move; fails_when=the parameter's part of
+// the place is dropped with the move, which the replay of the model cannot see; seam=fold::plan +
+// the writer; no_claim=Fusion itself (FUSION.md §4.3)
+#[test]
+fn a_place_that_follows_a_parameter_stays_a_move() {
+    let build = |x: &str| {
+        let body = format!(
+            "return cut(box(60mm, 20mm, 3mm), move(extrude(text_profile(\"I\", 5mm), depth, z), \
+             {x}, 10mm, 3mm - depth));"
+        );
+        let (scripts, _) = documents_part("depth: Length = 1mm, x: Length = 20mm", &body);
+        sync::structure_text(&scripts.concat())
+    };
+    let (fixed, moved) = (build("20mm"), build("x + 5mm"));
+    assert!(!fixed.contains("translate(root"), "{fixed}");
+    assert!(moved.contains("translate(root"), "{moved}");
+    // `letters(sketch, [[shape, u, v]], …)`
+    let place = |text: &str| -> Vec<f64> {
+        let row = text.split("letters(").nth(1).expect("letters");
+        let row = row.split(']').next().expect("a row");
+        let at = row.split(',').skip(2).map(|v| v.trim().parse());
+        at.collect::<Result<_, _>>().expect("numbers")
+    };
+    let (a, b) = (place(&fixed), place(&moved));
+    assert!((a[0] - b[0] - 20.0).abs() < 1e-9 && (a[1] - b[1] - 10.0).abs() < 1e-9);
+}

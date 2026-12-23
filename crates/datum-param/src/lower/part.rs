@@ -305,7 +305,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         match bodies.as_slice() {
             [b] if !self.groups.contains(b) => Ok(*b),
             _ => Err(Fail::Freeze(format!(
-                "its {what} is several bodies (a union or a pattern), which the model's \
+                "its {what} is several bodies (a union, a pattern, a text), which the model's \
                  feature cannot take as one"
             ))),
         }
@@ -743,7 +743,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 };
                 if self.groups.contains(&target) {
                     return Err(Fail::Freeze(
-                        "its first member is a body group (a pattern)".to_string(),
+                        "its first member is a body group (a pattern, a text)".to_string(),
                     ));
                 }
                 if !tools.is_empty() {
