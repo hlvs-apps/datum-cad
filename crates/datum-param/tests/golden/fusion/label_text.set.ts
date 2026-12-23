@@ -134,7 +134,7 @@ const MEMBERS: [string, number[]][] = [];
 function run() {
   const t0 = Date.now();
   DESIGN = adsk.core.Application.get().activeProduct as Design;
-  const ID = 'label_text (assembly) bc2b792faa1a1fb2';
+  const ID = 'label_text (assembly) 16ec042f4d56968e';
   const mark = DESIGN ? DESIGN.attributes.itemByName('datum', 'export') : null;
   if (!mark || mark.value !== ID) throw new Error('the active design is not the datum export ' + ID + ' (it is ' + (mark ? mark.value : 'no datum export') + '): open the document its build script made — nothing was changed');
   const ups = DESIGN.userParameters;
