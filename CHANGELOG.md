@@ -25,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **CI takes about 20 minutes instead of 44**, with 10 test machines instead of 16 and a third of the CPU
   time. The machines keep all their cores busy, every design is computed once per way instead of up to
   eleven times, clippy has a cache, and datum-core is optimised for the tests that only run it.
-- A push to main whose files a green run has already tested runs nothing again.
+- A push to main whose files a green run has already tested does not test them again.
 - Third-party code and the FEM engine are optimised in development builds. The FEM tests no longer run
   into their time limit on a developer's machine. The first build after this update compiles them anew.
 

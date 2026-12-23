@@ -381,7 +381,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion/rigid_path.rs  the last resort of a stalled order: a bounded search for a path with turns, certified over every interval (work counted in mesh judgements)
     insertion/advanced.rs    that search on an assembly state: single parts, pre-assembled groups, and up to two ranged joints opened and closed again within the step
     insertion/fastener_path.rs  a printed screw tilted out after its threads are clear
-    collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates
+    collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates; two certificates for the joint proofs (`proves_overlap`, `clear_of_region`)
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check, attachment
     joint_lock.rs            W5c locked snaps (snap_locked) + rigid snap pegs (peg_joint): collar/pawl sizing, strength + lock proofs
     joint_tongue.rs          W5d tongue snaps (tongue_joint): a rigid attachment locked by its own geometry — sizing, seat/tongue geometry, strength + play proofs, kernel keep-out
@@ -657,8 +657,8 @@ or left to the kernel boolean exactly as before. Disagreement with the boolean i
 within the deviation band — below any printable clearance. The insertion search judges a
 member's pairs in parallel (rayon) and replays the reference search's decisions in its order;
 an undecided sample is measured by the kernel only when no proven collision decides its sweep.
-The joint proofs take two certificates from the same meshes, never an estimate: a lifted ball that
-provably overlaps its socket (`collide::proves_overlap`: a blocked probe of the cross-check) and a
+The joint proofs take two certificates from the same meshes, never an estimate: a lifted ball or pin
+that provably overlaps its receiver (`collide::proves_overlap`: a blocked probe of the cross-check) and a
 part provably clear of a swept envelope (`collide::clear_of_region`); that a joint opens (`E0735`)
 or that bodies collide (`E0734`) is only ever the kernel's finding.
 `DATUM_MESH_COLLISION=off` (or `0` / `false` / `no`) measures every sample with the kernel as
@@ -878,7 +878,7 @@ that file from one run: `gh run view RUN --log > run.log`, then
 `python3 .github/scripts/shard_tests.py times run.log`. A test with a tight time limit belongs in
 `ALONE` of that script. No gate may read the root documents `ci.yml` lists as `UNREAD` (this file,
 the changelog, …): CI deletes them first. A push to main whose files a green run has tested runs
-nothing again. A check that loops
+no test again (lint and build run only when main has no cache of theirs yet). A check that loops
 over every example belongs in parts (`check_in_parts!`, `crates/datum-cli/tests/in_parts/mod.rs`),
 so that it can be spread too; `DATUM_TEST_ONLY=<part of a path>` runs only those designs of it.
 Before adding such a loop, see whether an existing one already computes what it needs:

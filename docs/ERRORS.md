@@ -1400,7 +1400,8 @@ range. **Fix:** raise `running_clearance`, lower the parts' tolerances, or reduc
 body (or its joint feature) overlaps the other part at some pose of the operating set
 (certified over the WHOLE set: a swept-envelope test, else Lipschitz-bounded kernel
 distances — one certification per piece of the body, searched best-first so a collision is
-found within the pose budget rather than after everything before it). The builder's own
+found within the pose budget rather than after everything before it). The parts' collision
+meshes can prove an envelope clear; a collision is only ever the kernel's finding. The builder's own
 mating pair is decided analytically: the moving part's material above the receiver feature's
 clear height (`j.mover_top` sits `2 × running_clearance` above it — the designed clearance
 between the mover's body and the socket rim / barrel) cannot meet the receiver feature at any
@@ -1414,7 +1415,8 @@ The analytic proof says retained, but with the real geometry the moving feature 
 straight out — along the opening axis at an operating pose, or in one of 26 directions
 (faces, edges, corners of a cube) at the neutral pose — something in the built part (a
 later `cut`, a fused body over the socket) opened the joint. Neither side is trusted
-silently. **Fix:** do not cut or fuse over the placed joint features; keep the builder's
+silently. The parts' collision meshes can prove a pull BLOCKED; that one is not blocked is only
+ever the kernel's finding. **Fix:** do not cut or fuse over the placed joint features; keep the builder's
 socket / barrel intact around its opening.
 
 #### E0736 — a joint feature is not intact in its part (kernel)
@@ -1674,7 +1676,8 @@ its lock's printability claim does not cover (`E0744`'s note), or (kernel) no OC
 `DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
 within its pose budget.
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
-`--allow-indeterminate`.
+`--allow-indeterminate`. A pull of the cross-check that the kernel cannot measure is still decided
+where the parts' collision meshes prove it blocked.
 **Fix:** the remedy named in the message (a filament material, a slightly smaller range, the
 locked socket printed with its joint axis up).
 
