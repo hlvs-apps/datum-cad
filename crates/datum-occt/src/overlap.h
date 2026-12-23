@@ -6,6 +6,7 @@
 #include <memory>
 
 #include <TopoDS_Shape.hxx>
+#include <gp_XYZ.hxx>
 
 #include "src/measure.h"
 
@@ -44,6 +45,9 @@ class Overlap {
   // The area (mm^2) of the surface of what they share, and of where the two only touch.
   double surface() const { return surface_; }
 
+  // Its centre of mass.
+  const gp_XYZ& centre() const { return centre_; }
+
   // Whether it was measured closely enough to say anything.
   bool told() const { return told_; }
 
@@ -53,6 +57,7 @@ class Overlap {
  private:
   Integral measured_;
   double surface_ = 0.0;
+  gp_XYZ centre_;
   bool told_ = false;
 };
 

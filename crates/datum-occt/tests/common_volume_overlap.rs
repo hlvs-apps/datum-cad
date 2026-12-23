@@ -444,6 +444,28 @@ fn a_mesh_of_long_triangles_does_not_take_forever() {
     assert!(why.contains("too many faces"), "{pairs:?}");
 }
 
+// Value: protects=what two solids share is measured as well far from the origin, where imports in site
+// coordinates stand; fails_when=the lines that the triangles are cut along are rounded there: two
+// boxes that touch share 350 mm³; why_new=everything else stands at the origin; seam=Overlap;
+// no_claim=past 10 km
+#[test]
+fn what_two_solids_share_does_not_depend_on_where_they_stand() {
+    let mut b = OcctBackend::new();
+    for at in [[0.0; 3], [5e5, 5.4e6, 100.0], [-5e6, 5e6, 5e6]] {
+        let foot = block(&mut b, at, [40.0, 40.0, 5.0]);
+        for (up, size, shared) in [
+            (5.0, [40.0, 5.0, 40.0], 0.0),
+            (3.0, [40.0, 5.0, 40.0], 400.0),
+            (1.0, [7.0, 11.0, 2.0], 154.0),
+        ] {
+            let wall = block(&mut b, [at[0], at[1], at[2] + up], size);
+            let (volume, error) = b.overlap(foot, wall).expect("measured");
+            assert!((volume - shared).abs() < 1e-2, "{at:?} {up}: {volume}");
+            assert!(error < 1e-2, "{at:?} {up}: {error}");
+        }
+    }
+}
+
 // Value: protects=the bodies of a round mesh that touch, overlap or lie in each other are measured on
 // their triangles, as exactly as a boolean would; fails_when=the kernel intersects them: 2,900
 // triangles take 30 s and 4 GB, 5,800 end in an error; or a closed can of 5,800 is refused as if its
@@ -469,6 +491,10 @@ fn the_bodies_of_a_round_mesh_are_measured_on_their_triangles() {
             assert!(p.error < 1e-2 && p.unknown.is_none(), "{name}: {p:?}");
             let inside = |k: usize| (p.within[0][k]..=p.within[1][k]).contains(&p.at[k]);
             assert!((0..3).all(inside), "{name}: {p:?}");
+            let (low, high) = (disc.1.max(other.1), disc.2.min(other.2));
+            let middle = [0.0, -0.14 * (low + high), 0.48 * (low + high)];
+            let off = |k: usize| (p.at[k] - middle[k]).abs();
+            assert!((0..3).all(|k| off(k) < 1e-3), "{name}: {p:?}");
         }
     }
 }

@@ -318,10 +318,12 @@ std::shared_ptr<const Skin> make_skin(const TopoDS_Shape& shape) {
   }
   double volume = 0.0, error = 0.0, area = 0.0;
   gp_XYZ sum(0.0, 0.0, 0.0);
+  // (From a corner of it: far from the origin the sum would be lost in the rounding.)
+  const gp_XYZ from = skin->patches.empty() ? gp_XYZ() : skin->patches.front().at[0];
   for (const Patch& p : skin->patches) {
     const gp_XYZ twice = (p.at[1] - p.at[0]).Crossed(p.at[2] - p.at[0]);
     const double here = 0.5 * twice.Modulus();
-    volume += p.at[0].Dot(p.at[1].Crossed(p.at[2])) / 6.0 +
+    volume += (p.at[0] - from).Dot(twice) / 6.0 +
               here * (p.bulge[0] + p.bulge[1] + p.bulge[2]) / 3.0;
     error += here * p.rest;
     area += here;
@@ -445,6 +447,7 @@ struct Placed {
   double most = 0.0;  // no face is further from its triangle
   Bnd_Box box;        // of the corners, along the axes of the world
   gp_Trsf stand;      // from where the skin is to where the body stands
+  gp_XYZ from;        // the point all of the above is measured from, one for both shapes
 
   const std::vector<Patch>& patches() const { return cut.empty() ? skin->patches : cut; }
 
@@ -453,6 +456,7 @@ struct Placed {
     for (int k = 0; k < 3; ++k) {
       gp_XYZ x = p.at[k];
       stand.Transforms(x);
+      x -= from;
       box.Add(gp_Pnt(x));
       for (int c = 0; c < 3; ++c) {
         const double q = x.Dot(frame()[c]);
@@ -467,8 +471,9 @@ struct Placed {
   }
 };
 
-Placed place(const TopoDS_Shape& body, std::shared_ptr<const Skin> skin) {
+Placed place(const TopoDS_Shape& body, std::shared_ptr<const Skin> skin, const gp_XYZ& from) {
   Placed out;
+  out.from = from;
   out.stand = body.Location().Transformation();
   out.skin = std::move(skin);
   for (const Patch& p : out.skin->patches) {
@@ -490,6 +495,7 @@ bool cut_doubted(Placed& body) {
   }
   Placed out;
   out.stand = body.stand;
+  out.from = body.from;
   out.skin = body.skin;
   const auto keep = [&](const Patch& p) {
     out.cut.push_back(p);
@@ -571,17 +577,29 @@ struct Tile {
 // What lies below the lower one of two tiles, and where each of them is that one.
 struct Below {
   double volume = 0.0;
+  gp_XYZ moment;            // of the volume, along u, v and w
   double error = 0.0;
   double p = 0.0, q = 0.0;  // the areas, seen along w
   double close = 0.0;       // the area where the two are too close to tell, not as it is seen
 };
 
-// Adds what lies below `tile` and above `floor` over the triangle `t` (exactly: the middles of the
-// sides give the integral of a quadratic); returns the area.
+// Adds what lies between `floor` and the heights `top` over a triangle of the area `area`, given at
+// the middles `at` of its sides: exactly, as those give the integral of a quadratic (the moment of what
+// lies below a curved face is only near).
+void add_column(double area, const std::array<Point, 3>& at, const std::array<double, 3>& top,
+                double floor, Below& out) {
+  for (int k = 0; k < 3; ++k) {
+    const double here = area / 3.0 * (top[k] - floor);
+    out.volume += here;
+    out.moment += gp_XYZ(at[k].u, at[k].v, 0.5 * (top[k] + floor)) * here;
+  }
+}
+
+// Adds what lies below `tile` and above `floor` over the triangle `t`; returns the area.
 double add_below(const Tile& tile, const Triangle& t, double floor, Below& out) {
   const double area = area_of(t);
-  out.volume += area * ((tile.height(middle(t[0], t[1])) + tile.height(middle(t[1], t[2])) +
-                         tile.height(middle(t[2], t[0]))) / 3.0 - floor);
+  const std::array<Point, 3> at{middle(t[0], t[1]), middle(t[1], t[2]), middle(t[2], t[0])};
+  add_column(area, at, {tile.height(at[0]), tile.height(at[1]), tile.height(at[2])}, floor, out);
   return area;
 }
 
@@ -626,7 +644,7 @@ void add_lower(const Tile& p, const Tile& q, const Triangle& t, double floor, co
     return;
   }
   const double area = area_of(t);
-  out.volume += area * ((low[3] + low[4] + low[5]) / 3.0 - floor);
+  add_column(area, {at[3], at[4], at[5]}, {low[3], low[4], low[5]}, floor, out);
   (least + most > 0.0 ? out.p : out.q) += area;
   if (!told) {
     out.error += area * (doubt.error + std::max(0.0, std::min(most, -least)));
@@ -811,6 +829,7 @@ struct Grid {
 // What two bodies hold together.
 struct Shared {
   double volume = 0.0, error = 0.0;
+  gp_XYZ moment;       // of the volume, along u, v and w
   double close = 0.0;  // the area of the places where the two come too close to tell
   double area = 0.0;   // of those and of the surface of what is shared
 };
@@ -876,6 +895,7 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
   const std::vector<std::vector<int>> in_p = std::move(grid.cells);
   grid.fill(qs);
   double volume = 0.0, error = 0.0, rest = 0.0, area = 0.0, close = 0.0, gross = 0.0;
+  gp_XYZ moment;
   for (int x = 0; x < grid.n; ++x) {
     for (int y = 0; y < grid.n; ++y) {
       const std::size_t cell = static_cast<std::size_t>(x) * grid.n + y;
@@ -925,6 +945,7 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
             many.doubted[q.index] = 1;
           }
           volume += p.sign * q.sign * below.volume;
+          moment += below.moment * (p.sign * q.sign);
           gross += std::fabs(below.volume);
           error += below.error;
           close += below.close;
@@ -936,6 +957,7 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
     }
   }
   out.volume += volume;
+  out.moment += moment;
   out.error += error + std::fabs(rest) + a.skin->off + b.skin->off +
                (hi[2] - lo[2]) * (a.skin->open + b.skin->open) + 1e-14 * gross;
   out.close += close;
@@ -960,7 +982,7 @@ std::vector<Body> boxed(const TopoDS_Shape& s) {
 
 // What the bodies `a` and `b` hold together. An infinite error: one of those that meet cannot be
 // measured.
-Shared look(std::vector<Body>& a, std::vector<Body>& b, Skins& skins) {
+Shared look(std::vector<Body>& a, std::vector<Body>& b, const gp_XYZ& from, Skins& skins) {
   Shared shared;
   for (Body& x : a) {
     for (Body& y : b) {
@@ -969,7 +991,7 @@ Shared look(std::vector<Body>& a, std::vector<Body>& b, Skins& skins) {
       }
       for (Body* body : {&x, &y}) {
         if (!body->placed) {
-          body->placed = std::make_unique<Placed>(place(body->shape, skins.of(body->shape)));
+          body->placed = std::make_unique<Placed>(place(body->shape, skins.of(body->shape), from));
         }
       }
       const Skin &p = *x.placed->skin, &q = *y.placed->skin;
@@ -1014,7 +1036,17 @@ std::shared_ptr<const Skin> Skins::of(const TopoDS_Shape& s) {
 
 Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
   std::vector<Body> as = boxed(a), bs = boxed(b);
-  Shared shared = look(as, bs, skins);
+  // Measured from the middle of `a`: far from the origin, the rounding of the lines that the
+  // triangles are cut along would be a volume.
+  Bnd_Box all;
+  for (const Body& body : as) {
+    all.Add(body.box);
+  }
+  gp_XYZ from;
+  if (!all.IsVoid() && !all.IsOpen()) {
+    from = (all.CornerMin().XYZ() + all.CornerMax().XYZ()) * 0.5;
+  }
+  Shared shared = look(as, bs, from, skins);
   // (1e-4 mm^3 is nothing in a volume.)
   const auto sharp = [&] { return shared.error <= SHARP * shared.area + 1e-4; };
   for (int cuts = 0; cuts < MOST_CUTS && std::isfinite(shared.error) && !sharp(); ++cuts) {
@@ -1027,10 +1059,16 @@ Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
     if (!finer) {
       break;
     }
-    shared = look(as, bs, skins);
+    shared = look(as, bs, from, skins);
   }
   measured_ = {shared.volume, shared.error};
   surface_ = shared.area;
+  if (shared.volume != 0.0) {
+    centre_ = from;
+    for (int c = 0; c < 3; ++c) {
+      centre_ += frame()[c] * (shared.moment.Coord(c + 1) / shared.volume);
+    }
+  }
   told_ = sharp();
 }
 
