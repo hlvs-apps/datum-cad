@@ -32,21 +32,11 @@ pub(crate) fn order(
         Ok((order, withdrawals)) => InsertionOrder {
             outcome: OrderOutcome::Ordered,
             order,
-            blocked: Vec::new(),
             detail:
                 "each living-hinge print arrives pre-joined and bends clear from its relaxed pose"
                     .into(),
-            chain_diagnostics: Vec::new(),
             withdrawals,
-            maneuvers: Vec::new(),
-            withdrawal_pre: Vec::new(),
-            fastener_paths: Default::default(),
-            rigid_paths: Default::default(),
-            spring_steps: Vec::new(),
-            subassemblies: Vec::new(),
-            carries: Vec::new(),
-            mounting_pose: None,
-            threadings: Default::default(),
+            ..Default::default()
         },
         Err(d) => InsertionOrder {
             outcome: if d.severity == Severity::Error {
@@ -54,20 +44,10 @@ pub(crate) fn order(
             } else {
                 OrderOutcome::Indeterminate
             },
-            order: Vec::new(),
             blocked: (0..n).collect(),
             detail: d.message.clone(),
             chain_diagnostics: vec![d],
-            withdrawals: Vec::new(),
-            maneuvers: Vec::new(),
-            withdrawal_pre: Vec::new(),
-            fastener_paths: Default::default(),
-            rigid_paths: Default::default(),
-            spring_steps: Vec::new(),
-            subassemblies: Vec::new(),
-            carries: Vec::new(),
-            mounting_pose: None,
-            threadings: Default::default(),
+            ..Default::default()
         },
     }
 }

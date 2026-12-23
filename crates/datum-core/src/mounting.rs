@@ -249,11 +249,10 @@ pub fn instructions(
         let len = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
         (len > 1e-6).then(|| (off, last.unwrap_or(0)))
     };
-    let mut lines: Vec<(usize, String)> = Vec::new(); // (assembly position, text)
-                                                      // What each line is: a part's own line (`\0p\0` refers to its step), a pre-assembled
-                                                      // group going in (`\0r + 1 + p\0` refers to it, `p` its last member's position), or
-                                                      // another line.
-    let mut line_kind: Vec<LineKind> = Vec::new();
+    // (assembly position, what the line is, text). A part's own line is `\0p\0` in a
+    // reference to its step, a pre-assembled group going in `\0r + 1 + p\0` (`p` its last
+    // member's position), and hardware `\02(r + 1) + k\0` (its number).
+    let mut lines: Vec<(usize, LineKind, String)> = Vec::new();
     // The release lines of the carries' holds: (assembly position, text).
     let mut carry_releases: Vec<(usize, String)> = Vec::new();
     // A pre-assembled group's members (`InsertionOrder::subassemblies`): its index per member.
@@ -332,11 +331,13 @@ pub fn instructions(
                 if other == c.closer || groups.iter().flatten().any(|&x| x == other) {
                     continue;
                 }
-                if position
-                    .get(other)
-                    .copied()
-                    .flatten()
-                    .is_some_and(|p| p < start)
+                let own_line = order.hardware.iter().any(|h| h.connector == e.connector);
+                if !own_line
+                    && position
+                        .get(other)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|p| p < start)
                 {
                     text.push_str(&format!(
                         " {}.",
@@ -369,6 +370,28 @@ pub fn instructions(
             }
         };
         (text, release)
+    };
+    let fastening = fastenings(design, graph, order, &position, &name);
+    // The first line of the hardware of connector `c`, when it goes in on its own.
+    let fastened = |c: usize| fastening.iter().find(|f| f.connectors.contains(&c));
+    // How a member goes to a placed one: `action`, but for what its hardware's own line says.
+    let action = |c: usize, m: usize, o: usize| -> String {
+        let kind = design.connectors.get(c).map(|k| k.kind);
+        match (fastened(c), kind) {
+            (Some(f), Some(ConnectorKind::PanelMount)) => {
+                let through = match graph.edges.iter().find(|e| e.connector == c) {
+                    Some(e) if e.a == m => format!("Put `{}` over `{}`", name(m), name(o)),
+                    _ => format!("Mount `{}` through `{}`", name(m), name(o)),
+                };
+                if f.before_its_part {
+                    format!("{through}, into its nut, and tighten it")
+                } else {
+                    through
+                }
+            }
+            (Some(_), Some(_)) => format!("Place `{}` on `{}`", name(m), name(o)),
+            _ => action(design, graph, c, m, o, &name),
+        }
     };
     for (step_idx, &m) in order.order.iter().enumerate().skip(1) {
         let group = group_of.get(m).copied().flatten();
@@ -414,8 +437,7 @@ pub fn instructions(
                 text.push_str(&home);
                 carry_releases.extend(release);
             }
-            lines.push((step_idx, text));
-            line_kind.push(LineKind::Part);
+            lines.push((step_idx, LineKind::Part, text));
             continue;
         }
         let sub = group.and_then(|g| order.subassemblies.get(g));
@@ -427,13 +449,13 @@ pub fn instructions(
                 .collect();
             lines.push((
                 step_idx,
+                LineKind::Part,
                 format!(
                     "Pre-assemble {} on their own (they go in together later): start with `{}`.",
                     who.join(", "),
                     name(m)
                 ),
             ));
-            line_kind.push(LineKind::Part);
             continue;
         }
         let dir = order
@@ -485,7 +507,7 @@ pub fn instructions(
                 for &(connector, entry) in &s.guide_entries {
                     if let Some(i) = now.iter().position(|&(c, _)| c == connector) {
                         let (c, other) = now.remove(i);
-                        let text = action(design, graph, c, m, other, &name);
+                        let text = action(c, m, other);
                         if entry >= s.stroke {
                             parts.push(format!("{text}, moving {d}."));
                         } else {
@@ -577,10 +599,10 @@ pub fn instructions(
                         name(m),
                         range_words(design, *joint).trim_start_matches("it ")
                     ),
-                    _ => action(design, graph, c, m, o, &name),
+                    _ => action(c, m, o),
                 };
                 parts.push(format!("{text}{moving}."));
-            } else if dovetail_onto == Some(o) && is_dovetail(c) {
+            } else if (dovetail_onto == Some(o) && is_dovetail(c)) || fastened(c).is_some() {
                 continue;
             } else if dovetail_onto.is_some()
                 && design.connectors.get(c).is_some_and(|k| {
@@ -628,6 +650,19 @@ pub fn instructions(
                 None => format!("Put `{}` in place{moving}.", name(m)),
             });
         }
+        // Bolts that would be in the way of a part first go in after it.
+        let loose = |(c, _): &(usize, usize)| {
+            fastened(*c).filter(|f| !f.bench && !f.before_its_part && f.at > step_idx)
+        };
+        let waits: Vec<_> = now.iter().map(loose).collect();
+        if let Some(until) = waits.iter().flatten().map(|f| (f.at, f.number)).min() {
+            if waits.iter().all(Option::is_some) {
+                parts.push(format!(
+                    "Hold it there: nothing holds it until step \u{0}{}\u{0}.",
+                    until.1
+                ));
+            }
+        }
         if let Some((off, _)) = displaced(m) {
             let len = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
             let u = [off[0] / len, off[1] / len, off[2] / len];
@@ -637,8 +672,14 @@ pub fn instructions(
                 offset_words(u)
             ));
         }
-        lines.push((step_idx, parts.join(" ")));
-        line_kind.push(LineKind::Part);
+        lines.push((step_idx, LineKind::Part, parts.join(" ")));
+        // (What is fastened on the bench is, before the group goes in.)
+        lines.extend(
+            fastening
+                .iter()
+                .filter(|f| f.bench && f.at == step_idx)
+                .map(Fastening::line),
+        );
         // The last member of a pre-assembled group: the whole group goes in.
         if let Some(sub) = sub.filter(|sub| sub.members.last() == Some(&m)) {
             let d = direction_words(sub.axis.map(|x| -x));
@@ -649,11 +690,12 @@ pub fn instructions(
                     if group_of.get(other).copied().flatten() == group {
                         continue;
                     }
-                    if position
-                        .get(other)
-                        .copied()
-                        .flatten()
-                        .is_some_and(|p| p < step_idx)
+                    if fastened(e.connector).is_none()
+                        && position
+                            .get(other)
+                            .copied()
+                            .flatten()
+                            .is_some_and(|p| p < step_idx)
                     {
                         joins.push((e.connector, x, other));
                     }
@@ -706,12 +748,12 @@ pub fn instructions(
                     }
                 }
             }
-            lines.push((step_idx, text));
-            line_kind.push(LineKind::Group);
+            lines.push((step_idx, LineKind::Group, text));
         }
     }
+    lines.extend(fastening.iter().filter(|f| !f.bench).map(Fastening::line));
     // The maneuvers' undo steps, last maneuver first at the same place.
-    for mv in order.maneuvers.iter().rev() {
+    for (i, mv) in order.maneuvers.iter().enumerate().rev() {
         let at = undo_after(mv);
         let who: Vec<String> = mv
             .members
@@ -736,6 +778,7 @@ pub fn instructions(
         };
         lines.push((
             at,
+            LineKind::Undo(i),
             format!(
                 "Move {} together {} mm {}{how}.",
                 who.join(", "),
@@ -744,11 +787,22 @@ pub fn instructions(
             ),
         ));
     }
-    // Stable order: by assembly position; a part's line before an undo at the same place.
+    // Stable order: by assembly position; a part's line before an undo at the same place, and
+    // hardware between the undo steps it went in between.
+    let last = order.maneuvers.len();
+    lines.sort_by_key(|(p, kind, _)| {
+        let step = match *kind {
+            LineKind::Part | LineKind::Group => 0,
+            LineKind::Hardware { displaced, .. } => 2 * (last - displaced.min(last)),
+            LineKind::Undo(i) => 2 * (last - i) - 1,
+        };
+        (*p, step)
+    });
+    let line_kind: Vec<LineKind> = lines.iter().map(|l| l.1).collect();
     let mut indexed: Vec<_> = lines
         .into_iter()
         .enumerate()
-        .map(|(i, (p, t))| (p, 1, Some(i), t))
+        .map(|(i, (p, _, t))| (p, 1, Some(i), t))
         .collect();
     indexed.extend(carry_releases.into_iter().map(|(p, t)| (p, 2, None, t)));
     let mut released = std::collections::BTreeSet::new();
@@ -882,11 +936,12 @@ pub fn instructions(
     indexed.sort_by_key(|(p, phase, i, _)| (*p, *phase, *i));
     // The final step number of each part's line (the ground is step 1).
     // A pre-assembled group's insertion line is numbered at `r + 1 + p`.
-    let mut number: Vec<usize> = vec![0; 2 * order.order.len()];
+    let mut number: Vec<usize> = vec![0; 2 * order.order.len() + fastening.len()];
     for (k, (p, _, i, _)) in indexed.iter().enumerate() {
         let slot = match i.and_then(|i| line_kind.get(i)) {
             Some(LineKind::Part) => Some(*p),
             Some(LineKind::Group) => Some(r + 1 + *p),
+            Some(LineKind::Hardware { number, .. }) => Some(*number),
             _ => None,
         };
         if let Some(n) = slot.and_then(|slot| number.get_mut(slot)) {
@@ -1044,13 +1099,164 @@ pub(crate) fn and_list(items: &[String]) -> String {
     }
 }
 
-/// What a line of the mounting instructions is, for its step number.
+/// What a line of the mounting instructions is, for its place and its step number.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LineKind {
     /// A part's own line.
     Part,
     /// A pre-assembled group going in as one unit.
     Group,
+    /// Bolts or a panel nut ([`Fastening`]).
+    Hardware { number: usize, displaced: usize },
+    /// The undoing of a maneuver (its number).
+    Undo(usize),
+}
+
+/// One line of hardware: a panel nut, or bolts that go in together
+/// ([`crate::insertion::HardwareStep::joins`]).
+struct Fastening {
+    connectors: Vec<usize>,
+    /// The assembly position of the last member in before it.
+    at: usize,
+    /// What a reference to its step carries.
+    number: usize,
+    displaced: usize,
+    bench: bool,
+    /// A panel nut that waits behind its panel for the part it is threaded onto.
+    before_its_part: bool,
+    text: String,
+}
+
+impl Fastening {
+    fn line(&self) -> (usize, LineKind, String) {
+        let kind = LineKind::Hardware {
+            number: self.number,
+            displaced: self.displaced,
+        };
+        (self.at, kind, self.text.clone())
+    }
+}
+
+/// The hardware of `order` in its lines.
+fn fastenings(
+    design: &Design,
+    graph: &AssemblyGraph,
+    order: &InsertionOrder,
+    position: &[Option<usize>],
+    name: &impl Fn(usize) -> String,
+) -> Vec<Fastening> {
+    use crate::insertion::HardwareKind;
+    order
+        .hardware
+        .chunk_by(|a, b| a.joins(b, design))
+        .enumerate()
+        .filter_map(|(k, together)| {
+            let step = together.first()?;
+            let [holds, held] = step.members.map(name);
+            // The way in: the legs from the last to the first, each turned round.
+            let way: Vec<String> = step
+                .legs
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(i, (axis, length))| {
+                    let to = direction_words(axis.map(|x| -x));
+                    if i + 1 == step.legs.len() {
+                        to
+                    } else {
+                        format!("{} mm {to}", fmt(*length))
+                    }
+                })
+                .collect();
+            let way = way.join(", then ");
+            let part = |i: usize| {
+                design
+                    .standard_parts
+                    .get(i)
+                    .map(|p| format!("{} {}", p.kind.norm_reference(), p.designation))
+                    .unwrap_or_default()
+            };
+            let in_before = |m: usize| {
+                position
+                    .get(m)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|p| p < step.after)
+            };
+            let number = 2 * order.order.len() + k;
+            let mut before_its_part = false;
+            let mut text = match step.kind {
+                HardwareKind::Bolt { screw, washer } => {
+                    let n = together.len();
+                    let washer = washer.map_or_else(String::new, |w| {
+                        let each = if n == 1 { "with" } else { "each with" };
+                        format!(", {each} {} under the head,", part(w))
+                    });
+                    let (they, hold, go) = if n == 1 {
+                        ("it", "holds", "goes")
+                    } else {
+                        ("they", "hold", "go")
+                    };
+                    let mut text = format!(
+                        "Put in {n} x {}{washer} and tighten: {they} {hold} `{held}` to `{holds}`",
+                        part(screw)
+                    );
+                    if step.path.is_none() {
+                        text.push_str(&format!(" and {go} in {way}"));
+                    }
+                    text.push('.');
+                    let slid = graph.edges.iter().any(|e| {
+                        [e.a, e.b].iter().all(|m| step.members.contains(m))
+                            && matches!(
+                                design.connectors.get(e.connector).map(|c| c.kind),
+                                Some(ConnectorKind::Dovetail { .. })
+                            )
+                    });
+                    if slid {
+                        text.push_str(" That holds the tail in its socket.");
+                    }
+                    text
+                }
+                HardwareKind::PanelNut => {
+                    let nut = crate::assembly_export::panel_nut_sites(design, graph)
+                        .iter()
+                        .find(|s| s.connector == step.connector)
+                        .map(|s| crate::assembly_export::panel_nut_name(design, graph, s))
+                        .unwrap_or_default();
+                    let moving = match step.path {
+                        None => format!(", moving {way}"),
+                        Some(_) => String::new(),
+                    };
+                    match position.get(step.members[1]).copied().flatten() {
+                        Some(p) if !in_before(step.members[1]) => {
+                            before_its_part = true;
+                            format!(
+                                "Put the nut `{nut}` in its place behind `{holds}`{moving}, and hold \
+                                 it there until `{held}` is in (step \u{0}{p}\u{0})."
+                            )
+                        }
+                        _ => format!(
+                            "Turn the nut `{nut}` onto `{held}` from behind `{holds}`{moving}, and \
+                             tighten it."
+                        ),
+                    }
+                }
+            };
+            if let Some(path) = &step.path {
+                text.push(' ');
+                text.push_str(&rigid_path_line("it", path, name));
+            }
+            Some(Fastening {
+                connectors: together.iter().map(|s| s.connector).collect(),
+                at: step.after.saturating_sub(1),
+                number,
+                displaced: step.displaced,
+                bench: step.bench,
+                before_its_part,
+                text,
+            })
+        })
+        .collect()
 }
 
 /// Where a displaced part sits relative to its final place, in words.

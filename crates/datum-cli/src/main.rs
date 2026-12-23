@@ -3463,7 +3463,13 @@ fn report_checks(
     // (BUILD 1) Fastener / tool ACCESSIBILITY in the solved positions: per bolted
     // fastener, can a tool reach the head along the fastener axis from outside
     // without hitting another part? REACHABLE / OBSTRUCTED-by-part / indeterminate.
-    let access = early_access.unwrap_or_else(|| accessibility_check(check, graph, solved));
+    // The verdict is read by the mounting order: with the parts that are in when a bolt goes in.
+    let mut access = early_access.unwrap_or_else(|| accessibility_check(check, graph, solved));
+    let order = jobs.order.get();
+    let covered = access.judge_in_order(design, graph, &order);
+    if !covered.is_empty() {
+        eprint!("{}", render_all_mapped(&covered, source));
+    }
     if access.fasteners.is_empty() {
         println!("accessibility: no bolted fasteners to check");
     } else {
@@ -3493,7 +3499,6 @@ fn report_checks(
     // (W5) The retained-joint proofs run first: an ALTERED joint (review 9) gets no
     // certified insertion interference below.
     // (The gate's order of a JOINTED deliverable is reused: `assemble_deliverable`.)
-    let order = jobs.order.get();
     let joint_orders = gate_orders.to_vec();
     println!("{}: {}", order.outcome.label(), order.detail);
     if order.is_ordered() {
@@ -3503,6 +3508,7 @@ fn report_checks(
         if datum_core::mounting::applies(design)
             || !order.rigid_paths.is_empty()
             || !order.spring_steps.is_empty()
+            || !order.hardware.is_empty()
             || !design.dovetails.is_empty()
         {
             let m = datum_core::mounting::instructions(design, graph, solved, &order);

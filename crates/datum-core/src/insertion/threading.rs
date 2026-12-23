@@ -40,7 +40,7 @@ use crate::assembly::{
     located_relative, world_interface_frame, AssemblyEdge, AssemblyGraph, SolveResult, Transform,
 };
 use crate::discharge::Status;
-use crate::geom::{BBox, GeometryBackend};
+use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::{ConnectorKind, Design, MechKind};
 use crate::motion_check::{Leaving, RunView, Side};
 
@@ -60,6 +60,9 @@ pub struct Threading {
     pub entry: f64,
     /// The arc length the carriage runs to in the track (its seat in the mounted pose, mm).
     pub seat: f64,
+    /// How far (mm) past the path's end at `entry`, straight on along its tangent, the threaded
+    /// part is clear of everything that was in: where its way in begins.
+    pub clear: f64,
     /// The samples the certified sweep took.
     pub samples: usize,
 }
@@ -83,6 +86,7 @@ pub(super) fn thread_out(
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
     present: &[bool],
+    fittings: &[(Vec<usize>, Handle)],
     maneuvers: &[super::Maneuver],
 ) -> Thread {
     let on = |m: usize| present.get(m).copied().unwrap_or(false);
@@ -186,6 +190,13 @@ pub(super) fn thread_out(
             sides: &run.sides,
         };
         let view = RunView::Leaving(&leaving);
+        // The hardware in goes where the member it is fixed to goes (the leaving part's own
+        // is out before it).
+        let standing: Vec<crate::motion_check::Fitting> = fittings
+            .iter()
+            .filter(|(owners, _)| !owners.contains(&m))
+            .filter_map(|(owners, h)| Some((*owners.first()?, *h)))
+            .collect();
         for (entry, dir) in ends {
             let u_end = entry - spec.home;
             // On past the end until it is free of every other present part (its guide too).
@@ -195,7 +206,7 @@ pub(super) fn thread_out(
                 backend,
                 joint,
                 view,
-                (&[m], &others),
+                (&[m], &others, &standing),
                 (u_end, u_end + dir * (reach + 2.0), dir),
             ) {
                 Ok(u) => u,
@@ -217,7 +228,7 @@ pub(super) fn thread_out(
                     joint,
                     (u_b, to),
                     view,
-                    &mine,
+                    (&mine, &standing),
                     // (What stands still keeps the place it was found clear in.)
                     &|a, b| run.moves(a) || run.moves(b),
                 )
@@ -232,6 +243,7 @@ pub(super) fn thread_out(
                             track: e.a,
                             entry,
                             seat: s_b,
+                            clear: (u_out - u_end).abs(),
                             samples: r.samples,
                         },
                     )
@@ -579,7 +591,7 @@ pub(crate) fn run_clear(
     backend: &mut impl GeometryBackend,
     joint: usize,
     view: RunView,
-    (movers, others): (&[usize], &[usize]),
+    (movers, others, fittings): (&[usize], &[usize], &[crate::motion_check::Fitting]),
     (u_end, u_out, dir): (f64, f64, f64),
 ) -> Result<f64, String> {
     let shown = |u: f64| crate::mechanism::shown_value(design, joint, u);
@@ -594,7 +606,18 @@ pub(crate) fn run_clear(
             .parts
             .get(k)
             .and_then(|p| crate::geom::placement_of(&lowered.placements, p.shape))
-            .and_then(|h| backend.measure_bbox(h).ok())
+            .and_then(|h| {
+                let mut bodies = vec![h];
+                bodies.extend(fittings.iter().filter(|f| f.0 == k).map(|f| f.1));
+                let boxes: Option<Vec<BBox>> = bodies
+                    .into_iter()
+                    .map(|h| backend.measure_bbox(h).ok())
+                    .collect();
+                boxes?.into_iter().reduce(|a, b| BBox {
+                    min: std::array::from_fn(|i| a.min[i].min(b.min[i])),
+                    max: std::array::from_fn(|i| a.max[i].max(b.max[i])),
+                })
+            })
             .zip(base.get(k).copied().flatten())
             .map(|(b, p)| crate::motion_check::moved_box(&b, &p.inverse()));
         local.push(b.ok_or_else(|| format!("part #{k} could not be measured"))?);
