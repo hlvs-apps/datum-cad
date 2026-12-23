@@ -1,0 +1,544 @@
+//! A text in the kernel: letters from hand-made outlines, extruded, engraved and raised.
+//!
+//! Volumes are compared with closed forms or with `union_area`, which knows neither datum's union
+//! of outlines nor the kernel. No builtin is needed: the profile goes into the design as it is.
+
+mod common;
+
+use common::letters::*;
+use datum_core::diag::Diagnostic;
+use datum_core::geom::origin::FaceOrigin;
+use datum_core::geom::{face_origins, lower, lower_shape_to, GeometryBackend, Handle};
+use datum_core::ir::{Design, Profile, Quantity, ShapeId};
+use datum_core::text::{Area, Edge, TextProfile};
+use datum_core::{geom_stub, Span};
+use datum_occt::{OcctBackend, SurfaceType};
+use std::f64::consts::PI;
+
+const SPAN: Span = Span { start: 0, end: 0 };
+
+fn mm(v: f64) -> Quantity {
+    Quantity::mm(v)
+}
+
+fn moved(d: &mut Design, s: ShapeId, by: [f64; 3]) -> ShapeId {
+    geom_stub::translate_shape(d, s, mm(by[0]), mm(by[1]), mm(by[2]), SPAN)
+}
+
+/// Lower what `build` makes of the text raised by `height`.
+fn built(
+    b: &mut OcctBackend,
+    t: &TextProfile,
+    height: f64,
+    build: impl FnOnce(&mut Design, ShapeId) -> ShapeId,
+) -> Result<Handle, Vec<Diagnostic>> {
+    let mut d = Design::default();
+    let z = geom_stub::datum_z(&mut d, SPAN);
+    let profile = d.add_profile(Profile::Text(Box::new(t.clone())));
+    let text = geom_stub::extrude(&mut d, profile, mm(height), z, SPAN);
+    build(&mut d, text);
+    lower(&d, b)
+}
+
+/// A backend that builds everything itself: nothing comes from an earlier run.
+fn fresh() -> OcctBackend {
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    b
+}
+
+/// The text alone, raised by `height`: valid, and as large as its outlines say, `slack` mm² aside.
+fn letters(b: &mut OcctBackend, t: &TextProfile, height: f64, slack: f64) -> Handle {
+    let h = built(b, t, height, |_, text| text).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(b.brep_check_valid(h).expect("checked"), "{}", t.content);
+    let area = union_area(&placed_areas(t));
+    same_volume(b, h, area * height, slack * height, &t.content);
+    h
+}
+
+/// `h` has the volume `want` to a millionth, `slack` aside.
+fn same_volume(b: &mut OcctBackend, h: Handle, want: f64, slack: f64, what: &str) {
+    let off = (b.volume(h).expect("volume") - want).abs();
+    assert!(off < 1e-6 * want + slack, "{what}: {off} off {want}");
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Area {
+    solid(polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)]))
+}
+
+fn ring(c: Point, r: f64, hole: f64) -> Area {
+    Area {
+        outer: circle(c, r),
+        holes: vec![reversed(&circle(c, hole))],
+    }
+}
+
+/// An O of four curves about its middle, `a` wide and `b` high from there, with a hole.
+fn bowl(a: f64, b: f64, wall: f64, cubic: bool) -> Area {
+    let outline_of = |a: f64, b: f64| {
+        let quarter = |p: Point, q: Point| {
+            // The corner of the box the quarter lies in, and the usual points on the way there.
+            let corner = (p.0 + q.0, p.1 + q.1);
+            let on = |e: Point| (e.0 + 0.55 * (corner.0 - e.0), e.1 + 0.55 * (corner.1 - e.1));
+            let edge = if cubic {
+                Edge::Cubic {
+                    first: on(p),
+                    second: on(q),
+                }
+            } else {
+                Edge::Quad { control: corner }
+            };
+            (p, edge)
+        };
+        let ends = [(a, 0.0), (0.0, b), (-a, 0.0), (0.0, -b)];
+        let vertices: Vec<_> = (0..4)
+            .map(|k| quarter(ends[k], ends[(k + 1) % 4]))
+            .collect();
+        outline(&vertices)
+    };
+    Area {
+        outer: outline_of(a, b),
+        holes: vec![reversed(&outline_of(a - wall, b - wall))],
+    }
+}
+
+/// A leaning bar through the origin.
+fn slash(length: f64, width: f64) -> Area {
+    let (along, across) = ((0.4 * length, 0.3 * length), (-0.3 * width, 0.4 * width));
+    let corner = |s: f64, t: f64| (s * along.0 + t * across.0, s * along.1 + t * across.1);
+    solid(polygon(&[
+        corner(-1.0, -1.0),
+        corner(1.0, -1.0),
+        corner(1.0, 1.0),
+        corner(-1.0, 1.0),
+    ]))
+}
+
+/// A letter A of straight strokes, 4 wide and 5 high, with the two dots of an umlaut.
+fn a_umlaut() -> Vec<Area> {
+    let foot = |x: f64| (x, 0.0);
+    let a = Area {
+        outer: polygon(&[
+            foot(0.0),
+            foot(0.8),
+            (1.2, 1.2),
+            (2.8, 1.2),
+            foot(3.2),
+            foot(4.0),
+            (2.4, 5.0),
+            (1.6, 5.0),
+        ]),
+        holes: vec![polygon(&[(1.4, 2.0), (2.0, 4.2), (2.6, 2.0)])],
+    };
+    vec![
+        a,
+        solid(circle((1.0, 5.8), 0.4)),
+        solid(circle((3.0, 5.8), 0.4)),
+    ]
+}
+
+/// Texts whose letters overlap in every way fonts have, and how many flat faces each has: top,
+/// bottom and the walls over straight edges (not said where that is no simple count).
+fn overlapping() -> Vec<(TextProfile, Option<usize>)> {
+    let struck = |cubic| vec![bowl(1.8, 2.5, 0.7, cubic), slash(6.0, 0.5)];
+    // A stem over the wall of a bowl, and a tail that crosses into its hole.
+    let tail = outline(&[
+        ((0.6, -0.9), Edge::Line),
+        (
+            (1.1, -0.5),
+            Edge::Quad {
+                control: (2.2, -1.4),
+            },
+        ),
+        ((2.6, -2.9), Edge::Line),
+        (
+            (1.9, -3.0),
+            Edge::Cubic {
+                first: (1.7, -2.0),
+                second: (1.4, -1.2),
+            },
+        ),
+    ]);
+    let q = vec![
+        bowl(1.8, 2.5, 0.7, true),
+        solid(tail),
+        rect(1.1, -2.5, 0.7, 5.0),
+    ];
+    let o = || vec![bowl(1.8, 2.5, 0.7, false)];
+    // The bar has three walls at each end and two in the hole.
+    vec![
+        (text(&[('Ø', struck(true), (0.0, 0.0))]), Some(10)),
+        (text(&[('Ø', struck(false), (0.0, 0.0))]), Some(10)),
+        (text(&[('q', q, (0.0, 0.0))]), None),
+        (
+            text(&[('O', o(), (0.0, 0.0)), ('O', o(), (3.2, 0.0))]),
+            Some(2),
+        ),
+        (
+            text(&[
+                ('O', o(), (0.0, 0.0)),
+                ('O', o(), (3.2, 0.0)),
+                ('Ø', struck(true), (6.5, 0.3)),
+            ]),
+            Some(10),
+        ),
+    ]
+}
+
+// Value: protects=letters of lines and arcs are exact, with all their holes, and areas that are
+// apart stay separate solids; fails_when=a hole is lost or filled, a circle becomes a polygon, or
+// the dots of an Ä are dropped; why_new=no other test extrudes a face with holes; no_claim=the
+// shapes of the lettering
+#[test]
+fn an_eight_and_an_umlaut_are_exact() {
+    let mut b = fresh();
+    // Two circles that overlap: their union is the outline, the points where they meet are corners.
+    let (low, high) = ((0.0, 1.5), (0.0, 3.9));
+    let (r, s) = (1.5_f64, 1.2_f64);
+    let y = 1.5 + (2.4 * 2.4 + r * r - s * s) / (2.0 * 2.4);
+    let x = (r * r - (y - 1.5) * (y - 1.5)).sqrt();
+    let through = |x: f64, y: f64| Edge::Arc { through: (x, y) };
+    let eight = Area {
+        outer: outline(&[((-x, y), through(0.0, 0.0)), ((x, y), through(0.0, 5.1))]),
+        holes: vec![reversed(&circle(low, 0.9)), reversed(&circle(high, 0.6))],
+    };
+    let t = text(&[('8', vec![eight], (7.0, 0.0))]);
+    let h = letters(&mut b, &t, 0.6, 0.0);
+    let lens = |r: f64, d: f64| r * r * (d / r).acos() - d * x;
+    let area = PI * (r * r + s * s - 0.81 - 0.36) - lens(r, y - 1.5) - lens(s, 3.9 - y);
+    same_volume(&mut b, h, 0.6 * area, 0.0, "8");
+    assert_eq!(b.connected_pieces(h).expect("pieces"), 1);
+    let mut faces = b.face_surface_types(h).expect("faces");
+    faces.retain(|f| *f != SurfaceType::Cylinder);
+    assert_eq!(faces, [SurfaceType::Plane; 2], "all walls are cylinders");
+
+    let t = text(&[('Ä', a_umlaut(), (0.0, 0.0))]);
+    let h = letters(&mut b, &t, 0.6, 0.0);
+    let a = 4.0 * 5.0 - 2.0 * 0.5 * 1.6 * 5.0 - 0.5 * (2.4 + 1.6) * 1.2 - 0.5 * 1.2 * 2.2;
+    same_volume(&mut b, h, 0.6 * (a + 2.0 * PI * 0.16), 0.0, "Ä");
+    assert_eq!(b.connected_pieces(h).expect("pieces"), 3);
+}
+
+// Value: protects=pieces that overlap, in one letter or between two, become one solid with one top
+// and one bottom; fails_when=a piece fills the hole of another, an overlap counts twice, or a seam
+// stays on the face; why_new=no other test unites curves; no_claim=every font
+#[test]
+fn overlapping_pieces_are_one_solid_without_seams() {
+    for (t, flat) in overlapping() {
+        let mut b = fresh();
+        let h = letters(&mut b, &t, 0.6, 0.0);
+        assert_eq!(b.connected_pieces(h).expect("pieces"), 1, "{}", t.content);
+        let faces = b.face_surface_types(h).expect("faces");
+        let found = faces.iter().filter(|f| **f == SurfaceType::Plane).count();
+        assert_eq!(found, flat.unwrap_or(found), "{}", t.content);
+    }
+}
+
+/// Every use of a text on a plate 3 mm thick: valid, with the exact volume but for `slack` mm² of the
+/// letters, and in one piece where it must be.
+fn used(b: &mut OcctBackend, t: &TextProfile, slack: f64) {
+    let bounds = t.bounds().expect("letters");
+    let (w, h) = (
+        bounds.max.0 - bounds.min.0 + 4.0,
+        bounds.max.1 - bounds.min.1 + 4.0,
+    );
+    let plate = |d: &mut Design| {
+        let plate = geom_stub::box3(d, mm(w), mm(h), mm(3.0), SPAN);
+        moved(d, plate, [bounds.min.0 - 2.0, bounds.min.1 - 2.0, 0.0])
+    };
+    let mirrored = |d: &mut Design, s: ShapeId| {
+        let [one, zero] = [1.0, 0.0].map(Quantity::count);
+        geom_stub::mirror_shape(d, s, one, zero, zero, SPAN)
+    };
+    let whole = w * h * 3.0;
+    let area = union_area(&placed_areas(t));
+    type Build<'a> = &'a dyn Fn(&mut Design, ShapeId) -> ShapeId;
+    let uses: [(&str, f64, bool, Build); 8] = [
+        ("engraved", whole - 0.6 * area, true, &|d, text| {
+            let (base, tool) = (plate(d), moved(d, text, [0.0, 0.0, 2.4]));
+            geom_stub::cut(d, base, tool, SPAN)
+        }),
+        (
+            "engraved by cut_opt",
+            whole - 0.6 * area,
+            true,
+            &|d, text| {
+                let (base, tool) = (plate(d), moved(d, text, [0.0, 0.0, 2.4]));
+                geom_stub::cut_opt(d, base, tool, SPAN)
+            },
+        ),
+        (
+            "engraved from behind",
+            whole - 0.6 * area,
+            true,
+            &|d, text| {
+                let (base, tool) = (plate(d), moved(d, text, [0.0, 0.0, -0.4]));
+                let (base, tool) = (mirrored(d, base), mirrored(d, tool));
+                geom_stub::cut(d, base, tool, SPAN)
+            },
+        ),
+        ("raised", whole + 0.6 * area, true, &|d, text| {
+            let (base, text) = (plate(d), moved(d, text, [0.0, 0.0, 2.6]));
+            geom_stub::fuse(d, &[base, text], SPAN)
+        }),
+        ("put on top", whole + area, true, &|d, text| {
+            let (base, text) = (plate(d), moved(d, text, [0.0, 0.0, 3.0]));
+            geom_stub::fuse(d, &[base, text], SPAN)
+        }),
+        ("cut through", whole - 3.0 * area, false, &|d, text| {
+            let (base, tool) = (plate(d), moved(d, text, [0.0, 0.0, 2.5]));
+            let lower = moved(d, text, [0.0, 0.0, 1.6]);
+            let base = geom_stub::cut(d, base, tool, SPAN);
+            let base = geom_stub::cut(d, base, lower, SPAN);
+            let lowest = moved(d, text, [0.0, 0.0, 0.7]);
+            let base = geom_stub::cut(d, base, lowest, SPAN);
+            let last = moved(d, text, [0.0, 0.0, -0.2]);
+            geom_stub::cut(d, base, last, SPAN)
+        }),
+        ("intersected", 0.6 * area, false, &|d, text| {
+            let (base, text) = (plate(d), moved(d, text, [0.0, 0.0, 2.4]));
+            geom_stub::intersect(d, base, text, SPAN)
+        }),
+        ("mirrored", area, false, &mirrored),
+    ];
+    for (what, volume, one, build) in uses {
+        let what = format!("{} {what}", t.content);
+        let h = built(b, t, 1.0, build).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        same_volume(b, h, volume, 3.0 * slack, &what);
+        assert!(b.brep_check_valid(h).expect("checked"), "{what}");
+        if one {
+            assert_eq!(b.connected_pieces(h).expect("pieces"), 1, "{what}");
+        }
+    }
+}
+
+// Value: protects=a text is a tool and a body like any other group of solids: cut, cut_opt, fuse,
+// intersect, move and mirror take it, and the result is valid with the exact volume; fails_when=
+// letters that share their geometry, or are united, break a boolean, or one letter is left out of
+// it; why_new=no other group of solids shares faces under a location; no_claim=other bases than a
+// plate
+#[test]
+fn a_text_is_engraved_raised_and_cut_through() {
+    let apart = text(&[
+        ('Ä', a_umlaut(), (0.0, 0.0)),
+        ('A', a_umlaut()[..1].to_vec(), (4.4, 0.0)),
+        ('Ä', a_umlaut(), (8.8, 0.0)),
+        ('o', vec![ring((1.0, 1.0), 1.0, 0.5)], (13.0, 0.0)),
+    ]);
+    let texts = overlapping().into_iter().map(|(t, _)| t);
+    for t in texts.chain([apart]) {
+        used(&mut fresh(), &t, 0.0);
+    }
+}
+
+// Value: protects=a click on a letter names the text, exactly: every face of the pocket comes from the
+// text's extrude and every other one from the plate; fails_when=placing or grouping the letters
+// loses where a face was made; why_new=face_origins.rs has no text; no_claim=which letter it was
+#[test]
+fn the_faces_of_a_letter_come_from_the_text() {
+    let (t, _) = overlapping().pop().expect("a text");
+    let mut d = Design::default();
+    let z = geom_stub::datum_z(&mut d, SPAN);
+    let profile = d.add_profile(Profile::Text(Box::new(t)));
+    let text = geom_stub::extrude(&mut d, profile, mm(1.0), z, SPAN);
+    let plate = geom_stub::box3(&mut d, mm(20.0), mm(20.0), mm(3.0), SPAN);
+    let plate = moved(&mut d, plate, [-5.0, -10.0, -2.5]);
+    let root = geom_stub::cut(&mut d, plate, text, SPAN);
+    let mut b = fresh();
+    let h = lower(&d, &mut b).expect("an engraved plate");
+    let (letters, _) = lower_shape_to(&d, &mut b, text).expect("the text");
+    let origins = face_origins(&d, &mut b, root, h).expect("origins");
+    assert!(origins.iter().all(|o| o.exact));
+    let of_text = |o: &&FaceOrigin| o.path.last().is_some_and(|s| s.shape == text);
+    // All faces of the letters but their tops, which are above the plate.
+    let count = b.face_count(letters).expect("faces") - 1;
+    assert_eq!(origins.iter().filter(of_text).count(), count);
+    // The six of the plate, and what is left of its top inside the two O and in both halves of the Ø.
+    assert_eq!(origins.len(), count + 6 + 4);
+}
+
+// Value: protects=letters that only touch: one solid where they share a wall, two that have their
+// line in common where they share a corner, and every use of them is valid; fails_when=the areas
+// are left as two solids with a corner each in the same place, which makes a fuse invalid, or a gap
+// the kernel cannot see makes a boolean fail; why_new=the kernel accepts a group that touches
+// and fails later; no_claim=that a line of contact can be printed
+#[test]
+fn letters_that_touch_can_be_used() {
+    let bar = || vec![rect(0.0, 0.0, 2.0, 5.0)];
+    let disc = || vec![solid(circle((0.0, 2.0), 2.0))];
+    let wedge = vec![solid(polygon(&[(0.0, 2.0), (2.0, 0.0), (2.0, 4.0)]))];
+    let pair = |a: Vec<Area>, b: Vec<Area>, at: Point| text(&[('a', a, (0.0, 0.0)), ('b', b, at)]);
+    let mut cases = vec![
+        (pair(bar(), bar(), (2.0, 1.0)), Some(1)),
+        (pair(bar(), bar(), (2.0, 5.0)), Some(2)),
+        (pair(bar(), wedge, (2.0, 0.0)), Some(2)),
+        (pair(disc(), disc(), (4.0, 0.0)), None),
+        (pair(bar(), disc(), (4.0, 0.0)), None),
+        (
+            text(&[(
+                '8',
+                vec![ring((0.0, 0.0), 1.0, 0.5), ring((0.0, 2.0), 1.0, 0.5)],
+                (0.0, 0.0),
+            )]),
+            None,
+        ),
+    ];
+    // Gaps and overlaps around what the kernel can tell apart (1e-7 mm).
+    for gap in [2e-7, 1e-5, -2e-7, -1e-5] {
+        cases.push((pair(bar(), bar(), (2.0 + gap, 0.0)), None));
+        cases.push((pair(disc(), disc(), (4.0 + gap, 0.0)), None));
+    }
+    for (t, pieces) in cases {
+        let mut b = fresh();
+        let h = letters(&mut b, &t, 1.0, 0.0);
+        if let Some(pieces) = pieces {
+            let found = b.connected_pieces(h).expect("pieces");
+            assert_eq!(found, pieces, "{:?}", t.letters);
+        }
+        used(&mut b, &t, 0.0);
+    }
+}
+
+/// Pieces of a letter as a font may have them.
+fn random_pieces(rng: &mut Rng, kind: usize) -> Vec<Area> {
+    let n = 2 + rng.below(3);
+    let on_grid = |l: &datum_core::text::Loop| {
+        mapped(l, |p| {
+            ((p.0 * 10.0).round() / 10.0, (p.1 * 10.0).round() / 10.0)
+        })
+    };
+    match kind {
+        // Curves of every kind, some with a hole, that cross anywhere.
+        0..=2 => {
+            let edges: &[u8] = [&[0, 1, 2, 3][..], &[2], &[3]][kind];
+            (0..n)
+                .map(|_| {
+                    let c = (rng.range(-1.5, 1.5), rng.range(-1.5, 1.5));
+                    let (r, corners) = (rng.range(0.6, 2.5), 3 + rng.below(6));
+                    let outer = blob(rng, c, r, corners, edges);
+                    let hole = reversed(&blob(rng, c, 0.25 * r, 3 + corners % 3, edges));
+                    let holes = if rng.unit() < 0.5 { vec![hole] } else { vec![] };
+                    Area { outer, holes }
+                })
+                .collect()
+        }
+        // Bowls and bars whose corners lie on one grid: walls in one line, curves that touch.
+        3 => (0..n)
+            .map(|_| {
+                let (x, y) = (rng.range(-2.0, 0.5), rng.range(-2.0, 0.5));
+                let (w, h) = (rng.range(0.9, 2.0), rng.range(0.9, 2.5));
+                let a = if rng.unit() < 0.5 {
+                    rect(x, y, w, h)
+                } else {
+                    bowl(w, h, 0.4 * w.min(h), rng.unit() < 0.5).moved((x, y))
+                };
+                Area {
+                    outer: on_grid(&a.outer),
+                    holes: a.holes.iter().map(on_grid).collect(),
+                }
+            })
+            .collect(),
+        // The same outline twice, a hair apart.
+        _ => {
+            let corners = 3 + rng.below(5);
+            let a = solid(blob(rng, (0.0, 0.0), 2.0, corners, &[2, 0, 3]));
+            let by = [0.0, 1e-7, 1e-5, 1e-3, 0.1][rng.below(5)];
+            let b = a.moved((by * rng.unit(), by * rng.unit()));
+            vec![a, b]
+        }
+    }
+}
+
+// Value: protects=the union of any overlapping curves is right, as a solid and as a tool: the volume
+// of each is compared with a measure of its own; fails_when=a crossing is missed or a wrong part of
+// an outline kept, for whatever reason; why_new=the kernel's own booleans returned wrong solids for
+// such pieces without an error (18 of 6000), and refused others; no_claim=self-crossing outlines,
+// which union.rs tests
+#[test]
+fn random_overlaps_have_the_exact_volume() {
+    let mut rng = Rng(20);
+    for round in 0..100 {
+        let kind = round % 5;
+        let t = text(&[('x', random_pieces(&mut rng, kind), (0.0, 0.0))]);
+        // Where outlines nearly coincide, edges up to 5e-5 mm long are left out: that moves the ends
+        // of edges some 3 mm long by as much.
+        let slack = if kind == 4 { 5e-4 } else { 0.0 };
+        let mut b = fresh();
+        letters(&mut b, &t, 0.6, slack);
+        if round >= 90 {
+            used(&mut b, &t, slack);
+        }
+    }
+}
+
+// Value: protects=the longest text there is (256 letters) builds, with every letter in its place;
+// fails_when=letters are dropped or the build grows with the square of the length; why_new=no other
+// test has more than a handful of letters; no_claim=a time: it is printed, not checked
+#[test]
+fn a_text_of_256_letters_builds() {
+    let o = [bowl(1.8, 2.5, 0.7, true), slash(6.0, 0.5)];
+    let shapes = [
+        ('Ä', a_umlaut()),
+        ('Ø', o.iter().map(|a| a.moved((2.0, 2.5))).collect()),
+        ('A', a_umlaut()[..1].to_vec()),
+    ];
+    let line = |from: usize, letters: usize, step: f64| {
+        let letter = |k: usize| {
+            let (ch, areas) = shapes[(from + k) % 3].clone();
+            (ch, areas, (step * k as f64, 0.0))
+        };
+        text(&(0..letters).map(letter).collect::<Vec<_>>())
+    };
+    // Apart, and each over the next one, but not over the one after it: all of those make one face,
+    // which the kernel checks hole against hole, so they are fewer.
+    for (letters, step) in [(256, 5.0), (64, 3.0)] {
+        let area = |from, letters| union_area(&placed_areas(&line(from, letters, step)));
+        let one: Vec<f64> = (0..3).map(|k| area(k, 1)).collect();
+        let two: Vec<f64> = (0..3).map(|k| area(k, 2)).collect();
+        let want = (0..letters - 1).map(|k| two[k % 3]).sum::<f64>()
+            - (1..letters - 1).map(|k| one[k % 3]).sum::<f64>();
+        let t = line(0, letters, step);
+        let mut b = fresh();
+        let start = std::time::Instant::now();
+        let h = built(&mut b, &t, 0.6, |_, text| text).expect("a text");
+        println!("{} edges in {:?}", t.edge_count(), start.elapsed());
+        assert!(b.brep_check_valid(h).expect("checked"));
+        same_volume(&mut b, h, 0.6 * want, 0.0, "a long text");
+    }
+}
+
+// Value: protects=the same text gives the same STEP file, byte for byte; fails_when=an order or an
+// address leaks into the union or the placing; why_new=no STEP test has letters; no_claim=other
+// kernel versions
+#[test]
+fn two_runs_write_the_same_step() {
+    let dir = common::scratch("text");
+    let written = |t: &TextProfile, k: usize| {
+        let mut b = fresh();
+        let plate = |d: &mut Design, text: ShapeId| {
+            let plate = geom_stub::box3(d, mm(30.0), mm(30.0), mm(3.0), SPAN);
+            let plate = moved(d, plate, [-10.0, -10.0, -2.5]);
+            geom_stub::cut(d, plate, text, SPAN)
+        };
+        let path = dir.join(format!("text{k}.step"));
+        let mut files = Vec::new();
+        for build in [
+            &|_: &mut Design, text| text as ShapeId,
+            &plate as &dyn Fn(&mut Design, ShapeId) -> ShapeId,
+        ] {
+            let h = built(&mut b, t, 1.0, build).expect("a text");
+            b.write_step(h, &path).expect("a STEP file");
+            let file = std::fs::read_to_string(&path).expect("read back");
+            files.push(file.replace(&format!("text{k}"), "text"));
+            // And it holds what was written.
+            let volume = b.volume(h).expect("volume");
+            let (back, _) = b.import_step(&path).expect("read by the kernel");
+            same_volume(&mut b, back, volume, 0.0, &t.content);
+        }
+        files
+    };
+    for (t, _) in overlapping() {
+        assert!(written(&t, 0) == written(&t, 1), "{}", t.content);
+    }
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}

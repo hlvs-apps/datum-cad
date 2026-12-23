@@ -8648,6 +8648,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 Diagnostic::error("an extrude's height must be positive", span).with_code("E0441"),
             );
         }
+        // A text is a group of solids, one or more for each letter.
+        if let Some(Profile::Text(text)) = self.design.profiles.get(profile_id.0) {
+            return crate::text::extrude(self.backend, text, height, span);
+        }
         // Build the planar section face (the primitive + any offset/fillet ops — see
         // `profile_face`), then prism it. A kernel failure
         // surfaces as a localized E-code, never a raw kernel message or a crash.

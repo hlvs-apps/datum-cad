@@ -3586,7 +3586,7 @@ disambiguation.
 | E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
 | E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
 | E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
-| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) |
+| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) / `could not build the letter "Ä" of the text "…" (…)` |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
@@ -3736,6 +3736,9 @@ disambiguation.
   along the axis than one pitch, incompatible loft sections, or a placed loft folding through itself). **Fix:** simplify the profile / widen the
   bend relative to the section / keep a helix profile within `x > -radius` and under one pitch tall /
   make the loft sections compatible so the kernel can build a clean solid.
+  For a text, `could not build the letter "Ä" of the text "…"` names the letters: an outline that encloses
+  nothing, outlines that touch or cross in a way that leaves no closed one, or too many edges close to each
+  other. **Fix:** another font or another character; for two letters, a little more or less space between them.
 - **`E0444` (geom): `edge_between` does not name exactly one edge.** An `edge_between(a, b)` whose two
   FACE sets share **zero** edges (they are opposite faces, e.g. `top` + `bottom`) or **more than one**, or
   whose two faces are on **different solids**. An edge is the intersection of exactly two ADJACENT faces.

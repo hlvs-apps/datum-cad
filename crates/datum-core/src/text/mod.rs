@@ -5,8 +5,11 @@
 //! the laser contours, the Fusion sketches) reads only a [`TextProfile`].
 
 mod outline;
+mod solid;
+mod union;
 
 pub use outline::{Area, Bounds, Edge, Loop, LoopVertex};
+pub(crate) use solid::extrude;
 
 use crate::diag::Diagnostic;
 use crate::span::Span;

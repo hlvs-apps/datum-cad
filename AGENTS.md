@@ -366,6 +366,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     naming.rs                part names (`part.name = "…"`): plain-name rule, distinct-part checks, the project file `datum.toml` (convention; `[tree]` folder rules, E0950), the name registry (E0200–E0210, W0200–W0202)
     partlist.rs              the part list `datum names csv`: `[partlist]` columns of datum.toml (E0965), rows, CSV for Excel, registry dates (W0965, W0966)
     context.rs               module `context` parameters: lowered to leading fn parameters + passing at calls (E0122–E0128, N0002)
+    text/                    the letters of a `text_profile` as exact areas (outline.rs: loops of lines, arcs and Bézier curves, their box and area; union.rs: areas that overlap become one outline, in the plane and exact; solid.rs: `extrude`, one group of separate solids, each shape built once; kernel tests datum-occt/tests/text.rs)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
