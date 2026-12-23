@@ -697,6 +697,132 @@ fn main() { process fdm; emit bar(length: 99mm); }
     assert_eq!(d.source.expect("the parameter").excerpt, "solid: Solid");
 }
 
+/// The diagnostics of a display build that is rejected.
+fn refused(design: &str, more: &[&str]) -> Vec<Diagnostic> {
+    let dir = Dir::new("refused");
+    let out = dir.0.to_string_lossy().into_owned();
+    let r = run(&[&["__display-build", design, "--out", &out], more].concat());
+    assert_eq!(r.status.code(), Some(1), "{more:?}: {}", text(&r.stderr));
+    let file = std::fs::read(dir.join("diagnostics.json")).expect("the file");
+    let mut all: Vec<Diagnostic> = serde_json::from_slice(&file).expect("diagnostics");
+    all.retain(|d| d.error);
+    all
+}
+
+/// A design in two folders: `fn main` passes one number, the module's context holds others.
+fn shelf(dir: &Dir) -> String {
+    for folder in ["lib", "main"] {
+        std::fs::create_dir_all(dir.join(folder)).expect("a folder");
+    }
+    dir.write(
+        "lib/shelf.datum",
+        "\
+pub struct Cfg { t: Length, bore: Length }
+pub fn cfg(t: Length = 3.0mm, bore: Length = t + 2mm) -> Cfg {
+    require(t > 1mm);
+    return Cfg { t: t, bore: bore };
+}
+context c: Cfg = cfg();
+pub fn shelf(w: Length) -> Solid {
+    let board = fillet(box(w, 30mm, c.t), 0.5mm);
+    return cut(board, move(cylinder(c.bore, 20mm, datum_z()), 15mm, 15mm, -5mm));
+}
+",
+    );
+    dir.write(
+        "main/main.datum",
+        "import \"../lib\";\nfn main() { process fdm; emit lib::shelf(40.0mm); }\n",
+    );
+    dir.join("main").to_string_lossy().into_owned()
+}
+
+// Value: protects=what the viewer shows for a tried value is what the edited source gives, to
+// the byte, and the files it depends on are those on disk; fails_when=a value reaches the build
+// another way than the source does, or the build of tried values lists other files.
+#[test]
+fn a_tried_value_builds_what_the_edited_source_builds() {
+    let dir = Dir::new("tried");
+    let design = shelf(&dir);
+    let build = |more: &[&str]| {
+        let shown = show(&design, more);
+        ["scene.bin", "sources.json"].map(|name| std::fs::read(shown.dir.join(name)).expect(name))
+    };
+    let names = ["lib/shelf.datum", "main/main.datum"];
+    let written = names.map(|name| std::fs::read_to_string(dir.join(name)).expect(name));
+    let [plain, on_disk] = build(&[]);
+    let set = ["--set", "c.t=4.5mm", "--set", "lib::shelf.w=52.5mm"];
+    let [tried, read] = build(&set);
+    assert!(tried != plain);
+    assert_eq!(text(&read), text(&on_disk));
+    for (name, before) in names.iter().zip(&written) {
+        let now = std::fs::read_to_string(dir.join(name)).expect(name);
+        assert_eq!(now, *before, "{name} is not touched");
+    }
+
+    // The edit is as long as what it replaces, so every place in the scene is the same too.
+    // Only the lines it quotes are those on disk.
+    dir.write(names[0], &written[0].replace("3.0mm", "4.5mm"));
+    dir.write(names[1], &written[1].replace("40.0mm", "52.5mm"));
+    let [edited, _] = build(&[]);
+    let quoted = |scene: &[u8], line: &str| {
+        let line = line.as_bytes();
+        (scene.windows(line.len()).enumerate())
+            .filter(|(_, w)| *w == line)
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    };
+    let (old, new) = ("lib::shelf(40.0mm)", "lib::shelf(52.5mm)");
+    let places = quoted(&tried, old);
+    assert!(!places.is_empty() && quoted(&tried, new).is_empty());
+    let mut requoted = tried;
+    for at in places {
+        requoted[at..at + new.len()].copy_from_slice(new.as_bytes());
+    }
+    assert!(requoted == edited);
+}
+
+// Value: protects=a value the design forbids is the design's own error at its own line, and one
+// that fits nothing is E0477 at the number it was meant for; fails_when=a bad value is dropped
+// without a word, hides the next one, or points at a place that is not on disk.
+#[test]
+fn a_tried_value_that_does_not_fit_is_an_error_in_the_source() {
+    let dir = Dir::new("misfit");
+    let design = shelf(&dir);
+    let place = |d: &Diagnostic| {
+        let s = d.source.as_ref().expect("a place");
+        (s.file.clone(), s.line, s.excerpt.clone())
+    };
+
+    let all = refused(&design, &["--set", "c.t=0.5mm"]);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].code.as_deref(), Some("E0402"));
+    let (file, line, _) = place(&all[0]);
+    assert_eq!((file.as_str(), line), ("../lib/shelf.datum", 3));
+
+    let sets = ["c.t=3kg", "c.gone=1mm", "lib::shelf.w", "lib::shelf.w=x"];
+    let sets: Vec<&str> = sets.iter().flat_map(|set| ["--set", set]).collect();
+    let all = refused(&design, &sets);
+    assert!(
+        all.iter().all(|d| d.code.as_deref() == Some("E0477")),
+        "{all:?}"
+    );
+    let about = |what: &str| {
+        let found = all.iter().find(|d| d.message.contains(what));
+        found.unwrap_or_else(|| panic!("`{what}` in {all:?}"))
+    };
+    let shelf = |line, text: &str| ("../lib/shelf.datum".to_string(), line, text.to_string());
+    assert_eq!(place(about("`c.t` is a Length")), shelf(2, "3.0mm"));
+    assert_eq!(place(about("`x` is not a number")).2, "40.0mm");
+    assert!(about("no parameter `c.gone`").source.is_none());
+    assert!(about("must be `name=value`").source.is_none());
+    assert_eq!(all.len(), 4);
+
+    // A design that does not load says why, not that it has no such parameter.
+    dir.write("main/main.datum", "import \"../gone\";\nfn main() {}\n");
+    let all = refused(&design, &["--set", "c.t=4mm"]);
+    assert_eq!(all[0].code.as_deref(), Some("E0381"), "{all:?}");
+}
+
 /// Which files make an answer old when they change: also an import that only holds numbers,
 /// and a STEP file the compiler itself never opens. Listed however the build ends.
 #[test]

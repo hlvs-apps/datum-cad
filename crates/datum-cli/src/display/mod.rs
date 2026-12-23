@@ -25,8 +25,7 @@ pub mod protocol;
 mod query;
 mod raster;
 mod same;
-#[cfg(feature = "occt")]
-mod source;
+pub(crate) mod source;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "occt")]
@@ -73,8 +72,9 @@ pub(crate) struct DisplayBuildArgs {
     /// Build this part function alone, as the parameter panel does.
     #[arg(long = "fn")]
     function: Option<String>,
-    /// One of its arguments, `name=value`. Repeatable.
-    #[arg(long = "set", requires = "function")]
+    /// Build with another value, `name=value`: of one of its arguments, or without `--fn` of
+    /// a parameter of the design (`c.tb=4mm`). Repeatable.
+    #[arg(long = "set")]
     set: Vec<String>,
 }
 

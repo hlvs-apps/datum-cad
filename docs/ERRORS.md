@@ -3983,7 +3983,8 @@ disambiguation.
   **non-finite** value such as `inf`/`nan`). The units of each dimension: `mm` (or a bare number) for a
   `Length`, `deg`/`rad`, a bare number for a `Count`/ratio, `N`/`kN`, `MPa`/`GPa`, `mm²`, `mm³`,
   `N·mm`/`N·m`, `N/mm`, `kg`/`g`/`t`, `s`/`ms`, `g/cm³`/`kg/m³`/`t/mm³` (`²`/`³`/`·` also as `2`/`3`/`*`);
-  e.g. `--set f=20mm` for a `Force` reports ``error: [E0477] `f` is a Force — use N or kN (got `mm`)``. **`E0478`**: a
+  e.g. `--set f=20mm` for a `Force` reports ``error: [E0477] `f` is a Force — use N or kN (got `mm`)``. The viewer reports it
+  too, for a value tried on a whole design (`c.tb`), at the number in the source the value was meant for. **`E0478`**: a
   **required** parameter (one with **no default** at all — not a derived default, which computes itself) has no
   value at generate time, so the wrapper would have nothing to write for it (the old silent-`0mm` hole).
   **Fix:** pass `--set <name>=<value>` or set it in the parameter panel. For example, a part `fn tiny(w: Length) -> Solid`

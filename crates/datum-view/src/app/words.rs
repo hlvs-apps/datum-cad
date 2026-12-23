@@ -91,6 +91,17 @@ pub fn seconds(s: f64) -> String {
     }
 }
 
+/// A value as it is typed, `62.5mm`, the way people write it: `62.5 mm`, `90°`.
+pub fn value(typed: &str) -> String {
+    let number = |c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+');
+    let unit = typed.find(|c| !number(c)).unwrap_or(typed.len());
+    match typed.split_at(unit) {
+        (number, "") => number.to_owned(),
+        (number, "deg") => format!("{number}°"),
+        (number, unit) => format!("{number} {}", unit.trim()),
+    }
+}
+
 /// `build 12`, if it is one of this server's.
 pub fn build(generation: u64) -> String {
     match generation {
@@ -302,6 +313,14 @@ mod tests {
             assert_eq!(num(v), text);
         }
         assert_eq!(count(1204553), "1 204 553");
+        for (typed, text) in [
+            ("62.5mm", "62.5 mm"),
+            ("-90deg", "-90°"),
+            ("4", "4"),
+            ("12 mm²", "12 mm²"),
+        ] {
+            assert_eq!(value(typed), text);
+        }
         assert_eq!(seconds(75.4), "75 s");
         assert_eq!(seconds(125.0), "2 min 05 s");
         assert_eq!(seconds(119.6), "2 min 00 s");

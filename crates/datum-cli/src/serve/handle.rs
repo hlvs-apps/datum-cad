@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use datum_view_proto::{
-    AgentLink, Answer, BuildStatus, Camera, ColorBy, Layout, MessageRecord, NamedView, Params,
-    Query, QueryError, Scene, SectionPlane, ViewerMessage,
+    AgentLink, Answer, BuildStatus, Camera, ColorBy, Layout, MessageRecord, NamedView, ParamChange,
+    Params, Query, QueryError, Scene, SectionPlane, SourceRef, ViewerMessage,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -27,11 +27,12 @@ use super::sources::Sources;
 pub struct Open {
     /// A `.datum` file or a module folder.
     pub design: PathBuf,
-    /// Show one part function with its parameters instead of what `fn main` emits.
+    /// Show one part function with its parameters instead of what `fn main` emits. `None`: all
+    /// of the design, with the parameters it has.
     pub panel: Option<Panel>,
 }
 
-/// The parameter panel.
+/// The parameter panel of one part function.
 #[derive(Clone, Debug)]
 pub struct Panel {
     /// `part` or `alias::part`; `None`: what `fn main` emits first.
@@ -53,6 +54,25 @@ pub struct Shown {
     pub asked: u64,
     /// Names of the remembered layout that the new scene does not have.
     pub unknown: Vec<String>,
+    /// The values the user tries that it was built with, instead of the source's. Of a good build
+    /// the same as `status.tried`.
+    pub made_with: Vec<ParamChange>,
+    /// Values the user had sent to the agent that the source does not have now.
+    pub not_taken: Vec<NotTaken>,
+}
+
+/// A value the user asked for and did not get.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotTaken {
+    /// [`ParamChange::name`].
+    pub name: String,
+    pub wanted: String,
+    /// What the source gives instead; `None`: nothing, or it cannot be told.
+    pub has: Option<String>,
+    /// Where it does.
+    pub source: Option<SourceRef>,
+    /// The source has no parameter of that name any more.
+    pub gone: bool,
 }
 
 /// The view the agent wants. Things are named `2101_kopf` (a part or a group), `bore_hole` (a
@@ -119,7 +139,6 @@ pub struct SessionStatus {
     pub viewers: usize,
     /// Messages no agent has yet.
     pub queued: usize,
-    #[cfg_attr(not(test), allow(dead_code))] // Likewise.
     pub params: Option<Params>,
 }
 
@@ -240,9 +259,9 @@ impl SessionHandle {
     }
 
     /// Choose the design. Builds nothing: call [`Self::show`] next. Opening ANOTHER design
-    /// drops the scene and the layout of the one before; the messages stay. With a panel, the
-    /// part function and the pins are checked here, so a wrong name is an error at once. Returns
-    /// what the panel could not take over from an earlier wrapper, if anything.
+    /// drops the scene and the layout of the one before; the messages stay. Of a part function the
+    /// name and the pins are checked here, so a wrong one is an error at once. Returns what its
+    /// panel could not take over from an earlier wrapper, if anything.
     pub async fn open(&self, open: Open) -> Result<Option<String>, SessionError> {
         let design = std::path::absolute(&open.design)
             .map_err(|e| SessionError::Refused(format!("`{}`: {e}", open.design.display())))?;
@@ -252,15 +271,13 @@ impl SessionHandle {
                 design.display()
             )));
         }
-        let panel = match open.panel {
-            None => None,
-            Some(panel) => Some(Box::new(
-                PanelState::open(&self.compiler, &design, panel)
-                    .await
-                    .map_err(SessionError::Refused)?,
-            )),
-        };
-        let lost = panel.as_ref().and_then(|p| p.lost.clone());
+        let panel = Box::new(match open.panel {
+            None => PanelState::of_design(),
+            Some(panel) => PanelState::open(&self.compiler, &design, panel)
+                .await
+                .map_err(SessionError::Refused)?,
+        });
+        let lost = panel.lost.clone();
         self.ask(|reply| Cmd::Open {
             design,
             panel,
@@ -417,9 +434,30 @@ impl SessionHandle {
     }
 
     /// Parameter panel: these pins replace all earlier ones; rebuilds. A pin with a bad value
-    /// or name refuses the whole set, shows the reason in its row and builds nothing.
-    pub async fn set_params(&self, pins: BTreeMap<String, String>) -> Result<u64, SessionError> {
-        self.ask(|reply| Cmd::SetParams { pins, reply }).await?
+    /// refuses the whole set, shows the reason in its row and builds nothing. `live`: the user is
+    /// still dragging, so the build that runs goes on, and of the pins that wait for its end only
+    /// the newest are built. Returns the generation that has them.
+    #[cfg_attr(not(test), allow(dead_code))] // The tabs have their own ([`Tab::set_params`]).
+    pub async fn set_params(
+        &self,
+        pins: BTreeMap<String, String>,
+        live: bool,
+    ) -> Result<u64, SessionError> {
+        let by = None;
+        self.ask(move |reply| Cmd::SetParams {
+            by,
+            pins,
+            live,
+            reply,
+        })
+        .await?
+    }
+
+    /// The values the user tried that these builds were made with, instead of the source's. A
+    /// build without any is left out, and so is one whose files are gone.
+    pub async fn tried(&self, builds: Vec<u64>) -> BTreeMap<u64, Vec<ParamChange>> {
+        let tried = self.ask(|reply| Cmd::Tried { builds, reply }).await;
+        tried.unwrap_or_default()
     }
 
     /// Write the wrapper file for the current pins, exactly as `datum configure --headless`
