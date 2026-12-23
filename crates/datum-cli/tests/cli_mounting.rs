@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use datum_view_proto::{decode_scene, Answer, Mountings, Query, QueryError, Scene, Target};
 
 // The files and lines the child processes exchange with their parent, as the server compiles them.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "only some of them are needed here")]
 #[path = "../src/display/protocol.rs"]
 mod protocol;
 use protocol::{Ask, Reply, DESIGN_FILE, MEMBERS_FILE, SOURCES_FILE};

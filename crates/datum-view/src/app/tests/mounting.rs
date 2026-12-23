@@ -1423,10 +1423,8 @@ fn from_one_card_to_the_next_all_stays_in_the_picture() {
     assert!(clear(&early), "a step that had to be worked out first");
 }
 
-/// Pictures of both cards, to look at. They claim nothing.
-#[test]
-#[ignore = "draws pictures for people"]
-fn shots_of_the_cards() {
+/// Pictures of both cards, for the test that draws them all ([`super::shots`]).
+pub fn shots_of_the_cards() {
     for (name, size, touch, theme) in [
         ("desktop_dark", [1280.0, 800.0], false, Theme::Dark),
         ("desktop_light", [1280.0, 800.0], false, Theme::Light),
