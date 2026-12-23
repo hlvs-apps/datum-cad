@@ -249,6 +249,34 @@ async fn a_refusal_is_passed_on_and_not_kept() {
     assert_eq!(answered(bench.ask(Query::Mounting)).await, "found");
 }
 
+/// It is a step of the build that was searched, and the next one can come just after the answer.
+#[tokio::test]
+async fn a_step_of_a_replaced_build_is_not_shown() {
+    let bench = tower(|_| {}).await;
+    let step = || LayoutRequest {
+        apart: Some(ApartRequest::Step { of: None, step: 0 }),
+        ..LayoutRequest::default()
+    };
+    let set = |generation| bench.session.set_layout_of(generation, step());
+    let hide = LayoutRequest {
+        hide: vec!["lid".into()],
+        ..LayoutRequest::default()
+    };
+    bench.session.set_layout(hide).await.unwrap();
+    bench.show().await;
+    assert_eq!(set(1).await.unwrap_err(), SessionError::Rebuilt);
+    // What was there before stays, for a new tab too.
+    let mut tab = Browser::connect(&bench).await;
+    let layout = tab.until(|msg| match msg {
+        ServerMsg::Layout(layout) => Some(layout),
+        _ => None,
+    });
+    let layout = layout.await;
+    assert_eq!((&layout.hidden[..], layout.apart), (&[2][..], None));
+    let layout = set(2).await.unwrap().layout.unwrap();
+    assert!(layout.apart.is_some() && layout.hidden.is_empty());
+}
+
 /// The answer would be full of the numbers of a scene that is gone.
 #[tokio::test]
 async fn a_new_build_ends_the_search_of_the_old_one() {

@@ -150,6 +150,8 @@ pub enum SessionError {
     NoSuchMessage(u64),
     /// `reply` to a message the agent never got.
     Unread(u64),
+    /// A layout for a build that is not on screen any more.
+    Rebuilt,
     Refused(String),
     Ended,
 }
@@ -161,6 +163,9 @@ impl std::fmt::Display for SessionError {
             SessionError::NoSuchMessage(id) => write!(f, "there is no message {id}"),
             SessionError::Unread(id) => {
                 write!(f, "message {id} has not been read yet: call inbox first")
+            }
+            SessionError::Rebuilt => {
+                write!(f, "the design was rebuilt meanwhile. Call layout again")
             }
             SessionError::Refused(why) => write!(f, "{why}"),
             SessionError::Ended => write!(f, "the viewer session has ended"),
@@ -307,7 +312,21 @@ impl SessionHandle {
 
     /// Set up the users' view. Replaces the whole earlier layout.
     pub async fn set_layout(&self, request: LayoutRequest) -> Result<LayoutResult, SessionError> {
-        self.ask(|reply| Cmd::SetLayout { request, reply }).await
+        let of = None;
+        self.ask(move |reply| Cmd::SetLayout { of, request, reply })
+            .await?
+    }
+
+    /// [`Self::set_layout`] with something that was found out about build `generation`: nothing
+    /// changes when that one is not on screen any more.
+    pub async fn set_layout_of(
+        &self,
+        generation: u64,
+        request: LayoutRequest,
+    ) -> Result<LayoutResult, SessionError> {
+        let of = Some(generation);
+        self.ask(move |reply| Cmd::SetLayout { of, request, reply })
+            .await?
     }
 
     /// The messages no agent has seen. With none there, waits up to `wait` for one; an empty
