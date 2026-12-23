@@ -25,7 +25,9 @@
 //! the order they were written; should a table ever not have one entry per face, it is dropped
 //! and the origins are approximate, while the shape is served as always.
 //! Stores are written to a temporary file and renamed into place, so a concurrent reader
-//! never sees half an entry. The booleans never modify their operands
+//! never sees half an entry. A shape is served only when it writes the bytes again that it was
+//! read from. The first reader of an entry finds that out and marks the file: a changed value
+//! stores dozens of shapes that nobody ever reads. The booleans never modify their operands
 //! (`SetNonDestructive`), so a shape read back is the shape a fresh build makes: the outputs
 //! are byte-identical, hit or miss.
 //!
@@ -46,9 +48,9 @@
 //!
 //! `DATUM_GEOM_CACHE` is the directory (`off` / empty disables the cache); unset, it is
 //! `$XDG_CACHE_HOME/datum/geom`, else `~/.cache/datum/geom` (none when neither variable is
-//! set) — never the source tree. `DATUM_GEOM_CACHE_MAX_MB` caps it (default 1024 MiB): after
-//! a store the least recently used entries (a hit refreshes an entry's time) are deleted
-//! until it fits.
+//! set) — never the source tree. `DATUM_GEOM_CACHE_MAX_MB` caps it (default 1024 MiB): the
+//! least recently used entries (a hit refreshes an entry's time) are deleted until it fits,
+//! after a process's first store and then whenever it stored a 64th of the cap more.
 //!
 //! The entries live in the cache's OWN subdirectory, [`GEOM_CACHE_ENTRY_DIR`] inside that
 //! directory, so pointing `DATUM_GEOM_CACHE` at a folder that already holds files (B-rep
@@ -56,6 +58,7 @@
 //! deleted, and inside it eviction deletes only a regular file with an entry's name (64 hex
 //! digits + `.brep`) that starts with the entry header.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -108,6 +111,14 @@ const DEFAULT_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// The first bytes of every entry (format version 1).
 const MAGIC: &[u8] = b"DATUM-GEOM-CACHE 1\n";
 
+/// The same of an entry whose shape nobody has read back yet ([`GeomCache::store_unread`]), and
+/// the one byte the two differ in.
+const MAGIC_UNREAD: &[u8] = b"DATUM-GEOM-CACHE ?\n";
+const MARK_AT: u64 = 17;
+
+/// The part of the size cap that may be stored before the entries are counted again.
+const COUNT_EVERY: u64 = 64;
+
 /// The file extension of an entry.
 const EXT: &str = "brep";
 
@@ -129,6 +140,30 @@ pub struct GeomCacheStats {
     pub bytes_read: u64,
     /// Entry bytes written by the stores.
     pub bytes_written: u64,
+}
+
+/// A shape's entry as [`GeomCache::load_shape`] read it.
+pub(crate) struct ShapeEntry {
+    pub(crate) payload: Vec<u8>,
+    /// The entry's file while nobody has seen the shape read back exactly.
+    unread: Option<std::fs::File>,
+}
+
+impl ShapeEntry {
+    /// Whether the shape is known to read back exactly.
+    pub(crate) fn exact(&self) -> bool {
+        self.unread.is_none()
+    }
+
+    /// The shape was read back exactly: nobody has to look again. (Written through the file it
+    /// was read from, so an entry that replaced it meanwhile is not marked for it.)
+    pub(crate) fn found_exact(&mut self) {
+        use std::io::{Seek as _, SeekFrom, Write as _};
+        if let Some(mut file) = self.unread.take() {
+            let mark = &MAGIC[MARK_AT as usize..=MARK_AT as usize];
+            let _ = (file.seek(SeekFrom::Start(MARK_AT))).and_then(|_| file.write_all(mark));
+        }
+    }
 }
 
 /// One backend's view of the cache directory.
@@ -194,14 +229,20 @@ impl GeomCache {
         self.entry_path(key).is_some_and(|p| p.is_file())
     }
 
-    /// The payload (BRep bytes) stored under `key`, if a valid entry exists. A hit
-    /// refreshes the entry's time (least-recently-used eviction).
+    /// [`GeomCache::load_shape`]'s payload.
+    #[cfg(test)]
     pub(crate) fn load(&mut self, key: &[u8; 32]) -> Option<Vec<u8>> {
-        match self.load_aux(key) {
-            Some(p) => {
+        self.load_shape(key).map(|entry| entry.payload)
+    }
+
+    /// The shape stored under `key`, if a valid entry exists. A hit refreshes the entry's time
+    /// (least-recently-used eviction).
+    pub(crate) fn load_shape(&mut self, key: &[u8; 32]) -> Option<ShapeEntry> {
+        match self.open(key) {
+            Some(entry) => {
                 self.stats.hits += 1;
-                self.stats.bytes_read += p.len() as u64;
-                Some(p)
+                self.stats.bytes_read += entry.payload.len() as u64;
+                Some(entry)
             }
             None => {
                 self.stats.misses += 1;
@@ -214,12 +255,24 @@ impl GeomCache {
     /// a shape (see *Auxiliary entries*) — without counting it: the counters report the
     /// shapes. A hit refreshes the entry's time.
     pub(crate) fn load_aux(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        self.open(key).map(|entry| entry.payload)
+    }
+
+    /// The entry under `key`, its time refreshed. (One that cannot be written to is read too.)
+    fn open(&self, key: &[u8; 32]) -> Option<ShapeEntry> {
+        use std::io::Read as _;
         let path = self.entry_path(key)?;
-        let payload = std::fs::read(&path).ok().and_then(|bytes| unseal(&bytes))?;
-        if let Ok(f) = std::fs::File::options().write(true).open(&path) {
-            let _ = f.set_modified(std::time::SystemTime::now());
-        }
-        Some(payload)
+        let mut file = (std::fs::File::options().read(true).write(true).open(&path))
+            .or_else(|_| std::fs::File::open(&path))
+            .ok()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).ok()?;
+        let payload = unseal(&bytes)?;
+        let _ = file.set_modified(std::time::SystemTime::now());
+        Some(ShapeEntry {
+            payload,
+            unread: bytes.starts_with(MAGIC_UNREAD).then_some(file),
+        })
     }
 
     /// A load whose payload the kernel then refused: count it as a miss, not a hit.
@@ -231,50 +284,81 @@ impl GeomCache {
 
     /// Store `payload` under `key` (best effort), then evict down to the size cap.
     pub(crate) fn store(&mut self, key: &[u8; 32], payload: &[u8]) {
-        if let Some(written) = self.store_aux(key, payload) {
+        self.store_shape(key, seal(payload));
+    }
+
+    /// [`GeomCache::store`] of a shape that may not read back exactly: whoever loads it first
+    /// finds out ([`ShapeEntry::exact`]).
+    pub(crate) fn store_unread(&mut self, key: &[u8; 32], payload: &[u8]) {
+        let mut entry = seal(payload);
+        entry[..MAGIC_UNREAD.len()].copy_from_slice(MAGIC_UNREAD);
+        self.store_shape(key, entry);
+    }
+
+    fn store_shape(&mut self, key: &[u8; 32], entry: Vec<u8>) {
+        if let Some(written) = self.write_entry(key, &entry) {
             self.stats.stores += 1;
             self.stats.bytes_written += written;
+            self.evict_when_due(written);
         }
     }
 
     /// [`GeomCache::store`] of an auxiliary entry ([`GeomCache::load_aux`]) without counting
     /// it: the entry's size when it was written.
     pub(crate) fn store_aux(&self, key: &[u8; 32], payload: &[u8]) -> Option<u64> {
-        let written = self.write_entry(key, payload)?;
-        if let Some(dir) = self.entry_dir() {
-            evict(&dir, self.max_bytes);
-        }
+        let written = self.write_entry(key, &seal(payload))?;
+        self.evict_when_due(written);
         Some(written)
+    }
+
+    /// Evict down to the size cap, unless this process did so and has stored next to nothing
+    /// since: that takes a look at every entry, and a full cache holds ten thousand.
+    fn evict_when_due(&self, written: u64) {
+        static STORED: std::sync::Mutex<BTreeMap<PathBuf, u64>> =
+            std::sync::Mutex::new(BTreeMap::new());
+        let Some(dir) = self.entry_dir() else {
+            return;
+        };
+        {
+            let mut stored = STORED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let since = stored.entry(dir.clone()).or_insert(u64::MAX);
+            *since = since.saturating_add(written);
+            if *since <= self.max_bytes / COUNT_EVERY {
+                return;
+            }
+            *since = 0;
+        }
+        evict(&dir, self.max_bytes);
     }
 
     /// [`GeomCache::store_aux`] of every `(key, payload)` of `entries`, evicting once after
     /// all of them: how many were written.
     pub(crate) fn store_aux_many(&self, entries: &[([u8; 32], Vec<u8>)]) -> u64 {
-        let written = entries
+        let written: Vec<u64> = entries
             .iter()
-            .filter(|(key, payload)| self.write_entry(key, payload).is_some())
-            .count() as u64;
-        if let (true, Some(dir)) = (written > 0, self.entry_dir()) {
-            evict(&dir, self.max_bytes);
+            .filter_map(|(key, payload)| self.write_entry(key, &seal(payload)))
+            .collect();
+        if !written.is_empty() {
+            self.evict_when_due(written.iter().sum());
         }
-        written
+        written.len() as u64
     }
 
-    /// Write the entry of `payload` under `key` (best effort, no eviction): its size when it
-    /// was written.
-    fn write_entry(&self, key: &[u8; 32], payload: &[u8]) -> Option<u64> {
+    /// Write `entry` under `key` (best effort, no eviction): its size when it was written.
+    fn write_entry(&self, key: &[u8; 32], entry: &[u8]) -> Option<u64> {
         let (Some(dir), Some(path)) = (self.entry_dir(), self.entry_path(key)) else {
             return None;
         };
         if std::fs::create_dir_all(&dir).is_err() {
             return None;
         }
-        let entry = seal(payload);
         let written = tempfile::NamedTempFile::new_in(&dir)
             .ok()
             .and_then(|mut tmp| {
                 use std::io::Write as _;
-                tmp.write_all(&entry).ok()?;
+                tmp.write_all(entry).ok()?;
                 tmp.persist(&path).ok()
             });
         written?;
@@ -338,7 +422,7 @@ pub(crate) fn seal(payload: &[u8]) -> Vec<u8> {
 
 /// The payload of a well-formed entry: the magic, the length and the SHA-256 all check.
 pub(crate) fn unseal(bytes: &[u8]) -> Option<Vec<u8>> {
-    let rest = bytes.strip_prefix(MAGIC)?;
+    let rest = (bytes.strip_prefix(MAGIC)).or_else(|| bytes.strip_prefix(MAGIC_UNREAD))?;
     if rest.len() < 40 {
         return None;
     }
@@ -367,14 +451,14 @@ fn is_entry_name(name: &std::ffi::OsStr) -> bool {
         })
 }
 
-/// Whether the file at `path` starts with the entry header ([`MAGIC`]).
+/// Whether the file at `path` starts with an entry header ([`MAGIC`], [`MAGIC_UNREAD`]).
 fn has_entry_header(path: &Path) -> bool {
     use std::io::Read as _;
     let mut head = [0u8; MAGIC.len()];
     std::fs::File::open(path)
         .and_then(|mut f| f.read_exact(&mut head))
         .is_ok()
-        && head == MAGIC
+        && (head == MAGIC || head == MAGIC_UNREAD)
 }
 
 /// Delete the least recently used entries of `dir` (the cache's own subdirectory) until
@@ -479,6 +563,28 @@ mod tests {
         assert!(c.load(&[2; 32]).is_none());
         assert!(c.load(&[3; 32]).is_some());
         assert!(c.load(&[9; 32]).is_some());
+    }
+
+    // Value: protects=the entries are counted when a process first stores and then once in a while, not after every store, and the cache stays within a 64th of its cap all the same; fails_when=a store counts them every time (a full cache holds ten thousand files), or the count never comes; why_new=every store used to count; seam=GeomCache::evict_when_due; no_claim=several processes storing at once
+    #[test]
+    fn a_full_cache_is_not_counted_after_every_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let payload = vec![0u8; 1000];
+        let one = MAGIC.len() as u64 + 40 + 1000;
+        let cap = 128 * one;
+        let mut c = GeomCache::new(Some(dir.path().to_path_buf()), cap, "test");
+        let entries = || {
+            std::fs::read_dir(dir.path().join(GEOM_CACHE_ENTRY_DIR))
+                .expect("read")
+                .count() as u64
+        };
+        let mut most = 0;
+        for k in 0..200u8 {
+            c.store(&[k; 32], &payload);
+            most = most.max(entries());
+        }
+        assert!(most > 128, "{most}: counted every time");
+        assert!(most <= 128 + 128 / COUNT_EVERY, "{most}: never counted");
     }
 
     // Value: protects=the cache salt changes with every source that decides a build (datum-core/src, the shim + bridge, the rest of datum-occt/src); fails_when=a part of the source hash is dropped from the salt, or a datum-occt/src file is added that neither the build script nor OTHER_SOURCES hashes; why_new=the hash used to be one build-script digest of both directories, which reran (and recompiled the shim) on every datum-core edit; seam=none; no_claim=files outside the two src/ directories (Cargo.lock, the OCCT headers).

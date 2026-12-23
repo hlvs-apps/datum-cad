@@ -940,9 +940,10 @@ std::size_t OcctCtx::memo_instance(std::size_t slot) {
 // from its exact datums the way TopLoc composes it and must reproduce the recorded
 // cumulative transform bit for bit.
 //
-// `brep_bytes` only returns bytes that read back to a shape writing the SAME bytes again
-// (else it throws and nothing is stored), so a shape served by the cache is the shape that
-// was built: the same downstream booleans, the same STEP / STL bytes.
+// Only a shape whose bytes read back to one that writes the SAME bytes again counts, so a shape
+// served by the cache is the shape that was built: the same downstream booleans, the same STEP /
+// STL bytes. `brep_bytes` finds that out before it returns them, `brep_load` with `check` when it
+// reads them.
 namespace {
 
 struct TrsfFields {  // the layout of gp_Trsf's (private) members
@@ -1357,25 +1358,51 @@ bool exact_brep_read(const std::string& bytes, TopoDS_Shape& shape) {
   return patch.ok && patch.consumed();
 }
 
+// Reads `bytes` to a shape that writes the same bytes again; throws when there is none.
+TopoDS_Shape exact_shape(const std::string& bytes) {
+  TopoDS_Shape s;
+  if (!exact_brep_read(bytes, s)) {
+    throw std::runtime_error("the shape does not read back");
+  }
+  if (exact_brep_write(s) != bytes) {
+    throw std::runtime_error("the shape does not read back exactly");
+  }
+  return s;
+}
+
+// The exact bytes of `s` when they read back EXACTLY; throws otherwise.
+std::string read_back_bytes(const TopoDS_Shape& s) {
+  const std::string bytes = exact_brep_write(s);
+  exact_shape(bytes);
+  return bytes;
+}
+
+// `bytes` onto a vector of the bridge, at once.
+void append(rust::Vec<std::uint8_t>& to, const std::string& bytes) {
+  append_bytes(to, rust::Slice<const std::uint8_t>(
+                       reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+}
+
 }  // namespace
+
+rust::Vec<std::uint8_t> OcctCtx::brep_write(std::size_t h) const {
+  try {
+    rust::Vec<std::uint8_t> out;
+    append(out, exact_brep_write(at(h)));
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT brep_write: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT brep_write: unknown C++ exception");
+  }
+}
 
 rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) {
   try {
-    const std::string bytes = exact_brep_write(at(h));
-    // Only an EXACT round trip is ever stored: the bytes must read back to a shape that
-    // writes the same bytes again.
-    TopoDS_Shape back;
-    if (!exact_brep_read(bytes, back)) {
-      throw std::runtime_error("the shape does not read back");
-    }
-    if (exact_brep_write(back) != bytes) {
-      throw std::runtime_error("the shape does not read back exactly");
-    }
     rust::Vec<std::uint8_t> out;
-    out.reserve(bytes.size());
-    for (const char c : bytes) {
-      out.push_back(static_cast<std::uint8_t>(c));
-    }
+    append(out, read_back_bytes(at(h)));
     return out;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT brep_bytes: ") + e.GetMessageString());
@@ -1388,9 +1415,12 @@ rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) {
 
 bool OcctCtx::has_mesh(std::size_t h) const { return carries_mesh(at(h)); }
 
-std::size_t OcctCtx::brep_load(rust::Slice<const std::uint8_t> bytes) {
+std::size_t OcctCtx::brep_load(rust::Slice<const std::uint8_t> bytes, bool check) {
   try {
     const std::string data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (check) {
+      return push(exact_shape(data));
+    }
     TopoDS_Shape s;
     if (!exact_brep_read(data, s)) {
       throw std::runtime_error("brep_load: the bytes are not a shape written by brep_bytes");
@@ -13435,9 +13465,7 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
             const std::string bytes = exact_brep_write(o);
             TopoDS_Shape back;
             if (exact_brep_read(bytes, back) && exact_brep_write(back) == bytes) {
-              for (const char c : bytes) {
-                other_bytes->push_back(static_cast<std::uint8_t>(c));
-              }
+              append(*other_bytes, bytes);
               len = bytes.size();
             }
           }
@@ -16829,19 +16857,6 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
   }
 }
 
-// The exact bytes of `s` when they read back EXACTLY (`brep_bytes`' check); throws otherwise.
-static std::string read_back_bytes(const TopoDS_Shape& s) {
-  std::string bytes = exact_brep_write(s);
-  TopoDS_Shape back;
-  if (!exact_brep_read(bytes, back)) {
-    throw std::runtime_error("the shape does not read back");
-  }
-  if (exact_brep_write(back) != bytes) {
-    throw std::runtime_error("the shape does not read back exactly");
-  }
-  return bytes;
-}
-
 // The faces of every handle of `hs` (0 for a stale one): the cost a meshing batch
 // (`OcctBackend::build_collision_meshes`) starts its dearest work by.
 rust::Vec<std::size_t> OcctCtx::face_counts(rust::Slice<const std::size_t> hs) const {
@@ -16985,9 +17000,7 @@ void OcctCtx::shape_contents(rust::Slice<const std::size_t> hs, bool checked,
   }
   bytes.reserve(total);
   for (std::string& o : out) {
-    for (const char c : o) {
-      bytes.push_back(static_cast<std::uint8_t>(c));
-    }
+    append(bytes, o);
     lens.push_back(static_cast<std::uint64_t>(o.size()));
     std::string().swap(o);  // each copy freed once it is in `bytes`
   }

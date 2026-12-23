@@ -790,7 +790,7 @@ stores every shape that took ≥ 40 ms, with the origins of its faces in front o
 every build records them, and a table that does not fit its shape is dropped, never the shape).
 `DATUM_GEOM_CACHE` is the directory (`off` / empty
 disables it; default `$XDG_CACHE_HOME/datum/geom` or `~/.cache/datum/geom`; entries live in its own subdirectory `<dir>/datum-geom-cache-v1/`, nothing else there is read or deleted), capped at
-`DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted). It also holds small
+`DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted; counted at a process's first store and after every 64th of the cap). It also holds small
 AUXILIARY records about shapes, not counted in its statistics, each kind under its own key
 domain (`GeomCache::load_aux` / `store_aux` / `store_aux_many`): the collision meshings'
 measured refusals (`shared_meshes`, above) and the collision phase's EXACT PAIRS
@@ -806,8 +806,9 @@ entry name hashes the digest with a build-time SHA-256 of `datum-core/src` + `da
 length and SHA-256 (a damaged or foreign file is a miss); the booleans never modify their
 operands (`SetNonDestructive`). Entries are EXACT: the shim writes the binary BRep plus the
 exact location transforms, analytic frames and pcurve end points the BRep reader would
-re-derive (`brep_bytes`), and stores a shape only when its bytes read back to a shape that
-writes the same bytes — so outputs are byte-identical hit or miss
+re-derive (`exact_brep_write`), and a shape is served only when it writes the bytes again that it
+was read from: the first reader of an entry checks that and marks the file (`ShapeEntry`), since
+most of what a changed value builds is never read — so outputs are byte-identical hit or miss
 (`datum-occt/tests/geom_cache.rs` compares off / cold / warm on every example).
 
 Imports (`crates/datum-core/src/geom/asset.rs`): the digest of an `import_geometry` /
@@ -851,7 +852,11 @@ compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.
 re-done. The booleans a part is BUILT with (`GeometryBackend::construct`) only bound the volumes
 (`volume_from`: the shares of the single faces, those of a face taken over from an operand reused)
 and measure them where the bounds do not settle the check; `volume` measures when it is asked and
-returns the full integral, bit for bit (`datum-occt/tests/volume_bounds.rs`). The volumes are
+returns the full integral, bit for bit (`datum-occt/tests/volume_bounds.rs`). They also skip what
+the kernel does in vain or whose answer the volumes give (`src/boolean.cpp`, `SolidBoolean`): the
+point classifier that tells the outside of a solid from a hole (it meshes every curved face first)
+and the tolerance pass over faces no tool came near. The result is the kernel's own byte for byte
+(`datum-occt/tests/solid_boolean.rs`); where a volume does not settle it, the kernel decides. The volumes are
 integrated from knot to knot (`src/measure.cpp`): OCCT's fixed-order rule was
 up to 300 mm³ off on a banked rail, against the 1e-6 of the operands the check allows. They are
 those of a CLOSED surface: faces meet only to within their edges' tolerances, and the flux through the

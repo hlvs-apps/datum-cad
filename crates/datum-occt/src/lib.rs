@@ -534,7 +534,8 @@ mod ffi {
         fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
         fn brep_bytes(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<u8>>;
-        fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8]) -> Result<usize>;
+        fn brep_write(self: &OcctCtx, h: usize) -> Result<Vec<u8>>;
+        fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8], check: bool) -> Result<usize>;
         // Whether `h` holds triangles or polygons, which `brep_bytes` leaves out.
         fn has_mesh(self: &OcctCtx, h: usize) -> Result<bool>;
         // Parallel lowering: the shapes made since a mark MOVED out into a bundle (their
@@ -886,7 +887,14 @@ mod ffi {
         // `shared_meshes::digest_into`); false when `out` is not 32 bytes long. Called by
         // the shim's key batch from its worker threads.
         fn mesh_key_digest(bytes: &[u8], out: &mut [u8]) -> bool;
+        // Appends `bytes` to `to`. (`push_back` from C++ crosses the bridge four times a byte.)
+        fn append_bytes(to: &mut Vec<u8>, bytes: &[u8]);
     }
+}
+
+/// [`ffi::append_bytes`].
+fn append_bytes(to: &mut Vec<u8>, bytes: &[u8]) {
+    to.extend_from_slice(bytes);
 }
 
 /// [`ffi::mesh_key_digest`]: [`shared_meshes::digest_into`].
@@ -4009,16 +4017,21 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn geom_cache_load(&mut self, key: &GeomDigest) -> Option<Handle> {
-        let payload = self.geom_cache.load(key)?;
-        let loaded = geom_cache::unpack_shape(&payload).and_then(|(brep, origins)| {
-            let h = self.ctx.pin_mut().brep_load(brep).ok().map(Handle)?;
+        let mut entry = self.geom_cache.load_shape(key)?;
+        let loaded = geom_cache::unpack_shape(&entry.payload).and_then(|(brep, origins)| {
+            // The first time an entry is read, the shape has to write the same bytes again.
+            let h = (self.ctx.pin_mut())
+                .brep_load(brep, !entry.exact())
+                .ok()
+                .map(Handle)?;
             if let Some(table) = OriginTable::from_bytes(origins) {
                 self.give_origins(h, std::sync::Arc::new(table));
             }
             Some(h)
         });
-        if loaded.is_none() {
-            self.geom_cache.unread(payload.len());
+        match loaded {
+            Some(_) => entry.found_exact(),
+            None => self.geom_cache.unread(entry.payload.len()),
         }
         loaded
     }
@@ -4033,16 +4046,16 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn geom_cache_store(&mut self, key: &GeomDigest, h: Handle) {
-        // A shape that does not read back EXACTLY is refused by the shim (`brep_bytes`):
-        // it is simply rebuilt every time — never served inexact. The bytes hold no
-        // triangles, so neither is one that carries some (a STEP file can bring them).
+        // Whether the shape reads back EXACTLY shows when it is read for the first time
+        // (`geom_cache_load`): most of what a changed value builds never is. The bytes hold no
+        // triangles, so a shape that carries some (a STEP file can bring them) is not stored.
         if self.ctx.has_mesh(h.0).unwrap_or(true) {
             return;
         }
-        if let Ok(bytes) = self.ctx.pin_mut().brep_bytes(h.0) {
+        if let Ok(bytes) = self.ctx.brep_write(h.0) {
             let origins = self.origins.current(h).map(|table| table.to_bytes());
             let entry = geom_cache::pack_shape(&bytes, &origins.unwrap_or_default());
-            self.geom_cache.store(key, &entry);
+            self.geom_cache.store_unread(key, &entry);
         }
     }
 
@@ -4808,7 +4821,7 @@ impl GeometryBackend for OcctBackend {
         })?;
         self.ctx
             .pin_mut()
-            .brep_load(&bytes)
+            .brep_load(&bytes, false)
             .map(Handle)
             .map_err(err)
     }
@@ -4989,6 +5002,39 @@ mod tests {
             assert_eq!(found.len(), built.len());
             assert!(found.iter().all(|o| !o.exact && o.node() == Some(root)));
         }
+    }
+
+    // Value: protects=a stored shape that does not read back exactly is never served: an entry is written unchecked, and the first reader finds out, once; fails_when=the first read trusts the bytes, or every read checks them again; why_new=the check used to be made before the entry was written; seam=GeomCache::store_unread / ShapeEntry; no_claim=which shapes do not read back
+    #[test]
+    fn an_entry_is_checked_by_whoever_reads_it_first() {
+        use datum_core::geom::lower;
+        let src = "fn main() { process fdm; emit cut(box(9mm, 9mm, 9mm), sphere(5mm)); }";
+        let design = datum_core::pipeline::compile(src).design.expect("design");
+        let root = design.shapes.last().expect("the part").id;
+        let key = datum_core::geom::memo::shape_digests(&design)[root.0].expect("a key");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut b = OcctBackend::new();
+        b.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+        b.set_geom_cache_min_build(std::time::Duration::ZERO);
+        lower(&design, &mut b).expect("build");
+        let mark = |b: &mut OcctBackend| b.geom_cache.load_shape(&key).expect("stored").exact();
+        assert!(!mark(&mut b), "nobody has read it");
+        let built = b.geom_cache_load(&key).expect("read back");
+        assert!(mark(&mut b), "read and compared");
+        let bytes = b.exact_brep_bytes(built).expect("bytes");
+
+        // Bytes the reader takes and does not give back.
+        let payload = b.geom_cache.load(&key).expect("stored");
+        let (brep, origins) = geom_cache::unpack_shape(&payload).expect("an entry");
+        let longer = geom_cache::pack_shape(&[brep, b"?"].concat(), origins);
+        b.geom_cache.store_unread(&key, &longer);
+        let hits = b.geom_cache_stats().hits;
+        for _ in 0..2 {
+            assert_eq!(b.geom_cache_load(&key), None);
+        }
+        assert_eq!(b.geom_cache_stats().hits, hits, "a miss each time");
+        let again = lower(&design, &mut b).expect("built again");
+        assert_eq!(b.exact_brep_bytes(again).expect("bytes"), bytes);
     }
 
     fn tmp(name: &str) -> std::path::PathBuf {
