@@ -850,6 +850,102 @@ the cloud refused every call (HTTP 429).
 **Why:** `datum configure --printer x` shows the threads of the project's default printer, not those `datum export --printer x` prints.
 **Context:** `command` in `crates/datum-cli/src/serve/build.rs` starts `__display-build` without it. Issue #78.
 
+## Deferred from the live parameters (2026-12-23)
+
+### An Apply button that writes tried values into the source, with version control
+
+**What:** A button in the parameter panel of the viewer that writes the tried values into the source itself, as a commit that can be undone.
+
+**Why:** Today "Send to agent" is the only way from the panel to the source. That is right while an agent works along. Somebody who opened a design alone has to carry the values over by hand.
+
+**Context:** Left out of the live parameters on purpose: a viewer that rewrites files behind the back of an editor or an agent does harm. So it comes only with real version control and source integration:
+
+- Every number already knows its place: file, line, column and the text that stands there (`crates/datum-core/src/tune.rs`, `ParamRow` in `datum-view-proto`).
+- Write only if the file is still the one that was built. Otherwise say so and write nothing.
+- One commit per click with the names, old and new values, on the branch the user is on; never over uncommitted changes in the same file without asking.
+- Undo is a revert of that commit.
+- The agent is told about the edit as it is told about tried values now.
+- A value that does not check or build is not written.
+- Decide who may press it when the viewer is served to another machine (`--bind`).
+
+**Effort:** M
+**Issue:** #81
+**Priority:** P2
+**Depends on:** None
+
+### Keep the selection and the measurements when a parameter changes
+
+**What:** Keep what is selected, and the measurements, over a build that only changed parameter values, where the face or edge is still there.
+
+**Why:** Every new model clears both. Somebody who drags a wall thickness and wants to see the distance change has to measure again after each value.
+
+**Context:** `crates/datum-view/src/app/mod.rs` clears `selection.picks` and `measure` when a scene arrives, because the numbers of faces and edges can mean something else afterwards. The scene now arrives per body with a content address: a pick on a body that did not change can stay as it is. On a changed body it has to be found again by its origin (the feature and line it came from) and its geometry, and dropped with a message if that is not certain. A measurement must be measured again, never moved along.
+
+**Effort:** M
+**Issue:** #82
+**Priority:** P2
+**Depends on:** None
+
+### Numbers in calls inside `connect(…)` do not show as parameters
+
+**What:** Give a row to the numbers in calls that stand inside `connect(…);` and other statements that the emitted value does not name.
+
+**Why:** Such a number can move parts of an emitted assembly, yet the parameter panel does not show it.
+
+**Context:** `crates/datum-core/src/tune.rs` starts at the value `fn main` emits and follows the names in it. A `connect(…)` works on the assembly without being named by it.
+
+**Effort:** S
+**Issue:** #83
+**Priority:** P3
+**Depends on:** None
+
+### Mesh the finished parts of a machine while others are still being built
+
+**What:** Hand each part of an assembly to the mesher, and to the browser, as soon as its geometry is done.
+
+**Why:** Meshing starts only when all geometry is there. In a machine of 21 parts the first new part appeared after 20 of 27 seconds, in a small threaded design after 5.2 of 5.4 seconds.
+
+**Context:** `plan_deliverable` (datum-core, `assembly_export`), called in `crates/datum-cli/src/display/build.rs`, returns the plan as a whole. It would have to give out each member when it is built. The order of the bodies and every byte of the finished scene have to stay as they are.
+
+**Effort:** M
+**Issue:** #84
+**Priority:** P2
+**Depends on:** None
+
+### OCCT splines write a value without a lock when they are first used
+
+**What:** Compute the parameter resolution of every spline curve and surface once, on one thread, before a shape is used on several threads. Or patch it upstream.
+
+**Why:** OCCT stores that value inside the spline on its first use, without a lock. A thread checker showed the race between pairs of faces that one boolean works on in parallel. Bodies that are built side by side and share a spline could run into it too. No wrong result has been seen. By the rule that the same source gives the same result, it should not be possible.
+
+**Context:** Found while one cut was tried on several threads (`crates/datum-occt/src/boolean.cpp` runs on one).
+
+**Effort:** S to M
+**Issue:** #85
+**Priority:** P2
+**Depends on:** None
+
+### A cut can loop forever inside OCCT
+
+**What:** End a boolean of the kernel that does not come back, as an error with a code and the place in the source.
+
+**Why:** A build never hangs, says our rule. One random chain out of about 33,000 boolean steps still ran after an hour of CPU time. It does so with the kernel's own cut too.
+
+**Context:** The loop is in OCCT's `IntersectionWithAnArc` (`IntPatch_ImpImpIntersection`) and does not ask whether to stop. The viewer has `--build-timeout`; `datum build`, `verify` and `assembly` have no limit. The issue has the chain.
+
+**Effort:** M
+**Issue:** #86
+**Priority:** P2
+**Depends on:** None
+
+### Smaller follow-ups of the live parameters
+
+**What:** (1) The viewer sends the geometry of every body to the graphics card again after each change, about 0.2 s on a large machine; only the changed ones are needed. (2) The mesh the viewer shows of a pointed cone can have a thin open wedge along the seam at the tip, up to 0.19 mm wide on a large cone (`cone(30mm, 0mm, 25mm, datum_z())`); 28 of 63 cones tried had one, 29 of 63 before. (3) A cut whose tools touch each other takes the kernel's slow way, about 5 % of the build after a changed value on a machine of 231 parts.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ## Completed
 
 - **[P1] `volume`, `mass` and `weight` count overlapping solids of a union twice (#49)** — **Completed:** v0.37.0.0 (2026-12-23). What the solids of one part share counts once; it is held against a second measurement that needs no boolean (`overlap.cpp`), and decided only where the range decides.
