@@ -45,7 +45,8 @@ Severity legend: **E** error (rejects the program), **W** warning (non-fatal), *
 ### E0001 — unexpected character
 A byte/slice matches no lexer rule. The operator set is exactly `+ - * / >= > <= < == =` plus
 `( ) { } [ ] , : ; . ..` — anything else (`! % & | ^ ~ @ # ? $ \`) is illegal.
-Message: `` unexpected character `X` ``.
+Message: `` unexpected character `X` ``. A string without its closing quote on the same line is this
+code too: `` the string is not closed: … ``, marked at its opening quote.
 
 Fires:
 ```
@@ -54,6 +55,20 @@ fn main() { let x = 1 != 2; emit x; }   // the `!` is not a token → [E0001]
 **Fix:** there is no `!=`, `&&`, `||`, `!`, `%`. The only equality is `==` (a tolerance band, never
 exact). Booleans come only from comparisons. Rewrite the predicate using `== > >= < <=`. For "not
 equal" you must restructure the logic (e.g. assert the equality you want with `ensure(a == b)`).
+
+### E0541 — a wrong escape in a string
+In a string a backslash starts one of four escapes: `\"` (a quote), `\\` (a backslash), `\n` (a new
+line), `\t` (a tab). The caret is on the backslash of
+- any other pair: `` `\q` is no escape: in a string only … ``;
+- a `\n` or `\t` in the path of an `import`, `import_geometry` or `import_assembly`:
+  `` `\t` is a tab here, and a path has none: write paths with `/` ``;
+- a quote that was meant to close the string: `"a\"` reads as an open string that holds `a"`.
+```
+import "lib\teil";                // [E0541] — write "lib/teil"
+fn main() { let s = "it\'s"; }    // [E0541] — write "it's"
+fn main() { let s = "a\"; }       // [E0541] — a backslash at the end is written "a\\"
+```
+**Fix:** write a backslash as `\\` and a path with `/`.
 
 ### E0004 — numeric literal out of range
 A `Number` magnitude overflows `f64` — or its conversion to the canonical unit does (`kN` and
@@ -373,7 +388,7 @@ takes its own kind of value. (`let s = "x";` anywhere else is the parse error `E
 
 ### E0201 — not a plain part name
 The literal is empty, longer than 96 characters, holds a character outside `[A-Za-z0-9_-]`
-(a space, an umlaut, `/`, `.`), starts with `-`, or is a Windows device name (`con`, `nul`, …).
+(a space, an umlaut, `/`, `.`, a `\n`), starts with `-`, or is a Windows device name (`con`, `nul`, …).
 The name is used unchanged as a file name, a STEP product and a Fusion document name. Message:
 `` a part name may hold only letters A-Z / a-z, digits, `_` and `-` (…), found `ü` (write umlauts
 as ae, oe, ue, ss) ``. **Fix:** `Fadenfuehrung`, words joined by `_`.

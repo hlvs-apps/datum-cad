@@ -800,7 +800,7 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
     s.push_str(&format!("// Source fn: {}\n", model.callee));
     // A part in an imported module: the ONE import naming `alias::part` resolves.
     if let Some(path) = &model.import {
-        s.push_str(&format!("import \"{path}\";\n"));
+        s.push_str(&format!("import {};\n", crate::string_lit::quote(path)));
     }
     match &model.ret {
         Some(ret) => {
