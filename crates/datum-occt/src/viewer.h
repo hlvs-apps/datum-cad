@@ -30,13 +30,20 @@ namespace datum_occt {
 
 // Defined by the bridge (`viewer.rs`).
 struct MeshRaw;
+struct OwnFrameRaw;
 struct SubShapeRaw;
 struct ClosestRaw;
 struct PointRuleRaw;
 struct PointRaw;
 struct RenderViewRaw;
 
+// A shape's OWN FRAME is the one of its geometry, without the shape's location. `own_frame` tells
+// the location and the diagonal of the box there, `display_mesh` gives the mesh there, and
+// `turned_face_boxes` the box of every face of the shape turned by `rot` (row-major) in it.
+OwnFrameRaw own_frame(const OcctCtx& ctx, std::size_t h);
 MeshRaw display_mesh(const OcctCtx& ctx, std::size_t h, double deflection);
+rust::Vec<double> turned_face_boxes(const OcctCtx& ctx, std::size_t h,
+                                    const std::array<double, 9>& rot);
 ClosestRaw closest_points(const OcctCtx& ctx, const SubShapeRaw& a, const SubShapeRaw& b);
 PointRaw point_on(const OcctCtx& ctx, const SubShapeRaw& on, const PointRuleRaw& rule,
                   const std::array<double, 3>& near);

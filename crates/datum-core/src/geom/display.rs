@@ -5,10 +5,15 @@
 //! (deterministic for a given shape). [`super::origin::FaceOrigin`] tables and
 //! [`SubShape`] references use the same ordinals.
 
-use super::Handle;
+use std::sync::Arc;
 
-/// The exact surface of a face, in the shape's own coordinates (mm, unit directions).
-#[derive(Clone, Debug, PartialEq)]
+use serde::{Deserialize, Serialize};
+
+use super::{BBox, Handle};
+use crate::assembly::Transform;
+
+/// The exact surface of a face, in the coordinates of its mesh (mm, unit directions).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FaceSurface {
     /// `normal` points out of the material.
     Plane { origin: [f64; 3], normal: [f64; 3] },
@@ -44,7 +49,7 @@ pub enum FaceSurface {
 }
 
 /// One face of a [`DisplayMesh`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DisplayFace {
     pub surface: FaceSurface,
     /// Exact area, mm².
@@ -56,7 +61,7 @@ pub struct DisplayFace {
 }
 
 /// The exact curve of an edge.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EdgeCurve {
     Line {
         direction: [f64; 3],
@@ -77,7 +82,7 @@ pub enum EdgeCurve {
 
 /// One edge of a [`DisplayMesh`] (seams and degenerate edges are kept as entries with no
 /// points, so ordinals stay the kernel's).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DisplayEdge {
     pub curve: EdgeCurve,
     /// Exact length, mm.
@@ -86,28 +91,103 @@ pub struct DisplayEdge {
     /// circle's axis from the first to the second.
     pub ends: [[f64; 3]; 2],
     /// The polyline that draws it; it lies on the mesh of the faces it bounds.
-    pub points: Vec<[f64; 3]>,
+    pub points: Vec<[f32; 3]>,
     /// The ordinals of the faces that meet here (one for a free edge).
     pub faces: Vec<u32>,
     /// The two faces meet tangentially (a fillet's border): drawn lighter.
     pub smooth: bool,
 }
 
-/// A shape's triangles tagged with their face, with the facts of every face and edge.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A shape's triangles tagged with their face, with the facts of every face and edge. What is
+/// drawn is in single precision, as graphics hardware takes it; the facts are exact.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DisplayMesh {
     /// Vertices, mm. A vertex is never shared by two faces, so a viewer can shade each
     /// face with its own normals.
-    pub positions: Vec<[f64; 3]>,
+    pub positions: Vec<[f32; 3]>,
     /// Unit outward normal per vertex, from the exact surface (its triangle's where the
     /// surface has none, at the tip of a cone).
-    pub normals: Vec<[f64; 3]>,
+    pub normals: Vec<[f32; 3]>,
     /// Counter-clockwise seen from outside.
     pub tris: Vec<[u32; 3]>,
     /// The face ordinal of each triangle.
     pub tri_face: Vec<u32>,
     pub faces: Vec<DisplayFace>,
     pub edges: Vec<DisplayEdge>,
+}
+
+/// The mesh of a body in the body's OWN frame, and where the body stands. A body that is only
+/// moved keeps its `mesh` and `key` and gets another `at`, and equal parts of a machine share
+/// one mesh: who has seen `key` before needs no more than `at` and `boxes`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedMesh {
+    pub mesh: Arc<DisplayMesh>,
+    /// Names what `mesh` holds: two meshes with the same key are equal bit for bit, in every
+    /// process and whatever was built before.
+    pub key: [u8; 32],
+    /// Takes the own frame to where the body stands.
+    pub at: Transform,
+    /// The box of each face where the body stands. Not to be had from the box in the own frame:
+    /// a box turned with its face is no longer the smallest one.
+    pub boxes: Vec<BBox>,
+}
+
+impl PlacedMesh {
+    /// The mesh with its facts where the body stands.
+    pub fn placed(&self) -> DisplayMesh {
+        let mut mesh = DisplayMesh::clone(&self.mesh);
+        for (face, b) in mesh.faces.iter_mut().zip(&self.boxes) {
+            (face.bbox_min, face.bbox_max) = (b.min, b.max);
+        }
+        if self.at == Transform::IDENTITY {
+            return mesh;
+        }
+        let at = &self.at;
+        let point = |p: &mut [f64; 3]| *p = at.apply(*p);
+        let direction = |d: &mut [f64; 3]| *d = at.apply_dir(*d);
+        let drawn = |p: &mut [f32; 3]| *p = at.apply(p.map(f64::from)).map(|v| v as f32);
+        mesh.positions.iter_mut().for_each(drawn);
+        for n in &mut mesh.normals {
+            *n = at.apply_dir(n.map(f64::from)).map(|v| v as f32);
+        }
+        for face in &mut mesh.faces {
+            point(&mut face.centroid);
+            match &mut face.surface {
+                FaceSurface::Plane {
+                    origin,
+                    normal: axis,
+                }
+                | FaceSurface::Cylinder { origin, axis, .. }
+                | FaceSurface::Cone { origin, axis, .. }
+                | FaceSurface::Torus {
+                    center: origin,
+                    axis,
+                    ..
+                } => {
+                    point(origin);
+                    direction(axis);
+                }
+                FaceSurface::Sphere { center, .. } => point(center),
+                FaceSurface::Other { .. } => {}
+            }
+        }
+        for edge in &mut mesh.edges {
+            edge.points.iter_mut().for_each(drawn);
+            // A degenerate edge is a point of the kernel's own, without ends.
+            if !matches!(&edge.curve, EdgeCurve::Other { kind } if kind == "point") {
+                edge.ends.iter_mut().for_each(point);
+            }
+            match &mut edge.curve {
+                EdgeCurve::Line { direction: d } => direction(d),
+                EdgeCurve::Circle { center, axis, .. } => {
+                    point(center);
+                    direction(axis);
+                }
+                EdgeCurve::Other { .. } => {}
+            }
+        }
+        mesh
+    }
 }
 
 /// One side of an exact measurement.

@@ -170,6 +170,17 @@ std::vector<gp_XYZ> edge_polyline(const TopoDS_Edge& edge, int ordinal,
 
 std::array<double, 3> put(const gp_XYZ& v) { return {v.X(), v.Y(), v.Z()}; }
 
+// The smallest box of `face` as it stands, without its tolerance and whatever mesh it has.
+Bnd_Box tight_box(const TopoDS_Shape& face, int ordinal) {
+  Bnd_Box box;
+  BRepBndLib::AddOptimal(face, box, /*useTriangulation=*/Standard_False,
+                         /*useShapeTolerance=*/Standard_False);
+  if (box.IsVoid()) {
+    fail_at("face", ordinal, "could not be measured");
+  }
+  return box;
+}
+
 // The exact facts of face `k`. `t` has its mesh: which side of a round wall the material is
 // on is read from the normals there.
 FaceRaw face_facts(const Tessellation& t, int k) {
@@ -235,13 +246,10 @@ FaceRaw face_facts(const Tessellation& t, int k) {
   out.area = area_integral(face).value;
   const gp_XYZ c = mass.CentreOfMass().XYZ();
   out.centroid = put(c);
-  Bnd_Box box;
-  BRepBndLib::AddOptimal(face, box, /*useTriangulation=*/Standard_False,
-                         /*useShapeTolerance=*/Standard_False);
-  if (box.IsVoid() || !std::isfinite(out.area) || !std::isfinite(c.Modulus())) {
+  if (!std::isfinite(out.area) || !std::isfinite(c.Modulus())) {
     fail_at("face", k, "could not be measured");
   }
-  box.Get(out.bbox_min[0], out.bbox_min[1], out.bbox_min[2], out.bbox_max[0], out.bbox_max[1],
+  tight_box(face, k).Get(out.bbox_min[0], out.bbox_min[1], out.bbox_min[2], out.bbox_max[0], out.bbox_max[1],
           out.bbox_max[2]);
   return out;
 }
@@ -290,16 +298,16 @@ EdgeRaw edge_facts(const Tessellation& t, int k) {
   return out;
 }
 
-// `out[k] = facts(t, k)` for `k` in `0 .. n` on OCCT's threads. The facts only read the shape.
-template <typename T>
-std::vector<T> in_parallel(const Tessellation& t, int n, T (*facts)(const Tessellation&, int)) {
+// `out[k] = facts(k)` for `k` in `0 .. n` on OCCT's threads. The facts only read the shape.
+template <typename T, typename Facts>
+std::vector<T> in_parallel(int n, const Facts& facts) {
   std::vector<T> out(static_cast<std::size_t>(n));
   // The failure reported is that of the first one, whichever thread met its own first.
   std::mutex lock;
   std::pair<int, std::string> failure{n, std::string()};
   OSD_Parallel::For(0, n, [&](int k) {
     try {
-      out[static_cast<std::size_t>(k)] = facts(t, k);
+      out[static_cast<std::size_t>(k)] = facts(k);
     } catch (...) {
       const std::string why = kernel_error("display_mesh");
       const std::lock_guard<std::mutex> hold(lock);
@@ -364,23 +372,79 @@ void tessellate(const TopoDS_Shape& shape, double deflection, Tessellation& out)
   }
 }
 
+OwnFrameRaw own_frame(const OcctCtx& ctx, std::size_t h) {
+  try {
+    const TopoDS_Shape& shape = ctx.at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("the shape is null");
+    }
+    // Not the box of a mesh an export left on the shape.
+    Bnd_Box box;
+    BRepBndLib::Add(shape.Located(TopLoc_Location()), box, /*useTriangulation=*/Standard_False);
+    if (box.IsVoid()) {
+      throw std::runtime_error("the shape has no surface");
+    }
+    OwnFrameRaw out{};
+    out.diagonal = std::sqrt(box.SquareExtent());
+    const gp_Trsf root = shape.Location().Transformation();
+    for (int r = 0; r < 3; ++r) {
+      for (int c = 0; c < 4; ++c) {
+        out.pose[static_cast<std::size_t>(4 * r + c)] = root.Value(r + 1, c + 1);
+      }
+    }
+    return out;
+  } catch (...) {
+    throw std::runtime_error(std::string("display_mesh: ") + kernel_error("display_mesh"));
+  }
+}
+
+rust::Vec<double> turned_face_boxes(const OcctCtx& ctx, std::size_t h,
+                                    const std::array<double, 9>& rot) {
+  try {
+    gp_Trsf turn;
+    turn.SetValues(rot[0], rot[1], rot[2], 0.0, rot[3], rot[4], rot[5], 0.0, rot[6], rot[7],
+                   rot[8], 0.0);
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(ctx.at(h).Located(TopLoc_Location()), TopAbs_FACE, faces);
+    using Box = std::array<double, 6>;
+    const std::vector<Box> boxes = in_parallel<Box>(faces.Extent(), [&](int k) {
+      Box b;
+      tight_box(faces(k + 1).Moved(TopLoc_Location(turn)), k)
+          .Get(b[0], b[1], b[2], b[3], b[4], b[5]);
+      return b;
+    });
+    rust::Vec<double> out;
+    out.reserve(6 * boxes.size());
+    for (const Box& b : boxes) {
+      for (double v : b) {
+        out.push_back(v);
+      }
+    }
+    return out;
+  } catch (...) {
+    throw std::runtime_error(std::string("display_mesh: ") + kernel_error("display_mesh"));
+  }
+}
+
 MeshRaw display_mesh(const OcctCtx& ctx, std::size_t h, double deflection) {
   try {
     Tessellation t;
-    tessellate(ctx.at(h), deflection, t);
+    tessellate(ctx.at(h).Located(TopLoc_Location()), deflection, t);
     MeshRaw out;
-    auto put_all = [](rust::Vec<double>& to, const std::vector<gp_XYZ>& from) {
+    auto put_all = [](rust::Vec<float>& to, const std::vector<gp_XYZ>& from) {
       to.reserve(to.size() + 3 * from.size());
       for (const gp_XYZ& p : from) {
-        to.push_back(p.X());
-        to.push_back(p.Y());
-        to.push_back(p.Z());
+        to.push_back(static_cast<float>(p.X()));
+        to.push_back(static_cast<float>(p.Y()));
+        to.push_back(static_cast<float>(p.Z()));
       }
     };
     put_all(out.positions, t.points);
     put_all(out.normals, t.normals);
-    const std::vector<FaceRaw> faces = in_parallel(t, t.faces.Extent(), face_facts);
-    const std::vector<EdgeRaw> edges = in_parallel(t, t.edges.Extent(), edge_facts);
+    const std::vector<FaceRaw> faces =
+        in_parallel<FaceRaw>(t.faces.Extent(), [&](int k) { return face_facts(t, k); });
+    const std::vector<EdgeRaw> edges =
+        in_parallel<EdgeRaw>(t.edges.Extent(), [&](int k) { return edge_facts(t, k); });
     for (int k = 0; k < t.faces.Extent(); ++k) {
       for (std::uint32_t i = t.first_tri[k]; i < t.first_tri[k + 1]; ++i) {
         for (std::uint32_t v : t.tris[i]) {

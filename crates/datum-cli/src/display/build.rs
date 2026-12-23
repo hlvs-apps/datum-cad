@@ -17,9 +17,7 @@ use datum_core::configure::ConfigureError;
 use datum_core::diag::SourceMap;
 use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface};
 use datum_core::geom::origin::FaceOrigin;
-use datum_core::geom::{
-    face_origins, lower_standard_part, GeometryBackend, GeometryResult, Handle,
-};
+use datum_core::geom::{face_origins, lower_standard_part, GeometryBackend, Handle};
 use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
 use datum_core::module::LoadedModule;
 use datum_core::profile::Stamp;
@@ -681,18 +679,19 @@ impl Assembling {
                 .map_or(Span::new(0, 0), |s| s.span)
         };
         let spans: Vec<Span> = new.iter().map(span).collect();
-        let mut jobs = Vec::with_capacity(new.len());
-        for (b, span) in new.iter().zip(&spans) {
-            let tolerance =
-                (self.tolerance(b.handle)).map_err(|e| vec![e.into_diagnostic(*span)])?;
-            jobs.push((b.handle, tolerance));
-        }
+        let handles: Vec<Handle> = new.iter().map(|b| b.handle).collect();
+        let fixed = self.deflection;
+        let before = self.backend.display_mesh_stats();
         let started = Stamp::now();
-        let meshes = self.backend.display_meshes(&jobs);
-        note("display: mesh every body", started);
+        let meshes = (self.backend)
+            .display_meshes(&handles, &|diagonal| fixed.unwrap_or(deflection(diagonal)));
+        let stats = self.backend.display_mesh_stats();
+        let (kept, made) = (stats.kept - before.kept, stats.made - before.made);
+        let label = format!("display: mesh every body ({made} meshes made, {kept} kept)");
+        note(&label, started);
         for ((body, mesh), span) in new.into_iter().zip(meshes).zip(spans) {
             match mesh {
-                Ok(mesh) => self.add_body(tree, body, mesh, span)?,
+                Ok(mesh) => self.add_body(tree, body, mesh.placed(), span)?,
                 Err(e) => {
                     let name = &tree.nodes[body.node as usize].name;
                     self.missing.push(Missing::Part(body.node));
@@ -770,32 +769,22 @@ impl Assembling {
         Ok(())
     }
 
-    fn tolerance(&mut self, handle: Handle) -> GeometryResult<f64> {
-        if let Some(d) = self.deflection {
-            return Ok(d);
-        }
-        let b = self.backend.measure_bbox(handle)?;
-        let size: [f64; 3] = std::array::from_fn(|i| b.max[i] - b.min[i]);
-        Ok(deflection(super::math::norm(size)))
-    }
-
     fn add_mesh(&mut self, mesh: &DisplayMesh, first_face: u32) -> Result<(), String> {
         let out = &mut self.scene.mesh;
-        let single = |p: &[f64; 3]| p.map(|v| v as f32);
         let base = out.positions.len();
         if u32::try_from(base + mesh.positions.len()).is_err() {
             return Err("the design has more mesh vertices than the viewer can draw".into());
         }
         let base = base as u32;
-        out.positions.extend(mesh.positions.iter().map(single));
-        out.normals.extend(mesh.normals.iter().map(single));
+        out.positions.extend(&mesh.positions);
+        out.normals.extend(&mesh.normals);
         out.triangles
             .extend(mesh.tris.iter().map(|t| t.map(|v| v + base)));
         out.triangle_face
             .extend(mesh.tri_face.iter().map(|f| f + first_face));
         for e in &mesh.edges {
             let points = out.edge_points.len() as u32;
-            out.edge_points.extend(e.points.iter().map(single));
+            out.edge_points.extend(&e.points);
             out.edge_ends.push(e.ends);
             self.scene.edges.push(edge(e, points, first_face));
         }

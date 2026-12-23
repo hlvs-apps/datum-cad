@@ -789,6 +789,63 @@ fn two_processes_write_the_same_scene() {
     }
 }
 
+// Value: protects=a display build that finds its meshes in the cache writes the scene it wrote
+// without them, and after an edit meshes only what the edit changed; fails_when=a kept mesh differs
+// from a new one in the scene, or a part that was only moved is meshed again;
+// why_new=every display build meshed everything; seam=display/build.rs add_bodies,
+// OcctBackend::display_meshes; no_claim=how long a build takes
+#[test]
+fn a_build_meshes_only_what_an_edit_changed() {
+    let dir = Dir::new("kept");
+    let source = |base: &str| {
+        format!(
+            "struct Bore {{ d: Length, fit: FitClass }}
+             fn plate(h: Length) -> Solid {{
+                 let body = bore_hole(cylinder(40mm, h, datum_z()), 8mm, datum_z());
+                 provide(body.inner, Bore {{ d: 8mm, fit: H12 }});
+                 provide(body.left, Bore {{ d: 8mm, fit: H12 }});
+                 return body;
+             }}
+             fn stack(base: Length) -> Part {{
+                 let a = plate(base);
+                 let b = plate(6mm);
+                 bolt(a.inner, b.inner, cap_screw(M8, 40));
+                 bolt(a.left, b.left, cap_screw(M8, 40));
+                 return assembly(a, b);
+             }}
+             fn main() {{ process fdm; emit stack({base}); }}"
+        )
+    };
+    let build = |base: &str, cache: &Path| {
+        let design = dir.write("design.datum", &source(base));
+        let out = dir.join("out");
+        let args = ["__display-build", &design.to_string_lossy(), "--out"];
+        let done = datum(&args)
+            .arg(&out)
+            .env("DATUM_GEOM_CACHE", cache)
+            .env("DATUM_ASSEMBLY_PROFILE", "1")
+            .output()
+            .expect("run datum");
+        let said = text(&done.stderr);
+        assert_eq!(done.status.code(), Some(0), "{said}");
+        let counts = numbers(&said, "mesh every body (");
+        let scene = std::fs::read(out.join("scene.bin")).expect("scene.bin");
+        (scene, counts[0], counts[1])
+    };
+    let kept = dir.join("cache");
+    // Two plates and a screw that is there twice.
+    let (first, made, found) = build("5mm", &kept);
+    assert_eq!((made, found), (3.0, 0.0));
+    assert_eq!(build("5mm", &kept), (first.clone(), 0.0, 3.0));
+    // A thicker base lifts the other plate and the screws.
+    let (thicker, made, found) = build("5.3mm", &kept);
+    assert_eq!((made, found), (1.0, 2.0));
+    let (anew, made, _) = build("5.3mm", &dir.join("other"));
+    assert!(thicker == anew && made == 3.0, "{made} meshes made");
+    assert!(thicker != first);
+    assert!(build("5mm", &kept).0 == first);
+}
+
 /// The numbers of a report line after `key`.
 fn numbers(report: &str, key: &str) -> Vec<f64> {
     let line = (report.lines())

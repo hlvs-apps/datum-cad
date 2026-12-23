@@ -1797,29 +1797,29 @@ pub trait GeometryBackend {
         ))
     }
 
-    /// Mesh shape `h` for the viewer: triangles tagged with their face ordinal, plus the
-    /// exact facts of every face and edge ([`display::DisplayMesh`]). Deterministic for a
-    /// given shape and deflection. The default errors.
-    fn display_mesh(
-        &mut self,
-        _h: Handle,
-        _deflection: f64,
-    ) -> GeometryResult<display::DisplayMesh> {
-        Err(GeometryError::new(
-            "this backend does not mesh shapes for display (display_mesh unimplemented)",
-        ))
+    /// Mesh shape `h` for the viewer where it stands: triangles tagged with their face ordinal,
+    /// plus the exact facts of every face and edge ([`display::DisplayMesh`]).
+    fn display_mesh(&mut self, h: Handle, deflection: f64) -> GeometryResult<display::DisplayMesh> {
+        self.display_meshes(&[h], &|_| deflection)
+            .pop()
+            .unwrap_or_else(|| Err(GeometryError::new("the shape was not meshed")))
+            .map(|m| m.placed())
     }
 
-    /// [`display_mesh`](Self::display_mesh) of many shapes, each with its deflection: the same
-    /// meshes in the same order, however many are made at once. The default makes one after
-    /// the other.
+    /// The meshes of many bodies for the viewer, in order, each in its own frame with the place
+    /// where it stands ([`display::PlacedMesh`]). `deflection` tells how far (mm) the triangles
+    /// may lie from a body whose box in its own frame has the given diagonal (mm). A mesh is a
+    /// function of the body's geometry and its deflection alone: not of where the body stands,
+    /// of what was meshed before or of how many are made at once. The default errors.
     fn display_meshes(
         &mut self,
-        shapes: &[(Handle, f64)],
-    ) -> Vec<GeometryResult<display::DisplayMesh>> {
-        shapes
+        bodies: &[Handle],
+        _deflection: &dyn Fn(f64) -> f64,
+    ) -> Vec<GeometryResult<display::PlacedMesh>> {
+        let none = "this backend does not mesh shapes for display (display_meshes unimplemented)";
+        bodies
             .iter()
-            .map(|&(h, deflection)| self.display_mesh(h, deflection))
+            .map(|_| Err(GeometryError::new(none)))
             .collect()
     }
 

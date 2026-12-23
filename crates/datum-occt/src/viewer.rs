@@ -1,5 +1,5 @@
 //! What the viewer asks of the kernel, for [`OcctBackend`](crate::OcctBackend): a mesh tagged
-//! with face ordinals plus exact face and edge facts ([`display_meshes`]), exact distances
+//! with face ordinals plus exact face and edge facts ([`display_mesh`]), exact distances
 //! between sub-shapes ([`closest_points`]), exact points of them ([`point_on`]) and pictures with
 //! a colour per face ([`render_ids`]). The C++ side is `viewer.h`, with a bridge of its own so that it stays
 //! apart from the modelling operations in `shim.cpp`.
@@ -7,11 +7,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use datum_core::assembly::Transform;
 use datum_core::geom::display::{
     ClosestPoints, DisplayEdge, DisplayFace, DisplayMesh, EdgeCurve, FaceSurface, IdColored,
     PointRule, RenderView, SubShape,
 };
-use datum_core::geom::{GeometryError, GeometryResult, Handle};
+use datum_core::geom::{BBox, GeometryError, GeometryResult};
 
 #[cxx::bridge(namespace = "datum_occt")]
 mod bridge {
@@ -53,15 +54,21 @@ mod bridge {
         smooth: bool,
     }
 
+    /// Where a shape stands (row-major 3x4) and the diagonal of its box in its own frame.
+    struct OwnFrameRaw {
+        pose: [f64; 12],
+        diagonal: f64,
+    }
+
     /// Coordinates and indices are flat, three to a point or triangle.
     struct MeshRaw {
-        positions: Vec<f64>,
-        normals: Vec<f64>,
+        positions: Vec<f32>,
+        normals: Vec<f32>,
         tris: Vec<u32>,
         tri_face: Vec<u32>,
         faces: Vec<FaceRaw>,
         edges: Vec<EdgeRaw>,
-        edge_points: Vec<f64>,
+        edge_points: Vec<f32>,
         edge_faces: Vec<u32>,
     }
 
@@ -123,7 +130,9 @@ mod bridge {
 
         type OcctCtx = crate::ffi::OcctCtx;
 
+        fn own_frame(ctx: &OcctCtx, h: usize) -> Result<OwnFrameRaw>;
         fn display_mesh(ctx: &OcctCtx, h: usize, deflection: f64) -> Result<MeshRaw>;
+        fn turned_face_boxes(ctx: &OcctCtx, h: usize, rot: &[f64; 9]) -> Result<Vec<f64>>;
         fn closest_points(ctx: &OcctCtx, a: &SubShapeRaw, b: &SubShapeRaw) -> Result<ClosestRaw>;
         fn point_on(
             ctx: &OcctCtx,
@@ -163,8 +172,8 @@ mod bridge {
     }
 }
 
-pub(crate) use bridge::{new_picture_meshes, PictureMeshes};
-use bridge::{OcctCtx, PointKindRaw, PointRuleRaw, SubKindRaw, SubShapeRaw};
+pub(crate) use bridge::{new_picture_meshes, OcctCtx, PictureMeshes};
+use bridge::{PointKindRaw, PointRuleRaw, SubKindRaw, SubShapeRaw};
 
 /// OCCT's `GeomAbs_SurfaceType` / `GeomAbs_CurveType` from the first kind without a variant
 /// of its own.
@@ -258,7 +267,31 @@ fn curve(e: &bridge::EdgeRaw) -> EdgeCurve {
     }
 }
 
-/// `GeometryBackend::display_mesh`.
+/// Where shape `h` stands and the diagonal of its box in its own frame.
+pub(crate) fn own_frame(ctx: &OcctCtx, h: usize) -> GeometryResult<(Transform, f64)> {
+    let own = bridge::own_frame(ctx, h).map_err(err)?;
+    Ok((crate::pose_from_rows(&own.pose), own.diagonal))
+}
+
+/// The box of every face of shape `h` turned by `rot` in its own frame.
+pub(crate) fn turned_face_boxes(
+    ctx: &OcctCtx,
+    h: usize,
+    rot: &[[f64; 3]; 3],
+) -> GeometryResult<Vec<BBox>> {
+    let [a, b, c] = *rot;
+    let rows = [a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]];
+    let boxes = bridge::turned_face_boxes(ctx, h, &rows).map_err(err)?;
+    let boxes = boxes.as_chunks::<6>().0.iter();
+    Ok(boxes
+        .map(|&[x0, y0, z0, x1, y1, z1]| BBox {
+            min: [x0, y0, z0],
+            max: [x1, y1, z1],
+        })
+        .collect())
+}
+
+/// The mesh of shape `h` in its own frame.
 pub(crate) fn display_mesh(
     ctx: &OcctCtx,
     h: usize,
@@ -292,10 +325,11 @@ pub(crate) fn display_mesh(
 /// What several meshing threads read at once.
 struct Shared<'a, T>(&'a T);
 
-// SAFETY: the threads call only `bridge::display_mesh` and `bridge::picture_mesh` through it.
-// Both read the arena and its shapes and mesh a private copy, as `MeshCtx` does for the
-// collision meshes; `PictureMeshes` is locked inside. The batch borrows both for its whole
-// run, so nothing else changes them meanwhile.
+// SAFETY: the threads call only `bridge::own_frame`, `bridge::display_mesh`,
+// `bridge::turned_face_boxes` and `bridge::picture_mesh` through it. These read the arena and its
+// shapes and mesh a private copy, as `MeshCtx` does for the collision meshes; `PictureMeshes` is
+// locked inside. The batch borrows both for its whole run, so nothing else changes them
+// meanwhile.
 unsafe impl<T> Sync for Shared<'_, T> {}
 
 impl<T> Shared<'_, T> {
@@ -307,7 +341,7 @@ impl<T> Shared<'_, T> {
 
 /// `mesh` for each of `handles` (by its place) on as many threads as there are cores; the
 /// results in order.
-fn side_by_side<T: Send>(
+pub(crate) fn side_by_side<T: Send>(
     ctx: &OcctCtx,
     handles: &[usize],
     mesh: impl Fn(&OcctCtx, usize) -> GeometryResult<T> + Sync,
@@ -345,17 +379,6 @@ fn side_by_side<T: Send>(
                 .unwrap_or_else(|| Err(GeometryError::new("a shape was not meshed")))
         })
         .collect()
-}
-
-/// `GeometryBackend::display_meshes`.
-pub(crate) fn display_meshes(
-    ctx: &OcctCtx,
-    shapes: &[(Handle, f64)],
-) -> Vec<GeometryResult<DisplayMesh>> {
-    let handles: Vec<usize> = shapes.iter().map(|(h, _)| h.0).collect();
-    side_by_side(ctx, &handles, |ctx, i| {
-        display_mesh(ctx, handles[i], shapes[i].1)
-    })
 }
 
 /// `GeometryBackend::closest_points`.
