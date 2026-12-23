@@ -6738,7 +6738,8 @@ pub struct SolidOverlap {
     pub volume: f64,
     /// How far that volume may be off (mm³).
     pub error: f64,
-    /// The common's centre of mass (mm).
+    /// The common's centre of mass (mm); of a mesh and another body without a curved face, the
+    /// middle of the box `within`.
     pub at: [f64; 3],
     /// A box that holds the common: its least and its greatest corner (mm).
     pub within: [[f64; 3]; 2],

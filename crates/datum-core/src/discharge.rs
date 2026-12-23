@@ -2796,7 +2796,7 @@ fn pairs_text(pairs: &[SolidOverlap], tree: Option<&crate::step_names::NamedNode
             let p = &pairs[i];
             let [a, b] = names(p);
             // (Where a common is not sure, neither is its place.)
-            if p.error > NEAR_BOUNDARY_EPSILON {
+            if p.error > NEAR_BOUNDARY_EPSILON.max(1e-5 * p.volume) {
                 let (low, high) = ((p.volume - p.error).max(0.0), p.volume + p.error);
                 return format!("{a} <-> {b}: {} to {}mm³", trim(low), trim(high));
             }

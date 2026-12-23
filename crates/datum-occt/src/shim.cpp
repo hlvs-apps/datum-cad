@@ -9937,13 +9937,15 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
 // bodies counts twice, one in a cavity in material not at all, and one in a surface that faces
 // inwards and is no cavity less than that. What the faces share with themselves counts it by the
 // square of the times: that is the same only where each is 0 or 1. (Or each 0 or -1: faces that all
-// face inwards.)
-static bool counts_once(const TopoDS_Shape& group, Skins& skins) {
+// face inwards.) Nothing where that could not be measured.
+static std::optional<bool> counts_once(const TopoDS_Shape& group, Skins& skins) {
   const Integral volume = volume_integral(group);
   Overlap itself(group, group, skins);
-  return itself.told() &&
-         std::fabs(std::fabs(volume.value) - itself.measured().value) <=
-             volume.error + itself.measured().error;
+  if (!itself.told()) {
+    return std::nullopt;
+  }
+  return std::fabs(std::fabs(volume.value) - itself.measured().value) <=
+         volume.error + itself.measured().error;
 }
 
 // The measured PIECES of `s` with their compound paths (child indices from `s`), in
@@ -9987,7 +9989,13 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
       return x.Orientation() == TopAbs_REVERSED;
     });
     if (inwards || (why != nullptr && bounds_volume(group))) {
-      if (!counts_once(group, *skins)) {
+      const std::optional<bool> once = counts_once(group, *skins);
+      if (!once) {
+        throw std::runtime_error(
+            "a mesh in it has a cavity, or bodies that meet, and too many long triangles to measure "
+            "whether it counts a place twice (supply it as STEP)");
+      }
+      if (!*once) {
         throw std::runtime_error(
             std::string("a mesh in it is ") +
             (why != nullptr ? why
@@ -10148,6 +10156,46 @@ static bool provably_apart(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>
          !holds_inside(b, a, slot_b.get());
 }
 
+// How much work the boolean of `a` and `b` is, in pairs of faces that lie beside each other: of the
+// faces that reach into the box of the other, how many pairs overlap along the axis where the fewest
+// do. (The long triangles of a round end face all meet in one corner: each overlaps every other.)
+static double boolean_work(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  std::array<std::vector<double>, 3> from, to;
+  for (const auto& [x, y] : {std::pair{&a, &b}, std::pair{&b, &a}}) {
+    Bnd_Box other;
+    BRepBndLib::Add(*y, other);
+    for (TopExp_Explorer ex(*x, TopAbs_FACE); ex.More(); ex.Next()) {
+      Bnd_Box face;
+      BRepBndLib::Add(ex.Current(), face);
+      if (face.IsOut(other)) {
+        continue;
+      }
+      std::array<double, 6> at;
+      face.Get(at[0], at[1], at[2], at[3], at[4], at[5]);
+      for (int k = 0; k < 3; ++k) {
+        from[k].push_back(at[k]);
+        to[k].push_back(at[k + 3]);
+      }
+    }
+  }
+  double least = HUGE_VAL;
+  for (int k = 0; k < 3; ++k) {
+    const double n = static_cast<double>(from[k].size());
+    double pairs = 0.5 * n * (n - 1.0);
+    std::sort(to[k].begin(), to[k].end());
+    for (const double start : from[k]) {
+      pairs -= static_cast<double>(std::lower_bound(to[k].begin(), to[k].end(), start) -
+                                   to[k].begin());
+    }
+    least = std::min(least, pairs);
+  }
+  return least;
+}
+
+// A million of `boolean_work` takes some 5 s and 500 MB: a round STL of 20,000 triangles that stands
+// on a cylinder has 12 million. A volume does not ask for more than this.
+static constexpr double MOST_BOOLEAN_WORK = 5e6;
+
 // The verified common (`checked_common`) of two solids whose boxes overlap, 0 without a boolean
 // when they are `provably_apart`. With `skins` both answers are held against what the two share when
 // measured without a boolean: the extrema find no gap of 0 either where two faces cross in a ring
@@ -10162,6 +10210,11 @@ static double solid_common(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>
   }
   if (provably_apart(a, slot_a, b, slot_b) && (!seen || seen->can_be(0.0))) {
     return 0.0;
+  }
+  if (skins != nullptr && boolean_work(a, b) > MOST_BOOLEAN_WORK) {
+    throw std::runtime_error(
+        "common_volume: too many faces (or long triangles of a mesh) lie where the two meet to "
+        "intersect them");
   }
   return checked_common(a, b, &centre, facts_a, facts_b, seen ? &*seen : nullptr, &about);
 }
@@ -11186,6 +11239,45 @@ static bool faces_apart(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& ski
   return boundaries_apart(a, b, 1.0e-6) && Overlap(a, b, skins).can_be(0.0);
 }
 
+// What two pieces without a curved face share, one of them a mesh, where it can be measured on their
+// faces: that is as good as a boolean (`Skins::flat`), and the kernel takes minutes and many GB for
+// two round meshes that touch, whose end faces are fans of long triangles. 0 where they only touch.
+// Nothing where a face is curved, or where the faces are known no closer than the kernel's answer.
+static std::optional<double> flat_common(const PathSolid& a, const PathSolid& b, Skins& skins,
+                                         gp_Pnt& centre, CommonAt& at) {
+  const auto body = [](const PathSolid& p) { return p.solid.IsNull() ? p.faces : p.solid; };
+  if (!(a.mesh || b.mesh) || !skins.flat(body(a)) || !skins.flat(body(b))) {
+    return std::nullopt;
+  }
+  const Overlap seen(body(a), body(b), skins);
+  if (!seen.told()) {
+    if (std::isfinite(seen.measured().error)) {
+      return std::nullopt;
+    }
+    require_solid(a, "volume");
+    require_solid(b, "volume");
+    throw std::runtime_error("volume: a mesh has too many long triangles to measure what it shares");
+  }
+  if (seen.can_be(0.0)) {
+    return 0.0;
+  }
+  // (Less than nothing, where the faces of a mesh all face inwards.)
+  const double volume = std::fabs(seen.measured().value);
+  at.error = seen.measured().error;
+  at.thin = volume <= 0.5 * seen.surface() * BOOLEAN_SIDE_TOL;
+  std::array<double, 6> p, q;
+  a.box.Get(p[0], p[1], p[2], p[3], p[4], p[5]);
+  b.box.Get(q[0], q[1], q[2], q[3], q[4], q[5]);
+  gp_XYZ middle;
+  for (int k = 0; k < 3; ++k) {
+    at.box[k] = std::max(p[k], q[k]);
+    at.box[k + 3] = std::min(p[k + 3], q[k + 3]);
+    middle.SetCoord(k + 1, 0.5 * (at.box[k] + at.box[k + 3]));
+  }
+  centre = gp_Pnt(middle);
+  return volume;
+}
+
 // Every pair of the pieces `ss` (by compound path) that share volume, over the pairs whose boxes
 // overlap, each common verified like `common_volume`; of at most 1e-6 mm³ (a touching contact) is
 // none. Flat: per pair [volume, how far it may be off, centre x, y, z, its box (`CommonAt::box`),
@@ -11221,7 +11313,9 @@ static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const c
       CommonAt at;
       std::string why;
       try {
-        if (ss[i].solid.IsNull() || ss[j].solid.IsNull()) {
+        const std::optional<double> flat =
+            skins != nullptr ? flat_common(ss[i], ss[j], *skins, centre, at) : std::nullopt;
+        if (!flat && (ss[i].solid.IsNull() || ss[j].solid.IsNull())) {
           if (skins != nullptr &&
               faces_apart(ss[i].solid.IsNull() ? ss[i].faces : ss[i].solid,
                           ss[j].solid.IsNull() ? ss[j].faces : ss[j].solid, *skins)) {
@@ -11230,8 +11324,9 @@ static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const c
           require_solid(ss[i], what);
           require_solid(ss[j], what);
         }
-        v = solid_common(ss[i].solid, index[i], facts.get(), ss[j].solid, index[j], facts.get(),
-                         skins, centre, at);
+        v = flat ? *flat
+                 : solid_common(ss[i].solid, index[i], facts.get(), ss[j].solid, index[j],
+                                facts.get(), skins, centre, at);
         if (!(v > (unknown != nullptr ? 0.0 : 1e-6))) {
           continue;
         }

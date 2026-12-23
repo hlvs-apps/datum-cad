@@ -18,6 +18,10 @@ class Skins {
  public:
   std::shared_ptr<const Skin> of(const TopoDS_Shape& s);
 
+  // Whether no face of `s` is curved: then its triangles are its surface, and an `Overlap` is off by
+  // no more than the tolerances of the faces.
+  bool flat(const TopoDS_Shape& s);
+
  private:
   struct Entry {
     TopoDS_Shape shape;  // holds the TShape: no other gets its address
@@ -37,6 +41,9 @@ class Overlap {
   // The volume (mm^3) that the two share, and how far it may be off.
   const Integral& measured() const { return measured_; }
 
+  // The area (mm^2) of the surface of what they share, and of where the two only touch.
+  double surface() const { return surface_; }
+
   // Whether it was measured closely enough to say anything.
   bool told() const { return told_; }
 
@@ -45,6 +52,7 @@ class Overlap {
 
  private:
   Integral measured_;
+  double surface_ = 0.0;
   bool told_ = false;
 };
 

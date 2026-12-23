@@ -385,23 +385,34 @@ fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
     assert_eq!(b.interference_within(inside_out).expect("one body"), []);
 }
 
-/// A disc of 100 mm across and 5 mm high, askew, with `n` sides as one STL: its two ends are fans of
-/// long thin triangles.
-fn fan(b: &mut OcctBackend, name: &str, n: usize) -> Handle {
-    let at = |k: usize, z: f64| {
-        let turn = std::f64::consts::TAU * (k % n) as f64 / n as f64;
-        let (x, y) = (50.0 * turn.cos(), 50.0 * turn.sin());
-        [x, 0.96 * y - 0.28 * z, 0.28 * y + 0.96 * z]
-    };
+/// Discs with `n` sides (radius, from z, to z, whether they face inwards), askew, as one STL: their
+/// ends are fans of long thin triangles.
+fn fans(b: &mut OcctBackend, name: &str, n: usize, discs: &[(f64, f64, f64, bool)]) -> Handle {
     let mut quads = Vec::new();
-    for k in 0..n {
-        quads.push([at(k, 0.0), at(k + 1, 0.0), at(k + 1, 5.0), at(k, 5.0)]);
-    }
-    for k in (1..n - 2).step_by(2) {
-        quads.push([at(0, 5.0), at(k, 5.0), at(k + 1, 5.0), at(k + 2, 5.0)]);
-        quads.push([at(0, 0.0), at(k + 2, 0.0), at(k + 1, 0.0), at(k, 0.0)]);
+    for &(radius, low, high, inwards) in discs {
+        let at = |k: usize, z: f64| {
+            let turn = std::f64::consts::TAU * (k % n) as f64 / n as f64;
+            let (x, y) = (radius * turn.cos(), radius * turn.sin());
+            [x, 0.96 * y - 0.28 * z, 0.28 * y + 0.96 * z]
+        };
+        let from = quads.len();
+        for k in 0..n {
+            quads.push([at(k, low), at(k + 1, low), at(k + 1, high), at(k, high)]);
+        }
+        for k in (1..n - 2).step_by(2) {
+            quads.push([at(0, high), at(k, high), at(k + 1, high), at(k + 2, high)]);
+            quads.push([at(0, low), at(k + 2, low), at(k + 1, low), at(k, low)]);
+        }
+        if inwards {
+            quads[from..].iter_mut().for_each(|quad| quad.reverse());
+        }
     }
     mesh_of_quads(b, name, &quads)
+}
+
+/// The area of such a disc of radius 1.
+fn fan_area(n: usize) -> f64 {
+    0.5 * n as f64 * (std::f64::consts::TAU / n as f64).sin()
 }
 
 // Value: protects=the volume of a mesh of many long triangles is told as fast as before anything was
@@ -412,49 +423,100 @@ fn fan(b: &mut OcctBackend, name: &str, n: usize) -> Handle {
 #[test]
 fn a_mesh_of_long_triangles_does_not_take_forever() {
     let mut b = OcctBackend::new();
-    let disc = fan(&mut b, "disc", 6000);
+    let disc = fans(&mut b, "disc", 6000, &[(50.0, 0.0, 5.0, false)]);
     assert_eq!(b.volume_overlaps(disc).expect("one body"), []);
-    let moved = b.translate(disc, 10.0, 0.0, 1.0).expect("moved");
-    let (volume, error) = b.overlap(disc, moved).expect("measured");
+    let less = fans(&mut b, "less", 1000, &[(50.0, 0.0, 5.0, false)]);
+    let moved = b.translate(less, 10.0, 0.0, 1.0).expect("moved");
+    let (volume, error) = b.overlap(less, moved).expect("measured");
     // (Between the disc itself and nothing; or it does not say.)
     assert!(
         error > 1e3 || (20000.0..39270.0).contains(&volume),
         "{volume} {error}"
     );
+    // A boolean with a cylinder that stands on it would take a minute and 6 GB.
+    let pin = b.cylinder(20.0, 10.0).expect("pin");
+    let turn = 0.28_f64.atan2(0.96);
+    let pin = b.rotate(pin, 1.0, 0.0, 0.0, turn).expect("askew");
+    let pin = b.translate(pin, 0.0, -1.4, 4.8).expect("on it");
+    let both = b.compound(&[disc, pin]).expect("compound");
+    let pairs = b.volume_overlaps(both).expect("told");
+    let why = pairs[0].unknown.as_deref().unwrap_or_default();
+    assert!(why.contains("too many faces"), "{pairs:?}");
 }
 
-// Value: protects=a mesh with a cavity beside another body: they share nothing where they are
-// apart, in the cavity too, and may share all of the smaller one where they meet; fails_when=boxes that
-// meet are enough to refuse it (a bracket 5 mm away: INDETERMINATE), a body in its material counts
-// as apart because no surface is near, or what is not known reads as nothing; why_new=no solid
-// can be made of such a mesh, so no boolean tells; seam=faces_apart, sharing_pairs; no_claim=how much
-// the two share where they meet
+// Value: protects=the bodies of a round mesh that touch, overlap or lie in each other are measured on
+// their triangles, as exactly as a boolean would; fails_when=the kernel intersects them: 2,900
+// triangles take 30 s and 4 GB, 5,800 end in an error; or a closed can of 5,800 is refused as if its
+// cavity were none; why_new=the disc above is one body, and its measurement may say nothing;
+// seam=flat_common, Grid; no_claim=a round mesh against a curved solid (above)
+#[test]
+fn the_bodies_of_a_round_mesh_are_measured_on_their_triangles() {
+    let mut b = OcctBackend::new();
+    let area = 144.0 * fan_area(400);
+    let disc = (25.0, 0.0, 20.0, false);
+    for (name, n, other, shared) in [
+        ("stands on it", 400, (12.0, 20.0, 40.0, false), 0.0),
+        ("the same on top", 400, (25.0, 20.0, 40.0, false), 0.0),
+        ("cavity", 720, (20.0, 5.0, 15.0, true), 0.0),
+        ("through", 400, (12.0, 10.0, 40.0, false), 10.0 * area),
+        ("within", 400, (12.0, 5.0, 15.0, false), 10.0 * area),
+    ] {
+        let mesh = fans(&mut b, name, n, &[disc, other]);
+        let pairs = b.volume_overlaps(mesh).expect(name);
+        assert_eq!(pairs.len(), usize::from(shared > 0.0), "{name}: {pairs:?}");
+        for p in &pairs {
+            assert!((p.volume - shared).abs() < 1e-2, "{name}: {p:?}");
+            assert!(p.error < 1e-2 && p.unknown.is_none(), "{name}: {p:?}");
+            let inside = |k: usize| (p.within[0][k]..=p.within[1][k]).contains(&p.at[k]);
+            assert!((0..3).all(inside), "{name}: {p:?}");
+        }
+    }
+}
+
+// Value: protects=a mesh with a cavity beside another body: what they share is measured on its
+// triangles where the other has no curved face; else they share nothing where they are apart, in the
+// cavity too, and may share all of the smaller one where they meet; fails_when=boxes that meet are
+// enough to refuse it (a bracket 5 mm away: INDETERMINATE), a body in its material counts as apart
+// because no surface is near, or what is not known reads as nothing; why_new=no solid can be made of
+// such a mesh, so no boolean tells; seam=flat_common, faces_apart, sharing_pairs; no_claim=how much it
+// shares with a curved solid
 #[test]
 fn a_hollow_stl_is_apart_where_its_surface_is() {
     let mut b = OcctBackend::new();
     let hollow = [([0.0; 3], [20.0; 3], false), ([5.0; 3], [10.0; 3], true)];
     let hollow = mesh_of(&mut b, "beside", &hollow);
+    let ball = b.sphere(4.0).expect("ball");
+    let mut ball_at = |x: f64| b.translate(ball, x, 10.0, 10.0).expect("move");
+    let (floating, stuck) = (ball_at(10.0), ball_at(17.5));
     let beside = bracket(&mut b, 20.0, 5.0);
     let touching = bracket(&mut b, 20.0, 0.0);
     let held = block(&mut b, [8.0; 3], [4.0; 3]);
+    let filling = block(&mut b, [5.0; 3], [10.0; 3]);
     let inside = block(&mut b, [1.0; 3], [2.0; 3]);
     let around = block(&mut b, [-5.0; 3], [30.0; 3]);
     let through = block(&mut b, [15.0, 0.0, 0.0], [10.0; 3]);
-    for (name, body, known) in [
-        ("beside", beside, true),
-        ("in the cavity", held, true),
-        ("touching", touching, false),
-        ("in the material", inside, false),
-        ("around", around, false),
-        ("through", through, false),
+    for (name, body, shared) in [
+        ("beside", beside, Some(0.0)),
+        ("in the cavity", held, Some(0.0)),
+        ("filling the cavity", filling, Some(0.0)),
+        ("touching", touching, Some(0.0)),
+        ("in the material", inside, Some(8.0)),
+        ("around", around, Some(7000.0)),
+        ("through", through, Some(500.0)),
+        ("a ball in the cavity", floating, Some(0.0)),
+        ("a ball in the wall", stuck, None),
     ] {
         let both = b.compound(&[hollow, body]).expect("compound");
         let pairs = b.volume_overlaps(both).expect("measured");
-        if known {
-            assert_eq!(pairs, [], "{name}");
+        if let Some(shared) = shared {
+            assert_eq!(pairs.len(), usize::from(shared > 0.0), "{name}: {pairs:?}");
+            for p in &pairs {
+                assert!((p.volume - shared).abs() <= p.error, "{name}: {p:?}");
+                assert!(p.error < 1e-2 && p.unknown.is_none(), "{name}: {p:?}");
+            }
             continue;
         }
-        let smaller = b.volume(body).expect("volume").min(7000.0);
+        let smaller = b.volume(body).expect("volume");
         let [pair] = &pairs[..] else {
             panic!("{name}: {pairs:?}");
         };

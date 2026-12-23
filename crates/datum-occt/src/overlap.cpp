@@ -34,6 +34,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -746,6 +747,23 @@ struct Grid {
     }
     fill(tiles);
   }
+  // Fewer cells, `n` by `n`, over the same part of the plane, none filled.
+  Grid(const Grid& finer, int n)
+      : n(n), u(finer.u), v(finer.v), du(finer.du * finer.n / n), dv(finer.dv * finer.n / n) {}
+
+  // How many pairs of one of `ps` and one of `qs` meet in a cell.
+  double visits(const std::vector<Tile>& ps, const std::vector<Tile>& qs) const {
+    if (entries(ps) + entries(qs) > MOST_ENTRIES) {
+      return INF;
+    }
+    const std::vector<double> p = counts(ps), q = counts(qs);
+    return std::inner_product(p.begin(), p.end(), q.begin(), 0.0);
+  }
+  std::vector<double> counts(const std::vector<Tile>& tiles) const {
+    std::vector<double> out(static_cast<std::size_t>(n) * n, 0.0);
+    each(tiles, [&](std::size_t cell, int) { out[cell] += 1.0; });
+    return out;
+  }
   // How many entries `fill` makes.
   std::size_t entries(const std::vector<Tile>& tiles) const {
     std::size_t sum = 0;
@@ -757,11 +775,16 @@ struct Grid {
   }
   void fill(const std::vector<Tile>& tiles) {
     cells.assign(static_cast<std::size_t>(n) * n, {});
+    each(tiles, [&](std::size_t cell, int i) { cells[cell].push_back(i); });
+  }
+  // Every cell that one of `tiles` reaches into, with its index.
+  template <class Use>
+  void each(const std::vector<Tile>& tiles, const Use& use) const {
     for (std::size_t i = 0; i < tiles.size(); ++i) {
       const Tile& t = tiles[i];
       for (int x = column(t.umin); x <= column(t.umax); ++x) {
         for (int y = row(t.vmin); y <= row(t.vmax); ++y) {
-          cells[static_cast<std::size_t>(x) * n + y].push_back(static_cast<int>(i));
+          use(static_cast<std::size_t>(x) * n + y, static_cast<int>(i));
         }
       }
     }
@@ -829,20 +852,29 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
       tiles_in(many, lo, hi, [&](double u0, double u1, double v0, double v1) {
         return grid.holds(u0, u1, v0, v1);
       });
-  const std::vector<std::vector<int>> in_p = std::move(grid.cells);
-  double visits = 0.0;
-  if (grid.entries(qs) <= MOST_ENTRIES) {
-    grid.fill(qs);
-    for (std::size_t k = 0; k < in_p.size(); ++k) {
-      visits += static_cast<double>(in_p[k].size()) * static_cast<double>(grid.cells[k].size());
+  // (The long triangles of a round end face reach into most cells: the more there are, the more
+  // often each pair of them meets.)
+  double visits = grid.visits(ps, qs);
+  const int finest = grid.n;
+  for (int n = finest / 2; n > 0; n /= 2) {
+    Grid coarser(grid, n);
+    const double fewer = coarser.visits(ps, qs);
+    if (fewer < visits) {
+      visits = fewer;
+      grid = std::move(coarser);
+    } else if (visits <= MOST_VISITS) {
+      break;
     }
-  } else {
-    visits = INF;
   }
   if (visits > MOST_VISITS) {
     out.error = INF;  // too much work to say: not told
     return;
   }
+  if (grid.n != finest) {
+    grid.fill(ps);
+  }
+  const std::vector<std::vector<int>> in_p = std::move(grid.cells);
+  grid.fill(qs);
   double volume = 0.0, error = 0.0, rest = 0.0, area = 0.0, close = 0.0, gross = 0.0;
   for (int x = 0; x < grid.n; ++x) {
     for (int y = 0; y < grid.n; ++y) {
@@ -953,6 +985,15 @@ Shared look(std::vector<Body>& a, std::vector<Body>& b, Skins& skins) {
 
 }  // namespace
 
+bool Skins::flat(const TopoDS_Shape& s) {
+  for (const TopoDS_Shape& body : bodies_of(s)) {
+    if (!of(body)->surfaces.empty()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::shared_ptr<const Skin> Skins::of(const TopoDS_Shape& s) {
   // About 110 MB; whoever still looks at one of those let go keeps it.
   constexpr std::size_t MOST_PATCHES = 600000;
@@ -989,6 +1030,7 @@ Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
     shared = look(as, bs, skins);
   }
   measured_ = {shared.volume, shared.error};
+  surface_ = shared.area;
   told_ = sharp();
 }
 
