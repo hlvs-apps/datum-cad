@@ -746,13 +746,14 @@ fn a_tried_value_builds_what_the_edited_source_builds() {
     let design = shelf(&dir);
     let build = |more: &[&str]| {
         let shown = show(&design, more);
-        ["scene.bin", "sources.json"].map(|name| std::fs::read(shown.dir.join(name)).expect(name))
+        let sources = std::fs::read(shown.dir.join("sources.json")).expect("sources.json");
+        (shown.scene.clone(), sources)
     };
     let names = ["lib/shelf.datum", "main/main.datum"];
     let written = names.map(|name| std::fs::read_to_string(dir.join(name)).expect(name));
-    let [plain, on_disk] = build(&[]);
+    let (plain, on_disk) = build(&[]);
     let set = ["--set", "c.t=4.5mm", "--set", "lib::shelf.w=52.5mm"];
-    let [tried, read] = build(&set);
+    let (mut tried, read) = build(&set);
     assert!(tried != plain);
     assert_eq!(text(&read), text(&on_disk));
     for (name, before) in names.iter().zip(&written) {
@@ -764,22 +765,15 @@ fn a_tried_value_builds_what_the_edited_source_builds() {
     // Only the lines it quotes are those on disk.
     dir.write(names[0], &written[0].replace("3.0mm", "4.5mm"));
     dir.write(names[1], &written[1].replace("40.0mm", "52.5mm"));
-    let [edited, _] = build(&[]);
-    let quoted = |scene: &[u8], line: &str| {
-        let line = line.as_bytes();
-        (scene.windows(line.len()).enumerate())
-            .filter(|(_, w)| *w == line)
-            .map(|(at, _)| at)
-            .collect::<Vec<_>>()
-    };
+    let (edited, _) = build(&[]);
+    let nodes = |scene: &Scene| serde_json::to_string(&scene.nodes).expect("the nodes");
     let (old, new) = ("lib::shelf(40.0mm)", "lib::shelf(52.5mm)");
-    let places = quoted(&tried, old);
-    assert!(!places.is_empty() && quoted(&tried, new).is_empty());
-    let mut requoted = tried;
-    for at in places {
-        requoted[at..at + new.len()].copy_from_slice(new.as_bytes());
-    }
-    assert!(requoted == edited);
+    let quoted = nodes(&tried);
+    assert!(quoted.contains(old) && !quoted.contains(new));
+    assert_eq!(quoted.replace(old, new), nodes(&edited));
+    // The rest, the names of the bodies' geometry included, which are made of its bytes.
+    tried.nodes = edited.nodes.clone();
+    assert!(tried == edited);
 }
 
 // Value: protects=a value the design forbids is the design's own error at its own line, and one
