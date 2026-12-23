@@ -58,6 +58,8 @@ mod carry;
 mod general;
 mod hold;
 pub(crate) use carry::{CarryPlan, CarryRefusal, CARRY_CENTERING_MM};
+#[cfg(test)]
+pub(crate) use general::tests::Boxes;
 use general::GeneralInstalled;
 pub(crate) use hold::mark_holds;
 

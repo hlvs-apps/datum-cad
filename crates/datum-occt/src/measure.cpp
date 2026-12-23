@@ -1,4 +1,5 @@
-// The volume and the area of a shape, integrated from knot to knot over a closed surface.
+// The volume and the area of a shape and their moments, integrated from knot to knot over a closed
+// surface.
 //
 // `BRepGProp::VolumeProperties` integrates a face with ONE Gauss rule of at most 61 points along
 // each boundary edge, however many spans its surface has. The wall of a sweep along a point path
@@ -17,6 +18,13 @@
 // well), about as long as it on the STEP file of a printed machine, and twice as long on imported
 // M5 threads.
 //
+// A volume's integrand never has a kink inside a piece. An area's has one where the normal of the
+// surface turns over between two knots: on a torus that crosses itself, for one, whose area can be
+// 2e-5 of itself off with an error of 1e-12 mm^2, since the kink lies between the nodes of both
+// rules. No face of a valid solid crosses itself. Where the normal only nearly vanishes (walls on
+// ellipses 400 to 2000 times as long as they are wide) the area can be off by 100 times its error,
+// but was within 1e-6 of itself wherever that error was (1500 walls).
+//
 // The faces of a solid meet at their edges only to within a tolerance, and the flux through a
 // surface with gaps depends on the point it is taken about: by 0.15 mm^3 on a rail along a curved
 // path, as soon as that point was the middle of the rail and a part beside it. So the gap between
@@ -27,6 +35,13 @@
 // vertices, so the surface is closed and its volume the same about every point. What still is open
 // (a shell with a face missing) shows in the integral of the normal, which is 0 over a closed
 // surface; it counts as error.
+//
+// The centre of mass and the inertia are fluxes through the same closed surface, with the arm times
+// itself and times its products: they are those of the volume that is returned with them, about
+// whatever point they are taken. Each term has an error of its own. Over the examples the centre is
+// known to 1e-9 mm; the fixed rule was up to 0.09 mm off on a body there (a coil spring), 0.34 mm on
+// a face. That rule is off on FLAT faces, too, where the OUTLINE has many spans: by 0.5 % of the area
+// on the ground end of that spring, by 12 % where an outline of one spline has 16 waves.
 //
 // A boolean takes most faces of its operands over as they are, and only wants to know whether the
 // volume of its result is one they allow. `volume_from` answers that from the shares of the single
@@ -42,6 +57,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include <Adaptor3d_Curve.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
@@ -53,6 +69,7 @@
 #include <Geom_Surface.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Precision.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -63,6 +80,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp_Mat.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Dir2d.hxx>
 #include <gp_Pnt2d.hxx>
@@ -95,35 +113,102 @@ struct Rule {
   }
 };
 
-// An integral with the size of what it added up, which says when a difference is rounding, and for
-// a volume the integral of the normal beside it, with its error and the area it was taken over.
-struct Sum {
-  double value = 0.0, error = 0.0, size = 0.0;
+// What is integrated: a volume or an area, and the point its moments are taken about (for a volume,
+// the arm of the flux as well), with how far the shape reaches from it.
+struct About {
+  bool volume;
+  gp_Pnt point;
+  double reach = 0.0;
+  // What the flux of the arm is divided by to be a volume, that of the arm times itself to be the
+  // volume's first moment, and that of the arm times its products to be the second.
+  double share(int order) const { return volume ? 3.0 + order : 1.0; }
+  // What a surface may lack or have too much, as volume or moment, when its normal does not add up
+  // to 0.
+  double open(const gp_XYZ& normal, int order = 0) const {
+    double out = normal.Modulus() * reach / share(order);
+    for (int k = 0; k < order; ++k) {
+      out *= reach;
+    }
+    return out;
+  }
+};
+
+// The terms of an integral: the volume or area alone (1), or with its first moments x, y, z and its
+// second ones xx, yy, zz, xy, yz, zx (10).
+constexpr int MASS = 1, MOMENTS = 10;
+constexpr int order_of(int term) { return term == 0 ? 0 : term < 4 ? 1 : 2; }
+
+// The terms with the size of what each added up, which says when a difference is rounding, and for
+// a volume the integral of the normal beside them.
+template <int T>
+struct Terms {
+  std::array<double, T> value{}, error{}, size{};
   gp_XYZ normal{0.0, 0.0, 0.0};
+  // Of the normal's integral, and the area it was taken over.
   double normal_error = 0.0, area = 0.0;
-  void add(const Sum& part, double sign = 1.0) {
-    value += sign * part.value;
-    error += part.error;
-    size += part.size;
+  void add(const Terms& part, double sign = 1.0) {
+    for (int k = 0; k < T; ++k) {
+      value[k] += sign * part.value[k];
+      error[k] += part.error[k];
+      size[k] += part.size[k];
+    }
     normal += sign * part.normal;
     normal_error += part.normal_error;
     area += part.area;
   }
-  Sum times(double by) const {
-    const double size_by = std::fabs(by);
-    return {by * value,  size_by * error,        size_by * size,
-            by * normal, size_by * normal_error, size_by * area};
+  Terms times(double by) const {
+    Terms out;
+    out.add(*this, by);
+    for (int k = 0; k < T; ++k) {
+      out.error[k] *= std::fabs(by);
+      out.size[k] *= std::fabs(by);
+    }
+    out.normal_error *= std::fabs(by);
+    out.area *= std::fabs(by);
+    return out;
+  }
+  // What a piece of surface at `arm` from the point adds. `by` is its area or the flux of the arm
+  // through it, and `size` that of what `by` was added up from.
+  static Terms at(const About& about, const gp_XYZ& arm, double by, double size,
+                  const gp_XYZ& normal) {
+    Terms out;
+    out.normal = normal;
+    out.value[0] = by / about.share(0);
+    out.size[0] = size / about.share(0);
+    if constexpr (T > MASS) {
+      const double x = arm.X(), y = arm.Y(), z = arm.Z(), far = arm.Modulus();
+      const std::array<double, T> times{1.0, x, y, z, x * x, y * y, z * z, x * y, y * z, z * x};
+      const std::array<double, 3> sizes{size, size * far, size * far * far};
+      for (int k = 1; k < T; ++k) {
+        out.value[k] = by * times[k] / about.share(order_of(k));
+        out.size[k] = sizes[order_of(k)] / about.share(order_of(k));
+      }
+    }
+    return out;
   }
 };
 
-// The point a volume is taken about, and how far the shape reaches from it.
-struct About {
-  gp_Pnt point;
-  double reach = 0.0;
-  // What a surface may lack or have too much, as volume, when its normal does not add up to 0.
-  double open(const gp_XYZ& normal) const { return normal.Modulus() * reach / 3.0; }
-};
+// The terms of the triangle p, q, r. Exact: the middles of its sides are a rule for all that is of
+// the second degree in the place.
+template <int T>
+Terms<T> triangle(const About& about, const gp_Pnt& p, const gp_Pnt& q, const gp_Pnt& r) {
+  const gp_XYZ normal = 0.5 * gp_Vec(p, q).Crossed(gp_Vec(q, r)).XYZ();
+  const gp_XYZ a = p.XYZ() - about.point.XYZ();
+  const double by = about.volume ? a.Dot(normal) : normal.Modulus();
+  if constexpr (T == MASS) {
+    return Terms<T>::at(about, a, by, 0.0, normal);
+  } else {
+    const gp_XYZ b = q.XYZ() - about.point.XYZ(), c = r.XYZ() - about.point.XYZ();
+    Terms<T> out;
+    for (const gp_XYZ& side : {a + b, b + c, c + a}) {
+      out.add(Terms<T>::at(about, 0.5 * side, by / 3.0, 0.0, normal / 3.0));
+    }
+    return out;
+  }
+}
 
+// The error of what is not known.
+constexpr double UNKNOWN = std::numeric_limits<double>::infinity();
 // Two rules that agree to this part of the integrand's size agree.
 constexpr double AGREE = 1e-11;
 // The same for the integral of the normal, which only has to show a surface that is open.
@@ -136,11 +221,14 @@ constexpr long POINTS = 20000000;
 
 // The integral over one face, by Green's theorem: the integrand along one surface parameter (the
 // INNER one) up to the boundary, and that along the boundary over the other (the OUTER one).
+template <int T>
 class FaceIntegral {
  public:
-  // The area of the face, or with `about` the flux of (p - about) / 3 through it and through the
-  // gap to its edges: its share of the solid's volume.
-  FaceIntegral(const TopoDS_Face& face, const About* about)
+  using Sum = Terms<T>;
+
+  // The area of the face, or the flux through it and through the gap to its edges: its share of
+  // the solid's volume.
+  FaceIntegral(const TopoDS_Face& face, const About& about)
       : surface_(face, Standard_True), about_(about) {
     inner_ = knots(true);
     outer_ = knots(false);
@@ -183,15 +271,17 @@ class FaceIntegral {
       const TopoDS_Vertex to = TopExp::LastVertex(edge, Standard_True);
       const gp_Pnt2d start = curve.Value(sign > 0.0 ? first : last);
       const gp_Pnt2d stop = curve.Value(sign > 0.0 ? last : first);
-      if (about_ != nullptr && !from.IsNull() && !to.IsNull()) {
+      if (about_.volume && !from.IsNull() && !to.IsNull()) {
         if (BRep_Tool::Degenerated(edge)) {
           out.add(fan(curve, ends, BRep_Tool::Pnt(from)), sign);
         } else {
           const BRepAdaptor_Curve line(edge);
           const gp_Pnt begin = line.Value(line.FirstParameter()), end = line.Value(line.LastParameter());
           out.add(gap(curve, ends, line), sign);
-          out.add(triangle(on_surface(start), BRep_Tool::Pnt(from), sign > 0.0 ? begin : end));
-          out.add(triangle(on_surface(stop), sign > 0.0 ? end : begin, BRep_Tool::Pnt(to)));
+          out.add(triangle<T>(about_, on_surface(start), BRep_Tool::Pnt(from),
+                              sign > 0.0 ? begin : end));
+          out.add(triangle<T>(about_, on_surface(stop), sign > 0.0 ? end : begin,
+                              BRep_Tool::Pnt(to)));
         }
       }
       for (const TopoDS_Vertex& v : {from, to}) {
@@ -202,6 +292,7 @@ class FaceIntegral {
       if (!from.IsNull() && !to.IsNull()) {
         corners.ChangeFromKey(from).starts.push_back(start);
         corners.ChangeFromKey(to).stops.push_back(stop);
+        corners.ChangeFromKey(to).pole |= BRep_Tool::Degenerated(edge);
       }
     }
     for (Standard_Integer i = 1; i <= corners.Extent(); ++i) {
@@ -212,15 +303,17 @@ class FaceIntegral {
   }
 
  private:
-  // Where the boundary curves that end at a vertex stop, and those from it start.
+  // Where the boundary curves that end at a vertex stop, and those from it start; and whether an
+  // edge without length is one of them, which lies at a pole of the surface.
   struct Corner {
     std::vector<gp_Pnt2d> starts, stops;
+    bool pole = false;
   };
   // (Its order reaches the sum as rounding only, and is the order of the edges.)
   using Corners = NCollection_IndexedDataMap<TopoDS_Shape, Corner, TopTools_ShapeMapHasher>;
 
   BRepAdaptor_Surface surface_;
-  const About* about_;
+  const About& about_;
   long points_ = POINTS;  // how many more may be evaluated
   bool v_inside_ = false;
   std::vector<double> inner_, outer_;  // the knots of the two parameters
@@ -229,6 +322,17 @@ class FaceIntegral {
   double turn() const { return v_inside_ ? -1.0 : 1.0; }
 
   std::vector<double> knots(bool u) const {
+    if (surface_.GetType() == (u ? GeomAbs_SurfaceOfExtrusion : GeomAbs_SurfaceOfRevolution)) {
+      // The surface has the spans of the curve it is swept from, but only tells those of a spline,
+      // not those of an offset from one: so the curve is asked.
+      const double first = u ? surface_.FirstUParameter() : surface_.FirstVParameter();
+      const double last = u ? surface_.LastUParameter() : surface_.LastVParameter();
+      const Handle(Adaptor3d_Curve) from =
+          surface_.BasisCurve()->Trim(first, last, Precision::PConfusion());
+      TColStd_Array1OfReal t(1, 1 + from->NbIntervals(GeomAbs_CN));
+      from->Intervals(t, GeomAbs_CN);
+      return std::vector<double>(t.begin(), t.end());
+    }
     TColStd_Array1OfReal t(1, 1 + (u ? surface_.NbUIntervals(GeomAbs_CN)
                                      : surface_.NbVIntervals(GeomAbs_CN)));
     if (u) {
@@ -253,13 +357,16 @@ class FaceIntegral {
         gauss.add(y.times(rule.gauss[i]));
       }
     }
-    const double differ = std::fabs(kronrod.value - gauss.value);
-    kronrod.error += differ;
     kronrod.normal_error += (kronrod.normal - gauss.normal).Modulus();
+    bool agree = !about_.volume ||
+                 about_.open(kronrod.normal - gauss.normal) <= AGREE_NORMAL * kronrod.size[0];
+    for (int k = 0; k < T; ++k) {
+      const double differ = std::fabs(kronrod.value[k] - gauss.value[k]);
+      kronrod.error[k] += differ;
+      agree = agree && differ <= AGREE * kronrod.size[k];
+    }
     out = kronrod.times(half);
-    return differ <= AGREE * kronrod.size &&
-           (about_ == nullptr ||
-            about_->open(kronrod.normal - gauss.normal) <= AGREE_NORMAL * kronrod.size);
+    return agree;
   }
 
   // `f` over [lo, hi], no knot between them.
@@ -282,13 +389,13 @@ class FaceIntegral {
     gp_Pnt p;
     gp_Vec du, dv;
     surface_.D1(v_inside_ ? outer : inner, v_inside_ ? inner : outer, p, du, dv);
-    const gp_Vec normal = du.Crossed(dv);
+    const gp_Vec normal = du.Crossed(dv), arm(about_.point, p);
     const double area = normal.Magnitude();
-    if (about_ == nullptr) {
-      return {area, 0.0, area};
-    }
-    const gp_Vec arm(about_->point, p);
-    return {arm.Dot(normal) / 3.0, 0.0, arm.Magnitude() * area / 3.0, normal.XYZ(), 0.0, area};
+    Sum out = about_.volume ? Sum::at(about_, arm.XYZ(), arm.Dot(normal), arm.Magnitude() * area,
+                                      normal.XYZ())
+                            : Sum::at(about_, arm.XYZ(), area, area, gp_XYZ());
+    out.area = area;
+    return out;
   }
 
   // The integrand along the inner parameter, from its first knot to `end`, at the outer `t`.
@@ -400,24 +507,33 @@ class FaceIntegral {
       gp_Vec du, dv, dq;
       surface_.D1(uv.X(), uv.Y(), p, du, dv);
       line.D1(start + (t - first) * rate, q, dq);
-      const gp_Vec dp = d.X() * du + d.Y() * dv;
-      // The lines integrated in closed form.
-      const gp_Vec normal = gp_Vec(p, q).Crossed(0.5 * (dp + rate * dq));
-      const gp_Vec arm(about_->point, p);
-      // Most gaps are nothing but the rounding of p and q, so that the rules need not agree on more
-      // than 1e-2 * AGREE of these.
-      const double size = 1e-2 * p.XYZ().Modulus() * arm.Magnitude() * dp.Magnitude() / 3.0;
-      return Sum{arm.Dot(normal) / 3.0, 0.0, size, normal.XYZ()};
+      return across(p, d.X() * du + d.Y() * dv, q, rate * dq);
     });
   }
 
-  gp_Pnt on_surface(const gp_Pnt2d& uv) const { return surface_.Value(uv.X(), uv.Y()); }
-
-  // The flux through the triangle p, q, r.
-  Sum triangle(const gp_Pnt& p, const gp_Pnt& q, const gp_Pnt& r) const {
-    const gp_Vec normal = 0.5 * gp_Vec(p, q).Crossed(gp_Vec(q, r));
-    return {gp_Vec(about_->point, p).Dot(normal) / 3.0, 0.0, 0.0, normal.XYZ()};
+  // The flux through the straight line from the point p of one curve to the point q of another,
+  // which move by dp and dq. Exact: by the Gauss rule of one point along the line for the volume,
+  // of two for the moments.
+  Sum across(const gp_Pnt& p, const gp_Vec& dp, const gp_Pnt& q, const gp_Vec& dq) const {
+    const gp_Vec arm(about_.point, p), line(p, q);
+    // Most gaps are nothing but the rounding of p and q, so that the rules need not agree on more
+    // than 1e-2 * AGREE of these.
+    const double size = 1e-2 * p.XYZ().Modulus() * arm.Magnitude() * dp.Magnitude();
+    const auto at = [&](double s, double weight) {
+      const gp_Vec normal = line.Crossed(weight * ((1.0 - s) * dp + s * dq));
+      return Sum::at(about_, (arm + s * line).XYZ(), arm.Dot(normal), weight * size, normal.XYZ());
+    };
+    if constexpr (T == MASS) {
+      return at(0.5, 1.0);
+    } else {
+      const double off = 0.5 / std::sqrt(3.0);
+      Sum out = at(0.5 - off, 0.5);
+      out.add(at(0.5 + off, 0.5));
+      return out;
+    }
   }
+
+  gp_Pnt on_surface(const gp_Pnt2d& uv) const { return surface_.Value(uv.X(), uv.Y()); }
 
   // The flux through the straight lines from a curve on the surface to the point `q`.
   Sum fan(const Geom2dAdaptor_Curve& curve, const std::vector<double>& ends, const gp_Pnt& q) {
@@ -428,12 +544,19 @@ class FaceIntegral {
       gp_Pnt p;
       gp_Vec du, dv;
       surface_.D1(uv.X(), uv.Y(), p, du, dv);
-      const gp_Vec dp = d.X() * du + d.Y() * dv;
-      const gp_Vec normal = gp_Vec(p, q).Crossed(0.5 * dp);
-      const gp_Vec arm(about_->point, p);
-      const double size = 1e-2 * p.XYZ().Modulus() * arm.Magnitude() * dp.Magnitude() / 3.0;
-      return Sum{arm.Dot(normal) / 3.0, 0.0, size, normal.XYZ()};
+      return across(p, d.X() * du + d.Y() * dv, q, gp_Vec());
     });
+  }
+
+  // Whether the surface is one point all the way from `a` to `b`, like at the tip of a cone.
+  bool at_a_pole(const gp_Pnt2d& a, const gp_Pnt2d& b) const {
+    for (const double part : {0.2, 0.5, 0.7}) {
+      const gp_Pnt2d between(a.XY() + part * (b.XY() - a.XY()));
+      if (on_surface(between).Distance(on_surface(a)) > Precision::Confusion()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // How far apart two points of the boundary at one vertex are, in parts of the surface's
@@ -470,7 +593,10 @@ class FaceIntegral {
       std::size_t from = 0, to = 0;
       for (std::size_t i = 0; i < at.stops.size(); ++i) {
         for (std::size_t j = 0; j < at.starts.size(); ++j) {
-          const double far = apart(at.stops[i], at.starts[j]);
+          double far = apart(at.stops[i], at.starts[j]);
+          if (!std::isfinite(far) && !at.pole && at_a_pole(at.stops[i], at.starts[j])) {
+            far = 1.0;  // the edge that should lie there is missing
+          }
           if (far < least) {
             least = far;
             from = i;
@@ -496,38 +622,39 @@ class FaceIntegral {
       const Geom2dAdaptor_Curve line(new Geom2d_Line(p, gp_Dir2d(q.XY() - p.XY())), 0.0, length);
       const std::vector<double> ends = breaks(line);
       out.add(along(line, ends), turn());
-      if (about_ != nullptr) {
+      if (about_.volume) {
         out.add(fan(line, ends, v));
       }
+    }
+    // What is left is a turn apart, without the seam that would close the boundary, or has nothing
+    // to go to at all. What the missing edge adds is not known.
+    if (!at.starts.empty() || !at.stops.empty()) {
+      out.error.fill(UNKNOWN);
     }
     return out;
   }
 };
 
 // The same of a face that has no surface, only triangles.
-Sum over_triangles(const TopoDS_Face& face, const About* about) {
+template <int T>
+Terms<T> over_triangles(const TopoDS_Face& face, const About& about) {
   TopLoc_Location place;
   const Handle(Poly_Triangulation) mesh = BRep_Tool::Triangulation(face, place);
   if (mesh.IsNull()) {
     throw std::runtime_error("a face has neither a surface nor triangles");
   }
   const gp_Trsf to = place.Transformation();
-  Sum out;
+  Terms<T> out;
   for (Standard_Integer k = 1; k <= mesh->NbTriangles(); ++k) {
     Standard_Integer a = 0, b = 0, c = 0;
     mesh->Triangle(k).Get(a, b, c);
-    const gp_Pnt p = mesh->Node(a).Transformed(to);
-    const gp_Vec normal = 0.5 * gp_Vec(p, mesh->Node(b).Transformed(to))
-                                    .Crossed(gp_Vec(p, mesh->Node(c).Transformed(to)));
-    const double area = normal.Magnitude();
-    out.add(about == nullptr
-                ? Sum{area, 0.0, area}
-                : Sum{gp_Vec(about->point, p).Dot(normal) / 3.0, 0.0, 0.0, normal.XYZ()});
+    out.add(triangle<T>(about, mesh->Node(a).Transformed(to), mesh->Node(b).Transformed(to),
+                        mesh->Node(c).Transformed(to)));
   }
   return out;
 }
 
-std::vector<TopoDS_Face> faces_of(TopExp_Explorer& ex) {
+std::vector<TopoDS_Face> faces_of(TopExp_Explorer ex) {
   std::vector<TopoDS_Face> faces;
   for (; ex.More(); ex.Next()) {
     faces.push_back(TopoDS::Face(ex.Current()));
@@ -563,12 +690,13 @@ std::vector<gp_Pnt> outline(const TopoDS_Face& face) {
 }
 
 // The middle of `corners` and how far they reach from there.
-About middle_of(const std::vector<gp_Pnt>& corners) {
+About middle_of(bool volume, const std::vector<gp_Pnt>& corners) {
   gp_XYZ middle(0.0, 0.0, 0.0);
   for (const gp_Pnt& corner : corners) {
     middle += corner.XYZ();
   }
-  About about{gp_Pnt(corners.empty() ? middle : middle / static_cast<double>(corners.size()))};
+  About about{volume,
+              gp_Pnt(corners.empty() ? middle : middle / static_cast<double>(corners.size()))};
   for (const gp_Pnt& corner : corners) {
     about.reach = std::max(about.reach, about.point.Distance(corner));
   }
@@ -582,22 +710,33 @@ bool bounds(const TopoDS_Face& face) {
 
 double side(const TopoDS_Face& face) { return face.Orientation() == TopAbs_REVERSED ? -1.0 : 1.0; }
 
-// `faces` together: their area or, about the middle of their vertices, their volume. What is open
+// The integral over some faces, and the point its moments are taken about.
+template <int T>
+struct Part {
+  About about;
+  Terms<T> sum;
+};
+
+// `faces` together: their area or their volume, about the middle of their vertices. What is open
 // counts by its distance from there.
-Sum together(const std::vector<TopoDS_Face>& faces, bool volume) {
-  const About about = volume ? middle_of(corners_of(faces)) : About{};
-  const About* const taken = volume ? &about : nullptr;
-  Sum out;
+template <int T>
+Part<T> together(const std::vector<TopoDS_Face>& faces, bool volume) {
+  const bool about_middle = volume || T > MASS;
+  Part<T> out{middle_of(volume, about_middle ? corners_of(faces) : std::vector<gp_Pnt>()), {}};
+  const About& about = out.about;
   for (const TopoDS_Face& face : faces) {
     if (volume && !bounds(face)) {
       continue;
     }
     TopLoc_Location place;
-    out.add(BRep_Tool::Surface(face, place).IsNull() ? over_triangles(face, taken)
-                                                     : FaceIntegral(face, taken).over(face),
-            volume ? side(face) : 1.0);
+    out.sum.add(BRep_Tool::Surface(face, place).IsNull()
+                    ? over_triangles<T>(face, about)
+                    : FaceIntegral<T>(face, about).over(face),
+                volume ? side(face) : 1.0);
   }
-  out.error += about.open(out.normal);
+  for (int k = 0; k < T; ++k) {
+    out.sum.error[k] += about.open(out.sum.normal, order_of(k));
+  }
   return out;
 }
 
@@ -605,35 +744,108 @@ Sum together(const std::vector<TopoDS_Face>& faces, bool volume) {
 template <class Take>
 void each_group(const TopoDS_Shape& s, const Take& take) {
   for (TopExp_Explorer solid(s, TopAbs_SOLID); solid.More(); solid.Next()) {
-    TopExp_Explorer faces(solid.Current(), TopAbs_FACE);
-    take(faces_of(faces));
+    take(faces_of(TopExp_Explorer(solid.Current(), TopAbs_FACE)));
   }
-  TopExp_Explorer loose(s, TopAbs_FACE, TopAbs_SOLID);
-  take(faces_of(loose));
+  take(faces_of(TopExp_Explorer(s, TopAbs_FACE, TopAbs_SOLID)));
 }
 
-Integral measure(const TopoDS_Shape& s, bool volume) {
-  if (s.IsNull()) {
+// Every solid of `s` about its own middle, and the faces outside them together. None where a face
+// cannot be integrated from knot to knot, such as one whose edge has no curve on it.
+template <int T>
+std::vector<Part<T>> parts(const TopoDS_Shape& s, bool volume) {
+  std::vector<Part<T>> out;
+  try {
+    each_group(s, [&](const std::vector<TopoDS_Face>& faces) {
+      out.push_back(together<T>(faces, volume));
+    });
+  } catch (...) {
     return {};
   }
-  try {
-    Sum out;
-    each_group(s, [&](const std::vector<TopoDS_Face>& faces) { out.add(together(faces, volume)); });
-    if (std::isfinite(out.value) && std::isfinite(out.error)) {
-      return {out.value, out.error};
+  for (const Part<T>& part : out) {
+    for (int k = 0; k < T; ++k) {
+      if (!std::isfinite(part.sum.value[k]) || !std::isfinite(part.sum.error[k])) {
+        return {};
+      }
     }
-  } catch (...) {
-    // A face there is no way to integrate from knot to knot, such as one whose edge has no curve
-    // on it.
   }
-  // The kernel's fixed rule, which does not say how far it is off.
+  return out;
+}
+
+// The kernel's fixed rule, which does not say how far it is off.
+GProp_GProps by_fixed_rule(const TopoDS_Shape& s, bool volume) {
   GProp_GProps props;
   if (volume) {
     BRepGProp::VolumeProperties(s, props);
   } else {
     BRepGProp::SurfaceProperties(s, props);
   }
-  return {props.Mass(), std::numeric_limits<double>::infinity()};
+  return props;
+}
+
+Integral measure(const TopoDS_Shape& s, bool volume) {
+  if (s.IsNull()) {
+    return {};
+  }
+  Integral out;
+  const std::vector<Part<MASS>> all = parts<MASS>(s, volume);
+  for (const Part<MASS>& part : all) {
+    out.value += part.sum.value[0];
+    out.error += part.sum.error[0];
+  }
+  return all.empty() ? Integral{by_fixed_rule(s, volume).Mass(), UNKNOWN} : out;
+}
+
+MassProperties properties(const TopoDS_Shape& s, bool volume) {
+  MassProperties out;
+  out.centre_error = out.inertia_error = UNKNOWN;
+  if (s.IsNull()) {
+    return out;
+  }
+  const std::vector<Part<MOMENTS>> all = parts<MOMENTS>(s, volume);
+  if (all.empty()) {
+    const GProp_GProps props = by_fixed_rule(s, volume);
+    out.mass = {props.Mass(), UNKNOWN};
+    out.centre = props.CentreOfMass().XYZ();
+    out.inertia = props.MatrixOfInertia();
+    return out;
+  }
+  gp_XYZ first(0.0, 0.0, 0.0);
+  for (const Part<MOMENTS>& part : all) {
+    const auto& v = part.sum.value;
+    out.mass.value += v[0];
+    out.mass.error += part.sum.error[0];
+    first += v[0] * part.about.point.XYZ() + gp_XYZ(v[1], v[2], v[3]);
+  }
+  if (!(std::fabs(out.mass.value) > out.mass.error)) {
+    out.centre = all.front().about.point.XYZ();
+    return out;  // nothing that has a middle
+  }
+  out.centre = first / out.mass.value;
+  // Every part moved to there (Steiner), so that far parts do not cancel.
+  double first_error = 0.0, second_error = 0.0;
+  gp_Mat second(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  for (const Part<MOMENTS>& part : all) {
+    const auto& v = part.sum.value;
+    const auto& e = part.sum.error;
+    const gp_XYZ to = part.about.point.XYZ() - out.centre, own(v[1], v[2], v[3]);
+    const double far = to.Modulus();
+    const double e1 = gp_XYZ(e[1], e[2], e[3]).Modulus();
+    const auto entry = [&](int i, int j) {
+      return own.Coord(i) * to.Coord(j) + to.Coord(i) * own.Coord(j) +
+             v[0] * to.Coord(i) * to.Coord(j);
+    };
+    const double xy = v[7] + entry(1, 2), yz = v[8] + entry(2, 3), zx = v[9] + entry(3, 1);
+    second += gp_Mat(v[4] + entry(1, 1), xy, zx, xy, v[5] + entry(2, 2), yz, zx, yz,
+                     v[6] + entry(3, 3));
+    first_error += e1 + e[0] * far;
+    second_error += *std::max_element(e.begin() + 4, e.end()) + 2.0 * e1 * far + e[0] * far * far;
+  }
+  out.centre_error = first_error / (std::fabs(out.mass.value) - out.mass.error);
+  const double trace = second.Value(1, 1) + second.Value(2, 2) + second.Value(3, 3);
+  out.inertia = gp_Mat(trace, 0.0, 0.0, 0.0, trace, 0.0, 0.0, 0.0, trace) - second;
+  out.inertia_error =
+      2.0 * second_error + std::fabs(out.mass.value) * out.centre_error * out.centre_error;
+  return out;
 }
 
 // What two integrals over the same faces may be apart by beyond the difference of their rules: what
@@ -643,20 +855,20 @@ constexpr double LEFT_OUT = 2e-10;
 }  // namespace
 
 FaceShare face_share(const TopoDS_Face& face) {
-  const About about = middle_of(outline(face));
+  const About about = middle_of(true, outline(face));
   TopLoc_Location place;
-  Sum sum;
+  Terms<MASS> sum;
   if (BRep_Tool::Surface(face, place).IsNull()) {
-    sum = over_triangles(face, &about);
+    sum = over_triangles<MASS>(face, about);
   } else {
-    FaceIntegral integral(face, &about);
+    FaceIntegral<MASS> integral(face, about);
     sum = integral.over(TopoDS::Face(face.Oriented(TopAbs_FORWARD)));
     if (!integral.settled()) {
-      sum.error = std::numeric_limits<double>::infinity();
+      sum.error[0] = UNKNOWN;
     }
   }
-  return {about.point.XYZ(), about.reach,      sum.value,        sum.error,
-          sum.size,          sum.normal, sum.normal_error, sum.area};
+  return {about.point.XYZ(), about.reach, sum.value[0],     sum.error[0],
+          sum.size[0],       sum.normal,  sum.normal_error, sum.area};
 }
 
 FaceShare moved_share(FaceShare share, const gp_Trsf& by) {
@@ -697,5 +909,9 @@ Integral volume_from(const TopoDS_Shape& s, const FaceShareOf& share_of) {
 Integral volume_integral(const TopoDS_Shape& s) { return measure(s, true); }
 
 Integral area_integral(const TopoDS_Shape& s) { return measure(s, false); }
+
+MassProperties volume_properties(const TopoDS_Shape& s) { return properties(s, true); }
+
+MassProperties area_properties(const TopoDS_Shape& s) { return properties(s, false); }
 
 }  // namespace datum_occt

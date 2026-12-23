@@ -24,7 +24,6 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
-#include <BRepGProp.hxx>
 #include <BRepMeshData_Model.hxx>
 #include <BRepMesh_EdgeDiscret.hxx>
 #include <BRepMesh_MeshAlgoFactory.hxx>
@@ -39,7 +38,6 @@
 #include <Bnd_Box.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
-#include <GProp_GProps.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_BezierCurve.hxx>
@@ -528,10 +526,9 @@ FaceRaw face_facts(const TopoDS_Face& face, const FaceDrawing& mesh) {
     out.internal = away < 0.0;
   }
 
-  GProp_GProps mass;
-  BRepGProp::SurfaceProperties(face, mass);
-  out.area = area_integral(face).value;
-  const gp_XYZ c = mass.CentreOfMass().XYZ();
+  const MassProperties measured = area_properties(face);
+  out.area = measured.mass.value;
+  const gp_XYZ& c = measured.centre;
   out.centroid = put(c);
   if (!std::isfinite(out.area) || !std::isfinite(c.Modulus())) {
     throw std::runtime_error("a face could not be measured");

@@ -246,17 +246,7 @@ impl OcctBackend {
             .pin_mut()
             .region_overlap(h.0, region.0, &mut out)
             .map_err(|e| crate::message_err(e.what()))?;
-        if out.len() != 7 || !out.iter().all(|v| v.is_finite()) {
-            return Err(GeometryError::new(
-                "region_overlap: malformed result buffer",
-            ));
-        }
-        let area = out[0];
-        let bbox = (area > 0.0).then(|| BBox {
-            min: [out[1], out[2], out[3]],
-            max: [out[4], out[5], out[6]],
-        });
-        Ok((area, bbox))
+        overlap(&out)
     }
 
     /// The curvature of shape `h`'s surface within `reach` mm of `point` (FEM peak
@@ -282,12 +272,43 @@ impl OcctBackend {
         }
     }
 
-    /// The total face area (mm²) of shape `h` — exact (`BRepGProp`), no meshing.
+    /// The total face area (mm²) of shape `h` — over the exact faces, no meshing.
     pub fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx
             .pin_mut()
             .surface_area(h.0)
             .map_err(|e| GeometryError::new(e.what()))
+    }
+}
+
+/// `area` (mm²) where it is known to a part in a million, as a volume must be for an
+/// obligation. One that is not is an error, which leaves the case INDETERMINATE: nothing may be
+/// compared with it, nor printed as exact.
+pub(crate) fn known_area(what: &str, area: f64, error: f64) -> GeometryResult<f64> {
+    if error <= 1e-6 * area {
+        return Ok(area);
+    }
+    Err(GeometryError::new(format!(
+        "{what}: an area could not be measured closely enough ({area} mm^2, off by up to {error} \
+         mm^2)"
+    )))
+}
+
+/// The area and the box of the shim's `region_overlap` record.
+fn overlap(out: &[f64]) -> GeometryResult<(f64, Option<BBox>)> {
+    match *out {
+        // Next to nothing, whatever the last digits are: the region is empty.
+        [area, error, ..] if area + error <= EMPTY_OVERLAP_AREA => Ok((area, None)),
+        [area, error, x0, y0, z0, x1, y1, z1] if out[2..].iter().all(|v| v.is_finite()) => {
+            let bbox = BBox {
+                min: [x0, y0, z0],
+                max: [x1, y1, z1],
+            };
+            Ok((known_area("region_overlap", area, error)?, Some(bbox)))
+        }
+        _ => Err(GeometryError::new(
+            "region_overlap: malformed result buffer",
+        )),
     }
 }
 
@@ -1867,6 +1888,28 @@ mod tests {
     fn the_region_code_hash_is_a_sha256() {
         assert_eq!(FEM_SOURCE_HASH.len(), 64);
         assert!(FEM_SOURCE_HASH.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    // Value: protects=a region's area is only compared, and printed as exact, where it is known: one
+    // that could be measured but not said how well is an error (the case is INDETERMINATE), and a
+    // region is only called empty when it is; fails_when=the error of the measure is dropped
+    // between the shim and the case, or a tiny area whose last digits are open is an error instead
+    // of an empty region; why_new=the overlap had no error; seam=overlap (the shim's record), since
+    // the kernel measures every region of the tests and examples to 1e-12 of its area; no_claim=how
+    // the area is measured (region_overlap.rs).
+    #[test]
+    fn a_region_area_that_is_not_known_closely_is_no_area() {
+        let of = |area: f64, error: f64| overlap(&[area, error, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        assert_eq!(of(188.5, 1e-10).unwrap().0, 188.5);
+        assert!(of(188.5, 1e-10).unwrap().1.is_some());
+        for error in [1e-3, f64::INFINITY, f64::NAN] {
+            let e = of(188.5, error).expect_err("not known closely");
+            assert!(e.message.contains("closely enough"), "{}", e.message);
+        }
+        assert_eq!(of(0.0, 0.0), Ok((0.0, None)));
+        assert_eq!(of(1e-9, 1e-12), Ok((1e-9, None)));
+        assert!(of(1e-9, 1e-3).is_err(), "it may not be empty");
+        assert!(overlap(&[188.5, 1e-10, f64::NAN, 0.0, 0.0, 1.0, 1.0, 1.0]).is_err());
     }
 
     #[test]

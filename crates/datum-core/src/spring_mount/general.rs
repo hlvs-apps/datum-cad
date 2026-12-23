@@ -1677,13 +1677,13 @@ fn entry_travel(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// Axis-aligned boxes, exactly: every shape is one box (an empty intersection is a box with
     /// `min > max`), measured analytically.
     #[derive(Default)]
-    struct Boxes(Vec<BBox>);
+    pub(crate) struct Boxes(Vec<BBox>);
 
     impl Boxes {
         fn push(&mut self, b: BBox) -> GeometryResult<Handle> {
@@ -1708,8 +1708,19 @@ mod tests {
     }
 
     impl GeometryBackend for Boxes {
-        fn cylinder(&mut self, _d: f64, _h: f64) -> GeometryResult<Handle> {
-            Err(GeometryError::new("boxes only"))
+        // (Locators are drawn with these two: their bodies are not measured.)
+        fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
+            self.box3(d, d, h)
+        }
+        fn rotate(
+            &mut self,
+            h: Handle,
+            _ax: f64,
+            _ay: f64,
+            _az: f64,
+            _angle: f64,
+        ) -> GeometryResult<Handle> {
+            Ok(h)
         }
         fn cone(&mut self, _b: f64, _t: f64, _h: f64) -> GeometryResult<Handle> {
             Err(GeometryError::new("boxes only"))
@@ -1738,8 +1749,9 @@ mod tests {
             let c = Boxes::common(self.at(a)?, self.at(b)?);
             self.push(c)
         }
-        fn compound(&mut self, _parts: &[Handle]) -> GeometryResult<Handle> {
-            Err(GeometryError::new("boxes only"))
+        fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
+            // (An assembly as a whole: not measured either.)
+            Ok(*parts.first().ok_or_else(|| GeometryError::new("empty"))?)
         }
         fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
             let (a, b) = (self.at(a)?, self.at(b)?);

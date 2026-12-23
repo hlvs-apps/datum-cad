@@ -69,7 +69,8 @@ pub struct Survey {
     pub volume: f64,
     /// Total face area (mm²).
     pub area: f64,
-    /// Volumetric centroid (mm) — the area centroid when the volume is 0.
+    /// Volumetric centroid (mm) — the area centroid when the volume is 0, which one that is no
+    /// larger than its own error counts as (a flat body).
     pub centroid: [f64; 3],
     /// Principal moments of inertia about the centroid (mm⁵, unit density), ascending.
     pub moments: [f64; 3],
@@ -91,6 +92,14 @@ pub struct Survey {
     pub face_kinds: [usize; 11],
     /// What bounds no volume and is left out of [`Survey::volume`].
     pub open: OpenParts,
+    /// How far [`Survey::volume`] may be off (mm³); infinite where the kernel cannot say.
+    pub volume_error: f64,
+    /// The same for [`Survey::area`] (mm²).
+    pub area_error: f64,
+    /// The same for [`Survey::centroid`] (mm).
+    pub centroid_error: f64,
+    /// The same for [`Survey::moments`] (mm⁵) and every other entry of the inertia.
+    pub inertia_error: f64,
 }
 
 /// The kernel's type of a section curve.
@@ -614,9 +623,17 @@ fn canonical_dir(d: [f64; 3]) -> [f64; 3] {
 
 /// The body's symmetry axis of inertia: the principal axis whose moment differs from the
 /// two (nearly equal) others, through the centroid. `Err` when no two moments agree within
-/// 5 % (no rotational symmetry) or all three do (a sphere-like body: no unique axis).
+/// 5 % (no rotational symmetry), all three do (a sphere-like body: no unique axis), or the
+/// kernel does not know them to a part in a million of the two.
 pub fn symmetry_axis(s: &Survey) -> Result<Axis, String> {
     let m = s.moments;
+    // (Ascending: the middle one is always one of the two.)
+    if s.inertia_error.is_nan() || s.inertia_error > 1e-6 * m[1] {
+        return Err(
+            "no axis: the body's inertia could not be measured closely enough; give --axis"
+                .to_string(),
+        );
+    }
     let rel = |a: f64, b: f64| (a - b).abs() / a.abs().max(b.abs()).max(1e-300);
     let pairs = [(0usize, 1usize, 2usize), (1, 2, 0), (0, 2, 1)];
     let (i, j, k) = pairs
@@ -2085,6 +2102,10 @@ mod tests {
                 edges: 1,
                 face_kinds: [0; 11],
                 open: OpenParts::default(),
+                volume_error: 0.0,
+                area_error: 0.0,
+                centroid_error: 0.0,
+                inertia_error: 0.0,
             }
         }
 
@@ -2337,6 +2358,21 @@ mod tests {
         assert!(symmetry_axis(&s).unwrap_err().contains("--axis"));
         s.moments = [3.0, 3.0, 3.0];
         assert!(symmetry_axis(&s).unwrap_err().contains("--axis"));
+    }
+
+    // Value: protects=a thread's axis is only taken from an inertia the kernel knows; fails_when=the
+    // error of the inertia stops at the survey and the axis of an unmeasured body is printed as
+    // found; why_new=the survey had no error; seam=none; no_claim=which bodies the kernel cannot
+    // measure (none of the examples).
+    #[test]
+    fn no_axis_is_taken_from_an_inertia_that_is_not_known() {
+        let mut s = M6_PRINTED.survey();
+        s.inertia_error = 1e-6;
+        assert!(symmetry_axis(&s).is_ok());
+        for error in [1e-3, f64::INFINITY, f64::NAN] {
+            s.inertia_error = error;
+            assert!(symmetry_axis(&s).unwrap_err().contains("closely enough"));
+        }
     }
 
     #[test]
