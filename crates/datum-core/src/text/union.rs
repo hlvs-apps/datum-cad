@@ -124,8 +124,10 @@ impl Outline {
         if !self.0.bounds.meets(&Bounds::of(p), gap) {
             return Ok(false);
         }
-        steps.take(self.0.stretches.len())?;
-        if self.0.holds(p) {
+        let inside = self.0.holds(p, steps);
+        // An error where the walk took the last step.
+        steps.take(0)?;
+        if inside {
             return Ok(true);
         }
         let point = Curve::new(p, Edge::Line, p);
