@@ -86,7 +86,7 @@ const LANES: (&str, &str) = ("DATUM_ASSEMBLY_LANES", "3");
 struct Run {
     code: Option<i32>,
     stdout: String,
-    /// Without the profile lines and the gate cache's note that it reused its verdict.
+    /// Without the profile lines and the gate cache's notes that it reused a verdict.
     stderr: String,
     /// What the verdict cache said it did.
     cache: Vec<String>,
@@ -125,6 +125,8 @@ fn datum(command: &str, design: &Path, cache: Option<&Path>, env: &[(&str, &str)
             run.cache.push(did.trim_end().to_string());
         } else if line.starts_with("note: gate verdict reused from cache") {
             run.gate_reused = true;
+        } else if line.starts_with("note: motion verdict reused from cache") {
+            // (`datum verify` asks for the circulation of a ride that is threaded.)
         } else if cache.is_none() || !line.starts_with("[assembly-profile]") {
             run.stderr.push_str(line);
         }
