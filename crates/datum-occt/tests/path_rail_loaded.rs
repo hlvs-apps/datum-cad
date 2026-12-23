@@ -283,9 +283,9 @@ fn a_separate_part_in_a_carriages_way_never_proves_that_there_is_no_order() {
     }
 }
 
-/// A rib over the way in at `x`, from `z` up, that meets the plate (or what is on it) alone.
-fn rib(x: &str, z: &str) -> String {
-    format!(", move(box(3mm, 3mm, 8mm), {x}, -9.5mm, {z})")
+/// A rib over the way in, from `z` up, that meets the plate (or what is on it) alone.
+fn rib(z: &str) -> String {
+    format!(", move(box(3mm, 3mm, 8mm), 6mm, -9.5mm, {z})")
 }
 
 #[test]
@@ -302,51 +302,21 @@ fn what_is_fixed_to_a_carriage_is_in_the_way_though_it_is_never_mounted() {
     const BASE: &str = "let base = move(box(80mm, 60mm, 4mm), -10mm, -30mm, -13mm);
     let on = move(m, 30mm, 10mm, -9mm);
     rest(provide(base.t, Seat { d: 1mm }, on), provide(track.b, Seat { d: 1mm }, on));";
+    // (A bushing on a rod of the track goes where the carriage does.)
+    const ROD: &str = "let rod = move(rotate(m, 0, 1, 0, 90deg), hx, -10mm, 11mm);
+    slide(provide(track.rod, Seat { d: 1mm }, rod), provide(plate.bore, Seat { d: 1.2mm }, rod), -5mm, 5mm);";
     // The plate a reference on a bare carriage, under a rib that meets it, or its bolt's head; the
-    // way in walled at the start, too; the track over the carriage.
-    for (wall, x, z, hit, more, order, swept) in [
-        (
-            "l - 3mm",
-            "6mm",
-            "11.5mm",
-            "plate",
-            "",
-            "track, carriage, plate",
-            (0, 2),
-        ),
-        (
-            "0mm",
-            "36mm",
-            "14mm",
-            "ISO 4762 M3x6",
-            "",
-            "track, carriage, plate",
-            (0, 2),
-        ),
-        (
-            "l - 3mm",
-            "6mm",
-            "11.5mm",
-            "plate",
-            "",
-            "carriage, track, plate",
-            (2, 2),
-        ),
-        (
-            "l - 3mm",
-            "6mm",
-            "14mm",
-            "ISO 4762 M3x6",
-            BASE,
-            "base, track, carriage, plate",
-            (1, 3),
-        ),
+    // track over the carriage.
+    const HEAD: &str = "ISO 4762 M3x6";
+    for (z, hit, more, order, swept) in [
+        ("11.5mm", "plate", "", "track, carriage, plate", (0, 2)),
+        ("11.5mm", "plate", ROD, "track, carriage, plate", (0, 2)),
+        ("11.5mm", "plate", "", "carriage, track, plate", (2, 2)),
+        ("14mm", HEAD, BASE, "base, track, carriage, plate", (1, 3)),
     ] {
-        let end = format!("move(box(4mm, 28.4mm, 20mm), {wall}, -14.2mm, -0.2mm)");
-        let rib = rib(x, z);
+        let rib = rib(z);
         let set = [
             ("ROOF", rib.as_str()),
-            ("END", &end),
             ("LOOKS", "reference"),
             ("MORE", more),
             ("ORDER", order),
@@ -365,7 +335,7 @@ fn what_is_fixed_to_a_carriage_is_in_the_way_though_it_is_never_mounted() {
     }
     // Lying on the carriage it is put on once the machine stands.
     let (order, text) = mounted(&[
-        ("ROOF", &rib("6mm", "11.5mm")),
+        ("ROOF", &rib("11.5mm")),
         ("LOOKS", "reference"),
         ("FASTEN", "rest"),
     ]);
@@ -373,63 +343,12 @@ fn what_is_fixed_to_a_carriage_is_in_the_way_though_it_is_never_mounted() {
     assert_eq!(threaded(&order), [(1, 0.0)]);
     assert!(!text.contains("plate"), "{text}");
     // Low enough, it goes along, and the step says so.
-    let (order, text) = mounted(&[("ROOF", &rib("6mm", "12.5mm")), ("LOOKS", "reference")]);
+    let (order, text) = mounted(&[("ROOF", &rib("12.5mm")), ("LOOKS", "reference")]);
     assert!(order.is_ordered(), "{order:#?}");
     let line =
         "and along the path to its seat at s = 20.85mm. The way in was checked with `plate` in \
          place: put it there first (whether it goes in afterwards is not checked).";
     assert!(text.contains(line), "{text}");
-}
-
-#[test]
-fn what_is_fixed_to_a_carriage_goes_along_its_straight_way_out_too() {
-    // Value: protects=a carriage that also holds to its track by something else, so it is never
-    // led along its path, but that a straight guide lets out: what is fixed to it is swept that
-    // way with its bolts, whichever of the two is drawn off; fails_when=it is left out (the servo
-    // passes through the rib), or the machine is undecided although the servo is in nobody's way, or
-    // although it is fastened to the track and stands; why_new=as the run's; seam=none
-    const GLUE: &str = "let tie = move(m, hx - 8mm, 5mm, 1mm);
-    glue(provide(track.tie, Seat { d: 1mm }, tie), provide(carriage.tie, Seat { d: 1mm }, tie));";
-    let end = "move(box(4mm, 28.4mm, 20mm), 0mm, -14.2mm, -0.2mm)";
-    let straight = |z: &str, more: &str, order: &str| {
-        mounted(&[
-            ("END", end),
-            ("ROOF", &rib("36mm", z)),
-            ("LOOKS", "reference"),
-            ("ORDER", order),
-            ("MORE", &format!("{GLUE}{more}")),
-            BOLTED[0],
-            BOLTED[1],
-        ])
-        .0
-    };
-    let held = r#"
-    let up = move(m, hx, -8mm, 12mm);
-    attach(provide(track.roof, Seat { d: 1mm }, up), provide(plate.top, Seat { d: 1mm }, up));"#;
-    const CARRIAGE: &str = "track, carriage, plate";
-    for order in [
-        straight("15.5mm", "", CARRIAGE),
-        straight("11.5mm", held, CARRIAGE),
-    ] {
-        assert!(
-            order.is_ordered() && order.threadings.is_empty(),
-            "{order:#?}"
-        );
-    }
-    // The plate, its bolt's head alone, and with the track drawn off the carriage instead.
-    for (z, order) in [
-        ("11.5mm", CARRIAGE),
-        ("14mm", CARRIAGE),
-        ("11.5mm", "carriage, track, plate"),
-    ] {
-        let order = straight(z, "", order);
-        let why = "#1 has a straight way out, but not shown clear with #2 in place (environment \
-                   geometry, never mounted";
-        assert!(
-            order.is_indeterminate() && order.detail.contains(why),
-            "{order:#?}"
-        );
-    }
 }
 
 #[test]
@@ -471,8 +390,9 @@ fn a_bought_part_of_a_unit_goes_along() {
     assert!(order.is_ordered(), "{order:#?}");
     assert_eq!(benches(&order), [[1, 3]]);
     assert!(
-        text.contains("Thread `carriage` and `horn` as one unit onto its guide")
-            && text.contains("The way in was checked with `servo` in place")
+        text.contains(
+            "start with `carriage`. The way in was checked with `servo` in place: put it there first"
+        ) && text.contains("Thread `carriage` and `horn` as one unit onto its guide")
             && !text.contains("nothing fastens"),
         "{text}"
     );
@@ -575,11 +495,10 @@ fn a_unit_goes_together_on_the_bench_or_is_undecided() {
 
 #[test]
 fn a_unit_of_a_bench_way_that_only_seems_clear_is_undecided() {
-    // Value: protects=a part of a unit is shown to go on continuously, on both legs of its way,
-    // and with what is fixed to it: a thin key sealed in a housing whose walls lie between two
-    // samples, a rider whose camera does not pass the bars over its slot; fails_when=the samples
-    // alone decide, or the camera is left out: a unit that cannot be put together is ordered;
-    // why_new=as a carriage's load; seam=none
+    // Value: protects=a part of a unit is shown to go on continuously, on both legs of its way: a
+    // thin key sealed in a housing whose walls lie between two samples; fails_when=the samples
+    // alone decide: a unit that cannot be put together is ordered; why_new=as a carriage's load;
+    // seam=none
     // (The channel keeps the key in the machine, whatever its samples say. Glued in, it would be
     // searched for a way with turns as well, which takes long.)
     let sealed = |inside: &str| {
@@ -600,45 +519,13 @@ fn a_unit_of_a_bench_way_that_only_seems_clear_is_undecided() {
         ])
         .0
     };
-    let undecided = |order: &InsertionOrder, what: &str| {
-        let why = format!("{what} could not be shown to go onto it on the bench");
-        assert!(
-            order.is_indeterminate() && order.detail.contains(&why),
-            "{order:#?}"
-        );
-    };
-    undecided(&sealed("9mm"), "#2");
-    assert!(sealed("10.5mm").is_ordered());
-    let rider = |high: &str| {
-        let post = |x: &str| {
-            format!(", cut(move(box(1mm, 7mm, 6mm), {x}, 1mm, 9.5mm), move(box(3mm, 4mm, 4mm), {x} - 1mm, 2.5mm, 8.5mm))")
-        };
-        plateless(&[
-            ("ROOF", &roof("")),
-            ("HOLES", ", move(box(24mm, 3mm, 3.2mm), -12mm, 3mm, 7mm)"),
-            ("BLOCK", &format!("{}{}", post("-9.5mm"), post("8.5mm"))),
-            (
-                "MORE",
-                &format!(
-                    r#"let slot = point_path([(hx - 10mm, 4.5mm, 7mm), (hx, 4.5mm, 7mm), (hx + 10mm, 4.5mm, 7mm)], (0, 0, 1));
-    let rider = move(box(6mm, 2.6mm, 4mm), hx - 3mm, 3.2mm, 7.2mm);
-    rail_along(carriage, provide(rider.rail, Seat {{ d: 1mm }}, on_path(m, slot, 10mm)), slot, 8mm, 12mm);
-    let camera = reference(move(box(2mm, 2mm, {high}), hx - 1mm, 3.5mm, 11.2mm));
-    let on = move(m, hx, 4.5mm, 11.2mm);
-    attach(provide(rider.on, Seat {{ d: 1mm }}, on), provide(camera.foot, Seat {{ d: 1mm }}, on));"#
-                ),
-            ),
-            ("ORDER", "track, carriage, rider, camera"),
-        ])
-        .0
-    };
-    let order = rider("2mm");
-    let why = "`carriage` and `camera` collide";
+    let order = sealed("9mm");
+    let why = "#2 could not be shown to go onto it on the bench";
     assert!(
         order.is_indeterminate() && order.detail.contains(why),
         "{order:#?}"
     );
-    assert!(rider("0.5mm").is_ordered());
+    assert!(sealed("10.5mm").is_ordered());
 }
 
 #[test]
@@ -721,44 +608,6 @@ fn a_part_lifted_out_of_the_way_is_not_threaded_where_it_hangs() {
         "{order:#?}"
     );
     assert_eq!(order.blocked, [1, 2], "{}", order.detail);
-}
-
-#[test]
-fn a_gate_is_raised_as_far_as_what_is_on_the_carriage_needs() {
-    // Value: protects=a maneuver that lets a carriage out makes room for what is fixed to it too;
-    // fails_when=the gate is raised past the block alone, and the bought plate on it is met only
-    // after that; why_new=no maneuver freed a carriage with a load; seam=none
-    // (Glued to the track, so not led along its path. The gate stands against the block between
-    // ribs, under a lid whose foot the block holds down.)
-    let ribs = |x: &str, y: &str| format!(", move(box(1.2mm, 1mm, 15mm), {x}, {y}, 2mm)");
-    let guide = format!(
-        "{}{}, move(box(3mm, 2mm, 4mm), 50mm, 12.4mm, 1mm), move(box(1mm, 4mm, 7mm), 40mm, 10mm, 3mm)",
-        ribs("53.2mm", "13.4mm"),
-        ribs("53.2mm", "-14.4mm")
-    );
-    let (order, _) = mounted(&[
-        ("END", "move(box(4mm, 28.4mm, 20mm), 0mm, -14.2mm, -0.2mm)"),
-        ("LONG", "60mm"),
-        ("STATION", "12"),
-        ("RANGE", "30mm, 45mm"),
-        ("ROOF", &guide),
-        ("LOOKS", "reference"),
-        (
-            "MORE",
-            r#"let tie = move(m, hx - 8mm, 5mm, 1mm);
-    glue(provide(track.tie, Seat { d: 1mm }, tie), provide(carriage.tie, Seat { d: 1mm }, tie));
-    let gate = move(box(3mm, 27.6mm, 3mm), 50mm, -13.8mm, 5mm);
-    let sill = move(m, 51.5mm, 13mm, 5mm);
-    rest(provide(track.sill, Seat { d: 1mm }, sill), provide(gate.foot, Seat { d: 1mm }, sill));
-    let lid = fuse(move(box(16mm, 27.6mm, 2mm), 41.5mm, -13.8mm, 17.5mm), move(box(2mm, 4mm, 17.5mm), 42mm, 9.5mm, 0.2mm), move(box(2mm, 6mm, 0.6mm), 42mm, 4mm, 0.2mm));
-    let on = move(m, 48mm, 0mm, 17.5mm);
-    glue(provide(track.lid, Seat { d: 1mm }, on), provide(lid.foot, Seat { d: 1mm }, on));"#,
-        ),
-        ("ORDER", "track, carriage, plate, gate, lid"),
-    ]);
-    assert!(order.is_ordered(), "{order:#?}");
-    let raised: Vec<f64> = order.maneuvers.iter().map(|m| m.distance).collect();
-    assert_eq!(raised, [8.0], "{order:#?}");
 }
 
 #[test]
@@ -846,6 +695,58 @@ fn a_unit_held_to_the_track_is_not_threaded_off_it() {
         ),
     ]);
     assert!(order.has_no_order(), "{order:#?}");
+    // A rod it slides on holds nothing fast: it is not led along its path, which proves nothing.
+    let (order, _) = plateless(&[
+        (
+            "MORE",
+            "let rod = move(rotate(m, 0, 1, 0, 90deg), hx, 6mm, 5mm);
+    slide(provide(track.rod, Seat { d: 1mm }, rod), provide(carriage.bore, Seat { d: 1.2mm }, rod), -5mm, 5mm);",
+        ),
+        ("ORDER", "track, carriage"),
+    ]);
+    let why = "#1 is not run along its path: a slide joins it to #0 as well";
+    assert!(
+        order.is_indeterminate() && order.detail.contains(why),
+        "{order:#?}"
+    );
+}
+
+#[test]
+fn a_part_a_carriage_was_run_out_from_under_is_undecided() {
+    // Value: protects=a bare carriage is threaded before a loaded one: a rider it leaves behind in
+    // the guide, stuck there on its own, may well go in on the carriage; fails_when=the machine
+    // reads "no order" (E0737) although the two go in as one unit; why_new=every second carriage of
+    // the tests came out alone; seam=none; no_claim=finding that order
+    // (An arc of a channel with a roof, the rider wide over the carriage it slides on.)
+    const ARC: &str = r#"
+struct Seat { d: Length }
+fn at(x: Length, y0: Length, y1: Length) -> Profile { return polygon_profile([(-x, y0), (x, y0), (x, y1), (-x, y1)]); }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let path = segment_path((40mm, 0mm, 0mm), 90deg, [path_turn(40mm, 90deg)]);
+    let home = 31.4mm;
+    let hollow = fuse(sweep(at(10mm, 0mm, 14mm), path), sweep(at(2.25mm, -6.25mm, -1.75mm), path), sweep(at(1.7mm, -4mm, 1mm), path));
+    let track = fuse(cut(sweep(at(12mm, -8mm, 17mm), path), hollow), move(box(3mm, 24mm, 25mm), -2.9mm, 28mm, -8mm));
+    let block = sub_path(path, home - 9.5mm, home + 9.5mm);
+    let key = sub_path(path, home - 3.5mm, home + 3.5mm);
+    let slot = fuse(sweep(at(3mm, 2.5mm, 5mm), block), sweep(at(1.5mm, 4mm, 8mm), block));
+    let carriage = fuse(cut(sweep(at(9mm, 1mm, 7mm), block), slot), sweep(at(2mm, -6mm, -2mm), key), sweep(at(1.2mm, -4mm, 1.5mm), key));
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, on_path(m, path, home)), path, 25mm, 40mm);
+    let foot = sub_path(path, home - 2mm, home + 2mm);
+    let rider = fuse(sweep(at(2.7mm, 2.8mm, 4.7mm), foot), sweep(at(1.2mm, 4mm, 7.5mm), foot), sweep(at(9.7mm, 7.3mm, 13mm), sub_path(path, home - 5.5mm, home + 5.5mm)));
+    rail_along(carriage, provide(rider.rail, Seat { d: 4mm }, on_path(m, path, home)), block, 8mm, 11mm);
+    emit assembly(track, carriage, rider);
+}
+"#;
+    let (order, _) = mounted_by(ARC, OrderSearch::Pruned);
+    let why =
+        "#2 was held by #1, which was threaded out without it; whether the two go in together, \
+               as one unit, is not searched";
+    assert!(
+        order.is_indeterminate() && order.detail.contains(why),
+        "{order:#?}"
+    );
 }
 
 /// [`MACHINE`] with a rack on its left wall and, for the plate, a pinion on a post of the block that

@@ -3531,31 +3531,36 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   pre-assemble it on the bench and thread it in: "Thread `carriage`, `pinion` and `cap` as one unit
   onto its guide on `track` …", naming what nothing in the unit fastens and has to be kept in place
   on the way. A carriage glued, bolted or otherwise joined to the standing parts by more than
-  `rail_along`s and `rest`s is not threaded. INDETERMINATE, saying so, is a unit that cannot be shown
+  `rail_along`s and `rest`s is not threaded; where that is a connector it can move in (a `slide` on a
+  rod beside the track, a `rail`, a `pivot`) the result is INDETERMINATE and names it. INDETERMINATE,
+  saying so, is also a unit that cannot be shown
   to go together on the bench (a snap or a keyed joint in it, a part that has no straight way on, a
-  printed screw whose shank is drawn into the face it seats on), a
-  pinion whose turn is tied back to the parts that stand (a gear train, a second rack), and every
+  joint drawn without clearance: a sleeve glued on size on size, a printed screw whose shank is drawn
+  into the face it seats on), a
+  pinion whose turn is tied to what does not turn with it (a gear train, a second rack, its own
+  carriage), and every
   unit that is blocked by a carried part, fastened or not: that part could go on at another place
   along the path, be held a little higher on the way, or be fastened later, and none of that is
   searched. A carriage that comes out bare is threaded bare: a second carriage on it, whose own path
-  lets it out from under, is left standing and has to be held by hand (the instructions say so). A
+  lets it out from under, is left standing and has to be held by hand (the instructions say so); if
+  that one is then stuck, the result is INDETERMINATE: going in together was not searched. A
   bolt put in on the bench is still judged by the fastener accessibility check in the finished
   machine: under a roof its tool may be reported `OBSTRUCTED` there.
 - **Reference geometry on a carriage.** `reference(…)` geometry and imports are never mounted
-  (below), so no step says when they go on. What is FIXED to a `rail_along` carriage — by any connector
-  but a `rest`, directly, through other reference geometry or through a part of its own — is therefore
-  taken to be on it, with the bolts that hold it, whenever something moves along a path: when the
-  carriage goes in, when its track goes over it, when another carriage passes it. So is what is
-  fixed to a track or a unit that is threaded itself. One in the way is INDETERMINATE and named; one
-  that is not has to be on before, and the instructions say so ("The way in was checked with `servo`
-  in place: put it there first"). A carriage (or track) that a straight guide lets out straight is
-  swept the same way there. Everything else is ignored, as everywhere in the insertion order: what only
-  RESTS on a carriage (a workpiece: it is put on once the machine stands), what is fixed to the
-  standing side as well, and what STANDS — the field, the workpieces on it, whatever is fixed to
-  the track side or to the ground, also where it is in the carriage's way (on a carriage that is the
-  ground itself it counts: fix the field to another part there, or set it down with a `rest`). Not
-  checked: how a reference gets onto the carriage, and whether it is in the way of a part that goes
-  straight onto it or onto the unit on the bench.
+  (below), so no step says when they go on. The insertion order looks at them on a run ALONG A PATH
+  only (the steps "in at the start of its path" above). There, what hangs on the carriage, track or
+  unit that is run — by any connector but a `rest`, directly or through other parts — goes along,
+  with the bolts that hold it, and what hangs on a carriage that stands is in the way. One that does
+  not pass is INDETERMINATE and named; one that does has to be on before, and the instructions say so
+  ("The way in was checked with `servo` in place: put it there first"). Ignored is what only RESTS on
+  a carriage (a workpiece: it is put on once the machine stands) and what is RIGIDLY fixed (glue,
+  `attach`, a bolt, a screw) to the track's side or the ground, also where it is in the carriage's
+  way: the field, what stands on it. (A bushing of the carriage on a rod of the track is not: it
+  goes along. On a carriage that is the ground itself, what is fixed to it counts.) **Not checked
+  against reference geometry**, so to be looked at by eye: every straight step, on the bench too, also
+  that of a carriage its guide lets out straight ("Thread `carriage` …, moving toward −X"); so every
+  part that goes in later, past what is on the carriage (an end stop behind a bought hood). A general
+  rule for reference geometry in the insertion order is not built yet.
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing
@@ -3566,8 +3571,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
 - **Reference geometry.** `reference(solid)` marks environment geometry (the field, workpieces,
   a plug's room); in a design with printed screws or mechanism joints, imports are references by
   default (elsewhere an import is mounted and is an obstacle in the insertion order). References are assembled and checked like
-  every part, shown in the global STEP, never printed, never mounted (one fixed to a `rail_along`
-  carriage is in the way of a threading, above). `attach(part, reference)`
+  every part, shown in the global STEP, never printed, never mounted (one on a `rail_along`
+  carriage counts on a run along its path, above). `attach(part, reference)`
   fixes one to a part (`E0782` when the second operand is not a reference).
 - **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
   several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =

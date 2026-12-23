@@ -35,7 +35,8 @@
 //! may keep a pinion and its cap on the carriage. The GROUP is every part that would be left
 //! hanging on it ([`leaving`]) — joined to it by whatever connector and not to the standing
 //! side without it. A part joined to the standing side by anything but a `rail_along` or a `rest`
-//! does not leave, alone or loaded. The group runs as one: every part of it, with the bolts, washers and nuts
+//! does not leave, alone or loaded; where that is no rigid connector (a slide on a rod beside the
+//! track) that is no proof that it cannot (INDETERMINATE). The group runs as one: every part of it, with the bolts, washers and nuts
 //! that fasten them to each other, is swept against every part that stays, until all of it is free,
 //! and what moves within it — a pinion the standing rack rolls — against the rest of the group.
 //! Mounting puts it together on the bench first, on the threaded part ([`State::bench`]: a certified
@@ -44,13 +45,16 @@
 //! the threading undecided.
 //!
 //! ENVIRONMENT geometry (`reference(…)`, imports) is never mounted, so nothing says when it goes on.
-//! What is fixed to the leaving part or its group (a bought servo glued to the carriage) goes along
-//! on the run like a part of the group ([`leaving`]), and what is fixed to a carriage that STANDS is in
-//! the way of the run ([`carried`]): the run of a carriage out of its track and of the track off it
-//! are one, and that carriage goes in with the servo on it. One in the way leaves it undecided. On a
-//! straight way out of a part that rides a `rail_along` both count as well ([`straight_out`]). What
-//! only rests on a carriage, and what stands on the track's side (the field, what is fixed to
-//! the base), is left out, as in the whole search.
+//! On a run along a path what hangs on the leaving part or its group (a bought servo on the
+//! carriage) goes along like a part of the group ([`leaving`]), and what is on a carriage that STANDS
+//! is in the way ([`carried`]): the run of a carriage out of its track and of the track off it are
+//! one, and that carriage goes in with the servo on it. One in the way leaves the run undecided.
+//! What is rigidly fixed to the track's side (the field, what is glued to the base) and what
+//! only rests on a carriage is left out, like all of it on every straight way, those on the bench
+//! included.
+//!
+//! Bare parts go before units, so a carriage may be run out from under a part that has no hold without
+//! it ([`Removal::left`]): where such a part is stuck in the end, the order is undecided.
 //!
 //! Only what leaves moves, and what its travel turns (a pinion on the carriage rolls on
 //! the track's rack): everything else still in stands where it is ([`RunView::Leaving`]). The
@@ -143,10 +147,21 @@ fn guides(design: &Design, e: &AssemblyEdge) -> bool {
     c.is_some_and(|c| matches!(c.kind, ConnectorKind::PathRail { .. }))
 }
 
+/// Whether one member of `e` only lies on the other.
+fn rests(design: &Design, e: &AssemblyEdge) -> bool {
+    let c = design.connectors.get(e.connector);
+    c.is_some_and(|c| matches!(c.kind, ConnectorKind::Rest { .. }))
+}
+
 /// Whether `e` ties its members to each other: a `rail_along` and a `rest` hold nothing.
 fn ties(design: &Design, e: &AssemblyEdge) -> bool {
+    !rests(design, e) && !guides(design, e)
+}
+
+/// Whether `e` fixes its members to each other: neither moves without the other.
+fn fixes(design: &Design, e: &AssemblyEdge) -> bool {
     let c = design.connectors.get(e.connector);
-    c.is_some_and(|c| !matches!(c.kind, ConnectorKind::Rest { .. })) && !guides(design, e)
+    c.is_some_and(|c| crate::retention::is_rigid(c.kind))
 }
 
 /// Which members are in, and which are environment geometry.
@@ -176,7 +191,8 @@ fn hangs(
 /// `rest`s (those hold nothing: the sweep decides), or carries nothing.
 ///
 /// The environment geometry (`env`) that hangs on them comes along, and what hangs on them through
-/// it; what is fastened to the standing side stands there and ties nothing.
+/// it; what is rigidly fixed to the standing side stands there and ties nothing (a bushing of the
+/// carriage that slides on a rod of the track is not).
 fn leaving(
     design: &Design,
     graph: &AssemblyGraph,
@@ -191,19 +207,53 @@ fn leaving(
     if there.iter().any(|&s| held[s]) {
         return None;
     }
+    let any = |k: usize| on(k) || env(k);
+    let rigid = joined(graph, &there, &|k| any(k) && !held[k], &|e, _| {
+        fixes(design, e)
+    });
+    let stays = |k: usize, held: &[bool]| rigid[k] || on(k) && !held[k];
     // What is joined to it by anything else can only go where it goes; the rest of what holds to
     // the standing side stays.
-    let any = |k: usize| on(k) || env(k);
-    let fast = joined(graph, &there, &|k| any(k) && !held[k], &ties);
+    let fast = joined(graph, &there, &|k| stays(k, &held), &ties);
     let held = joined(graph, &[m], &|k| any(k) && !fast[k], &ties);
-    let stands = joined(graph, &there, &|k| any(k) && !held[k], &|e, to| {
-        hangs(design, env, true, (e, to))
-    });
+    let stands = joined(graph, &there, &|k| stays(k, &held), &|_, _| true);
     let group = joined(graph, &[m], &|k| any(k) && !stands[k], &|e, to| {
         hangs(design, env, loaded, (e, to))
     });
     let several = (0..group.len()).filter(|&k| group[k] && on(k)).count() > 1;
     (several == loaded).then_some(group)
+}
+
+/// The standing part, `other` or one that holds to it or to the `fixed` member, that `m` (or what is
+/// fixed to it) is joined to by a connector that ties them but is not rigid, and what that is: `m`
+/// is not run along its path, but nothing shows that it could not be. `None` where `m` is not tied
+/// to the standing side, or fixed to it.
+fn guided(
+    design: &Design,
+    graph: &AssemblyGraph,
+    on: &dyn Fn(usize) -> bool,
+    there: [usize; 2],
+    m: usize,
+) -> Option<(usize, &'static str)> {
+    let own = joined(graph, &[m], on, &|e, _| fixes(design, e));
+    if there.iter().any(|&s| own[s]) {
+        return None;
+    }
+    let stands = joined(graph, &there, &|k| on(k) && !own[k], &|e, _| {
+        ties(design, e)
+    });
+    graph
+        .edges
+        .iter()
+        .filter(|e| ties(design, e))
+        .find_map(|e| {
+            let to = match (own[e.a] && stands[e.b], own[e.b] && stands[e.a]) {
+                (true, _) => e.b,
+                (_, true) => e.a,
+                _ => return None,
+            };
+            Some((to, design.connectors.get(e.connector)?.kind.name()))
+        })
 }
 
 /// What a carriage of a `rail_along` that stands while the `gone` leave carries, itself included:
@@ -223,71 +273,6 @@ fn carried(
     joined(graph, &carriages, &stands, &|e, to| {
         hangs(design, env, false, (e, to))
     })
-}
-
-/// The environment geometry beside `m`, a part on a `rail_along` whose other side is `present`, when
-/// it leaves the others straight: what goes along (`m` and what hangs on it, unless that is
-/// fastened to the parts that stay as well), and what the standing carriages carry ([`carried`]).
-/// `None` where there is none.
-pub(super) fn beside(
-    design: &Design,
-    graph: &AssemblyGraph,
-    present: &[bool],
-    fixed: usize,
-    m: usize,
-) -> Option<(Vec<bool>, Vec<bool>)> {
-    let on = |k: usize| present[k];
-    let env = |k: usize| !present[k] && super::environment(design, graph.parts[k].shape);
-    let rails = graph.edges.iter().filter(|e| guides(design, e));
-    let mut there: Vec<usize> = rails
-        .filter(|e| (e.a == m || e.b == m) && on(e.a) && on(e.b))
-        .map(|e| e.a + e.b - m)
-        .collect();
-    if there.is_empty() {
-        return None;
-    }
-    there.push(fixed);
-    let fast = joined(graph, &there, &|k| k != m && (on(k) || env(k)), &|e, _| {
-        ties(design, e)
-    });
-    let along = joined(graph, &[m], &|k| k == m || env(k) && !fast[k], &|e, to| {
-        hangs(design, &env, false, (e, to))
-    });
-    let stand = carried(design, graph, (&on, &env), fixed, &along);
-    let any = (0..present.len()).any(|k| env(k) && (along[k] || stand[k]));
-    any.then_some((along, stand))
-}
-
-/// The first straight way out of `m`, a part on a `rail_along`, that is clear for the environment
-/// geometry beside it ([`beside`]) and its bolts as well; `Err` where none was shown. `None`: there is
-/// no such geometry, and what the straight search found stands.
-pub(super) fn straight_out(
-    geom: &LocatedGeom<'_>,
-    solved: &SolveResult,
-    backend: &mut impl GeometryBackend,
-    present: &[bool],
-    m: usize,
-) -> Option<Result<Withdrawal, String>> {
-    let (along, stand) = beside(geom.design, geom.graph, present, 0, m)?;
-    let n = present.len();
-    let with: Vec<usize> = (0..n)
-        .filter(|&k| !present[k] && (along[k] || stand[k]))
-        .collect();
-    let there: Vec<bool> = (0..n).map(|k| present[k] || with.contains(&k)).collect();
-    let handles: Vec<_> = geom.handles.iter().copied().map(Some).collect();
-    let hardware = advanced::hardware(geom.design, geom.graph, solved, &handles, &there, backend);
-    // (Hardware and environment geometry are where the solved pose has them.)
-    let moved = (0..n).any(|k| geom.moved[k] && (along[k] || stand[k]));
-    let way = hardware
-        .filter(|h| !moved && !h.iter().any(|h| h.members.iter().any(|&k| geom.moved[k])))
-        .and_then(|h| advanced::way_out(geom, backend, m, present, (&along, &stand), (&h, false)));
-    Some(way.ok_or_else(|| {
-        format!(
-            "#{m} has a straight way out, but not shown clear with {} in place (environment geometry, \
-             never mounted: when it goes on is not known)",
-            super::member_list(&with)
-        )
-    }))
 }
 
 /// The members that are in, where they stand: what a part is threaded out of.
@@ -335,6 +320,13 @@ impl State<'_, '_> {
             let members: Members = (&|k| self.on(k), &env);
             let Some(group) = leaving(design, graph, members, self.fixed, (m, other), loaded)
             else {
+                if let Some((to, kind)) = guided(design, graph, members.0, [other, self.fixed], m) {
+                    unsure.get_or_insert_with(|| {
+                        format!(
+                            "#{m} is not run along its path: a {kind} joins it to #{to} as well"
+                        )
+                    });
+                }
                 continue;
             };
             match self.run_out(backend, (e, joint), m, &group) {
@@ -501,6 +493,7 @@ impl State<'_, '_> {
                             bench,
                             path: None,
                             threadings,
+                            left: self.left_by(m, group),
                         })
                     }
                     Err(why) => Thread::Unsure(format!(
@@ -556,6 +549,16 @@ impl State<'_, '_> {
             Some(why) => Thread::Unsure(why),
             None => no_end(&format!("{from} itself closes both ends")),
         }
+    }
+
+    /// The parts that nothing but the `group` led by `m` joins to the ones that stay: they might have
+    /// gone with it, and are not tried so any more.
+    fn left_by(&self, m: usize, group: &[bool]) -> Vec<usize> {
+        let graph = self.geom.graph;
+        let stays = |k: usize| self.on(k) && !group[k];
+        let still = joined(graph, &[self.fixed], &stays, &|_, _| true);
+        let hung = joined(graph, &[m], &|k| self.on(k) && !still[k], &|_, _| true);
+        (0..group.len()).filter(|&k| hung[k] && !group[k]).collect()
     }
 
     /// How a group (the `present` parts of it) is put together on its own, on the bench: the way
@@ -754,19 +757,29 @@ impl<'a> Run<'a> {
                 graph,
                 &[pinion],
                 &|k| on(k) && out[k] == out[pinion],
-                &|e, _| !std::ptr::eq(e, pivot),
+                &|e, _| !std::ptr::eq(e, pivot) && !rests(design, e),
             );
-            let tied = body[post]
-                || graph.edges.iter().any(|e| {
-                    on(e.a) && on(e.b) && out[e.a] != out[e.b] && (body[e.a] || body[e.b])
-                })
-                || pinions
+            // What that is tied to and does not turn with it: its own post, a part of the other side,
+            // another pinion or its post.
+            let across = graph
+                .edges
+                .iter()
+                .filter(|e| on(e.a) && on(e.b) && out[e.a] != out[e.b] && !rests(design, e))
+                .find_map(|e| match (body[e.a], body[e.b]) {
+                    (true, _) => Some(e.b),
+                    (_, true) => Some(e.a),
+                    _ => None,
+                });
+            let tied = Some(post).filter(|&k| body[k]).or(across).or_else(|| {
+                let other = pinions
                     .iter()
-                    .any(|p| p.body[post] || body[p.post] || body[p.pinion]);
-            if tied {
+                    .find(|p| p.body[post] || body[p.post] || body[p.pinion]);
+                other.map(|p| p.pinion)
+            });
+            if let Some(k) = tied {
                 return Err(format!(
-                    "it rolls the pinion #{pinion}, and what that turns is tied back to the parts \
-                     that stand still"
+                    "it rolls the pinion #{pinion}, and what that turns is tied to #{k}, which does \
+                     not turn with it"
                 ));
             }
             let (Some((axis, _)), Some(at)) = (frames_of(pivot), seat(rail, d.rail_joint)) else {
@@ -1144,7 +1157,15 @@ mod tests {
             .find(|e| (e.a, e.b) == (0, 1))
             .expect("the rail_along");
         let why = Run::new(&d, &tied, &solved, &all, (rail, 0), (1, &group)).err();
-        assert!(why.is_some_and(|w| w.contains("tied back")));
+        assert!(why.is_some_and(|w| w.contains("tied to #1, which does not turn with it")));
+        // Merely lying on it, the flag turns with the pinion alone.
+        let mut lying = d.clone();
+        let mut rest = d.connectors[glue.connector].clone();
+        rest.kind = ConnectorKind::Rest { joint: 0 };
+        lying.connectors.push(rest);
+        tied.edges.last_mut().expect("the tie").connector = d.connectors.len();
+        let run = Run::new(&lying, &tied, &solved, &all, (edge, 0), (1, &group)).expect("a run");
+        assert_eq!(run.pinions[0].body, [false, false, true, true]);
     }
 
     /// A track with a carriage on it (`rail_along` #0), a second pair of the same on that (#1), and
@@ -1228,6 +1249,9 @@ fn main() {
             group(&tie("glue", "plate"), "xxexx", (1, 0), false),
             ".x...",
         );
+        // (Not where it only slides on the track: a bushing on a rod goes where the carriage does.)
+        let rod = "slide(provide(track.c, Seat { d: 1mm }, c), provide(plate.c, Seat { d: 1.2mm }, c), 0mm, 1mm);";
+        is(group(rod, "xxexx", (1, 0), false), ".xe..");
         is(group(ON, "xxee.", (1, 0), false), ".xee.");
         assert_eq!(group(ON, "xxexx", (1, 0), false), None);
         is(group(ON, "xxexx", (1, 0), true), ".xexx");
@@ -1249,53 +1273,33 @@ fn main() {
     }
 
     #[test]
-    fn what_is_fixed_to_a_carriage_is_beside_whatever_is_led_past_it() {
-        // Value: protects=environment geometry on a carriage is in the way whichever part leaves:
-        // the carriage, its track, or a second carriage; not what hangs on the ground beyond it,
-        // nor what is fastened to the track side as well; fails_when=a bought servo that keeps the
-        // carriage from going in lets the track go over it (member order decides), or the field
-        // the machine stands on is swept; why_new=what stood was never swept; seam=beside, carried
+    fn what_is_on_a_standing_carriage_is_in_the_way_of_what_is_run_past_it() {
+        // Value: protects=environment geometry on a carriage that stands is in the way of its track
+        // and of a second carriage, also what hangs on a part fixed to the carriage; not what hangs
+        // on the ground beyond it; fails_when=a bought servo that keeps the carriage from going in
+        // lets the track go over it (member order decides), or the field the machine stands on is
+        // swept; why_new=what stood was never swept; seam=carried
         // (`x` is in, `e` environment, `.` out; what comes back is marked the same way.)
-        const PLATE: &str = "move(box(4mm, 4mm, 4mm), 28mm, -2mm, 4mm)";
-        let bought = PAIR.replace(PLATE, &format!("reference({PLATE})"));
-        let mark = |parts: &str, set: &[bool]| -> String {
-            let marks = parts.chars().zip(set);
-            marks.map(|(c, &is)| if is { c } else { '.' }).collect()
-        };
-        let sides = |more: &str, parts: &str, fixed: usize, m: usize| {
-            let d = design_of(&bought.replace("MORE", more));
-            let on: Vec<bool> = parts.bytes().map(|c| c == b'x').collect();
-            let (along, stand) = beside(&d, &build_graph(&d), &on, fixed, m)?;
-            Some((mark(parts, &along), mark(parts, &stand)))
-        };
-        let is = |got: Option<(String, String)>, along: &str, stand: &str| {
-            assert_eq!(got, Some((along.to_string(), stand.to_string())));
-        };
-        is(sides("", "xxexx", 0, 1), ".xe..", "....x");
-        // Its track over it, the carriage the ground or not; and the other pair past it.
-        is(sides("", "xxexx", 1, 0), "x....", ".xe.x");
-        is(sides("", "xxexx", 3, 0), "x....", ".xe.x");
-        is(sides("", "xxexx", 0, 4), "....x", ".xe..");
-        // No `rail_along` holds it to a part that is in; glued to the track, the plate stands.
-        assert_eq!(sides("", ".xexx", 1, 1), None);
-        let glued =
-            "glue(provide(track.c, Seat { d: 1mm }, c), provide(plate.c, Seat { d: 1mm }, c));";
-        assert_eq!(sides(glued, "xxexx", 0, 1), None);
-        // What hangs on a part that is fixed to the carriage counts too, unless that is the ground.
         let d = design_of(&PAIR.replace(
             "MORE",
             "glue(provide(carriage.b, Seat { d: 1mm }, b), provide(upper.b, Seat { d: 1mm }, b));",
         ));
-        let on_it = |fixed: usize| {
-            let members: Members = (&|k| k < 2 || k == 3, &|k| k == 4);
-            let gone = [true, false, false, false, false];
-            mark(
-                "xx.xe",
-                &carried(&d, &build_graph(&d), members, fixed, &gone),
-            )
+        let g = build_graph(&d);
+        let on_it = |parts: &str, fixed: usize, gone: usize| {
+            let is = |c: u8| move |k: usize| parts.as_bytes()[k] == c;
+            let gone: Vec<bool> = (0..5).map(|k| k == gone).collect();
+            let stand = carried(&d, &g, (&is(b'x'), &is(b'e')), fixed, &gone);
+            let marks = parts.chars().zip(stand);
+            marks
+                .map(|(c, is)| if is { c } else { '.' })
+                .collect::<String>()
         };
-        assert_eq!(on_it(1), ".x.xe");
-        assert_eq!(on_it(3), ".x...");
+        // The track over the carriage, the plate and (on the upper track) the rider bought.
+        assert_eq!(on_it("xxexe", 1, 0), ".xexe");
+        assert_eq!(on_it("xxexe", 3, 0), ".xe..");
+        // The rider past the carriage; the carriage itself out: nothing stands on one.
+        assert_eq!(on_it("xxexx", 0, 4), ".xex.");
+        assert_eq!(on_it("xxe.x", 0, 1), "....x");
     }
 
     #[test]
@@ -1335,6 +1339,78 @@ fn main() {
         assert_eq!(out(&[]), -32.0);
         assert!((out(&[carried]) + 41.0).abs() < 1e-6);
         assert!((out(&[standing]) + 41.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_loaded_carriage_that_was_moved_aside_is_not_passed() {
+        // Value: protects=environment geometry is known where the solved pose has it only: a
+        // carriage that a maneuver moved, with a bought part on it, is in nobody's way for certain
+        // where that part was; fails_when=the rider is run past the displaced carriage with its bought
+        // plate swept at the old place, and leaves; why_new=the kernel tests move aside only what
+        // leaves; seam=thread_out, on boxes
+        // (The first carriage and the upper track are glued to the first one, the rider leaves.)
+        const PLATE: &str = "move(box(4mm, 4mm, 4mm), 28mm, -2mm, 4mm)";
+        let glued = |part: &str| {
+            format!("glue(provide(track.{part}, Seat {{ d: 1mm }}, c), provide({part}.c, Seat {{ d: 1mm }}, c));")
+        };
+        let bought = PAIR.replace(PLATE, &format!("reference({PLATE})"));
+        let d = design_of(&bought.replace("MORE", &(glued("carriage") + &glued("upper"))));
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let mut boxes = crate::spring_mount::Boxes::default();
+        let geom = crate::insertion::tests::bare_geom(&d, &g, Vec::new(), Vec::new());
+        let mut out = |aside: &[usize]| {
+            let lift = |&k: &usize| Maneuver {
+                members: vec![k],
+                axis: [0.0, 1.0, 0.0],
+                distance: 1.0,
+                ..Maneuver::default()
+            };
+            let moved: Vec<Maneuver> = aside.iter().map(lift).collect();
+            thread_out(
+                &geom,
+                &solved,
+                &mut boxes,
+                &[true, true, false, true, true],
+                &moved,
+            )
+        };
+        match out(&[]) {
+            Thread::Out(r) => assert_eq!((r.base, &r.threadings[0].1.with), (4, &vec![2])),
+            Thread::Unsure(why) => panic!("{why}"),
+            Thread::No => panic!("no way out"),
+        }
+        assert!(matches!(out(&[1]), Thread::Unsure(why) if why.contains("a part was moved aside")));
+    }
+
+    #[test]
+    fn what_a_carriage_held_alone_is_left_behind_whichever_path_it_leaves_by() {
+        // Value: protects=a carriage led out bare names the parts that have no hold without it, so
+        // that one of them stuck in the end is not called impossible to mount: here a second track
+        // over the carriage, the one it is run out of or not; fails_when=only what rides on the
+        // carriage counts, or a part that stands without it does; why_new=nothing was remembered of
+        // a bare run; seam=thread_out, on boxes; no_claim=the verdict (path_rail_loaded)
+        const LOW: &str = "rail_along(track, provide(carriage.rail, Seat { d: 1mm }, on_path(m, low, 30mm)), low, 20mm, 40mm);";
+        const RIDER: &str = "rail_along(upper, provide(rider.rail, Seat { d: 1mm }, on_path(m, high, 30mm)), high, 20mm, 40mm);";
+        let over = "rail_along(upper, provide(carriage.high, Seat { d: 1mm }, on_path(m, high, 30mm)), high, 20mm, 40mm);";
+        let more =
+            "glue(provide(track.c, Seat { d: 1mm }, c), provide(rider.c, Seat { d: 1mm }, c));";
+        for (first, then) in [(LOW, over), (over, LOW)] {
+            let src = PAIR
+                .replace(LOW, "")
+                .replace(RIDER, &format!("{first} {then}"));
+            let d = design_of(&src.replace("MORE", more));
+            let g = build_graph(&d);
+            let solved = crate::assembly::solve(&d, &g);
+            let geom = crate::insertion::tests::bare_geom(&d, &g, Vec::new(), Vec::new());
+            let mut boxes = crate::spring_mount::Boxes::default();
+            let on = [true, true, false, true, true];
+            match thread_out(&geom, &solved, &mut boxes, &on, &[]) {
+                Thread::Out(r) => assert_eq!((r.base, r.left), (1, vec![3])),
+                Thread::Unsure(why) => panic!("{why}"),
+                Thread::No => panic!("no way out"),
+            }
+        }
     }
 
     #[test]
@@ -1417,7 +1493,7 @@ fn main() {
         )
         .err()
         .expect("no run");
-        assert!(why.contains("tied back"), "{why}");
+        assert!(why.contains("tied to #0, which does not turn"), "{why}");
         // The track lifted off its carriage is on no path of it.
         let off = Maneuver {
             members: vec![1],

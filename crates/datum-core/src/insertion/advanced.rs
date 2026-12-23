@@ -115,6 +115,8 @@ pub(super) struct Removal {
     /// The base's way out: along this path, or along a `rail_along`'s ([`Removal::threadings`]).
     pub path: Option<RigidPath>,
     pub threadings: Vec<(usize, Threading)>,
+    /// The parts a threading leaves behind with nothing that holds them.
+    pub left: Vec<usize>,
 }
 
 /// How the search for a path with turns ended without one.
@@ -174,6 +176,8 @@ pub(super) struct RigidAssembly<'a, 'g> {
     pub geom: &'a LocatedGeom<'g>,
     pub solved: &'a SolveResult,
     pub present: &'a [bool],
+    /// The members earlier maneuvers moved off their seated poses.
+    pub moved: &'a [bool],
 }
 
 impl RigidAssembly<'_, '_> {
@@ -190,7 +194,7 @@ impl RigidAssembly<'_, '_> {
                     .filter(|g| g.len() > 1 && !g.contains(&0)),
             )
             // A path's offsets are measured from the seated pose.
-            .filter(|g| !g.iter().any(|&m| geom.moved[m]) && free_to_remove(geom, present, g))
+            .filter(|g| !g.iter().any(|&m| self.moved[m]) && free_to_remove(geom, present, g))
             .collect();
         if groups.is_empty() {
             return Err(NoPath::NotSearched);
@@ -202,7 +206,7 @@ impl RigidAssembly<'_, '_> {
             .take(MAX_GROUPS)
             .map(|_| rigid_path::Budget::one_of(groups.len().min(MAX_GROUPS)))
             .collect();
-        let displaced = geom.moved.contains(&true);
+        let displaced = self.moved.contains(&true);
         let members: Vec<_> = geom.handles.iter().copied().map(Some).collect();
         let mut hardware = Vec::new();
         let has_hardware = geom.graph.edges.iter().any(|e| {
@@ -354,6 +358,7 @@ impl RigidAssembly<'_, '_> {
                             bench,
                             path: Some(path),
                             threadings: Vec::new(),
+                            left: Vec::new(),
                         });
                     }
                     not_on_the_bench = true;
@@ -501,134 +506,74 @@ pub(super) fn bench_step(
     let parents = crate::assembly::parent_edges(geom.graph);
     let mut left: Vec<usize> = remaining(present, &[base]).collect();
     left.sort_by_key(|&m| super::has_dependents(geom.graph, &parents, present, m));
-    left.into_iter().find_map(|m| {
-        let (along, stand) =
-            super::threading::beside(geom.design, geom.graph, present, base, m).unwrap_or_default();
-        way_out(
-            geom,
-            backend,
-            m,
-            present,
-            (&along, &stand),
-            (hardware, true),
-        )
-        .map(|w| (m, w))
-    })
+    left.into_iter()
+        .find_map(|m| Some((m, bench_way(geom, backend, m, present, hardware)?)))
 }
 
-/// The first way `m` leaves the other parts that are `present`, straight or round one corner: clear
-/// of them on the samples and (`certify`: on the bench, like a group's own way in) continuously
-/// between them; continuously clear also of the `hardware` that stays, and with it the environment
-/// geometry that goes `along` and its hardware, of all that stays, that on the `stand`ing parts
-/// included ([`super::threading::beside`]). A part with a motion of its own (a snap, a keyed turn, a
-/// lock collar's slide) has none here.
-pub(super) fn way_out(
+/// The first way `m` leaves the others of its group on the bench, straight or round one corner:
+/// clear on the samples and, like a group's own way in, continuously between them. The `hardware`
+/// that fastens the others to each other is in. A part with a motion of its own (a snap, a keyed
+/// turn, a lock collar's slide) has none here.
+pub(super) fn bench_way(
     geom: &LocatedGeom<'_>,
     backend: &mut impl GeometryBackend,
     m: usize,
     present: &[bool],
-    (along, stand): (&[bool], &[bool]),
-    (hardware, certify): (&[Hardware], bool),
+    hardware: &[Hardware],
 ) -> Option<Withdrawal> {
     if !plain(geom, m) {
         return None;
     }
-    let is = |set: &[bool], k: usize| set.get(k) == Some(&true);
-    let goes = |k: usize| k == m || is(along, k);
-    let stays = |k: usize| !goes(k) && (present[k] || is(stand, k));
-    let bodies = |of: &dyn Fn(usize) -> bool| -> Option<Vec<Solid>> {
-        let bolts = hardware.iter().filter(|h| h.members.iter().all(|&k| of(k)));
-        let mut all = solids(geom, (0..present.len()).filter(|&k| !present[k] && of(k)))?;
-        all.extend(bolts.map(|h| h.solid));
-        Some(all)
-    };
-    let (ride, still) = (bodies(&goes)?, bodies(&stays)?);
+    let own = (geom.handles[m], geom.sboxes[m]?);
     let others: Vec<usize> = remaining(present, &[m]).collect();
-    let own = solids(geom, [m])?;
     let theirs = solids(geom, others.iter().copied())?;
+    let bolts = hardware
+        .iter()
+        .filter(|h| h.members.iter().all(|&k| k != m && present[k]));
+    let bolts: Vec<Solid> = bolts.map(|h| h.solid).collect();
     let mover = geom.mover(backend, m);
     let way = geom.cands[m].iter().enumerate().find(|&(k, way)| {
+        // Out of its seat, where a printed screw's engaged thread is no obstacle and a coaxial seat
+        // is excused, as on the samples; round the corner nothing is.
+        let leg = way.pre.unwrap_or((way.axis, way.retraction));
+        let whole = |cut: Option<(Handle, Option<BBox>)>, body: Solid| match cut {
+            Some((h, b)) => Some((h, b?)),
+            None => Some(body),
+        };
         // (Each pair judged as the pruned search judges it, whichever search asks.)
         others
             .iter()
             .all(|&o| geom.pair_pruned(backend, &mover, m, k, o) == Status::Pass)
-            && (!certify || {
-                // Out of its seat, where a printed screw's engaged thread is no obstacle and a
-                // coaxial seat is excused, as on the samples; round the corner nothing is.
-                let (axis, travel) = way.pre.unwrap_or((way.axis, way.retraction));
-                others.iter().zip(&theirs).all(|(&o, &its)| {
-                    let cut = |a, b, axis, whole: Solid| match geom.hole_cut(a, b, axis) {
-                        Some((h, b)) => Some((h, b?)),
-                        None => Some(whole),
-                    };
-                    cut(o, m, axis, its)
-                        .zip(cut(m, o, axis.map(|x| -x), own[0]))
-                        .is_some_and(|(its, own)| {
-                            slides_clear(
-                                backend,
-                                own,
-                                its,
-                                (axis, travel),
-                                geom.coax.contains(m, o),
-                            )
-                        })
-                }) && way.pre.is_none_or(|leg| {
-                    shifted(backend, own[0], leg).is_some_and(|b| {
-                        legs_clear(backend, &[(way.axis, way.retraction)], b, &theirs)
+            && others.iter().zip(&theirs).all(|(&o, &its)| {
+                whole(geom.hole_cut(o, m, leg.0), its)
+                    .zip(whole(geom.hole_cut(m, o, leg.0.map(|x| -x)), own))
+                    .is_some_and(|(its, own)| {
+                        slides_clear(backend, own, its, leg, geom.coax.contains(m, o))
                     })
+            })
+            && bolts
+                .iter()
+                .all(|&b| slides_clear(backend, own, b, leg, false))
+            && way.pre.is_none_or(|(axis, travel)| {
+                let Ok(h) = super::translate_sample(backend, own.0, axis, travel) else {
+                    return false;
+                };
+                let at_corner = (h, super::shifted_box(&own.1, axis, travel));
+                theirs.iter().chain(&bolts).all(|&s| {
+                    slides_clear(backend, at_corner, s, (way.axis, way.retraction), false)
                 })
             })
-            && {
-                let last = [(way.axis, way.retraction)];
-                let legs: Vec<Leg> = way.pre.into_iter().chain(last).collect();
-                let mut clear = |b, of: &[Solid]| legs_clear(backend, &legs, b, of);
-                clear(own[0], &still) && ride.iter().all(|&b| clear(b, &theirs) && clear(b, &still))
-            }
     });
     way.map(|(_, way)| (way.axis, way.pre))
 }
 
-/// One leg of a way: its axis and length.
-type Leg = ([f64; 3], f64);
-
-/// `body` moved along a leg.
-fn shifted(
-    backend: &mut impl GeometryBackend,
-    (body, bounds): Solid,
-    (axis, travel): Leg,
-) -> Option<Solid> {
-    let body = super::translate_sample(backend, body, axis, travel).ok()?;
-    Some((body, super::shifted_box(&bounds, axis, travel)))
-}
-
-/// Whether `body` moved along `legs` one after the other is certified clear of all that is
-/// `still` ([`slides_clear`]).
-fn legs_clear(
-    backend: &mut impl GeometryBackend,
-    legs: &[Leg],
-    mut body: Solid,
-    still: &[Solid],
-) -> bool {
-    legs.iter().enumerate().all(|(i, &leg)| {
-        if i > 0 {
-            match shifted(backend, body, legs[i - 1]) {
-                Some(b) => body = b,
-                None => return false,
-            }
-        }
-        still
-            .iter()
-            .all(|&s| slides_clear(backend, body, s, leg, false))
-    })
-}
-
-/// Whether `body` moved along a leg is certified clear of `other` all the way
+/// Whether `body` moved along `axis` by `travel` is certified clear of `other` all the way
 /// ([`super::continuous_slide_status`]).
 fn slides_clear(
     backend: &mut impl GeometryBackend,
     (body, bounds): Solid,
     (other, its): Solid,
-    (axis, travel): Leg,
+    (axis, travel): ([f64; 3], f64),
     excused: bool,
 ) -> bool {
     super::continuous_slide_status(

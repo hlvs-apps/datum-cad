@@ -428,9 +428,10 @@ pub fn instructions(
             lines.push((
                 step_idx,
                 format!(
-                    "Pre-assemble {} on their own (they go in together later): start with `{}`.",
+                    "Pre-assemble {} on their own (they go in together later): start with `{}`.{}",
                     who.join(", "),
-                    name(m)
+                    name(m),
+                    put_on_first(order.threadings.get(&m), &name)
                 ),
             ));
             line_kind.push(LineKind::Part);
@@ -551,6 +552,7 @@ pub fn instructions(
                 parts.push(
                     threading
                         .and_then(|th| threading_line(design, graph, th, &[m], &name))
+                        .map(|line| line + &put_on_first(threading, &name))
                         .unwrap_or_else(|| {
                             format!("{}{moving}.", action(design, graph, c, m, o, &name))
                         }),
@@ -1059,20 +1061,30 @@ fn threading_line(
             if loose.len() == 1 { "it" } else { "them" }
         ));
     }
-    if !th.with.is_empty() {
-        let with: Vec<String> = th.with.iter().map(|&k| format!("`{}`", name(k))).collect();
-        let (it, goes) = if with.len() == 1 {
-            ("it", "it goes")
-        } else {
-            ("them", "they go")
-        };
-        line.push_str(&format!(
-            " The way in was checked with {} in place: put {it} there first (whether {goes} in \
-             afterwards is not checked).",
-            and_list(&with)
-        ));
-    }
     Some(line)
+}
+
+/// The sentence that says which environment geometry was in on a threading: it follows the step, or
+/// the line that begins the unit that is threaded (its parts may go onto a bought one).
+fn put_on_first(
+    th: Option<&crate::insertion::threading::Threading>,
+    name: &dyn Fn(usize) -> String,
+) -> String {
+    let with: Vec<String> = th
+        .into_iter()
+        .flat_map(|th| &th.with)
+        .map(|&k| format!("`{}`", name(k)))
+        .collect();
+    let (it, goes) = match with.len() {
+        0 => return String::new(),
+        1 => ("it", "it goes"),
+        _ => ("them", "they go"),
+    };
+    format!(
+        " The way in was checked with {} in place: put {it} there first (whether {goes} in \
+         afterwards is not checked).",
+        and_list(&with)
+    )
 }
 
 /// How a unit is named in an instruction: a single part, or the pre-assembled group its
@@ -1597,15 +1609,16 @@ fn main() {
                 ),
             "{text}"
         );
-        // The clamp a bought part that was on it: it does fasten the plate, and has to be there.
+        // The clamp a bought part that was on it: it does fasten the plate, and has to be there
+        // before that goes on.
         order.threadings.values_mut().for_each(|t| t.with = vec![3]);
         let text = instructions(&d, &g, &solved, &order).render();
-        let line = text.lines().nth(3).expect("the threading step");
+        let lines: Vec<&str> = text.lines().collect();
         assert!(
-            line.ends_with(
-                "to its seat at s = 30mm. The way in was checked with `clamp` in place: put it \
-                 there first (whether it goes in afterwards is not checked)."
-            ),
+            lines[1].ends_with(
+                "start with `carriage`. The way in was checked with `clamp` in place: put it there \
+                 first (whether it goes in afterwards is not checked)."
+            ) && lines[3].ends_with("to its seat at s = 30mm."),
             "{text}"
         );
     }
