@@ -295,6 +295,15 @@ pub struct Segment2D {
     pub kind: EdgeKind,
 }
 
+/// What [`GeometryBackend::project_hlr_bodies`] draws, all in one 2D frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BodyDrawing {
+    /// The segments of every body, in the order they were asked for.
+    pub bodies: Vec<Vec<Segment2D>>,
+    /// Those of all lines together.
+    pub lines: Vec<Segment2D>,
+}
+
 /// THE determinism knob for projected-drawing coordinates: round `v` to 1e-4 mm
 /// (0.1 µm — finer than any drawing needs, coarser than kernel ULP noise) and
 /// normalize `-0.0 → 0.0`.
@@ -1704,6 +1713,21 @@ pub trait GeometryBackend {
     ) -> GeometryResult<Vec<Segment2D>> {
         Err(GeometryError::new(
             "this backend does not project drawings (project_hlr unimplemented)",
+        ))
+    }
+
+    /// [`project_hlr`](GeometryBackend::project_hlr) of several solids that hide each other,
+    /// the segments of each told apart, and of straight `lines` (both ends of each) that the
+    /// solids hide: the ways between the parts of an exploded view.
+    fn project_hlr_bodies(
+        &mut self,
+        _bodies: &[Handle],
+        _lines: &[[[f64; 3]; 2]],
+        _dir: [f64; 3],
+        _up: [f64; 3],
+    ) -> GeometryResult<BodyDrawing> {
+        Err(GeometryError::new(
+            "this backend does not project drawings (project_hlr_bodies unimplemented)",
         ))
     }
 
