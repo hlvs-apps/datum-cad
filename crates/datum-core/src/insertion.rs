@@ -1759,8 +1759,10 @@ fn solve_order_located_on(
         let mut tried = 0usize;
         let mut steps = vec![false; n];
         remaining.iter().for_each(|&m| steps[m] = true);
+        let mut in_order = remaining.clone();
+        in_order.sort_by_key(|&m| !geom.bought(m));
         let (pick, mut any_indeterminate) = pick_candidate(
-            &remaining,
+            &in_order,
             |m| match search {
                 OrderSearch::Exhaustive => !has_dependents(graph, &parents, &steps, m),
                 OrderSearch::Pruned => state.dependents[m] == 0,
@@ -3117,7 +3119,10 @@ impl SpringSearch<'_> {
         // out ends its hold in this reverse search, so in the mounting order the hold spans
         // as few steps as the geometry allows.
         let held = self.scene.held(&present);
-        members.sort_by_key(|&m| (!held.contains(&m), has_dependents[m]));
+        members.sort_by_key(|&m| {
+            let last = (!self.geom.bought(m), has_dependents[m]);
+            (!held.contains(&m), last)
+        });
         // A withdrawal that BEGINS a hold (in the mounting order: the part that releases a
         // held closing member) is tried after every other one, for the same reason.
         let begins: Vec<bool> = (0..present.len())

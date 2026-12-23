@@ -3601,17 +3601,18 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   bolt put in on the bench only needs its tool there; one the finished machine covers is warned
   about (`W0369`).
 - **Reference geometry on a carriage.** `reference(…)` geometry and imports are never mounted
-  (below), so no step says when they go on. On a run ALONG A PATH (the steps "in at the start of its
-  path" above) what hangs on the carriage, track or unit that is run — by any connector but a `rest`,
-  directly or through other parts — goes along, with the bolts that hold it. In the way is what hangs
-  on a carriage that stands, and what is RIGIDLY fixed (glue, `attach`, a bolt, a screw) to any other
-  part that is in. One that does not pass is INDETERMINATE and named; one on the carriage or the unit
-  that does pass has to be on before, and the instructions say so ("The way in was checked with
-  `servo` in place: put it there first"). Ignored is what only RESTS on a part (a workpiece: it is put
-  on once the machine stands). (A bushing of the carriage on a rod of the track goes along.) What is on
-  a unit is also in the way of the unit's own parts and bolts that go on after it on the bench. The
-  bolts that hold it there are swept with it, and go in when the unit is in its place (a bolt into a
-  reference always does, §9.1).
+  (below), so no step says when they go on. On a run ALONG A PATH (the steps "in at the start of
+  its path" above) what hangs on the carriage, track or unit that is run — by any connector but a
+  `rest`, directly or through other parts — goes along, with the bolts that hold it. In the way is
+  what hangs on a carriage that stands, and what is RIGIDLY fixed (glue, `attach`, a bolt, a screw)
+  to any other part that is in (not what is `attach`ed to the ground part, below). One that does
+  not pass is INDETERMINATE and named; one on the carriage or the unit that does pass has to be on
+  before, and the instructions say so ("The way in was checked with `servo` in place: put it there
+  first"). Ignored is what only RESTS on a part (a workpiece: it is put on once the machine
+  stands). (A bushing of the carriage on a rod of the track goes along.) What is on a unit is also
+  in the way of the unit's own parts and bolts that go on after it on the bench. The bolts that
+  hold it there are swept with it, and go in when the unit is in its place (a bolt into a reference
+  always does, §9.1).
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing
@@ -3627,17 +3628,20 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   not a reference).
 - **Reference geometry in the insertion order.** What is RIGIDLY fixed to a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw; directly or through other reference geometry) is on that
-  part from the start: it goes where the part goes, on every way the search tries, and is in the way
-  of every part and bolt that comes later — a sled with a servo on it does not go under a portal that is
-  too low for the servo. Fixed to several parts, it is on the one nearest to the ground part, and the
-  others go onto it; but between parts that are held without it (a plate under three legs) it is a
-  part like the others, with a step of its own. How it gets onto its own part is not asked. Where nothing gets in that way, the search takes it for a part like the others:
-  the servo is put on when the sled is through, and the order and the instructions have a step for it.
-  Left out is what is not fixed to a part: what only rests somewhere, turns or slides (a workpiece),
-  the field the machine stands on, and in a design with springs also what is `attach`ed to the GROUND
-  part (the first one: a string drawn for one pose; `glue` or bolt a bought part there to have it
-  counted). Reference geometry fixed to a part that is screwed in by turning is not followed round: the
-  order is INDETERMINATE, unless it can go on later.
+  part from the start: it goes where the part goes, on every way the search tries, and is in the
+  way of every part and bolt that comes later — a sled with a servo on it does not go under a
+  portal that is too low for the servo. Fixed to several parts, it is on the one nearest to the
+  ground part, and the others go onto it; between parts that are held without it (a bridge over two
+  walls) it is a part like the others, with a step of its own. How it gets onto its own part is not
+  asked. Where nothing gets in that way, the search takes it for a part like the others: the servo
+  is put on when the sled is through, and the order and the instructions have a step for it. Left
+  out is what is not fixed to a part (what only rests somewhere, turns or slides: a workpiece) and
+  what is `attach`ed to the GROUND part, the first one: that is where the machine stands, and what
+  is drawn there for one pose (the field, a string). **A bought part on the ground part therefore
+  has to be glued or bolted there to be counted.** A design with springs also leaves out what is
+  fixed between parts that are held without it (a plate the machine's legs stand on). Reference
+  geometry fixed to a part that is screwed in by turning is not followed round: the order is
+  INDETERMINATE, unless it can go on later.
 - **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
   several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =
   provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the

@@ -10,10 +10,15 @@
 //! in the way reads `present`.
 //!
 //! Fixed to several parts it goes along with the one nearest to the ground, and the others go onto
-//! it like onto a part. But where it joins parts that are held without it (a plate under three legs),
-//! it is on none of them: it is a part like the others, with a step of its own. What stands without being fixed to a part is left out of the search: the
-//! field, a workpiece that rests somewhere. The search with springs also leaves out what is
-//! `attach`ed to the GROUND part: a string drawn for one pose, the place the machine stands in.
+//! it like onto a part. But where it joins parts that are held without it (a bridge over two walls),
+//! it is on none of them: it is a part like the others, with a step of its own.
+//!
+//! What stands without being fixed to a part is left out of the search: a workpiece that rests
+//! somewhere, and the place the machine stands in with what is drawn there for one pose (the field, a
+//! string), which a design `attach`es to the GROUND part: `attach` says nothing but where a body is,
+//! and there it goes nowhere. (A bought part on the ground part is glued or bolted to it, and
+//! counts.) The search with springs leaves out a plate that several parts stand on as well: it would
+//! have to get every one of a machine's parts past that.
 //!
 //! Where nothing gets out with all of it aboard, a bought part may still go on later than its part,
 //! or the part be led out from under it: it is taken for a part like the others then
@@ -63,22 +68,23 @@ impl Aboard {
             let body = joined(graph, &[start], &env, &|e, _| fixes(design, e));
             let ties = graph.edges.iter().filter(|e| fixes(design, e));
             let ties = ties.flat_map(|e| [(e, e.a, e.b), (e, e.b, e.a)]);
-            let mut stands = false;
+            let mut to_the_ground = false;
             let mut holders: Vec<usize> = Vec::new();
             for (e, _, to) in ties.filter(|(_, from, to)| body[*from] && !body[*to]) {
                 let kind = design.connectors.get(e.connector).map(|c| c.kind);
-                stands |= to == 0 && with_springs && kind == Some(ConnectorKind::Attach);
+                to_the_ground |= to == 0 && kind == Some(ConnectorKind::Attach);
                 holders.push(to);
             }
-            // (On the field it is a piece of the field.)
-            stands |=
-                design.is_environment(graph.parts[0].shape) && holders.iter().all(|&h| h == 0);
-            stands |= holders.is_empty();
             // (A part it only holds itself, a horn on a servo, says nothing about where it is.)
             let held = joined(graph, &[0], &|k| !body[k], &|_, _| true);
             holders.sort_unstable();
             holders.dedup();
-            let between = holders.iter().filter(|&&h| held[h]).count() > 1 && holders[0] != 0;
+            let between = holders.iter().filter(|&&h| held[h]).count() > 1;
+            // (On the field it is a piece of the field.)
+            let on_the_field = design.is_environment(graph.parts[0].shape);
+            let stands = to_the_ground
+                || holders.iter().all(|&h| h == 0) && (on_the_field || holders.is_empty())
+                || between && with_springs;
             let owner = read.nearest(&holders).filter(|_| !stands);
             for m in (start..n).filter(|&m| body[m]) {
                 seen[m] = true;
@@ -229,7 +235,7 @@ impl Aboard {
 /// How many connectors every member is away from the ground (unjoined ones last).
 fn depths(graph: &AssemblyGraph) -> Vec<usize> {
     let mut depth = vec![usize::MAX; graph.parts.len()];
-    let mut next: Vec<usize> = Vec::from([0]);
+    let mut next: Vec<usize> = (0..graph.parts.len().min(1)).collect();
     let mut at = 0;
     while !next.is_empty() {
         for m in std::mem::take(&mut next) {
@@ -292,6 +298,14 @@ impl LocatedGeom<'_> {
         let members = 1..self.graph.parts.len();
         let steps = members.filter(|&m| present[m] && !self.aboard.goes_along(m));
         steps.collect()
+    }
+
+    /// Whether `m` is a bought part with a step of its own. Those are tried first, so that they go
+    /// on as late as they can: the machine is put together before it is set on its plate.
+    pub(super) fn bought(&self, m: usize) -> bool {
+        let part = self.graph.parts.get(m);
+        let own = !self.aboard.goes_along(m) && !self.aboard.stands(m);
+        own && part.is_some_and(|p| self.design.is_environment(p.shape))
     }
 
     /// How `r` moves along with `lead`: straight, after the turn into its seat `lead` makes.

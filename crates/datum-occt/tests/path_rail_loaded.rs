@@ -361,7 +361,7 @@ fn what_is_fixed_to_the_track_is_in_the_way_though_it_is_never_mounted() {
         let more = format!(
             r#"let arch = reference(move(box(3mm, 3mm, 8mm), 6mm, -9.5mm, {z}));
     let hung = move(m, 7mm, -8mm, {z});
-    attach(provide(track.arch, Seat {{ d: 1mm }}, hung), provide(arch.track, Seat {{ d: 1mm }}, hung));"#
+    glue(provide(track.arch, Seat {{ d: 1mm }}, hung), provide(arch.track, Seat {{ d: 1mm }}, hung));"#
         );
         mounted(&[
             ("ROOF", &roof("")),

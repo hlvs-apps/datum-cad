@@ -59,6 +59,11 @@ fn mark(along: &str, [x, y, z]: [f64; 3]) -> String {
 }
 
 impl Machine {
+    fn ground(&self, turned: bool) -> &'static str {
+        let at = if turned { self.parts.len() - 1 } else { 0 };
+        self.parts[at].0
+    }
+
     /// `turned`: the members the other way round, so another one is the ground. `hinged`: a lever
     /// beside it makes it a mechanism, which is searched round corners as well.
     fn source(&self, how: As, turned: bool, hinged: bool) -> String {
@@ -271,9 +276,13 @@ fn a_bought_body_passes_where_a_fused_one_or_a_part_of_its_own_does() {
     for round in 0..4 {
         for (kind, machine) in kinds {
             let room = if round % 2 == 0 { -1.0 } else { 1.0 } * draw.one_of(&[0.5, 1.0, 2.5]);
-            let by = draw.one_of(&["glue", "attach"]);
             let (turned, hinged) = (draw.one_of(&[true, false]), draw.one_of(&[true, false]));
             let made = machine(&mut draw, room);
+            // (What is attached to the ground part is the place the machine stands in.)
+            let by = match made.ground(turned) == made.on {
+                true => "glue",
+                false => draw.one_of(&["glue", "attach"]),
+            };
             let ask = move |how| made.source(how, turned, hinged);
             cases.push((
                 format!("{kind} {room} {by} {turned} {hinged}"),
@@ -300,15 +309,20 @@ fn a_bought_body_passes_where_a_fused_one_or_a_part_of_its_own_does() {
     });
 }
 
-/// A machine in words of its own, with `BODY` for how the bought body is written (`reference(` or
-/// not) and `BY` for what fixes it.
+// Value: protects=what is attached to the ground part (the field, a string drawn for one pose) and
+// what only rests on a part (a workpiece) is no obstacle; fails_when=the field a machine stands in
+// keeps its parts out; why_new=the search with springs alone had a test of it; seam=none
+#[test]
+fn the_place_a_machine_stands_in_is_no_obstacle() {
+    let low = tunnel(&mut Draw(1), -2.0);
+    assert!(!ordered(&low.source(As::Bought("glue"), true, false)));
+    assert!(ordered(&low.source(As::Bought("attach"), true, false)));
+    assert!(ordered(&low.source(As::Bought("rest"), false, true)));
+}
+
+/// A machine in words of its own, with `BODY` for how the bought body is written: `reference(` or not.
 fn written(main: &str, bought: bool) -> String {
-    let (body, by) = if bought {
-        ("reference", "attach")
-    } else {
-        ("", "glue")
-    };
-    let main = main.replace("BODY", body).replace("BY(", &format!("{by}("));
+    let main = main.replace("BODY", if bought { "reference" } else { "" });
     format!("struct Seat {{ d: Length }}\nfn main() {{\n    process fdm;\n    let z = datum_z();\n    let m = cylinder(1mm, 1mm, z);\n{main}}}\n")
 }
 
@@ -343,7 +357,7 @@ fn a_bought_body_that_can_go_on_later_does() {
     glue(provide(base.back, Seat { d: 1mm }, back), provide(cover.back, Seat { d: 1mm }, back));
     let servo = BODY(move(box(12mm, 12mm, 14mm), 12mm, 14mm, 4mm));
     let foot = move(m, 18mm, 20mm, 4mm);
-    BY(provide(base.servo, Seat { d: 1mm }, foot), provide(servo.foot, Seat { d: 1mm }, foot));
+    glue(provide(base.servo, Seat { d: 1mm }, foot), provide(servo.foot, Seat { d: 1mm }, foot));
     emit assembly(base, cover, servo);
 ",
     );
@@ -352,7 +366,7 @@ fn a_bought_body_that_can_go_on_later_does() {
         text.find(what)
             .unwrap_or_else(|| panic!("no {what}: {text}"))
     };
-    assert!(at("Bond `cover`") < at("Fit `servo` to `base`"), "{text}");
+    assert!(at("Bond `cover`") < at("Bond `servo` to `base`"), "{text}");
 }
 
 // Value: protects=a bolt goes in past the bought body on the part it is screwed into, with room for its
@@ -372,7 +386,7 @@ fn a_bolt_goes_in_past_a_bought_body() {
     let servo = BODY(fuse(move(box(12mm, 14mm, 3mm), 21mm, 13mm, 3mm), move(box(6mm, 10mm, 26mm), 24mm, 15mm, 4mm),
                           move(box(28mm, 6mm, 4mm), 2mm, ARM, 26mm)));
     let foot = move(m, 27mm, 20mm, 3mm);
-    BY(provide(base.servo, Seat { d: 1mm }, foot), provide(servo.foot, Seat { d: 1mm }, foot));
+    glue(provide(base.servo, Seat { d: 1mm }, foot), provide(servo.foot, Seat { d: 1mm }, foot));
     emit assembly(base, plate, servo);
 ";
         let src = written(&main.replace("ARM", y), true);
@@ -407,7 +421,7 @@ fn a_board_is_lifted_with_the_bought_body_on_it() {
     rest(provide(frame.seat, Seat { d: 1mm }, seat), provide(board.foot, Seat { d: 1mm }, seat));
     let servo = BODY(move(box(8mm, 8mm, TOP - 16.5mm), 26mm, 16mm, 16.5mm));
     let foot = move(m, 30mm, 20mm, 16.5mm);
-    BY(provide(board.servo, Seat { d: 1mm }, foot), provide(servo.foot, Seat { d: 1mm }, foot));
+    glue(provide(board.servo, Seat { d: 1mm }, foot), provide(servo.foot, Seat { d: 1mm }, foot));
     emit assembly(frame, board, servo);
 ";
         agreed_pruned(&main.replace("TOP", top))

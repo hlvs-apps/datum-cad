@@ -1,6 +1,6 @@
 // `key` lies in a closed chamber of `base` and leaves it turned, through the slit. Two bolts hold
 // it to `field`, which is not mounted: they are the key's alone, and the roof covers their heads. The
-// field stands on the base, half a millimetre under the key.
+// field stands where the base does.
 struct Seat { d: Length }
 fn main() {
     process fdm;
@@ -32,7 +32,7 @@ fn main() {
     spring(a, b, coil, spring_rod(rod, 0.7mm));
     let tapped = cylinder(2.5mm, 5mm, datum_z());
     let taps = fuse(move(tapped, -36mm, 40mm, -1mm), move(tapped, -24mm, 40mm, -1mm));
-    let field = reference(cut(move(box(20mm, 8mm, 3mm), -40mm, 36mm, 0mm), taps));
+    let field = reference(cut(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm), taps));
     let at1 = move(marker, -36mm, 40mm, 3.5mm);
     let at2 = move(marker, -24mm, 40mm, 3.5mm);
     bolt(provide(field.one, Seat { d: 3mm }, at1), provide(key.one, Seat { d: 3mm }, at1), cap_screw(M3, 8));
