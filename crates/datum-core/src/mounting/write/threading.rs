@@ -46,8 +46,8 @@ impl Writer<'_> {
                  path (s = {entry}mm) and along the path to its seat at s = {seat}mm."
             )
         };
-        // What only lies, turns or slides on the others stays where it is by hand, also where a
-        // part or a bolt that goes in later fastens it (environment geometry on them may).
+        // What only lies, turns or slides on the others stays where it is by hand, a bought part too,
+        // and also where a part or a bolt that goes in later fastens it.
         let here = |k: usize| members.contains(&k) || th.with.contains(&k);
         let later = |c: usize| {
             let mut hardware = self.order.hardware.iter();
@@ -56,11 +56,12 @@ impl Writer<'_> {
         let fixed = crate::retention::rigid_clusters_where(self.design, self.graph, |e| {
             here(e.a) && here(e.b) && !later(e.connector)
         });
+        let bought = th.along.iter().filter(|&k| th.with.contains(k));
         let loose: Vec<String> = members
             .iter()
-            .zip(names)
-            .filter(|(&m, _)| fixed.get(m) != members.first().and_then(|&b| fixed.get(b)))
-            .map(|(_, n)| n)
+            .chain(bought)
+            .filter(|&&m| fixed.get(m) != members.first().and_then(|&b| fixed.get(b)))
+            .map(|&m| format!("`{}`", self.name(m)))
             .collect();
         if !loose.is_empty() {
             line.push_str(&format!(
@@ -72,15 +73,19 @@ impl Writer<'_> {
         Some(line)
     }
 
-    /// How a bought part is named on the bench of `members`: one that hangs on another part than
-    /// `m` belongs there.
+    /// How a bought part is named on the bench of `members`, which `m` begins: one that hangs on
+    /// another part belongs there. One outside the unit is named only where it is in by then.
     pub(super) fn bought_on(&self, k: usize, m: usize, members: &[usize]) -> String {
         let env = |k: usize| {
             let part = self.graph.parts.get(k);
             part.is_some_and(|p| self.design.is_environment(p.shape))
         };
         let holds = crate::insertion::threading::holders(self.design, self.graph, &env, k);
-        let mut all = members.iter().copied().chain(0..holds.len());
+        let is_in = |p: &usize| self.place(*p) < self.place(m) && self.place(*p).is_some();
+        let mut all = members
+            .iter()
+            .copied()
+            .chain((0..holds.len()).filter(is_in));
         match all.find(|&p| holds[p]) {
             Some(p) if p != m => format!("`{}` (on `{}`)", self.name(k), self.name(p)),
             _ => format!("`{}`", self.name(k)),

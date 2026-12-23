@@ -470,6 +470,11 @@ ways! {
     a_group_from_the_bench: fixture("rigid_paths/cartridge.datum");
     a_group_with_a_bolt: fixture("rigid_paths/bench_bolt.datum");
     a_carriage_along_its_path: example("path_rail_drive.datum");
+    a_carriage_with_a_plate_bolted_on: fixture("mounting/bolted_load.datum");
+    a_carriage_with_a_bought_part: fixture("mounting/bought_on_a_carriage.datum");
+    a_track_with_a_key_in_it: fixture("mounting/track_with_its_load.datum");
+    a_carriage_with_a_carriage_on_it: fixture("mounting/carriage_on_a_carriage.datum");
+    a_carriage_with_a_pinion_that_rolls: fixture("mounting/loaded_pinion.datum");
     a_board_that_is_lowered: fixture("mounting/hung_board.datum");
     a_block_under_a_lifted_board: fixture("mounting/under_the_board.datum");
     a_lid_carried_home_by_its_rods: fixture("mounting/carried_group.datum");
@@ -504,6 +509,58 @@ fn a_track_over_its_carriage() {
     assert_ne!(design, swapped);
     let (_folder, design) = source(&swapped);
     goes_through_nothing(&design);
+}
+
+/// The nodes of a step's tracks that move, by track.
+fn moved(shown: &Shown, step: &Step) -> Vec<Vec<String>> {
+    let moves = step.tracks.iter().filter(|t| t.keys.len() > 1);
+    let names = |t: &Track| {
+        let mut names: Vec<String> = t.nodes.iter().map(|n| shown.name(*n).into()).collect();
+        names.sort();
+        names
+    };
+    moves.map(names).collect()
+}
+
+/// The bolt between a carriage and its load goes in on the bench, and then all of the unit runs
+/// along the path as one body. One that holds a bought part goes in when the carriage is there, and
+/// so does not move with it.
+#[test]
+fn a_unit_is_threaded_with_the_bolts_between_its_parts() {
+    let shown_steps = |name: &str| {
+        let shown = shown(&fixture(name)).unwrap();
+        assert_eq!(flaws(&shown), Vec::<String>::new());
+        let m = shown.mounted().next().unwrap().clone();
+        (shown, m)
+    };
+    let at = |m: &Mounting, begins: &str| {
+        let mut steps = m.steps.iter();
+        steps
+            .position(|s| s.text.contains(begins))
+            .unwrap_or_else(|| panic!("no {begins:?} in {:#?}", m.steps))
+    };
+    let (shown, m) = shown_steps("mounting/bolted_load.datum");
+    let (bolt, run) = (
+        at(&m, "Put in 1 x ISO 4762 M3x6"),
+        at(&m, "Thread `carriage`"),
+    );
+    assert!(bolt < run, "{:#?}", m.steps);
+    assert_eq!(
+        moved(&shown, &m.steps[run]),
+        [["ISO 4762 M3x6", "carriage", "plate"]]
+    );
+    let (shown, m) = shown_steps("mounting/bought_on_a_carriage.datum");
+    let (bolt, run) = (
+        at(&m, "Put in 1 x ISO 4762 M3x6"),
+        at(&m, "Thread `carriage`"),
+    );
+    assert!(run < bolt, "{:#?}", m.steps);
+    assert_eq!(moved(&shown, &m.steps[run]), [["carriage", "horn"]]);
+    assert_eq!(moved(&shown, &m.steps[bolt]), [["ISO 4762 M3x6"]]);
+    // A pinion on the unit turns as the rack rolls it.
+    let (shown, m) = shown_steps("mounting/loaded_pinion.datum");
+    let run = &m.steps[at(&m, "Thread `carriage`")];
+    assert_eq!(moved(&shown, run), [["carriage"], ["pinion"]]);
 }
 
 /// The measurement must be able to fail: the steps of `a_screw_round_a_corner` with one way bent.

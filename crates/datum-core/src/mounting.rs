@@ -946,6 +946,75 @@ fn main() {
         );
     }
 
+    // Value: protects=the line that begins a unit says where a bought part is by what is there: one
+    // that hangs on a part outside the unit names that only once it is in; fails_when=the first step
+    // of the unit sends the reader to a part that comes later ("`tag` (on `post`)" before the post);
+    // why_new=the bought parts of the tests hung on the unit; seam=a hand-made order (kernel-free, the
+    // words alone); no_claim=that a real design reaches it
+    #[test]
+    fn a_bought_part_is_named_on_what_is_there_by_then() {
+        let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let path = point_path([(0mm, 0mm, 0mm), (60mm, 0mm, 0mm)], (0, 0, 1));
+    let track = move(box(60mm, 10mm, 2mm), 0mm, -5mm, -4mm);
+    let carriage = move(box(20mm, 10mm, 4mm), 20mm, -5mm, 0mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 1mm }, on_path(m, path, 30mm)), path, 20mm, 40mm);
+    let plate = move(box(4mm, 4mm, 4mm), 28mm, -2mm, 4mm);
+    let a = move(m, 30mm, 0mm, 4mm);
+    glue(provide(carriage.a, Seat { d: 1mm }, a), provide(plate.a, Seat { d: 1mm }, a));
+    let post = move(box(4mm, 4mm, 20mm), 0mm, 8mm, -4mm);
+    let b = move(m, 2mm, 6mm, -3mm);
+    glue(provide(track.b, Seat { d: 1mm }, b), provide(post.b, Seat { d: 1mm }, b));
+    let tag = reference(move(box(4mm, 4mm, 2mm), 0mm, 8mm, 16mm));
+    let c = move(m, 2mm, 10mm, 16mm);
+    glue(provide(post.c, Seat { d: 1mm }, c), provide(tag.c, Seat { d: 1mm }, c));
+    emit assembly(track, carriage, plate, post, tag);
+}
+"#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let begins = |order: [usize; 4]| {
+            let up = Some([0.0, 0.0, 1.0]);
+            let order = InsertionOrder {
+                order: order.to_vec(),
+                withdrawals: vec![None, None, up, up, None],
+                withdrawal_pre: vec![None; 5],
+                subassemblies: vec![crate::insertion::Subassembly {
+                    members: vec![1, 2],
+                    axis: [0.0; 3],
+                }],
+                threadings: std::collections::BTreeMap::from([(
+                    1,
+                    crate::insertion::threading::Threading {
+                        connector: 0,
+                        entry: 0.0,
+                        seat: 30.0,
+                        clear: 30.0,
+                        samples: 2,
+                        with: vec![4],
+                        along: vec![2],
+                    },
+                )]),
+                ..Default::default()
+            };
+            let text = instructions(&d, &g, &solved, &order).render();
+            let mut lines = text.lines();
+            let first = lines.find(|l| l.contains("Pre-assemble")).map(String::from);
+            first.unwrap_or_else(|| panic!("no unit in {text}"))
+        };
+        let there = begins([0, 3, 1, 2]);
+        assert!(
+            there.contains("checked with `tag` (on `post`) in place"),
+            "{there}"
+        );
+        let later = begins([0, 1, 2, 3]);
+        assert!(later.contains("checked with `tag` in place"), "{later}");
+    }
+
     // Value: protects=springs on one closing member are let go together: one release, at the last
     // part any of them waits for (the end of the order for a leaf that opens onto its rail stop),
     // whichever spring is declared first; fails_when=the first leaf decides for the others
