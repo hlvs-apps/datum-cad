@@ -8,8 +8,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use datum_view_proto::{
-    AgentLink, Answer, Arrived, Assembler, BuildState, BuildStatus, ClientMsg, Query, Scene,
-    ServerMsg, Surface, Target, PROTO_VERSION,
+    AgentLink, Answer, Arrived, Assembler, BuildState, BuildStatus, ClientMsg, Measurement, Query,
+    Scene, ServerMsg, Surface, Target, PROTO_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -30,15 +30,22 @@ struct Viewer {
 
 impl Viewer {
     fn start() -> Self {
+        // Its own project file, so one further up is not looked for.
+        Self::of(&[("datum.toml", ""), ("plate.datum", DESIGN)], &[])
+    }
+
+    /// Of `plate.datum` among `files`, with `more` options.
+    fn of(files: &[(&str, &str)], more: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         for folder in ["design", "tmp", "state"] {
             std::fs::create_dir(dir.path().join(folder)).unwrap();
         }
-        // Its own project file, so one further up is not looked for.
-        std::fs::write(dir.path().join("design/datum.toml"), "").unwrap();
-        std::fs::write(dir.path().join("design/plate.datum"), DESIGN).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join("design").join(name), text).unwrap();
+        }
         let mut child = datum(dir.path())
             .arg("configure")
+            .args(more)
             .arg(dir.path().join("design/plate.datum"))
             .arg("-o")
             .arg(dir.path().join("design/tuned.gen.datum"))
@@ -169,6 +176,15 @@ impl Tab {
         }
     }
 
+    /// The next scene, whatever became of the builds before it.
+    async fn until_scene(&mut self) -> Scene {
+        loop {
+            if let Got::Scene(scene) = self.next().await {
+                return *scene;
+            }
+        }
+    }
+
     /// The bore's diameter, from the scene and as the kernel measures it.
     async fn bore(&mut self, scene: &Scene) -> (f64, f64) {
         let (face, radius) = scene
@@ -184,13 +200,15 @@ impl Tab {
                 _ => None,
             })
             .expect("the bore");
+        let m = self.size(scene, Target::Face { face }).await;
+        (2.0 * radius, m.diameter.unwrap())
+    }
+
+    async fn ask(&mut self, scene: &Scene, query: Query) -> Answer {
         self.say(ClientMsg::Query {
             request: 1,
             generation: scene.generation,
-            query: Query::Measure {
-                a: Target::Face { face },
-                b: None,
-            },
+            query,
         })
         .await;
         let answer = self
@@ -199,8 +217,12 @@ impl Tab {
                 _ => None,
             })
             .await;
-        match answer.unwrap() {
-            Answer::Measure(m) => (2.0 * radius, m.diameter.unwrap()),
+        answer.unwrap()
+    }
+
+    async fn size(&mut self, scene: &Scene, a: Target) -> Measurement {
+        match self.ask(scene, Query::Measure { a, b: None }).await {
+            Answer::Measure(m) => m,
             other => panic!("{other:?}"),
         }
     }
@@ -242,6 +264,108 @@ async fn a_part_is_tuned_in_the_viewer() {
         .unwrap();
     assert!(headless.status.success(), "{headless:?}");
     assert_eq!(saved, std::fs::read_to_string(&wrapper).unwrap());
+}
+
+/// Two printers that print an M10 hole 0.2 mm apart, and a part with one on a plate.
+const PRINTERS: [(&str, &str); 3] = [
+    (
+        "datum-printer.toml",
+        "[printer.alt]\n[[printer.alt.thread]]\nsize = \"M10\"\nhole = { standing = \"0.1mm\" }\n\
+         [printer.neu]\n[[printer.neu.thread]]\nsize = \"M10\"\nhole = { standing = \"-0.1mm\" }\n",
+    ),
+    ("datum.toml", "[printer]\ndefault = \"neu\"\n"),
+    (
+        "plate.datum",
+        "struct Bond { w: Length }\n\
+         fn main() { process fdm; emit stand(); }\n\
+         fn stand(w: Length = 20mm) -> Part {\n\
+             let hole = move(printed_thread_hole(10mm, 1.5mm, 14mm), w / 2, w / 2, -1mm);\n\
+             let nut = cut(box(w, w, 12mm), hole);\n\
+             let plate = box(w, w, 5mm);\n\
+             let on = provide(plate.top, Bond { w: 5mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 5mm));\n\
+             glue(on, provide(nut.foot, Bond { w: 5mm }, box(1mm, 1mm, 1mm)));\n\
+             return assembly(nut, plate);\n\
+         }\n",
+    ),
+];
+
+/// The volume of the nut as `datum export --printer` writes it, and as the viewer measures it.
+async fn nut_volumes(printer: &str) -> (f64, f64) {
+    let viewer = Viewer::of(&PRINTERS, &["--printer", printer]);
+    let run = |args: &[&str]| {
+        let mut datum = datum(viewer.dir.path());
+        let out = datum.current_dir(viewer.path("design")).args(args).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let printed = ["--printer", printer, "--printed-threads"];
+    run(&[&["export", "plate.datum", "-o", "../out"][..], &printed].concat());
+    let said = run(&["inspect", "../out/nut.step"]);
+    let volume = said.split("volume ").nth(1).unwrap();
+    let exported = volume.split(' ').next().unwrap().parse().unwrap();
+
+    let mut tab = Tab::connect(&viewer.url).await;
+    let scene = tab.scene().await;
+    let node = scene.nodes.iter().position(|n| n.name == "nut").unwrap() as u32;
+    let shown = tab.size(&scene, Target::Node { node }).await;
+    // The search for the order compiles the design once more, and answers only for the same one.
+    let Answer::Mounting(mounted) = tab.ask(&scene, Query::Mounting).await else {
+        panic!("not a mounting");
+    };
+    assert_eq!(mounted.assemblies.len(), 1);
+    (exported, shown.volume.unwrap())
+}
+
+// Value: protects=the threads on screen are those of the printer the viewer was started for, as
+// `datum export --printer` prints them, and the search for the mounting order works on the same
+// ones; fails_when=a child of the viewer compiles without `--printer` and shows those of the
+// project's default printer (issue #78), or only one of the two children gets it; why_new=no test
+// started a viewer with a printer; seam=the real server and children; no_claim=pictures, which are
+// drawn from the shapes of the build
+#[tokio::test]
+async fn the_viewer_shows_the_threads_of_its_printer() {
+    let (exported, shown) = nut_volumes("alt").await;
+    assert!((exported - shown).abs() < 1e-3, "{exported} {shown}");
+    let (default, shown_default) = nut_volumes("neu").await;
+    assert!((default - shown_default).abs() < 1e-3);
+    assert!((default - exported).abs() > 100.0, "{default} {exported}");
+}
+
+// Value: protects=a viewer started for a printer that the project loses says so as an error of the
+// design, and goes on when the printer is back; fails_when=the server ends itself with exit 2 like
+// a command does (its panel reads the calibration beside every build), the build is shown as a crash of
+// datum, or the default printer steps in silently; why_new=the children did not get the printer;
+// seam=as above; no_claim=none
+#[tokio::test]
+async fn a_viewer_outlives_its_printer() {
+    let viewer = Viewer::of(&PRINTERS, &["--printer", "alt"]);
+    let mut tab = Tab::connect(&viewer.url).await;
+    let first = tab.scene().await;
+    let file = viewer.path("design/datum-printer.toml");
+    std::fs::write(&file, PRINTERS[0].1.replace("alt", "weg")).unwrap();
+    tab.say(ClientMsg::Reload).await;
+    let ended = |msg| match msg {
+        ServerMsg::Build(BuildStatus { state, .. }) => match state {
+            BuildState::Idle | BuildState::Running { .. } | BuildState::Done { .. } => None,
+            other => Some(other),
+        },
+        _ => None,
+    };
+    let state = tab.until(ended).await;
+    let BuildState::Rejected { diagnostics } = state else {
+        panic!("{state:?}");
+    };
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let why = &diagnostics[0].message;
+    assert!(
+        why.contains("has no printer `alt` (it has `neu`, `weg`)"),
+        "{why}"
+    );
+
+    std::fs::write(&file, PRINTERS[0].1).unwrap();
+    tab.say(ClientMsg::Reload).await;
+    assert!(tab.until_scene().await.generation > first.generation);
 }
 
 // Value: protects=a drag against the real compiler and kernel ends at the value they let go at, with

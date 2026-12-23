@@ -26,7 +26,7 @@ use datum_view_proto::{BBox, Group, Mounting, Mountings, NoOrder, QueryError, Sc
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::build::{compile, BuildArgs, Compiled};
+use super::build::{compile_for_viewer, BuildArgs, Compiled};
 use super::protocol::{DESIGN_FILE, MEMBERS_FILE, SOURCES_FILE};
 use super::ways::Placed;
 use crate::mounting_pose::Orders;
@@ -130,7 +130,7 @@ fn search(
         return Err(QueryError::OnePart);
     }
     unchanged(sources)?;
-    let compiled = compile(&made.design, &made.args);
+    let compiled = compile_for_viewer(&made.design, &made.args);
     // An edit that was undone again leaves no trace on the disk, only in what was read.
     let mut read = compiled.sources(&made.design, made.args.wrapper.as_deref());
     if !read.same_as(sources) {
@@ -374,7 +374,7 @@ pub(super) struct Settled<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::build::{construct, Outcome};
+    use super::super::build::{compile, construct, Outcome};
     use super::*;
     use datum_core::ir::ShapeKind;
 

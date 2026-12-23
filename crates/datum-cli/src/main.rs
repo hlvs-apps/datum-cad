@@ -175,12 +175,18 @@ pub(crate) fn printer_flag() -> Option<&'static str> {
 /// names no printer is a usage error: printed, and the process exits `2`. A broken file or
 /// project default is returned as its diagnostics (with their own source).
 pub(crate) fn load_calibration(file: &Path) -> datum_core::calibration::discover::Loaded {
-    let loaded = datum_core::calibration::discover::load(file, printer_flag());
+    let loaded = read_calibration(file);
     if let Some(msg) = &loaded.flag_error {
         eprintln!("error: {msg}");
         std::process::exit(2);
     }
     loaded
+}
+
+/// [`load_calibration`] for a process that goes on: a `--printer` that names no printer is left in
+/// `flag_error`.
+pub(crate) fn read_calibration(file: &Path) -> datum_core::calibration::discover::Loaded {
+    datum_core::calibration::discover::load(file, printer_flag())
 }
 
 #[derive(Subcommand, Debug)]

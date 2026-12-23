@@ -1245,7 +1245,8 @@ on the id) / `` `printer: neu` names a printer, but no printer calibration (`dat
 governs this design … `` / `` `[printer] default`: `datum-printer.toml` has no printer `alt` (it has
 `neu`) — name one of them `` (caret into datum.toml) / `` `datum.toml` names the default printer
 `neu`, but no printer calibration `datum-printer.toml` was found … ``. (`--printer <id>` naming no
-printer is a usage error, exit `2`.)
+printer is a usage error, exit `2`. A viewer that was started with one shows it as this error at a design
+that does not have the printer, or no longer.)
 ```
 let b = cut(box(16mm, 16mm, 16mm), move(printed_thread_hole(8mm, 1.25mm, 18mm), 8mm, 8mm, -1mm));
 b.process = fdm { printer: prusa };   // [E0713] when datum-printer.toml has only `neu`, `alt`

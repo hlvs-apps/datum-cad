@@ -109,10 +109,25 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
 
 /// The first half: read and check the source.
 pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
+    compile_with(design, args, crate::load_calibration(design))
+}
+
+/// [`compile`] in a child of the viewer: a `--printer` that the design does not have (any more) is an
+/// error of the design like any other. It is no fault of datum, as which the viewer shows a child
+/// that ends in another way.
+pub(crate) fn compile_for_viewer(design: &Path, args: &BuildArgs) -> Compiled {
+    let mut printers = crate::read_calibration(design);
+    if let Some(why) = printers.flag_error.take() {
+        let missing = datum_core::Diagnostic::error(why, Span::new(0, 0));
+        printers.diagnostics.push(missing.with_code("E0713"));
+    }
+    compile_with(design, args, printers)
+}
+
+fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compiled {
     let started = Stamp::now();
     let name = design.display().to_string();
     // Its printed threads are built with the printer calibration (LANGUAGE.md §11.4).
-    let mut printers = crate::load_calibration(design);
     let sought = std::mem::take(&mut printers.sought);
     let mut compiled = match &args.function {
         None => {

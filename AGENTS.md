@@ -141,8 +141,10 @@ to the repository root. `--printer <id>` picks the DEFAULT printer — the one t
 whose source names none (`fdm { printer: … }` always wins) — over `[printer] default` of datum.toml
 over the file's only printer. A `--printer` the file does not hold (or with no file) is exit `2`; a
 broken file (`E0711`) or project default (`E0713`) rejects the design, exit `1`. Every compiling
-command reads it — `export --target fusion` (its reference build too) and `configure` (GUI and
-`--headless`) included — except `optimize` (its recompiles build datum's tested threads).
+command reads it — `export --target fusion` (its reference build too), `optimize`, `configure` and
+`mcp` included. The viewer passes it on to the child processes that compile the design
+(`serve/child.rs` `datum`, the one place that starts their command lines); a design without that
+printer is rejected there (`E0713`).
 
 For laser-cut parts, `datum export` also writes a compensated SVG and DXF per plate.
 Use `datum build <design> -o plate.svg` or `-o plate.dxf` for a single emitted plate. See
