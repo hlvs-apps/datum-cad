@@ -842,6 +842,14 @@ the cloud refused every call (HTTP 429).
 **Priority:** P3
 **Depends on:** None
 
+## Deferred from the exploded views and mounting steps (2026-12-23)
+
+### The viewer's build does not know `--printer`
+**Priority:** P2
+**What:** Pass the `--printer` of `datum configure` on to the build child of the viewer.
+**Why:** `datum configure --printer x` shows the threads of the project's default printer, not those `datum export --printer x` prints.
+**Context:** `command` in `crates/datum-cli/src/serve/build.rs` starts `__display-build` without it. Issue #78.
+
 ## Completed
 
 - **[P1] `volume`, `mass` and `weight` count overlapping solids of a union twice (#49)** — **Completed:** v0.37.0.0 (2026-12-23). What the solids of one part share counts once; it is held against a second measurement that needs no boolean (`overlap.cpp`), and decided only where the range decides.
