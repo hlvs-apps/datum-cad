@@ -101,6 +101,13 @@ pub fn outer_shells_known() -> u64 {
     ffi::outer_shells_known()
 }
 
+/// TESTS: whether the kernel's libraries take the crossings of two cones from
+/// `src/cone_crossing.cpp`, without the pieces that a boolean never comes back from.
+#[doc(hidden)]
+pub fn cone_crossings_end() -> bool {
+    ffi::cone_crossings_end()
+}
+
 /// TESTS: how many times the check of a boolean on this thread had to ask the kernel's point
 /// classifier on which side of a solid a face lies.
 #[doc(hidden)]
@@ -217,6 +224,7 @@ mod ffi {
     unsafe extern "C++" {
         include!("src/shim.h");
         include!("src/boolean.h");
+        include!("src/cone_crossing.h");
 
         type OcctCtx;
         /// Shapes moved out of one context's arena, on their way into another's.
@@ -248,6 +256,7 @@ mod ffi {
         fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
         fn outer_shells_known() -> u64;
         fn boolean_witnesses() -> u64;
+        fn cone_crossings_end() -> bool;
         fn boolean_volume_allowed(kind: u8, values: &[f64], errors: &[f64]) -> Result<bool>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the

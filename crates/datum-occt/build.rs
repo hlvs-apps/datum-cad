@@ -1,7 +1,6 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/shim.cpp`, `src/boolean.cpp`, `src/measure.cpp`, `src/rays.cpp`,
-//! `src/viewer_*.cpp`) together with the cxx bridges
+//! Compiles the C++ shim (`src/shim.cpp` and the other `src/*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
@@ -167,6 +166,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/shim.h",
         "src/boolean.cpp",
         "src/boolean.h",
+        "src/cone_crossing.cpp",
+        "src/cone_crossing.h",
         "src/measure.cpp",
         "src/measure.h",
         "src/rays.cpp",
@@ -200,6 +201,8 @@ const SHIM_SOURCES: &[&str] = &[
     "build.rs",
     "src/boolean.cpp",
     "src/boolean.h",
+    "src/cone_crossing.cpp",
+    "src/cone_crossing.h",
     "src/fem.rs",
     "src/lib.rs",
     "src/measure.cpp",
@@ -249,6 +252,7 @@ fn main() {
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
         .file("src/boolean.cpp")
+        .file("src/cone_crossing.cpp")
         .file("src/measure.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")

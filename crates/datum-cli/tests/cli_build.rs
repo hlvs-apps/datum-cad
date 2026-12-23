@@ -3894,3 +3894,57 @@ fn a_small_hole_in_a_one_metre_block_is_cut() {
     }
     let _ = std::fs::remove_file(&src);
 }
+
+// Value: protects=the program itself cuts two cones that are parallel along one line, with the volume of the same solid whose cones begin at another angle; fails_when=the constructor of `cone_crossing.cpp` is linked into the kernel's tests but not into `datum`; why_new=`datum build` of this design never came back; seam=none; no_claim=none
+#[test]
+fn a_cut_of_two_turned_cones_comes_back() {
+    let volume = |a: &str, b: &str| {
+        let src = unique_tmp("datum_cli_cones", "datum");
+        let out = src.with_extension("step");
+        std::fs::write(
+            &src,
+            format!(
+                "fn main() {{\n    process fdm;\n    \
+                 let a = rotate({a}, 1, 0, 0, 60deg);\n    \
+                 let b = rotate({b}, 0, 1, 0, 270deg);\n    \
+                 emit cut(a, move(b, 5mm, -5mm, 3mm));\n}}\n"
+            ),
+        )
+        .unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+            .env("DATUM_GEOM_CACHE", "off")
+            .spawn()
+            .expect("run datum");
+        // It takes a tenth of a second.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait") {
+                break status;
+            }
+            if std::time::Instant::now() > end {
+                let _ = child.kill();
+                panic!("`datum build` of {a} and {b} does not come back");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(0), "{a} and {b}");
+        let (code, stdout, stderr) = run_full(&["inspect", out.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stderr}");
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&out);
+        let after = stdout.split("volume ").nth(1).expect("a volume");
+        let number = after.split(' ').next().expect("a number");
+        number.parse::<f64>().expect("a number")
+    };
+    let a = "cone(18mm, 4mm, 7mm, datum_z())";
+    let b = "cone(24mm, 4mm, 10mm, datum_z())";
+    let begun_elsewhere = |c: &str| format!("rotate({c}, 0, 0, 1, 40deg)");
+    let (cut, same) = (
+        volume(a, b),
+        volume(&begun_elsewhere(a), &begun_elsewhere(b)),
+    );
+    // π·7/3·(9² + 9·2 + 2²) mm³ before the cut.
+    assert!(cut > 1.0 && cut < 755.0, "{cut}");
+    assert!((cut - same).abs() < 1e-3, "{cut} and {same}");
+}
