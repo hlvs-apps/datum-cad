@@ -676,9 +676,9 @@ pub(crate) fn raise(program: &mut Program) {
             f.params.retain(|p| !p.context);
         }
         exclusive::item(item, &mut |e| {
-            // An argument somebody wrote is shorter than the call it stands in.
+            // The arguments put in are named and carry the span of the whole call.
             if let Expr::Call { args, span, .. } = e {
-                args.retain(|a| a.span != *span);
+                args.retain(|a| a.name.is_none() || a.span != *span);
             }
             true
         });

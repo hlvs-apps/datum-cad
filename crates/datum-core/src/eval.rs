@@ -1250,6 +1250,8 @@ struct Evaluator<'a> {
     override_call: Option<Span>,
     /// The calls [`numbers_at_calls`] asks about. Empty on every other evaluation.
     watched_calls: CallNumbers,
+    /// How many of them are binding their parameters now: the default of one may run another.
+    binding_watched: usize,
     /// The PRINTER CALIBRATION (LANGUAGE.md §11.4): a `printed_thread` /
     /// `printed_thread_hole` call without a clearance argument takes its clearance from it.
     /// `None` (every evaluation without one): datum's tested threads, exactly as before.
@@ -1380,6 +1382,7 @@ impl<'a> Evaluator<'a> {
             param_live: false,
             override_call: None,
             watched_calls: BTreeMap::new(),
+            binding_watched: 0,
             calibration: None,
             thread_hints: Vec::new(),
             thread_uses: Vec::new(),
@@ -7375,10 +7378,13 @@ impl<'a> Evaluator<'a> {
                 callee_scope.bind(param_name, v);
             }
         }
-        if watched.is_some() && self.watched_calls.values().all(Option::is_some) {
-            // Nothing is left to ask, so nothing more is run or reported.
-            self.aborted = true;
-            return Err(Abort);
+        if watched.is_some() {
+            self.binding_watched -= 1;
+            if self.binding_watched == 0 && self.watched_calls.values().all(Option::is_some) {
+                // Nothing is left to ask, so nothing more is run or reported.
+                self.aborted = true;
+                return Err(Abort);
+            }
         }
         self.run_fn_body(f, callee_scope, &call)
     }
@@ -7392,6 +7398,7 @@ impl<'a> Evaluator<'a> {
         let key = (span, f.name.node.clone());
         let numbers = self.watched_calls.get_mut(&key).filter(|n| n.is_none())?;
         *numbers = Some(BTreeMap::new());
+        self.binding_watched += 1;
         Some(key)
     }
 
