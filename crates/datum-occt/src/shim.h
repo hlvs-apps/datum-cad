@@ -16,11 +16,10 @@
 
 #include "rust/cxx.h"
 #include "src/measure.h"
+#include "src/rays.h"
 
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
-
-class IntCurvesFace_ShapeIntersector;
 
 namespace datum_occt {
 
@@ -458,7 +457,8 @@ struct OcctCtx {
   // FEM REGION QUERIES (on the same BRepClass3d region classifier as round_in).
   // Classify each point of `pts` (interleaved [x,y,z, …] mm) against the region solid(s)
   // `region` at tolerance `tol` (> 0, mm): 2 = IN, 1 = ON (within `tol` of the boundary),
-  // 0 = OUT; over several region solids IN wins over ON over OUT. Throws for: a region
+  // 0 = OUT; over several region solids IN wins over ON over OUT. In a solid with a free-form
+  // face the classifier's word is checked with rays (rays.h). Throws for: a region
   // with no solid / a solid without positive volume, a non-finite point or tolerance, a
   // point the classifier cannot decide.
   rust::Vec<std::uint8_t> classify_points(std::size_t region, rust::Slice<const double> pts,
@@ -630,13 +630,15 @@ struct OcctCtx {
   // Whether `h` passes `BRepCheck_Analyzer` (a measurement).
   bool brep_check_valid(std::size_t h);
   // Boundary crossings of rays `[ox, oy, oz, dx, dy, dz]*` with `h`: per ray its count, then
-  // the ray parameters (t >= 0). The intersector of the last shape is kept (`ray_shape`).
+  // the ray parameters (t >= 0).
   rust::Vec<double> ray_hits(std::size_t h, rust::Slice<const double> rays);
   // The curves where the plane `p[axis] = offset` cuts `h` (flat, see the definition).
   rust::Vec<double> laser_profile(std::size_t h);
   rust::Vec<double> section_curves(std::size_t h, std::uint8_t axis, double offset);
-  TopoDS_Shape ray_shape;
-  std::shared_ptr<IntCurvesFace_ShapeIntersector> ray_isect;
+  // What casts rays at `s`. Preparing it takes a look at every face, and a proof asks the same few
+  // bodies in turn, so the last ones are kept, the latest first.
+  RayCaster& caster_of(const TopoDS_Shape& s);
+  std::vector<std::shared_ptr<RayCaster>> ray_casters;
 
   // Measurement (M2 detail checkers).
   // Minimal distance between two solids (0 when touching/overlapping).

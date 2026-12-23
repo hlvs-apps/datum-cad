@@ -179,7 +179,7 @@ fn min_wall_violation(
 /// already bounded its size, so this terminates; the `BTreeSet` guard makes a
 /// shared sub-shape safe to revisit at most once. Out-of-range ids (which the
 /// well-formedness check rejects upstream) are skipped defensively.
-fn reachable(design: &Design, roots: &[ShapeId]) -> Vec<ShapeId> {
+pub(crate) fn reachable(design: &Design, roots: &[ShapeId]) -> Vec<ShapeId> {
     let mut order = Vec::new();
     let mut visited = BTreeSet::new();
     let mut stack = roots.to_vec();

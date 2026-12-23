@@ -19,17 +19,24 @@
 //! that part's withdrawal. Whether a closing member is held is a function of the present set
 //! alone, which keeps the search's memo of failed states exact.
 //!
+//! The hold is the closing member's, not a spring's. Springs that share a closing member and a
+//! push share its end stops, but each has its own first seat, and a seat may be fastened to the
+//! stops later than another (a loose stand that a clamp ties down last), and a printed leaf may
+//! wait for the rail stop of the finished assembly: the member is let go only when the LAST of
+//! its springs is released ([`mark_holds`]).
+//!
 //! Only a spring released in the FINISHED assembly may be held (else nothing ever takes the
 //! push), at most [`MAX_HELD`] closing member is held at a time (one pair of hands), and a
 //! printed coil's guide must be fastened to the first seat before the closing member compresses
 //! the coil, exactly as without a hold (the hand holds the closing member, not the coil), so it
 //! is in when the hold ends too.
 
-use super::{Scene, AXIAL_EPS};
+use super::{Scene, SpringStep, AXIAL_EPS};
 use crate::assembly::world_interface_frame;
 use crate::diag::Diagnostic;
 use crate::geom::GeometryBackend;
 use crate::ir::ConnectorKind;
+use std::collections::BTreeMap;
 
 /// How many closing members may be held at once in the mounting order.
 pub(crate) const MAX_HELD: usize = 1;
@@ -42,13 +49,46 @@ const STOP_EPS: f64 = 1e-6;
 /// member's spin about them (the accepted geometry tolerance).
 const SPIN_LOCK_MM: f64 = 1e-3;
 
+/// Set [`SpringStep::held_until`] on the finished mounting `order`: a closing member is held
+/// until the LAST of its springs is released, and every spring step of it says so — also one
+/// released earlier or at once, whose own text would let the closing member go too soon. A
+/// spring in `releases` (spring site → the member whose insertion releases it) is released
+/// there. A leaf that opens onto its rail stop ([`SpringStep::release_at_stop`]) is released at
+/// the end of the order, where that stop is proved; when it is the closing member's only
+/// spring, its own step says that and nothing is marked.
+pub(crate) fn mark_holds(
+    steps: &mut [SpringStep],
+    releases: &BTreeMap<usize, usize>,
+    order: &[usize],
+) {
+    let released_at = |s: &SpringStep| {
+        let shares = |o: &&SpringStep| o.closer == s.closer;
+        if s.release_at_stop.is_some() && steps.iter().filter(shares).count() > 1 {
+            return order.len().checked_sub(1);
+        }
+        let member = releases.get(&s.site)?;
+        order.iter().position(|m| m == member)
+    };
+    // Closing member → where in the order its hold ends.
+    let mut ends: BTreeMap<usize, usize> = BTreeMap::new();
+    for s in steps.iter() {
+        if let Some(at) = released_at(s) {
+            let end = ends.entry(s.closer).or_insert(at);
+            *end = at.max(*end);
+        }
+    }
+    for s in steps {
+        s.held_until = ends.get(&s.closer).and_then(|&at| order.get(at)).copied();
+    }
+}
+
 impl Scene<'_> {
     /// Decide once, on the finished assembly (`full`), which general springs may be held and
     /// which end stops take their push ([`Self::released`]).
     pub(crate) fn enable_holds(&mut self, backend: &mut impl GeometryBackend, full: &[bool]) {
         // The stops depend on the closing member and the push alone: springs sharing both
         // (the coils under one yoke) share one measurement.
-        let mut known = std::collections::BTreeMap::new();
+        let mut known = BTreeMap::new();
         let mut stops = Vec::with_capacity(self.general.len());
         for i in 0..self.general.len() {
             let s = &self.general[i];
