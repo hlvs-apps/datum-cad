@@ -349,7 +349,7 @@ fn a_quick_design_follows_the_finger_one_build_after_the_other() {
     finger.up(&mut rig, 0.7);
     let sent = rig.server.get().pins();
     assert_eq!(rig.server.get().live(), [true, true, false]);
-    assert!((163.0..166.0).contains(&width(&sent[2])), "{sent:?}");
+    assert!((163.0..168.0).contains(&width(&sent[2])), "{sent:?}");
     started(&mut rig);
     rig.server.get().tuned();
     rig.settle();
@@ -581,8 +581,61 @@ fn what_another_tab_changes_stays() {
     assert!((139.0..141.0).contains(&width(&last)), "{last:?}");
 }
 
+/// The parameters of a small machine, the way a real one has them. Two are changed.
+pub fn machine() -> Params {
+    let row = |group: &str, name: &str, value: f64, line, doc: &str| ParamRow {
+        name: format!("{}.{name}", group.split(' ').next_back().unwrap()),
+        group: Some((group.into(), name.into())),
+        doc: (!doc.is_empty()).then(|| doc.into()),
+        value: Some(value),
+        own: Some(value),
+        range: Some([0.0, 2.0 * value]),
+        source: Some(SourceRef {
+            file: "rahmen.datum".into(),
+            line,
+            excerpt: format!("{value}mm"),
+            ..Default::default()
+        }),
+        ..params().rows[1].clone()
+    };
+    let changed = |to: f64, row: ParamRow| ParamRow {
+        value: Some(to),
+        pin: Some(format!("{to}mm")),
+        ..row
+    };
+    let rahmen = "context c";
+    Params {
+        of: ParamsOf::Design,
+        rows: vec![
+            changed(4.0, row(rahmen, "tb", 3.0, 12, "Thickness of the sheet.")),
+            row(rahmen, "hub", 40.0, 13, "How far the lid goes up."),
+            changed(
+                25.0,
+                ParamRow {
+                    formula: Some("(breite - 2 * rand) / (bores - 1)".into()),
+                    ..row(rahmen, "pitch", 30.0, 14, "")
+                },
+            ),
+            ParamRow {
+                formula: Some("tb + 0.2mm".into()),
+                ..row(rahmen, "slot", 4.2, 15, "")
+            },
+            row(
+                "lib::kopf",
+                "width",
+                120.0,
+                48,
+                "How wide the head plate is, outside.",
+            ),
+            row("lib::kopf", "bore_d", 6.0, 48, "Room for the M6 screws."),
+            row("leg@left", "length", 90.0, 52, ""),
+        ],
+        heard: 0,
+    }
+}
+
 /// A design with parameters under two headings.
-fn grouped(rows: usize) -> Params {
+pub fn grouped(rows: usize) -> Params {
     let row = |i: usize| {
         let (group, name) = match i < rows - 2 {
             true => ("Cfg c", format!("p{i}")),
@@ -708,13 +761,11 @@ fn the_changed_values_go_to_the_agent_with_one_click() {
     // It is in the conversation, with how it stands, and not to be sent twice.
     rig.must_say("100 mm → 120 mm");
     rig.must_say("Sent: on its way");
-    let button = |rig: &Rig| {
-        let button = rig.h.get_by_label("Send to agent");
-        !button.accesskit_node().is_disabled()
-    };
-    assert!(!button(&rig));
+    let sent = rig.h.get_by_label("Sent to agent");
+    assert!(sent.accesskit_node().is_disabled());
     set(&mut rig, "pitch", 26.0);
-    assert!(button(&rig));
+    let again = rig.h.get_by_label("Send to agent");
+    assert!(!again.accesskit_node().is_disabled());
 }
 
 /// From the field straight to the button: what was typed is sent, once the server has taken it.

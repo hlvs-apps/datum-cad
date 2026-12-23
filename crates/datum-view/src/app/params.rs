@@ -371,19 +371,12 @@ pub fn show(
     out: &mut Vec<Action>,
 ) {
     let t = tokens(ui);
-    let name = match &p.of {
-        ParamsOf::Design => RichText::new("The whole design").strong(),
-        ParamsOf::Function { function, .. } => {
-            RichText::new(format!("{function}()")).monospace().strong()
-        }
-    };
-    ui.label(name);
+    title(ui, panel, p, around);
     if p.rows.is_empty() {
         ui.add_space(6.0);
         ui.weak("This part has no arguments to tune.");
         return;
     }
-    state(ui, panel, around);
     if p.rows.len() > MANY || !panel.filter.is_empty() {
         let hint = "Find a parameter, a file or a line";
         super::tree::filter_box(ui, &mut panel.filter, hint);
@@ -397,10 +390,16 @@ pub fn show(
     ui.data_mut(|d| d.insert_temp(known, room));
     let reveal = (before - room).abs() > 1.0;
     ui.add_enabled_ui(around.online, |ui| {
-        let footer = 60.0 + ui.spacing().interact_size.y;
-        // In a low panel it is at the end of the list instead of below it.
-        let inside = room < footer + 130.0;
-        let most = if inside { room } else { room - footer };
+        let buttons = 14.0 + ui.spacing().interact_size.y;
+        // In a low panel only the buttons stay below the list, and in one with next to no room
+        // they are at its end too.
+        let (words_below, buttons_below) = (room >= buttons + 180.0, room >= buttons + 110.0);
+        let below = match (words_below, buttons_below) {
+            (true, _) => buttons + 46.0,
+            (_, true) => buttons,
+            _ => 0.0,
+        };
+        let most = room - below;
         egui::ScrollArea::vertical()
             .id_salt("params")
             .max_height(most.max(40.0))
@@ -418,12 +417,18 @@ pub fn show(
                     }
                 });
                 ui.separator();
-                if inside {
-                    footer_ui(ui, panel, p, around, out);
+                if !words_below {
+                    footnote(ui, panel, p, around);
+                }
+                if !buttons_below {
+                    buttons_ui(ui, panel, p, around, out);
                 }
             });
-        if !inside {
-            footer_ui(ui, panel, p, around, out);
+        if buttons_below {
+            buttons_ui(ui, panel, p, around, out);
+        }
+        if words_below {
+            footnote(ui, panel, p, around);
         }
     });
     if !around.online {
@@ -447,31 +452,35 @@ pub fn show(
     }
 }
 
-/// Whether the picture has the values of the panel. Its line is always there, so that nothing
-/// moves under the finger.
-fn state(ui: &mut Ui, panel: &ParamsPanel, around: &Around) {
+/// Whose parameters they are, or, while there is something to say about it, whether the picture has
+/// these values. One line for both, so that nothing moves under the finger.
+fn title(ui: &mut Ui, panel: &ParamsPanel, p: &Params, around: &Around) {
     let t = tokens(ui);
-    let high = theme::in_line(ui, 18.0);
-    let down = egui::Layout::left_to_right(egui::Align::Center);
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), high), down, |ui| {
+    let high = theme::in_line(ui, 20.0);
+    let line = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), high), line, |ui| {
         ui.set_min_height(high);
         // Cut off rather than wider than the panel, which would grow with it.
-        let say = |ui: &mut Ui, text: &str, color| {
-            let text = RichText::new(text).small().color(color);
-            ui.add(egui::Label::new(text).truncate());
-        };
+        let say = |ui: &mut Ui, text: RichText| ui.add(egui::Label::new(text).truncate());
         let since = panel.waiting().or(around.building);
         let left = since.map(|since| CALM - (around.now - since));
+        if let Some(left) = left.filter(|left| *left > 0.0) {
+            ui.ctx().request_repaint_after_secs(left as f32);
+        }
         if left.is_some_and(|left| left <= 0.0) {
             ui.add(egui::Spinner::new().size(12.0));
-            say(ui, "Still showing the earlier values", t.weak);
-            return;
-        }
-        if around.failed {
-            say(ui, "These values do not build", t.error);
-        }
-        if let Some(left) = left {
-            ui.ctx().request_repaint_after_secs(left as f32);
+            say(ui, RichText::new("Still showing the earlier values"));
+        } else if around.failed {
+            let text = RichText::new("These values do not build").color(t.error);
+            say(ui, text);
+        } else {
+            match &p.of {
+                ParamsOf::Design => say(ui, RichText::new("The whole design").strong()),
+                ParamsOf::Function { function, .. } => {
+                    let text = RichText::new(format!("{function}()"));
+                    say(ui, text.monospace().strong())
+                }
+            };
         }
     });
 }
@@ -730,24 +739,37 @@ fn source(ui: &mut Ui, r: &ParamRow, changed: bool, follows: bool) {
 fn unsendable(p: &Params, around: &Around, changes: &[ParamChange]) -> Option<&'static str> {
     if around.ended {
         Some("The agent session has ended, nobody would read it")
-    } else if p.rows.iter().any(|r| r.error.is_some()) {
+    } else if refused(p) {
         Some("First correct the value marked red")
     } else if changes.is_empty() {
         Some("Change a value first")
-    } else if (around.asked.as_ref()).is_some_and(|a| !a.answered && same(a.values, changes)) {
-        Some("You have sent these values already")
+    } else if sent(around, changes).is_some_and(|a| !a.answered) {
+        Some(SENT)
     } else {
         None
     }
 }
 
-/// Whether two lists ask for the same values, wherever they are set by now.
-fn same(a: &[ParamChange], b: &[ParamChange]) -> bool {
+const SENT: &str = "You have sent these values already";
+
+/// The message that asked for just these values, wherever they are set by now.
+fn sent<'a>(around: &'a Around, changes: &[ParamChange]) -> Option<&'a Asked<'a>> {
     let asks = |c: &ParamChange| (c.name.clone(), c.to.clone());
-    a.iter().map(asks).eq(b.iter().map(asks))
+    let same = |a: &&Asked| a.values.iter().map(asks).eq(changes.iter().map(asks));
+    around.asked.as_ref().filter(same)
 }
 
-fn footer_ui(
+/// The arguments without a value that the part cannot be built without.
+fn missing<'a>(panel: &ParamsPanel, p: &'a Params) -> Vec<&'a str> {
+    let missing = p.rows.iter().filter(|r| required(r, panel.pin(r)));
+    missing.map(|r| r.name.as_str()).collect()
+}
+
+fn refused(p: &Params) -> bool {
+    p.rows.iter().any(|r| r.error.is_some())
+}
+
+fn buttons_ui(
     ui: &mut Ui,
     panel: &mut ParamsPanel,
     p: &Params,
@@ -755,13 +777,6 @@ fn footer_ui(
     out: &mut Vec<Action>,
 ) {
     let t = tokens(ui);
-    let missing: Vec<&str> = p
-        .rows
-        .iter()
-        .filter(|r| required(r, panel.pin(r)))
-        .map(|r| r.name.as_str())
-        .collect();
-    let refused = p.rows.iter().any(|r| r.error.is_some());
     let changes = panel.changes(p);
     let stop = unsendable(p, around, &changes);
     let accent = |text: &str| {
@@ -780,13 +795,18 @@ fn footer_ui(
     ui.horizontal(|ui| {
         if !around.alone {
             let tip = "The agent gets the values you changed, and where to write them";
+            // On a phone there is no room for more words, and no pointer to rest on it.
+            let name = match stop {
+                Some(SENT) => "Sent to agent",
+                _ => "Send to agent",
+            };
             let ask = ui
-                .add_enabled(stop.is_none(), accent("Send to agent"))
+                .add_enabled(stop.is_none(), accent(name))
                 .on_hover_text(tip)
                 .on_disabled_hover_text(stop.unwrap_or_default());
             panel.asking = ask.clicked() || asking && !taken;
             if asking && taken && stop.is_none() {
-                out.push(Action::SendParams(changes.clone()));
+                out.push(Action::SendParams(changes));
             }
         }
         if let ParamsOf::Function { .. } = &p.of {
@@ -794,9 +814,8 @@ fn footer_ui(
                 true => accent("Save"),
                 false => egui::Button::new("Save"),
             };
-            panel.saving = ui
-                .add_enabled(missing.is_empty() && !refused, button)
-                .clicked();
+            let can = missing(panel, p).is_empty() && !refused(p);
+            panel.saving = ui.add_enabled(can, button).clicked();
             if saving {
                 out.push(Action::SaveParams);
             }
@@ -812,29 +831,29 @@ fn footer_ui(
             out.push(panel.reset_all(p, around.now));
         }
     });
-    let asked = around.asked.as_ref();
+}
+
+/// What the buttons do, or why they do not.
+fn footnote(ui: &mut Ui, panel: &ParamsPanel, p: &Params, around: &Around) {
+    let t = tokens(ui);
+    let missing = missing(panel, p);
+    let sent = sent(around, &panel.changes(p));
     let (text, color) = if !missing.is_empty() {
-        (
-            format!("Before saving, set {}", missing.join(", ")),
-            t.error,
-        )
-    } else if refused {
-        (
-            "Nothing is built or saved until the value marked red is corrected".into(),
-            t.error,
-        )
-    } else if let Some(asked) = asked.filter(|a| same(a.values, &changes)) {
-        (format!("Sent: {}", asked.state), t.weak)
+        let text = format!("Before saving, set {}", missing.join(", "));
+        (text, t.error)
+    } else if refused(p) {
+        let text = "Nothing is built, saved or sent until the value marked red is corrected";
+        (text.into(), t.error)
+    } else if let Some(sent) = sent {
+        (format!("Sent: {}", sent.state), t.weak)
     } else {
-        match &p.of {
-            ParamsOf::Function { output, .. } => (format!("Save writes {output}"), t.weak),
-            ParamsOf::Design if around.alone => (String::new(), t.weak),
-            ParamsOf::Design => (
-                "Trying a value does not change the source. The agent does, when you send it."
-                    .into(),
-                t.weak,
-            ),
-        }
+        let text = match &p.of {
+            ParamsOf::Function { output, .. } => format!("Save writes {output}"),
+            ParamsOf::Design => {
+                "The source changes only when you send the values and the agent writes them".into()
+            }
+        };
+        (text, t.weak)
     };
     ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
 }

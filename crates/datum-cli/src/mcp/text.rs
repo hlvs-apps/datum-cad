@@ -646,11 +646,13 @@ pub fn wanted(values: &[ParamChange]) -> String {
             Some(s) => format!("set at {}", place_and_excerpt(s)),
             None => "the viewer does not know where it is set".to_string(),
         };
-        let formula = match &c.formula {
-            Some(f) => format!(", which is a formula: the value takes the place of `{f}`"),
-            None => String::new(),
-        };
-        format!("{line}\n   {place}{formula}")
+        let mut lines = vec![line, format!("   {place}")];
+        if c.formula.is_some() {
+            let follows =
+                "that is a formula; with the value in its place it follows the others no more";
+            lines.push(format!("   {follows}"));
+        }
+        lines.join("\n")
     };
     let all: Vec<String> = values.iter().enumerate().map(one).collect();
     all.join("\n")
