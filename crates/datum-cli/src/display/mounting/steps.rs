@@ -254,7 +254,11 @@ impl Stage<'_> {
             let far = match self.far.get(&(i, k)) {
                 Some(far) => *far,
                 None => {
-                    let taken = self.on_the_machine(&items(moves).collect());
+                    // What comes from outside in a later stage waits there until then.
+                    let later = told.stages[k + 1..].iter().flatten();
+                    let later = later.filter(|m| m.from.is_some()).flat_map(|m| &m.items);
+                    let away = items(moves).chain(later.copied()).collect();
+                    let taken = self.on_the_machine(&away);
                     self.begin((i, k), moves, &taken, clear_beyond)?
                 }
             };
@@ -411,17 +415,23 @@ impl Stage<'_> {
             .collect()
     }
 
-    /// How far out the `moves` of a stage begin, from now on.
+    /// How far out the `moves` of a stage begin, from now on: also clear of the ways of the stages
+    /// before it in the same step, during which they wait there.
     fn begin(
         &mut self,
-        stage: (usize, usize),
+        (i, k): (usize, usize),
         moves: &[Move],
         taken: &[BBox],
         clear: Clear,
     ) -> Option<f64> {
+        let mut taken = taken.to_vec();
+        for (before, moves) in self.told[i].stages[..k].iter().enumerate() {
+            let far = self.far.get(&(i, before)).copied().unwrap_or_default();
+            taken.extend(self.swept(moves, far)?.into_iter().map(|x| x.1));
+        }
         let own = |item: &Item, pose| self.bodies.boxed(item, pose).collect();
-        let far = self.start(moves, taken, clear, &own)?;
-        self.far.insert(stage, far);
+        let far = self.start(moves, &taken, clear, &own)?;
+        self.far.insert((i, k), far);
         Some(far)
     }
 

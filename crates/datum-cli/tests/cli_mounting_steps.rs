@@ -396,6 +396,7 @@ ways! {
     a_board_that_is_lowered: fixture("mounting/hung_board.datum");
     a_block_under_a_lifted_board: fixture("mounting/under_the_board.datum");
     a_lid_carried_home_by_its_rods: fixture("mounting/carried_group.datum");
+    a_lid_that_waits_for_its_springs: fixture("spring_two_poses.datum");
     a_nut_from_the_side: example("panel_mount_nut.datum");
     a_nut_with_its_lid: fixture("hardware/gland_in_a_lid.datum");
     bolts_and_washers: example("bolted_assembly");
