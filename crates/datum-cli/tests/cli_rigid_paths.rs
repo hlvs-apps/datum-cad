@@ -337,6 +337,22 @@ fn a_bolt_into_a_reference_goes_in_where_its_part_stays() {
     }
 }
 
+// Value: protects=what stops the search with springs is said once, with the spring it is at;
+// fails_when=the message of the deepest stall is wrapped into the same words again ("spring #0 at …:
+// mounting search: spring #0 at …: mounting search: …"); why_new=it was; seam=none; no_claim=which
+// stall it is.
+#[test]
+fn a_stall_of_the_search_with_springs_names_its_spring_once() {
+    let said = assemble(&fixture("bolted_key.datum"), 1);
+    let what = "spring #0 at 32.000000 mm: mounting search: ";
+    let named = said.lines().filter(|l| l.contains(what));
+    let named: Vec<&str> = named.collect();
+    assert!(!named.is_empty(), "{said}");
+    for line in named {
+        assert_eq!(line.matches("spring #0 at").count(), 1, "{line}");
+    }
+}
+
 // Value: protects=the nut of a bought part (a lamp, `reference(…)`) on a single part that comes in
 // turned: it goes on before that is guided in, in both searches; fails_when=a part on its own is taken
 // for one without hardware (ORDERED, and no word of the nut); why_new=the bolts above wait for their

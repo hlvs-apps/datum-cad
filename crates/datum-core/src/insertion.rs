@@ -2524,7 +2524,15 @@ fn solve_spring_order(
             let diagnostic = if let Some(carry) = carry {
                 carry
             } else if d.severity == crate::diag::Severity::Warning || search.exhausted {
-                search.warning(&stall.diagnostic.message)
+                match search.geom.hardware().next() {
+                    // It names its spring already.
+                    Some(_) => crate::diag::Diagnostic {
+                        severity: crate::diag::Severity::Warning,
+                        ..stall.diagnostic.with_code("W0832")
+                    },
+                    // (The report of a design without bolts and nuts stays word for word.)
+                    None => search.warning(&stall.diagnostic.message),
+                }
             } else {
                 stall.diagnostic
             };
