@@ -144,7 +144,11 @@ impl Explosion {
         let index: BTreeMap<u32, usize> = ways.iter().zip(0..).map(|(w, i)| (w.node, i)).collect();
         let (boxes, others) = boxes(scene, &ways, &index, &homes, shown);
         let all = boxes.iter().flatten().chain(&others).copied();
-        let gap = GAP * spread * all.reduce(joined).map_or(0.0, |b| norm(sub(b.max, b.min)));
+        let gap = GAP
+            * spread
+            * all
+                .reduce(BBox::joined)
+                .map_or(0.0, |b| norm(sub(b.max, b.min)));
 
         let start = |w: &Way| Start {
             onto: w.onto.and_then(|o| index.get(&o).copied()),
@@ -419,7 +423,7 @@ impl Room {
         Room {
             gap,
             taken: taken.to_vec(),
-            before: taken.iter().copied().reduce(joined),
+            before: taken.iter().copied().reduce(BBox::joined),
         }
     }
 
@@ -442,7 +446,7 @@ impl Room {
         }
         let gone = Pose::shifted(add(from, leg.at(1.0)));
         self.taken.extend(boxes.iter().map(|b| gone.boxed(b)));
-        self.before = boxes.into_iter().chain(self.before).reduce(joined);
+        self.before = boxes.into_iter().chain(self.before).reduce(BBox::joined);
         leg
     }
 
@@ -450,7 +454,7 @@ impl Room {
     fn away(&self, boxes: &[BBox]) -> Vec3 {
         let middle = |b: Option<BBox>| b.map_or(NOWHERE, |b| add(b.min, b.max).map(|v| 0.5 * v));
         let d = sub(
-            middle(boxes.iter().copied().reduce(joined)),
+            middle(boxes.iter().copied().reduce(BBox::joined)),
             middle(self.before),
         );
         let k = (0..3).fold(2, |k, i| if d[i].abs() > d[k].abs() { i } else { k });
@@ -497,13 +501,6 @@ pub fn clear_along(boxes: &[BBox], out: Vec3, taken: &[BBox], gap: f64) -> f64 {
         far
     } else {
         from
-    }
-}
-
-fn joined(a: BBox, b: BBox) -> BBox {
-    BBox {
-        min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
-        max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
     }
 }
 

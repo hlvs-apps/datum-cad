@@ -17,7 +17,6 @@ use super::math::{cross, dot, norm};
 use super::paint::{hex, Canvas, Rgb, BACKGROUND, LINE, NOTHING, PALETTE};
 use super::protocol::{Legend, LegendEntry, LegendView, Missing, RenderSpec};
 use super::query::{Exact, Solid};
-use super::tree::joined;
 
 /// How many different colours a picture has.
 pub(crate) fn colors() -> usize {
@@ -118,7 +117,7 @@ impl Drawn {
         let bbox = (items.iter())
             .flat_map(|s| &scene.faces[s.faces.start as usize..s.faces.end as usize])
             .map(|f| f.bbox)
-            .reduce(joined);
+            .reduce(BBox::joined);
         let bbox = match (bbox, section) {
             (Some(b), Some(plane)) => Some(kept(b, plane)),
             _ => bbox,
@@ -370,7 +369,7 @@ fn camera(
                 })?;
                 wanted = n
                     .bbox
-                    .map(|b| wanted.map_or(b, |a| joined(a, b)))
+                    .map(|b| wanted.map_or(b, |a| BBox::joined(a, b)))
                     .or(wanted);
             }
             let frame = wanted.or(all).map(|b| frame(b, direction, up, aspect));
@@ -405,7 +404,7 @@ fn kept(b: BBox, plane: SectionPlane) -> BBox {
     }
     (left.into_iter())
         .map(|p| BBox { min: p, max: p })
-        .reduce(joined)
+        .reduce(BBox::joined)
         .unwrap_or(b)
 }
 

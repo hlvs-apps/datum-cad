@@ -4,7 +4,7 @@
 use super::*;
 use datum_view_proto::{
     Answer, Apart, ApartSpec, ApartWhy, Arrangement, Assembly, Explode, Group, Key, Mounting,
-    Mountings, Moved, NoOrder, Pose, QueryError, Standing, Step, Track, Units, Way,
+    Mountings, Moved, NoOrder, Node, Pose, QueryError, Standing, Step, Track, Units, Way,
 };
 
 /// The tower of the sample as an assembly: the plate (node 1) and the lid (node 5) on it.
