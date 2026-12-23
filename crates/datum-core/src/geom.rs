@@ -2287,8 +2287,7 @@ pub trait GeometryBackend {
     /// The minimal distance (mm) between solids `a` and `b`. `0.0` when the two
     /// solids touch or overlap — but it is the gap between their BOUNDARIES, so a solid
     /// wholly inside another can read positive: never take it as proof that two bodies
-    /// are apart (that is [`Self::separation`], which also discharges a
-    /// `clearance(a, b) >= threshold` obligation).
+    /// are apart (that is [`Self::separation`]).
     ///
     /// A backend that cannot measure (e.g. the dependency-free stub) returns an
     /// `Err`, which the M2 discharge engine maps to an *indeterminate* result —
@@ -2299,12 +2298,20 @@ pub trait GeometryBackend {
     /// one lies wholly INSIDE the other, so a positive value PROVES the two share no volume.
     /// EVERY reading that takes a positive value as "apart" uses it — the insertion sweep's
     /// skipped booleans, the collision pass's shortcut, the joint proofs' swept envelopes
-    /// and certified poses, the ride / threading clearances and the `clearance` obligation.
+    /// and certified poses, the ride / threading clearances (a `clearance` obligation:
+    /// [`Self::proven_separation`]).
     /// OCCT's distance is the gap between the boundaries — a solid nested inside a COMPOUND
     /// (a boolean result) reads as apart — so its backend overrides this; the default is
     /// the distance.
     fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.distance(a, b)
+    }
+
+    /// [`Self::separation`] for a `clearance` OBLIGATION: also `0.0` where two solids that the
+    /// extrema call apart are seen to share volume by a second measurement (see
+    /// [`Self::proven_common_volume`]). The default is for backends whose distances are exact.
+    fn proven_separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.separation(a, b)
     }
 
     /// Whether the [`Self::separation`] of `a` and `b` is finite and above `eps` (mm) — the
@@ -2365,6 +2372,13 @@ pub trait GeometryBackend {
     /// A backend that cannot measure returns an `Err`, which the discharge engine
     /// maps to an *indeterminate* result — never a silent pass.
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
+
+    /// [`Self::common_volume`] for an OBLIGATION, and how far (mm³) it may be off: a kernel that can
+    /// lose what two solids share holds its answer against a second measurement, and errs where the
+    /// two disagree. The default is for backends whose volumes are exact.
+    fn proven_common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
+        Ok((self.common_volume(a, b)?, 0.0))
+    }
 
     /// MANY INDEPENDENT kernel queries at once, answered in INPUT ORDER — each exactly as
     /// [`pair_query_serial`] answers it (the same values bit for bit, the same errors), so a
@@ -3007,9 +3021,9 @@ pub trait GeometryBackend {
 
     /// Every pair of closed bodies in `h` that share volume, which [`Self::volume`] of `h`
     /// therefore counts more than once: as [`Self::interference_within`], but however little
-    /// they share, and with the closed surfaces of one mesh as bodies of their own. An error
-    /// where that volume is no sum over bodies (a mesh whose surface faces inwards and is no
-    /// cavity). The default errors: a backend that cannot tell must not pass for one whose
+    /// they share, with the bodies of one mesh too, and with the pairs that could not be measured
+    /// ([`SolidOverlap::unknown`]). An error where that volume is no sum over bodies (a mesh
+    /// whose surface faces inwards and is no cavity). The default errors: a backend that cannot tell must not pass for one whose
     /// solids are apart.
     fn volume_overlaps(&mut self, _h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
         Err(GeometryError::new(
@@ -6615,6 +6629,9 @@ pub struct SolidOverlap {
     pub within: [[f64; 3]; 2],
     /// The volumes of the two solids by themselves (mm³).
     pub of: [f64; 2],
+    /// Why what they share could not be measured: `volume`, off by `error`, is then all that it
+    /// can be, from nothing to the whole of the smaller one.
+    pub unknown: Option<String>,
     /// The first solid's compound path (child indices from the measured shape).
     pub a: Vec<u32>,
     /// The second solid's compound path.

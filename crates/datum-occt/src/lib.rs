@@ -523,7 +523,8 @@ mod ffi {
         ) -> Result<Vec<usize>>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn interference_within(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
-        fn volume_overlaps(self: &OcctCtx, h: usize) -> Result<Vec<f64>>;
+        fn volume_overlaps(self: &OcctCtx, h: usize, unknown: &mut Vec<String>)
+            -> Result<Vec<f64>>;
         fn compound_children(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
         fn write_step_named(
             self: Pin<&mut OcctCtx>,
@@ -545,6 +546,11 @@ mod ffi {
         /// READS the context only (a measurement batch calls it on several threads at once
         /// while nothing mutates it; see `shim.h` and `measure_batch.rs`).
         fn common_volume(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
+        fn proven_separation(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
+        fn proven_common_volume(self: &OcctCtx, a: usize, b: usize, error: &mut f64)
+            -> Result<f64>;
+        /// TESTS: what the shim's `Overlap` measures of `a` and `b`.
+        fn overlap(self: &OcctCtx, a: usize, b: usize, error: &mut f64) -> Result<f64>;
         /// One independent pair query of a batch, READING the context only (safe to call
         /// on several threads at once while nothing mutates it; see `shim.h`).
         /// `inner_parallel`: whether its distances may also use OCCT's thread pool.
@@ -1173,6 +1179,15 @@ pub struct OcctBackend {
 }
 
 impl OcctBackend {
+    /// TESTS: the volume (mm³) that `a` and `b` share as the shim's `Overlap`, which uses no
+    /// boolean, measures it, and how far that may be off (infinite: it cannot tell).
+    #[doc(hidden)]
+    pub fn overlap(&self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
+        let mut error = 0.0;
+        let volume = self.ctx.overlap(a.0, b.0, &mut error).map_err(err)?;
+        Ok((volume, error))
+    }
+
     /// Per face of `h` meshed for collision at `deflection`: `[kind (0 no proven bound, 1
     /// planar, 2 curved), BRepMesh's figure, the own sampled measure (surface against the
     /// triangle's plane), the proven bound (-1: none), the dense-sampled same-parameter
@@ -2475,10 +2490,12 @@ fn decode_cones(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::ConicalSp
         .collect()
 }
 
-/// The shim's flat `interference_within` / `volume_overlaps` list as pairs.
-fn decode_overlaps(flat: &[f64]) -> GeometryResult<Vec<SolidOverlap>> {
+/// The shim's flat `interference_within` / `volume_overlaps` list as pairs. `unknown`: per pair
+/// why it could not be measured (else empty).
+fn decode_overlaps(flat: &[f64], unknown: Vec<String>) -> GeometryResult<Vec<SolidOverlap>> {
     let bad = || GeometryError::new("interference: malformed pair list from the kernel");
     let mut out = Vec::new();
+    let mut unknown = unknown.into_iter();
     let mut i = 0;
     let next = |i: &mut usize| -> GeometryResult<f64> {
         let v = *flat.get(*i).ok_or_else(bad)?;
@@ -2506,6 +2523,7 @@ fn decode_overlaps(flat: &[f64]) -> GeometryResult<Vec<SolidOverlap>> {
             at,
             within,
             of,
+            unknown: unknown.next().filter(|why| !why.is_empty()),
             a,
             b,
         });
@@ -4043,11 +4061,13 @@ impl GeometryBackend for OcctBackend {
 
     fn interference_within(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
         let flat = self.ctx.pin_mut().interference_within(h.0).map_err(err)?;
-        decode_overlaps(&flat)
+        decode_overlaps(&flat, Vec::new())
     }
 
     fn volume_overlaps(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
-        decode_overlaps(&self.ctx.volume_overlaps(h.0).map_err(err)?)
+        let mut unknown = Vec::new();
+        let flat = self.ctx.volume_overlaps(h.0, &mut unknown).map_err(err)?;
+        decode_overlaps(&flat, unknown)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -4072,6 +4092,19 @@ impl GeometryBackend for OcctBackend {
 
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.ctx.common_volume(a.0, b.0).map_err(err)
+    }
+
+    fn proven_separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        self.ctx.proven_separation(a.0, b.0).map_err(err)
+    }
+
+    fn proven_common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
+        let mut error = 0.0;
+        let volume = self
+            .ctx
+            .proven_common_volume(a.0, b.0, &mut error)
+            .map_err(err)?;
+        Ok((volume, error))
     }
 
     fn pair_queries_until(

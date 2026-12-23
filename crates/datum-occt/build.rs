@@ -197,6 +197,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/lib.rs",
     "src/measure.cpp",
     "src/measure.h",
+    "src/overlap.cpp",
+    "src/overlap.h",
     "src/shim.cpp",
     "src/shim.h",
     "src/viewer.h",
@@ -237,6 +239,7 @@ fn main() {
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
         .file("src/measure.cpp")
+        .file("src/overlap.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_mesh.cpp")
         .file("src/viewer_point.cpp")

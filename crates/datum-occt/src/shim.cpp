@@ -28,6 +28,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <string>
@@ -2052,17 +2053,6 @@ struct BooleanOperand {
     }
   }
 
-  // How many faces its solids have.
-  std::size_t size() const {
-    std::size_t faces = 0;
-    for (const Solid& s : solids) {
-      for (TopExp_Explorer ex(s.shape, TopAbs_FACE); ex.More(); ex.Next()) {
-        ++faces;
-      }
-    }
-    return faces;
-  }
-
   bool meets(const Bnd_Box& box) const {
     for (const Solid& s : solids) {
       if (!s.box.IsOut(box)) {
@@ -2108,7 +2098,10 @@ struct BooleanOperand {
     return s.classifier->State();
   }
 
-  static std::vector<Wall>& walls_of(Solid& s) {
+  static TopAbs_State side(Solid& s, const gp_Pnt& p) {
+    if (s.box.IsOut(p)) {
+      return TopAbs_OUT;
+    }
     if (s.walls.empty()) {
       for (TopExp_Explorer ex(s.shape, TopAbs_FACE); ex.More(); ex.Next()) {
         Wall w{TopoDS::Face(ex.Current()), Bnd_Box(), 1.0, nullptr};
@@ -2117,117 +2110,6 @@ struct BooleanOperand {
         w.cost = type == GeomAbs_Plane ? 1.0 : type <= GeomAbs_Torus ? 4.0 : 400.0;
         s.walls.push_back(std::move(w));
       }
-    }
-    return s.walls;
-  }
-
-  static IntCurvesFace_Intersector& crossing_of(Wall& w) {
-    if (!w.crossing) {
-      w.crossing = std::make_unique<IntCurvesFace_Intersector>(w.face, Precision::Confusion());
-    }
-    return *w.crossing;
-  }
-
-  // Where a line runs inside the solids: from one parameter to another.
-  using Stretches = std::vector<std::pair<double, double>>;
-
-  // The stretches of `line` inside the solids, between its parameters `from` and `to`. False when
-  // a crossing says nothing: the line comes near an edge or runs along a face. A solid is entered from
-  // the end that has less in front of it; the walls beyond the other end are not asked.
-  bool along(const gp_Lin& line, double from, double to, Stretches& out) {
-    for (Solid& s : solids) {
-      if (s.box.IsOut(line)) {
-        continue;
-      }
-      std::vector<Wall*> between, before, after;
-      double cost_before = 0.0, cost_after = 0.0;
-      for (Wall& w : walls_of(s)) {
-        double enter = 0.0, leave = 0.0;
-        if (!through(w.box, line, enter, leave)) {
-          continue;
-        }
-        if (leave < from) {
-          before.push_back(&w);
-          cost_before += w.cost;
-        } else if (enter > to) {
-          after.push_back(&w);
-          cost_after += w.cost;
-        } else {
-          between.push_back(&w);
-        }
-      }
-      const bool forward = cost_before <= cost_after;
-      if (between.empty() && (forward ? before : after).empty()) {
-        continue;
-      }
-      std::vector<double> at;
-      for (const std::vector<Wall*>& walls : {between, forward ? before : after}) {
-        for (Wall* w : walls) {
-          IntCurvesFace_Intersector& crossing = crossing_of(*w);
-          try {
-            crossing.Perform(line, RealFirst(), RealLast());
-          } catch (const Standard_Failure&) {
-            return false;  // it could not place a point near an edge
-          }
-          if (!crossing.IsDone() || crossing.IsParallel()) {
-            return false;
-          }
-          for (int i = 1; i <= crossing.NbPnt(); ++i) {
-            if (crossing.State(i) != TopAbs_IN ||
-                crossing.Transition(i) == IntCurveSurface_Tangent) {
-              return false;
-            }
-            at.push_back(crossing.WParameter(i));
-          }
-        }
-      }
-      if ((forward ? after : before).empty() && at.size() % 2 != 0) {
-        return false;  // all walls asked, and one crossing not found
-      }
-      std::sort(at.begin(), at.end());
-      // Between two crossings the line stays on one side; it comes from outside.
-      bool in = !forward && at.size() % 2 == 1;
-      double last = -HUGE_VAL;
-      at.push_back(HUGE_VAL);
-      for (const double next : at) {
-        const double begin = std::max(last, from), end = std::min(next, to);
-        if (in && begin < end) {
-          out.emplace_back(begin, end);
-        }
-        in = !in;
-        last = next;
-      }
-    }
-    return true;
-  }
-
-  // Where `line` runs through `box`; false when it does not.
-  static bool through(const Bnd_Box& box, const gp_Lin& line, double& enter, double& leave) {
-    enter = -HUGE_VAL;
-    leave = HUGE_VAL;
-    if (box.IsVoid()) {
-      return false;
-    }
-    double q[6];
-    box.Get(q[0], q[1], q[2], q[3], q[4], q[5]);
-    for (int k = 0; k < 3; ++k) {
-      const double o = line.Location().Coord(k + 1), d = line.Direction().Coord(k + 1);
-      if (d == 0.0) {
-        if (o < q[k] || o > q[k + 3]) {
-          return false;
-        }
-        continue;
-      }
-      const double a = (q[k] - o) / d, b = (q[k + 3] - o) / d;
-      enter = std::max(enter, std::min(a, b));
-      leave = std::min(leave, std::max(a, b));
-    }
-    return enter <= leave;
-  }
-
-  static TopAbs_State side(Solid& s, const gp_Pnt& p) {
-    if (s.box.IsOut(p)) {
-      return TopAbs_OUT;
     }
     // The axes, each turned a little off so that no ray runs along a wall of a square part.
     static const double DIRECTIONS[6][3] = {{1, 0.0137, 0.0071},  {-1, 0.0113, -0.0059},
@@ -2241,7 +2123,7 @@ struct BooleanOperand {
     std::array<Ray, 6> rays;
     for (int k = 0; k < 6; ++k) {
       rays[k].line = gp_Lin(p, gp_Dir(DIRECTIONS[k][0], DIRECTIONS[k][1], DIRECTIONS[k][2]));
-      for (Wall& w : walls_of(s)) {
+      for (Wall& w : s.walls) {
         if (!w.box.IsOut(rays[k].line) && ahead(w.box, rays[k].line)) {
           rays[k].walls.push_back(&w);
           rays[k].cost += w.cost;
@@ -2257,15 +2139,17 @@ struct BooleanOperand {
       int crossings = 0;
       bool clean = true;
       for (Wall* w : ray.walls) {
-        IntCurvesFace_Intersector& crossing = crossing_of(*w);
-        crossing.Perform(ray.line, 0.0, RealLast());
-        clean = crossing.IsDone() && !crossing.IsParallel();
-        for (int i = 1; clean && i <= crossing.NbPnt(); ++i) {
-          if (crossing.WParameter(i) <= BOOLEAN_SIDE_TOL) {
+        if (!w->crossing) {
+          w->crossing = std::make_unique<IntCurvesFace_Intersector>(w->face, Precision::Confusion());
+        }
+        w->crossing->Perform(ray.line, 0.0, RealLast());
+        clean = w->crossing->IsDone() && !w->crossing->IsParallel();
+        for (int i = 1; clean && i <= w->crossing->NbPnt(); ++i) {
+          if (w->crossing->WParameter(i) <= BOOLEAN_SIDE_TOL) {
             return TopAbs_ON;
           }
-          clean = crossing.State(i) == TopAbs_IN &&
-                  crossing.Transition(i) != IntCurveSurface_Tangent;
+          clean = w->crossing->State(i) == TopAbs_IN &&
+                  w->crossing->Transition(i) != IntCurveSurface_Tangent;
           ++crossings;
         }
         if (!clean) {
@@ -2481,128 +2365,6 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
       }
     }
   }
-}
-
-// Whether a face of `s` that is no plane reaches into `region`.
-static bool curved_in(const TopoDS_Shape& s, const Bnd_Box& region) {
-  for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
-    const TopoDS_Face& face = TopoDS::Face(ex.Current());
-    if (BRepAdaptor_Surface(face, Standard_False).GetType() != GeomAbs_Plane) {
-      Bnd_Box box;
-      BRepBndLib::Add(face, box);
-      if (!box.IsOut(region)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-// Whether `common` (null: nothing) is certainly not what the solids of `a` and of `b` share.
-//
-// The kernel finds a common by intersecting every face of one solid with every face of the other.
-// Where it loses the line in which two curved faces cross (two rings one above the other, two
-// cylinders nearly in one place), it splits neither of them, and all or a part of what the solids
-// share is missing, or too much. No error says so, and `require_faces` asks for one point of a
-// face, which may lie on the side that fits. The nearest points of two solids have the same gap:
-// faces that cross in a ring within both have none there.
-//
-// A straight line needs none of that. It enters and leaves a solid where it meets its faces, one
-// by one, and what lies inside both operands has to be what lies inside the common. LOOK_LINES
-// lines along each axis, spread evenly, run through the box that both operands reach into: those
-// across its shortest side find a difference about as wide as a quarter of the box, those along it a
-// thin wall that runs round it. The middle of the longest stretch that differs is the point to ask
-// about, and it counts only when it is `certain`. Flat faces cross in straight lines, which the
-// kernel does not lose: without a curved face there is nothing to look for.
-static bool contradicts_lines(const TopoDS_Shape& a, const TopoDS_Shape& b,
-                              const TopoDS_Shape& common) {
-  constexpr int LOOK_LINES = 16;
-  // Asking costs a hundred lines: a solid that leaves this many points open has no answer.
-  constexpr int LOOK_POINTS = 16;
-  Bnd_Box box_a, box_b;
-  BRepBndLib::Add(a, box_a);
-  BRepBndLib::Add(b, box_b);
-  if (box_a.IsVoid() || box_b.IsVoid() || box_a.IsOut(box_b)) {
-    return false;
-  }
-  std::array<double, 3> lo, hi, lo_b, hi_b;
-  box_a.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
-  box_b.Get(lo_b[0], lo_b[1], lo_b[2], hi_b[0], hi_b[1], hi_b[2]);
-  for (int k = 0; k < 3; ++k) {
-    lo[k] = std::max(lo[k], lo_b[k]);
-    hi[k] = std::max(lo[k], std::min(hi[k], hi_b[k]));
-  }
-  Bnd_Box region;
-  region.Update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
-  if (!curved_in(a, region) && !curved_in(b, region)) {
-    return false;
-  }
-  std::array<BooleanOperand, 3> solids{
-      BooleanOperand(a), BooleanOperand(b),
-      BooleanOperand(common.IsNull() ? TopoDS_Shape(TopoDS_Compound()) : common)};
-  // Where one of them holds nothing the others need not be asked: the smaller one goes first.
-  const int one = solids[0].size() <= solids[1].size() ? 0 : 1, other = 1 - one;
-  int asked = 0;
-  for (int k = 0; k < 3 * LOOK_LINES && asked < LOOK_POINTS; ++k) {
-    const int w = k % 3, u = (w + 1) % 3, v = (w + 2) % 3;
-    // The R2 sequence: evenly spread, and in no step with a pattern of the part.
-    const double fu = std::fmod(0.5 + 0.7548776662466927 * (k / 3 + 1), 1.0);
-    const double fv = std::fmod(0.5 + 0.5698402909980532 * (k / 3 + 1), 1.0);
-    gp_XYZ middle, turned;
-    middle.SetCoord(w + 1, 0.5 * (lo[w] + hi[w]));
-    middle.SetCoord(u + 1, lo[u] + fu * (hi[u] - lo[u]));
-    middle.SetCoord(v + 1, lo[v] + fv * (hi[v] - lo[v]));
-    // Turned a little off the axis, so that no line runs along a wall of a square part, and less
-    // in a flat box, so that it does not leave that.
-    const double length = std::max(hi[w] - lo[w], Precision::Confusion());
-    turned.SetCoord(w + 1, 1.0);
-    turned.SetCoord(u + 1, 0.0137 * std::min(1.0, (hi[u] - lo[u]) / length));
-    turned.SetCoord(v + 1, 0.0071 * std::min(1.0, (hi[v] - lo[v]) / length));
-    const gp_Lin line{gp_Pnt(middle), gp_Dir(turned)};
-    double from = 0.0, to = 0.0;
-    std::array<BooleanOperand::Stretches, 3> inside;
-    if (!BooleanOperand::through(region, line, from, to) ||
-        !solids[one].along(line, from, to, inside[one]) ||
-        !solids[2].along(line, from, to, inside[2]) ||
-        (inside[one].empty() && inside[2].empty()) ||
-        !solids[other].along(line, from, to, inside[other])) {
-      continue;
-    }
-    std::vector<double> ends;
-    for (const BooleanOperand::Stretches& s : inside) {
-      for (const auto& [from, to] : s) {
-        ends.insert(ends.end(), {from, to});
-      }
-    }
-    std::sort(ends.begin(), ends.end());
-    const auto held = [&](int solid, double at) {
-      return std::any_of(inside[solid].begin(), inside[solid].end(),
-                         [&](const auto& s) { return at > s.first && at < s.second; });
-    };
-    // A shorter stretch has no point that is certain.
-    double longest = 2.0 * BOOLEAN_SIDE_TOL, at = 0.0;
-    bool differs = false;
-    for (std::size_t i = 1; i < ends.size(); ++i) {
-      const double mid = 0.5 * (ends[i - 1] + ends[i]);
-      if (ends[i] - ends[i - 1] > longest &&
-          (held(0, mid) && held(1, mid)) != held(2, mid)) {
-        longest = ends[i] - ends[i - 1];
-        at = mid;
-        differs = true;
-      }
-    }
-    if (!differs) {
-      continue;
-    }
-    ++asked;
-    const gp_Pnt p(line.Location().XYZ() + line.Direction().XYZ() * at);
-    const auto state = [](bool in) { return in ? TopAbs_IN : TopAbs_OUT; };
-    if (solids[0].certain(p, state(held(0, at))) && solids[1].certain(p, state(held(1, at))) &&
-        !solids[2].certain(p, state(held(0, at) && held(1, at)))) {
-      return true;
-    }
-  }
-  return false;
 }
 
 // Whether the faces of `faces` bound a volume (defined with `edge_balance`).
@@ -9309,6 +9071,10 @@ static bool boundaries_apart(const TopoDS_Shape& a, const BoundaryIndex& ia,
   return boundary_gap(a, b) > eps;
 }
 
+static bool boundaries_apart(const TopoDS_Shape& a, const TopoDS_Shape& b, double eps) {
+  return boundaries_apart(a, *boundary_index(a), b, *boundary_index(b), eps);
+}
+
 double OcctCtx::distance(std::size_t a, std::size_t b) {
   try {
     const TopoDS_Shape& sa = at(a);
@@ -9339,34 +9105,34 @@ std::string kernel_error(const char* op) {
   }
 }
 
+// Why an obligation stays undecided although the kernel gave an answer.
+static constexpr const char* NOT_TOLD =
+    "the kernel's answer could not be checked: what the two share cannot be measured on triangles "
+    "of their faces";
+
 // `separation`: the gap between the BOUNDARIES (`boundary_gap`: BRepExtrema without its
 // per-vertex inner solution), then 0 when one shape lies wholly inside the other — a solid
 // in a COMPOUND (every boolean result, a clipped body) as much as a bare solid. A separation
-// is 0 for NESTED solids too — the proof that two bodies share no volume. The extrema find no
-// gap of 0 where two faces cross in a ring within both: a line through both bodies does
-// (`contradicts_lines`).
+// is 0 for NESTED solids too — the proof that two bodies share no volume.
 static double separation_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   const double v = boundary_gap(a, b);
-  if (v > 1.0e-7 &&
-      (holds_inside(a, b) || holds_inside(b, a) || contradicts_lines(a, b, TopoDS_Shape()))) {
+  if (v > 1.0e-7 && (holds_inside(a, b) || holds_inside(b, a))) {
     return 0.0;
   }
   return v;
 }
 
-// `separation_of(a, b) > eps` for `eps >= 1e-7` (above the 1e-7 at which `separation_of` looks
-// for a body inside the other), decided on the boundary indexes of the two.
-static bool apart_by(const TopoDS_Shape& a, const BoundaryIndex& ia, const TopoDS_Shape& b,
-                     const BoundaryIndex& ib, double eps) {
-  return boundaries_apart(a, ia, b, ib, eps) && !holds_inside(a, b, &ia) &&
-         !holds_inside(b, a, &ib) && !contradicts_lines(a, b, TopoDS_Shape());
-}
-
+// `separation_of(a, b) > eps`: for `eps >= 1e-7` (above the 1e-7 at which `separation_of`
+// looks for a nested body), the boundary gap above `eps` (`boundaries_apart`) and neither
+// body inside the other.
 static bool separation_exceeds_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb, double eps) {
   if (!(eps >= 1.0e-7)) {
     return separation_of(sa, sb) > eps;
   }
-  return apart_by(sa, *boundary_index(sa), sb, *boundary_index(sb), eps);
+  const std::shared_ptr<BoundaryIndex> ia = boundary_index(sa);
+  const std::shared_ptr<BoundaryIndex> ib = boundary_index(sb);
+  return boundaries_apart(sa, *ia, sb, *ib, eps) && !holds_inside(sa, sb, ia.get()) &&
+         !holds_inside(sb, sa, ib.get());
 }
 
 // The boundary index (`boundary_index`) of ONE operand of a batch, built once — by whichever
@@ -9415,12 +9181,33 @@ static bool separation_exceeds_shared(const TopoDS_Shape& sa, SharedIndex& slot_
   }
   const std::shared_ptr<BoundaryIndex> ia = shared_index(slot_a, sa);
   const std::shared_ptr<BoundaryIndex> ib = shared_index(slot_b, sb);
-  return apart_by(sa, *ia, sb, *ib, eps);
+  return boundaries_apart(sa, *ia, sb, *ib, eps) && !holds_inside(sa, sb, ia.get()) &&
+         !holds_inside(sb, sa, ib.get());
 }
 
 double OcctCtx::separation(std::size_t a, std::size_t b) {
   try {
     return separation_of(at(a), at(b));
+  } catch (...) {
+    throw std::runtime_error(kernel_error("separation"));
+  }
+}
+
+// `separation` for an obligation. The extrema find no gap of 0 where two faces cross in a ring
+// within both, so a gap counts only when the two share nothing (`Overlap`; an open surface has
+// nothing to share).
+double OcctCtx::proven_separation(std::size_t a, std::size_t b) const {
+  try {
+    const double v = separation_of(at(a), at(b));
+    if (!(v > 1.0e-7)) {
+      return v;
+    }
+    Skins skins;
+    Overlap shared(at(a), at(b), skins, /*sheets=*/true);
+    if (!shared.told()) {
+      throw std::runtime_error(std::string("separation: ") + NOT_TOLD);
+    }
+    return shared.can_be(0.0) ? v : 0.0;
   } catch (...) {
     throw std::runtime_error(kernel_error("separation"));
   }
@@ -9694,123 +9481,79 @@ static bool common_is_consistent(const TopoDS_Shape& result, const TopoDS_Shape&
   return true;
 }
 
-// The centre of mass of a common, and how far (mm³) its volume may be off.
+// What an obligation asks about a common besides its volume.
 struct CommonAt {
   gp_Pnt centre;
-  double error = 0.0;
+  double error = 0.0;  // how far (mm³) the volume may be off
+  // Thinner than a shape may deviate from its own surface (faces that coincide leave such slivers):
+  // it may be nothing at all.
+  bool thin = false;
   // A box that holds it: xmin, ymin, zmin, xmax, ymax, zmax.
   std::array<double, 6> box{-HUGE_VAL, -HUGE_VAL, -HUGE_VAL, HUGE_VAL, HUGE_VAL, HUGE_VAL};
 };
 
-// How much material (mm³) the gaps in `common`, of volume `volume`, may hide. Where the kernel cannot
-// end a face at an edge, or an edge at a corner, it raises the tolerance of that edge or corner
-// until it holds the gap: two cylinders nearly in one place leave walls that end 1 mm from their
-// edge, a tenth of the volume is missing, and the faces still bound a volume as if they were
-// closed. Only an edge or a corner looser than `own`, the largest tolerance of the operands, is
-// measured, by how wide its gap is (the tolerance itself is often far more). A gap is as deep as it
-// is wide, but no deeper than the common is thick: the end of a wedge is far from its edge and hides
-// next to nothing.
-static double hidden_in_gaps(const TopoDS_Shape& common, double volume, double own) {
-  constexpr int STEPS = 16;
-  std::vector<std::pair<double, double>> edges;  // the length and the gap of each loose one
-  TopTools_IndexedMapOfShape corners;
-  std::vector<double> gap_at;  // of each corner
-  for (TopExp_Explorer fx(common, TopAbs_FACE); fx.More(); fx.Next()) {
-    const TopoDS_Face& face = TopoDS::Face(fx.Current());
-    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
-      const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
-      TopTools_IndexedMapOfShape ends;
-      TopExp::MapShapes(edge, TopAbs_VERTEX, ends);
-      bool loose = BRep_Tool::Tolerance(edge) > own;
-      for (int k = 1; k <= ends.Extent(); ++k) {
-        loose = loose || BRep_Tool::Tolerance(TopoDS::Vertex(ends(k))) > own;
-      }
-      if (!loose || BRep_Tool::Degenerated(edge)) {
-        continue;
-      }
-      const BRepAdaptor_Curve curve(edge), end_of_face(edge, face);
-      const double first = curve.FirstParameter(), last = curve.LastParameter();
-      double gap = 0.0;
-      for (int k = 0; k <= STEPS; ++k) {
-        const double t = first + (last - first) * k / STEPS;
-        gap = std::max(gap, curve.Value(t).Distance(end_of_face.Value(t)));
-      }
-      GProp_GProps line;
-      BRepGProp::LinearProperties(edge, line);
-      edges.emplace_back(line.Mass(), gap);
-      for (int k = 1; k <= ends.Extent(); ++k) {
-        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(ends(k)));
-        const std::size_t at = static_cast<std::size_t>(corners.Add(ends(k)));
-        gap_at.resize(std::max(gap_at.size(), at), 0.0);
-        gap_at[at - 1] = std::max(gap_at[at - 1], std::min(p.Distance(curve.Value(first)),
-                                                           p.Distance(curve.Value(last))));
-      }
+// How much material (mm³) the tolerances of the edges and corners of `s` can hide. Where the kernel
+// cannot end a face at an edge, it raises the tolerance of the edge until it holds the gap: two
+// cylinders nearly in one place leave walls that end 1 mm from their edge.
+static double in_tolerances(const TopoDS_Shape& s) {
+  double hidden = 0.0;
+  TopTools_IndexedMapOfShape edges, corners;
+  TopExp::MapShapes(s, TopAbs_EDGE, edges);
+  TopExp::MapShapes(s, TopAbs_VERTEX, corners);
+  for (int k = 1; k <= edges.Extent(); ++k) {
+    const TopoDS_Edge& edge = TopoDS::Edge(edges(k));
+    if (!BRep_Tool::Degenerated(edge)) {
+      GProp_GProps length;
+      BRepGProp::LinearProperties(edge, length);
+      hidden += M_PI * std::pow(BRep_Tool::Tolerance(edge), 2) * length.Mass();
     }
   }
-  if (edges.empty()) {
-    return 0.0;
-  }
-  const double thick = 2.0 * volume / area_integral(common).value;
-  double hidden = 0.0;
-  for (const auto& [length, gap] : edges) {
-    hidden += length * gap * std::min(M_PI * gap, thick);
-  }
-  for (const double gap : gap_at) {
-    hidden += M_PI * gap * gap * std::min(4.0 / 3.0 * gap, thick);
+  for (int k = 1; k <= corners.Extent(); ++k) {
+    hidden += 4.0 / 3.0 * M_PI * std::pow(BRep_Tool::Tolerance(TopoDS::Vertex(corners(k))), 3);
   }
   return hidden;
 }
 
 // The volume of the common of `sa` and `sb`, VERIFIED (B16): the faces are compared with the operands
-// (`require_faces`), so is what lies along lines through both (`contradicts_lines`: also a common
-// of nothing), one whose gaps may hide a tenth of its volume (`hidden_in_gaps`, and more than 0.1 mm³:
-// the skin that two parts glued together share ends anywhere) is none, and a common holding at least
+// (`require_faces`), and a common holding at least
 // half of the smaller operand — the whole-operand misclassification an exact boolean can
 // produce on touching B-spline faces — is checked against the point classifier before it
 // is believed. An inconsistent result is recomputed with a small fuzzy value (1e-5, then
 // 1e-4 mm: far below any engineering interference) and verified again; still inconsistent
-// is an error (INDETERMINATE upstream), never a confident collision or clear. `about` (when
-// given) receives where the common is and how far its volume may be off. `facts_a` / `facts_b`
-// (when given): the operand facts that hold `sa` / `sb` (see `SolidFacts`).
-static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, CommonAt* about,
-                             const SolidFacts* facts_a, const SolidFacts* facts_b) {
-  double own = 0.0;
-  for (const TopoDS_Shape& s : {sa, sb}) {
-    for (const TopAbs_ShapeEnum kind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) {
-      own = std::max(own, BRep_Tool::MaxTolerance(s, kind));
-    }
-  }
-  const auto fits = [&](const TopoDS_Shape& r, double volume) {
-    return hidden_in_gaps(r, volume, own) <= 0.1 * volume + 0.1 && !contradicts_lines(sa, sb, r);
-  };
-  // A fuzzy boolean may move the walls of its result by the fuzzy value. A result thinner than a
-  // shape may deviate from its own surface may be nothing at all: faces that coincide leave such
-  // slivers.
-  auto describe = [&](const TopoDS_Shape& r, double volume, double fuzzy) {
-    if (about == nullptr || r.IsNull()) {
+// is an error (INDETERMINATE upstream), never a confident collision or clear. `facts_a` /
+// `facts_b` (when given): the operand facts that hold `sa` / `sb` (see `SolidFacts`).
+//
+// For an OBLIGATION the volume, also one of nothing, is held against `seen`: what the two share when
+// measured without a boolean. `about` then receives where the common is and how far its volume may
+// be off. The collision, insertion and motion checks do without (null).
+static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
+                             const SolidFacts* facts_a, const SolidFacts* facts_b,
+                             const Overlap* seen, CommonAt& about) {
+  const auto fits = [&](double volume) { return seen == nullptr || seen->can_be(volume); };
+  const auto describe = [&](const TopoDS_Shape& r, double volume, double fuzzy) {
+    if (seen == nullptr || r.IsNull()) {
       return;
     }
     GProp_GProps g;
     BRepGProp::VolumeProperties(r, g);
-    about->centre = g.CentreOfMass();
+    about.centre = g.CentreOfMass();
+    // A fuzzy boolean may move the walls of its result by the fuzzy value, and gaps may hide
+    // something; but the volume is no further off than it was seen to be.
     const double area = area_integral(r).value;
-    about->error = volume <= 0.5 * area * BOOLEAN_SIDE_TOL
-                       ? volume
-                       : volume_integral(r).error + fuzzy * area +
-                             hidden_in_gaps(r, volume, own);
+    about.error = volume_integral(r).error +
+                  std::min(fuzzy * area + in_tolerances(r),
+                           std::fabs(volume - seen->measured().value) + seen->measured().error);
+    about.thin = volume <= 0.5 * area * BOOLEAN_SIDE_TOL;
     const std::shared_ptr<BoundaryIndex> index = boundary_index(r);
     if (index->atoms.usable && !index->tree.nodes.empty()) {
-      about->box = index->tree.nodes[0].box;
+      about.box = index->tree.nodes[0].box;
     }
   };
   TopoDS_Shape result;
   bool wrong = false;
   const double vol = common_of(sa, sb, 0.0, result, wrong, facts_a, facts_b);
-  if (!wrong && fits(result, vol)) {
+  if (!wrong && fits(vol)) {
     if (!(vol > 1e-6)) {
-      if (about != nullptr) {
-        about->error = vol;
-      }
       return vol;
     }
     const double mass_a = operand_mass(facts_a, sa);
@@ -9824,21 +9567,46 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, Com
   for (double fuzzy : {1e-5, 1e-4}) {
     TopoDS_Shape retry;
     const double v = common_of(sa, sb, fuzzy, retry, wrong, facts_a, facts_b);
-    if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(retry, v)) {
+    if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v)) {
       describe(retry, v, fuzzy);
       return v;
     }
   }
+  if (seen != nullptr && !seen->told()) {
+    throw std::runtime_error(std::string("common_volume: ") + NOT_TOLD);
+  }
+  if (!fits(vol)) {
+    char buf[320];
+    std::snprintf(buf, sizeof(buf),
+                  "common_volume: the boolean intersection contradicts its operands even with a "
+                  "fuzzy tolerance: it holds %.6g mm^3, and they share %.6g mm^3, give or take %.2g",
+                  vol, seen->measured().value, seen->measured().error);
+    throw std::runtime_error(buf);
+  }
   throw std::runtime_error(
-      "common_volume: the boolean intersection contradicts its operands (the points that both "
-      "hold are not those it holds) even with a fuzzy tolerance");
+      "common_volume: the boolean intersection is inconsistent with the point classifier "
+      "(it contradicts its operands) even with a fuzzy tolerance");
 }
 
 // The solids the faces of non-solid shapes bound (an STL mesh), and the closed surfaces they
 // form, each as a solid of its own; defined with `survey` below.
-static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const char*& why);
-static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const char*& why);
-static bool cavities_in_material(const std::vector<TopoDS_Shape>& surfaces);
+static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const char*& why,
+                                             bool touching);
+static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const char*& why,
+                                               bool touching);
+
+// Whether the volume through the faces of `group` counts each place in it once: a place in two
+// bodies counts twice, one in a cavity in material not at all, and one in a surface that faces
+// inwards and is no cavity less than that. What the faces share with themselves counts it by the
+// square of the times: that is the same only where each is 0 or 1. (Or each 0 or -1: faces that all
+// face inwards.)
+static bool counts_once(const TopoDS_Shape& group, Skins& skins) {
+  const Integral volume = volume_integral(group);
+  Overlap itself(group, group, skins);
+  return itself.told() &&
+         std::fabs(std::fabs(volume.value) - itself.measured().value) <=
+             volume.error + itself.measured().error;
+}
 
 // The measured PIECES of `s` with their compound paths (child indices from `s`), in
 // pre-order: every SOLID, and the solids that its NON-SOLID members bound (`mesh_solids`) —
@@ -9848,13 +9616,14 @@ static bool cavities_in_material(const std::vector<TopoDS_Shape>& surfaces);
 // measurable solid are ONE piece without a solid (`why` says why): a measurement that meets
 // it fails (`require_solid`). Wires, edges and vertices hold no volume and are no piece.
 //
-// With `by_surface` (`volume_overlaps`: what the volume of `s` counts more than once) the
-// surfaces of one mesh may overlap one another: each is a piece with a path of its own, past
-// the other members of its compound (from `first` on), and a mesh whose volume does not add up
-// from them is an error.
+// With `skins` (an obligation on what the solids of `s` share with one another) the bodies of one
+// mesh are pieces with a path of their own, past the other members of its compound (from `first`
+// on), and may overlap one another; a closed mesh whose volume does not add up from them is an
+// error.
 struct PathSolid {
   std::vector<std::uint32_t> path;
   TopoDS_Shape solid;  // null: the faces bound no measurable volume (`why`)
+  TopoDS_Shape faces;  // of a piece without a solid
   Bnd_Box box;
   bool mesh = false;  // made from non-solid members, not a solid as built
   // A new shape of this measurement — a mesh's solid (`mesh_solids` builds it anew on every
@@ -9866,22 +9635,26 @@ struct PathSolid {
 };
 
 static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::uint32_t>& path,
-                            int first, bool by_surface, std::vector<PathSolid>& out) {
+                            int first, Skins* skins, std::vector<PathSolid>& out) {
   const char* why = nullptr;
-  const std::vector<TopoDS_Shape> solids =
-      by_surface ? mesh_surfaces(group, why) : mesh_solids(group, why);
-  if (by_surface) {
-    const bool inwards = std::any_of(solids.begin(), solids.end(), [](const TopoDS_Shape& x) {
-      return x.Orientation() == TopAbs_REVERSED;
-    });
-    if (why == nullptr && inwards && !cavities_in_material(solids)) {
-      why = "a closed surface that faces inwards and is no cavity";
+  std::vector<TopoDS_Shape> solids;
+  if (skins == nullptr || !bounds_volume(group) || counts_once(group, *skins)) {
+    solids = mesh_solids(group, why, /*touching=*/skins != nullptr);
+  } else {
+    solids = mesh_surfaces(group, why, /*touching=*/true);
+    if (why == nullptr && std::any_of(solids.begin(), solids.end(), [](const TopoDS_Shape& x) {
+          return x.Orientation() == TopAbs_REVERSED;
+        })) {
+      why = "a closed surface that faces inwards and is no cavity, or bodies that overlap beside a "
+            "cavity (export the bodies apart from each other, or as STEP)";
+    }
+    if (why == nullptr && !std::all_of(solids.begin(), solids.end(), [&](const TopoDS_Shape& x) {
+          return counts_once(x, *skins);
+        })) {
+      why = "a closed surface that passes through itself";
     }
     if (why != nullptr) {
       throw std::runtime_error(std::string("a mesh in it is ") + why);
-    }
-    if (inwards) {
-      why = "a mesh with a cavity";  // its volume is right, what it shares is not known
     }
   }
   if (why != nullptr) {
@@ -9890,6 +9663,7 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
     p.mesh = true;
     p.made = true;
     p.why = why;
+    p.faces = group;
     BRepBndLib::Add(group, p.box);
     if (p.box.IsVoid()) {
       p.box.SetWhole();  // no extent that rules a meeting out
@@ -9903,7 +9677,7 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
     const TopoDS_Shape& solid = solids[k];
     PathSolid p;
     p.path = path;
-    if (by_surface && solids.size() > 1) {
+    if (skins != nullptr && solids.size() > 1) {
       p.path.push_back(static_cast<std::uint32_t>(first) + static_cast<std::uint32_t>(k));
     }
     p.solid = solid;
@@ -9916,7 +9690,7 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
 }
 
 static void collect_path_solids(const TopoDS_Shape& s, std::vector<std::uint32_t>& path,
-                                bool by_surface, std::vector<PathSolid>& out) {
+                                Skins* skins, std::vector<PathSolid>& out) {
   if (s.IsNull()) {
     return;
   }
@@ -9942,16 +9716,16 @@ static void collect_path_solids(const TopoDS_Shape& s, std::vector<std::uint32_t
         continue;
       }
       path.push_back(i);
-      collect_path_solids(it.Value(), path, by_surface, out);
+      collect_path_solids(it.Value(), path, skins, out);
       path.pop_back();
     }
     if (!faces.IsNull()) {
       const int others = s.NbChildren() - faces.NbChildren();
-      add_mesh_pieces(faces, path, others > 0 ? s.NbChildren() : 0, by_surface, out);
+      add_mesh_pieces(faces, path, others > 0 ? s.NbChildren() : 0, skins, out);
     }
     return;
   }
-  add_mesh_pieces(s, path, 0, by_surface, out);
+  add_mesh_pieces(s, path, 0, skins, out);
 }
 
 // Whether any piece is a mesh (`PathSolid::mesh`).
@@ -9980,10 +9754,10 @@ static void require_solid(const PathSolid& p, const char* what) {
                            p.why + ", so what it shares with another body cannot be measured");
 }
 
-static std::vector<PathSolid> path_solids(const TopoDS_Shape& s, bool by_surface = false) {
+static std::vector<PathSolid> path_solids(const TopoDS_Shape& s, Skins* skins = nullptr) {
   std::vector<PathSolid> out;
   std::vector<std::uint32_t> path;
-  collect_path_solids(s, path, by_surface, out);
+  collect_path_solids(s, path, skins, out);
   return out;
 }
 
@@ -10016,7 +9790,7 @@ static bool meshes_hold(const TopoDS_Shape& outer, const std::vector<gp_Pnt>& ne
 // such as the yoke against every small part near it). A touching or nested pair is never
 // "apart", so its common is measured.
 static bool provably_apart(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-  return apart_by(a, *boundary_index(a), b, *boundary_index(b), 1.0e-6);
+  return boundaries_apart(a, b, 1.0e-6) && !holds_inside(a, b) && !holds_inside(b, a);
 }
 
 // `provably_apart` with the boundary indexes of the two solids kept in `slot_a` / `slot_b`
@@ -10029,7 +9803,26 @@ static bool provably_apart(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>
   if (!slot_b) {
     slot_b = boundary_index(b);
   }
-  return apart_by(a, *slot_a, b, *slot_b, 1.0e-6);
+  return boundaries_apart(a, *slot_a, b, *slot_b, 1.0e-6) && !holds_inside(a, b, slot_a.get()) &&
+         !holds_inside(b, a, slot_b.get());
+}
+
+// The verified common (`checked_common`) of two solids whose boxes overlap, 0 without a boolean
+// when they are `provably_apart`. For an obligation (`skins` given) both answers are held against
+// what the two share when measured without a boolean: the extrema find no gap of 0 either where two
+// faces cross in a ring within both.
+static double solid_common(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>& slot_a,
+                           const SolidFacts* facts_a, const TopoDS_Shape& b,
+                           std::shared_ptr<BoundaryIndex>& slot_b, const SolidFacts* facts_b,
+                           Skins* skins, CommonAt& about) {
+  std::optional<Overlap> seen;
+  if (skins != nullptr) {
+    seen.emplace(a, b, *skins);
+  }
+  if (provably_apart(a, slot_a, b, slot_b) && (!seen || seen->can_be(0.0))) {
+    return 0.0;
+  }
+  return checked_common(a, b, facts_a, facts_b, seen ? &*seen : nullptr, about);
 }
 
 // The operand facts (`SolidFacts`) that hold piece `p` of an operand whose own solids are held
@@ -10043,13 +9836,15 @@ static const SolidFacts* facts_of(const PathSolid& p, const SolidFacts* kept,
 // overlap and that are not provably apart. `a_hits[j]` / `b_hits[i]` (when given) receive the
 // indices of the solids of `as` sharing volume with `bs[j]` / of `bs` sharing volume with
 // `as[i]`. `facts_a` / `facts_b`: the operand facts of the solids of `as` / `bs`, `own` the
-// call's own for the solids it made (`facts_of`; see `SolidFacts`).
+// call's own for the solids it made (`facts_of`; see `SolidFacts`). `skins`: for an obligation
+// (`checked_common`); `error` then receives how far the sum may be off.
 static double pairwise_common(const std::vector<PathSolid>& as, const std::vector<PathSolid>& bs,
                               std::vector<std::vector<std::size_t>>* a_hits,
                               std::vector<std::vector<std::size_t>>* b_hits,
                               const SolidFacts* facts_a, const SolidFacts* facts_b,
-                              const SolidFacts* own) {
+                              const SolidFacts* own, Skins* skins, double& error) {
   double total = 0.0;
+  error = 0.0;
   std::vector<std::shared_ptr<BoundaryIndex>> index_a(as.size()), index_b(bs.size());
   for (std::size_t i = 0; i < as.size(); ++i) {
     for (std::size_t j = 0; j < bs.size(); ++j) {
@@ -10060,12 +9855,11 @@ static double pairwise_common(const std::vector<PathSolid>& as, const std::vecto
       }
       require_solid(x, "common_volume");
       require_solid(y, "common_volume");
-      if (provably_apart(x.solid, index_a[i], y.solid, index_b[j])) {
-        continue;
-      }
-      const double v = checked_common(x.solid, y.solid, nullptr, facts_of(x, facts_a, own),
-                                      facts_of(y, facts_b, own));
+      CommonAt about;
+      const double v = solid_common(x.solid, index_a[i], facts_of(x, facts_a, own), y.solid,
+                                    index_b[j], facts_of(y, facts_b, own), skins, about);
       total += v;
+      error += about.error;
       if (v > 1e-6) {
         if (a_hits != nullptr) {
           (*a_hits)[j].push_back(i);
@@ -10091,11 +9885,12 @@ static std::size_t group_root(std::vector<std::size_t>& parent, std::size_t i) {
 // both share volume with one solid of the other operand (`partners[k]`, from
 // `pairwise_common`) and share volume with each other land in one group (`parent`, a
 // union-find over the indices of `side`). Whether any group of two or more was formed.
-// `facts`: the operand facts of the solids of `side`, `own` the call's own (`facts_of`).
+// `facts`: the operand facts of the solids of `side`, `own` the call's own (`facts_of`);
+// `skins`: for an obligation (`checked_common`).
 static bool group_overlaps(const std::vector<PathSolid>& side,
                            const std::vector<std::vector<std::size_t>>& partners,
                            std::vector<std::size_t>& parent, const SolidFacts* facts,
-                           const SolidFacts* own) {
+                           const SolidFacts* own, Skins* skins) {
   parent.resize(side.size());
   for (std::size_t i = 0; i < side.size(); ++i) {
     parent[i] = i;
@@ -10113,11 +9908,12 @@ static bool group_overlaps(const std::vector<PathSolid>& side,
         }
         const PathSolid& x = side[i];
         const PathSolid& y = side[j];
-        if (x.box.IsOut(y.box) || provably_apart(x.solid, index[i], y.solid, index[j])) {
+        if (x.box.IsOut(y.box)) {
           continue;
         }
-        if (checked_common(x.solid, y.solid, nullptr, facts_of(x, facts, own),
-                           facts_of(y, facts, own)) > 1e-6) {
+        CommonAt about;
+        if (solid_common(x.solid, index[i], facts_of(x, facts, own), y.solid, index[j],
+                         facts_of(y, facts, own), skins, about) > 1e-6) {
           parent[group_root(parent, j)] = group_root(parent, i);
           grouped = true;
         }
@@ -10129,9 +9925,10 @@ static bool group_overlaps(const std::vector<PathSolid>& side,
 
 // `side` with each group of `parent` (`group_overlaps`) replaced by the solids of its n-ary
 // union (one General Fuse, the operands untouched), in the order of the groups' first
-// members; the other solids as they are.
+// members; the other solids as they are. For an obligation (`skins`, see `checked_common`) the
+// union must be seen to hold each place of its members, and once.
 static std::vector<PathSolid> fuse_groups(const std::vector<PathSolid>& side,
-                                          std::vector<std::size_t>& parent) {
+                                          std::vector<std::size_t>& parent, Skins* skins) {
   std::vector<std::vector<std::size_t>> groups(side.size());
   for (std::size_t i = 0; i < side.size(); ++i) {
     groups[group_root(parent, i)].push_back(i);
@@ -10153,13 +9950,23 @@ static std::vector<PathSolid> fuse_groups(const std::vector<PathSolid>& side,
     for (const std::size_t i : g) {
       operands.push_back(side[i].solid);
     }
-    const char* name = "common_volume: an operand's overlapping solids";
-    const TopoDS_Shape merged = boolean_of(BooleanKind::Fuse, name, operands);
-    std::vector<Integral> volumes;
-    for (const TopoDS_Shape& s : operands) {
-      volumes.push_back(volume_of(s));
+    const TopoDS_Shape merged =
+        boolean_of(BooleanKind::Fuse, "common_volume: an operand's overlapping solids", operands);
+    if (skins != nullptr) {
+      TopoDS_Compound members;
+      BRep_Builder builder;
+      builder.MakeCompound(members);
+      for (const TopoDS_Shape& s : operands) {
+        builder.Add(members, s);
+      }
+      // What it holds together with them is all of them added up only when nothing is missing.
+      if (!counts_once(merged, *skins) ||
+          !Overlap(merged, members, *skins).can_be(volume_integral(members).value)) {
+        throw std::runtime_error(
+            "common_volume: an operand's overlapping solids could not be joined into one: the "
+            "geometry kernel returned a wrong solid");
+      }
     }
-    require_volume(BooleanKind::Fuse, name, volumes, volume_of(merged));
     for (TopExp_Explorer ex(merged, TopAbs_SOLID); ex.More(); ex.Next()) {
       PathSolid p;
       p.path = side[g[0]].path;
@@ -10626,9 +10433,11 @@ rust::Vec<double> OcctCtx::conical_spans(std::size_t member, double nominal_radi
 // null for an operand that lives no longer than this call (placed for one query) and without
 // a batch. The call keeps its OWN facts for such an operand and for the solids it makes itself
 // (`PathSolid::made`: a mesh's, a union's): no other measurement meets those shapes again, so
-// a batch's facts would gain nothing from them but keep them alive until the batch ends.
+// a batch's facts would gain nothing from them but keep them alive until the batch ends. `skins`:
+// for an obligation (`checked_common`); `error` then receives how far the volume may be off.
 static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
-                               const SolidFacts* kept_a, const SolidFacts* kept_b) {
+                               const SolidFacts* kept_a, const SolidFacts* kept_b, Skins* skins,
+                               double& error) {
   std::unique_ptr<SolidFacts> own_facts;
   const SolidFacts* own = nullptr;
   const SolidFacts* facts_a = nullptr;
@@ -10652,10 +10461,18 @@ static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
   // a boolean of its faces: their common is faces again, whose divergence integral is no
   // volume (and 0 for a body wholly inside the mesh).
   if (as.size() <= 1 && bs.size() <= 1 && !has_mesh(as) && !has_mesh(bs)) {
-    return checked_common(sa, sb, nullptr, facts_a, facts_b);
+    std::optional<Overlap> seen;
+    if (skins != nullptr) {
+      seen.emplace(sa, sb, *skins);
+    }
+    CommonAt about;
+    const double v = checked_common(sa, sb, facts_a, facts_b, seen ? &*seen : nullptr, about);
+    error = about.error;
+    return v;
   }
   std::vector<std::vector<std::size_t>> a_hits(bs.size()), b_hits(as.size());
-  const double total = pairwise_common(as, bs, &a_hits, &b_hits, facts_a, facts_b, own);
+  const double total =
+      pairwise_common(as, bs, &a_hits, &b_hits, facts_a, facts_b, own, skins, error);
   // The sum equals the compounds' common only when no two solids of one operand overlap
   // each other INSIDE the other operand (a `union` compound's members may overlap): such
   // an overlap would count once per pair — a containment check (`v - common`) could then
@@ -10664,21 +10481,48 @@ static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
   // does overlap is fused first (an n-ary General Fuse treats its operands' overlaps
   // exactly) and the pieces are summed again — now disjoint inside the other operand.
   std::vector<std::size_t> pa, pb;
-  const bool grouped_a = group_overlaps(as, a_hits, pa, facts_a, own);
-  const bool grouped_b = group_overlaps(bs, b_hits, pb, facts_b, own);
+  const bool grouped_a = group_overlaps(as, a_hits, pa, facts_a, own, skins);
+  const bool grouped_b = group_overlaps(bs, b_hits, pb, facts_b, own, skins);
   if (!grouped_a && !grouped_b) {
     return total;
   }
   // A fused group's solids are the call's own new shapes (`made`: its own facts); the pieces
   // left as they are keep theirs.
-  const std::vector<PathSolid> pieces_a = grouped_a ? fuse_groups(as, pa) : as;
-  const std::vector<PathSolid> pieces_b = grouped_b ? fuse_groups(bs, pb) : bs;
-  return pairwise_common(pieces_a, pieces_b, nullptr, nullptr, facts_a, facts_b, own);
+  const std::vector<PathSolid> pieces_a = grouped_a ? fuse_groups(as, pa, skins) : as;
+  const std::vector<PathSolid> pieces_b = grouped_b ? fuse_groups(bs, pb, skins) : bs;
+  return pairwise_common(pieces_a, pieces_b, nullptr, nullptr, facts_a, facts_b, own, skins, error);
+}
+
+// The same without an obligation: the kernel's answer as it is.
+static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
+                               const SolidFacts* kept_a, const SolidFacts* kept_b) {
+  double error = 0.0;
+  return common_volume_of(sa, sb, kept_a, kept_b, nullptr, error);
 }
 
 double OcctCtx::common_volume(std::size_t a, std::size_t b) const {
   try {
     return common_volume_of(at(a), at(b), nullptr, nullptr);
+  } catch (...) {
+    throw std::runtime_error(kernel_error("common_volume"));
+  }
+}
+
+double OcctCtx::overlap(std::size_t a, std::size_t b, double& error) const {
+  try {
+    Skins skins;
+    const Overlap shared(at(a), at(b), skins);
+    error = shared.told() ? shared.measured().error : HUGE_VAL;
+    return shared.measured().value;
+  } catch (...) {
+    throw std::runtime_error(kernel_error("overlap"));
+  }
+}
+
+double OcctCtx::proven_common_volume(std::size_t a, std::size_t b, double& error) const {
+  try {
+    Skins skins;
+    return common_volume_of(at(a), at(b), nullptr, nullptr, &skins, error);
   } catch (...) {
     throw std::runtime_error(kernel_error("common_volume"));
   }
@@ -11044,12 +10888,21 @@ rust::Vec<std::size_t> OcctCtx::compound_children(std::size_t h) {
   }
 }
 
-// Every pair of the pieces `ss` (by compound path) that share more than `least` mm³, over the
-// pairs whose boxes overlap, each common verified like `common_volume`. A piece without a solid
-// that meets another is an error. Flat: per pair [volume, how far it may be off, centre x, y, z,
-// its box (`CommonAt::box`), the volumes of the two, |path a|, path a…, |path b|, path b…].
+// Whether two pieces, one of them without a solid, are apart (as `provably_apart`): a mesh with a
+// cavity makes no solid that a boolean can take, but its surface tells where its material is.
+static bool faces_apart(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
+  return boundaries_apart(a, b, 1.0e-6) && Overlap(a, b, skins).can_be(0.0);
+}
+
+// Every pair of the pieces `ss` (by compound path) that share volume, over the pairs whose boxes
+// overlap, each common verified like `common_volume`; of at most 1e-6 mm³ (a touching contact) is
+// none. Flat: per pair [volume, how far it may be off, centre x, y, z, its box (`CommonAt::box`),
+// the volumes of the two, |path a|, path a…, |path b|, path b…]. A pair that cannot be measured is an
+// error, or with `unknown` one that may share anything from nothing to all of the smaller one:
+// `unknown` receives for each pair why, or an empty text; and then a common that is only a sliver may
+// be none, and the least one counts.
 static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const char* what,
-                                       double least) {
+                                       Skins& skins, rust::Vec<rust::String>* unknown) {
   std::vector<std::shared_ptr<BoundaryIndex>> index(ss.size());
   // The call's operand facts (`SolidFacts`): a solid in several pairs is checked once.
   std::unique_ptr<SolidFacts> facts;
@@ -11060,6 +10913,10 @@ static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const c
       facts.reset();
     }
   }
+  const auto volume = [&](const PathSolid& p) {
+    return std::fabs(p.solid.IsNull() ? signed_volume(p.faces)
+                                      : operand_mass(facts.get(), p.solid));
+  };
   rust::Vec<double> out;
   for (std::size_t i = 0; i < ss.size(); ++i) {
     for (std::size_t j = i + 1; j < ss.size(); ++j) {
@@ -11067,15 +10924,36 @@ static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const c
       if (ss[i].box.IsOut(ss[j].box) || ss[i].path == ss[j].path) {
         continue;
       }
-      require_solid(ss[i], what);
-      require_solid(ss[j], what);
-      if (provably_apart(ss[i].solid, index[i], ss[j].solid, index[j])) {
-        continue;
-      }
+      double v = 0.0;
       CommonAt at;
-      const double v = checked_common(ss[i].solid, ss[j].solid, &at, facts.get(), facts.get());
-      if (!(v > least)) {
-        continue;
+      std::string why;
+      try {
+        if (ss[i].solid.IsNull() || ss[j].solid.IsNull()) {
+          if (faces_apart(ss[i].solid.IsNull() ? ss[i].faces : ss[i].solid,
+                          ss[j].solid.IsNull() ? ss[j].faces : ss[j].solid, skins)) {
+            continue;
+          }
+          require_solid(ss[i], what);
+          require_solid(ss[j], what);
+        }
+        v = solid_common(ss[i].solid, index[i], facts.get(), ss[j].solid, index[j], facts.get(),
+                         &skins, at);
+        if (!(v > (unknown != nullptr ? 0.0 : 1e-6))) {
+          continue;
+        }
+        if (unknown != nullptr && at.thin) {
+          at.error = v;
+        }
+      } catch (...) {
+        if (unknown == nullptr) {
+          throw;
+        }
+        why = kernel_error(what);
+        v = at.error = 0.5 * std::min(volume(ss[i]), volume(ss[j]));
+        at.centre = gp_Pnt();  // (nowhere: how much is not known either)
+      }
+      if (unknown != nullptr) {
+        unknown->push_back(rust::String::lossy(why));
       }
       for (const double x : {v, at.error, at.centre.X(), at.centre.Y(), at.centre.Z()}) {
         out.push_back(x);
@@ -11084,7 +10962,7 @@ static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const c
         out.push_back(x);
       }
       for (const PathSolid* p : {&ss[i], &ss[j]}) {
-        out.push_back(std::fabs(operand_mass(facts.get(), p->solid)));
+        out.push_back(volume(*p));
       }
       for (const PathSolid* p : {&ss[i], &ss[j]}) {
         out.push_back(static_cast<double>(p->path.size()));
@@ -11098,11 +10976,11 @@ static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const c
 }
 
 // `interference(x)`: every pair of distinct solids of `h` that share volume, solid by solid
-// (`sharing_pairs`). A mesh member counts by the solids it bounds (`path_solids`); a common of
-// at most 1e-6 mm³ (a touching contact) is no pair.
+// (`sharing_pairs`). A mesh member counts by the solids it bounds (`path_solids`).
 rust::Vec<double> OcctCtx::interference_within(std::size_t h) {
   try {
-    return sharing_pairs(path_solids(at(h)), "interference", 1e-6);
+    Skins skins;
+    return sharing_pairs(path_solids(at(h), &skins), "interference", skins, nullptr);
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT interference: ") + e.GetMessageString());
   } catch (const std::exception&) {
@@ -11112,10 +10990,12 @@ rust::Vec<double> OcctCtx::interference_within(std::size_t h) {
   }
 }
 
-// What `volume` of `h` counts more than once: every pair of its closed bodies that share
-// volume, however little, the closed surfaces of one mesh among them. An error where that
-// volume is no sum over bodies (`add_mesh_pieces`). One solid shares nothing and costs nothing.
-rust::Vec<double> OcctCtx::volume_overlaps(std::size_t h) const {
+// What `volume` of `h` counts more than once: every pair of its closed bodies that share volume,
+// however little, the bodies of one mesh among them (`sharing_pairs`, with `unknown`). An error
+// where that volume is no sum over bodies (`add_mesh_pieces`). One solid shares nothing and costs
+// nothing.
+rust::Vec<double> OcctCtx::volume_overlaps(std::size_t h,
+                                           rust::Vec<rust::String>& unknown) const {
   try {
     const TopoDS_Shape& s = at(h);
     TopExp_Explorer solids(s, TopAbs_SOLID);
@@ -11125,7 +11005,11 @@ rust::Vec<double> OcctCtx::volume_overlaps(std::size_t h) const {
         return {};
       }
     }
-    return sharing_pairs(path_solids(s, true), "volume", 0.0);
+    Skins skins;
+    if (TopExp_Explorer(s, TopAbs_SOLID).More() || !counts_once(s, skins)) {
+      return sharing_pairs(path_solids(s, &skins), "volume", skins, &unknown);
+    }
+    return {};  // meshes alone: no solid has to be made of them
   } catch (...) {
     throw std::runtime_error(kernel_error("volume_overlaps"));
   }
@@ -11857,13 +11741,14 @@ static std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>> material_pairs(
 }
 
 // The closed surfaces that the faces of the non-solid shapes `group` form (an imported STL: a
-// compound of triangle faces), split by their edges (where more than two faces share one, by
-// the material between them: `material_pairs`), each as a solid oriented to hold its
-// material inside: REVERSED when the surface itself faces inwards (a cavity). None, with `why`,
-// for an open or incoherently oriented surface (`bounds_volume`), or for faces that no edge
-// tells apart. None
-// without `why` when `group` has no face (a wire, an edge, a vertex: no volume to share).
-static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const char*& why) {
+// compound of triangle faces): the faces split into edge-connected surfaces, each closed into a
+// solid oriented to hold its material inside (REVERSED when the surface itself faces inwards: a
+// cavity). None, with `why`, for an open or incoherently oriented surface (`bounds_volume`) or a
+// non-manifold edge; with `touching`, bodies that touch along such an edge are told apart by the
+// material between its faces (`material_pairs`). None without `why` when `group` has no face (a
+// wire, an edge, a vertex: no volume to share).
+static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const char*& why,
+                                               bool touching) {
   static constexpr const char* INSEPARABLE =
       "a surface with an edge that more than two of its faces share, and which of them belong "
       "together is not clear (export the bodies apart from each other, or as STEP)";
@@ -11898,6 +11783,10 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
       join(on.First(), on.Last());
       continue;
     }
+    if (!touching) {
+      why = "a non-manifold surface (an edge shared by more than two faces)";
+      return {};
+    }
     const auto pairs = material_pairs(TopoDS::Edge(edge_faces.FindKey(e)), on);
     if (pairs.empty()) {
       why = INSEPARABLE;
@@ -11925,7 +11814,7 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
     for (std::size_t k : surface) {
       builder.Add(shell, faces(static_cast<Standard_Integer>(k + 1)));
     }
-    if (!bounds_volume(shell)) {
+    if (touching && !bounds_volume(shell)) {
       why = INSEPARABLE;
       return {};
     }
@@ -11946,49 +11835,12 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
   return solids;
 }
 
-// Whether the volume through the `surfaces` of one mesh (`mesh_surfaces`), some of them facing
-// inwards, counts its material once: no two touch, no material is around one that faces
-// outwards, and material is around one that faces inwards.
-static bool cavities_in_material(const std::vector<TopoDS_Shape>& surfaces) {
-  const auto inwards = [&](std::size_t i) { return surfaces[i].Orientation() == TopAbs_REVERSED; };
-  std::vector<std::shared_ptr<BoundaryIndex>> index;
-  std::vector<Bnd_Box> boxes;
-  for (const TopoDS_Shape& s : surfaces) {
-    index.push_back(boundary_index(s));
-    boxes.emplace_back();
-    BRepBndLib::Add(s, boxes.back());
-    boxes.back().Enlarge(1.0e-6);
-  }
-  std::vector<int> around(surfaces.size(), 0);
-  for (std::size_t i = 0; i < surfaces.size(); ++i) {
-    for (std::size_t j = i + 1; j < surfaces.size(); ++j) {
-      if (boxes[i].IsOut(boxes[j])) {
-        continue;
-      }
-      if (!boundaries_apart(surfaces[i], *index[i], surfaces[j], *index[j], 1.0e-6)) {
-        return false;
-      }
-      if (holds_inside(surfaces[j], surfaces[i], index[j].get())) {
-        around[i] += inwards(j) ? -1 : 1;
-      }
-      if (holds_inside(surfaces[i], surfaces[j], index[i].get())) {
-        around[j] += inwards(i) ? -1 : 1;
-      }
-    }
-  }
-  for (std::size_t i = 0; i < surfaces.size(); ++i) {
-    if (around[i] != (inwards(i) ? 1 : 0)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // The solids that the faces of the non-solid shapes `group` bound: its closed surfaces
 // (`mesh_surfaces`). None, with `why`, also when one reaches inside another — a mesh with a
 // cavity, whose void would count as material, or a self-overlapping mesh.
-static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const char*& why) {
-  const std::vector<TopoDS_Shape> solids = mesh_surfaces(group, why);
+static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const char*& why,
+                                             bool touching) {
+  const std::vector<TopoDS_Shape> solids = mesh_surfaces(group, why, touching);
   std::vector<Bnd_Box> boxes;
   for (const TopoDS_Shape& solid : solids) {
     Bnd_Box box;

@@ -16,6 +16,7 @@
 
 #include "rust/cxx.h"
 #include "src/measure.h"
+#include "src/overlap.h"
 
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
@@ -577,8 +578,9 @@ struct OcctCtx {
   // pair volume, its error, centre, box, the volumes of the two, their compound paths).
   rust::Vec<double> interference_within(std::size_t h);
   // The same over all that `volume` of `h` adds up: however little a pair shares, and the
-  // surfaces of one mesh too.
-  rust::Vec<double> volume_overlaps(std::size_t h) const;
+  // bodies of one mesh too. A pair that cannot be measured is one that may share anything up to all
+  // of the smaller one: `unknown` says why, per pair (else empty).
+  rust::Vec<double> volume_overlaps(std::size_t h, rust::Vec<rust::String>& unknown) const;
   // The direct children of compound `h`, in order, each pushed as a fresh arena shape.
   rust::Vec<std::size_t> compound_children(std::size_t h);
   // A union deliverable as one named, grouped, coloured STEP (XCAF), its product tree in
@@ -644,6 +646,12 @@ struct OcctCtx {
   // `const`: it only READS the arena and its operands (every boolean is non-destructive),
   // so a measurement batch (`measure_batch.rs`) may call it on several threads at once.
   double common_volume(std::size_t a, std::size_t b) const;
+  // The two for an OBLIGATION: the kernel's answer is held against what the two share when
+  // measured without a boolean (`Overlap`). `error` receives how far the volume may be off.
+  double proven_separation(std::size_t a, std::size_t b) const;
+  double proven_common_volume(std::size_t a, std::size_t b, double& error) const;
+  // TESTS: what `Overlap` measures of two shapes, and how far that may be off (infinite: not told).
+  double overlap(std::size_t a, std::size_t b, double& error) const;
   // ONE INDEPENDENT PAIR QUERY of a batch (`OcctBackend::pair_queries_until`): shape `a`,
   // moved like `locate` when `place[0] != 0` (`place[1..8]`: axis, angle, translation),
   // against `b` (likewise `place[8..16]`), measured by `measure` — 0 `distance`,

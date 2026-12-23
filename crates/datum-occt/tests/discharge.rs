@@ -525,6 +525,19 @@ fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
         emit assembly(g1, g2);",
     );
     assert_eq!(verdicts(&d), [Fail]);
+    // The report names the overlap where it stands, not where the two were built.
+    let design = gears(&format!(
+        "{folded} {} obligation(volume(u) <= 6000 * mm3, fdm); emit m;",
+        "let m = assembly(g1, g2, g3);"
+    ))
+    .design
+    .expect("design");
+    let opts = DischargeOptions {
+        roots: vec![datum_core::ir::ShapeId(design.shapes.len() - 1)],
+        ..DischargeOptions::default()
+    };
+    let r = &discharge_with(&design, &mut OcctBackend::new(), &opts).results[0];
+    assert!(r.detail.contains("mm³ at (60, 0, 3)"), "{}", r.detail);
 }
 
 // Value: protects=a part that is measured as it is lowered by itself is so measured only when the
@@ -605,6 +618,220 @@ fn volume_of_import(
     std::fs::write(&main, src).expect("write");
     let d = compile_path(&main).design.expect("design");
     discharge(&d, &mut OcctBackend::new()).results.remove(0)
+}
+
+// Value: protects=no obligation is decided wrongly where the kernel loses the line in which two solids
+// cross: not where it returns nothing, a part, too much or a negative volume, nor where the place
+// is small beside the parts, lies askew, or is between two meshes; fails_when=a common is held against
+// less than all of its surface (rings of 16 mm on brackets of 80 mm: `volume >= 4500` passed at
+// 4710 mm^3, 4398 are there), its volume is believed because its faces fit (two tubes: -115.8 mm^3
+// read 0), or flat faces are left out (an STL and its copy counted twice), and a right common is
+// refused (two cones: a worse one passed `interference <= 95` of 98.96 mm^3); why_new=the pairs of
+// common_volume_overlap.rs are small, upright and lose all they share; seam=Overlap in checked_common
+// and apart_by; no_claim=that such a volume can be measured (most are INDETERMINATE)
+#[test]
+fn what_the_kernel_loses_decides_no_obligation_wrongly() {
+    use Status::{Fail, Pass};
+    let parts = "
+        fn tube(d: Length, inner: Length, r: Length) -> Solid {
+            return cut(revolve(circle_profile(d), 360deg, r), revolve(circle_profile(inner), 360deg, r));
+        }
+        fn bored() -> Solid {
+            return move(cut(cone(8mm, 4.8mm, 20mm, datum_z()),
+                            move(cylinder(3.2mm, 22mm, datum_z()), 0mm, 0mm, -1mm)), 0mm, 0mm, -10mm);
+        }
+        fn cup() -> Solid {
+            return move(cut(cylinder(6mm, 6mm, datum_z()),
+                            move(cylinder(3mm, 6mm, datum_z()), 0mm, 0mm, 3mm)), 0mm, 0mm, -3mm);
+        }
+        fn frustum() -> Solid { return move(cone(6mm, 3mm, 6mm, datum_z()), 0mm, 0mm, -3mm); }
+        fn bracket(y: Length, back: Length) -> Solid {
+            return fuse(revolve(circle_profile(6mm), 360deg, 8mm),
+                        move(box(80mm, 2mm, 2mm), 8mm, y - 1mm, -1mm),
+                        move(box(2mm, 80mm, 2mm), 86mm - back, y - 79mm, -1mm),
+                        move(box(2mm, 2mm, 80mm), 86mm - back, y - 79mm, -1mm));
+        }
+        fn arm(body: Solid, y: Length, x: Length) -> Solid {
+            return fuse(body, move(box(x, 2mm, 2mm), 0mm, y, -1mm),
+                        move(box(2mm, 100mm, 2mm), x - 2mm, y - 98mm, -1mm),
+                        move(box(2mm, 2mm, 100mm), x - 2mm, y - 98mm, -1mm));
+        }
+        fn askew(body: Solid) -> Solid { return rotate(body, 1.0, 1.0, 0.0, 45deg); }";
+    // The name, the two solids, what they share and what they hold together (mm^3): integrated over
+    // 4 to 8 million points of the shapes' own equations.
+    let cases = [
+        (
+            "tubes",
+            "tube(2mm, 1.6mm, 20mm)",
+            "move(rotate(a, 1.0, 0.0, 0.0, 1deg), 0.1mm, 0mm, 0.6mm)",
+            19.84,
+            264.4,
+        ),
+        (
+            "hollow balls",
+            "cut(sphere(20mm), sphere(12mm))",
+            "move(rotate(a, 0.0, 0.0, 1.0, 0.003deg), 0mm, 0.002mm, 0mm)",
+            3283.1,
+            3284.9,
+        ),
+        (
+            "bored cones",
+            "bored()",
+            "move(rotate(a, 1.0, 0.0, 0.0, -1deg), 0mm, 0.0065mm, 0mm)",
+            478.44,
+            513.46,
+        ),
+        (
+            "rings on brackets",
+            "bracket(0mm, 0mm)",
+            "move(rotate(bracket(4mm, 4mm), 1.0, 0.0, 0.0, 1deg), 0mm, 0mm, 4mm)",
+            311.64,
+            4398.4,
+        ),
+        (
+            "thin rings askew",
+            "rotate(revolve(circle_profile(2mm), 360deg, 80mm), 1.0, 0.0, 0.0, 45deg)",
+            "rotate(move(rotate(revolve(circle_profile(2mm), 360deg, 80mm),
+                                1.0, 0.0, 0.0, 0.1deg), 0mm, 0mm, 1.2mm), 1.0, 0.0, 0.0, 45deg)",
+            451.53,
+            2706.7,
+        ),
+        (
+            "taper pins askew",
+            "askew(cone(2mm, 1mm, 100mm, datum_z()))",
+            "askew(rotate(cone(2mm, 1mm, 100mm, datum_z()), 0.0, 1.0, 0.0, 0.02deg))",
+            180.94,
+            185.58,
+        ),
+        (
+            "a ball on a post, on arms",
+            "arm(sphere(8mm), -1mm, 100mm)",
+            "arm(move(cylinder(10mm, 10mm, datum_z()), 0.1mm, 5mm, -5mm), 5mm, 90mm)",
+            121.607,
+            3224.36,
+        ),
+        (
+            "cups",
+            "rotate(cup(), -0.843266, -0.537173, -0.465493, 129.108626deg)",
+            "rotate(move(rotate(cup(), 1.0, 0.0, 0.0, -0.154187deg),
+                         -0.26659mm, 0.943372mm, -0.165926mm),
+                    -0.843266, -0.537173, -0.465493, 129.108626deg)",
+            101.378,
+            195.503,
+        ),
+        (
+            "cones",
+            "rotate(frustum(), 0.059084, -0.870047, -2.847819, 97.751896deg)",
+            "rotate(rotate(frustum(), 0.306141, 0.111137, -0.486958, -0.002364deg),
+                    0.059084, -0.870047, -2.847819, 97.751896deg)",
+            98.9585,
+            98.962,
+        ),
+        // (The file: a frustum with 24 sides, 10 to 6 mm wide and 12 mm high.)
+        (
+            "a mesh and its copy",
+            "part",
+            "rotate(part, 0.0, 1.0, 0.0, 0.01deg)",
+            608.66,
+            608.83,
+        ),
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join(".git")).expect("mkdir");
+    std::fs::write(dir.path().join("part.stl"), frustum_askew()).expect("write");
+    let verdicts = |name: &str, a: &str, b: &str, shared: f64, together: f64| {
+        let main = dir
+            .path()
+            .join(format!("{}.datum", name.replace([' ', ','], "_")));
+        let import = if a == "part" {
+            "import_geometry part \"part.stl\";"
+        } else {
+            ""
+        };
+        let (less, more) = (0.998, 1.002);
+        let src = format!(
+            "{import}
+            {parts}
+            fn main() {{
+                process fdm {{ infill: 1.0 }};
+                let mm3 = 1mm * 1mm * 1mm;
+                let a = {a};
+                let b = {b};
+                let u = union(a, b);
+                obligation(volume(u) >= {} * mm3, fdm);
+                obligation(volume(u) <= {} * mm3, fdm);
+                obligation(volume(u) >= {} * mm3, fdm);
+                obligation(volume(u) <= {} * mm3, fdm);
+                obligation(interference(u) <= {:.6}, fdm);
+                obligation(interference(a, b) <= {:.6}, fdm);
+                emit u;
+            }}",
+            together * more,
+            together * less,
+            together * less,
+            together * more,
+            shared * less,
+            shared * less,
+        );
+        std::fs::write(&main, src).expect("write");
+        let d = compile_path(&main);
+        assert!(d.accepted(), "{name}: {:?}", d.diagnostics);
+        let r = discharge(&d.design.expect("design"), &mut OcctBackend::new()).results;
+        // Two that are false, two that are true, two that are false again.
+        for (r, wrong) in r.iter().zip([Pass, Pass, Fail, Fail, Pass, Pass]) {
+            assert_ne!(
+                r.status, wrong,
+                "{name} share {shared}, hold {together}: {r:?}"
+            );
+        }
+        r.iter().map(|r| r.status).collect::<Vec<_>>()
+    };
+    std::thread::scope(|s| {
+        let verdicts = &verdicts;
+        for (name, a, b, shared, together) in cases {
+            s.spawn(move || {
+                let seen = verdicts(name, a, b, shared, together);
+                // The kernel gets these right, and what it measures stays decided.
+                if name == "cones" {
+                    assert_eq!(seen, [Fail, Fail, Pass, Pass, Fail, Fail], "{name}");
+                }
+            });
+        }
+    });
+}
+
+/// An STL of a frustum with 24 sides, 10 to 6 mm wide and 12 mm high, its axis at 45 degrees.
+fn frustum_askew() -> String {
+    let at = |r: f64, k: usize, z: f64| {
+        let turn = std::f64::consts::TAU * k as f64 / 24.0;
+        let (x, y) = (r * turn.cos(), r * turn.sin());
+        // Turned by 45 degrees about (1, 1, 0).
+        let (c, s) = (0.5f64.sqrt(), 0.5);
+        let along = (x + y) * 0.5 * (1.0 - c);
+        [
+            c * x + along + s * z,
+            c * y + along - s * z,
+            c * z + s * (y - x),
+        ]
+        .map(|v| v as f32)
+    };
+    let mut text = String::from("solid frustum\n");
+    let mut facet = |corners: [[f32; 3]; 3]| {
+        text += "facet normal 0 0 0\nouter loop\n";
+        for [x, y, z] in corners {
+            text += &format!("vertex {x} {y} {z}\n");
+        }
+        text += "endloop\nendfacet\n";
+    };
+    for k in 0..24 {
+        let (a, b) = (at(5.0, k, 0.0), at(5.0, k + 1, 0.0));
+        let (c, d) = (at(3.0, k + 1, 12.0), at(3.0, k, 12.0));
+        facet([at(0.0, 0, 0.0), b, a]);
+        facet([a, b, c]);
+        facet([a, c, d]);
+        facet([at(0.0, 0, 12.0), d, c]);
+    }
+    text + "endsolid frustum\n"
 }
 
 // Value: protects=the volume of an import whose bodies overlap is what they hold together, whether
