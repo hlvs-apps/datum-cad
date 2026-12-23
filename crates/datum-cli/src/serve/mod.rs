@@ -53,9 +53,12 @@ pub use host::host_configure;
 /// What a name in a layout means, for every other place that takes such names.
 pub(crate) use layout::{assembly_in, select, Id, IdKind};
 pub use log::log_to_file;
+#[cfg_attr(not(feature = "occt"), allow(unused_imports))]
+pub(crate) use query::SEARCH_TIMES;
 pub use sources::Sources;
 
-/// How long a display build (or one exact query) may take before it is killed.
+/// How long a display build (or one exact query) may take before it is killed. The search for the
+/// mounting order may take [`SEARCH_TIMES`] as long.
 pub const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// What a session needs to start.

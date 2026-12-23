@@ -365,8 +365,12 @@ async fn without_an_order_the_agent_hears_why() {
     for (result, needed) in [
         (Err(QueryError::SourceChanged), "Call show, then layout"),
         (
-            Err(QueryError::TimeLimit { seconds: 300.0 }),
-            "--build-timeout",
+            Err(QueryError::TimeLimit { seconds: 1800.0 }),
+            "it took longer than 1800 s",
+        ),
+        (
+            Err(QueryError::TimeLimit { seconds: 1800.0 }),
+            "larger --build-timeout (the search may take 6 times that)",
         ),
         (
             Err(QueryError::Kernel {

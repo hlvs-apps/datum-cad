@@ -272,8 +272,8 @@ what is left out, and `first = 9` gets the next.
 `layout(explode = 0.6)` pulls the parts of an assembly apart, each along the way it goes in; with
 `explode_by = "groups"` the groups the source makes come apart first and then open.
 `layout(step = 3)` shows step 3 of the mounting and tells you its text and how many there are. The
-first `step` after a build waits for the search for the mounting order, which can take minutes. A
-client that gives up waiting does not stop it: call `layout` again later. `show` never searches, and `explode` does not wait: it starts along the connectors and takes over
+first `step` after a build waits for the search for the mounting order, which takes minutes for a big assembly and is stopped
+after six times the `--build-timeout` (30 minutes without the option). A client that gives up waiting does not stop it: call `layout` again later. `show` never searches, and `explode` does not wait: it starts along the connectors and takes over
 the proven ways when they are known. When there is no order the answer names the stuck parts, and
 only `explode` works. A message from such a view says so: which step and its text, or how far
 exploded and whether the ways are proven. Its positions are those of the assembled design, not
@@ -333,7 +333,7 @@ arrive, and from then on every message comes in full by itself.
 | "message 3 has not been read yet" | `reply` before `inbox`. Read it first; it is still in the queue. |
 | `CRASHED` | A bug in datum or the kernel, not in your source. The answer and the log have the last lines it wrote. Run `datum build <PATH>`: if that fails too, undo or simplify the last change. |
 | `TIMED OUT` | The build took longer than 300 s. Show one part with `open(design, function)`, or register the server with `--build-timeout 900`. |
-| "the search for the mounting order was stopped" | It has the same limit as a build: a larger `--build-timeout`. `layout(explode = …)` works without it. |
+| "the search for the mounting order was stopped" | It may take six times as long as a build, 1800 s without the option: a larger `--build-timeout`. `layout(explode = …)` works without it. |
 | The user wrote, the agent got nothing | The page says "Agent is not listening": the message waits, tell the agent to call `inbox`. `claude mcp list` must say `Connected`. For push, the session must have been started with the flag above. |
 | "This page is out of date" | The page is from another version of datum than the server. Reload it. |
 | "Connection lost", "datum does not answer" | The agent's session has ended and the server with it. `open` in a new session gives a new link. |

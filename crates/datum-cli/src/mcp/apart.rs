@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::args::{ExplodeBy, LayoutArgs};
 use super::names::{self, node_id};
 use super::text::num;
-use crate::serve::{assembly_in, select, ApartRequest, SessionHandle};
+use crate::serve::{assembly_in, select, ApartRequest, SessionHandle, SEARCH_TIMES};
 
 impl LayoutArgs {
     /// What it asks for, or what is wrong with that whatever design is open.
@@ -200,7 +200,8 @@ fn unknown(e: QueryError, generation: u64) -> String {
         }
         QueryError::TimeLimit { .. } => format!(
             "the search for the mounting order was stopped: {e}. `explode` works without it; for \
-             the steps ask the user to start this server with a larger --build-timeout"
+             the steps ask the user to start this server with a larger --build-timeout (the \
+             search may take {SEARCH_TIMES} times that)"
         ),
         e => format!("the mounting order is not known: {e}"),
     };

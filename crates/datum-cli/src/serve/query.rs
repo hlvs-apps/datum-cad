@@ -27,6 +27,10 @@ pub(super) struct Question {
     pub reply: Asker,
 }
 
+/// The search for the mounting order may take so many times as long as a build. It keeps nobody
+/// waiting who does not want its answer, and one that is stopped has to begin again from nothing.
+pub(crate) const SEARCH_TIMES: u32 = 6;
+
 /// What the child of a desk does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Work {
@@ -64,6 +68,14 @@ impl Work {
         match self {
             Work::Measure => dir.query_log(),
             Work::Mounting => dir.mounting_log(),
+        }
+    }
+
+    /// How long an answer may take where a build may take `build`.
+    pub fn limit(self, build: Duration) -> Duration {
+        match self {
+            Work::Measure => build,
+            Work::Mounting => build.saturating_mul(SEARCH_TIMES),
         }
     }
 

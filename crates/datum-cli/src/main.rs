@@ -865,7 +865,8 @@ enum Command {
         #[arg(long, value_name = "ADDR:PORT", default_value = "127.0.0.1:0")]
         bind: std::net::SocketAddr,
 
-        /// Stop a build for the viewer after this many seconds.
+        /// Stop a build for the viewer after this many seconds, and the search for a mounting
+        /// order, which runs beside everything else, after six times as many.
         #[arg(long, value_name = "SECONDS", default_value_t = serve::DEFAULT_BUILD_TIMEOUT.as_secs(),
               value_parser = clap::value_parser!(u64).range(1..))]
         build_timeout: u64,

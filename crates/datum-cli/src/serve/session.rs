@@ -854,7 +854,7 @@ impl Session {
                     exe: self.cfg.datum_exe.clone(),
                     generation: shows.generation,
                     dir: shows.dir.clone(),
-                    timeout: self.cfg.build_timeout,
+                    timeout: work.limit(self.cfg.build_timeout),
                 },
             )
         });
