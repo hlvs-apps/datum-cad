@@ -652,6 +652,43 @@ fn a_face_across_the_seam_of_a_closed_surface_is_crossed_where_it_is() {
 }
 
 #[test]
+fn a_turned_or_drawn_closed_outline_is_crossed_on_every_arc() {
+    // Value: protects=every face made from an arc of a closed curve shows its crossings, whichever
+    // turn of the curve its parameters lie in; fails_when=a crossing found in one turn of a closed
+    // surface is looked for on the face in that turn only (a face drawn from the arc across the
+    // curve's start then shows none, without a word); why_new=a regression of the third fix of issue
+    // #53, found by casting rays through known points of some 30000 faces; seam=none;
+    // no_claim=rays through the edges between the arcs
+    let mut b = OcctBackend::new();
+    let outline = "spline_profile([(6mm, 0mm), (4mm, 4mm), (0mm, 5mm), (-5mm, 3mm), (-6mm, -1mm), (-1mm, -5mm), (4mm, -4mm)])";
+    let ring = part(&mut b, &format!("return revolve({outline}, 120deg, 20mm);"));
+    let bar = part(
+        &mut b,
+        &format!("return extrude({outline}, 30mm, datum_z());"),
+    );
+    // Where the outline is cut at one height, seen from the bar; the ring has it 20 mm further out.
+    let mut cuts = 0;
+    for step in 0..=36 {
+        let up = -4.6 + 0.25 * f64::from(step) + 0.013;
+        let cut = b
+            .ray_hits(bar, &[[-20.0, up, 15.0, 1.0, 0.0, 0.0]])
+            .unwrap()[0]
+            .clone();
+        assert_eq!(cut.len() % 2, 0, "the bar at {up}: {cut:?}");
+        cuts += cut.len();
+        for degrees in [3.0_f64, 47.0, 88.0, 117.0] {
+            let (s, c) = degrees.to_radians().sin_cos();
+            let got = &b.ray_hits(ring, &[[0.0, 0.0, up, c, s, 0.0]]).unwrap()[0];
+            assert!(
+                same(got, &cut, 1e-6),
+                "at {up}, {degrees} deg: {got:?}, really {cut:?}"
+            );
+        }
+    }
+    assert!(cuts >= 70, "{cuts} crossings of the bar");
+}
+
+#[test]
 fn half_a_turned_body_with_an_offset_face_answers_every_ray() {
     // Value: protects=a body with an offset face over a surface that closes on itself, the face
     // starting at the seam, answers every ray; fails_when=the face's range, a little widened, is

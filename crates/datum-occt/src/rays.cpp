@@ -311,6 +311,7 @@ class SplineFace {
   Handle(Geom_Surface) exact_;         // what a crossing is settled on: `surface_` or its splines
   Written written_ = Written::Same;
   double u0_ = 0.0, u1_ = 0.0, v0_ = 0.0, v1_ = 0.0;  // where `exact_` ends
+  double face_u0_ = 0.0, face_u1_ = 0.0, face_v0_ = 0.0, face_v1_ = 0.0;  // where the face does
   double off_ = TOUCH;  // how far the polynomials may be from the surface
   std::vector<std::array<double, 4>> poles_;
   std::vector<Patch> patches_;
@@ -327,6 +328,7 @@ class SplineFace {
 
   void read_surface() {
     surface_ = whole(BRep_Tool::Surface(face_));
+    BRepTools::UVBounds(face_, face_u0_, face_u1_, face_v0_, face_v1_);
     if (auto splines = Handle(Geom_BSplineSurface)::DownCast(surface_)) {
       return take(covered(splines));
     }
@@ -886,20 +888,53 @@ class SplineFace {
     return far;
   }
 
+  // Where `at` lies on the face. On a surface that closes on itself a point has a parameter in every
+  // turn. The face is drawn in one of them, or across two, and need not say itself that its surface
+  // closes (one with a trim in it does not), so every turn within the face's bounds is asked.
+  TopAbs_State side_of(BRepTopAdaptor_FClass2d& face, const gp_Pnt2d& at) const {
+    double su0, su1, sv0, sv1;
+    surface_->Bounds(su0, su1, sv0, sv1);
+    const auto places = [](double from, double to, double least, double most, bool periodic,
+                           double here) {
+      std::vector<double> out{here};
+      if (periodic) {
+        const double turn = most - least, more = 0.01 * (to - from);
+        out.clear();
+        for (double k = std::ceil((from - more - here) / turn); here + k * turn <= to + more; ++k) {
+          out.push_back(here + k * turn);
+        }
+      }
+      return out;
+    };
+    TopAbs_State best = TopAbs_OUT;
+    for (const double u :
+         places(face_u0_, face_u1_, su0, su1, surface_->IsUPeriodic(), at.X())) {
+      for (const double v :
+           places(face_v0_, face_v1_, sv0, sv1, surface_->IsVPeriodic(), at.Y())) {
+        const TopAbs_State side = face.Perform(gp_Pnt2d(u, v), Standard_False);
+        if (side == TopAbs_IN) {
+          return side;
+        }
+        best = side == TopAbs_ON ? side : best;
+      }
+    }
+    return best;
+  }
+
   // Whether the point `p` at (u, v) of `exact_` lies on the face, its edges included.
   bool on_face(const gp_Pnt& p, double u, double v) {
     const gp_Pnt2d at = in_face_parameters(p, u, v);
     if (!tight_side_) {
       tight_side_ = std::make_unique<BRepTopAdaptor_FClass2d>(face_, tight_);
     }
-    TopAbs_State side = tight_side_->Perform(at);
+    TopAbs_State side = side_of(*tight_side_, at);
     if (side != TopAbs_OUT || loose_ <= tight_) {
       return side == TopAbs_IN || side == TopAbs_ON;
     }
     if (!loose_side_) {
       loose_side_ = std::make_unique<BRepTopAdaptor_FClass2d>(face_, loose_);
     }
-    side = loose_side_->Perform(at);
+    side = side_of(*loose_side_, at);
     if (side != TopAbs_ON) {
       return side == TopAbs_IN;
     }
