@@ -341,7 +341,7 @@ impl ConfigureError {
 /// `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`,
 /// `Stiffness`, `Density`, `RotationalStiffness`). Anything else (geometry, lists, tuples, structs) is not
 /// a single number the wrapper can pin.
-fn tunable_dim(ty: &TypeExpr) -> Option<Dimension> {
+pub(crate) fn tunable_dim(ty: &TypeExpr) -> Option<Dimension> {
     match ty {
         TypeExpr::Named { name, .. } => Dimension::from_type_name(name),
         _ => None,
@@ -428,7 +428,7 @@ fn format_expr(expr: &Expr) -> String {
 }
 
 /// Find a top-level function declaration by name.
-fn find_fn<'a>(program: &'a Program, name: &str) -> Option<&'a FnDecl> {
+pub(crate) fn find_fn<'a>(program: &'a Program, name: &str) -> Option<&'a FnDecl> {
     program.iter().find_map(|item| match item {
         Item::Fn(f) if f.name.node == name => Some(f),
         _ => None,
@@ -453,6 +453,11 @@ pub fn default_emit_target(program: &Program) -> Option<String> {
 /// the way (the emitted value is then a part of the call's result, not the result itself).
 /// `None` when `stmts[at]` is no `emit`, or the value is anything else (a computed one).
 pub fn emit_source_call(stmts: &[Stmt], at: usize) -> Option<(&Expr, bool)> {
+    emit_source(stmts, at).map(|(call, _, field)| (call, field))
+}
+
+/// [`emit_source_call`], with the statement the call is written in (between the two).
+pub(crate) fn emit_source(stmts: &[Stmt], at: usize) -> Option<(&Expr, usize, bool)> {
     let Some(Stmt::Emit { value, .. }) = stmts.get(at) else {
         return None;
     };
@@ -461,34 +466,32 @@ pub fn emit_source_call(stmts: &[Stmt], at: usize) -> Option<(&Expr, bool)> {
     // bounded by the expression depth plus the statement count.
     loop {
         match expr {
-            Expr::Call { .. } => return Some((expr, field)),
+            Expr::Call { .. } => return Some((expr, before, field)),
             Expr::Field { base, .. } => {
                 field = true;
                 expr = base;
             }
-            Expr::Ident { name, .. } => {
-                let (i, value) =
-                    stmts[..before]
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find_map(|(i, s)| match s {
-                            Stmt::Let { name: n, value, .. } if n.node == *name => {
-                                Some((i, Some(value)))
-                            }
-                            Stmt::LetTuple { names, .. }
-                                if names.iter().any(|n| n.node == *name) =>
-                            {
-                                Some((i, None))
-                            }
-                            _ => None,
-                        })?;
-                expr = value?;
-                before = i;
-            }
+            Expr::Ident { name, .. } => (expr, before) = last_let(stmts, before, name)?,
             _ => return None,
         }
     }
+}
+
+/// What `name` is bound to for the statement `stmts[before]`: the value of the LAST earlier
+/// `let` of it in the same block, and which statement that is. `None`: nothing there binds
+/// it, or a `let (…) = …` does.
+pub(crate) fn last_let<'p>(
+    stmts: &'p [Stmt],
+    before: usize,
+    name: &str,
+) -> Option<(&'p Expr, usize)> {
+    let mut earlier = stmts.get(..before)?.iter().enumerate().rev();
+    let (value, at) = earlier.find_map(|(i, s)| match s {
+        Stmt::Let { name: n, value, .. } if n.node == name => Some((Some(value), i)),
+        Stmt::LetTuple { names, .. } if names.iter().any(|n| n.node == name) => Some((None, i)),
+        _ => None,
+    })?;
+    Some((value?, at))
 }
 
 /// Resolve the function to configure against a LOADED module (its flattened
@@ -598,39 +601,14 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
             structs.push(sp);
             continue;
         };
-        let default_expr = effective_default(program, p);
-        let (derived, default, formula) = match default_expr {
-            // No default expression at all: a REQUIRED parameter.
-            None => (false, None, None),
-            Some(expr) if is_constant(expr) => {
-                // A constant default (the free-driver common case: a literal, or a
-                // name-free constant expression for a dimension with no literal).
-                let lit = const_eval_default(expr, &resolved);
-                if let Some(q) = lit {
-                    resolved.insert(p.name.node.clone(), q);
-                }
-                (false, lit, None)
-            }
-            Some(expr) => {
-                // A computed (derived) default: const-eval it against the earlier
-                // resolved params; keep a pretty formula for the tooltip either way.
-                let val = const_eval_default(expr, &resolved);
-                if let Some(q) = val {
-                    resolved.insert(p.name.node.clone(), q);
-                }
-                (true, val, Some(format_expr(expr)))
-            }
-        };
-        rows.push(ArgRow {
-            name: p.name.node.clone(),
+        let value = effective_default(program, p);
+        rows.push(number_row(
+            p.name.node.clone(),
+            p,
             dim,
-            default,
-            derived,
-            formula,
-            description: p.doc.clone(),
-            group: None,
-            declared_at: Some(p.span),
-        });
+            value,
+            &mut resolved,
+        ));
     }
 
     let ret = match &f.ret {
@@ -651,12 +629,21 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
 
 /// Whether a type annotation names a user struct.
 fn is_struct_type(program: &Program, ty: &TypeExpr) -> bool {
-    match ty {
-        TypeExpr::Named { name, .. } => program
-            .iter()
-            .any(|i| matches!(i, Item::Struct(s) if &s.name.node == name)),
-        _ => false,
-    }
+    find_struct(program, ty).is_some()
+}
+
+/// The user struct a type annotation names.
+pub(crate) fn find_struct<'p>(
+    program: &'p Program,
+    ty: &TypeExpr,
+) -> Option<&'p crate::ast::StructDecl> {
+    let TypeExpr::Named { name, .. } = ty else {
+        return None;
+    };
+    program.iter().find_map(|i| match i {
+        Item::Struct(s) if &s.name.node == name => Some(s),
+        _ => None,
+    })
 }
 
 /// The rows of a flattened struct parameter: one per constructor parameter
@@ -666,18 +653,6 @@ fn is_struct_type(program: &Program, ty: &TypeExpr) -> bool {
 fn struct_rows(program: &Program, sp: &StructParam, group: Option<&str>) -> Vec<ArgRow> {
     let Some(ctor) = find_fn(program, &sp.ctor) else {
         return Vec::new();
-    };
-    // The struct the constructor returns: its fields' descriptions describe the
-    // constructor parameters of the same name.
-    let fields: Vec<&crate::ast::StructField> = match &ctor.ret {
-        Some(TypeExpr::Named { name, .. }) => program
-            .iter()
-            .find_map(|i| match i {
-                Item::Struct(s) if &s.name.node == name => Some(s.fields.iter().collect()),
-                _ => None,
-            })
-            .unwrap_or_default(),
-        _ => Vec::new(),
     };
     let mut resolved: BTreeMap<String, Quantity> = BTreeMap::new();
     let mut rows = Vec::new();
@@ -691,38 +666,50 @@ fn struct_rows(program: &Program, sp: &StructParam, group: Option<&str>) -> Vec<
             .iter()
             .find(|(n, _)| n == &q.name.node)
             .map(|(_, e)| e);
-        let (derived, default, formula) = match given.or(q.default.as_ref()) {
-            None => (false, None, None),
-            Some(expr) if is_constant(expr) => {
-                let v = const_eval_default(expr, &resolved);
-                (false, v, None)
-            }
-            Some(expr) => {
-                let v = const_eval_default(expr, &resolved);
-                (true, v, Some(format_expr(expr)))
-            }
-        };
-        if let Some(v) = default {
-            resolved.insert(q.name.node.clone(), v);
-        }
-        let description = q.doc.clone().or_else(|| {
-            fields
-                .iter()
-                .find(|f| f.name.node == q.name.node)
-                .and_then(|f| f.doc.clone())
-        });
-        rows.push(ArgRow {
-            name,
-            dim,
-            default,
-            derived,
-            formula,
-            description,
-            group: group.map(str::to_string),
-            declared_at: Some(q.span),
-        });
+        let mut row = number_row(name, q, dim, given.or(q.default.as_ref()), &mut resolved);
+        row.description = row.description.or_else(|| field_doc(program, ctor, q));
+        row.group = group.map(str::to_string);
+        rows.push(row);
     }
     rows
+}
+
+/// The row `name` of the number parameter `p`, set by `value`: a constant, or a formula over
+/// the parameters before it, whose values are `resolved`. Its own value joins them.
+pub(crate) fn number_row(
+    name: String,
+    p: &crate::ast::FnParam,
+    dim: Dimension,
+    value: Option<&Expr>,
+    resolved: &mut BTreeMap<String, Quantity>,
+) -> ArgRow {
+    let default = value.and_then(|e| const_eval_default(e, resolved));
+    if let Some(q) = default {
+        resolved.insert(p.name.node.clone(), q);
+    }
+    let formula = value.filter(|e| !is_constant(e)).map(format_expr);
+    ArgRow {
+        name,
+        dim,
+        default,
+        derived: formula.is_some(),
+        formula,
+        description: p.doc.clone(),
+        group: None,
+        declared_at: Some(p.span),
+    }
+}
+
+/// The description of the field a constructor's parameter fills: the one of the same name in
+/// the struct it returns.
+pub(crate) fn field_doc(
+    program: &Program,
+    ctor: &FnDecl,
+    p: &crate::ast::FnParam,
+) -> Option<String> {
+    let fields = &find_struct(program, ctor.ret.as_ref()?)?.fields;
+    let field = fields.iter().find(|f| f.name.node == p.name.node)?;
+    field.doc.clone()
 }
 
 /// Render the Go-style private-sibling wrapper `.datum` text for `model`, pinning
