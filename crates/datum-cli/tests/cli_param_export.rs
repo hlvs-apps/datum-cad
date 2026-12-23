@@ -404,6 +404,27 @@ fn set_pins_a_parameter() {
 // 60 mm) or loses `main`'s `process … { … }`; why_new=that was a silent wrong output;
 // seam=the binary; no_claim=Fusion runs the script (the acceptance)
 #[test]
+fn a_text_argument_is_no_parameter_of_the_export() {
+    let dir = tmp("text");
+    let src = write(
+        &dir,
+        "post.datum",
+        "fn post(w: Length = 5mm, name: Text = label(\"w\", w)) -> Solid { return box(w, w, 9mm); }\n\
+         fn main() { process fdm; emit post(name: \"B\"); }\n",
+    );
+    let (code, _, stderr) = export(&src, &dir.join("out"), &["--set", "w=6mm"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!files(&dir.join("out")).is_empty());
+    let (code, _, stderr) = export(&src, &dir.join("refused"), &["--set", "name=C"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("[E0477] `name` of `post` is a Text"),
+        "{stderr}"
+    );
+    assert!(files(&dir.join("refused")).is_empty());
+}
+
+#[test]
 fn the_emitted_call_is_exported_as_datum_builds_it() {
     let dir = tmp("emitted");
     let src = write(

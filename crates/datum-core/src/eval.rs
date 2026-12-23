@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 
 use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, ForIter, Item, Program, Stmt, UnOp};
 use crate::build_chain::{Chain, Step};
+use crate::configure::is_text;
 use crate::context::module_of;
 use crate::diag::Diagnostic;
 use crate::geom_stub;
@@ -52,6 +53,7 @@ use crate::units::Quantity;
 
 mod outline;
 mod segments;
+mod text;
 
 /// The default step budget for evaluation.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
@@ -615,6 +617,7 @@ pub(crate) fn evaluate_entry_point(
     while let Some(v) = stack.pop() {
         match v {
             Value::Number(q, sym) => returned.push((*q, *sym)),
+            Value::Text(t) => returned.extend_from_slice(t.numbers()),
             Value::List(xs) | Value::Tuple(xs) => stack.extend(xs.iter().rev()),
             Value::Signature(_, fields) => stack.extend(fields.values().rev()),
             _ => {}
@@ -1073,6 +1076,8 @@ enum Value {
     /// A fixed-arity heterogeneous tuple (multi-value return / destructuring).
     /// Eval-time only; NEVER reaches the IR.
     Tuple(Vec<Value>),
+    /// A text and the numbers printed in it.
+    Text(text::Text),
     /// The unit value.
     Unit,
 }
@@ -1115,6 +1120,7 @@ impl Value {
             Value::Turning(..) => "turning",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
+            Value::Text(_) => "text",
             Value::Unit => "()",
         }
     }
@@ -1276,6 +1282,8 @@ struct Evaluator<'a> {
     /// The (printer, piece, size) triples already warned about as not calibrated (`W0711`,
     /// once each).
     uncalibrated_warned: std::collections::BTreeSet<(Option<usize>, u8, u64, u64)>,
+    /// The `label` arguments that got a W0542, once each, even inside a loop.
+    label_warned: std::collections::BTreeSet<Span>,
     /// Emit W0486 once per polygon call site, even inside a loop of loft sections.
     polygon_warned: std::collections::BTreeSet<Span>,
     /// The frames of every path a path query (`path_length`, `on_path`, …) read, built once
@@ -1393,6 +1401,7 @@ impl<'a> Evaluator<'a> {
             thread_uses: Vec::new(),
             thread_rerun: None,
             uncalibrated_warned: std::collections::BTreeSet::new(),
+            label_warned: std::collections::BTreeSet::new(),
             polygon_warned: std::collections::BTreeSet::new(),
             rails: BTreeMap::new(),
             racks: Vec::new(),
@@ -1637,7 +1646,8 @@ impl<'a> Evaluator<'a> {
         for name in unmatched {
             self.fatal(
                 format!(
-                    "argument override `{}` does not name any argument of `main`'s emitted calls",
+                    "argument override `{}` does not name any argument of `main`'s emitted \
+                         calls that takes a number",
                     name
                 ),
                 Span::new(0, 0),
@@ -1674,8 +1684,8 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Charge the COPY of `v` before it is made: one unit of fuel per list/tuple cell
-    /// it materializes ([`value_cells`]; a scalar or handle copies for free). W3a
-    /// review: an uncharged copy on every read let `[xs for x in xs]` hold n² values
+    /// and character it materializes ([`value_cells`]; a scalar or handle copies for free).
+    /// W3a review: an uncharged copy on every read let `[xs for x in xs]` hold n² values
     /// at < 5 % of the budget. With every cell paid for — built by a literal or a
     /// comprehension (one step per element) or copied here — the live list memory of
     /// an evaluation is bounded by its fuel, and a runaway is E0300 at `span`, never
@@ -3876,10 +3886,10 @@ impl<'a> Evaluator<'a> {
 
     /// `part.name = "…";` (LANGUAGE.md §7.5): record the NAME of the part bound to `name`
     /// — or of every part of a bound LIST of parts — in [`Design::part_names`], keyed by
-    /// its geometry (like `.material`). The value is a string literal (the parser admits
-    /// one only here); it must be a plain name (`E0201`). A shape named twice differently
-    /// is `E0202`. The project's convention, the uniqueness over the design's distinct
-    /// parts and the registry are checked after evaluation ([`crate::naming`]).
+    /// its geometry (like `.material`). The value is a string literal; it must be a plain
+    /// name (`E0201`). A shape named twice differently is `E0202`. The project's convention,
+    /// the uniqueness over the design's distinct parts and the registry are checked after
+    /// evaluation ([`crate::naming`]).
     fn eval_name_stmt(
         &mut self,
         target: &Expr,
@@ -3897,7 +3907,9 @@ impl<'a> Evaluator<'a> {
                 None => "this is no part field".to_string(),
             };
             self.fatal(
-                format!("a string literal is only a part's name (`part.name = \"…\";`): {what}"),
+                format!(
+                    "a string is assigned only to a part's name (`part.name = \"…\";`): {what}"
+                ),
                 name.span,
                 "E0200",
             );
@@ -4092,6 +4104,7 @@ impl<'a> Evaluator<'a> {
         let result = match expr {
             Expr::Number { value, unit, span } => self.eval_number(*value, unit, *span),
             Expr::Int { value, .. } => Ok(Value::konst(Quantity::count(*value as f64))),
+            Expr::Str { value, span } => self.eval_str(value, *span),
             Expr::Ident { name, span } => self.eval_ident(name, *span, scope),
             Expr::Path {
                 module, name, span, ..
@@ -5082,6 +5095,7 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             "attach" => (Some(self.eval_attach(args, span, scope)), untracked),
+            "label" => (Some(self.eval_label(args, span, scope)), untracked),
             "ride" => (Some(self.eval_ride(args, span, scope)), untracked),
             "tensioner" => (Some(self.eval_tensioner(args, span, scope)), untracked),
             "wheel" => (Some(self.eval_wheel(args, span, scope)), untracked),
@@ -5353,6 +5367,10 @@ impl<'a> Evaluator<'a> {
         self.module = module_of(&f.name.node);
         let mut scope = Scope::new();
         for p in &f.params {
+            if is_text(&p.ty) {
+                self.bind_text_default(f, p, &mut scope).ok()?;
+                continue;
+            }
             if dimension_of_type(&p.ty).is_none() {
                 // A struct argument / module context, flattened through its constructor
                 // (its pinned fields `c.tb`, the rest the constructor's defaults).
@@ -5429,6 +5447,10 @@ impl<'a> Evaluator<'a> {
         let mut scope = Scope::new();
         for p in &f.params {
             let name = p.name.node.as_str();
+            if is_text(&p.ty) {
+                self.bind_text_default(f, p, &mut scope).ok()?;
+                continue;
+            }
             if dimension_of_type(&p.ty).is_none() {
                 // A struct argument / module context, flattened (`c.tb`): every pinned
                 // field free, every other one its constructor's formula.
@@ -7303,7 +7325,8 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
             }
-            if apply_overrides {
+            // An override is a number, a Text argument takes none (E0360 names it).
+            if apply_overrides && !is_text(&p.ty) {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
                     let reference =
                         self.param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
@@ -7536,6 +7559,10 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             };
+            if is_text(&q.ty) {
+                ctor_scope.bind(qn.to_string(), v);
+                continue;
+            }
             let Value::Number(qv, sym) = v else {
                 self.fatal(
                     format!("`{key}` is a {}, not a number", v.kind_name()),
@@ -7654,6 +7681,18 @@ impl<'a> Evaluator<'a> {
         for (i, p) in f.params.iter().enumerate() {
             let name = p.name.node.as_str();
             let bound = slot.get(i).copied().flatten();
+            // A text is no parameter of the export: it keeps the value of this call.
+            if is_text(&p.ty) {
+                match bound {
+                    Some(expr) => {
+                        let v = self.eval_expr(expr, scope)?;
+                        callee_scope.bind(name.to_string(), v);
+                    }
+                    None => self
+                        .in_callee(f, &call, |me| me.bind_text_default(f, p, &mut callee_scope))?,
+                }
+                continue;
+            }
             // A struct argument / module context: flattened through its constructor,
             // one parameter per field (`c.tb`).
             if dimension_of_type(&p.ty).is_none() {
@@ -15306,8 +15345,8 @@ fn arg_nums(argv: &[(Value, Span)], args: &[usize]) -> Vec<Option<(Quantity, Sym
 }
 
 /// The list/tuple CELLS a copy of `v` materializes: one per element, at every
-/// nesting level, through struct fields too (a scalar, shape or other handle is 0 — it
-/// copies in O(1)).
+/// nesting level, through struct fields too, and one per character of a text (a scalar,
+/// shape or other handle is 0 — it copies in O(1)).
 /// Iterative, and it visits only nested containers, so it is O(cells) with no
 /// recursion.
 fn value_cells(v: &Value) -> u64 {
@@ -15317,22 +15356,27 @@ fn value_cells(v: &Value) -> u64 {
         match v {
             Value::List(xs) | Value::Tuple(xs) => {
                 cells = cells.saturating_add(xs.len() as u64);
-                stack.extend(xs.iter().filter(|x| {
-                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
-                }));
+                stack.extend(xs.iter().filter(|x| holds_cells(x)));
             }
+            Value::Text(t) => cells = cells.saturating_add(t.chars()),
             // A struct value's fields are copied with it (W7 B6): its own fields are a
             // fixed, source-declared handful (O(1), like a scalar), but the lists they
             // hold are paid for cell by cell.
             Value::Signature(_, fields) => {
-                stack.extend(fields.values().filter(|x| {
-                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
-                }));
+                stack.extend(fields.values().filter(|x| holds_cells(x)));
             }
             _ => {}
         }
     }
     cells
+}
+
+/// Whether [`value_cells`] of `v` may be more than 0.
+fn holds_cells(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::List(_) | Value::Tuple(_) | Value::Signature(..) | Value::Text(_)
+    )
 }
 
 /// The sorted-unique top-level argument names a provenance reads.

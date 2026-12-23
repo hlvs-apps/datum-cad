@@ -82,7 +82,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::Program;
 use crate::configure::{ArgModel, ConfigureTarget};
 use crate::diag::{Diagnostic, SourceFile};
-use crate::ir::{Design, ShapeId};
+use crate::ir::{Design, ProfileId, ShapeId};
 use crate::pipeline::CompileInput;
 use crate::span::Span;
 use crate::units::{Dimension, Quantity};
@@ -311,6 +311,19 @@ pub struct Binding {
     pub span: Span,
 }
 
+/// What one text profile was made from ([`ParamRecord::texts`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextNumbers {
+    pub profile: ProfileId,
+    /// The numbers printed in the text and the sizes of its letters, each with its tracking. No
+    /// expression drives a letter, so a parameter any of them reads changes the profile without the
+    /// export following it. An `Untracked` one may depend on any parameter: its value here moves with
+    /// it exactly, the printed text only from one rounding step to the next.
+    pub numbers: Vec<(Quantity, Sym<ExprId>)>,
+    /// The builtin call that made the profile.
+    pub span: Span,
+}
+
 /// How the bindings of a record cover the IR's slots ([`coverage`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Coverage {
@@ -374,6 +387,8 @@ pub struct ParamRecord {
     /// Every IR number's tracking, in the order the builtins stored them: exactly one
     /// per slot of [`slots::ir_numbers`] ([`coverage`]).
     pub bindings: Vec<Binding>,
+    /// What each text profile was made from, in the order they were made.
+    pub texts: Vec<TextNumbers>,
     /// Values made untracked because their expression did not reproduce the
     /// evaluator's number bit for bit — the safety net of the correctness bar. Always
     /// 0 unless the tracker has a bug.
@@ -394,6 +409,15 @@ impl ParamRecord {
     /// The parameter `name`, if the function has one.
     pub fn param(&self, name: &str) -> Option<&ParamDecl> {
         self.params.iter().find(|p| p.name == name)
+    }
+
+    /// The free parameters the tracked numbers of `text` read, sorted.
+    pub fn text_reads(&self, text: &TextNumbers) -> BTreeSet<String> {
+        text.numbers
+            .iter()
+            .filter_map(|(_, sym)| sym.tracked())
+            .flat_map(|id| self.arena.reads(id))
+            .collect()
     }
 
     /// The bindings by slot (the first, should a slot be bound twice).
@@ -433,6 +457,7 @@ pub(crate) struct ParamState {
     /// Each bound slot's FIRST tracking (what a later builtin reads back, e.g. a located
     /// interface's frame from its locator's `move` numbers).
     syms: BTreeMap<Slot, Sym<ExprId>>,
+    texts: Vec<TextNumbers>,
     dropped: u64,
 }
 
@@ -447,6 +472,7 @@ impl ParamState {
             bindings: Vec::new(),
             bound: BTreeSet::new(),
             syms: BTreeMap::new(),
+            texts: Vec::new(),
             dropped: 0,
         }
     }
@@ -456,6 +482,20 @@ impl ParamState {
         self.bound.insert(slot.clone());
         self.syms.entry(slot.clone()).or_insert(sym);
         self.bindings.push(Binding { slot, sym, span });
+    }
+
+    /// Record what the text profile `profile` was made from.
+    pub(crate) fn text(
+        &mut self,
+        profile: ProfileId,
+        numbers: Vec<(Quantity, Sym<ExprId>)>,
+        span: Span,
+    ) {
+        self.texts.push(TextNumbers {
+            profile,
+            numbers,
+            span,
+        });
     }
 
     /// The tracking `slot` was (first) bound with, if it is bound.
@@ -687,6 +727,7 @@ impl ParamState {
             params,
             guards: self.guards,
             bindings: self.bindings,
+            texts: self.texts,
             dropped: self.dropped,
         }
     }
@@ -983,11 +1024,7 @@ fn evaluate_resolved(
     let mut set = BTreeMap::new();
     for (name, q) in pinned {
         let Some(row) = model.rows.iter().find(|r| &r.name == name) else {
-            usage(
-                &mut out,
-                "E0477",
-                format!("`{name}` is not a parameter of `{}`", model.fn_name),
-            );
+            usage(&mut out, "E0477", model.not_settable(name));
             continue;
         };
         // A `Count` and a ratio are one scalar group (a bare-number default of a
@@ -1015,8 +1052,8 @@ fn evaluate_resolved(
                 &mut out,
                 "E0477",
                 format!(
-                    "`{name}` is not a parameter of `{}` (its parameters: {})",
-                    model.fn_name,
+                    "{} (its parameters: {})",
+                    model.not_settable(name),
                     model
                         .rows
                         .iter()
@@ -1030,6 +1067,9 @@ fn evaluate_resolved(
     let emitted = emitted_calls(&program, &resolved.symbol);
     // A required parameter of the emitted call is passed by the call itself.
     if emitted.is_none() {
+        if let Some(message) = model.missing_text() {
+            usage(&mut out, "E0478", message);
+        }
         for row in &model.rows {
             if row.is_required() && !pins.contains_key(&row.name) {
                 usage(

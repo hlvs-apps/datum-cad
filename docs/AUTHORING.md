@@ -160,7 +160,7 @@ fn main() {
   (or `.edge_all`) rounds the *whole* foreign body. Design the tray/socket from a
   `box`/`cylinder` you *can* tag, then boolean or connect the imported part to it.
 
-- The path is **only** a string in this item (never a value) and the placement is
+- The path is a string literal in this item (never a `Text` value) and the placement is
   **only** via connectors — both hard limits stay intact.
 - The asset must live **inside the project tree** (the E0389 sandbox forbids an
   absolute path / a `..` climb / a symlink out). Commit small fixtures under e.g.
@@ -1764,9 +1764,12 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No globals, no top-level `let` / parameters.** The only module-level value is a
   `context c: T = default;` (§2): read by the module's functions, set only by name
   where the module is entered from outside, never inside it (`E0123`).
-- **No general strings.** A string literal is legal only as an `import "path";` path and as
-  a part NAME, `part.name = "3-BS-A-2001_Kopf";` (LANGUAGE.md §7.5) — never a value you bind,
-  pass or compare (`E0200`).
+- **No taking a `Text` apart.** `"M6"` and `label("M", 6, " x ", 20mm)` are `Text` values you
+  bind, pass, return and keep in lists and structs (LANGUAGE.md §6.4). No `+`, no `==`
+  (`E0110`), no `t[0]`, no `len(t)` (`E0118`). In a string only `\"`, `\\`, `\n` and `\t` start
+  with a backslash (`E0541`).
+- **No computed part name or import path.** `part.name = "3-BS-A-2001_Kopf";` (LANGUAGE.md
+  §7.5) and `import "path";` take a string literal only (`E0200` / `E0002`).
 - **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable forms are
   `part.process = <process>;`, `part.material = <material>;`,
   `part.print_up = (x, y, z);` (the print orientation: the part-local direction that points

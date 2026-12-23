@@ -847,7 +847,7 @@ fn scan_expr(
     binds: &mut Vec<Spanned<String>>,
 ) {
     match e {
-        Expr::Number { .. } | Expr::Int { .. } | Expr::Path { .. } => {}
+        Expr::Number { .. } | Expr::Int { .. } | Expr::Str { .. } | Expr::Path { .. } => {}
         Expr::Ident { name, span } => {
             if mine.contains_key(name) {
                 note_read(fx, name, None, *span);

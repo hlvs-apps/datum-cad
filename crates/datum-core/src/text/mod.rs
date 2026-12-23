@@ -1,9 +1,11 @@
 //! Text on parts: the letters of a `text_profile` as exact filled areas.
 //!
-//! Both letter sources, the technical lettering and a font file of the project, give the same
-//! [`LetterShape`]s (lines, circular arcs, Bézier curves). Everything after them (the kernel's solid,
-//! the laser contours, the Fusion sketches) reads only a [`TextProfile`].
+//! `label.rs` prints numbers into a text. Both letter sources, the technical lettering and a font
+//! file of the project, give the same [`LetterShape`]s (lines, circular arcs, Bézier curves).
+//! Everything after them (the kernel's solid, the laser contours, the Fusion sketches) reads only a
+//! [`TextProfile`].
 
+pub(crate) mod label;
 mod lettering;
 mod outline;
 mod solid;
@@ -16,6 +18,9 @@ pub(crate) use solid::extrude;
 
 use crate::diag::Diagnostic;
 use crate::span::Span;
+
+/// The most characters a text has.
+pub const MAX_TEXT_CHARS: usize = 256;
 
 /// `E0545`: `what` needs one closed outline, a text has one or more per letter.
 pub fn needs_one_outline(what: &str, span: Span) -> Diagnostic {

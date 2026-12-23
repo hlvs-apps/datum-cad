@@ -39,12 +39,13 @@ Generating any of these is a compile error. They are called out here so you neve
   fixed tuple `(T, U, …)`.
 - **No user-defined types beyond `struct`.** No enums, type aliases, unions, traits, generics,
   or function types.
-- **No general string type.** A string literal is legal in exactly two places: an `import`
-  path (`import "lib/parts";`, also the asset path of `import_geometry` / `import_assembly`) and
-  the right-hand side of a part NAME, `part.name = "3-BS-A-2001_Kopf";`
-  ([§7.5](#75-part-names-the-project-file-and-the-name-registry)). A string is never a value: it
-  cannot be bound (`let s = "x";` is `E0002`), passed, returned or compared, and any other
-  assignment of one is `E0200`. There are no string escapes and no block comments (`/* */`).
+- **A `Text` is not taken apart.** `"M6"` is a value of type `Text`
+  ([§6.4](#64-texts-text)): bound, passed, returned, held in lists and structs, joined with
+  `label(…)`. There is no comparing (`==`), no `+`, no indexing and no `len` of one (`E0110`,
+  `E0118`). A part NAME (`part.name = "3-BS-A-2001_Kopf";`,
+  [§7.5](#75-part-names-the-project-file-and-the-name-registry)) and the path of an `import` stay
+  string literals, never a computed text (`E0200` / `E0002`).
+- **No block comments** (`/* */`).
 - **No boolean literals.** `true` / `false` are not keywords; they lex as identifiers and
   resolve to "unknown name" (`E0100`). Get a `Bool` from a comparison.
 - **Tuple arity is ≥ 2.** `(a)` is grouping (collapses to `a`), not a 1-tuple. `()` parses but
@@ -193,13 +194,24 @@ an integer Count).
 ### 1.5 String literals
 
 ```ebnf
-Str := "[^"\n]*"
+Str := '"' ( [^"\\\n] | '\"' | '\\' | '\n' | '\t' )* '"'
 ```
 
-Double-quoted, **no escapes**, may not contain `"` or a newline. Used **only** by
-`import "path";` (and the asset paths of `import_geometry` / `import_assembly`) and as the value
-of a part name, `part.name = "…";` ([§7.5](#75-part-names-the-project-file-and-the-name-registry)).
-There is no general string value in the language.
+Double-quoted, on one line. A backslash starts one of four **escapes**, the same in every string:
+
+| written | stands for |
+|---|---|
+| `\"` | `"` |
+| `\\` | `\` |
+| `\n` | a new line |
+| `\t` | a tab |
+
+Any other character after a backslash is `E0541`. So the two-inch mark is `"2\""`, and a string that
+ends in a backslash is `"a\\"`: in `"a\"` the quote is escaped and the string is not closed
+(`E0541`; one without its closing quote is `E0001`). A string is a `Text` value
+([§6.4](#64-texts-text)), a part name ([§7.5](#75-part-names-the-project-file-and-the-name-registry))
+or the path of an `import` / `import_geometry` / `import_assembly`. A path is written with `/`; a new
+line or a tab in it (`"lib\teil"`) is `E0541`, in a part name `E0201`.
 
 ### 1.6 Operators and punctuation (longest match)
 
@@ -244,6 +256,7 @@ type := Ident                              ; a named type
 | Density | `Density` | `Mass / Volume` (t/mm³; no literal suffix) |
 | RotationalStiffness | `RotationalStiffness` | `Torque / Angle` (N·mm/rad) |
 | *(derived)* | *(shown as its unit)* | other products or quotients such as `1 / Length` |
+| Text | `Text` | a string literal `"M6"`; `label(…)` ([§6.4](#64-texts-text)) |
 | Bool | `Bool` | a comparison result; arg to `require`/`ensure`/`obligation` |
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
@@ -275,7 +288,7 @@ type := Ident                              ; a named type
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
-`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
+`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Text`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
 `Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
@@ -687,9 +700,9 @@ see [§14](#14-cli-and-exit-codes) and `docs/targets/MODEL.md`.
 
 **As parameters (configure / export).** A struct-typed context — or an ordinary struct argument —
 whose default is a CONSTRUCTOR call (`cfg()`, `cfg(n: 4)`: a user function whose parameters are
-all numbers of a named dimension, called with constant arguments, in the function's own module or
-the entry module, `pub` when imported) flattens into one parameter per constructor parameter,
-named `<context>.<parameter>` — `c.tb`, `c.ll`. A field whose value is a constant (an argument of
+all numbers of a named dimension or texts, called with constant arguments, in the function's own
+module or the entry module, `pub` when imported) flattens into one parameter per number parameter of
+the constructor (a `Text` keeps its value, [§6.4](#64-texts-text)), named `<context>.<parameter>` — `c.tb`, `c.ll`. A field whose value is a constant (an argument of
 the default call, else the constructor's constant default) is FREE; one the constructor computes
 from its earlier parameters (`half: Length = tb / 2.0`) is DERIVED and follows them. So `--set
 c.tb=4mm` means `c: lib::cfg(tb: 4mm, …the default call's arguments…)`, the configure wrapper
@@ -698,8 +711,8 @@ emitted `fn main` passes REPLACES the default call (a field it leaves out is the
 default, as in the ordinary build), and the Fusion export names the user parameter `c_tb`. What
 cannot flatten is a usage error: `E0474` (the default is no constructor call, the call passes a
 non-constant, the constructor lives in another module or is private, or the exported call passes
-the context something other than a constructor call), `E0491` (a constructor parameter that is not
-a number of a named dimension).
+the context something other than a constructor call), `E0491` (a constructor parameter that is
+neither a number of a named dimension nor a `Text`).
 
 ---
 
@@ -724,7 +737,7 @@ arg  := '..' expr            ; spread (only here)
   ```
 - **Builtins and contract forms take positional arguments only**; a named argument to a builtin
   is an error.
-- A **spread** `..xs` is legal only here, only into a variadic builtin (`union`, `assembly`);
+- A **spread** `..xs` is legal only here, only into a variadic builtin (`union`, `assembly`, `label`);
   see [§6.3](#63-the--spread).
 
 ---
@@ -740,7 +753,7 @@ sum        := product ( ( '+' | '-' ) product )*
 product    := unary  ( ( '*' | '/' ) unary )*
 unary      := '-'* postfix
 postfix    := atom ( '.' field | '(' args ')' | '[' expr ']' )*
-atom       := number | int | list_lit | list_comp | paren_or_tuple | path | struct_lit | ident
+atom       := number | int | Str | list_lit | list_comp | paren_or_tuple | path | struct_lit | ident
 ```
 
 So `module*(z1+z2)/2` parses as `((module*(z1+z2))/2)`. Comparisons fold left but chaining
@@ -754,6 +767,7 @@ left-to-right: `xs[i].field`, `f(xs)[0]`, `m[i][j]`, `body.inner`.
 |---|---|---|
 | number | `2.0mm`, `20deg`, `3.14` | unit ∈ {``, `mm`, `deg`, `rad`} |
 | int | `17` | a `Count` literal |
+| text | `"M6"`, `"2\""` | a `Text` literal, see §1.5 and §6.4 |
 | ident | `bore`, `H7`, `fdm`, `petg` | variable / fn / fit class / process ident / material ident |
 | path | `drivetrain::gear` | qualified import reference (`lib::Seat { … }` is a struct literal, §5.2) |
 | struct literal | `Bore { d: 8.0mm, fit: H7 }` | see §5.2 |
@@ -947,7 +961,8 @@ spread := '..' expr        ; ONLY inside a call's argument list
 ```
 
 `..xs` flattens a list's elements into a **variadic** builtin's argument vector, in order. The
-variadic builtins are `union` and `fuse` (over `Solid`) and `assembly` (over `Part`).
+variadic builtins are `union` and `fuse` (over `Solid`), `assembly` (over `Part`) and `label`
+(§6.4).
 
 ```datum
 return union(..solids);      // solids : [Solid]
@@ -957,6 +972,43 @@ return assembly(..parts);    // parts  : [Part]
 - A spread outside an argument list (`let x = ..xs;`, `[..xs]`) is a parse error `E0002`.
 - A spread into a non-variadic builtin, or of a non-list, → `E0119` (typeck) / `E0395` (eval).
 - The spread element type must be assignable to the variadic parameter, else `E0119`.
+
+### 6.4 Texts (`Text`)
+
+A string literal is a value of type `Text`. It goes wherever a value goes: a `let`, an argument and
+its default, a `return`, a list, a tuple, a struct field, a `context`.
+
+```datum
+fn plate(w: Length = 40mm, name: Text = "A", size: Text = label(w)) -> Solid { … }
+
+let marks: [Text] = [label("P", i + 1) for i in 0..3];   // P1, P2, P3
+```
+
+A text is made and passed on, never looked into. Comparing or calculating with one is `E0110`,
+indexing it or taking its `len` is `E0118`: decide by a `Count` or a `Bool` and choose the text. It
+has at most **256** characters (`E0540`). Reading a text copies it: one step of fuel per character.
+
+**`label(a, b, …) -> Text`** joins one or more values into one text, without anything between them.
+Positional arguments only; a list is spread (`label(..parts)`).
+
+| Argument | Printed as | Example |
+|---|---|---|
+| `Text` | as it is | `label("M", 6)` → `M6` |
+| `Count`, `Dimensionless` | the bare number | `label(3)` → `3`, `label(1 / 4)` → `0.25` |
+| `Length` | in mm, with the unit | `label("Ø", 8mm)` → `Ø8mm` |
+| `Angle` | in degrees, with `°` | `label(20deg)` → `20°` |
+
+- Any other type is `E0110`. Divide a force by its unit: `label(f / 1N, "N")`.
+- A number has at most **three decimals**, trailing zeros dropped, with a `.` as the point:
+  `label(0.1 + 0.2)` is `0.3`. A half rounds away from zero (`0.0625` → `0.063`). `-0` prints `0`.
+- **Another unit, or none**, is a division: `label("Ø", 8mm / 1mm)` → `Ø8`,
+  `label(50.8mm / 25.4mm, "\"")` → `2"`, `label(1500mm / 1000mm, "m")` → `1.5m`.
+- A value that is **not zero but prints as `0`** gives the warning `W0542` with the call that shows it,
+  e.g. `label(a / 1mm * 1000, "µm")`. The text is made and the exit code stays the same.
+
+`datum configure`, `--set` and the parametric export set numbers only. A `Text` argument keeps its
+value there: its default, or what the exported call passes. `--set name=…` on one is `E0477`, and one
+without a value is `E0478`.
 
 ---
 
@@ -1153,8 +1205,7 @@ fn main() {
 }
 ```
 
-- **The value is a string LITERAL** (the only other place one is legal is an `import` path,
-  [§0](#0-limits--forms-that-do-not-exist-read-this-first)) — never computed, so a name is always
+- **The value is a string LITERAL**, never a `Text` that is bound or computed, so a name is always
   greppable in the source. Any other field given a string, or `.name` given anything else, is
   `E0200`. Without a project file a name is 1–96 characters of `[A-Za-z0-9_-]`, not starting
   with `-`, not a Windows device name (`E0201`): it is used UNCHANGED as a file name, a STEP
@@ -2245,11 +2296,12 @@ parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, l
 | `asin(x)` / `acos(x)` | `(Dimensionless)` | `Angle` | the inverse of `sin`/`cos`: `acos(3.0mm / 5.0mm)` is an `Angle`. `x` outside `[-1, 1]` is `E0485` (a computed ratio within 1e-12 of ±1 reads as exactly ±1); a dimensioned argument (`asin(1.0mm)`) is `E0100` |
 | `hypot(a, b)` | two values of one dimension | that dimension | `sqrt(a² + b²)` without overflow: `hypot(3.0mm, 4.0mm) == 5.0mm` |
 | `min(a, b)` / `max(a, b)` | two values of one dimension | that dimension | the smaller / larger: `max(wall, 1.2mm)`. Mixed dimensions (`min(1mm, 2deg)`, `max(1mm, 2)`) are `E0100`; a `Count` and a ratio share the unit-less group (result `Count`, as for `+`) |
+| `label(a, b, …)` | `Text`, number, `Length` or `Angle`, one or more | `Text` | the values as one text, numbers with their unit: `label("M", 6, " x ", 20mm)` is `M6 x 20mm` ([§6.4](#64-texts-text)) |
 
 Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
-The exception is the forms added after user programs existed — `screw`, `turning`, `pivot`, `slide`,
+The exception is the forms added after user programs existed — `label`, `screw`, `turning`, `pivot`, `slide`,
 `rail`, `rest`, `attach`, `reference`, `line_to`, `arc_through`, `outline_profile` and
 `sector_profile`. A user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
@@ -4555,7 +4607,8 @@ interface struct, e.g. `Bore { d: 8.0mm, fit: H7 }`.
 
 ## 13. Error codes
 
-**Front-end.** `E0001` lex (illegal character, e.g. `!`, `@`); `E0004` lex (numeric literal out
+**Front-end.** `E0001` lex (illegal character, e.g. `!`, `@`, or a string that is not closed);
+`E0541` lex (a wrong escape in a string, §1.5); `E0004` lex (numeric literal out
 of range); `E0002` parse (generic syntax error, plus targeted messages like the one-name
 `let (a)`); `E0960` a parameter / field / context described twice by `///` doc comments (§1.1).
 `N0001` is an advisory note (obligations deferred — not an error). At export, `W0960` names an
@@ -4568,7 +4621,7 @@ collection / control-flow band carries precise codes:
 
 | code | meaning |
 |---|---|
-| `E0110` | non-`Bool` `if` condition |
+| `E0110` | non-`Bool` `if` condition; comparing or calculating with a `Text`, or a type `label` does not print (§6.4) |
 | `E0111` | non-`Count` range bound |
 | `E0112` | `for` over a non-list / non-range |
 | `E0113` | destructuring arity mismatch / non-tuple value or annotation |
@@ -4588,7 +4641,7 @@ collection / control-flow band carries precise codes:
 | `E0128` | a context default of the wrong type (§3.7) |
 
 **Part names and the project file (`E0200`–`E0210`, `W0200`–`W0202`, §7.5)** — `E0200` a string
-literal anywhere but a part name (or a `.name` given no literal), `E0201` not a plain part name,
+literal assigned to anything but a part name (or a `.name` given no literal), `E0201` not a plain part name,
 `E0202` one distinct part with two names, `E0203` one name on two distinct parts (or two names
 that differ only in case), `E0204` / `E0205` the project file `datum.toml` is no TOML / breaks its
 schema (its `[tree]`: `E0950`, its `[partlist]`: `E0965`), `E0206` a name off the convention,
@@ -4641,7 +4694,8 @@ The W3 modeling vocabulary (§8.1): `E0492` a `sphere` with a non-positive diame
 `E0493` a `revolve(profile, …)` whose profile crosses its axis (kernel), `E0494` a degenerate
 `point_path` / `closed_point_path` (eval), `E0495` a point-path sweep whose path runs along `up`
 (kernel), `E0496` a point-path sweep that folds / self-intersects (kernel), `E0497` a list
-comprehension (or `concat`) longer than 100000 elements (eval, §6.1). `E0485` also covers
+comprehension (or `concat`) longer than 100000 elements (eval, §6.1). Texts (§6.4): `E0540` a
+`Text` over 256 characters, `W0542` (a **warning**) a value that is not zero and prints as `0`. `E0485` also covers
 `asin`/`acos` outside `[-1, 1]`.
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
@@ -4920,6 +4974,7 @@ Subcommands (each accepts a `.datum` file or a module directory):
   the defaults and `--set` and opens nothing; `--render DIR` writes pictures of the part and its
   dimensioned plans instead. `--bind ADDR:PORT` serves the viewer to another machine. Usage errors
   (exit `2`, only `E0476` exit `1`): `docs/ERRORS.md` §6, `E0473`–`E0479`, `E0491`.
+  Only numbers are set: a `Text` argument keeps its default ([§6.4](#64-texts-text)).
 - `datum mcp [--bind ADDR:PORT] [--build-timeout SECONDS]` — the viewer for an AI agent: an
   MCP server on stdin / stdout, started by the agent's client (`AGENTS.md`, "Viewer").
 - `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph

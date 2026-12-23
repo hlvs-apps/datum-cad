@@ -40,6 +40,7 @@ pub mod token;
 pub mod doc;
 pub mod lexer;
 pub mod parser;
+pub(crate) mod string_lit;
 
 // AST and semantic types.
 pub mod ast;

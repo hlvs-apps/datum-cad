@@ -1663,6 +1663,10 @@ impl Rewriter<'_> {
                 value,
                 span: self.sp(span),
             },
+            Expr::Str { value, span } => Expr::Str {
+                value,
+                span: self.sp(span),
+            },
             Expr::Ident { name, span } => {
                 // A bare ident that names one of this module's own top-level items
                 // (a sibling-file or same-file fn/struct) is mangled to its symbol —
