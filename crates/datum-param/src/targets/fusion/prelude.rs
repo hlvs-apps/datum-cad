@@ -934,6 +934,19 @@ function checkThreads(part: string, c: Component, e: number[]) {
   tl.markerPosition = Math.min(...ths.map((t) => t.timelineObject.index));
   try { return Object.assign(checkPart(part, c, e, true), { threads: ths.length }); } finally { tl.markerPosition = was; }
 }
+// The frozen bodies of a saved part are the ones datum builds now: the stamps of their exact
+// geometry (`datum` / `frozen`, FUSION.md §14.1) in timeline order. checkPart cannot tell a hole
+// moved inside a frozen plate.
+function checkFrozen(part: string, want: string[]) {
+  const tl: any = DESIGN.timeline, got: any[] = [];
+  for (let i = 0; i < tl.count; i++) { const e: any = tl.item(i).entity; if (e && e.objectType === adsk.fusion.BaseFeature.classType()) got.push(e); }
+  if (got.length !== want.length) throw new Error('datum check: part ' + part + ' has ' + got.length + ' frozen bodies, datum built ' + want.length);
+  got.forEach((e, i) => {
+    const a = e.attributes.itemByName('datum', 'frozen');
+    if (!a) throw new Error('datum check: part ' + part + ' was saved by a datum that did not stamp the exact geometry of its frozen body ' + e.name + ', so it is compared with a new build once');
+    if (a.value !== want[i]) throw new Error('datum check: part ' + part + ': its frozen body ' + e.name + ' has another geometry than datum\'s');
+  });
+}
 
 // ---- components and measuring ------------------------------------------------------
 // A placement: rotation basis columns (x, y, z axes) and a translation (mm).

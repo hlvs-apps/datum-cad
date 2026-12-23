@@ -188,7 +188,8 @@ impl Found {
             }
             // The UPDATE signature includes literal coordinates. A change to
             // those alone can still be edited, preserving raw-face joints.
-            // Matching groups and feature kinds allow the checked attempt.
+            // Matching groups and feature kinds allow the checked attempt
+            // (the edit itself refuses a frozen body whose geometry changed).
             if let Some(saved) = &self.layout {
                 if saved != &build.layout {
                     return Some("different timeline features");

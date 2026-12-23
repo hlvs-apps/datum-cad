@@ -3790,3 +3790,105 @@ fn draw_and_build_place_the_emitted_assembly_even_when_another_shape_is_built_la
     assert_eq!(svgs[0], svgs[1]);
     assert_eq!(steps[0], steps[1]);
 }
+
+// Value: protects=`datum check` and `datum build -o` reject a cylinder or a bore of a dimension
+// that is not positive with the same coded message at the same call, and nothing is written;
+// fails_when=check says OK where the build fails, or either message has no code;
+// why_new=both programs passed the check, and the build failed with the kernel's own words;
+// seam=the binary; no_claim=the other primitives (datum-core's integration tests)
+#[test]
+fn check_and_build_reject_a_degenerate_cylinder_and_bore_alike() {
+    for (body, call, message) in [
+        (
+            "let c = cylinder(10mm, -5mm, datum_z()); emit c;",
+            "cylinder(10mm",
+            "a cylinder's diameter and height must both be positive",
+        ),
+        (
+            "let z = datum_z(); let b = bore_hole(cylinder(20mm, 5mm, z), -3mm, z); emit b;",
+            "bore_hole(",
+            "a bore_hole's diameter must be positive",
+        ),
+    ] {
+        let src = unique_tmp("degenerate_primitive", "datum");
+        let out = unique_tmp("degenerate_primitive", "step");
+        let program = format!("fn main() {{ process fdm; {body} }}\n");
+        std::fs::write(&src, &program).unwrap();
+        let run = |args: &[&str]| {
+            let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+                .args(args)
+                .output()
+                .expect("run datum");
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stderr).into_owned(),
+            )
+        };
+        let checked = run(&["check", src.to_str().unwrap()]);
+        let built = run(&["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+        assert_eq!(checked.0, Some(1), "{}", checked.1);
+        assert_eq!(checked, built, "the same code, message and place");
+        let column = program.find(call).unwrap() + 1;
+        for part in ["[E0422]", message, &format!("{}:1:{column}", src.display())] {
+            assert!(checked.1.contains(part), "no `{part}` in: {}", checked.1);
+        }
+        assert!(!out.exists(), "nothing is written");
+        let _ = std::fs::remove_file(&src);
+    }
+}
+
+// Value: protects=a Ø10 mm hole in a 1 m block is built and written with its own volume, by `cut`
+// as by `cut_opt`, and a tool beside the block is the hard E0468 for `cut` and W0491 for
+// `cut_opt`; fails_when=the hole is refused as nothing, or a miss passes; why_new=`cut` refused
+// it with E0468; seam=the binary; no_claim=-
+#[test]
+fn a_small_hole_in_a_one_metre_block_is_cut() {
+    let src = unique_tmp("large_block", "datum");
+    let out = unique_tmp("large_block", "step");
+    let datum = |args: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(args)
+            .output()
+            .expect("run datum");
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout).into_owned(),
+            String::from_utf8_lossy(&run.stderr).into_owned(),
+        )
+    };
+    for builder in ["cut", "cut_opt"] {
+        let build = |z: &str| {
+            std::fs::write(
+                &src,
+                format!(
+                    "fn main() {{\n    process fdm;\n    let a = box(1000mm, 1000mm, 1000mm);\n    \
+                     let t = move(cylinder(10mm, 10mm, datum_z()), 500mm, 500mm, {z});\n    \
+                     emit {builder}(a, t);\n}}\n"
+                ),
+            )
+            .unwrap();
+            datum(&["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        };
+        let (code, _, stderr) = build("990mm");
+        assert_eq!(code, Some(0), "{builder}: {stderr}");
+        assert_eq!(stderr, "", "{builder}: no warning");
+        let (code, stdout, stderr) = datum(&["inspect", out.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stderr}");
+        // 1000³ − π·5²·10 mm³.
+        assert!(stdout.contains("volume 999999214.6018 mm³"), "{stdout}");
+        std::fs::remove_file(&out).unwrap();
+
+        let (code, _, stderr) = build("1990mm");
+        let (want, says) = if builder == "cut" {
+            (Some(1), "E0468")
+        } else {
+            (Some(0), "W0491")
+        };
+        assert_eq!(code, want, "{builder}: {stderr}");
+        assert!(stderr.contains(says), "{builder}: {stderr}");
+        assert!(stderr.contains(":5:10"), "at the call: {stderr}");
+        assert_eq!(out.exists(), builder == "cut_opt");
+        let _ = std::fs::remove_file(&out);
+    }
+    let _ = std::fs::remove_file(&src);
+}

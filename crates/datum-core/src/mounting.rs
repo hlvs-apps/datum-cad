@@ -945,4 +945,140 @@ fn main() {
             "{text}"
         );
     }
+
+    // Value: protects=springs on one closing member are let go together: one release, at the last
+    // part any of them waits for (the end of the order for a leaf that opens onto its rail stop),
+    // whichever spring is declared first; fails_when=the first leaf decides for the others
+    // ("Release the preload on `lid`" while the second leaf still pushes), a leaf keeps its own
+    // release beside the coil's HOLD, a spring closed at once says "hold until the closure is
+    // secured" beside a leaf that waits, or the opening onto the stop is lost; why_new=the
+    // end-to-end tests run one declaration order of each design; seam=hand-made spring steps on a
+    // hand-made order; no_claim=that a real design reaches each row (kernel-free, the lines alone)
+    #[test]
+    fn springs_on_one_closing_member_are_released_together() {
+        use crate::spring_mount::{mark_holds, MountAction, SpringStep};
+        let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let dot = cylinder(1mm, 1mm, datum_z());
+    let base = box(40mm, 40mm, 4mm);
+    let lid = box(20mm, 20mm, 4mm);
+    let clamp = box(5mm, 5mm, 4mm);
+    let cover = box(6mm, 6mm, 4mm);
+    glue(provide(base.lid, Seat { d: 1mm }, dot), provide(lid.base, Seat { d: 1mm }, dot));
+    glue(provide(base.clamp, Seat { d: 1mm }, dot), provide(clamp.base, Seat { d: 1mm }, dot));
+    glue(provide(base.cover, Seat { d: 1mm }, dot), provide(cover.base, Seat { d: 1mm }, dot));
+    emit assembly(base, lid, clamp, cover);
+}
+"#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let up = Some([0.0, 0.0, 1.0]);
+        let step = |(action, release_at_stop): (MountAction, Option<f64>), site| SpringStep {
+            action,
+            site,
+            seat: 0,
+            closer: 1,
+            seat_origin: [0.0; 3],
+            approach: [0.0, 0.0, -1.0],
+            stroke: 2.0,
+            peak_force: 1.0,
+            hub_entry_angle: None,
+            guide_entries: Vec::new(),
+            release_at_stop,
+            held_until: None,
+        };
+        let text = |steps: &[SpringStep], releases: &[(usize, usize)]| {
+            let mut spring_steps = steps.to_vec();
+            mark_holds(
+                &mut spring_steps,
+                &releases.iter().copied().collect(),
+                &[0, 1, 2, 3],
+            );
+            let order = InsertionOrder {
+                order: vec![0, 1, 2, 3],
+                withdrawals: vec![None, up, up, up],
+                withdrawal_pre: vec![None; 4],
+                spring_steps,
+                ..Default::default()
+            };
+            instructions(&d, &g, &solved, &order).render()
+        };
+        let (coil, leaf) = (MountAction::CompressPrintedCoil, MountAction::FlexLeaf);
+        // (the two springs, the part that releases site 0, the last part, HOLD lines, opening)
+        for (springs, releases, last, holds, opening) in [
+            // a coil released by the clamp, the leaf secured at once or waiting for its stop
+            ([(coil, None), (leaf, None)], &[(0, 2)][..], "clamp", 2, ""),
+            ([(coil, None), (leaf, Some(0.0))], &[(0, 2)], "cover", 2, ""),
+            // a coil secured at once beside a leaf that waits
+            ([(coil, None), (leaf, Some(0.0))], &[], "cover", 2, ""),
+            // two leaves (one line for both): secured at once and waiting, and both waiting
+            ([(leaf, None), (leaf, Some(0.0))], &[], "cover", 1, ""),
+            (
+                [(leaf, Some(0.5)), (leaf, Some(0.5))],
+                &[],
+                "cover",
+                1,
+                " It opens 0.5 mm onto its verified stop.",
+            ),
+        ] {
+            let steps = [step(springs[0], 0), step(springs[1], 1)];
+            let swapped = [steps[1].clone(), steps[0].clone()];
+            for steps in [steps, swapped] {
+                let text = text(&steps, releases);
+                let hold = format!("HOLD `lid` there until `{last}` is in (step ");
+                assert_eq!(text.matches(&hold).count(), holds, "{text}");
+                assert_eq!(
+                    text.to_lowercase().matches("hold ").count(),
+                    holds + 1,
+                    "{text}"
+                );
+                assert_eq!(text.matches("elease the").count(), 1, "{text}");
+                let (before, release) = text
+                    .split_once(&format!("Release the hold on `lid`: with `{last}` in, "))
+                    .unwrap();
+                assert!(
+                    before.contains(&format!("Bond `{last}` to `base`")),
+                    "{text}"
+                );
+                assert!(
+                    release
+                        .lines()
+                        .next()
+                        .unwrap()
+                        .ends_with(&format!("to cure first).{opening}")),
+                    "{text}"
+                );
+            }
+        }
+        // A steel coil beside a coil that waits. (The search certifies no such mounting today; the
+        // lines must be right without that.)
+        let steel = MountAction::CompressCoil;
+        for springs in [[steel, coil], [coil, steel]] {
+            let waits = springs.iter().position(|&s| s == coil).unwrap();
+            let steps = [step((springs[0], None), 0), step((springs[1], None), 1)];
+            let text = text(&steps, &[(waits, 2)]);
+            assert_eq!(
+                text.matches("HOLD `lid` there until `clamp` is in (step ")
+                    .count(),
+                2,
+                "{text}"
+            );
+            assert_eq!(text.matches("elease the").count(), 1, "{text}");
+            assert!(
+                text.contains("Release the hold on `lid`: with `clamp` in, "),
+                "{text}"
+            );
+        }
+        // A leaf alone on its closing member keeps its own words.
+        let text = text(&[step((leaf, Some(0.5)), 0)], &[]);
+        assert!(
+            text.contains("Hold until the rail keeper is secured.")
+                && text.contains("onto the verified stop (0.5 mm opening travel).")
+                && !text.contains("HOLD"),
+            "{text}"
+        );
+    }
 }

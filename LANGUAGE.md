@@ -1443,7 +1443,8 @@ All take **positional arguments only**.
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
-- `cylinder`'s first argument is a **diameter**, not a radius.
+- `cylinder`'s first argument is a **diameter**, not a radius. Diameter and height must be
+  **positive**, and so must the diameter of a `bore_hole` (else `E0422`).
 - `cone(base_diameter, top_diameter, height, axis)` builds an **analytic** right-circular
   cone/frustum about `axis` (`+Z`): **base Ø** at the axis origin (`Z = 0`), **top Ø** at
   `height`. Being analytic (it lowers to OCCT's `BRepPrimAPI_MakeCone`), its tapered side is a
@@ -1964,8 +1965,8 @@ holds); see the tag catalog in §8.3.
   hole at `(10, 10)`, which `bore_hole` cannot do (an off-axis blank is `E0465`). The result has
   **<** the base's volume (it must remove material). A `tool` that fully **contains** the `base`
   removes everything, leaving a null body — a hard error `E0467` (never a silent empty solid); a `tool`
-  that **misses** the `base`, or an operand that is a **compound** (a `union` of *disjoint* solids, or a
-  *pattern*) OCCT cannot boolean, removes nothing — a hard error `E0468` (never a silent no-op). Example:
+  that **misses** the `base` removes nothing — a hard error `E0468` (never a silent no-op), told by what
+  the two share, so a small hole in a large base is a cut like any other. Example:
   `cut(box(60.0mm, 40.0mm, 10.0mm), move(box(40.0mm, 12.0mm, 6.0mm), 10.0mm, 14.0mm, 4.0mm))` — a
   slotted plate (see `examples/cut_slot.datum`).
 
@@ -3514,8 +3515,7 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   path show that the guide goes on where the walls must be, within a drift bounded by the path's own
   turning. An opening the carriage fits through is INDETERMINATE wherever it lies, and the report
   names an `s` inside it; one it bridges (a screw hole, a gap one of its two pins has passed) does no
-  harm. Openings within about 0.5 mm of what the carriage bridges may read INDETERMINATE too, and one
-  shorter than 1 mm along the path can stay unseen in a guide whose walls are long spline faces. What
+  harm. Openings within about 0.5 mm of what the carriage bridges may read INDETERMINATE too. What
   is shown is the capture of a carriage ON its path: in a groove that widens into a second one
   beside it (a siding), nothing is said of a carriage that has left the path for the other.
   Where the carriage holds without its track (it is fixed to the base and the TRACK travels over it),
@@ -4609,7 +4609,7 @@ nested part not retained (`datum assembly`), `E0367` robot-plan on located conne
 
 **Geometry-builder guards (`E04xx`)** — every degenerate input to a deep-modeling builder gets a
 localized code at the kernel boundary (each is also documented inline at its builder in §8.1):
-`E0422` non-positive `box` extent, `E0423`/`E0424` empty `linear_pattern` count / non-positive
+`E0422` non-positive `box` extent, `cylinder` diameter or height, or `bore_hole` diameter, `E0423`/`E0424` empty `linear_pattern` count / non-positive
 spacing, `E0425`/`E0426` empty `circular_pattern` count / non-positive radius, `E0427`/`E0428`
 degenerate `revolve` width-or-height / angle outside `(0, 2π]`, `E0429`/`E0430` non-positive
 `fillet` radius / radius too large for the smallest edge, `E0432`/`E0433` non-positive `chamfer`

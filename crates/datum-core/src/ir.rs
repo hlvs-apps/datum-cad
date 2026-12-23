@@ -726,14 +726,14 @@ pub enum ShapeKind {
     /// enables off-center holes, slots, and recesses. The result has LESS-OR-EQUAL
     /// volume than `base` (material is only removed). When the `tool` fully contains
     /// the `base` the difference is null/empty material, rejected at lowering
-    /// (E0467); a `tool` that misses the `base` (or an operand OCCT silently no-ops
-    /// on, e.g. a compound) removes nothing and is the hard error E0468.
+    /// (E0467); a `tool` that misses the `base` (or a kernel that hands the base back)
+    /// removes nothing and is the hard error E0468.
     Cut,
     /// `cut_opt(base, tool)` — the OPTIONAL difference `base − tool` (`inputs[0]`,
     /// `inputs[1]`): lowers exactly like [`Cut`](ShapeKind::Cut), except that a tool
     /// which genuinely MISSES the base (zero common volume) yields the base unchanged
     /// plus the warning W0491 instead of the hard E0468. A tool that overlaps the
-    /// base yet removes nothing (a compound operand) is still E0468; one that swallows
+    /// base yet removes nothing (a kernel no-op) is still E0468; one that swallows
     /// the base is still E0467.
     CutOpt,
     /// `intersect(a, b)` — the boolean INTERSECTION (common volume) of the solids
@@ -756,8 +756,8 @@ pub enum ShapeKind {
     /// `translate` and `compound` backend ops (a compound, NOT a boolean fuse —
     /// like `union`, which also compounds its members; the copies are non-overlapping
     /// when `spacing` exceeds the footprint, and a compound is robust even when they
-    /// touch). Note a `cut` against a pattern is the no-op hard error E0468 (a
-    /// compound is not a single cuttable solid). `count` is a `Count`; `spacing`
+    /// touch). A `cut` takes a pattern of separate copies; copies that overlap each
+    /// other have to be welded with `fuse` first (E0417). `count` is a `Count`; `spacing`
     /// is a `Length`. A non-positive `count`/`spacing` is degenerate and rejected
     /// at lowering (E0423 / E0424), mirroring the box and gear positivity guards.
     LinearPattern { count: Quantity, spacing: Quantity },

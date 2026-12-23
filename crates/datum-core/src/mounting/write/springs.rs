@@ -257,11 +257,7 @@ impl Writer<'_> {
                     " HOLD them there until `{}` is in (step \u{0}{until}\u{0}).",
                     self.name(y)
                 ));
-                let line = Step::about(format!(
-                    "Release the hold on `{closer}`: with `{}` in, its end stops take the push of its spring(s) (allow any adhesive joint carrying the push to cure first).",
-                    self.name(y)
-                ), vec![Item::Member(c.closer)]);
-                self.releases.push((at, line));
+                self.releases.push((at, self.release(c.closer, y)));
             }
             None => text.push_str(
                 " Hold them there until they are secured (allow any adhesive joint \
@@ -278,6 +274,30 @@ impl Writer<'_> {
         let items = together.flat_map(|unit| self.motions.group(unit)).collect();
         let held = scale(out.unwrap_or([0.0, 0.0, 1.0]), c.stroke);
         step.stages.push(vec![Move::home(items, held)]);
+    }
+
+    /// The step that ends the hold of closing member `closer`: `last` is the last part to come in of
+    /// all that take the push of its springs — its end stops, or what fastens it, them or a spring's
+    /// first seat ([`SpringStep::held_until`]). A closing member short of its rail stop opens onto it
+    /// then ([`SpringStep::release_at_stop`]).
+    fn release(&self, closer: usize, last: usize) -> Step {
+        let springs = self.order.spring_steps.iter();
+        let opening = springs
+            .filter(|s| s.closer == closer)
+            .filter_map(|s| s.release_at_stop)
+            .fold(0.0, f64::max);
+        let mut text = format!(
+            "Release the hold on `{}`: with `{}` in, everything that takes the push of its spring(s) is in place (allow any adhesive joint carrying the push to cure first).",
+            self.name(closer),
+            self.name(last)
+        );
+        if opening > 0.0 {
+            text.push_str(&format!(
+                " It opens {} mm onto its verified stop.",
+                fmt(opening)
+            ));
+        }
+        Step::about(text, vec![Item::Member(closer)])
     }
 
     /// Closing member `m` brought in moving `d` until it has compressed its coil: the words into
@@ -338,6 +358,8 @@ impl Writer<'_> {
     pub(super) fn spring_lines(&self) -> Vec<(usize, u8, Step)> {
         let order = self.order;
         let mut out: Vec<(usize, u8, Step)> = Vec::new();
+        // The held closing members whose release is written: one per member, at the end of its hold
+        // (`SpringStep::held_until`, the same on all its spring steps).
         let mut released = BTreeSet::new();
         let mut leaf_closures = BTreeSet::new();
         for spring in &order.spring_steps {
@@ -355,9 +377,26 @@ impl Writer<'_> {
             let seat = self.name(spring.seat);
             let closer = self.name(spring.closer);
             let site = spring.site;
+            // A HELD closing member: the release waits for the last part that takes the push, and for
+            // any adhesive joint that carries it to cure.
+            let held = spring.held_until;
+            let held = held.and_then(|y| Some((y, self.entry(self.place(y)?))));
+            if let Some((y, (at, _))) = held {
+                if released.insert(spring.closer) {
+                    out.push((at, 2, self.release(spring.closer, y)));
+                }
+            }
+            let hold = held.map(|(y, (_, until))| {
+                format!(
+                    "HOLD `{closer}` there until `{}` is in (step \u{0}{until}\u{0})",
+                    self.name(y)
+                )
+            });
             let text = match spring.action {
                 MountAction::CompressCoil => {
-                    if let Some(travel) = spring.release_at_stop {
+                    if hold.is_some() {
+                        // (Held together with the closing member's other springs: one release.)
+                    } else if let Some(travel) = spring.release_at_stop {
                         out.push((order.order.len(), 2, after(format!(
                             "After the fixed joints have cured, release the preload hold on spring #{site} onto the verified rail end stop ({} mm opening travel).",
                             fmt(travel)
@@ -368,25 +407,28 @@ impl Writer<'_> {
                         ))));
                     }
                     let [x, y, z] = spring.seat_origin.map(fmt);
+                    let shared = hold.map(|hold| format!(" {hold}.")).unwrap_or_default();
                     format!(
-                        "Seat the relaxed spring #{site} on `{seat}` at ({x}, {y}, {z}) mm, moving {direction}. Hold it on the seat until `{closer}` makes contact."
+                        "Seat the relaxed spring #{site} on `{seat}` at ({x}, {y}, {z}) mm, moving {direction}. Hold it on the seat until `{closer}` makes contact.{shared}"
                     )
                 }
                 MountAction::FlexLeaf => {
                     if !leaf_closures.insert(spring.closer) {
                         continue;
                     }
-                    let hold = if let Some(travel) = spring.release_at_stop {
+                    let hold = if let Some(hold) = hold {
+                        format!("{hold}.")
+                    } else if let Some(travel) = spring.release_at_stop {
                         out.push((order.order.len(), 2, after(format!(
                             "After the keeper is secured, release the preload on `{closer}` onto the verified stop ({} mm opening travel).",
                             fmt(travel)
                         ))));
-                        "Hold until the rail keeper is secured."
+                        "Hold until the rail keeper is secured.".to_owned()
                     } else {
                         out.push((at, 2, after(format!(
                             "Release the preload on `{closer}` after it is secured and any adhesive carrying preload has cured."
                         ))));
-                        "Hold until the pad is secured."
+                        "Hold until the pad is secured.".to_owned()
                     };
                     let preloads = order
                         .spring_steps
@@ -407,29 +449,10 @@ impl Writer<'_> {
                 }
                 MountAction::CompressPrintedCoil
                 | MountAction::CompressDisc
-                | MountAction::CompressWave => match spring
-                    .held_until
-                    .and_then(|y| Some((y, self.entry(self.place(y)?))))
-                {
-                    Some((y, (at, until))) => {
-                        // A HELD closing member: the release waits for the part that takes the
-                        // push (once per closing member and part) and for any adhesive joint
-                        // that carries it to cure.
-                        if released.insert((spring.closer, y)) {
-                            out.push((at, 2, after(format!(
-                                "Release the hold on `{closer}`: with `{}` in, its end stops take the push of its spring(s) (allow any adhesive joint carrying the push to cure first).",
-                                self.name(y)
-                            ))));
-                        }
-                        format!(
-                            "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and HOLD `{closer}` there until `{}` is in (step \u{0}{until}\u{0}).",
-                            self.name(y)
-                        )
-                    }
-                    None => format!(
-                        "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
-                    ),
-                },
+                | MountAction::CompressWave => format!(
+                    "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and {}.",
+                    hold.as_deref().unwrap_or("hold until the closure is secured")
+                ),
                 MountAction::SqueezeRing => format!(
                     "Stretch O-ring #{site} onto the inner wall of the groove in `{seat}`, moving {direction}. Install `{closer}` axially and squeeze the ring by {stroke} mm."
                 ),
