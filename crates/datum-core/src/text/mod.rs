@@ -5,10 +5,13 @@
 //! Everything after them (the kernel's solid, the laser contours, the Fusion sketches) reads only a
 //! [`TextProfile`].
 
+pub(crate) mod call;
 mod font;
 pub(crate) mod label;
+pub(crate) mod layout;
 mod lettering;
 mod outline;
+pub(crate) mod size;
 mod solid;
 mod stroke;
 mod union;

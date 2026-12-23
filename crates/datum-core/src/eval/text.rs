@@ -3,12 +3,13 @@
 use super::{unmangle_name, Abort, EvalOut, Evaluator, Scope, Value};
 use crate::ast::{Arg, Expr, FnDecl, FnParam};
 use crate::diag::Diagnostic;
-use crate::ir::ProfileId;
+use crate::ir::{Profile, ProfileId};
 use crate::param::{ExprId, Sym};
 use crate::span::Span;
+use crate::text::call::TextCall;
 use crate::text::label::{in_full, in_smaller_unit, print};
-use crate::text::MAX_TEXT_CHARS;
-use crate::units::Quantity;
+use crate::text::{layout, size, LetterSource, TextProfile, FUEL_PER_CHARACTER, MAX_TEXT_CHARS};
+use crate::units::{Dimension, Quantity};
 
 /// A number and how the parametric shadow tracks it.
 type Number = (Quantity, Sym<ExprId>);
@@ -105,6 +106,90 @@ impl Evaluator<'_> {
         Ok(())
     }
 
+    /// `text_profile(content, height, …options)` and `text_width(content, height, …options)`.
+    pub(super) fn eval_text_call(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let call = match TextCall::read(name, args, span, &|_| None) {
+            Ok(call) => call,
+            Err(d) => {
+                self.diagnostics.push(d);
+                self.aborted = true;
+                return Err(Abort);
+            }
+        };
+        let text = match self.eval_expr(call.content, scope)? {
+            Value::Text(text) => text,
+            other => {
+                return self.bad_arg(name, 0, "a text", other.kind_name(), call.content.span())
+            }
+        };
+        let height = self.text_size(name, 1, call.height, scope)?;
+        let mut sizes = vec![height];
+        if let Some(stroke) = call.stroke {
+            sizes.push(self.text_size(name, 2, stroke, scope)?);
+        }
+        let (height, stroke) = (height.0.value, sizes.get(1).map(|s| s.0.value));
+        if let Some(why) = size::bad_height(height) {
+            self.fatal(why, call.height.span(), "E0543");
+            return Err(Abort);
+        }
+        let source = size::technical(&text.content, height, stroke).map_err(|why| {
+            let at = call.stroke.unwrap_or(call.height).span();
+            self.fatal(why, at, "E0543");
+            Abort
+        })?;
+        let made = self.set_text(
+            &text,
+            &source,
+            height,
+            call.align,
+            call.content.span(),
+            span,
+        )?;
+        if name == "text_width" {
+            let width = made.bounds().map_or(0.0, |b| b.max.0 - b.min.0);
+            let fixed = text.numbers.is_empty() && sizes.iter().all(|s| s.1 == Sym::Const);
+            let sym = if fixed { Sym::Const } else { Sym::Untracked };
+            return Ok(Value::Number(Quantity::mm(width), sym));
+        }
+        let id = self.design.add_profile(Profile::Text(Box::new(made)));
+        self.record_text(id, &text, &sizes, span);
+        Ok(Value::Profile(id))
+    }
+
+    /// A length that says how large letters are.
+    fn text_size(&mut self, name: &str, i: usize, e: &Expr, scope: &mut Scope) -> EvalOut<Number> {
+        match self.eval_expr(e, scope)? {
+            Value::Number(q, sym) if q.dim == Dimension::Length => Ok((q, sym)),
+            other => self.bad_arg(name, i, "a length", other.kind_name(), e.span()),
+        }
+    }
+
+    /// Set `text` in the letters of `source`, paid for before it is done.
+    fn set_text(
+        &mut self,
+        text: &Text,
+        source: &dyn LetterSource,
+        height: f64,
+        align: layout::Align,
+        at: Span,
+        span: Span,
+    ) -> EvalOut<TextProfile> {
+        self.spend_n(text.chars() * FUEL_PER_CHARACTER, span)?;
+        self.spend_n(source.cost(&text.content), span)?;
+        let made = layout::set(&text.content, source, height, align).map_err(|missing| {
+            self.fatal(format!("no letter for `{}`", missing.ch), at, "E0540");
+            Abort
+        })?;
+        self.spend_n(made.edge_count() as u64, span)?;
+        Ok(made)
+    }
+
     /// Bind the `Text` parameter `p` of `f`, which runs on its own, to its default.
     pub(super) fn bind_text_default(
         &mut self,
@@ -129,14 +214,7 @@ impl Evaluator<'_> {
 
     /// Record what the text profile `profile` was made from: the numbers printed in its `text` and
     /// the `sizes` (height, stroke) of its letters ([`crate::param::ParamRecord::texts`]).
-    #[allow(dead_code)]
-    pub(super) fn record_text(
-        &mut self,
-        profile: ProfileId,
-        text: &Text,
-        sizes: &[Number],
-        span: Span,
-    ) {
+    fn record_text(&mut self, profile: ProfileId, text: &Text, sizes: &[Number], span: Span) {
         if let Some(st) = self.param.as_mut() {
             let numbers = text.numbers.iter().chain(sizes).copied();
             st.text(profile, numbers.collect(), span);

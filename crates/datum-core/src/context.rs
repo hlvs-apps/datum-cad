@@ -887,7 +887,11 @@ fn scan_expr(
                 other => scan_expr(other, mine, index, fx, binds),
             }
             for a in args {
-                scan_expr(&a.value, mine, index, fx, binds);
+                let word = matches!(callee.as_ref(), Expr::Ident { name, .. }
+                    if !index.contains_key(name.as_str()) && crate::text::call::is_word(name, a));
+                if !word {
+                    scan_expr(&a.value, mine, index, fx, binds);
+                }
             }
         }
         Expr::StructLit { fields, .. } => {

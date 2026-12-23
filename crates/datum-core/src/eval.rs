@@ -5111,6 +5111,10 @@ impl<'a> Evaluator<'a> {
             ),
             "attach" => (Some(self.eval_attach(args, span, scope)), untracked),
             "label" => (Some(self.eval_label(args, span, scope)), untracked),
+            _ if crate::text::call::is_text_call(&name) => (
+                Some(self.eval_text_call(&name, args, span, scope)),
+                untracked,
+            ),
             "ride" => (Some(self.eval_ride(args, span, scope)), untracked),
             "tensioner" => (Some(self.eval_tensioner(args, span, scope)), untracked),
             "wheel" => (Some(self.eval_wheel(args, span, scope)), untracked),

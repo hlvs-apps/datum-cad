@@ -1922,6 +1922,11 @@ impl Checker {
             }
         }
 
+        // `text_profile` / `text_width`: their options go by name.
+        if crate::text::call::is_text_call(&name) {
+            return self.check_text_call(&name, args, span, scope);
+        }
+
         // `turning(part [, part]) -> Turning`: which operand(s) of a `screw` turn.
         if name == "turning" {
             return self.check_turning(args, span, scope);
@@ -3698,6 +3703,8 @@ pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
         "label"
+            | "text_profile"
+            | "text_width"
             | "line_to"
             | "path_line"
             | "path_turn"

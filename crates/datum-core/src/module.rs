@@ -1752,9 +1752,26 @@ impl Rewriter<'_> {
                     },
                     other => self.rewrite_expr(other),
                 };
+                let args = args.into_iter().map(|a| {
+                    // A bare word names no item, also when one is called like it.
+                    let word = match (&callee, &a.value) {
+                        (Expr::Ident { name: f, .. }, Expr::Ident { name, .. })
+                            if crate::text::call::is_word(f, &a) =>
+                        {
+                            Some(name.clone())
+                        }
+                        _ => None,
+                    };
+                    let mark = self.locals.len();
+                    self.locals.extend(word);
+                    let a = self.rewrite_arg(a);
+                    self.locals.truncate(mark);
+                    a
+                });
+                let args = args.collect();
                 Expr::Call {
                     callee: Box::new(callee),
-                    args: args.into_iter().map(|a| self.rewrite_arg(a)).collect(),
+                    args,
                     span: self.sp(span),
                 }
             }
