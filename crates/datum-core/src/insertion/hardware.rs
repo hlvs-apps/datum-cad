@@ -247,6 +247,10 @@ pub(crate) fn hardware(
 
 type Boxed = (Handle, Option<BBox>);
 
+/// Hardware taken out, in that order, each along its candidate way: `(item, way)`; and what is
+/// in then.
+pub(super) type Unfastened = (Vec<(usize, usize)>, Vec<bool>);
+
 /// What the located search needs of an item besides a member's tables.
 #[derive(Clone)]
 pub(super) struct Item {

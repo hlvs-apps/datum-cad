@@ -187,10 +187,15 @@ impl<'a> Writer<'a> {
                 self.member(at, m);
             }
         }
-        let fastened = self.fastening.iter().filter(|f| !f.bench);
-        self.lines.extend(fastened.map(Fastening::line));
-        self.undo_lines();
         self.chain_lines();
+        // (On the bench: what was not written with its part above.)
+        for f in &self.fastening {
+            let own = |l: &Line| matches!(l.kind, LineKind::Hardware { number, .. } if number == f.number);
+            if !self.lines.iter().any(own) {
+                self.lines.push(f.line());
+            }
+        }
+        self.undo_lines();
         let mut steps = vec![base];
         steps.extend(self.numbered());
         steps
@@ -1255,13 +1260,6 @@ impl<'a> Writer<'a> {
                 });
             }
         }
-        let bench = self.fastening.iter();
-        let on_links = |f: &&Fastening| {
-            let at = self.order.order.get(f.at);
-            f.bench && at.is_some_and(|m| self.chained.contains(m))
-        };
-        let bench: Vec<Line> = bench.filter(on_links).map(Fastening::line).collect();
-        self.lines.extend(bench);
     }
 
     /// The lines of the springs that are not in a carry's: `(place, 0 before the lines there or
