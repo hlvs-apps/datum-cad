@@ -12126,6 +12126,8 @@ mod tests {
     struct NoBolt {
         inner: FakeBackend,
         fails: fn(f64, f64) -> bool,
+        /// How much material is under its head (`None`: the kernel cannot measure it).
+        under_head: Option<f64>,
     }
     impl GeometryBackend for NoBolt {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
@@ -12174,8 +12176,16 @@ mod tests {
                 max: [1.0; 3],
             })
         }
+        fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+            self.inner.inner.intersect(a, b)
+        }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-            self.inner.volume(h)
+            match self.inner.inner.node(h) {
+                Some(crate::geom::StubNode::Intersect { .. }) => self
+                    .under_head
+                    .ok_or_else(|| GeometryError::new("no volume")),
+                _ => self.inner.volume(h),
+            }
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, dx, dy, dz)
@@ -12188,24 +12198,26 @@ mod tests {
         }
     }
 
+    /// Two plates and the bolt between them, all in their places.
+    const LOCATED: &str = r#"
+        struct Hole { d: Length }
+        fn main() { emit clamped(); }
+        fn clamped() -> Part {
+            let z: Axis = datum_z();
+            let base = cylinder(40.0mm, 6.0mm, z);
+            let lid = move(cylinder(40.0mm, 6.0mm, z), 0mm, 0mm, 6mm);
+            let spot = move(cylinder(2.0mm, 1.0mm, z), 0mm, 0mm, 6mm);
+            bolt(provide(base.h, Hole { d: 4mm }, spot), provide(lid.h, Hole { d: 4mm }, spot), cap_screw(M4, 10));
+            return assembly(base, lid);
+        }
+    "#;
+
     // Value: protects=a bolt nobody could build or measure is INDETERMINATE and named, never an
     // order that leaves it out; fails_when=an unmeasured item is dropped and the parts' order is
     // reported ORDERED; why_new=the bolts are items of the order now; seam=a backend that
     // builds everything but the bolt; no_claim=a real kernel's failures.
     #[test]
     fn unmeasured_hardware_is_indeterminate_never_a_pass() {
-        const LOCATED: &str = r#"
-            struct Hole { d: Length }
-            fn main() { emit clamped(); }
-            fn clamped() -> Part {
-                let z: Axis = datum_z();
-                let base = cylinder(40.0mm, 6.0mm, z);
-                let lid = move(cylinder(40.0mm, 6.0mm, z), 0mm, 0mm, 6mm);
-                let spot = move(cylinder(2.0mm, 1.0mm, z), 0mm, 0mm, 6mm);
-                bolt(provide(base.h, Hole { d: 4mm }, spot), provide(lid.h, Hole { d: 4mm }, spot), cap_screw(M4, 10));
-                return assembly(base, lid);
-            }
-        "#;
         let nothing = |_: f64, _: f64| false;
         let shank = |d: f64, h: f64| (d, h) == (4.0, 10.0);
         let wide = |d: f64, _: f64| d == 9.0;
@@ -12215,6 +12227,7 @@ mod tests {
                 &mut NoBolt {
                     inner: FakeBackend::with_common_volume(0.0),
                     fails,
+                    under_head: Some(1.0),
                 },
             )
         };
@@ -12253,6 +12266,42 @@ mod tests {
             report.detail
         );
         assert_eq!(report.stuck_hardware.len(), 2, "{report:?}");
+    }
+
+    // Value: protects=a bolt whose seat the kernel fails to measure is INDETERMINATE and named; one
+    // with nothing under its head (a hole wider than it) still sits on the outermost face;
+    // fails_when=the failure is taken for "nothing there" and the bolt judged where it does not sit
+    // (ORDERED); why_new=it was; seam=a backend without that volume; no_claim=a real kernel's
+    // failures.
+    #[test]
+    fn a_seat_the_kernel_cannot_measure_is_no_seat_on_top() {
+        let run = |under_head| {
+            let mut backend = NoBolt {
+                inner: FakeBackend::with_common_volume(0.0),
+                fails: |_, _| false,
+                under_head,
+            };
+            order(LOCATED, &mut backend)
+        };
+        for there in [0.0, 1.0] {
+            let report = run(Some(there));
+            assert_eq!(report.outcome, OrderOutcome::Ordered, "{}", report.detail);
+            assert_eq!(report.hardware.len(), 1, "{report:?}");
+        }
+        for unknown in [None, Some(f64::NAN)] {
+            let report = run(unknown);
+            assert_eq!(
+                report.outcome,
+                OrderOutcome::Indeterminate,
+                "{}",
+                report.detail
+            );
+            assert!(
+                report.detail.contains("`ISO 4762 M4x10`"),
+                "{}",
+                report.detail
+            );
+        }
     }
 
     // ---- a simple stack has a valid order ---------------------------------

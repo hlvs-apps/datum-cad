@@ -761,10 +761,12 @@ pub(crate) fn bearing_face(
             .standard_parts
             .get(washer)
             .ok_or("its washer is missing")?;
-        annulus_seat(backend, local, &bounds, &ring.envelope).map_err(|e| e.message)?
+        annulus_seat(backend, local, &bounds, &ring.envelope)
+            .map_err(|e| e.message)?
+            .ok_or("no clamped material under the washer's bearing annulus")?
     } else {
         let top = bounds.max[2];
-        let under_head = conn
+        let head = conn
             .fastener()
             .and_then(|i| design.standard_parts.get(i))
             .and_then(|p| {
@@ -775,8 +777,11 @@ pub(crate) fn bearing_face(
                     bore: Quantity::mm(shank?),
                     width: Quantity::mm(1.0),
                 })
-            })
-            .and_then(|ring| annulus_seat(backend, local, &bounds, &ring).ok());
+            });
+        let under_head = match head {
+            Some(ring) => annulus_seat(backend, local, &bounds, &ring).map_err(|e| e.message)?,
+            None => None,
+        };
         // (The two measures of a plain outer face agree to the kernel's tolerance.)
         under_head.filter(|&z| z < top - 1e-6).unwrap_or(top)
     };
@@ -788,13 +793,13 @@ pub(crate) fn bearing_face(
 }
 
 /// Height of the clamped material under a bearing annulus (a washer's, a screw head's) in the
-/// mate frame.
+/// mate frame; `None`: there is none. What the kernel cannot measure is an error, never `None`.
 fn annulus_seat(
     backend: &mut impl GeometryBackend,
     clamped: Handle,
     bounds: &BBox,
     washer: &Envelope,
-) -> GeometryResult<f64> {
+) -> GeometryResult<Option<f64>> {
     let Envelope::AnnularRing {
         outer_diameter,
         bore,
@@ -816,12 +821,15 @@ fn annulus_seat(
     let column = backend.translate(column, 0., 0., bottom)?;
     let support = backend.intersect(clamped, column)?;
     let volume = backend.volume(support)?;
-    if !volume.is_finite() || volume <= 0. {
+    if !volume.is_finite() {
         return Err(GeometryError::new(
-            "no clamped material under the washer's bearing annulus",
+            "the clamped material under a bearing annulus has no finite volume",
         ));
     }
-    Ok(backend.measure_bbox_tight(support)?.max[2])
+    if volume <= 0. {
+        return Ok(None);
+    }
+    Ok(Some(backend.measure_bbox_tight(support)?.max[2]))
 }
 
 /// Build a bolt's standard part (screw or head washer) at its seated pose.
