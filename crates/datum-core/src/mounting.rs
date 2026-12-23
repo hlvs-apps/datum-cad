@@ -439,13 +439,12 @@ pub fn instructions(
                 .iter()
                 .map(|&x| format!("`{}`", name(x)))
                 .collect();
-            // One that hangs on a part which goes on later belongs there, not on this one.
+            // One that hangs on another part belongs there, not on this one.
+            let env = |k: usize| crate::insertion::environment(design, graph.parts[k].shape);
             let bought = |k: usize| {
-                let holds = |&p: &usize| {
-                    let mut edges = graph.edges.iter();
-                    edges.any(|e| [e.a, e.b] == [k, p] || [e.a, e.b] == [p, k])
-                };
-                match sub.members.iter().copied().find(holds) {
+                let holds = crate::insertion::threading::holders(design, graph, &env, k);
+                let all = sub.members.iter().copied().chain(0..holds.len());
+                match all.into_iter().find(|&p| holds[p]) {
                     Some(p) if p != m => format!("`{}` (on `{}`)", name(k), name(p)),
                     _ => format!("`{}`", name(k)),
                 }

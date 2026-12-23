@@ -358,24 +358,34 @@ fn a_bolt_that_clamps_an_stl_part_is_placed() {
         fn main() {
             let at = move(cylinder(4mm, 1mm, datum_z()), 10mm, 10mm, 20mm);
             let base = cut(box(20mm, 20mm, 20mm), move(cylinder(3.3mm, 20mm, datum_z()), 10mm, 10mm, 5mm));
-            bolt(provide(base.h, Hole { d: 4mm }, at), provide(cover.h, Hole { d: 4mm }, at), cap_screw(M4, 16));
-            emit assembly(base, cover);
+            let lid = COVER;
+            bolt(provide(base.h, Hole { d: 4mm }, at), provide(lid.h, Hole { d: 4mm }, at), cap_screw(M4, 16));
+            emit assembly(base, lid);
         }
     "#;
-    std::fs::write(&source, text).expect("write the design");
-    let compiled = compile_path(&source);
-    assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
-    let d = compiled.design.expect("design");
-    let g = build_graph(&d);
-    let plan = plan_assembly_export(&d, &g, &solve(&d, &g), &mut b);
+    // The mesh alone, and with a foot of its own beside it.
+    let plans = [
+        "move(cover, 0mm, 0mm, 0mm)",
+        "move(union(cover, move(box(5mm, 20mm, 4mm), 20mm, 0mm, 20mm)), 0mm, 0mm, 0mm)",
+    ]
+    .map(|lid| {
+        std::fs::write(&source, text.replace("COVER", lid)).expect("write the design");
+        let compiled = compile_path(&source);
+        assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+        let d = compiled.design.expect("design");
+        let g = build_graph(&d);
+        plan_assembly_export(&d, &g, &solve(&d, &g), &mut b)
+    });
     for file in [&stl, &source] {
         let _ = std::fs::remove_file(file);
     }
     let _ = std::fs::remove_dir(&dir);
-    let plan = plan.expect("every bolt placed");
-    assert_eq!((plan.members, plan.fasteners), (2, 1));
-    let screw = b.measure_bbox(plan.items[2].handle).expect("bbox");
-    // The shank from the cover's top down, the head on it.
-    assert!((screw.min[2] - 14.0).abs() < 1e-3, "{screw:?}");
-    assert!((screw.max[2] - 34.0).abs() < 1e-3, "{screw:?}");
+    for plan in plans {
+        let plan = plan.expect("every bolt placed");
+        assert_eq!((plan.members, plan.fasteners), (2, 1));
+        let screw = b.measure_bbox(plan.items[2].handle).expect("bbox");
+        // The shank from the cover's top down, the head on it.
+        assert!((screw.min[2] - 14.0).abs() < 1e-3, "{screw:?}");
+        assert!((screw.max[2] - 34.0).abs() < 1e-3, "{screw:?}");
+    }
 }

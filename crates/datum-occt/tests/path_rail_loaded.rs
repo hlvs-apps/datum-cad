@@ -542,6 +542,39 @@ fn a_bought_part_on_a_track_of_the_unit_is_in_the_way_on_the_bench() {
 }
 
 #[test]
+fn a_bought_part_that_rides_on_the_unit_is_in_the_way_on_the_bench() {
+    // Value: protects=a bought slider on a guide of the block is there when the plate goes on, as the
+    // steps say; fails_when=only what is fixed to the unit counts: the plate goes down through the
+    // slider's head, and a unit that no order builds is ordered; why_new=every bought part above is
+    // fastened; seam=none
+    let slider = |head: &str| {
+        let more = format!(
+            r#"let rp = point_path([(hx - 8mm, 5mm, 10mm), (hx, 5mm, 10mm), (hx + 8mm, 5mm, 10mm)], (0, 0, 1));
+    let slider = reference(fuse(move(box(4mm, 3.4mm, 1.4mm), hx - 2mm, 3.8mm, 5.3mm), move(box(4mm, 1.2mm, 8mm), hx - 2mm, 4.9mm, 6mm), move(box(4mm, {head}), hx - 2mm, 6.1mm - {}, 13mm)));
+    rail_along(carriage, provide(slider.rail, Seat {{ d: 2mm }}, on_path(m, rp, 8mm)), rp, 6mm, 10mm);"#,
+            head.split(',').next().unwrap_or_default()
+        );
+        mounted(&[
+            ("ROOF", &roof("")),
+            ("HOLES", ", move(box(40mm, 1.8mm, 6mm), -20mm, 4.6mm, 6.5mm), move(box(40mm, 4mm, 2mm), -20mm, 3.5mm, 5mm)"),
+            ("PIN", "move(box(2mm, 2mm, 8mm), 5mm, -9mm, 2.2mm), move(box(12mm, 9mm, 2mm), -6mm, -6mm, 10.5mm)"),
+            ("MORE", &more),
+            ("ORDER", "track, carriage, plate, slider"),
+        ])
+        .0
+    };
+    // (Its head over the plate, and beside it.)
+    let over = slider("9mm, 2mm");
+    assert!(
+        over.is_indeterminate() && over.detail.contains("#2 could not be shown to go onto it"),
+        "{over:#?}"
+    );
+    let beside = slider("2.5mm, 2mm");
+    assert!(beside.is_ordered(), "{beside:#?}");
+    assert_eq!(benches(&beside), [[1, 2]]);
+}
+
+#[test]
 fn the_bolts_of_a_unit_and_of_what_stands_are_in_the_way() {
     // Value: protects=the bolts that hold a unit together go in with it, and those between two
     // standing parts stand in its way; fails_when=the hardware is left out of the sweep: the

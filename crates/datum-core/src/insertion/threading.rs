@@ -185,6 +185,26 @@ fn hangs(
     }
 }
 
+/// The parts, but for environment geometry (`env`) itself, that the environment geometry `k` hangs on
+/// ([`hangs`]), directly or through more of it.
+pub(crate) fn holders(
+    design: &Design,
+    graph: &AssemblyGraph,
+    env: &dyn Fn(usize) -> bool,
+    k: usize,
+) -> Vec<bool> {
+    // From a part to one that holds it: whatever ties them, and a guide to what rides on it.
+    let up = |e: &AssemblyEdge, to: usize| ties(design, e) || guides(design, e) && to == e.a;
+    let chain = joined(graph, &[k], env, &up);
+    let mut out = vec![false; chain.len()];
+    for e in &graph.edges {
+        for (from, to) in [(e.a, e.b), (e.b, e.a)] {
+            out[to] |= chain[from] && !env(to) && up(e, to);
+        }
+    }
+    out
+}
+
 /// What leaves when `m` is run along its path past `other`. Alone: `m`, where nothing but
 /// `rail_along`s joins it to a part that is in (`on`) and leaves with it. `loaded`: `m` with all
 /// that would be left hanging on it — the parts joined to it, by whatever connector, and not to
@@ -576,7 +596,7 @@ impl State<'_, '_> {
     /// The environment geometry of `group` on the bench, with the `hardware` that fastens it. It is
     /// on the group's parts before the others go on (the instructions say so), and in the way of every
     /// part that goes on past it; one that hangs on a single part goes along with that. So it is given
-    /// once for every part it is joined to; what fastens it to a part, only where that one is in too.
+    /// once for every part it hangs on ([`holders`]); what fastens it to a part, only where that one is in too.
     /// `None`: one could not be measured.
     fn bought_bodies(
         &self,
@@ -590,12 +610,8 @@ impl State<'_, '_> {
         for k in (0..group.len()).filter(|&k| env(k)) {
             let handle = self.handles.get(k).copied().flatten()?;
             let solid = (handle, backend.measure_bbox(handle).ok()?);
-            let chain = joined(graph, &[k], &env, &|e, _| ties(design, e));
-            let holds = |p: usize| {
-                let mut edges = graph.edges.iter().filter(|e| ties(design, e));
-                edges.any(|e| chain[e.a] && e.b == p || chain[e.b] && e.a == p)
-            };
-            for p in (0..group.len()).filter(|&p| group[p] && self.on(p) && holds(p)) {
+            let holders = holders(design, graph, &env, k);
+            for p in (0..group.len()).filter(|&p| group[p] && self.on(p) && holders[p]) {
                 bought.push(Hardware {
                     name: format!("part #{k}"),
                     owner: p,
@@ -640,13 +656,15 @@ impl State<'_, '_> {
                 continue;
             }
             let (design, graph) = (self.geom.design, self.geom.graph);
-            let mine: Vec<usize> = (0..group.len()).filter(|&k| present[k]).collect();
-            let within = |k: usize| present[k] || group[k] && self.environment(k);
-            let mut bought = joined(graph, &mine, &within, &|e, _| ties(design, e));
-            bought
-                .iter_mut()
-                .zip(&present)
-                .for_each(|(b, on)| *b &= !on);
+            let env = |k: usize| group[k] && self.environment(k);
+            let on_them = |k: usize| {
+                let holders = holders(design, graph, &env, k);
+                holders
+                    .iter()
+                    .zip(&present)
+                    .any(|(holds, on)| *holds && *on)
+            };
+            let bought: Vec<bool> = (0..group.len()).map(|k| env(k) && on_them(k)).collect();
             let alone = State {
                 present: &present,
                 bought: &bought,

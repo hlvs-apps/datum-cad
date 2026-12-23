@@ -7876,7 +7876,7 @@ fn find_maneuver(
 /// imports are references by default) — an imported solid. Any other design keeps its
 /// historical search: an import there (a bought bearing glued in) is a member of the order
 /// and an obstacle like any part.
-fn environment(design: &Design, id: crate::ir::ShapeId) -> bool {
+pub(crate) fn environment(design: &Design, id: crate::ir::ShapeId) -> bool {
     if crate::mounting::applies(design) {
         return design.is_reference(id);
     }

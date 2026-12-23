@@ -677,8 +677,8 @@ fn plan_placed(
 /// head) with its head bearing on the clamped part or the washer. The bearing height is
 /// measured in the mate frame on `clamped` (member `e.b`'s placed solid), within the footprint
 /// of the washer or of the head itself: a head in a counterbore, or on a low foot beside a
-/// wall, sits where the material under it ends, not on the part's highest point. (On an STL
-/// a head without a washer sits on the highest point.) A legacy (un-located) bolt sits on the `+Z`
+/// wall, sits where the material under it ends, not on the part's highest point. (On a part
+/// with an STL in it a head without a washer sits on the highest point.) A legacy (un-located) bolt sits on the `+Z`
 /// stack axis with its head on top of the stack. The one pose both assembled STEPs and the
 /// parametric export place a fastener at. `Err` carries the reason (the caller localizes it, `E0504`).
 pub fn fastener_pose(
@@ -733,9 +733,9 @@ pub fn fastener_pose(
                 width: outer_diameter,
             };
             // A head with nothing under it, over a hole wider than itself, stays on top. So does
-            // one on a mesh (an STL): that has no solid the kernel could cut.
+            // one on a part with a mesh (an STL) in it: that is no solid the kernel could cut.
             let seat = match bearing_height(backend, local, &bounds, &head) {
-                Err(_) if backend.survey(local).is_ok_and(|s| s.solids == 0) => None,
+                Err(_) if has_mesh(backend, local) => None,
                 seat => seat.map_err(|e| e.message)?,
             };
             seat.unwrap_or(bounds.max[2])
@@ -773,6 +773,19 @@ pub fn fastener_pose(
         Transform::translation(0.0, 0.0, head_z - shank_offset)
     };
     Ok(pose)
+}
+
+/// Whether faces of `h` belong to no solid, as those of an STL. (`false` where that is not known.)
+fn has_mesh(backend: &mut impl GeometryBackend, h: Handle) -> bool {
+    let mut count = || -> GeometryResult<bool> {
+        let all = backend.survey(h)?;
+        let mut of_solids = 0;
+        for solid in backend.solids_of(h)? {
+            of_solids += backend.face_count(solid)?;
+        }
+        Ok(all.solids == 0 || all.faces > of_solids)
+    };
+    count().unwrap_or(false)
 }
 
 /// Height of the clamped material under the bearing annulus of a washer or a screw head, in the
