@@ -708,22 +708,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Deferred from the path rails ship review (2026-12-21)
 
-## Deferred from the local Fusion push (2026-12-22)
-
-### Cloud push: check that a part edited in place keeps its link to the parameters
-
-**Priority:** P2
-**Issue:** [#60](https://github.com/hlvs-apps/datum-cad/issues/60)
-
-**What:** Edit a part in place through the cloud and read its derive feature's
-`documentReference`. When it says `reference not found`, open the part before the parameters
-document there too, as `--local` does (`edit_part`, `lost_link` in `fusion_push.rs`).
-
-**Why:** In a desktop Fusion such a part silently lost its link: a parameter changed in Fusion no
-longer reached it, and a push rebuilt it only after waiting two minutes (FUSION.md §13.7). The cloud
-runs the same Fusion and still uses the old order. It could not be measured on 2026-12-22, because
-the cloud refused every call (HTTP 429).
-
 ## Deferred from #47, #48 and #49 (2026-12-23)
 
 ### Kernel booleans silently lose what curved solids share
