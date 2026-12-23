@@ -207,7 +207,7 @@ async fn a_part_is_tuned_in_the_viewer() {
     assert_eq!(tab.bore(&scene).await, (5.0, 5.0));
 
     let pins = [("w".to_string(), "30mm".to_string())].into();
-    tab.say(ClientMsg::SetParams { pins }).await;
+    tab.say(ClientMsg::SetParams { pins, live: false }).await;
     let tuned = tab.scene().await;
     assert!(tuned.generation > scene.generation);
     assert_eq!(tab.bore(&tuned).await, (7.5, 7.5));

@@ -223,6 +223,7 @@ fn message(id: &str, generation: u64) -> ViewerMessage {
             view: None,
         }],
         measurements: vec![],
+        parameters: vec![],
         view: ViewState::default(),
     }
 }

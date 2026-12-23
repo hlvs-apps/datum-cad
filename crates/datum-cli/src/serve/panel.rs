@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use datum_core::configure::{display_unit, parse_value, render_value, ArgModel, ArgRow};
 use datum_core::units::Quantity;
-use datum_view_proto::{ParamRow, Params};
+use datum_view_proto::{ParamRow, Params, ParamsOf};
 use tokio::sync::{oneshot, Mutex};
 
 use super::handle::Panel;
@@ -130,8 +130,10 @@ impl PanelState {
             None => (&self.pins, &none),
         };
         Params {
-            function: self.function.clone(),
-            output: self.output.display().to_string(),
+            of: ParamsOf::Function {
+                function: self.function.clone(),
+                output: self.output.display().to_string(),
+            },
             rows: self
                 .model
                 .rows
@@ -143,6 +145,8 @@ impl PanelState {
                     let value = self.values.get(&row.name).or(row.default.as_ref());
                     ParamRow {
                         name: row.name.clone(),
+                        group: None,
+                        source: None,
                         doc: row.description.clone(),
                         dimension: row.dim.type_name().into_owned(),
                         unit: unit.spelling.to_string(),

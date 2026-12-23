@@ -316,7 +316,7 @@ async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, ms
             query,
         } => questions.ask(session, outbox, request, generation, query),
         // The refused rows carry their reasons; there is no need to say it twice.
-        ClientMsg::SetParams { pins } => {
+        ClientMsg::SetParams { pins, live: _ } => {
             if let Err(e) = session.set_params(pins).await {
                 tracing::info!(why = %e, "parameters refused");
             }

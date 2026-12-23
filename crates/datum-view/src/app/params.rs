@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use datum_view_proto::{ParamRow, Params};
+use datum_view_proto::{ParamRow, Params, ParamsOf};
 use egui::{RichText, Ui};
 
 use super::icons::{self, Icon};
@@ -201,9 +201,12 @@ pub fn show(
     let t = tokens(ui);
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("{}()", p.function))
-                .monospace()
-                .strong(),
+            RichText::new(match &p.of {
+                ParamsOf::Design => "Design".to_owned(),
+                ParamsOf::Function { function, .. } => format!("{function}()"),
+            })
+            .monospace()
+            .strong(),
         );
         if around.building {
             ui.add(egui::Spinner::new().size(13.0));
@@ -428,7 +431,11 @@ fn footer_ui(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, out: &mut Vec<Act
             t.error,
         )
     } else {
-        (format!("Save writes {}", p.output), t.weak)
+        let writes = match &p.of {
+            ParamsOf::Design => String::new(),
+            ParamsOf::Function { output, .. } => format!("Save writes {output}"),
+        };
+        (writes, t.weak)
     };
     ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
 }

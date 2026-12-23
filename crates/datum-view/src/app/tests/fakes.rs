@@ -45,6 +45,7 @@ pub fn done(generation: u64) -> BuildStatus {
         },
         shown: Some(generation),
         finished: Some(generation),
+        tried: vec![],
     }
 }
 
@@ -58,6 +59,7 @@ impl FakeServer {
                 state: BuildState::Idle,
                 shown: None,
                 finished: None,
+                tried: vec![],
             },
             scene: None,
             layout: None,
@@ -93,6 +95,7 @@ impl FakeServer {
                 state,
                 shown,
                 finished,
+                tried: vec![],
             },
             scene,
             ..Self::idle()
@@ -230,7 +233,7 @@ impl FakeServer {
     pub fn pins(&self) -> Vec<BTreeMap<String, String>> {
         let mut out = Vec::new();
         for m in &self.heard {
-            if let ClientMsg::SetParams { pins } = m {
+            if let ClientMsg::SetParams { pins, .. } = m {
                 out.push(pins.clone());
             }
         }

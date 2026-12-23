@@ -31,8 +31,12 @@ pub enum ClientMsg {
         generation: u64,
         query: Query,
     },
-    /// Parameter panel: these pins replace all earlier ones; the server rebuilds.
-    SetParams { pins: BTreeMap<String, String> },
+    /// Parameter panel: these pins replace all earlier ones; the server rebuilds. `live`: the
+    /// user is still dragging, so this waits for the build that runs instead of ending it.
+    SetParams {
+        pins: BTreeMap<String, String>,
+        live: bool,
+    },
     /// Parameter panel: drop every pin and rebuild.
     ResetParams,
     /// Parameter panel: write the wrapper file for the current pins.
@@ -51,6 +55,9 @@ pub struct ViewerMessage {
     pub picks: Vec<PickContext>,
     /// What the user measured and attached: "make this 10 mm".
     pub measurements: Vec<MeasureContext>,
+    /// The values the user tried in the parameter panel and wants in the source ("Send to
+    /// agent").
+    pub parameters: Vec<ParamChange>,
     /// What the 3D view showed when they pressed Send. What it showed at each click is in the
     /// picks: between two clicks the user turns the model.
     pub view: ViewState,
@@ -369,6 +376,8 @@ pub struct BuildStatus {
     pub shown: Option<u64>,
     /// The last build that came to an end, well or not. While one runs this is an earlier one.
     pub finished: Option<u64>,
+    /// The values the scene on screen was built with that the source does not have.
+    pub tried: Vec<ParamChange>,
 }
 
 impl BuildStatus {
@@ -601,21 +610,53 @@ pub enum QueryError {
 }
 
 // ---------------------------------------------------------------------------
-// The parameter panel (`datum configure`)
+// The parameter panel
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Params {
-    /// The part function being tuned.
-    pub function: String,
+    pub of: ParamsOf,
     pub rows: Vec<ParamRow>,
-    /// The wrapper file [`ClientMsg::SaveParams`] writes.
-    pub output: String,
+}
+
+/// Whose parameters the panel shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "of", rename_all = "snake_case")]
+pub enum ParamsOf {
+    /// The design as it was opened.
+    Design,
+    /// One part function, shown alone.
+    Function {
+        function: String,
+        /// The wrapper file [`ClientMsg::SaveParams`] writes.
+        output: String,
+    },
+}
+
+/// A value the user tried instead of the source's. Like a pick it holds everything there is to
+/// say, so a rebuild cannot change what it was about.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParamChange {
+    /// [`ParamRow::name`].
+    pub name: String,
+    /// The expression that sets it now, which is what the agent edits.
+    pub source: Option<SourceRef>,
+    /// What that comes to, with its unit; `None`: nothing sets it.
+    pub from: Option<String>,
+    /// The value tried, as typed (`4mm`).
+    pub to: String,
+    /// The formula the value replaces.
+    pub formula: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParamRow {
+    /// Unique in the panel; the key of a pin.
     pub name: String,
+    /// The heading it stands under and its name there; `None`: it stands by itself.
+    pub group: Option<(String, String)>,
+    /// The expression that sets it.
+    pub source: Option<SourceRef>,
     /// The author's `///` text.
     pub doc: Option<String>,
     /// `Length`, `Angle`, `Count`.

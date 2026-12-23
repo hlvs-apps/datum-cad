@@ -5,6 +5,8 @@ use super::*;
 pub fn params() -> Params {
     let row = |name: &str, value: f64| ParamRow {
         name: name.into(),
+        group: None,
+        source: None,
         doc: None,
         dimension: "Length".into(),
         unit: "mm".into(),
@@ -15,8 +17,10 @@ pub fn params() -> Params {
         error: None,
     };
     Params {
-        function: "kopf".into(),
-        output: "kopf_configured.datum".into(),
+        of: ParamsOf::Function {
+            function: "kopf".into(),
+            output: "kopf_configured.datum".into(),
+        },
         rows: vec![
             ParamRow {
                 doc: Some("How wide the head plate is, outside.".into()),
@@ -175,7 +179,7 @@ fn what_was_just_typed_is_saved_too() {
         panic!("too little was said")
     };
     assert_eq!(last, &ClientMsg::SaveParams);
-    let ClientMsg::SetParams { pins } = set else {
+    let ClientMsg::SetParams { pins, .. } = set else {
         panic!("{set:?}")
     };
     assert_eq!(pins.get("bore_d").map(String::as_str), Some("7.5mm"));
@@ -361,6 +365,7 @@ fn a_part_tuned_out_of_the_picture_is_fitted_again() {
             state: BuildState::Running { trigger },
             shown: Some(12),
             finished: Some(12),
+            tried: vec![],
         });
         rig.server.get().rebuilt(demo::scene(13));
         rig.settle();

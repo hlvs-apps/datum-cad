@@ -343,6 +343,7 @@ impl Tab {
             text: text.into(),
             picks,
             measurements: vec![],
+            parameters: vec![],
             view,
         }))
         .await;
@@ -788,7 +789,7 @@ async fn a_saved_wrapper_does_not_lock_the_part_function() {
     let (_, data) = agent.ok("open", open.clone()).await;
     let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
     let pins = [("w".to_string(), "30mm".to_string())].into();
-    tab.say(&ClientMsg::SetParams { pins }).await;
+    tab.say(&ClientMsg::SetParams { pins, live: false }).await;
     tab.built(2).await;
     tab.say(&ClientMsg::SaveParams).await;
     let saved = |m| match m {
@@ -852,7 +853,7 @@ async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
         let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
         if let Some(w) = w {
             let pins = [("w".to_string(), w.to_string())].into();
-            tab.say(&ClientMsg::SetParams { pins }).await;
+            tab.say(&ClientMsg::SetParams { pins, live: false }).await;
         }
         tab.say(&ClientMsg::SaveParams).await;
         let path = tab
@@ -1356,6 +1357,7 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
         text: "make this 150".into(),
         picks: vec![],
         measurements: vec![measured],
+        parameters: vec![],
         view: now,
     }))
     .await;

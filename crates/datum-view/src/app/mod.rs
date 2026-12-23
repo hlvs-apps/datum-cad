@@ -1713,7 +1713,7 @@ impl ViewerApp {
                 self.link.send(&ClientMsg::Reload);
             }
             Action::SetParams(pins) => {
-                self.link.send(&ClientMsg::SetParams { pins });
+                self.link.send(&ClientMsg::SetParams { pins, live: false });
             }
             Action::ResetParams => {
                 self.link.send(&ClientMsg::ResetParams);
@@ -1812,6 +1812,7 @@ impl ViewerApp {
             client_id: format!("{}-{}", self.instance, self.sent),
             text,
             picks: self.draft.picks(&self.selection),
+            parameters: Vec::new(),
             measurements: (self.draft.measured.iter())
                 .map(|a| a.context.clone())
                 .collect(),

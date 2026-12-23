@@ -152,6 +152,7 @@ fn session_messages_are_json_both_ways() {
             state: BuildState::TimedOut { seconds: 300.0 },
             shown: Some(4),
             finished: Some(5),
+            tried: vec![],
         }),
     ];
     for m in msgs {
@@ -233,6 +234,7 @@ fn a_message_arrives_with_every_view_and_measurement() {
         client_id: "a".into(),
         text: "align this with that".into(),
         picks: vec![pick(0.1, Some(0)), pick(0.7, None)],
+        parameters: vec![],
         measurements: vec![MeasureContext {
             generation: 6,
             kind: MeasureKind::Distance,

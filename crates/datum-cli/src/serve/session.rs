@@ -318,6 +318,7 @@ impl Session {
                 state: BuildState::Idle,
                 shown: None,
                 finished: None,
+                tried: Vec::new(),
             },
             finished_from: None,
             shows: None,

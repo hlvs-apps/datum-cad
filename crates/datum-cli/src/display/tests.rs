@@ -155,6 +155,7 @@ fn message(picks: Vec<PickContext>, view: ViewState) -> ViewerMessage {
         text: "this".into(),
         picks,
         measurements: vec![],
+        parameters: vec![],
         view,
     }
 }

@@ -46,6 +46,7 @@ fn a_hidden_tab_connects_again_and_counts_the_seconds() {
         },
         shown: Some(12),
         finished: Some(12),
+        tried: vec![],
     });
     rig.hide(30);
     rig.settle();
