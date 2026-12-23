@@ -5,7 +5,9 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, SectionPlane};
+use datum_core::draw::SheetFormat;
+use datum_core::geom::GeometryError;
+use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, SectionPlane, Units};
 
 use super::build::{build, compile, construct, BuildArgs, Built, Outcome};
 use super::mounting::{self, Made, Members};
@@ -14,8 +16,10 @@ use super::protocol::{
     MEMBERS_FILE, MISSING_FILE, SCENE_FILE, SOURCES_FILE, SUMMARY_FILE,
 };
 use super::query::Exact;
+use super::sheet::{self, Subject};
 use super::{
-    lookup, picture, ColorDrawArgs, DisplayBuildArgs, DisplayCommand, DisplayRenderArgs, LookupArgs,
+    lookup, picture, ColorDrawArgs, DisplayBuildArgs, DisplayCommand, DisplayRenderArgs,
+    LookupArgs, SheetArgs,
 };
 use crate::EXIT_INDETERMINATE;
 
@@ -34,6 +38,7 @@ pub(crate) fn run(command: DisplayCommand) -> ExitCode {
         DisplayCommand::Render(a) => display_render(&a),
         DisplayCommand::Lookup(a) => run_lookup(&a),
         DisplayCommand::Draw(a) => run_draw(&a),
+        DisplayCommand::Sheet(a) => run_sheet(&a),
     };
     match done {
         Ok(code) => code,
@@ -114,7 +119,7 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
     let sources = compiled.sources(&a.design, a.wrapper.as_deref());
     write(&a.out.join(SOURCES_FILE), &json(&sources)?)?;
-    match construct(&a.design, &args, compiled) {
+    match construct(&a.design, &args, &compiled) {
         Outcome::Rejected(diagnostics) => {
             write(&a.out.join(DIAGNOSTICS_FILE), &json(&diagnostics)?)?;
             Ok(ExitCode::FAILURE)
@@ -242,16 +247,24 @@ fn exists(design: &Path) -> Result<(), Failed> {
     )))
 }
 
-/// Build a design for a question on the command line: its diagnostics go to stderr, and one
-/// that is rejected or emits nothing ends the command with exit 1.
+/// Build a design for a question on the command line.
 fn build_here(design: &Path) -> Result<Exact, Failed> {
     exists(design)?;
-    let print = |all: &[Diagnostic]| all.iter().for_each(|d| eprint!("{}", d.rendered));
+    good(design, build(design, &BuildArgs::default())).map(Exact::from)
+}
+
+fn print(all: &[Diagnostic]) {
+    all.iter().for_each(|d| eprint!("{}", d.rendered));
+}
+
+/// The diagnostics of a build go to stderr, and one that is rejected or emits nothing ends the
+/// command with exit 1.
+fn good(design: &Path, outcome: Outcome) -> Result<Built, Failed> {
     let rejected = |why: &str| Failed {
         code: 1,
         why: format!("`{}` {why}", design.display()),
     };
-    match build(design, &BuildArgs::default()) {
+    match outcome {
         Outcome::Rejected(all) => {
             print(&all);
             Err(rejected("rejected"))
@@ -261,9 +274,85 @@ fn build_here(design: &Path) -> Result<Exact, Failed> {
             if built.summary.empty {
                 return Err(rejected("emits nothing to look at"));
             }
-            Ok(Exact::from(*built))
+            Ok(*built)
         }
     }
+}
+
+fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
+    let format = SheetFormat::of(&a.output).map_err(usage)?;
+    let mut out = own_stdout()?;
+    exists(&a.file)?;
+    let args = BuildArgs::default();
+    let compiled = compile(&a.file, &args);
+    // One file is one deliverable, as for every other drawing. A design with errors has fewer.
+    let emit = compiled.emitted().map(|(design, _)| {
+        let emit = compiled.only_emit(&a.output).map_err(usage)?;
+        Ok((design, emit))
+    });
+    let emit = emit.transpose()?;
+    let mut built = good(&a.file, construct(&a.file, &args, &compiled))?;
+    let Some((design, emit)) = emit else {
+        return Err(usage("internal: a design with errors was built"));
+    };
+    let rejected = |why: GeometryError| {
+        print(&compiled.placed(&a.file, &[why.into_diagnostic(emit.span)]));
+        Failed {
+            code: 1,
+            why: "drawing export failed".to_string(),
+        }
+    };
+    let members = Members::of(&built.scene, std::mem::take(&mut built.assembled));
+    let assembly = built.scene.assemblies.first().cloned();
+    let Some((assembly, assembled)) = assembly.zip(members.assemblies.first()) else {
+        let why = format!(
+            "there is nothing to pull apart: `{}` is one part. `datum draw` without \
+             `--exploded` draws it",
+            emit.name
+        );
+        return Err(rejected(GeometryError::new(why).with_code("E0785")));
+    };
+    let by = Units::from(a.by);
+    if by == Units::Groups && assembly.groups.is_empty() {
+        return Err(usage(format!(
+            "`--exploded=groups`: `{}` has no groups to move apart. A group is an assembly (or \
+             a `union`) of its own inside the emitted one; `--exploded` moves all parts apart",
+            emit.name
+        )));
+    }
+    let mountings = mounting::settle(&compiled, &members, &|orders, i| orders.settled(i))
+        .map_err(|e| unmeasured(&e.to_string()))?;
+    if !mountings.fits(&built.scene) {
+        return Err(unmeasured("internal: the mounting does not fit the design"));
+    }
+    let unproven = mountings.assemblies.iter();
+    for none in unproven.filter_map(|m| m.no_order.as_ref()) {
+        eprintln!("note: the ways out are not proven: {}", none.why);
+    }
+    let subject = Subject {
+        title: &emit.name,
+        design,
+        assembly: &assembly,
+        assembled,
+        mountings: &mountings,
+        by,
+    };
+    let sheet = sheet::draw(&mut built, &subject).map_err(rejected)?;
+    for part in &sheet.hidden {
+        eprintln!("warning: part {part} is hidden on the sheet, the list says so");
+    }
+    write(&a.output, &format.render(&sheet.layout))?;
+    let done = format!(
+        "OK: wrote {} ({}, {}, exploded: {} bodies, {} different parts)\n",
+        a.output.display(),
+        format.label(),
+        crate::file_size(&a.output),
+        sheet.bodies,
+        sheet.rows
+    );
+    out.write_all(done.as_bytes())
+        .map_err(|e| usage(format!("cannot write to stdout: {e}")))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_lookup(a: &LookupArgs) -> Result<ExitCode, Failed> {

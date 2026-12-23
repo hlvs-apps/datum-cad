@@ -3622,6 +3622,7 @@ disambiguation.
 | E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
+| E0785 | — | (draw) `datum draw --exploded` has **nothing to pull apart**: the emitted deliverable is one part (or one print, or one part beside `reference(…)` geometry) |
 | E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, `atan2(0mm, 0mm)` (a zero vector has no direction), or `asin(x)`/`acos(x)` with `x` outside `[-1, 1]` — never a silent `inf`/`NaN` |
 | E0486 | — | Invalid polygon, spline landmark loop, line/arc outline or annular sector. Check for duplicate points, crossed edges, zero area, degenerate arcs and invalid sector bounds. |
 | W0486 | — | A `polygon_profile` traces a circular arc with chords. Use `circle_profile` or `outline_profile` for exact curves. |
@@ -3953,6 +3954,8 @@ disambiguation.
   with ≥1 non-empty view is written normally; a single dropped view is surfaced as a `note:` line, not an
   error.) **Fix:** this is not a normal source bug for a real part — emit a non-degenerate solid (the same
   deliverable `build -o part.step` would export). It can only fire on a solid that projects nothing at all.
+  `datum draw --exploded` has one view, so there it also fires when the kernel cannot project it, with the
+  kernel's reason.
 - **`E0471` (draw): `--color` shaded render failed for every view.** Fired by `datum draw --color`
   (`project_drawing_with`, shaded mode) when not **one** of the four views produced a shaded raster —
   typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
@@ -3980,6 +3983,10 @@ disambiguation.
   error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an offset strictly
   inside the extent and clearly inside the material, or move it onto a body. `datum draw --color-by` gives
   `E0484` too, exit `1` and without a source line, when its one `--section` plane misses the whole design.
+- **`E0785` (draw): there is nothing to pull apart.** Fired by `datum draw --exploded` (localized at the
+  `emit`) when the emitted deliverable is a single part. `reference(…)` geometry is not mounted, so one part
+  beside it is still one part; a living hinge is one print, its two halves are no two parts. Nothing is
+  written. **Fix:** draw it without `--exploded`, or emit the assembly it belongs to.
 - **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in

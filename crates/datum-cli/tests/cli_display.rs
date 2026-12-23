@@ -1205,6 +1205,113 @@ fn the_legend_says_what_every_colour_is() {
     assert!(first_row("b") < first_row("a"));
 }
 
+/// The same bytes from two processes, in every format, and what they say.
+#[test]
+fn an_exploded_sheet_is_the_same_twice() {
+    let dir = Dir::new("sheet");
+    let of = |by: &'static str, name: String| {
+        let path = dir.join(&name);
+        let said = run(&[
+            "draw",
+            &example("sub_assembly.datum"),
+            by,
+            "-o",
+            &path.to_string_lossy(),
+        ]);
+        assert_eq!(said.status.code(), Some(0), "{}", text(&said.stderr));
+        let said = text(&said.stdout);
+        assert!(said.starts_with("OK: wrote"), "{said}");
+        (said, std::fs::read(path).expect("the sheet"))
+    };
+    std::thread::scope(|s| {
+        for ext in ["svg", "pdf", "png"] {
+            let twice = [0, 1].map(|i| s.spawn(move || of("--exploded", format!("{i}.{ext}"))));
+            let [a, b] = twice.map(|t| t.join().expect("a sheet"));
+            assert!(a.1 == b.1, "{ext}");
+            assert!(a.0.contains("7 bodies, 2 different parts"), "{}", a.0);
+            if ext == "svg" {
+                let svg = text(&a.1);
+                for part in ["data-view=\"EXPLODED\"", "data-balloon=\"2\"", "<circle"] {
+                    assert!(svg.contains(part), "{part}");
+                }
+                assert!(svg.contains(">cap screw ISO 4762 M8x40<"), "{svg}");
+                let (_, parts) = of("--exploded=parts", "parts.svg".to_string());
+                assert!(parts == a.1);
+                let (said, groups) = of("--exploded=groups", "groups.svg".to_string());
+                assert!(groups != a.1);
+                assert!(said.contains("3 different parts"), "{said}");
+            }
+        }
+    });
+}
+
+#[test]
+fn what_cannot_be_pulled_apart_writes_nothing() {
+    let dir = Dir::new("no-sheet");
+    let write = |name: &str, text: &str| dir.write(name, text).to_string_lossy().into_owned();
+    let two = write(
+        "two.datum",
+        "\
+fn main() {
+    process fdm;
+    emit box(10mm, 10mm, 5mm);
+    emit box(10mm, 10mm, 6mm);
+}
+",
+    );
+    let screw = write(
+        "screw.datum",
+        "\
+fn screw() -> StandardPart { return cap_screw(M8, 20); }
+fn main() { process fdm; emit screw(); }
+",
+    );
+    let broken = write("broken.datum", "fn main() { process fdm; emit nothing; }\n");
+    let out = dir.join("out.svg").to_string_lossy().into_owned();
+    let stack = example("bolted_assembly");
+    let single = example("bushing.datum");
+    let cases: &[(&[&str], i32, &str)] = &[
+        (&[&stack, "--exploded", "--section", "x=0"], 2, "--section"),
+        (&[&stack, "--exploded", "--color"], 2, "--color"),
+        (
+            &[&stack, "--exploded", "--color-by", "part"],
+            2,
+            "--color-by",
+        ),
+        (&[&stack, "--exploded=halves"], 2, "halves"),
+        (
+            &[&stack, "--exploded=groups"],
+            2,
+            "has no groups to move apart",
+        ),
+        (&[&two, "--exploded"], 2, "2 `emit`s"),
+        (&["missing.datum", "--exploded"], 2, "cannot read"),
+        (&[&single, "--exploded"], 1, "E0785"),
+        (&[&screw, "--exploded"], 1, "E0785"),
+        (&[&broken, "--exploded"], 1, "rejected"),
+    ];
+    for (args, code, why) in cases {
+        let args = [&["draw", "-o", &out], *args].concat();
+        let r = run(&args);
+        let said = text(&r.stderr);
+        assert_eq!(r.status.code(), Some(*code), "{args:?}: {said}");
+        assert!(said.contains(why), "{args:?}: {said}");
+        assert!(!Path::new(&out).exists(), "{args:?}");
+    }
+    // The place in the source that emits the one part.
+    let said = text(&run(&["draw", "-o", &out, &single, "--exploded"]).stderr);
+    assert!(said.contains("bushing.datum:"), "{said}");
+    let r = run(&[
+        "draw",
+        "-o",
+        &dir.join("x.jpg").to_string_lossy(),
+        &stack,
+        "--exploded",
+    ]);
+    assert_eq!(r.status.code(), Some(2));
+    assert!(text(&r.stderr).contains(".svg, .pdf, or .png"));
+}
+
 #[test]
 fn colours_used_twice_are_said_to_be() {
     let dir = Dir::new("many");

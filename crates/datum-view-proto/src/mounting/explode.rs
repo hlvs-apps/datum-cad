@@ -24,6 +24,9 @@ const GAP: f64 = 0.05;
 /// Boxes that share no more than this are beside each other, mm: parts that touch do.
 const TOUCH: f64 = 1e-3;
 
+/// So far on the way of [`Units::Groups`] the groups are apart, and each is still closed.
+pub const GROUPS_APART: f64 = 0.5;
+
 /// The assemblies of a scene pulled apart, see [`Explosion::new`].
 pub fn explode(
     scene: &Scene,
@@ -127,8 +130,7 @@ impl Explosion {
         let mut group_ways: BTreeMap<u32, Way> = BTreeMap::new();
         let mut homes: BTreeMap<u32, Pose> = BTreeMap::new();
         for a in &scene.assemblies {
-            let proven = mountings.and_then(|m| m.of(a.node));
-            let proven = proven.filter(|m| m.no_order.is_none() && !m.ways.is_empty());
+            let proven = mountings.and_then(|m| m.proven(a.node));
             let these = proven.map_or(&a.ways, |m| &m.ways);
             bases.extend(these.first().map(|_| ways.len()));
             ways.extend(these);
@@ -299,16 +301,26 @@ impl Explosion {
     /// is, around the corner of its way, to where it goes onto another. `None` for one that stays
     /// where that one is.
     pub fn trail(&self, node: u32) -> Option<[Vec3; 3]> {
+        self.way_back(node, true)
+    }
+
+    /// The same at [`GROUPS_APART`].
+    pub fn trail_of_group(&self, node: u32) -> Option<[Vec3; 3]> {
+        self.way_back(node, false)
+    }
+
+    fn way_back(&self, node: u32, open: bool) -> Option<[Vec3; 3]> {
         let i = self.bodies.iter().position(|b| b.node == node)?;
         let Body { unit, within, .. } = self.bodies[i];
         let first = self.bodies.iter().position(|b| b.unit == unit) == Some(i);
-        let leg = match within.moves() {
+        let leg = match open && within.moves() {
             true => within,
             // One line for a group is enough.
-            false if first => self.units[unit].open,
+            false if first && open => self.units[unit].open,
+            false if first => self.units[unit].closed,
             false => return None,
         };
-        let gone = self.gone(1.0)[i];
+        let gone = self.gone(if open { 1.0 } else { GROUPS_APART })[i];
         let seat = sub(gone, leg.at(1.0));
         leg.moves().then(|| [gone, add(seat, leg.first), seat])
     }

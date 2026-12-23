@@ -4,8 +4,8 @@
 //! What the user saw at a click (`user_view.rs`) needs no kernel: it is drawn from the scene's
 //! own triangles (`raster.rs`), in the server itself.
 //!
-//! `datum lookup` and `datum draw --color-by` are the same code for one question on the
-//! command line.
+//! `datum lookup`, `datum draw --color-by` and `datum draw --exploded` are the same code for one
+//! question on the command line.
 
 // Without the kernel the commands still parse, and then only say what is missing.
 #![cfg_attr(not(feature = "occt"), allow(dead_code))]
@@ -27,6 +27,8 @@ pub mod protocol;
 mod query;
 mod raster;
 mod same;
+#[cfg(feature = "occt")]
+mod sheet;
 #[cfg(feature = "occt")]
 mod source;
 #[cfg(test)]
@@ -58,6 +60,24 @@ impl From<ColorByArg> for datum_view_proto::ColorBy {
         match c {
             ColorByArg::Part => datum_view_proto::ColorBy::Part,
             ColorByArg::Feature => datum_view_proto::ColorBy::Feature,
+        }
+    }
+}
+
+/// What an exploded sheet pulls apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ExplodedArg {
+    /// Every part and bolt on its own.
+    Parts,
+    /// The groups of the source, the parts in each together.
+    Groups,
+}
+
+impl From<ExplodedArg> for datum_view_proto::Units {
+    fn from(by: ExplodedArg) -> Self {
+        match by {
+            ExplodedArg::Parts => datum_view_proto::Units::Parts,
+            ExplodedArg::Groups => datum_view_proto::Units::Groups,
         }
     }
 }
@@ -117,6 +137,14 @@ pub(crate) struct ColorDrawArgs {
     pub sections: Vec<String>,
 }
 
+/// `datum draw --exploded`.
+#[derive(Debug)]
+pub(crate) struct SheetArgs {
+    pub file: PathBuf,
+    pub output: PathBuf,
+    pub by: ExplodedArg,
+}
+
 #[derive(Debug)]
 pub(crate) enum DisplayCommand {
     Build(DisplayBuildArgs),
@@ -125,6 +153,7 @@ pub(crate) enum DisplayCommand {
     Render(DisplayRenderArgs),
     Lookup(LookupArgs),
     Draw(ColorDrawArgs),
+    Sheet(SheetArgs),
 }
 
 fn parse_point(s: &str) -> Result<[f64; 3], String> {

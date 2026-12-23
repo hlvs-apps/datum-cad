@@ -26,7 +26,7 @@ use datum_view_proto::{BBox, Group, Mounting, Mountings, NoOrder, QueryError, Sc
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::build::{compile, BuildArgs};
+use super::build::{compile, BuildArgs, Compiled};
 use super::protocol::{DESIGN_FILE, MEMBERS_FILE, SOURCES_FILE};
 use super::ways::Placed;
 use crate::mounting_pose::Orders;
@@ -94,7 +94,11 @@ pub(super) fn answer(dir: &Path) -> Result<Mountings, QueryError> {
     let made: Made = read(dir, DESIGN_FILE)?;
     let known: Members = read(dir, MEMBERS_FILE)?;
     let sources: Sources = read(dir, SOURCES_FILE)?;
-    search(&made, &known, &sources, |orders, i| orders.settled(i))
+    search(&made, &known, &sources, |orders, i| {
+        let order = orders.settled(i)?;
+        eprintln!("{}: {}", order.outcome.label(), order.detail);
+        Some(order)
+    })
 }
 
 fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T, QueryError> {
@@ -109,7 +113,9 @@ fn internal(why: String) -> QueryError {
     }
 }
 
-/// `settled`: the order of the emitted shape with this number.
+/// The order of the emitted shape with this number.
+type Settle<'a> = &'a dyn Fn(&Orders<'_>, usize) -> Option<InsertionOrder>;
+
 fn search(
     made: &Made,
     known: &Members,
@@ -134,6 +140,17 @@ fn search(
     if what(&read) != what(sources) {
         return Err(QueryError::SourceChanged);
     }
+    let out = settle(&compiled, known, &settled)?;
+    unchanged()?;
+    Ok(out)
+}
+
+/// How the assemblies of `known`, which were built from `compiled`, are mounted.
+pub(super) fn settle(
+    compiled: &Compiled,
+    known: &Members,
+    settled: Settle<'_>,
+) -> Result<Mountings, QueryError> {
     let Some((design, shapes)) = compiled.emitted() else {
         return Err(internal("the design compiles no more".to_string()));
     };
@@ -150,18 +167,14 @@ fn search(
             assemblies.push(without_order(assembled, none));
             continue;
         }
-        let searched = |index: usize| {
-            let order = settled(&orders, index);
-            order.ok_or_else(|| internal("an assembly has no search".to_string()))
-        };
-        let order = searched(index)?;
-        eprintln!("{}: {}", order.outcome.label(), order.detail);
+        let missing = || internal("an assembly has no search".to_string());
+        let order = settled(&orders, index).ok_or_else(missing)?;
         // Put together as another emitted pose, it only says which: the ways are in that one's.
         let as_emitted = order.mounting_pose.as_ref().and_then(|p| p.emitted);
         let order = match as_emitted.and_then(|number| number.checked_sub(1)) {
             Some(there) => InsertionOrder {
                 mounting_pose: order.mounting_pose,
-                ..searched(there)?
+                ..orders.settled(there).ok_or_else(missing)?
             },
             None => order,
         };
@@ -183,7 +196,6 @@ fn search(
             without_order(assembled, none)
         });
     }
-    unchanged()?;
     let out = Mountings {
         nodes: known.nodes,
         assemblies,
@@ -358,7 +370,7 @@ fn main() { process fdm; emit union(plate(), post()); }
         let args = BuildArgs::default();
         let compiled = compile(&design, &args);
         let sources = compiled.sources(&design, None);
-        let Outcome::Built(built) = construct(&design, &args, compiled) else {
+        let Outcome::Built(built) = construct(&design, &args, &compiled) else {
             panic!("it is a good design")
         };
         Left {

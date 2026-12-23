@@ -686,6 +686,21 @@ enum Command {
         /// With `--color-by`: write the legend here as JSON (else it is printed, short).
         #[arg(long, requires = "color_by")]
         legend: Option<PathBuf>,
+
+        /// The assembly pulled apart: one large iso view, every part moved out along the way it
+        /// goes in, with numbered balloons, dashed lines to the seats and a part list with
+        /// counts. `--exploded=groups` moves whole groups of the source and keeps their parts
+        /// together. The title block says when datum has not proven a mounting order.
+        #[arg(
+            long,
+            value_enum,
+            value_name = "WHAT",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "parts",
+            conflicts_with_all = ["section", "color", "color_by"]
+        )]
+        exploded: Option<display::ExplodedArg>,
     },
 
     /// Say what lies at a point: the part, the step that made the surface, its source line.
@@ -1043,10 +1058,21 @@ fn main() -> ExitCode {
         Command::Draw {
             file,
             output,
+            exploded: Some(by),
+            ..
+        } => display::run(display::DisplayCommand::Sheet(display::SheetArgs {
+            file,
+            output,
+            by,
+        })),
+        Command::Draw {
+            file,
+            output,
             color,
             section,
             color_by,
             legend,
+            exploded: None,
         } => match color_by {
             None => run_draw(&file, &output, color, &section),
             Some(by) => display::run(display::DisplayCommand::Draw(display::ColorDrawArgs {
@@ -1659,30 +1685,31 @@ fn select_export_target<'r>(
     result: &'r CompileResult,
     output: &Path,
 ) -> Result<&'r datum_core::eval::EmittedDeliverable, ExitCode> {
-    match result.emits.as_slice() {
+    only_emit(&result.emits, |e| &e.name, output).map_err(|why| {
+        eprintln!("error: {why}");
+        ExitCode::from(2)
+    })
+}
+
+/// The rule of [`select_export_target`]; `Err`: what to say.
+pub(crate) fn only_emit<'e, E>(
+    emits: &'e [E],
+    name: impl Fn(&E) -> &str,
+    output: &Path,
+) -> Result<&'e E, String> {
+    match emits {
         [one] => Ok(one),
-        [] => {
-            eprintln!("error: nothing to export: the program declared no `emit <deliverable>;`");
-            Err(ExitCode::from(2))
-        }
-        many => {
-            let names = many
-                .iter()
-                .map(|e| e.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            eprintln!(
-                "error: `-o {}` is ambiguous: the program has {} `emit`s ({}), and one output \
-                 path cannot name which deliverable to write. Build one deliverable per file \
-                 (e.g. emit a single deliverable, or run `datum build` once per part) so `-o` \
-                 names exactly one artifact — or write every part at once with \
-                 `datum export <PATH> -o <DIR>`.",
-                output.display(),
-                many.len(),
-                names
-            );
-            Err(ExitCode::from(2))
-        }
+        [] => Err("nothing to export: the program declared no `emit <deliverable>;`".to_string()),
+        many => Err(format!(
+            "`-o {}` is ambiguous: the program has {} `emit`s ({}), and one output \
+             path cannot name which deliverable to write. Build one deliverable per file \
+             (e.g. emit a single deliverable, or run `datum build` once per part) so `-o` \
+             names exactly one artifact — or write every part at once with \
+             `datum export <PATH> -o <DIR>`.",
+            output.display(),
+            many.len(),
+            many.iter().map(name).collect::<Vec<_>>().join(", ")
+        )),
     }
 }
 
@@ -3908,16 +3935,13 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
     // The output extension selects the format: `.svg` / `.pdf` (vector) or `.png`
     // (raster). Reject any other extension as a usage error (exit 2) BEFORE compiling —
     // `draw` writes only these three, and there is no `check` fallback for a bad `-o`.
-    // The cfg-paired `draw` fn dispatches on the SAME (lowercased) extension.
-    let ext = output
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !matches!(ext.as_str(), "svg" | "pdf" | "png") {
-        eprintln!("error: unsupported output extension (use .svg, .pdf, or .png)");
-        return ExitCode::from(2);
-    }
+    let format = match datum_core::draw::SheetFormat::of(output) {
+        Ok(format) => format,
+        Err(why) => {
+            eprintln!("error: {why}");
+            return ExitCode::from(2);
+        }
+    };
 
     // `--section <axis>=<offset>` specs are a usage concern: a malformed one (or more than
     // fit one sheet) is exit 2, BEFORE compiling. A well-formed plane that misses the part
@@ -3993,6 +4017,7 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
         describe_default_process(&result)
     );
 
+    let output = (output, format);
     match draw(design, emitted, output, &title, color, &sections, emit_span) {
         Ok((message, warnings)) => {
             render_warnings(&warnings, &source);
@@ -4017,14 +4042,12 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
 /// lowers its recorded shape; a pure purchased part lowers its envelope. `title` names the
 /// deliverable in the title block. The per-view warnings from `project_drawing` are printed as `note:` lines
 /// (amendment D/F — a dropped view is never silent). An all-views-empty projection
-/// surfaces as the E0470 diagnostic. The extension is already validated by [`run_draw`]
-/// (exit 2 for anything but svg/pdf/png), so the dispatch never panics on a bad one.
-/// Returns a success line, or diagnostics.
+/// surfaces as the E0470 diagnostic. Returns a success line, or diagnostics.
 #[cfg(feature = "occt")]
 fn draw(
     design: &datum_core::ir::Design,
     emitted: &datum_core::eval::EmittedDeliverable,
-    output: &Path,
+    (output, format): (&Path, datum_core::draw::SheetFormat),
     title: &str,
     color: bool,
     sections: &[datum_core::draw::SectionSpec],
@@ -4062,12 +4085,7 @@ fn draw(
         }
     };
 
-    // The project's canonical version is the workspace `VERSION` file (the Cargo
-    // workspace version is a `0.0.0` placeholder), embedded at compile time — no
-    // runtime I/O, deterministic.
-    let version = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
-        .trim()
-        .to_string();
+    let version = gate_cache::DATUM_VERSION.trim().to_string();
     // `--color` (`color`) opts into the colored-surface fills: `project_drawing_with`
     // ALSO projects each view's front faces and the renderers fill them (the PNG switches
     // to RGB). Off by default — a clean black-on-white line drawing, byte-for-byte the
@@ -4099,50 +4117,18 @@ fn draw(
         );
     }
 
-    // Dispatch on the output extension (already validated by `run_draw` to be one of
-    // svg/pdf/png). All three render the SAME `drawing`, so the formats can never
-    // disagree. A `std::fs::write` failure is a plain error Diagnostic (no code),
-    // matching the surrounding pattern.
-    let ext = output
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let write_err = |e: std::io::Error| {
+    // A `std::fs::write` failure is a plain error Diagnostic (no code), matching the
+    // surrounding pattern.
+    std::fs::write(output, format.render(&drawing.layout())).map_err(|e| {
         vec![Diagnostic::error(
             format!("could not write {}: {e}", output.display()),
             Span::new(0, 0),
         )]
-    };
-    let label = match ext.as_str() {
-        "svg" => {
-            let text = drawing.render_svg();
-            std::fs::write(output, text).map_err(write_err)?;
-            "SVG"
-        }
-        "pdf" => {
-            let bytes = drawing.render_pdf();
-            std::fs::write(output, &bytes).map_err(write_err)?;
-            "PDF"
-        }
-        "png" => {
-            let bytes = drawing.render_png();
-            std::fs::write(output, &bytes).map_err(write_err)?;
-            "PNG"
-        }
-        // `run_draw` already guaranteed svg/pdf/png, so this is unreachable in practice —
-        // surface a clean error rather than panic if that guarantee ever changes.
-        other => {
-            return Err(vec![Diagnostic::error(
-                format!("unsupported output extension `.{other}` (use .svg, .pdf, or .png)"),
-                Span::new(0, 0),
-            )]);
-        }
-    };
+    })?;
     let message = format!(
         "OK: wrote {} ({}, {}){}{}",
         output.display(),
-        label,
+        format.label(),
         file_size(output),
         if color { " (colored)" } else { "" },
         match sections.len() {
@@ -4159,7 +4145,7 @@ fn draw(
 fn draw(
     _design: &datum_core::ir::Design,
     _emitted: &datum_core::eval::EmittedDeliverable,
-    _output: &Path,
+    _output: (&Path, datum_core::draw::SheetFormat),
     _title: &str,
     _color: bool,
     _sections: &[datum_core::draw::SectionSpec],
@@ -4318,9 +4304,7 @@ fn robot_plan(
     })?;
 
     // The project's canonical version (the workspace VERSION file), embedded at compile time.
-    let version = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
-        .trim()
-        .to_string();
+    let version = gate_cache::DATUM_VERSION.trim().to_string();
 
     // Render one own-frame shaded sheet per member, with its grip overlay. `zip` pairs each
     // graph member with its plan in the SAME solved order (both are member-ordered `Vec`s),
@@ -4809,9 +4793,7 @@ fn write_infer_plan(
         ))
     })?;
 
-    let version = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
-        .trim()
-        .to_string();
+    let version = gate_cache::DATUM_VERSION.trim().to_string();
 
     // One own-frame shaded sheet + grab sheet per member (the member IS its own frame).
     for (base, plan) in base_handles.iter().zip(manifest.parts.iter()) {

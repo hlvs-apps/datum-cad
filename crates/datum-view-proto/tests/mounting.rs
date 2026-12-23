@@ -430,6 +430,24 @@ fn every_part_leaves_along_its_way_from_where_the_one_below_has_gone() {
     assert!(at(&wide, 3, [0.0; 3])[2] > frame[2] + 1.0);
 }
 
+/// As a sheet draws the groups: apart, their bodies together, one line back for each.
+#[test]
+fn a_group_that_stays_closed_has_one_way_back() {
+    let scene = machine();
+    let e = Explosion::new(&scene, None, Units::Groups, 1.0, &everything);
+    let closed = e.at(GROUPS_APART);
+    let frame = at(&closed, 3, [0.0; 3]);
+    assert!(frame[2] > 0.0);
+    for inside in [4, 5] {
+        assert_eq!(at(&closed, inside, [0.0; 3]), frame);
+        assert_eq!(e.trail_of_group(inside), None);
+    }
+    let [from, corner, seat] = e.trail_of_group(3).unwrap();
+    assert!(close(from, frame) && close(corner, [0.0; 3]) && close(seat, [0.0; 3]));
+    // Open it goes further, and the wheel has left it.
+    assert!(e.trail(3).unwrap()[0][2] >= from[2] && e.trail(4).is_some());
+}
+
 #[test]
 fn a_way_with_a_corner_is_gone_around_the_corner() {
     let mut scene = machine();

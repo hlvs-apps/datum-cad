@@ -378,6 +378,15 @@ struct OcctCtx {
   rust::Vec<double> project_hlr(std::size_t h, double dx, double dy, double dz,
                                 double ux, double uy, double uz);
 
+  // The same for several solids that hide each other, each with its own edges, and for
+  // straight lines between them (`lines`: x,y,z of both ends of each), which are hidden by
+  // the solids and hide nothing. For every solid, then for all lines together when there are
+  // any: how many numbers follow, then its segments as above.
+  rust::Vec<double> project_hlr_bodies(rust::Slice<const std::size_t> bodies,
+                                       rust::Slice<const double> lines, double dx,
+                                       double dy, double dz, double ux, double uy,
+                                       double uz);
+
   // Grow solid `h` OUTWARD by a uniform 3D skin offset of `dist` (mm) — adds the fit
   // clearance. Uses BRepOffsetAPI_MakeOffsetShape::PerformByJoin (OCCT 7.9 empty-ctor
   // form) with a positive (outward) offset, BRepOffset_Skin, GeomAbs_Arc joins. Guard
