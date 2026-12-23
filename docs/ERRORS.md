@@ -926,6 +926,7 @@ nor while the part is moved aside, and its way and its tool have to pass the ref
 room there it is `OBSTRUCTED`, however well one could reach it before.
 **Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
 straight way for the tool), widen the hole, or use a shorter bolt.
+
 #### E0367 — `robot-plan` on located connectors (genuinely fires)
 The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
 its part along its own mate axis, which the planner does not model yet. **Fix:** use
@@ -3389,8 +3390,8 @@ For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
 (`reference(…)`, imports) is not mounted, so the search neither orders nor avoids it,
-as the rigid order search does — unless a moving part carries it (`attach`) or a spring
-bears on it.
+as the rigid order search does — unless a moving part carries it (`attach`), a spring
+bears on it, or it is the one a bolt or panel nut goes into (that has to pass it).
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and

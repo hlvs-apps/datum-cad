@@ -148,10 +148,11 @@ smallest distance, the distance of two axes, the angle of two faces.
 
 **Explode** (E) pulls the parts of an assembly apart, with a slider from together to apart. It works
 at once, along the connectors, with the note "Not checked yet"; when datum has found the mounting
-order the parts glide to where the checked ways lead and the note goes. What is put together before
-it goes in comes apart around its first part and stays beside it. **Groups** moves the groups of the
-source apart first and then opens them. Hidden parts do not count: show only one group, and
-only that opens.
+order the parts glide to where the checked ways lead and the note goes. If there is no order, or a
+part goes in another way than it leaves here, the card says "Not proven" and why. What is put
+together before it goes in comes apart around its first part and stays beside it. **Groups** moves
+the groups of the source apart first and then opens them. Hidden parts do not count: show only one
+group, and only that opens.
 
 **Mounting** (B) plays the mounting step by step, once the order is found: Space plays and pauses,
 ← and → go one step back and on, and the list jumps to any step. Parts that are not in yet are

@@ -3612,10 +3612,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   is also in the way of the unit's own parts and bolts that go on after it on the bench. The bolts
   that hold it there are swept with it, and go in when the unit is in its place (a bolt into a
   reference always does, §9.1). **Not checked
-  against reference geometry**, so to be looked at by eye: every other straight step, also
-  that of a carriage its guide lets out straight ("Thread `carriage` …, moving toward −X"); so every
-  part that goes in later, past what is on the carriage (an end stop behind a bought hood). A general
-  rule for reference geometry in the insertion order is not built yet.
+  against reference geometry**, so to be looked at by eye: every other straight step (but that of a
+  bolt or a panel nut into the reference itself), also that of a carriage its guide lets out straight
+  ("Thread `carriage` …, moving toward −X"); so every part that goes in later, past what is on the
+  carriage (an end stop behind a bought hood). A general rule for reference geometry in the insertion
+  order is not built yet.
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
   the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing
@@ -4605,7 +4606,8 @@ frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/
 `E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
 `E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0368` connector to a shape in no emitted
 deliverable, `E0366`
-nested part not retained (`datum assembly`), `E0367` robot-plan on located connectors,
+nested part not retained (`datum assembly`), `W0369` a bolt that a later part covers
+(`datum assembly`, a warning), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,
 `E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no
 `fn main`, `E0391` `main` emits nothing, `E0392`/`E0393`/`E0394` `if`/`for` eval,
@@ -4902,6 +4904,12 @@ Subcommands (each accepts a `.datum` file or a module directory):
   — a picture to look things up in instead of a drawing: every part (or every construction step) in
   one flat, named colour, and a legend with each one's source line. `--section` removes the near
   side in every view; at most one, and a plane that misses the design is `E0484`. PNG only.
+- `datum draw FILE -o out.{svg|pdf|png} --exploded[=groups]` — the emitted assembly pulled apart in
+  one large view: every part and bolt moved out along the way it goes in, a dashed line back to its
+  seat, numbered balloons and a part list with counts. `=groups` moves the groups of the source
+  apart and keeps each together. The title block says whether the mounting order is proven. Not with
+  `--section`, `--color` or `--color-by`. Exit `1` for a design of one part (`E0785`), `3` when it
+  cannot tell that the order is that of the drawn parts (`E0792`; nothing is written).
 - `datum lookup FILE --at x,y,z [--json]` — what lies at a point (mm, the coordinates of the
   exported STEP): the part, the construction step that made the surface, its source line, the calls
   that led there and the exact surface. Exit `1` rejected or nothing emitted, `3` not measurable
