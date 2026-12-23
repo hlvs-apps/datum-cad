@@ -297,6 +297,22 @@ fn the_steps_of_one_assembly_hide_the_others() {
 }
 
 /// Halfway between two keys, and never by a shorter way than all five turns.
+/// Each body as it is at the beginning of the step it comes with: what a camera has to hold.
+#[test]
+fn the_beginnings_are_where_the_bodies_come_from() {
+    let (scene, all) = (machine(), proven());
+    let m = &all.assemblies[0];
+    let from = m.beginnings();
+    assert!(from.hidden.is_empty() && from.marked.is_empty());
+    from.check(scene.nodes.len()).unwrap();
+    for (i, s) in m.steps.iter().enumerate() {
+        let begins = pose_at(&scene, m, i, 0.0);
+        for body in &s.brings {
+            assert_eq!(from.pose(*body), begins.pose(*body), "{body}");
+        }
+    }
+}
+
 #[test]
 fn a_screw_turns_all_its_turns_and_advances_by_its_pitch() {
     let screw = screwed(5, [30.0, 30.0, 0.0]);

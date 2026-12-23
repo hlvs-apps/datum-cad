@@ -308,6 +308,24 @@ pub fn pose_at(scene: &Scene, mounting: &Mounting, step: usize, u: f64) -> Arran
 }
 
 impl Mounting {
+    /// Every body where it comes from: so much room its steps take.
+    pub fn beginnings(&self) -> Arrangement {
+        let mut from: BTreeMap<u32, Pose> = BTreeMap::new();
+        for s in &self.steps {
+            for track in &s.tracks {
+                let pose = track.at(0.0);
+                let come = track.nodes.iter().filter(|n| s.brings.contains(n));
+                from.extend(come.map(|n| (*n, pose)));
+            }
+        }
+        let from = self.from_home(from).into_iter();
+        let moved = from.map(|(node, pose)| Moved { node, pose });
+        Arrangement {
+            moved: moved.filter(|m| !m.pose.is_still()).collect(),
+            ..Arrangement::default()
+        }
+    }
+
     /// Where every body with a track or another home is, seen from where the scene has it.
     fn motions(&self, step: usize, u: f64) -> BTreeMap<u32, Pose> {
         let mut out: BTreeMap<u32, Pose> = BTreeMap::new();
@@ -317,11 +335,17 @@ impl Mounting {
                 out.extend(track.nodes.iter().map(|n| (*n, pose)));
             }
         }
+        self.from_home(out)
+    }
+
+    /// The same motions, seen from where the scene has the bodies and not from where they are
+    /// mounted.
+    fn from_home(&self, mut motions: BTreeMap<u32, Pose>) -> BTreeMap<u32, Pose> {
         for home in &self.homes {
-            let motion = out.get(&home.node).copied().unwrap_or(Pose::STILL);
-            out.insert(home.node, home.pose.then(&motion));
+            let motion = motions.get(&home.node).copied().unwrap_or(Pose::STILL);
+            motions.insert(home.node, home.pose.then(&motion));
         }
-        out
+        motions
     }
 }
 
