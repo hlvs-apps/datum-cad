@@ -694,7 +694,7 @@ The checks that read no other check's result — the collision check, the insert
 and the dovetail proofs — run side by side with them, each on its own thread with its OWN
 backend (`crates/datum-cli/src/phases.rs`); the report waits for each where it prints it, so
 stdout, stderr and the exit code are those of the sequential run (`cli_every_design.rs`
-compares both on every example and the spring fixtures). The motion check itself runs in two
+compares both on every example and fixture). The motion check itself runs in two
 halves (`motion_check::check_motion_on_lanes`): its RIGID half (samples, midpoints, pairs) on
 the main thread, its SPRING half (the spring scene, each sweep's spring checks and statics
 bounds, a living hinge's certification) on a side lane with its own backend, started once the
@@ -871,11 +871,13 @@ look for a path with turns (`insertion/advanced.rs`, module docs "A path with tu
 straight way is blocked"; `datum-cli/tests/cli_rigid_paths.rs`): its limit counts work, never
 time, and finding none leaves the verdict as it was. `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
 / `yes`) runs the original exhaustive search instead (`OrderSearch::Exhaustive`). The
-only allowed difference: an unmeasurable sample on provably separated geometry is a
-proven clear sample (the collision prefilter's rule). `datum-cli/tests/cli_every_design.rs`
+only allowed differences: an unmeasurable sample on provably separated geometry is a
+proven clear sample (the collision prefilter's rule), and the reference takes a part out along
+straight ways only, never round a corner. `datum-cli/tests/cli_every_design.rs`
 compares both modes' `datum assembly` output and exit code on every example (but `path_rail_drive`,
 too long for it: two short path rails with the same joints stand in), the W5
-goldens, the link chain/stair fixtures and the glue frame/corner/shim fixtures (every operand and
+goldens, every fixture (machines with bolts and nuts, chains, threaded units among them), the link
+chain/stair fixtures and the glue frame/corner/shim fixtures (every operand and
 declaration order; `crates/datum-occt/tests/fixtures/glue_*.datum`); `cli_insertion_search.rs`
 checks those orders agree, and bounds a 64-link assembly at 60 s. The
 accessibility fastener scan has the same bounding-box prefilter

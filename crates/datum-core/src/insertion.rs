@@ -173,9 +173,10 @@
 //! clear sample instead of an `Indeterminate` one — exactly the collision prefilter's
 //! rule. Disjoint conservative boxes prove the zero overlap the kernel could not report,
 //! so this is never less safe; but it can turn an `Indeterminate` order into a decided
-//! one, so the docs and tests do not claim the two searches are identical there. Where
-//! every skipped boolean would have measured (every example and fixture in the tree),
-//! the orders, verdicts and detail lines are identical.
+//! one, so the docs and tests do not claim the two searches are identical there. (And the
+//! reference takes a part out along straight ways only: where one comes in round a corner it
+//! finds another order, or none.) Everywhere else the orders, verdicts and detail lines are
+//! identical.
 //!
 //! ## Samples judged on meshes, pairs in parallel
 //!
