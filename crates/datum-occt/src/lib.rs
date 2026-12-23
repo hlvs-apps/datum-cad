@@ -552,9 +552,6 @@ mod ffi {
         /// READS the context only (a measurement batch calls it on several threads at once
         /// while nothing mutates it; see `shim.h` and `measure_batch.rs`).
         fn common_volume(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
-        fn proven_separation(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
-        fn proven_common_volume(self: &OcctCtx, a: usize, b: usize, error: &mut f64)
-            -> Result<f64>;
         /// TESTS: what the shim's `Overlap` measures of `a` and `b`.
         fn overlap(self: &OcctCtx, a: usize, b: usize, error: &mut f64) -> Result<f64>;
         /// One independent pair query of a batch, READING the context only (safe to call
@@ -4150,19 +4147,6 @@ impl GeometryBackend for OcctBackend {
 
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.ctx.common_volume(a.0, b.0).map_err(err)
-    }
-
-    fn proven_separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
-        self.ctx.proven_separation(a.0, b.0).map_err(err)
-    }
-
-    fn proven_common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
-        let mut error = 0.0;
-        let volume = self
-            .ctx
-            .proven_common_volume(a.0, b.0, &mut error)
-            .map_err(err)?;
-        Ok((volume, error))
     }
 
     fn pair_queries_until(

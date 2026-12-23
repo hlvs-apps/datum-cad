@@ -620,17 +620,17 @@ fn volume_of_import(
     discharge(&d, &mut OcctBackend::new()).results.remove(0)
 }
 
-// Value: protects=no obligation is decided wrongly where the kernel loses the line in which two solids
+// Value: protects=no volume is decided wrongly where the kernel loses the line in which two solids
 // cross: not where it returns nothing, a part, too much or a negative volume, nor where the place
 // is small beside the parts, lies askew, or is between two meshes; fails_when=a common is held against
 // less than all of its surface (rings of 16 mm on brackets of 80 mm: `volume >= 4500` passed at
 // 4710 mm^3, 4398 are there), its volume is believed because its faces fit (two tubes: -115.8 mm^3
 // read 0), or flat faces are left out (an STL and its copy counted twice), and a right common is
-// refused (two cones: a worse one passed `interference <= 95` of 98.96 mm^3); why_new=the pairs of
-// common_volume_overlap.rs are small, upright and lose all they share; seam=Overlap in solid_common
-// and proven_separation; no_claim=that such a volume can be measured (most are INDETERMINATE)
+// refused for a worse one (two cones); why_new=the pairs of common_volume_overlap.rs are small,
+// upright and lose all they share; seam=Overlap in solid_common; no_claim=that such a volume can be
+// measured (most are INDETERMINATE), `interference` and `clearance` of such solids
 #[test]
-fn what_the_kernel_loses_decides_no_obligation_wrongly() {
+fn what_the_kernel_loses_decides_no_volume_wrongly() {
     use Status::{Fail, Pass};
     let parts = "
         fn tube(d: Length, inner: Length, r: Length) -> Solid {
@@ -762,23 +762,19 @@ fn what_the_kernel_loses_decides_no_obligation_wrongly() {
                 obligation(volume(u) <= {} * mm3, fdm);
                 obligation(volume(u) >= {} * mm3, fdm);
                 obligation(volume(u) <= {} * mm3, fdm);
-                obligation(interference(u) <= {:.6}, fdm);
-                obligation(interference(a, b) <= {:.6}, fdm);
                 emit u;
             }}",
             together * more,
             together * less,
             together * less,
             together * more,
-            shared * less,
-            shared * less,
         );
         std::fs::write(&main, src).expect("write");
         let d = compile_path(&main);
         assert!(d.accepted(), "{name}: {:?}", d.diagnostics);
         let r = discharge(&d.design.expect("design"), &mut OcctBackend::new()).results;
-        // Two that are false, two that are true, two that are false again.
-        for (r, wrong) in r.iter().zip([Pass, Pass, Fail, Fail, Pass, Pass]) {
+        // Two that are false, two that are true.
+        for (r, wrong) in r.iter().zip([Pass, Pass, Fail, Fail]) {
             assert_ne!(
                 r.status, wrong,
                 "{name} share {shared}, hold {together}: {r:?}"
@@ -793,11 +789,61 @@ fn what_the_kernel_loses_decides_no_obligation_wrongly() {
                 let seen = verdicts(name, a, b, shared, together);
                 // The kernel gets these right, and what it measures stays decided.
                 if name == "cones" {
-                    assert_eq!(seen, [Fail, Fail, Pass, Pass, Fail, Fail], "{name}");
+                    assert_eq!(seen, [Fail, Fail, Pass, Pass], "{name}");
                 }
             });
         }
     });
+}
+
+// Value: protects=round parts a small gap away from others stay decided: their clearance, that they do
+// not interfere, and their volume; fails_when=the second measurement of a volume lays the bulge of a
+// steep triangle across the gap and is taken at its word (a pin 0.2 mm from a wall had a clearance
+// of 0 mm), or is too coarse to say anything and the volume is not told (two rings above each
+// other); why_new=every other gap is between flat faces or wide; seam=none; no_claim=gaps the faces'
+// own tolerances reach
+#[test]
+fn round_parts_beside_a_small_gap_stay_decided() {
+    for (a, b, gap, sum) in [
+        (
+            "cylinder(20mm, 20mm, datum_z())",
+            "cut(move(box(26mm, 26mm, 26mm), -13mm, -13mm, -3mm),
+                 move(box(20.4mm, 20.4mm, 24mm), -10.2mm, -10.2mm, -0.2mm))",
+            0.2,
+            2000.0 * std::f64::consts::PI + 26f64.powi(3) - 20.4 * 20.4 * 23.2,
+        ),
+        (
+            "rotate(cut(cylinder(30mm, 10mm, datum_z()), cylinder(18mm, 10mm, datum_z())),
+                    1.0, 0.0, 0.0, 10deg)",
+            "rotate(move(cut(cylinder(30mm, 10mm, datum_z()), cylinder(18mm, 10mm, datum_z())),
+                         0mm, 0mm, 10.1mm), 1.0, 0.0, 0.0, 10deg)",
+            0.1,
+            2880.0 * std::f64::consts::PI,
+        ),
+    ] {
+        let r = datum_core::pipeline::compile(&format!(
+            "fn main() {{
+                process fdm {{ infill: 1.0 }};
+                let mm3 = 1mm * 1mm * 1mm;
+                let a = {a};
+                let b = {b};
+                let u = union(a, b);
+                obligation(clearance(a, b) >= {}mm, fdm);
+                obligation(interference(a, b) <= 0.0, fdm);
+                obligation(interference(u) <= 0.0, fdm);
+                obligation(volume(u) >= {} * mm3, fdm);
+                obligation(volume(u) <= {} * mm3, fdm);
+                emit u;
+            }}",
+            0.9 * gap,
+            0.9999 * sum,
+            1.0001 * sum,
+        ));
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        for r in discharge(&r.design.expect("design"), &mut OcctBackend::new()).results {
+            assert_eq!(r.status, Status::Pass, "{r:?}");
+        }
+    }
 }
 
 /// An STL of a frustum with 24 sides, 10 to 6 mm wide and 12 mm high, its axis at 45 degrees.

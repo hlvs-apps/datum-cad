@@ -1374,17 +1374,18 @@ impl Poses {
                     .exemption(ci, backend)
                     .ok_or_else(|| screw_zone_unbuilt(ci))?;
                 let outside = backend.cut(handles[lj], ex.region).map_err(|e| e.message)?;
-                let mut left = backend
-                    .proven_common_volume(outside, handles[li])
+                let v = backend
+                    .common_volume(outside, handles[li])
                     .map_err(|e| e.message)?;
+                let mut first = true;
                 for p in pairs.iter_mut().filter(|p| between(p)) {
-                    (p.volume, p.error) = std::mem::take(&mut left);
+                    p.volume = if std::mem::take(&mut first) { v } else { 0.0 };
                 }
                 if let Some(why) = &ex.unbounded {
                     unproven.get_or_insert_with(|| unbounded_screw(ci, why));
                 }
             }
-            pairs.retain(|p| p.volume + p.error > 0.0);
+            pairs.retain(|p| p.volume > 0.0);
             Ok((pairs, unproven))
         })();
         match measured {
@@ -1434,7 +1435,7 @@ impl Poses {
             return None;
         }
         let clearance = pred.metric == Metric::Clearance;
-        let measured = (|| -> Result<(f64, f64, Option<String>), String> {
+        let measured = (|| -> Result<(f64, Option<String>), String> {
             let unresolved = || "could not resolve a referenced part to built geometry".to_string();
             let mut ha = self
                 .leaf_handles(design, Some(i), pred.a, backend)
@@ -1485,7 +1486,7 @@ impl Poses {
             } else {
                 backend.compound(&hb).map_err(|e| e.message)?
             };
-            let (mut v, mut error) = measure(pred.metric, a, b, backend)?;
+            let mut v = measure(pred.metric, a, b, backend)?;
             for (s_on_a, hk, inside) in pieces {
                 // Every part of the hole's side but the hole part itself.
                 let others: Vec<Handle> = if s_on_a { &hb } else { &ha }
@@ -1498,19 +1499,19 @@ impl Poses {
                     continue;
                 }
                 let o = backend.compound(&others).map_err(|e| e.message)?;
-                let (w, off) = measure(pred.metric, o, inside, backend)?;
+                let w = measure(pred.metric, o, inside, backend)?;
                 v = if clearance { v.min(w) } else { v + w };
-                error += off;
             }
-            Ok((v, error, unproven))
+            Ok((v, unproven))
         })();
         Some(match measured {
-            Ok((v, error, unproven)) => {
-                let (mut status, measured, verdict) = verdict_within(v, error, pred);
+            Ok((v, unproven)) => {
+                let mut status = evaluate_predicate(v, pred);
                 let mut detail = format!(
-                    "{verdict}; the screwed part of {} `screw` pair{} measured as its turn envelope \
+                    "{}; the screwed part of {} `screw` pair{} measured as its turn envelope \
                      outside the screw's thread {} (the engaged thread is the connector's own \
                      proof)",
+                    verdict_detail(status, v, pred),
                     pairs.len(),
                     if pairs.len() == 1 { "" } else { "s" },
                     if clearance { "zone" } else { "exemption" },
@@ -1523,7 +1524,7 @@ impl Poses {
                     status,
                     description: obligation.description.clone(),
                     target: obligation.target.clone(),
-                    measured,
+                    measured: Some(v),
                     threshold: Some(pred.threshold.value),
                     metric: Some(pred.metric),
                     detail,
@@ -2658,7 +2659,7 @@ fn discharge_one(
 
     // (3) Measure with the metric's backend primitive.
     let measurement = measure(pred.metric, ha, hb, backend);
-    let (measured, error) = match measurement {
+    let measured = match measurement {
         Ok(v) => v,
         Err(message) => {
             // (3a) Backend error (incl. the no-OCCT stub): indeterminate.
@@ -2680,61 +2681,7 @@ fn discharge_one(
         }
     };
 
-    let (status, value, detail) = verdict_within(measured, error, pred);
-    ObligationResult {
-        status,
-        measured: value,
-        detail,
-        ..measured_obligation(obligation, pred, measured)
-    }
-}
-
-/// The verdict on `measured`, which may be off by `error`, its number and its words: what the two
-/// ends do not agree on is not decided. (An error within the determinism band changes nothing, and
-/// one below a thousandth is not worth two numbers.)
-fn verdict_within(
-    measured: f64,
-    error: f64,
-    pred: &ObligationPredicate,
-) -> (Status, Option<f64>, String) {
-    let (low, high) = ((measured - error).max(0.0), measured + error);
-    let t = pred.threshold.value;
-    let (at_low, at_high) = (
-        evaluate_predicate(low, pred),
-        evaluate_predicate(high, pred),
-    );
-    let around = pred.op == CompareOp::Eq && low < t && t < high;
-    let decided = at_low == at_high && at_low != Status::Indeterminate && !around;
-    if error <= NEAR_BOUNDARY_EPSILON || (decided && error <= 1e-3 * measured) {
-        let status = evaluate_predicate(measured, pred);
-        return (
-            status,
-            Some(measured),
-            verdict_detail(status, measured, pred),
-        );
-    }
-    let unit = pred.metric.unit();
-    let (metric, op) = (pred.metric.name(), pred.op.symbol());
-    let said = format!(
-        "measured {metric} between {} and {}{unit}",
-        trim(low),
-        trim(high)
-    );
-    if !decided {
-        let detail = format!(
-            "{said} does not decide the required {op} {}{unit}: the kernel loses a part of what the \
-             solids share, or a second measurement of it differs that much (indeterminate)",
-            trim(t)
-        );
-        return (Status::Indeterminate, None, detail);
-    }
-    let word = match at_low {
-        Status::Pass => "satisfies",
-        _ => "violates",
-    };
-    let nearer = if t < low { low } else { high };
-    let detail = format!("{said} {word} required {op} {}{unit}", trim(t));
-    (at_low, Some(nearer), detail)
+    measured_obligation(obligation, pred, measured)
 }
 
 /// Decide pass/fail/near-boundary for a pose or a kernel measurement.
@@ -2797,8 +2744,8 @@ fn within_result(
     unproven: Option<&str>,
 ) -> ObligationResult {
     let measured: f64 = pairs.iter().map(|p| p.volume).sum();
-    let error: f64 = pairs.iter().map(|p| p.error).sum();
-    let (mut status, measured, mut detail) = verdict_within(measured, error, pred);
+    let mut status = evaluate_predicate(measured, pred);
+    let mut detail = verdict_detail(status, measured, pred);
     if !pairs.is_empty() {
         detail = format!("{detail}; {}", pairs_text(pairs, tree));
     }
@@ -2810,7 +2757,7 @@ fn within_result(
         status,
         description: obligation.description.clone(),
         target: obligation.target.clone(),
-        measured,
+        measured: Some(measured),
         threshold: Some(pred.threshold.value),
         metric: Some(pred.metric),
         detail,
@@ -2874,8 +2821,7 @@ fn pairs_text(pairs: &[SolidOverlap], tree: Option<&crate::step_names::NamedNode
     )
 }
 
-/// Run the metric's backend measurement (the value, and how far it may be off), mapping a
-/// [`crate::geom::GeometryError`]
+/// Run the metric's backend measurement, mapping a [`crate::geom::GeometryError`]
 /// to its message (so the engine stays free of the backend error type in its
 /// public surface and a backend failure becomes an indeterminate result).
 fn measure(
@@ -2883,17 +2829,16 @@ fn measure(
     a: Handle,
     b: Handle,
     backend: &mut impl GeometryBackend,
-) -> Result<(f64, f64), String> {
+) -> Result<f64, String> {
     let result = match metric {
         // The SEPARATION, not the boundary distance: a body wholly inside the other has
         // no clearance (the boundary gap would read positive and pass the obligation).
-        Metric::Clearance => backend.proven_separation(a, b).map(|v| (v, 0.0)),
-        Metric::Interference => backend.proven_common_volume(a, b),
+        Metric::Clearance => backend.separation(a, b),
+        Metric::Interference => backend.common_volume(a, b),
         // Measured pair by pair (with the pairs' names) by `discharge_within`.
-        Metric::InterferenceWithin => backend.interference_within(a).map(|pairs| {
-            let total = |of: fn(&SolidOverlap) -> f64| pairs.iter().map(of).sum();
-            (total(|p| p.volume), total(|p| p.error))
-        }),
+        Metric::InterferenceWithin => backend
+            .interference_within(a)
+            .map(|pairs| pairs.iter().map(|p| p.volume).sum()),
         // FEM metrics never reach here: `discharge_with` routes them to the load-case
         // run. Defensive, never a number.
         Metric::SafetyFactor(_) | Metric::MaxDeflection(_) | Metric::JointGap(_) => {
@@ -3911,8 +3856,6 @@ mod tests {
         volume_calls: usize,
         /// How far that volume may be off.
         volume_error: f64,
-        /// How far a scripted common volume may be off.
-        common_volume_error: f64,
         /// The compounds built with how many members, and what those share (`None`: cannot say).
         compounds: Vec<(Handle, u32)>,
         overlaps: Option<Vec<SolidOverlap>>,
@@ -3930,7 +3873,6 @@ mod tests {
                 volume: None,
                 volume_calls: 0,
                 volume_error: 0.0,
-                common_volume_error: 0.0,
                 compounds: Vec::new(),
                 overlaps: Some(Vec::new()),
                 compounds_fail: false,
@@ -3945,7 +3887,6 @@ mod tests {
                 volume: None,
                 volume_calls: 0,
                 volume_error: 0.0,
-                common_volume_error: 0.0,
                 compounds: Vec::new(),
                 overlaps: Some(Vec::new()),
                 compounds_fail: false,
@@ -3960,7 +3901,6 @@ mod tests {
                 volume: Some(volume),
                 volume_calls: 0,
                 volume_error: 0.0,
-                common_volume_error: 0.0,
                 compounds: Vec::new(),
                 overlaps: Some(Vec::new()),
                 compounds_fail: false,
@@ -4011,9 +3951,6 @@ mod tests {
         fn distance(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
             self.distance
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted distance"))
-        }
-        fn proven_common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
-            Ok((self.common_volume(a, b)?, self.common_volume_error))
         }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
             self.common_volume
@@ -4679,48 +4616,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    // Value: protects=a shared volume that may be off decides an obligation only where both ends
-    // agree; fails_when=`interference <= 95` passes at 92.39 mm³ where the kernel itself says that 8.8
-    // may be missing (98.96 are there); why_new=an interference was compared as if it were exact;
-    // seam=GeometryBackend::proven_common_volume, verdict_within; no_claim=how the error is found
-    // (datum-occt common_volume_overlap.rs)
-    #[test]
-    fn an_interference_is_decided_only_beyond_its_error() {
-        for (op, status, measured) in [
-            ("<= 95.0", Status::Indeterminate, None),
-            ("<= 102.0", Status::Pass, Some(101.19)),
-            ("<= 83.0", Status::Fail, Some(83.59)),
-            (">= 95.0", Status::Indeterminate, None),
-            ("== 95.0", Status::Indeterminate, None),
-            ("== 110.0", Status::Fail, Some(101.19)),
-        ] {
-            let same = |r: &ObligationResult| {
-                assert_eq!(r.status, status, "{op}: {r:?}");
-                assert_eq!(r.measured.map(trim), measured.map(trim), "{op}: {r:?}");
-                assert!(r.detail.contains("between 83.59 and 101.19mm³"), "{r:?}");
-            };
-            let d = design_of(&two_gear_program(&format!("interference(g1, g2) {op}")));
-            let mut b = FakeBackend::with_common_volume(92.39);
-            b.common_volume_error = 8.8;
-            same(&discharge(&d, &mut b).results[0]);
-            // The same for the pairs inside one shape.
-            let mut p = shares(0, 1, 92.39);
-            p.error = 8.8;
-            let o = &d.obligations[0];
-            let pred = o.predicate.as_ref().expect("structured");
-            let r = within_result(o, pred, &[p], None, None);
-            same(&r);
-            assert!(r.detail.contains("solid 1 <-> solid 2: 83.59 to 101.19mm³"));
-        }
-        // Known to a part in a thousand it stands for itself.
-        let d = design_of(&two_gear_program("interference(g1, g2) <= 95.0"));
-        let mut b = FakeBackend::with_common_volume(92.39);
-        b.common_volume_error = 0.05;
-        let r = &discharge(&d, &mut b).results[0];
-        assert_eq!((r.status, r.measured), (Status::Pass, Some(92.39)), "{r:?}");
-        assert!(r.detail.contains("measured interference 92.39mm³"), "{r:?}");
     }
 
     // Value: protects=a volume that the shared volumes leave open is decided only outside what

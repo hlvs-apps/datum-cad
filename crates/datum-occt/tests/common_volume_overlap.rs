@@ -9,7 +9,7 @@
 //! measure the volume such a mesh bounds, and refuse (an error, INDETERMINATE upstream) a
 //! mesh that bounds none where it meets another body — never skip it as if it were empty.
 
-use datum_core::geom::{GeometryBackend, GeometryError, Handle, ProfileAxis, SolidOverlap};
+use datum_core::geom::{GeometryBackend, GeometryError, Handle, ProfileAxis};
 use datum_occt::OcctBackend;
 
 fn block(b: &mut OcctBackend, at: [f64; 3], size: [f64; 3]) -> Handle {
@@ -203,10 +203,6 @@ fn an_open_stl_is_never_measured_as_clear_where_it_meets_a_body() {
     assert!(b.interference_within(spread).expect("measured").is_empty());
     let d = b.separation(open, far).expect("separation");
     assert!((d - 20.0).abs() < 1e-6, "separation {d} (want 20)");
-    // Nor where only their boxes meet, also for an obligation.
-    let around = bracket(&mut b, 10.0, 5.0);
-    let d = b.proven_separation(open, around).expect("separation");
-    assert!((d - 5.0).abs() < 1e-6, "separation {d} (want 5)");
 }
 
 /// An L around the corner (`side`, `side`), `gap` away from both its walls.
@@ -296,8 +292,7 @@ fn loop_through_itself(b: &mut OcctBackend) -> Handle {
 // fails_when=a mesh is taken for one body (two that cross read their sum), the test for a surface
 // inside another looks at one vertex only (a cross: none of either lies in the other), a cavity counts
 // as a body that overlaps, a surface that faces inwards outside any material lowers the volume unseen,
-// one that passes through itself counts there twice, or keeps `interference` from telling about bodies
-// far from it, two blocks that stand face to face are refused, or two that overlap at an edge they share are paired
+// one that passes through itself counts there twice, two blocks that stand face to face are refused, or two that overlap at an edge they share are paired
 // up; why_new=the meshes above are one body each; seam=counts_once, mesh_surfaces,
 // material_pairs; no_claim=bodies of one mesh that overlap and share an edge (refused)
 #[test]
@@ -306,11 +301,7 @@ fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
     let cube = ([0.0; 3], [10.0; 3], false);
     let shared = |b: &mut OcctBackend, name: &str, boxes: &[([f64; 3], [f64; 3], bool)]| {
         let h = mesh_of(b, name, boxes);
-        let within = b.interference_within(h);
         b.volume_overlaps(h).map(|pairs| {
-            let same = |p: &SolidOverlap| (p.volume, p.a.clone(), p.b.clone());
-            let within: Vec<_> = within.expect(name).iter().map(same).collect();
-            assert_eq!(within, pairs.iter().map(same).collect::<Vec<_>>(), "{name}");
             assert!(
                 pairs.iter().all(|p| p.a != p.b),
                 "one name for two: {pairs:?}"
@@ -421,16 +412,6 @@ fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
         "premise: 64 mm³ count twice: {sum}"
     );
     refused(b.volume_overlaps(crossed), "passes through itself");
-    // It is one body, so by itself or with another one far off no two bodies share anything.
-    let at = b.measure_bbox(crossed).expect("box");
-    let far = block(&mut b, [at.max[0] + 20.0, 0.0, 0.0], [5.0; 3]);
-    let size: [f64; 3] = std::array::from_fn(|i| at.max[i] - at.min[i] + 2.0);
-    let around = block(&mut b, at.min.map(|v| v - 1.0), size);
-    let both = b.compound(&[crossed, far]).expect("compound");
-    assert_eq!(b.interference_within(both).expect("apart"), []);
-    refused(b.volume_overlaps(both), "passes through itself");
-    let both = b.compound(&[crossed, around]).expect("compound");
-    refused(b.interference_within(both), "passes through itself");
     let inside_out = mesh_of(&mut b, "inside out", &[([0.0; 3], [10.0; 3], true)]);
     assert_eq!(b.interference_within(inside_out).expect("one body"), []);
 }
@@ -464,7 +445,6 @@ fn a_hollow_stl_is_apart_where_its_surface_is() {
         let pairs = b.volume_overlaps(both).expect("measured");
         if known {
             assert_eq!(pairs, [], "{name}");
-            assert_eq!(b.interference_within(both).expect(name), [], "{name}");
             continue;
         }
         let smaller = b.volume(body).expect("volume").min(7000.0);
@@ -536,29 +516,28 @@ fn crossing_pairs(b: &mut OcctBackend) -> Vec<(&'static str, Handle, Handle, f64
     ]
 }
 
-// Value: protects=two curved solids that cross are never said to share nothing, by any of the
-// questions asked of them; fails_when=the kernel loses the line in which they cross and an empty
-// common is believed (two rings: 0 of 312 mm³, so `interference <= 0` and a volume of both passed),
-// or the nearest points it finds pass for a gap (two spheres 0.5 mm off centre: 8 µm); why_new=the
-// checks of a common asked only what it holds, never what it lacks; seam=Overlap in solid_common
-// and proven_separation; no_claim=that such a common can be measured closely (most are a range)
+/// What the volume of `x` and `y` together counts twice, and how far that may be off.
+fn twice(b: &mut OcctBackend, x: Handle, y: Handle) -> (f64, f64) {
+    let both = b.compound(&[x, y]).expect("compound");
+    let pairs = b.volume_overlaps(both).expect("measured");
+    assert!(pairs.len() < 2, "{pairs:?}");
+    pairs.first().map_or((0.0, 0.0), |p| (p.volume, p.error))
+}
+
+// Value: protects=the volume of two curved solids that cross never counts what they share twice;
+// fails_when=the kernel loses the line in which they cross and an empty common is believed (two
+// rings: 0 of 312 mm³), or the nearest points it finds pass for a gap (two spheres 0.5 mm off
+// centre: 8 µm); why_new=the checks of a common asked only what it holds, never what it lacks;
+// seam=Overlap in solid_common; no_claim=that such a common can be measured closely (most are a
+// range), `interference` and `clearance` (they take the kernel's answer)
 #[test]
-fn curved_solids_that_cross_are_never_apart() {
+fn the_volume_of_curved_solids_that_cross_misses_nothing() {
     let mut b = OcctBackend::new();
     for (name, x, y, shared) in crossing_pairs(&mut b) {
         let holds = |v: f64, off: f64| (v - shared).abs() < off + 0.01 * shared;
         for (x, y) in [(x, y), (y, x)] {
-            let (v, off) = b.proven_common_volume(x, y).expect(name);
+            let (v, off) = twice(&mut b, x, y);
             assert!(holds(v, off), "{name}: {v} give or take {off}");
-            let both = b.compound(&[x, y]).expect("compound");
-            for pairs in [b.interference_within(both), b.volume_overlaps(both)] {
-                let pairs = pairs.expect(name);
-                assert_eq!(pairs.len(), 1, "{name}: {pairs:?}");
-                let same = (pairs[0].volume, pairs[0].error);
-                assert!(holds(same.0, same.1), "{name}: {pairs:?}");
-            }
-            let gap = b.proven_separation(x, y).expect("separation");
-            assert!(gap < 1e-7, "{name}: {gap}");
         }
     }
 }
@@ -595,33 +574,11 @@ fn a_common_with_a_part_wrong_is_not_believed() {
         ("hollow", hollow, cone, 53.195),
         ("rods", rod, beside, 34.076),
     ] {
-        let (v, off) = b.proven_common_volume(x, y).expect(name);
+        let (v, off) = twice(&mut b, x, y);
         assert!(
             (v - shared).abs() < off + 0.05,
             "{name}: {v} give or take {off}"
         );
-    }
-}
-
-// Value: protects=two solids of one operand that overlap are joined into one that holds both, before
-// what they share with the other operand is added up for an obligation; fails_when=the kernel joins a
-// hollow ball and a post into a solid that counts their overlap twice (1243.55 of 1061.79 mm³, so
-// `interference >= 1200` passed), or that is only noticed by chance later on; why_new=the
-// overlapping solids above are boxes, which it joins right; seam=fuse_groups; no_claim=that such
-// solids can be joined
-#[test]
-fn solids_that_are_joined_wrongly_are_not_measured() {
-    let mut b = OcctBackend::new();
-    let outside = b.sphere(10.0).expect("sphere");
-    let inside = b.sphere(5.0).expect("sphere");
-    let ball = b.cut(outside, inside).expect("hollow");
-    let post = b.cylinder(10.0, 10.0).expect("cylinder");
-    let post = b.translate(post, 5.0, 0.2, -5.0).expect("moved");
-    let both = b.compound(&[ball, post]).expect("compound");
-    let around = block(&mut b, [-20.0; 3], [40.0; 3]);
-    match b.proven_common_volume(both, around) {
-        Ok((v, _)) => assert!((v - 1061.79).abs() < 0.1, "{v}"),
-        Err(e) => assert!(e.message.contains("could not be joined into one"), "{e:?}"),
     }
 }
 
@@ -655,24 +612,22 @@ fn tight_curved_fits_stay_decided() {
         ("a point", ball, beside, 0.0),
     ] {
         for (x, y) in [(x, y), (y, x)] {
-            let (v, _) = b.proven_common_volume(x, y).expect(name);
+            let (v, _) = twice(&mut b, x, y);
             assert!((v - want).abs() < 1e-3, "{name}: {v} (want {want})");
         }
     }
-    let gap = b.proven_separation(plate, loose).expect("separation");
-    assert!((gap - 0.01).abs() < 1e-6, "{gap}");
     let ring = torus(&mut b, 6.0, 2.0);
     let ring = b.translate(ring, -3.25, -7.0, 3.0).expect("moved");
     let ball = b.sphere(8.0).expect("sphere");
-    let (v, error) = b.proven_common_volume(ring, ball).expect("a loose edge");
+    let (v, error) = twice(&mut b, ring, ball);
     // (Integrated in strips. The gap at the edge hides 0.0002 mm³ of it.)
     assert!((v - 34.88622).abs() < 0.001, "{v}");
     assert!((v - 34.88622).abs() < error && error < 0.02, "{v}: {error}");
 }
 
-// Value: protects=the measurement that every common, contact and gap is held against: it finds the
-// known volume to within the error it reports, and that error is small; fails_when=the bulge of a curved face over its triangles is left out (a ball reads
-// its polyhedron), surfaces that coincide count as open or not at all, a cavity counts as
+// Value: protects=the measurement that what a volume counts twice is held against: it finds the
+// known volume to within the error it reports, and that error is small; fails_when=the bulge of a
+// curved face over its triangles is left out (a ball reads its polyhedron), surfaces that coincide count as open or not at all, a cavity counts as
 // material, or where the shapes stand changes what they share; why_new=the booleans it judges have no
 // other judge; seam=Overlap; no_claim=meshes, and pairs the kernel gets wrong (discharge.rs)
 #[test]

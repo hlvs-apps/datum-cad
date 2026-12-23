@@ -657,10 +657,6 @@ struct OcctCtx {
   // `const`: it only READS the arena and its operands (every boolean is non-destructive),
   // so a measurement batch (`measure_batch.rs`) may call it on several threads at once.
   double common_volume(std::size_t a, std::size_t b) const;
-  // The two for an OBLIGATION: the kernel's answer is held against what the two share when
-  // measured without a boolean (`Overlap`). `error` receives how far the volume may be off.
-  double proven_separation(std::size_t a, std::size_t b) const;
-  double proven_common_volume(std::size_t a, std::size_t b, double& error) const;
   // TESTS: what `Overlap` measures of two shapes, and how far that may be off (infinite: not told).
   double overlap(std::size_t a, std::size_t b, double& error) const;
   // ONE INDEPENDENT PAIR QUERY of a batch (`OcctBackend::pair_queries_until`): shape `a`,

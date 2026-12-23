@@ -2319,8 +2319,8 @@ pub enum Metric {
     /// [`crate::geom::GeometryBackend::distance`].
     Clearance,
     /// `interference(a, b)` — the volume (mm³) of the boolean intersection of two
-    /// solids; `0` when they do not interpenetrate. Measured, with how far it may be off, by
-    /// [`crate::geom::GeometryBackend::proven_common_volume`].
+    /// solids; `0` when they do not interpenetrate. Measured by
+    /// [`crate::geom::GeometryBackend::common_volume`].
     Interference,
     /// `interference(x)` — the total volume (mm³) that the distinct SOLIDS of `x`
     /// share with one another, pair by pair (a touching contact is no overlap):

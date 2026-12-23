@@ -18,10 +18,13 @@
 // is measured, and the quadratic through the three goes into the sum. What is left is `rest`. The
 // error is what the rests can add up to where two surfaces come closer than they tell apart. Where
 // that is too much, the triangles there are cut in four, on the faces, and the sum is taken again.
-// Over some thousand random pairs of solids whose common is known, no measurement was off by more
-// than its error and 1e-4 mm^3. What it can miss is a round edge that reaches into the other solid
-// between two corners of its triangles, by less than they leave out there (`COARSEST` at most). The
-// kernel does not lose such a common: an edge that enters a face is what it looks for first.
+// Over some thousand random pairs of solids whose common is known, the measurement was off by at most
+// 0.02 mm^3. It can be off by more than its error where a curved face passes a flat one at a small
+// gap: the bulge of a triangle that stands steep to w reaches far along w, and across the gap. So it
+// is no judge of contacts and gaps (`interference`, `clearance`), only of what a volume counts twice,
+// which such an amount does not change. It can also miss a round edge that reaches into the other
+// solid between two corners of its triangles, by less than they leave out there (`COARSEST` at most).
+// The kernel does not lose such a common: an edge that enters a face is what it looks for first.
 
 #include "src/overlap.h"
 
@@ -894,7 +897,7 @@ std::vector<Body> boxed(const TopoDS_Shape& s) {
 
 // What the bodies `a` and `b` hold together. An infinite error: one of those that meet cannot be
 // measured.
-Shared look(std::vector<Body>& a, std::vector<Body>& b, Skins& skins, bool sheets) {
+Shared look(std::vector<Body>& a, std::vector<Body>& b, Skins& skins) {
   Shared shared;
   for (Body& x : a) {
     for (Body& y : b) {
@@ -907,9 +910,6 @@ Shared look(std::vector<Body>& a, std::vector<Body>& b, Skins& skins, bool sheet
         }
       }
       const Skin &p = *x.placed->skin, &q = *y.placed->skin;
-      if (sheets && (p.sheet || q.sheet)) {
-        continue;
-      }
       if (!p.usable || !q.usable) {
         shared.error = INF;
         return shared;
@@ -940,10 +940,10 @@ std::shared_ptr<const Skin> Skins::of(const TopoDS_Shape& s) {
   return skin;
 }
 
-Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, bool sheets) {
+Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
   std::vector<Body> as = boxed(a), bs = boxed(b);
-  Shared shared = look(as, bs, skins, sheets);
-  // (An interference is decided to within 1e-4 mm^3.)
+  Shared shared = look(as, bs, skins);
+  // (1e-4 mm^3 is nothing in a volume.)
   const auto sharp = [&] { return shared.error <= SHARP * shared.area + 1e-4; };
   for (int cuts = 0; cuts < MOST_CUTS && std::isfinite(shared.error) && !sharp(); ++cuts) {
     bool finer = false;
@@ -955,7 +955,7 @@ Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, boo
     if (!finer) {
       break;
     }
-    shared = look(as, bs, skins, sheets);
+    shared = look(as, bs, skins);
   }
   measured_ = {shared.volume, shared.error};
   told_ = sharp();

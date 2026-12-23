@@ -2405,20 +2405,12 @@ pub trait GeometryBackend {
     /// one lies wholly INSIDE the other, so a positive value PROVES the two share no volume.
     /// EVERY reading that takes a positive value as "apart" uses it — the insertion sweep's
     /// skipped booleans, the collision pass's shortcut, the joint proofs' swept envelopes
-    /// and certified poses, the ride / threading clearances (a `clearance` obligation:
-    /// [`Self::proven_separation`]).
+    /// and certified poses, the ride / threading clearances and the `clearance` obligation.
     /// OCCT's distance is the gap between the boundaries — a solid nested inside a COMPOUND
     /// (a boolean result) reads as apart — so its backend overrides this; the default is
     /// the distance.
     fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.distance(a, b)
-    }
-
-    /// [`Self::separation`] for a `clearance` OBLIGATION: also `0.0` where two solids that the
-    /// extrema call apart are seen to share volume by a second measurement (see
-    /// [`Self::proven_common_volume`]). The default is for backends whose distances are exact.
-    fn proven_separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
-        self.separation(a, b)
     }
 
     /// Whether the [`Self::separation`] of `a` and `b` is finite and above `eps` (mm) — the
@@ -2479,13 +2471,6 @@ pub trait GeometryBackend {
     /// A backend that cannot measure returns an `Err`, which the discharge engine
     /// maps to an *indeterminate* result — never a silent pass.
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
-
-    /// [`Self::common_volume`] for an OBLIGATION, and how far (mm³) it may be off: a kernel that can
-    /// lose what two solids share holds its answer against a second measurement, and gives a range
-    /// that holds both where the two disagree. The default is for backends whose volumes are exact.
-    fn proven_common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
-        Ok((self.common_volume(a, b)?, 0.0))
-    }
 
     /// MANY INDEPENDENT kernel queries at once, answered in INPUT ORDER — each exactly as
     /// [`pair_query_serial`] answers it (the same values bit for bit, the same errors), so a
@@ -3114,8 +3099,8 @@ pub trait GeometryBackend {
         self.write_step(h, path)
     }
 
-    /// `interference(x)`: every pair of distinct SOLIDS of `h` (the closed bodies of a mesh are
-    /// solids too) that share volume (a touching contact is none), each with the common's volume and centre and the two
+    /// `interference(x)`: every pair of distinct SOLIDS of `h` that share volume (a
+    /// touching contact is none), each with the common's volume and centre and the two
     /// solids' compound paths (child indices from `h`, which
     /// [`crate::step_names::NamedNode::path_name`] turns into member names), in pair order.
     /// The default errors (the obligation is then INDETERMINATE, never a pass).

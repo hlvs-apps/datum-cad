@@ -27,12 +27,12 @@ class Skins {
   std::size_t patches_ = 0;
 };
 
-// What the closed surfaces of `a` and those of `b` hold together: what the kernel's booleans and
-// distances are held against where an obligation is decided. Reads only the shapes.
+// What the closed surfaces of `a` and those of `b` hold together: what the kernel's booleans are held
+// against where a volume counts twice what solids share. Reads only the shapes.
 class Overlap {
  public:
-  // An open surface bounds nothing: with `sheets` it is passed over, else nothing can be told.
-  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, bool sheets = false);
+  // (An open surface bounds nothing: then nothing can be told.)
+  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins);
 
   // The volume (mm^3) that the two share, and how far it may be off.
   const Integral& measured() const { return measured_; }
