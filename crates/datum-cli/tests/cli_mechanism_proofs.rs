@@ -237,6 +237,56 @@ fn a_hub_off_its_pin_before_the_roof_is_not_retained_by_it() {
     }
 }
 
+// Value: protects=the pin a hub is held on is read from the material of a base of several solids
+// (a moved `union`, a STEP file's): the void between a short pin and the roof is no pin;
+// fails_when=the faces of all solids are counted together along a ray (the plate and the pin on it
+// meet in one face, and so do the two sheets of the roof: what is left pairs up the wrong way
+// round, and the link that falls off its 4 mm pin is RETAINED by the roof, exit 0) or a sound pin
+// of touching solids reads as none; why_new=found in review of issue #53, the same reading as a
+// straight groove's; seam=none; no_claim=none
+#[test]
+fn a_pin_of_touching_solids_ends_where_its_material_does() {
+    let dir = scratch("touching");
+    let two_sheets = LINK_UNDER_A_ROOF
+        .replace("AXLE", "20mm")
+        .replace(
+            "let roof = move(box(60mm, 40mm, 4mm), 0mm, 0mm, 20mm);",
+            "let roof = move(box(60mm, 40mm, 2mm), 0mm, 0mm, 20mm);
+    let top = move(box(60mm, 40mm, 2mm), 0mm, 0mm, 22mm);",
+        )
+        .replace(
+            "fuse(box(60mm, 40mm, 10mm), pin, post, roof);",
+            "move(union(box(60mm, 40mm, 10mm), pin, post, roof, top), 0mm, 0mm, 0mm);",
+        );
+    assert!(two_sheets.contains("roof, top)"), "{two_sheets}");
+    let f = write(&dir, "short_pin.datum", &two_sheets.replace("PIN", "4mm"));
+    let (code, out) = run(&["assembly", &f]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("NOT RETAINED: part #1 on its pin / guide slide-off")
+            && out.contains("[E0366]")
+            && out.contains("LOOSE: part #1"),
+        "the link leaves the 4 mm pin before it reaches the roof:\n{out}"
+    );
+    for (what, roof) in [("two sheets", true), ("one", false)] {
+        let src = two_sheets.replace("PIN", "8mm");
+        let src = if roof {
+            src
+        } else {
+            src.replace("roof, top)", "roof)")
+        };
+        let f = write(&dir, "long_pin.datum", &src);
+        let (_, out) = run(&["assembly", &f]);
+        assert_eq!(
+            out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0")
+                .count(),
+            2,
+            "a roof of {what}: the link is still on its 8 mm pin when it meets it:\n{out}"
+        );
+        assert!(!out.contains("NOT RETAINED"), "{out}");
+    }
+}
+
 /// A link swinging 90° on the shoulder of a printed M6 screw screwed into a block; the
 /// screw's Ø10 mm head is `HEAD` (12 Ø1 mm ridges fused around it, or 12 grooves cut into
 /// it: a `circular_pattern`, which neither the turn envelope nor the turn core traces).

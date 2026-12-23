@@ -828,7 +828,7 @@ fn for_over_huge_range_is_budget_error_not_hang() {
 
 #[test]
 fn spur_gear_with_zero_module_is_rejected_e0404() {
-    // E0404 fires in `lower()`, not `compile()`: a zero-module gear records a
+    // E0404 fires in `lower()` as in `compile()`: a zero-module gear records a
     // Gear IR node fine but the lowering pass rejects it before calling gear_prism.
     use datum_core::geom::{lower, StubBackend};
     let src = r#"
@@ -914,7 +914,7 @@ fn helical_gear_with_steep_helix_angle_is_rejected_e0421() {
 
 #[test]
 fn box_with_zero_extent_is_rejected_e0422() {
-    // E0422 fires in `lower()`, not `compile()`: a zero-extent box type-checks and
+    // E0422 fires in `lower()` as in `compile()`: a zero-extent box type-checks and
     // records a Box IR node fine, but the lowering pass rejects the degenerate
     // (zero-volume) solid before calling the backend — mirroring the gear
     // positivity guards (E0404).
@@ -994,7 +994,7 @@ fn cone_point_tip_is_accepted_through_the_stub() {
 
 #[test]
 fn cone_with_equal_diameters_is_rejected_e0469() {
-    // E0469 fires in `lower()`, not `compile()`: a cone with EQUAL base and top
+    // E0469 fires in `lower()` as in `compile()`: a cone with EQUAL base and top
     // diameters is just a cylinder, so the lowering pass rejects it (so authors
     // reach for `cylinder`), mirroring the box (E0422) positivity guard.
     use datum_core::geom::{lower, StubBackend};
@@ -1084,6 +1084,74 @@ fn cone_with_both_diameters_zero_is_rejected_e0469() {
         diags.iter().any(|d| d.code.as_deref() == Some("E0469")),
         "expected E0469, got: {:?}",
         diags
+    );
+}
+
+// Value: protects=the static check and the lowering reject a primitive no kernel can build
+// alike: the same code, message and call span, for each primitive and each of its rules;
+// fails_when=a rule is held by only one of the two (`datum check` said OK to a cylinder of
+// negative height, and the build failed without a code); why_new=no test asked both phases
+// for one answer; seam=the stub backend; no_claim=the operators (`fillet`, `extrude`, the
+// patterns), whose sizes only the build judges
+#[test]
+fn a_degenerate_primitive_is_rejected_alike_by_check_and_lowering() {
+    use datum_core::geom::{lower, StubBackend};
+    for (call, code) in [
+        ("cylinder(10mm, -5mm, z)", "E0422"),
+        ("cylinder(0mm, 5mm, z)", "E0422"),
+        ("bore_hole(cylinder(20mm, 5mm, z), -3mm, z)", "E0422"),
+        ("bore_hole(cylinder(20mm, 5mm, z), 0mm, z)", "E0422"),
+        ("box(10mm, -5mm, 3mm)", "E0422"),
+        ("cone(10mm, 5mm, -3mm, z)", "E0469"),
+        ("cone(-10mm, 5mm, 3mm, z)", "E0469"),
+        ("cone(5mm, 5mm, 3mm, z)", "E0469"),
+        ("revolve(-3mm, 2mm, 360deg, z)", "E0427"),
+        ("revolve(3mm, 2mm, 400deg, z)", "E0428"),
+        ("spur_gear(-2mm, 17, 20deg, 6mm)", "E0404"),
+        ("helical_gear(2mm, 17, 20deg, 6mm, 60deg)", "E0421"),
+    ] {
+        let src = format!("fn main() {{ process fdm; let z = datum_z(); emit {call}; }}");
+        let r = compile(&src);
+        let errors: Vec<_> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{call}: {:?}", r.diagnostics);
+        assert_eq!(errors[0].code.as_deref(), Some(code), "{call}");
+        assert_eq!(
+            &src[errors[0].span.start..errors[0].span.end],
+            call,
+            "the whole call is marked"
+        );
+        let design = r.design.as_ref().expect("the IR is kept");
+        let built = lower(design, &mut StubBackend::new()).expect_err(call);
+        assert_eq!(built, vec![errors[0].clone()], "{call}");
+    }
+}
+
+// Value: protects=`check` judges the primitives a deliverable is BUILT from, each call once: a
+// rib computed and then left out may be degenerate, as the build never makes it, and a list of
+// bad cylinders is one error; fails_when=the check reads every shape of the design (a design
+// that builds is rejected) or reports a call per copy; why_new=the rule is new in `check`;
+// seam=none; no_claim=-
+#[test]
+fn only_the_primitives_of_a_deliverable_are_judged_and_each_call_once() {
+    let unused = compile(
+        "fn main() { process fdm; emit plate(8mm); }\n\
+         fn plate(w: Length) -> Solid {\n\
+             let rib = box(w - 10mm, 2mm, 2mm);\n\
+             if w > 10mm { return fuse(box(w, w, 2mm), rib); }\n\
+             return box(w, w, 2mm);\n\
+         }",
+    );
+    assert!(unused.accepted(), "{:?}", unused.diagnostics);
+    let many = compile(
+        "fn main() { process fdm; emit union(..[cylinder(-4mm, 5mm, datum_z()) for i in 0..5]); }",
+    );
+    assert_eq!(
+        error_messages(&many),
+        ["a cylinder's diameter and height must both be positive"]
     );
 }
 
@@ -1867,7 +1935,7 @@ fn circle_profile_with_an_angle_is_a_dimension_error() {
 
 #[test]
 fn revolve_with_zero_height_is_rejected_e0427() {
-    // E0427 fires in `lower()`, not `compile()`: a zero-height revolve type-checks
+    // E0427 fires in `lower()` as in `compile()`: a zero-height revolve type-checks
     // and records a Revolve IR node fine, but the lowering pass rejects the
     // degenerate (zero-area) section before calling the backend — mirroring the box
     // positivity guard (E0422).

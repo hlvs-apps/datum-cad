@@ -31,8 +31,10 @@
 //!  - `union` -> a [`GeometryBackend::compound`] of its placed inputs: the members
 //!    stay SEPARABLE (many bodies, exported as many solids), which multi-body
 //!    deliverables need. To WELD overlapping solids into ONE cuttable body use `fuse`
-//!    -> a folded [`GeometryBackend::fuse`] (a boolean weld); a `cut` against a
-//!    compound (a `union`/pattern) is the no-op hard error `E0468`.
+//!    -> a folded [`GeometryBackend::fuse`] (a boolean weld),
+//!  - `cut` / `cut_opt` -> a [`GeometryBackend::cut`] whose effect is MEASURED
+//!    ([`cut_effect`]): one that removes nothing is the hard error `E0468`, never a
+//!    silent copy of the base.
 //!  - A STRUCTURALLY identical unplaced subtree (128 links from the same call) is built
 //!    once per backend and every other instance is a private copy of it — the backend
 //!    geometry memo ([`memo`], P2). The IR and every instance's identity and placement
@@ -2768,8 +2770,12 @@ pub trait GeometryBackend {
 
     /// For each ray `[ox, oy, oz, dx, dy, dz]` (direction non-zero) the ray parameters
     /// `t >= 0` (mm along the normalised direction) of every crossing with a face of `h`,
-    /// exact (no mesh); a ray through an edge may report the crossing once per face. The
-    /// default errors.
+    /// exact (no mesh), however narrow the opening it leads into; a ray through an edge may
+    /// report the crossing once per face. A ray that runs along a free-form face or only touches
+    /// one is answered as one right beside it (some 1e-6 mm, 1e-5 mm at an offset surface); so is
+    /// one through the tip of a dome that its surface does not quite close (three times as far as
+    /// the hole reaches). Where that does not tell the crossings either, the whole call is an
+    /// error. The default errors.
     fn ray_hits(&mut self, _h: Handle, _rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {
         Err(GeometryError::new(
             "this backend does not cast rays (ray_hits unimplemented)",
@@ -2806,7 +2812,9 @@ pub trait GeometryBackend {
     /// (within `tolerance` mm of a region boundary), or `Outside` — returned in input order,
     /// one entry per point. Over a region of several solids `Inside` wins over `OnBoundary`
     /// over `Outside`. The OCCT backend reuses the `fillet_in` region classifier
-    /// (`BRepClass3d_SolidClassifier`, a bbox prefilter per region solid). Deterministic.
+    /// (`BRepClass3d_SolidClassifier`, a bbox prefilter per region solid); that one can miss an
+    /// opening in a free-form face, so in a solid with such a face [`ray_hits`](Self::ray_hits)
+    /// in several directions must agree. Deterministic.
     ///
     /// Errors (each prefixed `classify_points:`): `tolerance` not finite and `> 0`; a
     /// non-finite point; a region with no solid, or a solid without positive volume (open
@@ -4398,6 +4406,273 @@ fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
         )
         .with_code("E0408"))
     }
+}
+
+/// The value rules of a primitive (`cylinder`, `cone`, `box`, `revolve(width, height, …)`,
+/// `gear`) and of a `bore_hole`'s diameter: what a kernel could only build as a degenerate or
+/// inverted solid is rejected at the call that asks for it. It reads nothing but the shape's
+/// own numbers, so `datum check` ([`crate::check`]) and the lowering of every build ask this
+/// ONE function and cannot disagree. (`sphere` and `revolve(profile, …)` are held to theirs by
+/// the evaluator already, through the same functions of [`crate::modeling`] as here.)
+///
+/// `Ok` for every other kind: those are guarded where they are lowered.
+pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagnostic> {
+    let reject = |message: &str, code: &str| {
+        Err(Diagnostic::error(message.to_string(), span).with_code(code))
+    };
+    match kind {
+        ShapeKind::Cylinder { diameter, height } => {
+            finite_param(diameter.value, "cylinder diameter", span)?;
+            finite_param(height.value, "cylinder height", span)?;
+            if diameter.value <= 0.0 || height.value <= 0.0 {
+                return reject(
+                    "a cylinder's diameter and height must both be positive",
+                    "E0422",
+                );
+            }
+        }
+        ShapeKind::BoreHole { bore } => {
+            finite_param(bore.value, "bore diameter", span)?;
+            if bore.value <= 0.0 {
+                return reject("a bore_hole's diameter must be positive", "E0422");
+            }
+        }
+        ShapeKind::Box { dx, dy, dz } => {
+            finite_param(dx.value, "box x extent", span)?;
+            finite_param(dy.value, "box y extent", span)?;
+            finite_param(dz.value, "box z extent", span)?;
+            if dx.value <= 0.0 || dy.value <= 0.0 || dz.value <= 0.0 {
+                return reject("a box's x, y and z extents must all be positive", "E0422");
+            }
+        }
+        // One diameter may be 0 (a point-tipped cone, e.g. a 90° countersink tip). Equal
+        // diameters are rejected so that authors reach for `cylinder`.
+        ShapeKind::Cone {
+            base_diameter,
+            top_diameter,
+            height,
+        } => {
+            finite_param(base_diameter.value, "cone base diameter", span)?;
+            finite_param(top_diameter.value, "cone top diameter", span)?;
+            finite_param(height.value, "cone height", span)?;
+            if height.value <= 0.0 {
+                return reject("a cone's height must be positive", "E0469");
+            }
+            if base_diameter.value < 0.0 || top_diameter.value < 0.0 {
+                return reject(
+                    "a cone's base and top diameters must both be non-negative",
+                    "E0469",
+                );
+            }
+            if base_diameter.value == 0.0 && top_diameter.value == 0.0 {
+                return reject(
+                    "a cone's base and top diameters cannot both be zero (it would have no volume)",
+                    "E0469",
+                );
+            }
+            if base_diameter.value == top_diameter.value {
+                return reject(
+                    "a cone with equal base and top diameters is a cylinder — use `cylinder` instead",
+                    "E0469",
+                );
+            }
+        }
+        ShapeKind::Revolve {
+            width,
+            height,
+            angle,
+        } => {
+            finite_param(width.value, "revolve width", span)?;
+            finite_param(height.value, "revolve height", span)?;
+            finite_param(angle.value, "revolve angle", span)?;
+            if width.value <= 0.0 || height.value <= 0.0 {
+                return reject(
+                    "a revolve's width and height must both be positive",
+                    "E0427",
+                );
+            }
+            // The angle must be in (0, 2π]: a non-positive angle revolves nothing, and beyond
+            // a full turn the section self-overlaps into a non-manifold solid. `TAU` is
+            // exactly one full revolution (a solid disc).
+            if angle.value <= 0.0 || angle.value > std::f64::consts::TAU {
+                return reject(
+                    "a revolve's angle must be greater than 0 and at most 2π (a full turn)",
+                    "E0428",
+                );
+            }
+        }
+        ShapeKind::Gear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            helix_angle,
+        } => {
+            finite_param(module.value, "gear module", span)?;
+            finite_param(width.value, "gear width", span)?;
+            finite_param(pressure_angle.value, "gear pressure angle", span)?;
+            finite_param(helix_angle.value, "gear helix angle", span)?;
+            if !teeth.value.is_finite() || teeth.value < 1.0 {
+                return reject("a gear needs at least one tooth", "E0404");
+            }
+            // A non-positive module/width (or an out-of-range pressure angle) would build a
+            // degenerate/inverted profile and silently poison pitch_diameter /
+            // center_distance.
+            if module.value <= 0.0 || width.value <= 0.0 {
+                return reject("a gear's module and width must be positive", "E0404");
+            }
+            // Pressure angle in (0°, 85°): at 0 the base = pitch (no involute), near 90° the
+            // base → 0 and the flank degenerates.
+            if pressure_angle.value <= 0.0 || pressure_angle.value >= 85.0_f64.to_radians() {
+                return reject(
+                    "a gear's pressure angle must be between 0° and 85°",
+                    "E0404",
+                );
+            }
+            // Cap the helix angle: twist = width·tan(β)/r grows without bound as β → 90°, and
+            // a steep helix makes the lofted sweep explosive. 45° is already beyond any
+            // practical helical gear.
+            if helix_angle.value.abs() > 45.0_f64.to_radians() {
+                return reject(
+                    "a gear's helix angle must be at most 45° (a steeper helix makes \
+                     the tooth sweep impractical and the loft prohibitively large)",
+                    "E0421",
+                );
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// What a boolean `base − tool` did to its base: [`cut_effect`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum CutEffect {
+    /// It removed material. Also the answer of a backend without a kernel (the stub), which
+    /// builds nothing that could be judged.
+    Removed,
+    /// It removed everything: the tool swallows the base.
+    Everything,
+    /// It removed nothing: the tool and the base share no material.
+    Missed,
+    /// It removed nothing (or less than half of what it had to) although the tool overlaps the
+    /// base: the kernel handed the base back.
+    Ignored,
+    /// It cannot be told, and why.
+    Unknown(String),
+}
+
+/// Judge the `result` of `cut(base, tool)` by measuring: the ONE decision of
+/// `cut`, `cut_opt` and the parametric export's `cut_opt`.
+///
+/// The volumes of the base and the result are compared first, and a difference above a
+/// millionth of the base settles it: no further boolean for an ordinary cut. Below that the
+/// cut is in DOUBT, never refused: a millionth of a 1 m block is 1000 mm³, a Ø10 mm hole 10 mm
+/// deep only 785. The OVERLAP of tool and base, measured on its own, then says what the cut had
+/// to remove, and the difference of the volumes whether it did. Where even that difference is
+/// lost in what the two volumes may be off by (a much larger base), it is not read at all: the
+/// tool's overlap with the RESULT says how much of it is still there.
+pub fn cut_effect<B: GeometryBackend + ?Sized>(
+    backend: &mut B,
+    base: Handle,
+    tool: Handle,
+    result: Handle,
+) -> CutEffect {
+    /// A volume (mm³) below which there is no material: a real part is never a fraction of a
+    /// cubic micron.
+    const EMPTY: f64 = 1e-6;
+    /// The part of the base above which a difference of volumes is a cut without a second look.
+    const CLEAR_REL: f64 = 1e-6;
+    /// The part of a volume its floating-point sum may be off by, beside the error of its
+    /// integration ([`GeometryBackend::volume_error`]).
+    const ROUND_OFF: f64 = 1e-11;
+
+    let unknown = |what: &str, e: GeometryError| {
+        CutEffect::Unknown(format!("{what} could not be measured ({})", e.message))
+    };
+    let common = |backend: &mut B, a: Handle| match backend.common_volume(a, tool) {
+        Ok(v) if v.is_finite() => Ok(v),
+        Ok(v) => Err(GeometryError::new(format!("the kernel measured {v} mm³"))),
+        Err(e) => Err(e),
+    };
+
+    let (after, before) = match (backend.volume(result), backend.volume(base)) {
+        (Ok(after), Ok(before)) => (after, before),
+        // No kernel at all (E0412): nothing was built.
+        (Err(e), _) | (_, Err(e)) if e.code.as_deref() == Some("E0412") => {
+            return CutEffect::Removed;
+        }
+        (Err(e), _) => return unknown("the volume of the result", e),
+        (_, Err(e)) => return unknown("the volume of the base", e),
+    };
+    if after <= EMPTY {
+        return CutEffect::Everything;
+    }
+    let removed = before - after;
+    if removed > EMPTY.max(before * CLEAR_REL) {
+        return CutEffect::Removed;
+    }
+    let overlap = match common(backend, base) {
+        Ok(v) => v,
+        Err(e) => return unknown("the overlap of the tool and the base", e),
+    };
+    if overlap <= EMPTY {
+        return CutEffect::Missed;
+    }
+    let off = [base, result]
+        .into_iter()
+        .map(|h| backend.volume_error(h).unwrap_or(f64::INFINITY))
+        .sum::<f64>()
+        + ROUND_OFF * (before + after);
+    let removed = if off <= overlap / 4.0 {
+        removed
+    } else {
+        match common(backend, result) {
+            Ok(kept) => overlap - kept,
+            Err(e) => return unknown("the overlap of the tool and the result", e),
+        }
+    };
+    if removed >= overlap / 2.0 {
+        CutEffect::Removed
+    } else {
+        CutEffect::Ignored
+    }
+}
+
+/// The error of a `cut` or `cut_opt` (`name`) whose [`CutEffect`] is not
+/// [`CutEffect::Removed`]: E0467 when everything went, else E0468 with its cause.
+fn cut_refused(name: &str, effect: CutEffect, span: Span) -> Diagnostic {
+    let (message, code) = match effect {
+        CutEffect::Everything => (
+            format!("{name} removed all material: the tool fully contains the base (empty result)"),
+            "E0467",
+        ),
+        CutEffect::Missed => (
+            format!(
+                "{name} removed no material: the tool does not reach the base, they share no \
+                 volume. Move the tool so that it overlaps what it has to remove, or use \
+                 `cut_opt` where a miss is fine."
+            ),
+            "E0468",
+        ),
+        CutEffect::Unknown(why) => (
+            format!(
+                "{name} removed no measurable material, and whether the tool reaches the base \
+                 cannot be told: {why}"
+            ),
+            "E0468",
+        ),
+        CutEffect::Ignored | CutEffect::Removed => (
+            format!(
+                "{name} removed no material although the tool overlaps the base: the kernel \
+                 handed the base back unchanged. If an operand is a group of solids (a \
+                 `union` or a pattern), weld it into one solid with `fuse` first, or cut one \
+                 solid at a time."
+            ),
+            "E0468",
+        ),
+    };
+    Diagnostic::error(message, span).with_code(code)
 }
 
 /// The E0457 content-hash determinism-guard diagnostic, shared by the imported-solid and
@@ -7207,74 +7482,37 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0402")
         })?;
         let span = shape.span;
+        check_dimensions(&shape.kind, span)?;
 
         let handle = match &shape.kind {
             ShapeKind::Axis => {
                 // A datum, not geometry: nothing to build.
                 return Ok(None);
             }
-            ShapeKind::Cylinder { diameter, height } => {
-                finite_param(diameter.value, "cylinder diameter", span)?;
-                finite_param(height.value, "cylinder height", span)?;
-                self.backend
-                    .cylinder(diameter.value, height.value)
-                    .map_err(|e| e.into_diagnostic(span))?
-            }
+            ShapeKind::Cylinder { diameter, height } => self
+                .backend
+                .cylinder(diameter.value, height.value)
+                .map_err(|e| e.into_diagnostic(span))?,
             ShapeKind::Cone {
                 base_diameter,
                 top_diameter,
                 height,
-            } => self.lower_cone(*base_diameter, *top_diameter, *height, span)?,
-            ShapeKind::Box { dx, dy, dz } => {
-                finite_param(dx.value, "box x extent", span)?;
-                finite_param(dy.value, "box y extent", span)?;
-                finite_param(dz.value, "box z extent", span)?;
-                // Positivity: a zero/negative extent would build a degenerate (or
-                // inverted) solid with no volume. Reject it before the kernel, like
-                // the gear positivity guards (E0404) do for module/width.
-                if dx.value <= 0.0 || dy.value <= 0.0 || dz.value <= 0.0 {
-                    return Err(Diagnostic::error(
-                        "a box's x, y and z extents must all be positive",
-                        span,
-                    )
-                    .with_code("E0422"));
-                }
-                self.backend
-                    .box3(dx.value, dy.value, dz.value)
-                    .map_err(|e| e.into_diagnostic(span))?
-            }
+            } => self
+                .backend
+                .cone(base_diameter.value, top_diameter.value, height.value)
+                .map_err(|e| e.into_diagnostic(span))?,
+            ShapeKind::Box { dx, dy, dz } => self
+                .backend
+                .box3(dx.value, dy.value, dz.value)
+                .map_err(|e| e.into_diagnostic(span))?,
             ShapeKind::Revolve {
                 width,
                 height,
                 angle,
-            } => {
-                finite_param(width.value, "revolve width", span)?;
-                finite_param(height.value, "revolve height", span)?;
-                finite_param(angle.value, "revolve angle", span)?;
-                // Positivity: a zero/negative width or height revolves a degenerate
-                // section (no volume / inverted), like the box positivity guard
-                // (E0422). Reject it before the kernel.
-                if width.value <= 0.0 || height.value <= 0.0 {
-                    return Err(Diagnostic::error(
-                        "a revolve's width and height must both be positive",
-                        span,
-                    )
-                    .with_code("E0427"));
-                }
-                // The angle must be in (0, 2π]: a non-positive angle revolves nothing,
-                // and beyond a full turn the section self-overlaps into a non-manifold
-                // solid. `TAU` is exactly one full revolution (a solid disc).
-                if angle.value <= 0.0 || angle.value > std::f64::consts::TAU {
-                    return Err(Diagnostic::error(
-                        "a revolve's angle must be greater than 0 and at most 2π (a full turn)",
-                        span,
-                    )
-                    .with_code("E0428"));
-                }
-                self.backend
-                    .revolve(width.value, height.value, angle.value)
-                    .map_err(|e| e.into_diagnostic(span))?
-            }
+            } => self
+                .backend
+                .revolve(width.value, height.value, angle.value)
+                .map_err(|e| e.into_diagnostic(span))?,
             ShapeKind::Gear {
                 module,
                 teeth,
@@ -7282,44 +7520,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 width,
                 helix_angle,
             } => {
-                finite_param(module.value, "gear module", span)?;
-                finite_param(width.value, "gear width", span)?;
-                finite_param(pressure_angle.value, "gear pressure angle", span)?;
-                finite_param(helix_angle.value, "gear helix angle", span)?;
-                if !teeth.value.is_finite() || teeth.value < 1.0 {
-                    return Err(Diagnostic::error("a gear needs at least one tooth", span)
-                        .with_code("E0404"));
-                }
-                // Positivity: a non-positive module/width (or an out-of-range pressure
-                // angle) would build a degenerate/inverted profile and silently poison
-                // pitch_diameter / center_distance. Reject it, like cylinder/box do.
-                if module.value <= 0.0 || width.value <= 0.0 {
-                    return Err(Diagnostic::error(
-                        "a gear's module and width must be positive",
-                        span,
-                    )
-                    .with_code("E0404"));
-                }
-                // Pressure angle in (0°, 85°): at 0 the base = pitch (no involute), near
-                // 90° the base → 0 and the flank degenerates.
-                if pressure_angle.value <= 0.0 || pressure_angle.value >= 85.0_f64.to_radians() {
-                    return Err(Diagnostic::error(
-                        "a gear's pressure angle must be between 0° and 85°",
-                        span,
-                    )
-                    .with_code("E0404"));
-                }
-                // Cap the helix angle: twist = width·tan(β)/r grows without bound as
-                // β → 90°, and a steep helix makes the lofted sweep explosive. 45° is
-                // already beyond any practical helical gear.
-                if helix_angle.value.abs() > 45.0_f64.to_radians() {
-                    return Err(Diagnostic::error(
-                        "a gear's helix angle must be at most 45° (a steeper helix makes \
-                         the tooth sweep impractical and the loft prohibitively large)",
-                        span,
-                    )
-                    .with_code("E0421"));
-                }
                 let z = teeth.value.round() as u32;
                 let profile = crate::gear::involute_profile(module.value, z, pressure_angle.value);
                 let r = crate::gear::gear_radii(module.value, z, pressure_angle.value);
@@ -7564,60 +7764,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         Ok(Some(handle))
     }
 
-    /// Lower a `cone(base_diameter, top_diameter, height, axis)` to the analytic
-    /// [`GeometryBackend::cone`] primitive (`BRepPrimAPI_MakeCone`). Mirrors the
-    /// inline cylinder lowering (finite-check via [`finite_param`] => E0408), then
-    /// adds the cone-specific positivity guards (E0469), mirroring the cylinder /
-    /// revolve positivity guards:
-    ///  - `height` must be positive,
-    ///  - both diameters must be non-negative (`>= 0`),
-    ///  - they must NOT both be zero (a zero-radius "cone" is a line, no volume),
-    ///  - the two diameters must DIFFER — an equal-diameter cone IS a cylinder, so
-    ///    it is rejected so authors reach for `cylinder` instead.
-    ///
-    /// A point-tipped cone (exactly one diameter `0`) is VALID — that is a true
-    /// cone (e.g. a 90° countersink tip).
-    fn lower_cone(
-        &mut self,
-        base_diameter: Quantity,
-        top_diameter: Quantity,
-        height: Quantity,
-        span: Span,
-    ) -> Result<Handle, Diagnostic> {
-        finite_param(base_diameter.value, "cone base diameter", span)?;
-        finite_param(top_diameter.value, "cone top diameter", span)?;
-        finite_param(height.value, "cone height", span)?;
-        if height.value <= 0.0 {
-            return Err(
-                Diagnostic::error("a cone's height must be positive", span).with_code("E0469")
-            );
-        }
-        if base_diameter.value < 0.0 || top_diameter.value < 0.0 {
-            return Err(Diagnostic::error(
-                "a cone's base and top diameters must both be non-negative",
-                span,
-            )
-            .with_code("E0469"));
-        }
-        if base_diameter.value == 0.0 && top_diameter.value == 0.0 {
-            return Err(Diagnostic::error(
-                "a cone's base and top diameters cannot both be zero (it would have no volume)",
-                span,
-            )
-            .with_code("E0469"));
-        }
-        if base_diameter.value == top_diameter.value {
-            return Err(Diagnostic::error(
-                "a cone with equal base and top diameters is a cylinder — use `cylinder` instead",
-                span,
-            )
-            .with_code("E0469"));
-        }
-        self.backend
-            .cone(base_diameter.value, top_diameter.value, height.value)
-            .map_err(|e| e.into_diagnostic(span))
-    }
-
     /// Lower a `bore_hole(blank, bore, axis)` to `cut(blank, cutter)`, where the
     /// cutter is a coaxial cylinder of the bore diameter, slightly taller than the
     /// blank so it punches cleanly through both end faces (a through-bore => a
@@ -7661,7 +7807,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let span_z = z1 - z0;
         let margin = 1.0_f64.max(span_z * 0.1);
         let cutter_height = span_z + 2.0 * margin;
-        finite_param(bore, "bore diameter", span)?;
         finite_param(cutter_height, "bore cutter height", span)?;
         let cutter = self
             .backend
@@ -10093,26 +10238,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// Solid`), so a `None` (datum) operand here is an internal error, never user
     /// input. The base is `inputs[0]`, the tool `inputs[1]`.
     ///
-    /// No-silent-failures guard (only meaningful with a real kernel — the stub's
-    /// [`GeometryBackend::volume`] returns `Err(E0412)`, so each measurement is
-    /// guarded with `if let Ok`):
+    /// No-silent-failures guard ([`cut_effect`], only meaningful with a real kernel):
     ///  - tool ⊇ base (the cut removes ALL material, leaving a null/empty body)
     ///    => E0467, a HARD error rather than a silent empty solid.
-    ///  - tool misses base / an operand is a compound OCCT silently no-ops on (the
-    ///    cut removes NOTHING, leaving the base unchanged) => E0468, a HARD error
-    ///    rather than a silently-wrong result.
+    ///  - tool misses base, or the kernel silently no-ops on an operand (the cut removes
+    ///    NOTHING, leaving the base unchanged) => E0468, a HARD error rather than a
+    ///    silently-wrong result. So is a cut that cannot be judged.
     fn lower_cut(&mut self, shape: &crate::ir::Shape, span: Span) -> Result<Handle, Diagnostic> {
-        // The empty-result threshold: a finished body below this volume (mm³) is
-        // treated as null material. A tiny absolute epsilon — a real part is never
-        // a fraction of a cubic micron.
-        const EMPTY_EPS: f64 = 1e-6;
-        // The no-op threshold: if the cut shaved off less than this fraction of the
-        // base's volume (with a small absolute floor for a near-zero base), the
-        // tool effectively missed the base. A relative+absolute mix so it scales
-        // with part size without flagging a genuine tiny chamfer-sized removal.
-        const NOOP_REL: f64 = 1e-6;
-        const NOOP_ABS: f64 = 1e-6;
-
         let base_id = *shape.inputs.first().ok_or_else(|| {
             Diagnostic::error("cut has no base solid to remove material from", span)
                 .with_code("E0467")
@@ -10142,49 +10274,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 .cut(base, tool)
                 .map_err(|e| e.into_diagnostic(span))?;
 
-            // No-silent-failures: measure the finished body. Only a real kernel reports
-            // a volume (the stub returns Err(E0412)), so guard with `if let Ok`.
-            if let Ok(vr) = backend.volume(result) {
-                if vr <= EMPTY_EPS {
-                    // The tool fully contained the base: the cut removed all material,
-                    // leaving a null/empty body. A hard error — never a silent empty
-                    // solid (the no-silent-failures invariant).
-                    return Err(Diagnostic::error(
-                        "cut removed all material: the tool fully contains the base (empty result)",
-                        span,
-                    )
-                    .with_code("E0467"));
-                }
-                // The tool missed the base: the cut removed nothing, so the result is
-                // (within tolerance) the base unchanged. A HARD error — this is the
-                // exact silent-wrong-geometry class the no-silent-failures invariant
-                // guards against. The dominant cause is an operand that OCCT's boolean
-                // engine silently no-ops on (a compound: a `union` of DISJOINT solids,
-                // or a pattern), so the message names it.
-                if let Ok(vb) = backend.volume(base) {
-                    let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
-                    if (vb - vr).abs() <= tol {
-                        return Err(Diagnostic::error(
-                            "cut removed no material: an operand is a compound (a `union` of disjoint solids, \
-                             or a pattern) which OCCT cannot boolean, or the tool does not intersect the base. \
-                             Build the body so the pieces overlap into one solid, or cut one solid at a time.",
-                            span).with_code("E0468"));
-                    }
-                }
+            match cut_effect(backend, base, tool, result) {
+                CutEffect::Removed => Ok(result),
+                effect => Err(cut_refused("cut", effect, span)),
             }
-            Ok(result)
         })
     }
 
     /// Lower a `cut_opt(base, tool)` ([`ShapeKind::CutOpt`]): the OPTIONAL cut. Exactly
     /// [`lower_cut`](Self::lower_cut) — same backend `cut`, same E0467 when the tool
-    /// swallows the base — except when the cut removes NOTHING:
-    ///  - the tool genuinely MISSES the base (their measured common volume is ~0) =>
-    ///    the BASE is returned unchanged and W0491 is recorded (a non-fatal warning —
-    ///    the author asked for "cut if it reaches");
-    ///  - the tool DOES overlap the base yet nothing was removed (the kernel no-op'd on
-    ///    a compound operand) => the hard E0468, exactly like `cut`: that is silently
-    ///    wrong geometry, not an optional miss.
+    /// swallows the base, same E0468 when the kernel no-op'd on a tool that overlaps it — and
+    /// the same decision ([`cut_effect`]), except when the tool genuinely MISSES the base: the
+    /// BASE is returned unchanged and W0491 is recorded (a non-fatal warning — the author
+    /// asked for "cut if it reaches").
     ///
     /// Only a real kernel measures volumes; on the stub every measurement is an `Err`,
     /// so the cut node is returned as-is.
@@ -10193,9 +10295,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         shape: &crate::ir::Shape,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
-        const EMPTY_EPS: f64 = 1e-6;
-        const NOOP_REL: f64 = 1e-6;
-        const NOOP_ABS: f64 = 1e-6;
         let operand = |i: usize| {
             shape.inputs.get(i).copied().ok_or_else(|| {
                 Diagnostic::error("cut_opt needs a base and a tool solid", span).with_code("E0467")
@@ -10220,50 +10319,22 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .backend
             .cut(base, tool)
             .map_err(|e| e.into_diagnostic(span))?;
-        let (Ok(vr), Ok(vb)) = (self.backend.volume(result), self.backend.volume(base)) else {
-            return Ok(result);
-        };
-        if vr <= EMPTY_EPS {
-            return Err(Diagnostic::error(
-                "cut_opt removed all material: the tool fully contains the base (empty result)",
-                span,
-            )
-            .with_code("E0467"));
+        match cut_effect(self.backend, base, tool, result) {
+            CutEffect::Removed => Ok(result),
+            CutEffect::Missed => {
+                self.warnings.push(
+                    Diagnostic::warning(
+                        "cut_opt removed no material: the tool does not reach the base, so the \
+                         base is used unchanged (this is cut_opt's optional behaviour; use `cut` \
+                         to make a miss an error)",
+                        span,
+                    )
+                    .with_code("W0491"),
+                );
+                Ok(base)
+            }
+            effect => Err(cut_refused("cut_opt", effect, span)),
         }
-        let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
-        let removed = vb - vr;
-        if removed.abs() > tol {
-            return Ok(result);
-        }
-        // Nothing measurable (vs. the body-relative noise floor) was removed. Decide WHY
-        // by measuring the overlap directly. A MISS is only an overlap within the
-        // ABSOLUTE empty epsilon — never the body-relative `tol`, which on a 100 mm
-        // block is 1 mm³ and would swallow a real Ø1 mm hole.
-        let overlap = self.backend.common_volume(base, tool).unwrap_or(f64::NAN);
-        // A real (small) cut: the tool overlaps and the cut removed about that much.
-        if overlap.is_finite() && overlap > EMPTY_EPS && removed >= 0.5 * overlap {
-            return Ok(result);
-        }
-        if overlap.is_finite() && overlap <= EMPTY_EPS {
-            self.warnings.push(
-                Diagnostic::warning(
-                    "cut_opt removed no material: the tool does not reach the base, so the base \
-                     is used unchanged (this is cut_opt's optional behaviour; use `cut` to make \
-                     a miss an error)",
-                    span,
-                )
-                .with_code("W0491"),
-            );
-            return Ok(base);
-        }
-        Err(Diagnostic::error(
-            "cut_opt removed no material although the tool overlaps the base: an operand is a \
-             compound (a `union` of disjoint solids, or a pattern) which OCCT cannot boolean. \
-             Build the body so the pieces overlap into one solid (`fuse`), or cut one solid at \
-             a time.",
-            span,
-        )
-        .with_code("E0468"))
     }
 
     /// Lower an `intersect(a, b)` ([`ShapeKind::Intersect`]) to a
@@ -13782,14 +13853,45 @@ mod tests {
 
     // ---- cut_opt ---------------------------------------------------------------
 
-    /// A stub that MEASURES: every solid has volume 1000, and the common volume of any
-    /// two is the scripted `overlap` — enough to drive `cut_opt`'s "removed nothing"
-    /// branch both ways (a genuine miss vs. a kernel no-op on an overlapping operand).
-    struct NoopCut {
+    /// A stub that MEASURES what it is told to: the volume of the base (and the tool) and of
+    /// the cut, what they may be off by, and the tool's overlap with each. `Err` is a kernel
+    /// that cannot measure it.
+    struct ScriptedCut {
         inner: StubBackend,
-        overlap: f64,
+        base: f64,
+        result: Result<f64, &'static str>,
+        off: f64,
+        overlap: Result<f64, &'static str>,
+        kept: Result<f64, &'static str>,
+        /// How many overlaps were measured: a boolean each.
+        overlaps: usize,
     }
-    impl GeometryBackend for NoopCut {
+    impl ScriptedCut {
+        /// A cut that took nothing off a base of 1000 mm³ which the tool overlaps by `overlap`.
+        fn noop(overlap: f64) -> Self {
+            Self::new(1000.0, Ok(1000.0), Ok(overlap), Ok(overlap))
+        }
+        fn new(
+            base: f64,
+            result: Result<f64, &'static str>,
+            overlap: Result<f64, &'static str>,
+            kept: Result<f64, &'static str>,
+        ) -> Self {
+            ScriptedCut {
+                inner: StubBackend::new(),
+                base,
+                result,
+                off: 0.0,
+                overlap,
+                kept,
+                overlaps: 0,
+            }
+        }
+        fn is_cut(&self, h: Handle) -> bool {
+            matches!(self.inner.node(h), Some(StubNode::Cut { .. }))
+        }
+    }
+    impl GeometryBackend for ScriptedCut {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             self.inner.cylinder(d, h)
         }
@@ -13814,11 +13916,25 @@ mod tests {
         fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
             self.inner.distance(a, b)
         }
-        fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
-            Ok(self.overlap)
+        fn common_volume(&mut self, a: Handle, _b: Handle) -> GeometryResult<f64> {
+            self.overlaps += 1;
+            if self.is_cut(a) {
+                self.kept
+            } else {
+                self.overlap
+            }
+            .map_err(GeometryError::new)
         }
-        fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
-            Ok(1000.0)
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            if self.is_cut(h) {
+                self.result
+            } else {
+                Ok(self.base)
+            }
+            .map_err(GeometryError::new)
+        }
+        fn volume_error(&mut self, _h: Handle) -> GeometryResult<f64> {
+            Ok(self.off)
         }
         fn bounding_extent(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, x, y, z)
@@ -13828,6 +13944,141 @@ mod tests {
         }
         fn write_stl(&mut self, h: Handle, p: &std::path::Path, d: f64) -> GeometryResult<usize> {
             self.inner.write_stl(h, p, d)
+        }
+    }
+
+    // Value: protects=the one decision of every cut: a clear difference of the volumes costs no
+    // boolean, a doubtful one is settled by what the tool overlaps, and a difference the
+    // volumes are too coarse to know is not read, the tool's overlap with the RESULT is;
+    // fails_when=a small hole in a large base is taken for nothing, round-off for a hole, a
+    // cut that cannot be judged passes, or an ordinary cut pays for a measurement;
+    // why_new=`cut` compared the difference with a millionth of the base and refused a Ø10 mm
+    // hole in a 1 m block; seam=ScriptedCut; no_claim=what OCCT measures (datum-occt's tests)
+    #[test]
+    fn a_cut_is_judged_by_the_overlap_when_the_volumes_cannot_say() {
+        use CutEffect::*;
+        let unknown = |why: &str| Unknown(why.to_string());
+        // Volume of the base and the result, the tool's overlap with the base and the result.
+        let of = ScriptedCut::new;
+        let off = |off: f64, b: ScriptedCut| ScriptedCut { off, ..b };
+        for (name, mut b, want, overlaps) in [
+            ("clear", of(1e3, Ok(900.0), Err("x"), Err("x")), Removed, 0),
+            (
+                "swallowed",
+                of(1e3, Ok(0.0), Err("x"), Err("x")),
+                Everything,
+                0,
+            ),
+            ("missed", of(1e3, Ok(1e3), Ok(0.0), Err("x")), Missed, 1),
+            ("ignored", of(1e3, Ok(1e3), Ok(8.0), Err("x")), Ignored, 1),
+            ("grown", of(1e3, Ok(1010.0), Ok(8.0), Err("x")), Ignored, 1),
+            (
+                "1 m",
+                of(1e9, Ok(1e9 - 785.0), Ok(785.0), Err("x")),
+                Removed,
+                1,
+            ),
+            (
+                "1 m, ignored",
+                of(1e9, Ok(1e9), Ok(785.0), Err("x")),
+                Ignored,
+                1,
+            ),
+            // 1 km: 785 mm³ are lost in the volumes' round-off, whichever way that falls.
+            (
+                "1 km",
+                of(1e18, Ok(1e18 + 1e5), Ok(785.0), Ok(0.0)),
+                Removed,
+                2,
+            ),
+            (
+                "1 km, ignored",
+                of(1e18, Ok(1e18 - 1e5), Ok(785.0), Ok(785.0)),
+                Ignored,
+                2,
+            ),
+            // The integration may be off by more than the round-off, or by nobody knows what.
+            (
+                "coarse",
+                off(9.0, of(1e6, Ok(1e6 - 0.5), Ok(0.5), Ok(0.5))),
+                Ignored,
+                2,
+            ),
+            (
+                "no error",
+                off(f64::INFINITY, of(1e6, Ok(1e6), Ok(0.5), Ok(0.0))),
+                Removed,
+                2,
+            ),
+            (
+                "no volume",
+                of(1e3, Err("broken"), Ok(8.0), Ok(0.0)),
+                unknown("the volume of the result could not be measured (broken)"),
+                0,
+            ),
+            (
+                "no overlap",
+                of(1e3, Ok(1e3), Err("broken"), Ok(0.0)),
+                unknown("the overlap of the tool and the base could not be measured (broken)"),
+                1,
+            ),
+            (
+                "no overlap with the result",
+                of(1e18, Ok(1e18), Ok(785.0), Err("broken")),
+                unknown("the overlap of the tool and the result could not be measured (broken)"),
+                2,
+            ),
+        ] {
+            let solid = b.box3(1.0, 1.0, 1.0).expect("base");
+            let tool = b.box3(1.0, 1.0, 1.0).expect("tool");
+            let cut = b.cut(solid, tool).expect("cut");
+            assert_eq!(cut_effect(&mut b, solid, tool, cut), want, "{name}");
+            assert_eq!(b.overlaps, overlaps, "{name}");
+        }
+        // Without a kernel there is nothing to judge.
+        let mut b = StubBackend::new();
+        let solid = b.box3(1.0, 1.0, 1.0).expect("base");
+        let cut = b.cut(solid, solid).expect("cut");
+        assert_eq!(cut_effect(&mut b, solid, solid, cut), Removed);
+    }
+
+    // Value: protects=a `cut` that removed nothing, or that cannot be judged, is the hard E0468,
+    // and its message names the cause; `cut_opt` differs in the miss alone; fails_when=a miss is
+    // blamed on a compound operand, a failed measurement passes, or one of the two builders
+    // decides by itself; why_new=`cut` had one message for every cause; seam=ScriptedCut;
+    // no_claim=-
+    #[test]
+    fn a_cut_that_removed_nothing_is_e0468_with_its_cause() {
+        let judge = |src: &str, mut b: ScriptedCut| lower(&design_of(src), &mut b);
+        let cut_src = CUT_OPT_SRC.replace("cut_opt(", "cut(");
+        for (src, name) in [(cut_src.as_str(), "cut"), (CUT_OPT_SRC, "cut_opt")] {
+            for (backend, cause) in [
+                (ScriptedCut::noop(0.0), "the tool does not reach the base"),
+                (
+                    ScriptedCut::noop(8.0),
+                    "although the tool overlaps the base",
+                ),
+                (
+                    ScriptedCut::new(1e3, Ok(1e3), Err("kernel broke"), Ok(0.0)),
+                    "cannot be told: the overlap of the tool and the base could not be measured \
+                     (kernel broke)",
+                ),
+            ] {
+                let result = judge(src, backend);
+                if name == "cut_opt" && cause.contains("does not reach") {
+                    result.expect("a miss is cut_opt's to allow");
+                    continue;
+                }
+                let errors = result.expect_err(cause);
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                assert_eq!(errors[0].code.as_deref(), Some("E0468"), "{errors:?}");
+                let message = &errors[0].message;
+                assert!(
+                    message.starts_with(&format!("{name} removed no ")),
+                    "{message}"
+                );
+                assert!(message.contains(cause), "{message}");
+            }
         }
     }
 
@@ -13842,10 +14093,7 @@ mod tests {
     fn cut_opt_that_misses_returns_the_base_handle_and_warns_w0491() {
         let design = design_of(CUT_OPT_SRC);
         let root = ShapeId(design.shapes.len() - 1);
-        let mut b = NoopCut {
-            inner: StubBackend::new(),
-            overlap: 0.0,
-        };
+        let mut b = ScriptedCut::noop(0.0);
         let lowered = lower_shape_to_with_warnings(&design, &mut b, root).expect("a miss is fine");
         // The BASE (the first box, handle 0) is the result — not the no-op cut node.
         assert_eq!(lowered.handle, Handle(0));
@@ -13853,10 +14101,7 @@ mod tests {
         assert_eq!(lowered.warnings[0].code.as_deref(), Some("W0491"));
         assert_eq!(lowered.warnings[0].severity, crate::diag::Severity::Warning);
         // The plain entry point still succeeds (warnings are additive, not errors).
-        let mut b = NoopCut {
-            inner: StubBackend::new(),
-            overlap: 0.0,
-        };
+        let mut b = ScriptedCut::noop(0.0);
         assert!(lower(&design, &mut b).is_ok());
     }
 
@@ -13866,10 +14111,7 @@ mod tests {
         // kernel no-op'd (a compound operand) — silently wrong geometry, not an
         // optional miss, so it must stay the loud E0468.
         let design = design_of(CUT_OPT_SRC);
-        let mut b = NoopCut {
-            inner: StubBackend::new(),
-            overlap: 8.0,
-        };
+        let mut b = ScriptedCut::noop(8.0);
         let err = lower(&design, &mut b).expect_err("a kernel no-op is an error");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0468")),

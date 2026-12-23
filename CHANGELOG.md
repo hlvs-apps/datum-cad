@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.36.1.0] - 2026-12-23
+
+### Fixed
+
+- **A part in Fusion no longer keeps an old hole or fillet without a word.** `datum fusion-push` edits
+  a changed part in place where it can, so that your joints on its faces stay. It judged the result by
+  volume, area and size. A hole moved inside an imported plate, or a fillet moved to an equal corner,
+  keeps all three: the push said OK and the part stayed as it was. Now every face must be where the new
+  design has it, otherwise the part is built again. Checked in a real Fusion.
+- After this update the first push of a design with imported or otherwise fixed bodies compares each of
+  them once, and repairs one that an earlier push left wrong. That push takes longer. A part WITHOUT
+  such a body that an earlier push left wrong still counts as unchanged. Change something in it, or
+  push into a new folder, and it is built again.
+- **An opening in a long curved wall is always found.** The search for where a line meets a free-form
+  face could step over a narrow opening. A carriage on a straight `rail` was then reported as held,
+  although it can fall out of the opening. This was seen with an imported STEP file. `datum inspect
+  --ray` now shows such an opening as open too.
+- **A pin, its hub and the groove of a rail made of several solids are read right.** Where two solids of
+  one part touch, empty space could count as material, and a pin was reported as held that is not.
+- **The mounting instructions no longer let go of a spring too early.** When one part closes over two
+  springs, or over a spring and a leaf, there is now one release step, after the last part that any of
+  them waits for. Every "HOLD" line names that same step.
+- **`datum check` finds impossible sizes.** A cylinder, bore, box, cone, revolve or gear with a size of
+  zero or less passed `check` and failed only in `build`, a cylinder and a bore even without an error
+  code. Both commands now give the same error at the same place.
+- **`cut` drills a small hole into a very large block.** A 10 mm hole in a block of 1 m was refused as
+  "removed no material".
+
 ## [0.36.0.0] - 2026-12-22
 
 ### Added

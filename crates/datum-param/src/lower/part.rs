@@ -1162,24 +1162,15 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
         }
     }
 
-    /// Whether `cut_opt(base, tool)`'s tool removes material — decided exactly as
-    /// datum's lowering decides it (`lower_cut_opt`).
+    /// Whether `cut_opt(base, tool)`'s tool removes material — decided by datum's own
+    /// decision ([`geom::cut_effect`]).
     fn cut_opt_hits(&mut self, base: ShapeId, tool: ShapeId, span: Span) -> R<bool> {
-        const EMPTY_EPS: f64 = 1e-6;
         let design = self.cx.design();
         let backend = &mut *self.cx.backend;
         let (b, _) = geom::lower_shape_to(design, backend, base)?;
         let (t, _) = geom::lower_shape_to(design, backend, tool)?;
         let r = backend.cut(b, t).map_err(|e| e.into_diagnostic(span))?;
-        let (Ok(vr), Ok(vb)) = (backend.volume(r), backend.volume(b)) else {
-            return Ok(true);
-        };
-        let tol = 1e-6_f64.max(vb.abs() * 1e-6);
-        if (vb - vr).abs() > tol {
-            return Ok(true);
-        }
-        let overlap = backend.common_volume(b, t).unwrap_or(f64::NAN);
-        Ok(!(overlap.is_finite() && overlap <= EMPTY_EPS))
+        Ok(geom::cut_effect(backend, b, t, r) != geom::CutEffect::Missed)
     }
 
     /// `bore_hole(blank, d)`: datum's cutter is a cylinder of the bore spanning the

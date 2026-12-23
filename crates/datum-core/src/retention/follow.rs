@@ -46,9 +46,7 @@ use crate::path_rail::PathRailSpec;
 
 /// How deep (mm) behind the guide's face the walls are followed: the deepest first for which the
 /// chain still closes, the usual ones and then those of a tenon hardly wider than its neck. Half
-/// of it is what a strand may drift, so the other half keeps it off the face: a ray that all but
-/// touches a curved face is where the kernel's hits are not to be relied on (within some 0.01 mm
-/// it reports ones that are none and misses ones that are).
+/// of it is what a strand may drift, so the other half keeps it off the face.
 const DEPTHS_MM: [[f64; 4]; 2] = [[0.3, 0.2, 0.1, 0.05], [0.025, 0.01, 5e-3, 2e-3]];
 /// The most depths tried on one stretch with one centre: something behind the wall (a screw's
 /// hole) may leave less than the chain would.
@@ -769,8 +767,8 @@ struct Look {
 
 /// Whether each `(guide, strand)` runs in the guide's material all along. The faces it meets on
 /// the way cut it in parts that are each inside or outside as a whole, so one point of every part
-/// must be inside (a hit that is none only cuts it once more), and as the ray may miss a face, one
-/// every [`POINTS_MM`]: seen from the section's centre, behind an odd number of faces. That ray meets the wall squarely where the strand runs along it.
+/// must be inside (a hit that is none only cuts it once more), and so that it does not rest on that
+/// one ray alone, one every [`POINTS_MM`]: seen from the section's centre, behind an odd number of faces. That ray meets the wall squarely where the strand runs along it.
 /// The centre itself must be outside the guide (an even number of faces in all): it lies in the
 /// carriage, but where nothing shows the carriage clear of the guide (a closed path past its
 /// range) it can be in material. A strand cut in more than [`MOST_PARTS`] is given up.
