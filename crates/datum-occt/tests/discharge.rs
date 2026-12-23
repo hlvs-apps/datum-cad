@@ -627,8 +627,8 @@ fn volume_of_import(
 // 4710 mm^3, 4398 are there), its volume is believed because its faces fit (two tubes: -115.8 mm^3
 // read 0), or flat faces are left out (an STL and its copy counted twice), and a right common is
 // refused (two cones: a worse one passed `interference <= 95` of 98.96 mm^3); why_new=the pairs of
-// common_volume_overlap.rs are small, upright and lose all they share; seam=Overlap in checked_common
-// and apart_by; no_claim=that such a volume can be measured (most are INDETERMINATE)
+// common_volume_overlap.rs are small, upright and lose all they share; seam=Overlap in solid_common
+// and proven_separation; no_claim=that such a volume can be measured (most are INDETERMINATE)
 #[test]
 fn what_the_kernel_loses_decides_no_obligation_wrongly() {
     use Status::{Fail, Pass};
@@ -837,8 +837,7 @@ fn frustum_askew() -> String {
 // Value: protects=the volume of an import whose bodies overlap is what they hold together, whether
 // they are solids (STEP) or closed surfaces of one mesh (STL); fails_when=the bodies are added up
 // (2000 mm^3), or a mesh passes for one body because its faces lie outside every solid;
-// why_new=the parts above are built, and `interference` takes a mesh for one body; seam=
-// add_mesh_pieces; no_claim=which meshes are refused (common_volume_overlap.rs)
+// why_new=the parts above are built; seam=add_mesh_pieces; no_claim=which meshes are refused (common_volume_overlap.rs)
 #[test]
 fn the_volume_of_an_import_counts_what_its_bodies_share_once() {
     use datum_core::geom::GeometryBackend;

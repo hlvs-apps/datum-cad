@@ -355,9 +355,9 @@ fn what_is_fixed_to_a_carriage_is_in_the_way_though_it_is_never_mounted() {
 fn a_bought_part_of_a_unit_goes_along() {
     // Value: protects=environment geometry on a unit is swept with it, and ties what is fastened to it
     // to the unit; fails_when=a servo passes through an arch over the mouth, the horn glued to it is
-    // left behind, or the step says that nothing fastens the horn; why_new=as a bare carriage's;
-    // seam=none
-    let servo = |arch: &str| {
+    // left behind, goes on through the servo, or the step says that nothing fastens it; why_new=as
+    // a bare carriage's; seam=none
+    let servo = |arch: &str, body: &str| {
         let arch = roof(&format!(", move(box(6mm, 10mm, 7.4mm), 4mm, {arch})"));
         plateless(&[
             ("ROOF", &arch),
@@ -368,25 +368,34 @@ fn a_bought_part_of_a_unit_goes_along() {
             (
                 "MORE",
                 r#"let bore = move(box(2.4mm, 2.4mm, 9mm), hx - 1.2mm, 1.8mm, 4mm);
-    let servo = reference(cut(move(box(6mm, 6mm, 2mm), hx - 3mm, 0mm, 10mm), bore));
+    let servo = reference(cut(BODY, bore));
     let foot = move(m, hx + 2mm, 5mm, 10mm);
     attach(provide(carriage.servo, Seat { d: 1mm }, foot), provide(servo.foot, Seat { d: 1mm }, foot));
     let horn = fuse(move(box(2mm, 2mm, 8mm), hx - 1mm, 2mm, 4.2mm), move(box(4mm, 1mm, 0.3mm), hx - 2mm, 2.5mm, 12mm));
     let on = move(m, hx, 3mm, 12mm);
     glue(provide(servo.horn, Seat { d: 1mm }, on), provide(horn.foot, Seat { d: 1mm }, on));"#,
             ),
+            ("BODY", body),
             ("ORDER", "track, carriage, servo, horn"),
         ])
     };
+    let block = "move(box(6mm, 6mm, 2mm), hx - 3mm, 0mm, 10mm)";
     // (Beside the horn, which it does not meet.)
-    let (order, _) = servo("4.5mm, 11.5mm");
+    let (order, _) = servo("4.5mm, 11.5mm", block);
     assert!(
         order.is_indeterminate()
             && order.detail.contains("`track` and `servo` collide")
             && order.detail.contains("part #2 is environment geometry"),
         "{order:#?}"
     );
-    let (order, text) = servo("-1mm, 12.4mm");
+    // The servo reaches over the horn, which cannot go on once it is there.
+    let over = "fuse(move(box(6mm, 6mm, 2mm), hx - 3mm, 0mm, 10mm), move(box(6mm, 1mm, 1.1mm), hx - 3mm, 5mm, 12mm), move(box(6mm, 6mm, 0.6mm), hx - 3mm, 0mm, 12.5mm))";
+    let (order, _) = servo("-1mm, 13.5mm", over);
+    assert!(
+        order.is_indeterminate() && order.detail.contains("#3 could not be shown to go onto it"),
+        "{order:#?}"
+    );
+    let (order, text) = servo("-1mm, 12.4mm", block);
     assert!(order.is_ordered(), "{order:#?}");
     assert_eq!(benches(&order), [[1, 3]]);
     assert!(

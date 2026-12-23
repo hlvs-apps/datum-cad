@@ -9988,6 +9988,8 @@ struct PathSolid {
   const char* why = nullptr;
 };
 
+static constexpr const char* CROSSES_ITSELF = "a closed surface that passes through itself";
+
 static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::uint32_t>& path,
                             int first, Skins* skins, std::vector<PathSolid>& out) {
   const char* why = nullptr;
@@ -10005,9 +10007,10 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
     if (why == nullptr && !std::all_of(solids.begin(), solids.end(), [&](const TopoDS_Shape& x) {
           return counts_once(x, *skins);
         })) {
-      why = "a closed surface that passes through itself";
+      why = CROSSES_ITSELF;
     }
-    if (why != nullptr) {
+    // (One surface that crosses itself is one body: only another one that meets it asks for more.)
+    if (why != nullptr && (why != CROSSES_ITSELF || solids.size() > 1)) {
       throw std::runtime_error(std::string("a mesh in it is ") + why);
     }
   }
@@ -11357,7 +11360,13 @@ rust::Vec<double> OcctCtx::volume_overlaps(std::size_t h,
     }
     Skins skins;
     if (TopExp_Explorer(s, TopAbs_SOLID).More() || !counts_once(s, skins)) {
-      return sharing_pairs(path_solids(s, &skins), "volume", skins, &unknown);
+      const std::vector<PathSolid> pieces = path_solids(s, &skins);
+      for (const PathSolid& p : pieces) {
+        if (p.why == CROSSES_ITSELF) {
+          throw std::runtime_error(std::string("a mesh in it is ") + p.why);
+        }
+      }
+      return sharing_pairs(pieces, "volume", skins, &unknown);
     }
     return {};  // meshes alone: no solid has to be made of them
   } catch (...) {

@@ -477,6 +477,12 @@ impl State<'_, '_> {
             });
             if r.status == Status::Pass {
                 let own = (0..n).map(|k| group[k] && self.on(k)).collect();
+                let Some(bought) = self.bought(backend, group) else {
+                    return Thread::Unsure(format!(
+                        "{who}: the environment geometry on it could not be measured"
+                    ));
+                };
+                hardware.extend(bought);
                 // (The same for the other end.)
                 return match self.bench(backend, m, own, &hardware) {
                     Ok((bench, mut threadings)) => {
@@ -559,6 +565,35 @@ impl State<'_, '_> {
         let still = joined(graph, &[self.fixed], &stays, &|_, _| true);
         let hung = joined(graph, &[m], &|k| self.on(k) && !still[k], &|_, _| true);
         (0..group.len()).filter(|&k| hung[k] && !group[k]).collect()
+    }
+
+    /// The environment geometry of `group` on the bench. It is on the group's parts before the others
+    /// go on (the instructions say so), and in the way of every part that goes on past it: of each
+    /// but the one it hangs on alone, so it is given once for every part it is joined to. `None`:
+    /// one could not be measured.
+    fn bought(&self, backend: &mut impl GeometryBackend, group: &[bool]) -> Option<Vec<Hardware>> {
+        let (design, graph) = (self.geom.design, self.geom.graph);
+        let env = |k: usize| group[k] && self.environment(k);
+        let tied = |e: &AssemblyEdge, _: usize| ties(design, e);
+        let mut bought = Vec::new();
+        for k in (0..group.len()).filter(|&k| env(k)) {
+            let handle = self.handles.get(k).copied().flatten()?;
+            let solid = (handle, backend.measure_bbox(handle).ok()?);
+            let chain = joined(graph, &[k], &env, &tied);
+            let holds = |p: usize| {
+                let mut edges = graph.edges.iter().filter(|e| ties(design, e));
+                edges.any(|e| chain[e.a] && e.b == p || chain[e.b] && e.a == p)
+            };
+            for p in (0..group.len()).filter(|&p| group[p] && self.on(p) && holds(p)) {
+                bought.push(Hardware {
+                    name: format!("part #{k}"),
+                    owner: p,
+                    members: [p, p],
+                    solid,
+                });
+            }
+        }
+        Some(bought)
     }
 
     /// How a group (the `present` parts of it) is put together on its own, on the bench: the way

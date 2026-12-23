@@ -296,8 +296,8 @@ fn loop_through_itself(b: &mut OcctBackend) -> Handle {
 // fails_when=a mesh is taken for one body (two that cross read their sum), the test for a surface
 // inside another looks at one vertex only (a cross: none of either lies in the other), a cavity counts
 // as a body that overlaps, a surface that faces inwards outside any material lowers the volume unseen,
-// one that passes through itself counts there twice,
-// two blocks that stand face to face are refused, or two that overlap at an edge they share are paired
+// one that passes through itself counts there twice, or keeps `interference` from telling about bodies
+// far from it, two blocks that stand face to face are refused, or two that overlap at an edge they share are paired
 // up; why_new=the meshes above are one body each; seam=counts_once, mesh_surfaces,
 // material_pairs; no_claim=bodies of one mesh that overlap and share an edge (refused)
 #[test]
@@ -421,6 +421,16 @@ fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
         "premise: 64 mm³ count twice: {sum}"
     );
     refused(b.volume_overlaps(crossed), "passes through itself");
+    // It is one body, so by itself or with another one far off no two bodies share anything.
+    let at = b.measure_bbox(crossed).expect("box");
+    let far = block(&mut b, [at.max[0] + 20.0, 0.0, 0.0], [5.0; 3]);
+    let size: [f64; 3] = std::array::from_fn(|i| at.max[i] - at.min[i] + 2.0);
+    let around = block(&mut b, at.min.map(|v| v - 1.0), size);
+    let both = b.compound(&[crossed, far]).expect("compound");
+    assert_eq!(b.interference_within(both).expect("apart"), []);
+    refused(b.volume_overlaps(both), "passes through itself");
+    let both = b.compound(&[crossed, around]).expect("compound");
+    refused(b.interference_within(both), "passes through itself");
     let inside_out = mesh_of(&mut b, "inside out", &[([0.0; 3], [10.0; 3], true)]);
     assert_eq!(b.interference_within(inside_out).expect("one body"), []);
 }
@@ -530,9 +540,8 @@ fn crossing_pairs(b: &mut OcctBackend) -> Vec<(&'static str, Handle, Handle, f64
 // questions asked of them; fails_when=the kernel loses the line in which they cross and an empty
 // common is believed (two rings: 0 of 312 mm³, so `interference <= 0` and a volume of both passed),
 // or the nearest points it finds pass for a gap (two spheres 0.5 mm off centre: 8 µm); why_new=the
-// checks of a common asked only what it holds, never what it lacks; seam=Overlap in
-// checked_common, apart_by and separation_of; no_claim=that such a common can be measured (most are
-// an error, INDETERMINATE upstream)
+// checks of a common asked only what it holds, never what it lacks; seam=Overlap in solid_common
+// and proven_separation; no_claim=that such a common can be measured closely (most are a range)
 #[test]
 fn curved_solids_that_cross_are_never_apart() {
     let mut b = OcctBackend::new();
@@ -597,8 +606,9 @@ fn a_common_with_a_part_wrong_is_not_believed() {
 // Value: protects=two solids of one operand that overlap are joined into one that holds both, before
 // what they share with the other operand is added up for an obligation; fails_when=the kernel joins a
 // hollow ball and a post into a solid that counts their overlap twice (1243.55 of 1061.79 mm³, so
-// `interference >= 1200` passed); why_new=the overlapping solids above are boxes, which it joins
-// right; seam=fuse_groups; no_claim=that such solids can be joined
+// `interference >= 1200` passed), or that is only noticed by chance later on; why_new=the
+// overlapping solids above are boxes, which it joins right; seam=fuse_groups; no_claim=that such
+// solids can be joined
 #[test]
 fn solids_that_are_joined_wrongly_are_not_measured() {
     let mut b = OcctBackend::new();
@@ -609,8 +619,9 @@ fn solids_that_are_joined_wrongly_are_not_measured() {
     let post = b.translate(post, 5.0, 0.2, -5.0).expect("moved");
     let both = b.compound(&[ball, post]).expect("compound");
     let around = block(&mut b, [-20.0; 3], [40.0; 3]);
-    if let Ok((v, _)) = b.proven_common_volume(both, around) {
-        assert!((v - 1061.79).abs() < 0.1, "{v}");
+    match b.proven_common_volume(both, around) {
+        Ok((v, _)) => assert!((v - 1061.79).abs() < 0.1, "{v}"),
+        Err(e) => assert!(e.message.contains("could not be joined into one"), "{e:?}"),
     }
 }
 

@@ -2146,8 +2146,8 @@ obligation(2 * weight(chain) <= hold, fdm);         // PROVEN: the hold carries 
 obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 g
 ```
 
-A sum of separate parts is one `assembly(...)` of them: each keeps its whole volume, as often as it
-stands there. To these metrics a `union(...)` is ONE part, and so is an import or a pattern: where
+A sum of separate parts is one `assembly(...)` of them: each keeps its whole volume. A solid the
+assembly names twice is one part and counts once. To these metrics a `union(...)` is ONE part, and so is an import or a pattern: where
 its solids overlap, what they share counts once, and the report names the pairs. Members that
 connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
 does, as the measured part itself places them; where two deliverables place them differently, both
@@ -3589,8 +3589,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   a carriage (a workpiece: it is put on once the machine stands) and what is RIGIDLY fixed (glue,
   `attach`, a bolt, a screw) to the track's side or the ground, also where it is in the carriage's
   way: the field, what stands on it. (A bushing of the carriage on a rod of the track is not: it
-  goes along. On a carriage that is the ground itself, what is fixed to it counts.) **Not checked
-  against reference geometry**, so to be looked at by eye: every straight step, on the bench too, also
+  goes along. On a carriage that is the ground itself, what is fixed to it counts.) What is on a unit
+  is also in the way of the unit's own parts that go on after it on the bench. **Not checked
+  against reference geometry**, so to be looked at by eye: every other straight step, also
   that of a carriage its guide lets out straight ("Thread `carriage` …, moving toward −X"); so every
   part that goes in later, past what is on the carriage (an end stop behind a bought hood). A general
   rule for reference geometry in the insertion order is not built yet.

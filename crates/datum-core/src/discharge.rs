@@ -109,7 +109,8 @@ pub struct ObligationResult {
     /// The target this obligation was checked against (e.g. `fdm`).
     pub target: String,
     /// The measured value in the metric's canonical unit, when a measurement was
-    /// obtained. `None` for an unsupported predicate or a backend error.
+    /// obtained. Where only a range is known, the end of it nearer to the threshold if that decides.
+    /// `None` for an unsupported predicate, a backend error or a range that does not decide.
     pub measured: Option<f64>,
     /// The threshold the measurement was compared against (canonical units),
     /// when the predicate had a structured form. `None` for an unsupported
@@ -3273,27 +3274,35 @@ fn first_message(diags: Vec<crate::diag::Diagnostic>) -> String {
         .unwrap_or_else(|| "the part could not be built".to_string())
 }
 
-/// The bodies of `part`, each as its leaf members, and how often each is built: the parts of an
-/// `assembly` keep their whole volume (whether they collide is what `interference` and the
-/// collision check answer), a part that stands in it twice is there twice, and anything else is
-/// one body.
-fn bodies(design: &Design, part: ShapeId) -> Vec<(Vec<ShapeId>, f64)> {
-    let mut times = std::collections::BTreeMap::from([(part, 1.0)]);
-    let mut bodies = Vec::new();
-    // (A shape stands after its inputs: none of the others uses the last one.)
-    while let Some((id, n)) = times.pop_last() {
+/// The bodies of `part`, each as its leaf members: the parts of an `assembly` keep their whole
+/// volume (whether they collide is what `interference` and the collision check answer), and
+/// anything else is one body. A solid counts once however often an assembly names it: at one place
+/// it is one part, as the assembled STEP and the exported files have it. So unions that share a
+/// solid are one body.
+fn bodies(design: &Design, part: ShapeId) -> Vec<Vec<ShapeId>> {
+    let mut open = std::collections::BTreeSet::from([part]);
+    let mut bodies: Vec<Vec<ShapeId>> = Vec::new();
+    while let Some(id) = open.pop_last() {
         let parts = design.shapes.get(id.0).filter(|shape| {
             matches!(shape.kind, crate::ir::ShapeKind::Union)
                 && design.manufacturing.assemblies.contains(&id)
                 && shape.inputs.iter().all(|&input| input < id)
         });
         match parts {
-            Some(assembly) => {
-                for &part in &assembly.inputs {
-                    *times.entry(part).or_insert(0.0) += n;
+            Some(assembly) => open.extend(&assembly.inputs),
+            None => {
+                let mut body = crate::assembly::leaf_members(design, id);
+                let (joined, apart): (Vec<_>, Vec<_>) = bodies
+                    .into_iter()
+                    .partition(|b| b.iter().any(|m| body.contains(m)));
+                for m in joined.into_iter().flatten() {
+                    if !body.contains(&m) {
+                        body.push(m);
+                    }
                 }
+                bodies = apart;
+                bodies.push(body);
             }
-            None => bodies.push((crate::assembly::leaf_members(design, id), n)),
         }
     }
     bodies
@@ -3474,7 +3483,7 @@ fn discharge_physical(
     let (mut sum, mut error) = (0.0, 0.0);
     let mut twice: Vec<(f64, f64)> = Vec::with_capacity(bodies.len());
     let mut pairs: Vec<SolidOverlap> = Vec::new();
-    for (members, n) in &bodies {
+    for members in &bodies {
         let lightest = members.iter().fold(f64::INFINITY, |d, m| d.min(alone[m].1));
         let (mut whole, mut least, mut largest) = (0.0, 0.0, 0.0_f64);
         let mut one = (0.0, 0.0);
@@ -3482,12 +3491,12 @@ fn discharge_physical(
             let (leaf, density) = &alone[m];
             one = counted_twice(&leaf.pairs, |_| 1.0);
             whole += density * leaf.volume;
-            error += n * density * leaf.error;
+            error += density * leaf.error;
             least += density * one.0;
             largest = largest.max(lightest * (leaf.volume - one.1));
             pairs.extend(leaf.pairs.iter().cloned());
         }
-        sum += n * whole;
+        sum += whole;
         twice.push(match members.len() {
             1 => (lightest * one.0, lightest * one.1),
             _ => (least, whole - largest),
@@ -3499,9 +3508,7 @@ fn discharge_physical(
     };
     let threshold = pred.threshold.value;
     let ends = |twice: &[(f64, f64)]| {
-        let total = |of: fn(&(f64, f64)) -> f64| -> f64 {
-            bodies.iter().zip(twice).map(|((_, n), t)| n * of(t)).sum()
-        };
+        let total = |of: fn(&(f64, f64)) -> f64| -> f64 { twice.iter().map(of).sum() };
         let (least, most) = (total(|t| t.0), total(|t| t.1));
         // (Where nothing is shared, the error is within the band of `evaluate_physical`.)
         let error = if most > 0.0 { error } else { 0.0 };
@@ -3524,12 +3531,12 @@ fn discharge_physical(
     // Why a shared volume is not known.
     let mut unknown: Option<String> = None;
     if one_sided || decide(ends(&twice)) != Status::Indeterminate {
-        if bodies.iter().any(|(members, _)| members.len() > 1) {
+        if bodies.iter().any(|members| members.len() > 1) {
             whatever = " whatever its solids share";
         }
     } else {
         pairs.clear();
-        for ((members, _), twice) in bodies.iter().zip(&mut twice) {
+        for (members, twice) in bodies.iter().zip(&mut twice) {
             let shared = match &members[..] {
                 [one] => Ok(vec![alone[one].0.pairs.clone()]),
                 _ => memo.shared_ways(design, backend, pred.a, members),
@@ -4602,20 +4609,21 @@ mod tests {
         assert_eq!(b.overlap_calls, 2);
     }
 
-    // Value: protects=a part that stands twice in an assembly weighs twice, by itself or as a
-    // member of two of its parts; fails_when=each shape counts once (3 blocks of 1000 mm³ read
-    // 2000, `<= 2500` passed), or what a part shares with itself is taken off; why_new=every other
-    // assembly holds different parts; seam=bodies; no_claim=whether the two collide
+    // Value: protects=a solid an assembly names twice, by itself or as a member of two of its parts,
+    // counts once, as the assembled STEP and the exported files hold it once; fails_when=each naming
+    // counts (`assembly(a, a)` of 1000 mm³ passes `volume >= 1500`), or what two unions share with a
+    // common solid is not taken off; why_new=every other assembly holds different parts;
+    // seam=bodies; no_claim=whether the parts collide
     #[test]
-    fn a_part_that_stands_twice_in_an_assembly_counts_twice() {
+    fn a_solid_an_assembly_names_twice_counts_once() {
         let d = design_of(&mass_program(
             "1.0",
             "let twice = assembly(b, b, c);
              let nested = assembly(twice, assembly(twice, b));
              let common = assembly(union(b, c), union(b, move(c, 5mm, 0mm, 0mm)));
-             obligation(volume(twice) == 3000 * 1mm * 1mm * 1mm, fdm);
-             obligation(volume(nested) == 7000 * 1mm * 1mm * 1mm, fdm);
-             obligation(volume(common) == 3000 * 1mm * 1mm * 1mm, fdm);",
+             obligation(volume(twice) == 2000 * 1mm * 1mm * 1mm, fdm);
+             obligation(volume(nested) == 2000 * 1mm * 1mm * 1mm, fdm);
+             obligation(volume(common) == 2500 * 1mm * 1mm * 1mm, fdm);",
         ));
         let mut b = FakeBackend::with_volume(1000.0);
         b.overlaps = Some(vec![shares(0, 1, 500.0)]);
@@ -4706,6 +4714,13 @@ mod tests {
             same(&r);
             assert!(r.detail.contains("solid 1 <-> solid 2: 83.59 to 101.19mm³"));
         }
+        // Known to a part in a thousand it stands for itself.
+        let d = design_of(&two_gear_program("interference(g1, g2) <= 95.0"));
+        let mut b = FakeBackend::with_common_volume(92.39);
+        b.common_volume_error = 0.05;
+        let r = &discharge(&d, &mut b).results[0];
+        assert_eq!((r.status, r.measured), (Status::Pass, Some(92.39)), "{r:?}");
+        assert!(r.detail.contains("measured interference 92.39mm³"), "{r:?}");
     }
 
     // Value: protects=a volume that the shared volumes leave open is decided only outside what
