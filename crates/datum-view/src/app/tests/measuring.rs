@@ -1,6 +1,7 @@
 //! Measuring whole things: two picks, the estimate at once, the exact number when it comes.
 
 use super::*;
+use crate::viewport::{Hit, Marked, Snap};
 
 /// The measuring tool, for whole things.
 pub fn things(rig: &mut Rig) {
@@ -256,4 +257,32 @@ fn estimates_agree_with_hand_computed_distances() {
     )
     .unwrap();
     assert!((e.distance.unwrap() - 2.5).abs() < 1e-6);
+}
+
+/// The mark of a corner goes along when its part is pulled away, so it has to say whose it is.
+#[test]
+fn a_measured_corner_is_marked_with_what_it_belongs_to() {
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    let scene = rig.scene();
+    let node = demo::node(&scene, "bore_hole", 0);
+    let at = [1.0, 2.0, 3.0];
+    let hit = Hit {
+        face: demo::face_of(&scene, node),
+        node,
+        point: at,
+        snap: Snap::Corner(at),
+        cut: false,
+    };
+    rig.view.click(Some(hit), "");
+    rig.settle();
+    assert_eq!(
+        query(&rig).2,
+        Query::Measure {
+            a: Target::Point { at },
+            b: None
+        }
+    );
+    let marked = rig.view.get().look.selected.clone();
+    assert_eq!(marked, [Marked::PointOn { node, at }]);
 }

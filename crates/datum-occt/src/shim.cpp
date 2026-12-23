@@ -7,6 +7,8 @@
 // can never crash the kernel.
 
 #include "src/shim.h"
+
+#include "src/boolean.h"
 #include "src/sweep_volume.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
@@ -505,16 +507,21 @@ static const std::size_t NOT_MOVED = ~static_cast<std::size_t>(0);  // no handle
 // A volume that is not measured (yet, or at all).
 static const Integral NOT_MEASURED = {std::numeric_limits<double>::quiet_NaN(), 0.0};
 
-// A checked boolean's result, its volume (`NOT_MEASURED` when that failed) and where its faces
-// come from.
+// A checked boolean's result, its volume (`NOT_MEASURED` when that failed or was not needed), the
+// shares of its faces in it (null when not needed) and where its faces come from.
 struct CheckedBoolean {
   TopoDS_Shape shape;
   Integral volume = NOT_MEASURED;
+  std::shared_ptr<const ShapeShares> shares;
   FaceHist hist;
 };
 
 // `volume`'s measure of a shape (defined with it).
 static Integral volume_of(const TopoDS_Shape& shape);
+
+// Whether a face or an edge of `s` holds triangles or polygons (defined with the content keys).
+// The exact bytes of a shape leave them out.
+static bool carries_mesh(const TopoDS_Shape& s);
 
 std::size_t OcctCtx::push(const TopoDS_Shape& s, FaceHist hist) {
   if (shapes.size() >= HANDLE_SLOT_MASK) {
@@ -523,20 +530,23 @@ std::size_t OcctCtx::push(const TopoDS_Shape& s, FaceHist hist) {
   shapes.push_back(s);
   gens.push_back(epoch);
   volumes.push_back(NOT_MEASURED);
-  moved_from.push_back(NOT_MOVED);
+  shares.push_back(nullptr);
+  moved_from.push_back({NOT_MOVED, gp_Trsf()});
   hists.push_back(std::move(hist));
   return (static_cast<std::size_t>(epoch) << HANDLE_SLOT_BITS) | (shapes.size() - 1);
 }
 
-std::size_t OcctCtx::push_moved(const TopoDS_Shape& s, std::size_t from, FaceHist hist) {
+std::size_t OcctCtx::push_moved(const TopoDS_Shape& s, std::size_t from, const gp_Trsf& by,
+                                FaceHist hist) {
   const std::size_t h = push(s, std::move(hist));
-  moved_from.back() = from;
+  moved_from.back() = {from, by};
   return h;
 }
 
 std::size_t OcctCtx::push(CheckedBoolean b) {
   const std::size_t h = push(b.shape, std::move(b.hist));
   volumes.back() = b.volume;
+  shares.back() = std::move(b.shares);
   return h;
 }
 
@@ -584,6 +594,7 @@ void OcctCtx::arena_truncate(std::size_t len, std::uint64_t mark_epoch) {
   shapes.resize(len);
   gens.resize(len);
   volumes.resize(len);
+  shares.resize(len);
   moved_from.resize(len);
   hists.resize(len);
   ++epoch;
@@ -907,7 +918,8 @@ std::size_t OcctCtx::memo_instance(std::size_t slot) {
     if (slot >= memo_shapes.size()) {
       throw std::runtime_error("memo_instance: memo slot out of range");
     }
-    return push_moved(memo_deep_copy(memo_shapes[slot], "memo_instance"), memo_from[slot]);
+    return push_moved(memo_deep_copy(memo_shapes[slot], "memo_instance"), memo_from[slot],
+                      gp_Trsf());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT memo_instance: ") + e.GetMessageString());
   } catch (const std::exception&) {
@@ -930,9 +942,10 @@ std::size_t OcctCtx::memo_instance(std::size_t slot) {
 // from its exact datums the way TopLoc composes it and must reproduce the recorded
 // cumulative transform bit for bit.
 //
-// `brep_bytes` only returns bytes that read back to a shape writing the SAME bytes again
-// (else it throws and nothing is stored), so a shape served by the cache is the shape that
-// was built: the same downstream booleans, the same STEP / STL bytes.
+// Only a shape whose bytes read back to one that writes the SAME bytes again counts, so a shape
+// served by the cache is the shape that was built: the same downstream booleans, the same STEP /
+// STL bytes. `brep_bytes` finds that out before it returns them, `brep_load` with `check` when it
+// reads them.
 namespace {
 
 struct TrsfFields {  // the layout of gp_Trsf's (private) members
@@ -1347,25 +1360,51 @@ bool exact_brep_read(const std::string& bytes, TopoDS_Shape& shape) {
   return patch.ok && patch.consumed();
 }
 
+// Reads `bytes` to a shape that writes the same bytes again; throws when there is none.
+TopoDS_Shape exact_shape(const std::string& bytes) {
+  TopoDS_Shape s;
+  if (!exact_brep_read(bytes, s)) {
+    throw std::runtime_error("the shape does not read back");
+  }
+  if (exact_brep_write(s) != bytes) {
+    throw std::runtime_error("the shape does not read back exactly");
+  }
+  return s;
+}
+
+// The exact bytes of `s` when they read back EXACTLY; throws otherwise.
+std::string read_back_bytes(const TopoDS_Shape& s) {
+  const std::string bytes = exact_brep_write(s);
+  exact_shape(bytes);
+  return bytes;
+}
+
+// `bytes` onto a vector of the bridge, at once.
+void append(rust::Vec<std::uint8_t>& to, const std::string& bytes) {
+  append_bytes(to, rust::Slice<const std::uint8_t>(
+                       reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+}
+
 }  // namespace
 
-rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) {
+rust::Vec<std::uint8_t> OcctCtx::brep_write(std::size_t h) const {
   try {
-    const std::string bytes = exact_brep_write(at(h));
-    // Only an EXACT round trip is ever stored: the bytes must read back to a shape that
-    // writes the same bytes again.
-    TopoDS_Shape back;
-    if (!exact_brep_read(bytes, back)) {
-      throw std::runtime_error("the shape does not read back");
-    }
-    if (exact_brep_write(back) != bytes) {
-      throw std::runtime_error("the shape does not read back exactly");
-    }
     rust::Vec<std::uint8_t> out;
-    out.reserve(bytes.size());
-    for (const char c : bytes) {
-      out.push_back(static_cast<std::uint8_t>(c));
-    }
+    append(out, exact_brep_write(at(h)));
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT brep_write: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT brep_write: unknown C++ exception");
+  }
+}
+
+rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) const {
+  try {
+    rust::Vec<std::uint8_t> out;
+    append(out, read_back_bytes(at(h)));
     return out;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT brep_bytes: ") + e.GetMessageString());
@@ -1376,9 +1415,14 @@ rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) {
   }
 }
 
-std::size_t OcctCtx::brep_load(rust::Slice<const std::uint8_t> bytes) {
+bool OcctCtx::has_mesh(std::size_t h) const { return carries_mesh(at(h)); }
+
+std::size_t OcctCtx::brep_load(rust::Slice<const std::uint8_t> bytes, bool check) {
   try {
     const std::string data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (check) {
+      return push(exact_shape(data));
+    }
     TopoDS_Shape s;
     if (!exact_brep_read(data, s)) {
       throw std::runtime_error("brep_load: the bytes are not a shape written by brep_bytes");
@@ -2037,6 +2081,12 @@ static std::vector<TopoDS_Shape> imprint_crossings(const std::vector<TopoDS_Shap
   return out;
 }
 
+// How often a boolean on this thread asked the kernel's classifier for the side of a point
+// (`BooleanOperand::certain`; tests).
+static thread_local std::uint64_t t_boolean_witnesses = 0;
+
+std::uint64_t boolean_witnesses() { return t_boolean_witnesses; }
+
 // One operand of a checked boolean: its solids, and on which side of them a point lies.
 //
 // The check asks this for a point of every face, so `side` has to cost little beside the
@@ -2208,6 +2258,24 @@ struct BooleanOperand {
     return on ? TopAbs_ON : TopAbs_OUT;
   }
 
+  // Whether the surface of a solid is too close to `p` for `certain` to hold, whatever the state.
+  bool touches(const gp_Pnt& p) const {
+    try {
+      const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(p).Vertex();
+      for (const Solid& s : solids) {
+        for (TopExp_Explorer ex(s.shape, TopAbs_SHELL); ex.More(); ex.Next()) {
+          const BRepExtrema_DistShapeShape distance(v, ex.Current());
+          if (distance.IsDone() && distance.Value() <= BOOLEAN_SIDE_TOL) {
+            return true;
+          }
+        }
+      }
+    } catch (const Standard_Failure&) {
+      // `certain` meets it again, if it comes to that
+    }
+    return false;
+  }
+
   // Whether `side(p) == state` holds beyond doubt. The surface of every solid has to be further
   // from `p` than BOOLEAN_SIDE_TOL, and two witnesses have to agree about each:
   //
@@ -2246,6 +2314,7 @@ struct BooleanOperand {
         return false;
       }
       int in = 0;
+      ++t_boolean_witnesses;
       for (int k = 0; k < 8; ++k) {
         const gp_Vec d((k & 1) ? 0.53 : -0.47, (k & 2) ? 0.31 : -0.37, (k & 4) ? 0.71 : -0.67);
         in += classified(s, p.Translated(d.Normalized() * (0.9 * room))) == TopAbs_IN ? 1 : 0;
@@ -2330,6 +2399,13 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
     }
     if (kept == wanted(inside_any, inside_all)) {
       return;
+    }
+    // One operand in doubt is enough. The usual doubt is a face that lies on another one, and it is
+    // found in no time; the witnesses for a body with threads take a second.
+    for (std::size_t j = 0; j < operands.size(); ++j) {
+      if (j != k && operands[j].touches(p)) {
+        return;
+      }
     }
     for (std::size_t j = 0; j < operands.size(); ++j) {
       const auto at = std::find(near.begin(), near.end(), j);
@@ -2419,37 +2495,50 @@ static bool bounds_nothing(const TopoDS_Shape& s) {
   return false;
 }
 
-// Compare the volume `v` of a boolean's result with what the volumes of its operands allow:
-// a - b <= v <= a for cut, the largest <= v <= the sum for fuse, and 0 <= v <= the smallest for
-// common. Throws `WrongBoolean` when it lies further outside than the integrals may be off, and
-// an error of its own when they are not known closely enough to say. A volume that could not be
-// measured (NaN), is not positive (an inside-out operand) or is none of the material
+// What the volumes of a boolean's operands allow for its result: a - b <= v <= a for cut, the
+// largest <= v <= the sum for fuse, and 0 <= v <= the smallest for common, `tol` more or less.
+struct VolumeRange {
+  double low = 0.0, high = 0.0, tol = 0.0;
+  VolumeRange(BooleanKind kind, const std::vector<Integral>& volumes) {
+    double sum = 0.0, largest = 0.0, smallest = std::numeric_limits<double>::infinity();
+    for (const Integral& m : volumes) {
+      sum += m.value;
+      largest = std::max(largest, m.value);
+      smallest = std::min(smallest, m.value);
+    }
+    const double first = volumes.front().value;
+    low = kind == BooleanKind::Cut    ? std::max(0.0, first - (sum - first))
+          : kind == BooleanKind::Fuse ? largest
+                                      : 0.0;
+    high = kind == BooleanKind::Cut    ? first
+           : kind == BooleanKind::Fuse ? sum
+                                       : smallest;
+    tol = BOOLEAN_VOLUME_REL * sum;
+  }
+  // How far `v` lies outside (negative: inside).
+  double outside(double v) const { return std::max(low - v, v - high) - tol; }
+};
+
+// Compare the volume `v` of a boolean's result with what the volumes of its operands allow
+// (`VolumeRange`). Throws `WrongBoolean` when it lies further outside than the integrals may be
+// off, and an error of its own when they are not known closely enough to say. A volume that could
+// not be measured (NaN), is not positive (an inside-out operand) or is none of the material
 // (`bounds_nothing`) bounds nothing.
 static void require_volume(BooleanKind kind, const char* name, const std::vector<Integral>& volumes,
                            const Integral& v) {
-  double sum = 0.0, largest = 0.0, smallest = std::numeric_limits<double>::infinity();
   double off = v.error;
   for (const Integral& m : volumes) {
     if (!(m.value > 0.0)) {
       return;
     }
-    sum += m.value;
-    largest = std::max(largest, m.value);
-    smallest = std::min(smallest, m.value);
     off += m.error;
   }
   if (std::isnan(v.value)) {
     return;
   }
-  const double first = volumes.front().value;
-  const double low = kind == BooleanKind::Cut    ? std::max(0.0, first - (sum - first))
-                     : kind == BooleanKind::Fuse ? largest
-                                                 : 0.0;
-  const double high = kind == BooleanKind::Cut    ? first
-                      : kind == BooleanKind::Fuse ? sum
-                                                  : smallest;
-  const double tol = BOOLEAN_VOLUME_REL * sum;
-  const double outside = std::max(low - v.value, v.value - high) - tol;
+  const VolumeRange allowed(kind, volumes);
+  const auto [low, high, tol] = allowed;
+  const double outside = allowed.outside(v.value);
   char buf[360];
   if (outside > off) {
     std::snprintf(buf, sizeof(buf),
@@ -2472,24 +2561,90 @@ static void require_volume(BooleanKind kind, const char* name, const std::vector
   throw std::runtime_error(buf);
 }
 
-// TESTS: `require_volume` of a boolean (0 cut, 1 fuse, 2 common) on volumes and errors given as
-// numbers, the operands' first and the result's last.
+// Whether `require_volume` passes the measured volumes, whatever they are within their bounds:
+// `v` of the result, `volumes` of the operands. (A volume and its own error lie within twice and
+// once the error of the bounds, `volume_from`.)
+static bool volume_allowed(BooleanKind kind, const std::vector<Integral>& volumes,
+                           const Integral& v) {
+  double off = v.error;
+  for (const Integral& m : volumes) {
+    off += m.error;
+    if (!(m.value > 2.0 * m.error)) {
+      return false;
+    }
+  }
+  if (!std::isfinite(off) || !std::isfinite(v.value)) {
+    return false;
+  }
+  const VolumeRange allowed(kind, volumes);
+  return allowed.outside(v.value) + 4.0 * off <= 0.0 && 2.0 * off <= allowed.tol;
+}
+
+// The volumes the tests give as numbers, the operands' first and the result's last, and the kind (0
+// cut, 1 fuse, 2 common).
+struct GivenVolumes {
+  BooleanKind kind;
+  std::vector<Integral> operands;
+  Integral result;
+  GivenVolumes(std::uint8_t k, rust::Slice<const double> values, rust::Slice<const double> errors)
+      : kind(k == 0   ? BooleanKind::Cut
+             : k == 1 ? BooleanKind::Fuse
+                      : BooleanKind::Common) {
+    for (std::size_t i = 0; i < values.size() && i < errors.size(); ++i) {
+      operands.push_back({values[i], errors[i]});
+    }
+    if (operands.size() < 2) {
+      throw std::runtime_error("a boolean has an operand and a result");
+    }
+    result = operands.back();
+    operands.pop_back();
+  }
+};
+
 void check_boolean_volume(std::uint8_t kind, rust::Slice<const double> values,
                           rust::Slice<const double> errors) {
-  std::vector<Integral> volumes;
-  for (std::size_t k = 0; k < values.size() && k < errors.size(); ++k) {
-    volumes.push_back({values[k], errors[k]});
-  }
-  if (volumes.size() < 2) {
-    throw std::runtime_error("a boolean has an operand and a result");
-  }
-  const Integral result = volumes.back();
-  volumes.pop_back();
-  require_volume(kind == 0   ? BooleanKind::Cut
-                 : kind == 1 ? BooleanKind::Fuse
-                             : BooleanKind::Common,
-                 "check", volumes, result);
+  const GivenVolumes given(kind, values, errors);
+  require_volume(given.kind, "check", given.operands, given.result);
 }
+
+bool boolean_volume_allowed(std::uint8_t kind, rust::Slice<const double> values,
+                            rust::Slice<const double> errors) {
+  const GivenVolumes given(kind, values, errors);
+  return volume_allowed(given.kind, given.operands, given.result);
+}
+
+// The shares of faces (`FaceShare`), to begin with those of a boolean's operands. Any other is
+// computed when it is asked for, once.
+class FaceShares {
+ public:
+  FaceShares(const std::vector<TopoDS_Shape>& operands,
+             const std::vector<std::shared_ptr<const ShapeShares>>& known) {
+    for (std::size_t k = 0; k < operands.size(); ++k) {
+      upright_ = upright_ && known[k]->upright;
+      const FaceIndex index(operands[k]);
+      for (Standard_Integer i = 1; i <= index.faces.Extent(); ++i) {
+        shares_.Bind(index.faces(i), known[k]->faces[static_cast<std::size_t>(i - 1)]);
+      }
+    }
+  }
+
+  // Whether every solid of the operands has a positive volume, beyond doubt.
+  bool upright() const { return upright_; }
+
+  const FaceShare& of(const TopoDS_Face& face) {
+    const FaceShare* share = shares_.Seek(face);
+    return share != nullptr ? *share : *shares_.Bound(face, face_share(face));
+  }
+
+  // The volume the faces of `s` bound.
+  Integral volume(const TopoDS_Shape& s) {
+    return volume_from(s, [&](const TopoDS_Face& face) -> const FaceShare& { return of(face); });
+  }
+
+ private:
+  NCollection_DataMap<TopoDS_Shape, FaceShare, TopTools_ShapeMapHasher> shares_;
+  bool upright_ = true;
+};
 
 // One boolean of solids: the first operand against the rest. Non-destructive (no tolerance of
 // an operand bumped in place): a shape's later uses — another boolean on a shared tool, a memo
@@ -2499,12 +2654,30 @@ void check_boolean_volume(std::uint8_t kind, rust::Slice<const double> values,
 // `booleans` and `cut_measures` run it on many pairs at once. With `hist`, records where the
 // result's faces come from, `handles` naming the operands in the arena; that history is
 // unknown when `imprint_crossings` had to split an operand's walls first.
+//
+// `shares`: of the operands' faces, and room for those of the result. With them the kernel is not
+// asked what they answer (`SolidBoolean`), nor, when every solid of the operands has a positive
+// volume, whether one is inside out: that takes a point classifier, which meshes all curved faces
+// of the solid first, and is the only thing `CheckInverted` switches (see `SolidFacts`).
 static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                const std::vector<TopoDS_Shape>& operands,
                                const std::vector<std::size_t>* handles = nullptr,
-                               FaceHist* hist = nullptr) {
+                               FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
-  BRepAlgoAPI_BooleanOperation op;
+  std::unique_ptr<BRepAlgoAPI_BooleanOperation> made;
+  if (SOLID_BOOLEAN_KNOWS_KERNEL && shares != nullptr) {
+    made = std::make_unique<SolidBoolean>([&](const TopoDS_Shape& shell) {
+      try {
+        const Integral volume = shares->volume(shell);
+        return volume.value > 2.0 * volume.error;
+      } catch (...) {
+        return false;  // a face there is no share of
+      }
+    });
+  } else {
+    made = std::make_unique<BRepAlgoAPI_BooleanOperation>();
+  }
+  BRepAlgoAPI_BooleanOperation& op = *made;
   op.SetOperation(kind == BooleanKind::Cut    ? BOPAlgo_CUT
                   : kind == BooleanKind::Fuse ? BOPAlgo_FUSE
                                               : BOPAlgo_COMMON);
@@ -2516,6 +2689,11 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
   op.SetArguments(objects);
   op.SetTools(tools);
   op.SetNonDestructive(Standard_True);
+  op.SetCheckInverted(shares == nullptr || !shares->upright() ||
+                      !std::equal(shapes.begin(), shapes.end(), operands.begin(),
+                                              [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+                                                return a.IsEqual(b);
+                                              }));
   op.Build();
   if (!op.IsDone()) {
     throw std::runtime_error(std::string(name) +
@@ -2541,17 +2719,60 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
   return result;
 }
 
+// `shape`'s faces with the share `of` gives each, and the volume they give.
+template <class Of>
+static std::shared_ptr<const ShapeShares> shares_with(const TopoDS_Shape& shape, const Of& of) {
+  auto out = std::make_shared<ShapeShares>();
+  const FaceIndex index(shape);
+  out->faces.reserve(static_cast<std::size_t>(index.faces.Extent()));
+  for (Standard_Integer i = 1; i <= index.faces.Extent(); ++i) {
+    out->faces.push_back(of(TopoDS::Face(index.faces(i))));
+  }
+  const auto known = [&](const TopoDS_Face& face) -> const FaceShare& {
+    return out->faces.at(static_cast<std::size_t>(index.faces.FindIndex(face)) - 1);
+  };
+  out->volume = volume_from(shape, known);
+  out->upright = true;
+  for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More() && out->upright; ex.Next()) {
+    const Integral solid = volume_from(ex.Current(), known);
+    out->upright = solid.value > 2.0 * solid.error;
+  }
+  return out;
+}
+
+// What a checked boolean does about the volume of its result.
+enum class VolumeOf {
+  Result,  // measures it
+  Check,   // only bounds it, where that is enough to check it
+};
+
 // The boolean of the shapes `handles` of `ctx`, its faces and its volume checked. Keeps
 // nothing: the batches run it on many pairs at once. Throws on any failure.
 static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, const char* name,
-                                      const std::vector<std::size_t>& handles) {
+                                      const std::vector<std::size_t>& handles,
+                                      VolumeOf wanted = VolumeOf::Result) {
   std::vector<TopoDS_Shape> operands;
   operands.reserve(handles.size());
   for (const std::size_t h : handles) {
     operands.push_back(ctx.at(h));  // in order: the first stale handle is the one reported
   }
+  const bool bounded = std::none_of(operands.begin(), operands.end(), bounds_nothing);
+  std::vector<std::shared_ptr<const ShapeShares>> known;
+  std::unique_ptr<FaceShares> shares;
+  if (bounded) {
+    try {
+      for (const std::size_t h : handles) {
+        known.push_back(wanted == VolumeOf::Check ? ctx.shares_of(h) : ctx.known_shares(h));
+      }
+      if (std::all_of(known.begin(), known.end(), [](const auto& s) { return s != nullptr; })) {
+        shares = std::make_unique<FaceShares>(operands, known);
+      }
+    } catch (...) {
+      // A face there is no share of: the kernel answers everything, and the volume is measured.
+    }
+  }
   CheckedBoolean out;
-  out.shape = boolean_of(kind, name, operands, &handles, &out.hist);
+  out.shape = boolean_of(kind, name, operands, &handles, &out.hist, shares.get());
   const auto measured = [](auto&& volume) {
     try {
       return volume();
@@ -2570,8 +2791,25 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
                                "the kernel cuts and does not close: import that part as STEP"
                              : ""));
   }
+  if (wanted == VolumeOf::Check && !bounded) {
+    return out;
+  }
+  if (shares) {
+    try {
+      out.shares = shares_with(out.shape, [&](const TopoDS_Face& face) { return shares->of(face); });
+      std::vector<Integral> volumes;
+      for (const std::shared_ptr<const ShapeShares>& operand : known) {
+        volumes.push_back(operand->volume);
+      }
+      if (wanted == VolumeOf::Check && volume_allowed(kind, volumes, out.shares->volume)) {
+        return out;
+      }
+    } catch (...) {
+      out.shares = nullptr;
+    }
+  }
   out.volume = measured([&] { return volume_of(out.shape); });
-  if (std::none_of(operands.begin(), operands.end(), bounds_nothing)) {
+  if (bounded) {
     std::vector<Integral> volumes;
     volumes.reserve(handles.size());
     for (const std::size_t h : handles) {
@@ -2582,41 +2820,46 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
   return out;
 }
 
-// `cut`'s message for the exception being handled (call it only from a catch clause).
-static std::string cut_error() {
+// What a boolean is called in its messages.
+static const char* name_of(BooleanKind kind) {
+  return kind == BooleanKind::Cut ? "cut" : kind == BooleanKind::Fuse ? "fuse" : "intersect";
+}
+
+// The message of a boolean for the exception being handled (call it only from a catch clause).
+static std::string boolean_error(BooleanKind kind) {
+  const std::string name = name_of(kind);
   try {
     throw;
   } catch (const Standard_Failure& e) {
-    return std::string("OCCT cut: ") + e.GetMessageString();
+    return "OCCT " + name + ": " + e.GetMessageString();
   } catch (const std::exception& e) {
-    // Preserve cut's own validation messages (a std::runtime_error is not a
-    // Standard_Failure, so without this it would be masked as "unknown").
-    return std::string("cut: ") + e.what();
+    // The boolean's own validation messages (a std::runtime_error is not a Standard_Failure, so
+    // without this they would be masked as "unknown").
+    return name + ": " + e.what();
   } catch (...) {
-    return "OCCT cut: unknown C++ exception";
+    return "OCCT " + name + ": unknown C++ exception";
+  }
+}
+
+// `checked_boolean` into the arena.
+static std::size_t push_boolean(OcctCtx& ctx, BooleanKind kind, std::vector<std::size_t> parts,
+                                VolumeOf wanted = VolumeOf::Result) {
+  try {
+    if (parts.size() < 2) {
+      throw std::runtime_error("a boolean needs at least two parts");
+    }
+    return ctx.push(checked_boolean(ctx, kind, name_of(kind), parts, wanted));
+  } catch (...) {
+    throw std::runtime_error(boolean_error(kind));
   }
 }
 
 std::size_t OcctCtx::cut(std::size_t a, std::size_t b) {
-  try {
-    return push(checked_boolean(*this, BooleanKind::Cut, "cut", {a, b}));
-  } catch (...) {
-    throw std::runtime_error(cut_error());
-  }
+  return push_boolean(*this, BooleanKind::Cut, {a, b});
 }
 
 std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
-  try {
-    return push(checked_boolean(*this, BooleanKind::Fuse, "fuse", {a, b}));
-  } catch (const Standard_Failure& e) {
-    throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
-  } catch (const std::exception& e) {
-    // Preserve fuse's own validation messages (a std::runtime_error is not a
-    // Standard_Failure, so without this it would be masked as "unknown").
-    throw std::runtime_error(std::string("fuse: ") + e.what());
-  } catch (...) {
-    throw std::runtime_error("OCCT fuse: unknown C++ exception");
-  }
+  return push_boolean(*this, BooleanKind::Fuse, {a, b});
 }
 
 // One n-ary boolean union of every part: a single General Fuse over all operands, so each
@@ -2629,40 +2872,29 @@ std::size_t OcctCtx::fuse(std::size_t a, std::size_t b) {
 // it claims makes ANY boolean — binary or n-ary — drop material, which is why every sweep
 // declares its real approximation error (`declare_pipe_error`).
 std::size_t OcctCtx::fuse_many(rust::Slice<const std::size_t> parts) {
-  try {
-    if (parts.size() < 2) {
-      throw std::runtime_error("fuse_many: needs at least two parts");
-    }
-    return push(checked_boolean(*this, BooleanKind::Fuse, "fuse",
-                                std::vector<std::size_t>(parts.begin(), parts.end())));
-  } catch (const Standard_Failure& e) {
-    throw std::runtime_error(std::string("OCCT fuse: ") + e.GetMessageString());
-  } catch (const std::exception& e) {
-    throw std::runtime_error(std::string("fuse: ") + e.what());
-  } catch (...) {
-    throw std::runtime_error("OCCT fuse: unknown C++ exception");
-  }
-}
-
-// `intersect`'s message for the exception being handled (call it only from a catch clause).
-static std::string intersect_error() {
-  try {
-    throw;
-  } catch (const Standard_Failure& e) {
-    return std::string("OCCT intersect: ") + e.GetMessageString();
-  } catch (const std::exception& e) {
-    return std::string("intersect: ") + e.what();
-  } catch (...) {
-    return "OCCT intersect: unknown C++ exception";
-  }
+  return push_boolean(*this, BooleanKind::Fuse, {parts.begin(), parts.end()});
 }
 
 std::size_t OcctCtx::intersect(std::size_t a, std::size_t b) {
-  try {
-    return push(checked_boolean(*this, BooleanKind::Common, "intersect", {a, b}));
-  } catch (...) {
-    throw std::runtime_error(intersect_error());
+  return push_boolean(*this, BooleanKind::Common, {a, b});
+}
+
+// A boolean by its number at the bridge (`BooleanOp` in datum-core).
+static BooleanKind boolean_kind(std::uint8_t op) {
+  switch (op) {
+    case 0:
+      return BooleanKind::Cut;
+    case 1:
+      return BooleanKind::Common;
+    case 2:
+      return BooleanKind::Fuse;
+    default:
+      throw std::runtime_error("booleans: an unknown operation");
   }
+}
+
+std::size_t OcctCtx::construct(std::uint8_t op, rust::Slice<const std::size_t> parts) {
+  return push_boolean(*this, boolean_kind(op), {parts.begin(), parts.end()}, VolumeOf::Check);
 }
 
 std::size_t OcctCtx::trim_surface(std::size_t h, double u0, double u1, double v0, double v1) {
@@ -2711,7 +2943,7 @@ std::size_t OcctCtx::mirror(std::size_t h, double nx, double ny, double nz) {
     if (!BRepCheck_Analyzer(s).IsValid()) {
       throw std::runtime_error("mirror: the reflected shape is not a valid solid");
     }
-    return push_moved(s, h, FaceHist::same(h));
+    return push_moved(s, h, t, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT mirror: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -2735,7 +2967,7 @@ std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
     t.SetTranslation(gp_Vec(dx, dy, dz));
     // copy = true so the original shape in the arena is untouched.
     TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
-    return push_moved(s, h, FaceHist::same(h));
+    return push_moved(s, h, t, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT translate: ") +
                              e.GetMessageString());
@@ -2785,7 +3017,7 @@ std::size_t OcctCtx::locate(std::size_t h, double ax, double ay, double az,
   try {
     const gp_Trsf m = locate_trsf(ax, ay, az, angle, dx, dy, dz);
     TopoDS_Shape s = locate_moved(at(h), m);
-    return push_moved(s, h, FaceHist::same(h));
+    return push_moved(s, h, m, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT locate: ") + e.GetMessageString());
   } catch (const std::exception&) {
@@ -2803,7 +3035,7 @@ std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
     gp_Trsf t;
     t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), angle);
     TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
-    return push_moved(s, h, FaceHist::same(h));
+    return push_moved(s, h, t, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT rotate_z: ") +
                              e.GetMessageString());
@@ -2833,7 +3065,7 @@ std::size_t OcctCtx::rotate(std::size_t h, double ax, double ay, double az,
     if (s.IsNull()) {
       throw std::runtime_error("rotate: the rotation produced a null shape");
     }
-    return push_moved(s, h, FaceHist::same(h));
+    return push_moved(s, h, t, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT rotate: ") +
                              e.GetMessageString());
@@ -3877,6 +4109,114 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
   }
 }
 
+// The projector of a drawing view along `d` with the page-UP `u`: the page-X axis is
+// Vx = up × dir, so gp_Ax2(origin, dir, Vx) lays out page-X = Vx and page-up =
+// dir × Vx = up (when up ⊥ dir). This makes every view's 2D orientation consistent
+// (third-angle alignment). If up is ~parallel to dir (Vx ~zero), the default single-arg
+// frame, so gp_Ax2 never throws.
+static HLRAlgo_Projector page_projector(double dx, double dy, double dz, double ux,
+                                        double uy, double uz) {
+  if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+    throw std::runtime_error("project_hlr: the view direction must be finite");
+  }
+  const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (dlen < 1e-9) {
+    throw std::runtime_error(
+        "project_hlr: the view direction is degenerate (zero length)");
+  }
+  const double nx = dx / dlen, ny = dy / dlen, nz = dz / dlen;
+  const double vx = uy * nz - uz * ny;
+  const double vy = uz * nx - ux * nz;
+  const double vz = ux * ny - uy * nx;
+  const double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
+  const gp_Ax2 view_ax2 =
+      vlen < 1e-9
+          ? gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz))
+          : gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz), gp_Dir(vx, vy, vz));
+  return HLRAlgo_Projector(view_ax2);
+}
+
+// Walk one projected compound, emitting every drawing edge as flat segments
+// [x1,y1,x2,y2,kind] into `out`. CRITICAL: HLRBRep_HLRToShape lays the projected edges
+// out in the global XY plane with Z≈0 — visible AND hidden alike — so each vertex's
+// (X, Y) IS the 2D drawing coordinate; read X(),Y() DIRECTLY, do NOT transform (see the
+// swept_outline note ~880-886). A null/empty compound contributes nothing.
+static void emit_projected(const TopoDS_Shape& comp, double kind,
+                           rust::Vec<double>& out) {
+  // The FIXED tessellation point count for a curved projected edge. A guaranteed
+  // count (NOT a deflection) makes the segment count reproducible across parts /
+  // OCCT versions — the determinism constant for curved drawing edges. A line is
+  // emitted as its exact two endpoints (no tessellation), so this only governs arcs.
+  static const Standard_Integer DRAW_ARC_POINTS = 32;
+  if (comp.IsNull()) {
+    return;
+  }
+  for (TopExp_Explorer ex(comp, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+    if (edge.IsNull()) {
+      continue;
+    }
+    // A defensive curve adaptor: a degenerate/null projected edge is SKIPPED
+    // (mirrors swept_outline's skip-on-bad-candidate), never fatal.
+    BRepAdaptor_Curve ac;
+    try {
+      ac = BRepAdaptor_Curve(edge);
+    } catch (const Standard_Failure&) {
+      continue;  // an unbuildable curve adaptor is not a drawable edge; skip it.
+    }
+    if (ac.GetType() == GeomAbs_Line) {
+      // A straight edge → ONE exact segment from its two endpoints (the projected
+      // Z≈0, so X,Y are the page coords).
+      TopoDS_Vertex v1, v2;
+      TopExp::Vertices(edge, v1, v2);
+      if (v1.IsNull() || v2.IsNull()) {
+        continue;
+      }
+      const gp_Pnt p1 = BRep_Tool::Pnt(v1);
+      const gp_Pnt p2 = BRep_Tool::Pnt(v2);
+      out.push_back(p1.X());
+      out.push_back(p1.Y());
+      out.push_back(p2.X());
+      out.push_back(p2.Y());
+      out.push_back(kind);
+    } else {
+      // A curved edge → tessellate into a FIXED point count and emit a segment
+      // between each consecutive sampled point. GCPnts_UniformAbscissa gives a
+      // guaranteed point count independent of parameterization (cross-kernel
+      // stable). A degenerate sample (< 2 points) is skipped.
+      GCPnts_UniformAbscissa ua(ac, DRAW_ARC_POINTS);
+      if (!ua.IsDone() || ua.NbPoints() < 2) {
+        continue;
+      }
+      for (Standard_Integer i = 1; i < ua.NbPoints(); ++i) {
+        const gp_Pnt a = ac.Value(ua.Parameter(i));
+        const gp_Pnt b = ac.Value(ua.Parameter(i + 1));
+        out.push_back(a.X());
+        out.push_back(a.Y());
+        out.push_back(b.X());
+        out.push_back(b.Y());
+        out.push_back(kind);
+      }
+    }
+  }
+}
+
+// The drawing edges of `of`, one of the shapes `algo` was given; a null `of`: of all.
+static void emit_hlr(const Handle(HLRBRep_Algo) & algo, const TopoDS_Shape& of,
+                     rust::Vec<double>& out) {
+  HLRBRep_HLRToShape toShape(algo);
+  // The VISIBLE drawing edges are the UNION of the sharp-edge contour (VCompound)
+  // AND the smooth silhouette (OutLineVCompound); tagged 0.0 (Visible).
+  emit_projected(toShape.VCompound(of), /*kind=*/0.0, out);
+  emit_projected(toShape.OutLineVCompound(of), /*kind=*/0.0, out);
+  // The HIDDEN drawing edges are the matching occluded pair (HCompound /
+  // OutLineHCompound); tagged 1.0 (Hidden). These are empty for a face-on view of
+  // a box but non-empty for an oblique/iso view (the back corner's hidden edges)
+  // or any edge-on view of a bored part — either way, the same walk handles them.
+  emit_projected(toShape.HCompound(of), /*kind=*/1.0, out);
+  emit_projected(toShape.OutLineHCompound(of), /*kind=*/1.0, out);
+}
+
 rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
                                        double dz, double ux, double uy,
                                        double uz) {
@@ -3888,15 +4228,7 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
     // machinery MIRRORS `swept_outline` (same guards, same HLR setup, same mutex);
     // only the read-back diverges — here we walk the projected edges directly into
     // segments instead of assembling a wire/prism.
-    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
-      throw std::runtime_error("project_hlr: the view direction must be finite");
-    }
-    const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (dlen < 1e-9) {
-      throw std::runtime_error(
-          "project_hlr: the view direction is degenerate (zero length)");
-    }
-    const double nx = dx / dlen, ny = dy / dlen, nz = dz / dlen;
+    const HLRAlgo_Projector projector = page_projector(dx, dy, dz, ux, uy, uz);
     const TopoDS_Shape& solid = at(h);
     if (solid.IsNull()) {
       throw std::runtime_error("project_hlr: base solid is null");
@@ -3911,108 +4243,15 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
     // projects to a true circular arc (which we then tessellate deterministically).
     Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
     algo->Add(solid);
-    // Orient the projector with the per-view page-UP `(ux,uy,uz)`: the page-X axis is
-    // Vx = up × dir, so gp_Ax2(origin, dir, Vx) lays out page-X = Vx and page-up =
-    // dir × Vx = up (when up ⊥ dir). This makes every view's 2D orientation consistent
-    // (third-angle alignment). Guard: if up is ~parallel to dir (Vx ~zero), fall back to
-    // the default single-arg frame so gp_Ax2 never throws.
-    const double vx = uy * nz - uz * ny;
-    const double vy = uz * nx - ux * nz;
-    const double vz = ux * ny - uy * nx;
-    const double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
-    const gp_Ax2 view_ax2 =
-        vlen < 1e-9
-            ? gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz))
-            : gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz), gp_Dir(vx, vy, vz));
-    HLRAlgo_Projector projector(view_ax2);
     algo->Projector(projector);
     algo->Update();
     algo->Hide();
-    HLRBRep_HLRToShape toShape(algo);
-
-    // The FIXED tessellation point count for a curved projected edge. A guaranteed
-    // count (NOT a deflection) makes the segment count reproducible across parts /
-    // OCCT versions — the determinism constant for curved drawing edges. A line is
-    // emitted as its exact two endpoints (no tessellation), so this only governs arcs.
-    static const Standard_Integer DRAW_ARC_POINTS = 32;
-
-    rust::Vec<double> out;
-
-    // Walk one projected compound, emitting every drawing edge as flat segments
-    // [x1,y1,x2,y2,kind] into `out`. Shared by the VISIBLE and HIDDEN read-backs so
-    // both follow the SAME straight-vs-curved tessellation (DRY). CRITICAL:
-    // HLRBRep_HLRToShape lays the projected edges out in the global XY plane with
-    // Z≈0 — visible AND hidden alike — so each vertex's (X, Y) IS the 2D drawing
-    // coordinate; read X(),Y() DIRECTLY, do NOT transform (see the swept_outline
-    // note ~880-886). A null/empty compound contributes nothing.
-    auto emit_compound = [&](const TopoDS_Shape& comp, double kind) {
-      if (comp.IsNull()) {
-        return;
-      }
-      for (TopExp_Explorer ex(comp, TopAbs_EDGE); ex.More(); ex.Next()) {
-        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
-        if (edge.IsNull()) {
-          continue;
-        }
-        // A defensive curve adaptor: a degenerate/null projected edge is SKIPPED
-        // (mirrors swept_outline's skip-on-bad-candidate), never fatal.
-        BRepAdaptor_Curve ac;
-        try {
-          ac = BRepAdaptor_Curve(edge);
-        } catch (const Standard_Failure&) {
-          continue;  // an unbuildable curve adaptor is not a drawable edge; skip it.
-        }
-        if (ac.GetType() == GeomAbs_Line) {
-          // A straight edge → ONE exact segment from its two endpoints (the projected
-          // Z≈0, so X,Y are the page coords).
-          TopoDS_Vertex v1, v2;
-          TopExp::Vertices(edge, v1, v2);
-          if (v1.IsNull() || v2.IsNull()) {
-            continue;
-          }
-          const gp_Pnt p1 = BRep_Tool::Pnt(v1);
-          const gp_Pnt p2 = BRep_Tool::Pnt(v2);
-          out.push_back(p1.X());
-          out.push_back(p1.Y());
-          out.push_back(p2.X());
-          out.push_back(p2.Y());
-          out.push_back(kind);
-        } else {
-          // A curved edge → tessellate into a FIXED point count and emit a segment
-          // between each consecutive sampled point. GCPnts_UniformAbscissa gives a
-          // guaranteed point count independent of parameterization (cross-kernel
-          // stable). A degenerate sample (< 2 points) is skipped.
-          GCPnts_UniformAbscissa ua(ac, DRAW_ARC_POINTS);
-          if (!ua.IsDone() || ua.NbPoints() < 2) {
-            continue;
-          }
-          for (Standard_Integer i = 1; i < ua.NbPoints(); ++i) {
-            const gp_Pnt a = ac.Value(ua.Parameter(i));
-            const gp_Pnt b = ac.Value(ua.Parameter(i + 1));
-            out.push_back(a.X());
-            out.push_back(a.Y());
-            out.push_back(b.X());
-            out.push_back(b.Y());
-            out.push_back(kind);
-          }
-        }
-      }
-    };
-
-    // The VISIBLE drawing edges are the UNION of the sharp-edge contour (VCompound)
-    // AND the smooth silhouette (OutLineVCompound); tagged 0.0 (Visible).
-    emit_compound(toShape.VCompound(), /*kind=*/0.0);
-    emit_compound(toShape.OutLineVCompound(), /*kind=*/0.0);
-    // The HIDDEN drawing edges are the matching occluded pair (HCompound /
-    // OutLineHCompound); tagged 1.0 (Hidden). These are empty for a face-on view of
-    // a box but non-empty for an oblique/iso view (the back corner's hidden edges)
-    // or any edge-on view of a bored part — either way, the same walk handles them.
-    emit_compound(toShape.HCompound(), /*kind=*/1.0);
-    emit_compound(toShape.OutLineHCompound(), /*kind=*/1.0);
 
     // An edge-free projection returns an EMPTY Vec (NOT a throw) — the all-views-empty
     // case is handled upstream as E0470. The segments are in raw TopExp order; the
     // Rust wrapper (canonicalize_segments) is the single ordering authority.
+    rust::Vec<double> out;
+    emit_hlr(algo, TopoDS_Shape(), out);
     return out;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT project_hlr: ") +
@@ -4021,6 +4260,64 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
     throw std::runtime_error(std::string("project_hlr: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT project_hlr: unknown C++ exception");
+  }
+}
+
+rust::Vec<double> OcctCtx::project_hlr_bodies(rust::Slice<const std::size_t> bodies,
+                                              rust::Slice<const double> lines,
+                                              double dx, double dy, double dz,
+                                              double ux, double uy, double uz) {
+  try {
+    const HLRAlgo_Projector projector = page_projector(dx, dy, dz, ux, uy, uz);
+    // One shape of the algorithm for each: that is how it tells their edges apart.
+    std::vector<TopoDS_Shape> shapes;
+    for (std::size_t h : bodies) {
+      if (at(h).IsNull()) {
+        throw std::runtime_error("a body is null");
+      }
+      shapes.push_back(at(h));
+    }
+    BRep_Builder builder;
+    TopoDS_Compound wires;
+    builder.MakeCompound(wires);
+    for (std::size_t i = 0; i + 6 <= lines.size(); i += 6) {
+      BRepBuilderAPI_MakeEdge edge(gp_Pnt(lines[i], lines[i + 1], lines[i + 2]),
+                                   gp_Pnt(lines[i + 3], lines[i + 4], lines[i + 5]));
+      if (!edge.IsDone()) {
+        throw std::runtime_error("a line has no length");
+      }
+      builder.Add(wires, edge.Edge());
+    }
+    if (lines.size() >= 6) {
+      shapes.push_back(wires);
+    }
+
+    std::lock_guard<std::mutex> hlr_guard(hlr_mutex());
+    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+    for (const TopoDS_Shape& shape : shapes) {
+      algo->Add(shape);
+    }
+    algo->Projector(projector);
+    algo->Update();
+    algo->Hide();
+
+    rust::Vec<double> out;
+    for (const TopoDS_Shape& shape : shapes) {
+      rust::Vec<double> own;
+      emit_hlr(algo, shape, own);
+      out.push_back(static_cast<double>(own.size()));
+      for (double v : own) {
+        out.push_back(v);
+      }
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT project_hlr_bodies: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("project_hlr_bodies: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT project_hlr_bodies: unknown C++ exception");
   }
 }
 
@@ -11498,24 +11795,90 @@ Integral OcctCtx::measured_volume(std::size_t h) const {
   }
 }
 
+bool OcctCtx::origin_lives(std::size_t slot) const {
+  const std::size_t from = moved_from[slot].shape;
+  const std::size_t origin = from & HANDLE_SLOT_MASK;
+  return from != NOT_MOVED && origin < shapes.size() && gens[origin] == from >> HANDLE_SLOT_BITS;
+}
+
 Integral OcctCtx::bound_volume(std::size_t h) const {
   // The shape it was moved from, as long as that is still there.
   while (true) {
     at(h);
     const std::size_t slot = h & HANDLE_SLOT_MASK;
-    const std::size_t from = moved_from[slot];
-    const std::size_t origin = from & HANDLE_SLOT_MASK;
     {
       std::lock_guard<std::mutex> g(volumes_lock);
       if (!std::isnan(volumes[slot].value)) {
         return volumes[slot];
       }
     }
-    if (from == NOT_MOVED || origin >= shapes.size() || gens[origin] != from >> HANDLE_SLOT_BITS) {
+    if (!origin_lives(slot)) {
       return measured_volume(h);
     }
-    h = from;
+    h = moved_from[slot].shape;
   }
+}
+
+std::shared_ptr<const ShapeShares> OcctCtx::known_shares(std::size_t h) const {
+  at(h);
+  std::lock_guard<std::mutex> g(volumes_lock);
+  return shares[h & HANDLE_SLOT_MASK];
+}
+
+std::shared_ptr<const ShapeShares> OcctCtx::shares_of(std::size_t h) const {
+  const TopoDS_Shape& shape = at(h);
+  const auto known = [&](std::size_t slot) {
+    std::lock_guard<std::mutex> g(volumes_lock);
+    return shares[slot];
+  };
+  const std::size_t slot = h & HANDLE_SLOT_MASK;
+  std::shared_ptr<const ShapeShares> out = known(slot);
+  if (out) {
+    return out;
+  }
+  // Moved here from a shape that has them, or can have them for all its copies: the faces of a
+  // rigid copy are in the order of the original's.
+  std::size_t at_slot = slot;
+  gp_Trsf by;
+  std::shared_ptr<const ShapeShares> from;
+  while (!from && origin_lives(at_slot)) {
+    by = by * moved_from[at_slot].by;
+    at_slot = moved_from[at_slot].shape & HANDLE_SLOT_MASK;
+    from = known(at_slot);
+  }
+  const bool rigid = by.ScaleFactor() == 1.0;  // (-1: a mirror image)
+  if (rigid && !from && at_slot != slot) {
+    from = shares_with(shapes[at_slot], face_share);
+    std::lock_guard<std::mutex> g(volumes_lock);
+    shares[at_slot] = from;
+  }
+  const FaceIndex index(shape);
+  if (rigid && from && from->faces.size() == static_cast<std::size_t>(index.faces.Extent())) {
+    std::size_t next = 0;
+    out = shares_with(shape,
+                      [&](const TopoDS_Face&) { return moved_share(from->faces[next++], by); });
+  } else {
+    out = shares_with(shape, face_share);
+  }
+  std::lock_guard<std::mutex> g(volumes_lock);
+  shares[slot] = out;
+  return out;
+}
+
+rust::Vec<double> OcctCtx::volume_bounds(std::size_t h) const {
+  at(h);
+  const std::size_t slot = h & HANDLE_SLOT_MASK;
+  rust::Vec<double> out;
+  std::lock_guard<std::mutex> g(volumes_lock);
+  if (!std::isnan(volumes[slot].value)) {
+    out.push_back(volumes[slot].value);
+    out.push_back(volumes[slot].value);
+  } else if (shares[slot] && std::isfinite(shares[slot]->volume.error)) {
+    const Integral& v = shares[slot]->volume;
+    out.push_back(v.value - 2.0 * v.error);
+    out.push_back(v.value + 2.0 * v.error);
+  }
+  return out;
 }
 
 // `surface_area`'s measure of `shape` (its body): reads only the shape. Throws on a failure.
@@ -11588,6 +11951,25 @@ static void push_volume_area(const VolumeArea& m, rust::Vec<double>& codes,
                                            : m.area_error));
 }
 
+// The volumes of the operands `hs` of a batch, measured once each: its jobs share operands, and
+// would all measure the same one at the same time. Whatever fails here fails again in its job.
+static void measure_operands(const OcctCtx& ctx, std::vector<std::size_t> hs,
+                             std::size_t threads) {
+  std::sort(hs.begin(), hs.end());
+  hs.erase(std::unique(hs.begin(), hs.end()), hs.end());
+  std::map<std::size_t, std::size_t> faces;
+  std::vector<std::size_t> cost;
+  for (const std::size_t h : hs) {
+    cost.push_back(face_count(ctx, h, faces));
+  }
+  run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
+    try {
+      ctx.bound_volume(hs[k]);
+    } catch (...) {
+    }
+  });
+}
+
 // `cut(a[k], b[k])` and then, when it succeeded, `volume` and `surface_area` of that
 // difference, for every pair on up to `threads` threads. The differences are never kept
 // (the arena is not touched) and each pair reads only its two shapes (the boolean is
@@ -11614,6 +11996,9 @@ void OcctCtx::cut_measures(rust::Slice<const std::size_t> a, rust::Slice<const s
   for (std::size_t k = 0; k < n; ++k) {
     cost[k] = face_count(*this, a[k], faces) + face_count(*this, b[k], faces);
   }
+  std::vector<std::size_t> operands(a.begin(), a.end());
+  operands.insert(operands.end(), b.begin(), b.end());
+  measure_operands(*this, std::move(operands), threads);
   run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
     Measured& m = out[k];
     CheckedBoolean rest;
@@ -11623,7 +12008,7 @@ void OcctCtx::cut_measures(rust::Slice<const std::size_t> a, rust::Slice<const s
     } catch (...) {
       m.cut = 3;
       try {
-        m.cut_error = cut_error();
+        m.cut_error = boolean_error(BooleanKind::Cut);
       } catch (...) {
         m.cut_error.clear();  // no room for the message: the batch reports a fixed one
       }
@@ -11639,7 +12024,7 @@ void OcctCtx::cut_measures(rust::Slice<const std::size_t> a, rust::Slice<const s
   }
 }
 
-// `cut(a[k], b[k])` (ops[k] == 0) or `intersect(a[k], b[k])` (1) for every pair on up to
+// The boolean `ops[k]` (`boolean_kind`) of `a[k]` and `b[k]` for every pair on up to
 // `threads` threads, then each result PUSHED into the arena in pair order — exactly the
 // shapes and messages of the calls made one by one, which push their results in that order.
 // Each pair reads only its two shapes: the booleans are non-destructive and single-threaded
@@ -11657,10 +12042,9 @@ void OcctCtx::booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const st
   if (b.size() != n || ops.size() != n) {
     throw std::runtime_error("booleans: the pair lists differ in length");
   }
-  for (std::size_t k = 0; k < n; ++k) {
-    if (ops[k] > 1) {
-      throw std::runtime_error("booleans: an unknown operation");
-    }
+  std::vector<BooleanKind> kinds;
+  for (const std::uint8_t op : ops) {
+    kinds.push_back(boolean_kind(op));
   }
   struct Built {
     bool done = false;
@@ -11675,6 +12059,7 @@ void OcctCtx::booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const st
     operands.push_back(b[k]);
   }
   freeze_operands(rust::Slice<const std::size_t>(operands.data(), operands.size()));
+  measure_operands(*this, operands, threads);
   // The dearest pairs first (most faces), so a big boolean does not start last.
   std::map<std::size_t, std::size_t> faces;
   std::vector<std::size_t> cost(n);
@@ -11685,13 +12070,11 @@ void OcctCtx::booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const st
   run_parallel(dearest_first(cost), threads, [&](std::size_t k) {
     Built& m = out[k];
     try {
-      m.result = ops[k] == 0
-                     ? checked_boolean(self, BooleanKind::Cut, "cut", {a[k], b[k]})
-                     : checked_boolean(self, BooleanKind::Common, "intersect", {a[k], b[k]});
+      m.result = checked_boolean(self, kinds[k], name_of(kinds[k]), {a[k], b[k]});
       m.done = true;
     } catch (...) {
       try {
-        m.error = ops[k] == 0 ? cut_error() : intersect_error();
+        m.error = boolean_error(kinds[k]);
       } catch (...) {
         m.error.clear();  // no room for the message: the batch reports a fixed one
       }
@@ -11699,7 +12082,6 @@ void OcctCtx::booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const st
   });
   for (std::size_t k = 0; k < n; ++k) {
     Built& m = out[k];
-    const char* op = ops[k] == 0 ? "cut" : "intersect";
     if (m.done) {
       try {
         handles.push_back(push(std::move(m.result)));
@@ -11709,14 +12091,14 @@ void OcctCtx::booleans(rust::Slice<const std::uint8_t> ops, rust::Slice<const st
       } catch (...) {
         // The arena refused it: the method reports that failure as its own.
         try {
-          m.error = ops[k] == 0 ? cut_error() : intersect_error();
+          m.error = boolean_error(kinds[k]);
         } catch (...) {
           m.error.clear();
         }
       }
     }
     ok.push_back(0);
-    errors.push_back(rust::String::lossy(m.error.empty() ? fallback_error(op) : m.error));
+    errors.push_back(rust::String::lossy(m.error.empty() ? fallback_error(name_of(kinds[k])) : m.error));
   }
 }
 
@@ -13464,32 +13846,38 @@ rust::Vec<double> OcctCtx::section_curves(std::size_t h, std::uint8_t axis, doub
   }
 }
 
-ImportResult import_step(OcctCtx& ctx, rust::Str path) {
+// A reader's input from bytes in memory.
+static std::istringstream stream_of(rust::Slice<const std::uint8_t> bytes) {
+  return std::istringstream(
+      std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+}
+
+// Everything in a STEP file whose bytes are `bytes` (`path` only names it): the bytes the caller
+// hashed are the ones the kernel reads, whatever happens to the file meanwhile. This reader
+// follows no reference to another file. Throws on a malformed file and on one without a shape,
+// never returns a half or null one. The caller holds `exchange_mutex`.
+static TopoDS_Shape read_step(rust::Str path, rust::Slice<const std::uint8_t> bytes) {
+  std::istringstream input = stream_of(bytes);
+  STEPControl_Reader reader;
+  if (reader.ReadStream(to_std(path).c_str(), input) != IFSelect_RetDone) {
+    throw std::runtime_error("STEP read failed (file missing or malformed)");
+  }
+  check_step_instance_tree(reader.Model());
+  // TransferRoots returns the number of transferred roots; zero means no solid.
+  if (reader.TransferRoots() < 1) {
+    throw std::runtime_error("STEP transfer produced no solid");
+  }
+  TopoDS_Shape shape = reader.OneShape();
+  if (shape.IsNull()) {
+    throw std::runtime_error("STEP read produced a null shape");
+  }
+  return shape;
+}
+
+std::size_t OcctCtx::import_step(rust::Str path, rust::Slice<const std::uint8_t> bytes) {
   try {
-    const std::string p = to_std(path);
-    // Hash the BYTES first (also validates the file is openable) — the content
-    // hash pins the exact asset that is built (Pillar 5 §4.2).
-    std::string hash = hash_file_bytes(p);
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    STEPControl_Reader reader;
-    // ReadFile -> gate on IFSelect_RetDone: a missing/unreadable/malformed STEP
-    // never proceeds (throws -> a Rust Err), never a half/null shape.
-    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
-      throw std::runtime_error("STEP read failed (file missing or malformed)");
-    }
-    check_step_instance_tree(reader.Model());
-    // TransferRoots returns the number of transferred roots; zero means no solid.
-    if (reader.TransferRoots() < 1) {
-      throw std::runtime_error("STEP transfer produced no solid");
-    }
-    TopoDS_Shape shape = reader.OneShape();
-    if (shape.IsNull()) {
-      throw std::runtime_error("STEP read produced a null shape");
-    }
-    ImportResult r;
-    r.handle = ctx.push(shape);
-    r.hash = rust::String(hash);
-    return r;
+    return push(read_step(path, bytes));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT STEP import: ") +
                              e.GetMessageString());
@@ -13556,24 +13944,6 @@ static TopoDS_Shape find_step_product(const Handle(XCAFDoc_ShapeTool)& shapes,
   return found;
 }
 
-// Whether a found product carries no tessellation. The persistent B-rep representation
-// omits triangulations, so a product whose STEP file supplies one is never cached.
-static bool step_product_has_no_mesh(const TopoDS_Shape& found) {
-  bool clean = true;
-  TopLoc_Location meshLoc;
-  for (TopExp_Explorer ex(found, TopAbs_FACE); clean && ex.More(); ex.Next()) {
-    clean = BRep_Tool::Triangulations(TopoDS::Face(ex.Current()), meshLoc).IsEmpty();
-  }
-  for (TopExp_Explorer ex(found, TopAbs_EDGE); clean && ex.More(); ex.Next()) {
-    const auto edge = TopoDS::Edge(ex.Current());
-    Handle(Poly_PolygonOnTriangulation) polygon;
-    Handle(Poly_Triangulation) mesh;
-    BRep_Tool::PolygonOnTriangulation(edge, polygon, mesh, meshLoc);
-    clean = polygon.IsNull() && BRep_Tool::Polygon3D(edge, meshLoc).IsNull();
-  }
-  return clean;
-}
-
 // One transfer of the STEP file, then `product` pushed into the arena and, when
 // `other_bytes` / `other_lens` are given, each product of `others` collected from the SAME
 // document as exact B-rep bytes (see `import_step_product_with` in shim.h).
@@ -13597,8 +13967,7 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
       // Read the same byte snapshot that names the cache entry. If the file
       // references other files, use the normal path reader so OCCT resolves
       // those references as usual and never cache the result.
-      std::istringstream input(std::string(reinterpret_cast<const char*>(snapshot.data()),
-                                           snapshot.size()));
+      std::istringstream input = stream_of(snapshot);
       if (reader.ReadStream(p.c_str(), input) == IFSelect_RetDone) {
         STEPConstruct_ExternRefs refs(reader.Reader().WS());
         refs.LoadExternRefs();
@@ -13626,7 +13995,7 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
     // The persistent B-rep representation omits triangulations. Preserve any
     // tessellation supplied by the STEP file by leaving its product uncached.
     const bool file_reusable = reusable && reader.ExternFiles().IsEmpty();
-    reusable = file_reusable && step_product_has_no_mesh(found);
+    reusable = file_reusable && !carries_mesh(found);
     if (other_bytes != nullptr && other_lens != nullptr) {
       for (const std::string& other : others) {
         std::uint64_t len = UINT64_MAX;
@@ -13639,13 +14008,11 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
             o = find_step_product(shapes, other);
           }
           if (!o.IsNull() && TopExp_Explorer(o, TopAbs_SOLID).More() &&
-              step_product_has_no_mesh(o)) {
+              !carries_mesh(o)) {
             const std::string bytes = exact_brep_write(o);
             TopoDS_Shape back;
             if (exact_brep_read(bytes, back) && exact_brep_write(back) == bytes) {
-              for (const char c : bytes) {
-                other_bytes->push_back(static_cast<std::uint8_t>(c));
-              }
+              append(*other_bytes, bytes);
               len = bytes.size();
             }
           }
@@ -13700,6 +14067,10 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path) {
     StlAPI_Reader reader;
     if (!reader.Read(shape, p.c_str()) || shape.IsNull()) {
       throw std::runtime_error("STL read failed (file missing, malformed, or empty)");
+    }
+    // (This reader opens the file itself, so the hash is only its when the file stayed.)
+    if (hash_file_bytes(p) != hash) {
+      throw std::runtime_error("the STL file changed while it was read");
     }
     ImportResult r;
     r.handle = ctx.push(shape);
@@ -13764,24 +14135,11 @@ static bool solid_key_equal(const SolidKey& a, const SolidKey& b) {
          std::fabs(a.cz - b.cz) <= ctol && std::fabs(a.vol - b.vol) <= vtol;
 }
 
-rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path) {
+rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path,
+                                                rust::Slice<const std::uint8_t> bytes) {
   try {
-    const std::string p = to_std(path);
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    STEPControl_Reader reader;
-    // Read + gate exactly like `import_step`: a missing/unreadable/malformed STEP never
-    // proceeds (throws -> a Rust Err), never a half/null shape.
-    if (reader.ReadFile(p.c_str()) != IFSelect_RetDone) {
-      throw std::runtime_error("STEP read failed (file missing or malformed)");
-    }
-    check_step_instance_tree(reader.Model());
-    if (reader.TransferRoots() < 1) {
-      throw std::runtime_error("STEP transfer produced no solid");
-    }
-    TopoDS_Shape shape = reader.OneShape();
-    if (shape.IsNull()) {
-      throw std::runtime_error("STEP read produced a null shape");
-    }
+    const TopoDS_Shape shape = read_step(path, bytes);
     // EXPLODE into distinct solids. Zero separable solids (a surface/shell-only STEP, or a
     // mesh) is E0448 — nothing to split into assembly members.
     std::vector<TopoDS_Shape> solids = explode_solids(shape);
@@ -15261,68 +15619,88 @@ static bool sweep_strip(const Handle(Geom_Surface)& surf) {
   return !bs.IsNull() && std::max(bs->UDegree(), bs->VDegree()) >= 4;
 }
 
-// How far (mm) the triangulation of `shape`'s faces lies from their exact surfaces, MEASURED:
-// on every triangle, the surface at its parametric centre and at its three edge midpoints
-// against the triangle's plane (the samples datum's collision meshes are judged by). A face
-// without a triangulation, parameters or surface contributes nothing (0 for a bare shape).
-static double export_mesh_deviation(const TopoDS_Shape& shape, double limit) {
-  double total = 0.0;
-  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-    const TopoDS_Face face = TopoDS::Face(ex.Current());
-    TopLoc_Location loc;
-    Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
-    TopLoc_Location sloc;
-    Handle(Geom_Surface) surf = BRep_Tool::Surface(face, sloc);
-    if (tri.IsNull() || !tri->HasUVNodes() || surf.IsNull()) {
-      continue;
+// How far (mm) the triangulation of `face` lies from its exact surface, MEASURED: on every
+// triangle, the surface at its parametric centre and at its three edge midpoints against the
+// triangle's plane (the samples datum's collision meshes are judged by). Triangles over `limit` are
+// split at their inner sides until they keep it: those of a sweep, or with `split_any` of every
+// surface. A face without a triangulation, parameters or surface
+// contributes nothing (0).
+double face_mesh_deviation(const TopoDS_Face& face, double limit, bool split_any) {
+  TopLoc_Location loc;
+  Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+  TopLoc_Location sloc;
+  Handle(Geom_Surface) surf = BRep_Tool::Surface(face, sloc);
+  if (tri.IsNull() || !tri->HasUVNodes() || surf.IsNull()) {
+    return 0.0;
+  }
+  for (int pass = 0; ; ++pass) {
+    std::vector<int> bad;
+    double deviation = 0.0;
+    const gp_Trsf& trsf = loc.Transformation();
+    const gp_Trsf& strsf = sloc.Transformation();
+    for (int i = 1; i <= tri->NbTriangles(); ++i) {
+      int n1 = 0, n2 = 0, n3 = 0;
+      tri->Triangle(i).Get(n1, n2, n3);
+      const gp_Pnt a = tri->Node(n1).Transformed(trsf);
+      const gp_Pnt b = tri->Node(n2).Transformed(trsf);
+      const gp_Pnt c = tri->Node(n3).Transformed(trsf);
+      const gp_Vec nrm = gp_Vec(a, b).Crossed(gp_Vec(a, c));
+      const double len = nrm.Magnitude();
+      if (!(len > 1e-300)) {
+        continue;  // a degenerate triangle has no plane (and no area to stray)
+      }
+      const gp_Pnt2d u1 = tri->UVNode(n1), u2 = tri->UVNode(n2), u3 = tri->UVNode(n3);
+      const double uv[4][2] = {
+          {(u1.X() + u2.X() + u3.X()) / 3.0, (u1.Y() + u2.Y() + u3.Y()) / 3.0},
+          {0.5 * (u1.X() + u2.X()), 0.5 * (u1.Y() + u2.Y())},
+          {0.5 * (u2.X() + u3.X()), 0.5 * (u2.Y() + u3.Y())},
+          {0.5 * (u3.X() + u1.X()), 0.5 * (u3.Y() + u1.Y())},
+      };
+      double worst = 0.0;
+      for (const auto& q : uv) {
+        const gp_Pnt sp = surf->Value(q[0], q[1]).Transformed(strsf);
+        const double d = std::fabs(gp_Vec(a, sp).Dot(nrm) / len);
+        if (!std::isfinite(d)) {
+          throw std::runtime_error("mesh: non-finite surface sample");
+        }
+        worst = std::max(worst, d);
+      }
+      deviation = std::max(deviation, worst);
+      if (worst > limit) bad.push_back(i);
     }
-    for (int pass = 0; ; ++pass) {
-      std::vector<int> bad;
-      double deviation = 0.0;
-      const gp_Trsf& trsf = loc.Transformation();
-      const gp_Trsf& strsf = sloc.Transformation();
-      for (int i = 1; i <= tri->NbTriangles(); ++i) {
-        int n1 = 0, n2 = 0, n3 = 0;
-        tri->Triangle(i).Get(n1, n2, n3);
-        const gp_Pnt a = tri->Node(n1).Transformed(trsf);
-        const gp_Pnt b = tri->Node(n2).Transformed(trsf);
-        const gp_Pnt c = tri->Node(n3).Transformed(trsf);
-        const gp_Vec nrm = gp_Vec(a, b).Crossed(gp_Vec(a, c));
-        const double len = nrm.Magnitude();
-        if (!(len > 1e-300)) {
-          continue;  // a degenerate triangle has no plane (and no area to stray)
-        }
-        const gp_Pnt2d u1 = tri->UVNode(n1), u2 = tri->UVNode(n2), u3 = tri->UVNode(n3);
-        const double uv[4][2] = {
-            {(u1.X() + u2.X() + u3.X()) / 3.0, (u1.Y() + u2.Y() + u3.Y()) / 3.0},
-            {0.5 * (u1.X() + u2.X()), 0.5 * (u1.Y() + u2.Y())},
-            {0.5 * (u2.X() + u3.X()), 0.5 * (u2.Y() + u3.Y())},
-            {0.5 * (u3.X() + u1.X()), 0.5 * (u3.Y() + u1.Y())},
-        };
-        double worst = 0.0;
-        for (const auto& q : uv) {
-          const gp_Pnt sp = surf->Value(q[0], q[1]).Transformed(strsf);
-          const double d = std::fabs(gp_Vec(a, sp).Dot(nrm) / len);
-          if (!std::isfinite(d)) {
-            throw std::runtime_error("mesh: non-finite surface sample");
-          }
-          worst = std::max(worst, d);
-        }
-        deviation = std::max(deviation, worst);
-        if (worst > limit) bad.push_back(i);
+    if (bad.empty() || pass >= 6 || tri->NbTriangles() > 1500000 ||
+        !(split_any || sweep_strip(surf)) || !refine_interior(tri, trsf, surf, strsf, bad)) {
+      if (deviation > limit && std::getenv("DATUM_MESH_DEBUG")) {
+        std::fprintf(stderr, "[mesh-debug]   export residual %.6f at %d, type %s, %d triangles\n",
+                     deviation, pass, surf->DynamicType()->Name(), tri->NbTriangles());
       }
-      if (bad.empty() || pass >= 6 || tri->NbTriangles() > 1500000 ||
-          !sweep_strip(surf) || !refine_interior(tri, trsf, surf, strsf, bad)) {
-        if (deviation > limit && std::getenv("DATUM_MESH_DEBUG")) {
-          std::fprintf(stderr, "[mesh-debug]   export residual %.6f at %d, type %s, %d triangles\n",
-                       deviation, pass, surf->DynamicType()->Name(), tri->NbTriangles());
-        }
-        total = std::max(total, deviation);
-        break;
-      }
+      return deviation;
     }
   }
-  return total;
+}
+
+// `face_mesh_deviation` of the worst face of `shape`.
+static double export_mesh_deviation(const TopoDS_Shape& shape, double limit) {
+  double worst = 0.0;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    worst = std::max(worst, face_mesh_deviation(TopoDS::Face(ex.Current()), limit));
+  }
+  return worst;
+}
+
+// What BRepMesh is asked for when a mesh has to lie within `deflection` mm of the surface:
+// 0.5 rad, and its surface control on for every surface kind.
+IMeshTools_Parameters mesh_parameters(double deflection, bool parallel) {
+  IMeshTools_Parameters params;
+  params.Deflection = deflection;
+  params.Angle = 0.5;
+  params.DeflectionInterior = deflection;
+  params.AngleInterior = 0.5;
+  params.Relative = Standard_False;
+  params.InParallel = parallel;
+  params.ControlSurfaceDeflection = Standard_True;
+  params.EnableControlSurfaceDeflectionAllSurfaces = Standard_True;
+  return params;
 }
 
 // Mesh `shape` IN PLACE for an exported mesh (STL, 3MF): every face's triangulation within
@@ -15334,20 +15712,12 @@ static double export_mesh_deviation(const TopoDS_Shape& shape, double limit) {
 // over the bound has every face interior meshed finer (then the boundary edges too) and the
 // whole shape meshed again, a fixed number of times — deterministic. Returns the measured
 // deviation; a bound it cannot reach is an error, never a coarser mesh. `parallel` spreads the
-// faces over OCCT's threads: the same mesh (tests/viewer.rs), for a shape nobody else meshes.
+// faces over OCCT's threads: the same mesh, for a shape nobody else meshes.
 double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parallel) {
   if (!std::isfinite(deflection) || deflection <= 0.0) {
     throw std::runtime_error("mesh: linear deflection must be positive and finite");
   }
-  IMeshTools_Parameters params;
-  params.Deflection = deflection;
-  params.Angle = 0.5;
-  params.DeflectionInterior = deflection;
-  params.AngleInterior = 0.5;
-  params.Relative = Standard_False;
-  params.InParallel = parallel;
-  params.ControlSurfaceDeflection = Standard_True;
-  params.EnableControlSurfaceDeflectionAllSurfaces = Standard_True;
+  IMeshTools_Parameters params = mesh_parameters(deflection, parallel);
   double deviation = 0.0;
   for (int round = 0; round < 8; ++round) {
     BRepMesh_IncrementalMesh mesher(shape, params);
@@ -17037,19 +17407,6 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
   }
 }
 
-// The exact bytes of `s` when they read back EXACTLY (`brep_bytes`' check); throws otherwise.
-static std::string read_back_bytes(const TopoDS_Shape& s) {
-  std::string bytes = exact_brep_write(s);
-  TopoDS_Shape back;
-  if (!exact_brep_read(bytes, back)) {
-    throw std::runtime_error("the shape does not read back");
-  }
-  if (exact_brep_write(back) != bytes) {
-    throw std::runtime_error("the shape does not read back exactly");
-  }
-  return bytes;
-}
-
 // The faces of every handle of `hs` (0 for a stale one): the cost a meshing batch
 // (`OcctBackend::build_collision_meshes`) starts its dearest work by.
 rust::Vec<std::size_t> OcctCtx::face_counts(rust::Slice<const std::size_t> hs) const {
@@ -17193,9 +17550,7 @@ void OcctCtx::shape_contents(rust::Slice<const std::size_t> hs, bool checked,
   }
   bytes.reserve(total);
   for (std::string& o : out) {
-    for (const char c : o) {
-      bytes.push_back(static_cast<std::uint8_t>(c));
-    }
+    append(bytes, o);
     lens.push_back(static_cast<std::uint64_t>(o.size()));
     std::string().swap(o);  // each copy freed once it is in `bytes`
   }

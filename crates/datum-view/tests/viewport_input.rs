@@ -10,8 +10,8 @@ use datum_view::scroll::Scrolling;
 use datum_view::viewport::plane::Plane;
 use datum_view::viewport::snap::{Aim, Snaps};
 use datum_view::viewport::{
-    Covered, CutArrow, Look, Marked, Pointing, Pull, PullStep, Reading, Snap, Viewport,
-    ViewportOutput,
+    Covered, CutArrow, EarlyBodies, Look, Marked, Pointing, Pull, PullStep, Reading, Snap,
+    Viewport, ViewportOutput,
 };
 use datum_view_proto::{Camera, NamedView, Scene, SectionPlane};
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2};
@@ -1766,4 +1766,74 @@ fn nothing_gets_into_the_way_of_a_pull() {
     let up = press(on + vec2(90.0, 0.0), PointerButton::Primary, false);
     assert_eq!(w.pulled(vec![up]), None);
     assert_eq!(w.look.section, Some(agents));
+}
+
+/// A body of the build that runs can be seen but not picked, and neither can what is behind it.
+/// Beside it everything is as before, and the camera does not notice.
+// Value: protects=picks and measurements are of a complete build; fails_when=a click on an early
+// body picks it, or goes through it to an old one, or the camera moves when one comes.
+#[test]
+fn an_early_body_is_not_picked_and_hides_what_is_behind() {
+    let mut w = Window::new();
+    let mut b = demo::Builder::default();
+    b.block("left", [-30.0, -5.0, 0.0], [-10.0, 5.0, 20.0]);
+    b.block("right", [10.0, -5.0, 0.0], [30.0, 5.0, 20.0]);
+    b.block("behind", [-40.0, 20.0, -10.0], [40.0, 25.0, 30.0]);
+    w.view.set_scene(Arc::new(demo::in_bodies(b.finish(""))));
+    w.view.look_from(NamedView::Front, &[], &Look::default());
+    w.settle();
+    let camera = w.camera();
+    let at = |x: f64, z: f64| {
+        let px = f64::from(SIZE[1]) / camera.height;
+        MIDDLE
+            + vec2(
+                ((x - camera.target[0]) * px) as f32,
+                ((camera.target[2] - z) * px) as f32,
+            )
+    };
+    let (left, right, above) = (at(-20.0, 10.0), at(20.0, 10.0), at(-20.0, 17.0));
+    let node = |out: ViewportOutput| out.click.map(|c| c.hit.map(|h| h.node));
+    assert_eq!(node(w.click(left)), Some(Some(0)));
+
+    // It is lower now, so above it one sees and picks what is behind.
+    let mut b = demo::Builder::default();
+    b.block("left", [-30.0, -5.0, 0.0], [-10.0, 5.0, 15.0]);
+    w.view.set_early(Some(EarlyBodies {
+        scene: Arc::new(demo::in_bodies(b.finish(""))),
+        instead_of: vec![Some(0)],
+    }));
+    let out = w.click(left);
+    assert_eq!(
+        (out.early, out.click, out.hover),
+        (Some((0, true)), None, None)
+    );
+    let out = w.frame(vec![]);
+    assert_eq!((out.early, out.hover), (Some((0, false)), None));
+    assert_eq!(node(w.click(right)), Some(Some(1)));
+    assert_eq!(node(w.click(above)), Some(Some(2)));
+
+    // The same for the points one measures from.
+    w.look.pointing = Some(Pointing {
+        aim: Aim {
+            snaps: Snaps::of(&[datum_view_proto::SnapKind::Face]),
+            from: None,
+            line: None,
+            plane: Plane::facing([0.0, 0.0, 1.0], [0.0; 3]),
+        },
+        shape: Default::default(),
+        points: vec![],
+        sure: true,
+        lifting: false,
+    });
+    let out = w.click(left);
+    assert_eq!(
+        (out.early, out.spot, out.click),
+        (Some((0, true)), None, None)
+    );
+    assert!(w.click(right).click.unwrap().spot.is_some());
+    w.look.pointing = None;
+
+    w.view.set_early(None);
+    assert_eq!(node(w.click(left)), Some(Some(0)));
+    assert_eq!(w.camera(), camera);
 }

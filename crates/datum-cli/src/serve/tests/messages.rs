@@ -3,8 +3,9 @@
 
 use super::*;
 use datum_view_proto::{
-    AgentLink, Camera, MeasureContext, MeasureKind, MeasuredEnd, Measurement, MessageState,
-    SectionPlane, MAX_MEASUREMENTS, MAX_MESSAGE_TEXT, MAX_PICKS,
+    AgentLink, Apart, ApartWhy, Arrangement, Camera, Explode, MeasureContext, MeasureKind,
+    MeasuredEnd, Measurement, MessageState, Moved, ParamChange, Pose, SectionPlane, Standing,
+    MAX_MEASUREMENTS, MAX_MESSAGE_TEXT, MAX_PARAMETERS, MAX_PICKS,
 };
 use std::task::Poll;
 
@@ -299,6 +300,22 @@ async fn a_message_with_impossible_numbers_is_refused() {
             offset: 2.0,
         }),
         hidden_nodes: vec![0],
+        apart: Some(Box::new(Apart {
+            why: ApartWhy::Explode {
+                explode: Explode::default(),
+                standing: Standing::NotChecked,
+            },
+            arrangement: Arrangement {
+                moved: vec![Moved {
+                    node: 0,
+                    pose: Pose {
+                        shift: [0.0, 0.0, 5.0],
+                        ..Pose::STILL
+                    },
+                }],
+                ..Arrangement::default()
+            },
+        })),
         ..ViewState::default()
     };
     let good = || {
@@ -324,7 +341,7 @@ async fn a_message_with_impossible_numbers_is_refused() {
         m
     };
     type Spoil = fn(&mut ViewerMessage);
-    let spoilt: [(&str, Spoil); 25] = [
+    let spoilt: [(&str, Spoil); 27] = [
         ("size", |m| m.view.size = [1e308, 1e308]),
         ("size", |m| {
             m.picks[0].view.as_mut().unwrap().size = [1e6, 700.0]
@@ -361,6 +378,10 @@ async fn a_message_with_impossible_numbers_is_refused() {
         ("hides", |m| {
             m.picks[0].view.as_mut().unwrap().hidden_nodes = vec![0; 1_000_000]
         }),
+        ("stand nowhere", |m| apart(m).arrangement.moved[0].node = 1),
+        ("stand nowhere", |m| {
+            apart(m).arrangement.moved[0].pose.shift = [0.0, 0.0, 1e300]
+        }),
         ("not in build 1", |m| m.picks[0].node = 1),
         ("not in build 1", |m| m.picks[0].face_index = Some(0)),
         ("no build 7", |m| m.picks[0].generation = 7),
@@ -396,6 +417,9 @@ async fn a_message_with_impossible_numbers_is_refused() {
     fn camera(m: &mut ViewerMessage) -> &mut Camera {
         m.picks[0].view.as_mut().unwrap().camera.as_mut().unwrap()
     }
+    fn apart(m: &mut ViewerMessage) -> &mut Apart {
+        m.picks[0].view.as_mut().unwrap().apart.as_mut().unwrap()
+    }
     for (what, spoil) in spoilt {
         let mut m = good();
         spoil(&mut m);
@@ -410,6 +434,17 @@ async fn a_message_with_impossible_numbers_is_refused() {
     assert!(matches!(refused, Err(SessionError::Refused(why)) if why.contains("at most 100")));
     many.picks.pop();
     many.measurements = vec![many.measurements[0].clone(); MAX_MEASUREMENTS];
+    let value = ParamChange {
+        name: "c.tb".into(),
+        source: None,
+        from: None,
+        to: "4mm".into(),
+        formula: None,
+    };
+    many.parameters = vec![value; MAX_PARAMETERS + 1];
+    let refused = bench.session.send_message(many.clone()).await;
+    assert!(matches!(refused, Err(SessionError::Refused(why)) if why.contains("101 values")));
+    many.parameters.pop();
     bench.session.send_message(many).await.unwrap();
 
     // A build that is gone cannot be asked, and nothing is looked up in it either.

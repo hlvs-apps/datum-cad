@@ -52,6 +52,9 @@ args of `plate`: Ok(
                 declared_at: Some(
                     653..675,
                 ),
+                set_at: Some(
+                    669..675,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -69,6 +72,9 @@ args of `plate`: Ok(
                 declared_at: Some(
                     677..699,
                 ),
+                set_at: Some(
+                    693..699,
+                ),
             },
             ArgRow {
                 name: "thickness",
@@ -85,6 +91,9 @@ args of `plate`: Ok(
                 group: None,
                 declared_at: Some(
                     701..726,
+                ),
+                set_at: Some(
+                    721..726,
                 ),
             },
         ],

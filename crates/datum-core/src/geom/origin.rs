@@ -309,6 +309,12 @@ impl OriginStore {
         }
     }
 
+    /// Whether `h` is the result of a construction node (of any design): the shape as the source
+    /// describes it, before an assembly puts it in its place.
+    pub fn is_result(&self, h: Handle) -> bool {
+        self.marks.contains_key(&h)
+    }
+
     /// The oldest design known to be equal to `design`.
     fn first_of(&self, mut design: ShapesId) -> ShapesId {
         while let Some(&older) = self.same.get(&design) {

@@ -2,33 +2,49 @@
 
 use super::*;
 use datum_view_proto::{
-    decode_scene, AgentLink, Answer, CameraSpec, ClientMsg, ColorBy, MessageState, NamedView,
-    QueryError, ServerMsg, MAX_CLIENT_FRAME, PROTO_VERSION,
+    AgentLink, Answer, Arrived, Assembler, CameraSpec, ChunkId, ClientMsg, ColorBy, Early, Frame,
+    MessageState, NamedView, QueryError, SceneWord, ServerMsg, MAX_CLIENT_FRAME, PROTO_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
-struct Browser(
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-);
+pub(super) struct Browser {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    /// The page's memory of scenes.
+    pub scenes: Assembler,
+    /// The chunks that were sent, and the bytes of all that is no text.
+    pub chunks: Vec<ChunkId>,
+    pub bytes: usize,
+}
 
 // A box would be in the way of the patterns below.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
-enum Got {
+pub(super) enum Got {
     Msg(ServerMsg),
-    Scene(Scene),
+    Scene(std::sync::Arc<Scene>),
+    Early(u64, Early),
+    Forget(Vec<ChunkId>),
 }
 
 impl Browser {
-    async fn connect(bench: &Bench) -> Self {
+    pub async fn connect(bench: &Bench) -> Self {
+        Self::back(bench, Assembler::default()).await
+    }
+
+    /// A page that has something from an earlier connection.
+    pub async fn back(bench: &Bench, scenes: Assembler) -> Self {
         let mut tab = Self::silent(bench).await;
         tab.say(&ClientMsg::Hello {
             proto: PROTO_VERSION,
+            holds: scenes.holds(),
         })
         .await;
+        tab.scenes = scenes;
         tab
     }
 
@@ -38,25 +54,52 @@ impl Browser {
             .max_frame_size(None)
             .max_message_size(None);
         let connect = tokio_tungstenite::connect_async_with_config(url, Some(config), false);
-        Browser(soon(connect).await.unwrap().0)
+        Browser {
+            socket: soon(connect).await.unwrap().0,
+            scenes: Assembler::default(),
+            chunks: Vec::new(),
+            bytes: 0,
+        }
     }
 
-    async fn say(&mut self, msg: &ClientMsg) {
+    pub async fn say(&mut self, msg: &ClientMsg) {
         self.raw(serde_json::to_string(msg).unwrap()).await;
     }
 
     async fn raw(&mut self, text: String) {
-        self.0.send(Message::text(text)).await.unwrap();
+        self.socket.send(Message::text(text)).await.unwrap();
     }
 
-    /// The next frame; `None` when the server hung up.
-    async fn next(&mut self) -> Option<Got> {
+    fn scene_frame(&mut self, bytes: &[u8]) -> Option<Got> {
+        self.bytes += bytes.len();
+        let forget = match Frame::read(bytes).unwrap() {
+            Frame::Chunk(id, _) => {
+                self.chunks.push(id);
+                None
+            }
+            Frame::Word(SceneWord::Forget { chunks }) => Some(Got::Forget(chunks)),
+            Frame::Word(_) => None,
+        };
+        match self.scenes.take(bytes.to_vec()).unwrap() {
+            Some(Arrived::Scene(scene)) => Some(Got::Scene(scene)),
+            Some(Arrived::Early {
+                generation, body, ..
+            }) => Some(Got::Early(generation, body)),
+            None => forget,
+        }
+    }
+
+    /// The next message, scene or word; `None` when the server hung up.
+    pub async fn next(&mut self) -> Option<Got> {
         loop {
-            return match soon(self.0.next()).await {
+            return match soon(self.socket.next()).await {
                 Some(Ok(Message::Text(text))) => {
                     Some(Got::Msg(serde_json::from_str(&text).unwrap()))
                 }
-                Some(Ok(Message::Binary(bytes))) => Some(Got::Scene(decode_scene(&bytes).unwrap())),
+                Some(Ok(Message::Binary(bytes))) => match self.scene_frame(&bytes) {
+                    Some(got) => Some(got),
+                    None => continue,
+                },
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 Some(Ok(_)) | Some(Err(_)) | None => None,
             };
@@ -64,7 +107,7 @@ impl Browser {
     }
 
     /// Skip to the first message `wanted` takes.
-    async fn until<T>(&mut self, mut wanted: impl FnMut(ServerMsg) -> Option<T>) -> T {
+    pub async fn until<T>(&mut self, mut wanted: impl FnMut(ServerMsg) -> Option<T>) -> T {
         loop {
             if let Got::Msg(msg) = self.next().await.expect("the server hung up") {
                 if let Some(found) = wanted(msg) {
@@ -74,7 +117,7 @@ impl Browser {
         }
     }
 
-    async fn until_scene(&mut self) -> Scene {
+    pub async fn until_scene(&mut self) -> std::sync::Arc<Scene> {
         loop {
             if let Got::Scene(scene) = self.next().await.expect("the server hung up") {
                 return scene;
@@ -82,8 +125,16 @@ impl Browser {
         }
     }
 
+    pub async fn next_early(&mut self) -> (u64, Early) {
+        loop {
+            if let Got::Early(generation, body) = self.next().await.expect("the server hung up") {
+                return (generation, body);
+            }
+        }
+    }
+
     /// Everything a new tab gets, up to the agent link that ends it.
-    async fn greeting(&mut self) -> Vec<Got> {
+    pub async fn greeting(&mut self) -> Vec<Got> {
         let mut all = Vec::new();
         loop {
             let got = self.next().await.expect("the server hung up");
@@ -304,7 +355,15 @@ async fn a_tab_hears_every_state_of_its_message_once_and_in_order() {
 async fn a_slow_tab_holds_nobody_up_and_skips_to_the_newest_scene() {
     let bench = Bench::new().await;
     let mut big = scene("big");
-    big.mesh.positions = vec![[1.0; 3]; 2_000_000];
+    // Numbers that cannot be packed.
+    let mut state = 7u32;
+    let mut random = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f32::from_bits(state >> 2)
+    };
+    big.mesh.positions = (0..2_000_000)
+        .map(|_| [random(), random(), random()])
+        .collect();
     big.mesh.normals = vec![[0.0, 0.0, 1.0]; 2_000_000];
     bench.put("scene.bin", &encode_scene(&big).unwrap());
     bench.show().await;
@@ -332,13 +391,18 @@ async fn a_slow_tab_holds_nobody_up_and_skips_to_the_newest_scene() {
 #[tokio::test]
 async fn a_waiting_tab_keeps_every_message_but_only_the_newest_scene() {
     use crate::serve::outbox::{Frame, Outbox};
+    use crate::serve::parcel::Parcel;
     let outbox = Outbox::default();
     for generation in 1..=3u8 {
-        outbox.put(|w| w.scene = Some(vec![generation].into()));
+        let parcel = Parcel {
+            word: vec![generation].into(),
+            chunks: vec![],
+        };
+        outbox.put(|w| w.scene = Some(parcel.into()));
         outbox.failed("x", generation.to_string());
     }
     outbox.put(|w| w.closed = true);
-    assert_eq!(outbox.next().await, Some(Frame::Scene(vec![3].into())));
+    assert_eq!(outbox.next().await, Some(Frame::Binary(vec![3].into())));
     for generation in 1..=3 {
         match outbox.next().await {
             Some(Frame::Text(msg)) => {
@@ -426,7 +490,8 @@ async fn a_tab_resets_the_parameters() {
         bench.last_call()
     );
 
-    // Without a panel there is nothing to reset, and the tab hears that.
+    // Without parameters there is nothing to reset, and the tab hears that.
+    bench.put("design.datum", b"fn main() {}\n");
     bench.session.open(bench.plain()).await.unwrap();
     tab.say(&ClientMsg::ResetParams).await;
     assert_eq!(tab.until(failed).await.0, "parameters");
@@ -450,11 +515,17 @@ async fn a_tab_that_does_not_speak_the_protocol_is_told_why_it_ends() {
     assert!(tab.next().await.is_none());
 
     let mut tab = Browser::connect(&bench).await;
-    tab.0.send(Message::binary(vec![1, 2, 3])).await.unwrap();
+    tab.socket
+        .send(Message::binary(vec![1, 2, 3]))
+        .await
+        .unwrap();
     let (_, why) = tab.until(failed).await;
     assert!(why.contains("binary"), "{why}");
     // It is refused by its length, and the server stops reading there.
-    let _ = tab.0.send(Message::text("x".repeat(HARD_LIMIT + 1))).await;
+    let _ = tab
+        .socket
+        .send(Message::text("x".repeat(HARD_LIMIT + 1)))
+        .await;
     let (what, _) = tab.until(failed).await;
     assert_eq!(what, "frame");
     assert!(tab.next().await.is_none());
@@ -520,6 +591,7 @@ async fn another_protocol_version_gets_only_the_hello() {
     let mut tab = Browser::silent(&bench).await;
     tab.say(&ClientMsg::Hello {
         proto: PROTO_VERSION + 1,
+        holds: vec![],
     })
     .await;
     match tab.next().await {
@@ -595,6 +667,7 @@ async fn a_layout_is_resolved_again_for_every_scene() {
         highlight: vec!["design.datum:7".into()],
         color_by: ColorBy::Feature,
         section: None,
+        apart: None,
     };
     let result = bench.session.set_layout(request).await.unwrap();
     assert!(result.layout.is_none());
@@ -783,4 +856,58 @@ async fn the_module_is_compressed_for_browsers_that_take_it() {
             "{head}"
         );
     }
+}
+
+// Value: protects=the rows a tab gets say how many of ITS changes they have, after the build for
+// them was announced, and a drag in one tab reaches the other; fails_when=the count is shared, or
+// comes before "building", so that a page takes the old picture for the new one; why_new=new
+// field; seam=real sockets, fake child; no_claim=what the page does with it (parameters.rs there)
+#[tokio::test]
+async fn each_tab_hears_which_of_its_changes_the_rows_have() {
+    let bench = Bench::new().await;
+    bench.open_panel(BTreeMap::new()).await.unwrap();
+    bench.show().await;
+    let mut one = Browser::connect(&bench).await;
+    one.greeting().await;
+    let mut two = Browser::connect(&bench).await;
+    two.greeting().await;
+    let point = bench.pause_point("point");
+    bench.build("meet point; good");
+    let change = |w: &str, live| ClientMsg::SetParams {
+        pins: pins(&[("w", w)]),
+        live,
+        edited: None,
+    };
+    one.say(&change("30mm", true)).await;
+    let mut building = false;
+    let heard = one
+        .until(|msg| match msg {
+            ServerMsg::Build(b) => {
+                building = matches!(b.state, BuildState::Running { .. });
+                None
+            }
+            ServerMsg::Params { params: Some(p) } => Some(p.heard),
+            _ => None,
+        })
+        .await;
+    assert_eq!((heard, building), (1, true));
+    let rows = |msg| match msg {
+        ServerMsg::Params { params: Some(p) } => {
+            let w = p.rows.into_iter().find(|r| r.name == "w")?;
+            Some((p.heard, w.pin?))
+        }
+        _ => None,
+    };
+    assert_eq!(two.until(rows).await, (0, "30mm".to_string()));
+    two.say(&change("31mm", true)).await;
+    assert_eq!(two.until(rows).await, (1, "31mm".to_string()));
+    assert_eq!(one.until(rows).await, (1, "31mm".to_string()));
+    let held = point.reached().await;
+    bench.build("good");
+    held.release();
+    one.until(|msg| match msg {
+        ServerMsg::Build(b) if matches!(b.state, BuildState::Done { .. }) => Some(()),
+        _ => None,
+    })
+    .await;
 }

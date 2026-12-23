@@ -55,6 +55,9 @@ args of `slot_stand`: Ok(
                 declared_at: Some(
                     351..370,
                 ),
+                set_at: Some(
+                    367..370,
+                ),
             },
             ArgRow {
                 name: "tab",
@@ -72,6 +75,9 @@ args of `slot_stand`: Ok(
                 declared_at: Some(
                     372..390,
                 ),
+                set_at: Some(
+                    386..390,
+                ),
             },
             ArgRow {
                 name: "allowance",
@@ -88,6 +94,9 @@ args of `slot_stand`: Ok(
                 group: None,
                 declared_at: Some(
                     392..417,
+                ),
+                set_at: Some(
+                    412..417,
                 ),
             },
         ],

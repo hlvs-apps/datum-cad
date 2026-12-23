@@ -28,6 +28,12 @@ pub enum Icon {
     Pin,
     Message,
     More,
+    Explode,
+    Brick,
+    Play,
+    Pause,
+    StepBack,
+    StepOn,
 }
 
 /// Paint `icon` into the middle of `rect`.
@@ -39,6 +45,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let s = Stroke::new((side / 11.0).max(1.2), color);
     let line = |pts: &[(f32, f32)]| {
         p.add(Shape::line(pts.iter().map(|q| at(q.0, q.1)).collect(), s));
+    };
+    let fill = |pts: &[(f32, f32)]| {
+        let pts = pts.iter().map(|q| at(q.0, q.1)).collect();
+        p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
     };
     let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32| {
         let pts = (0..=20)
@@ -212,6 +222,45 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             for y in [0.18, 0.5, 0.82] {
                 p.circle_filled(at(0.5, y), side * 0.1, color);
             }
+        }
+        // Three plates off each other.
+        Icon::Explode => {
+            for y in [0.17, 0.5, 0.83] {
+                line(&[
+                    (0.08, y),
+                    (0.5, y - 0.14),
+                    (0.92, y),
+                    (0.5, y + 0.14),
+                    (0.08, y),
+                ]);
+            }
+        }
+        // A toy brick: put together piece by piece.
+        Icon::Brick => {
+            line(&[
+                (0.06, 0.4),
+                (0.94, 0.4),
+                (0.94, 0.86),
+                (0.06, 0.86),
+                (0.06, 0.4),
+            ]);
+            for x in [0.2, 0.58] {
+                line(&[(x, 0.4), (x, 0.2), (x + 0.22, 0.2), (x + 0.22, 0.4)]);
+            }
+        }
+        Icon::Play => fill(&[(0.24, 0.12), (0.88, 0.5), (0.24, 0.88)]),
+        Icon::Pause => {
+            for x in [0.2, 0.58] {
+                fill(&[(x, 0.14), (x + 0.22, 0.14), (x + 0.22, 0.86), (x, 0.86)]);
+            }
+        }
+        Icon::StepBack => {
+            fill(&[(0.82, 0.16), (0.82, 0.84), (0.3, 0.5)]);
+            line(&[(0.2, 0.16), (0.2, 0.84)]);
+        }
+        Icon::StepOn => {
+            fill(&[(0.18, 0.16), (0.7, 0.5), (0.18, 0.84)]);
+            line(&[(0.8, 0.16), (0.8, 0.84)]);
         }
         // Two arrows, apart and towards each other. The four corners are `Fit`.
         Icon::FullScreen | Icon::LeaveFullScreen => {

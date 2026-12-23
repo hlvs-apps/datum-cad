@@ -56,6 +56,9 @@ args of `socket_block`: Ok(
                 declared_at: Some(
                     1368..1392,
                 ),
+                set_at: Some(
+                    1386..1392,
+                ),
             },
             ArgRow {
                 name: "plate_t",
@@ -72,6 +75,9 @@ args of `socket_block`: Ok(
                 group: None,
                 declared_at: Some(
                     1417..1440,
+                ),
+                set_at: Some(
+                    1435..1440,
                 ),
             },
             ArgRow {
@@ -90,6 +96,9 @@ args of `socket_block`: Ok(
                 declared_at: Some(
                     1486..1510,
                 ),
+                set_at: Some(
+                    1504..1510,
+                ),
             },
             ArgRow {
                 name: "nut_af",
@@ -107,6 +116,9 @@ args of `socket_block`: Ok(
                 declared_at: Some(
                     1549..1573,
                 ),
+                set_at: Some(
+                    1567..1573,
+                ),
             },
             ArgRow {
                 name: "nut_t",
@@ -123,6 +135,9 @@ args of `socket_block`: Ok(
                 group: None,
                 declared_at: Some(
                     1614..1637,
+                ),
+                set_at: Some(
+                    1632..1637,
                 ),
             },
         ],

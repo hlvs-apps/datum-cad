@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use datum_view_proto::{
-    AgentLink, Answer, BuildStatus, Camera, ColorBy, Layout, MessageRecord, NamedView, Params,
-    Query, QueryError, Scene, SectionPlane, ViewerMessage,
+    AgentLink, Answer, BuildStatus, Camera, ChunkId, ColorBy, Explode, Layout, MessageRecord,
+    NamedView, ParamChange, Params, Query, QueryError, Scene, SectionPlane, SourceRef,
+    ViewerMessage,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -27,11 +28,12 @@ use super::sources::Sources;
 pub struct Open {
     /// A `.datum` file or a module folder.
     pub design: PathBuf,
-    /// Show one part function with its parameters instead of what `fn main` emits.
+    /// Show one part function with its parameters instead of what `fn main` emits. `None`: all
+    /// of the design, with the parameters it has.
     pub panel: Option<Panel>,
 }
 
-/// The parameter panel.
+/// The parameter panel of one part function.
 #[derive(Clone, Debug)]
 pub struct Panel {
     /// `part` or `alias::part`; `None`: what `fn main` emits first.
@@ -53,6 +55,27 @@ pub struct Shown {
     pub asked: u64,
     /// Names of the remembered layout that the new scene does not have.
     pub unknown: Vec<String>,
+    /// The values the user tries that it was built with, instead of the source's. Of a good build
+    /// the same as `status.tried`.
+    pub made_with: Vec<ParamChange>,
+    /// As in [`SessionStatus`].
+    pub shown_from: Option<Arc<Sources>>,
+    /// Values the user had sent to the agent that the source does not have now.
+    pub not_taken: Vec<NotTaken>,
+}
+
+/// A value the user asked for and did not get.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotTaken {
+    /// [`ParamChange::name`].
+    pub name: String,
+    pub wanted: String,
+    /// What the source gives instead; `None`: nothing, or it cannot be told.
+    pub has: Option<String>,
+    /// Where it does.
+    pub source: Option<SourceRef>,
+    /// The source has no parameter of that name any more.
+    pub gone: bool,
 }
 
 /// The view the agent wants. Things are named `2101_kopf` (a part or a group), `bore_hole` (a
@@ -67,6 +90,17 @@ pub struct LayoutRequest {
     pub highlight: Vec<String>,
     pub color_by: ColorBy,
     pub section: Option<SectionPlane>,
+    pub apart: Option<ApartRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApartRequest {
+    Explode(Explode),
+    /// Step `step`, from 0, of the mounting of the assembly `of`; without a name of the first.
+    Step {
+        of: Option<String>,
+        step: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,13 +147,14 @@ pub struct SessionStatus {
     pub shown_from: Option<Arc<Sources>>,
     /// What the last finished build was made from; another one when that build failed.
     pub finished_from: Option<Arc<Sources>>,
+    /// The values the user tried that it was made with; likewise.
+    pub finished_with: Vec<ParamChange>,
     #[cfg_attr(not(test), allow(dead_code))] // The tabs show it; here only the tests look.
     pub link: AgentLink,
     /// Open browser tabs.
     pub viewers: usize,
     /// Messages no agent has yet.
     pub queued: usize,
-    #[cfg_attr(not(test), allow(dead_code))] // Likewise.
     pub params: Option<Params>,
 }
 
@@ -139,6 +174,8 @@ pub enum SessionError {
     NoSuchMessage(u64),
     /// `reply` to a message the agent never got.
     Unread(u64),
+    /// A layout for a build that is not on screen any more.
+    Rebuilt,
     Refused(String),
     Ended,
 }
@@ -150,6 +187,9 @@ impl std::fmt::Display for SessionError {
             SessionError::NoSuchMessage(id) => write!(f, "there is no message {id}"),
             SessionError::Unread(id) => {
                 write!(f, "message {id} has not been read yet: call inbox first")
+            }
+            SessionError::Rebuilt => {
+                write!(f, "the design was rebuilt meanwhile. Call layout again")
             }
             SessionError::Refused(why) => write!(f, "{why}"),
             SessionError::Ended => write!(f, "the viewer session has ended"),
@@ -240,9 +280,9 @@ impl SessionHandle {
     }
 
     /// Choose the design. Builds nothing: call [`Self::show`] next. Opening ANOTHER design
-    /// drops the scene and the layout of the one before; the messages stay. With a panel, the
-    /// part function and the pins are checked here, so a wrong name is an error at once. Returns
-    /// what the panel could not take over from an earlier wrapper, if anything.
+    /// drops the scene and the layout of the one before; the messages stay. Of a part function the
+    /// name and the pins are checked here, so a wrong one is an error at once. Returns what its
+    /// panel could not take over from an earlier wrapper, if anything.
     pub async fn open(&self, open: Open) -> Result<Option<String>, SessionError> {
         let design = std::path::absolute(&open.design)
             .map_err(|e| SessionError::Refused(format!("`{}`: {e}", open.design.display())))?;
@@ -252,15 +292,13 @@ impl SessionHandle {
                 design.display()
             )));
         }
-        let panel = match open.panel {
-            None => None,
-            Some(panel) => Some(Box::new(
-                PanelState::open(&self.compiler, &design, panel)
-                    .await
-                    .map_err(SessionError::Refused)?,
-            )),
-        };
-        let lost = panel.as_ref().and_then(|p| p.lost.clone());
+        let panel = Box::new(match open.panel {
+            None => PanelState::of_design(),
+            Some(panel) => PanelState::open(&self.compiler, &design, panel)
+                .await
+                .map_err(SessionError::Refused)?,
+        });
+        let lost = panel.lost.clone();
         self.ask(|reply| Cmd::Open {
             design,
             panel,
@@ -296,7 +334,21 @@ impl SessionHandle {
 
     /// Set up the users' view. Replaces the whole earlier layout.
     pub async fn set_layout(&self, request: LayoutRequest) -> Result<LayoutResult, SessionError> {
-        self.ask(|reply| Cmd::SetLayout { request, reply }).await
+        let of = None;
+        self.ask(move |reply| Cmd::SetLayout { of, request, reply })
+            .await?
+    }
+
+    /// [`Self::set_layout`] with something that was found out about build `generation`: nothing
+    /// changes when that one is not on screen any more.
+    pub async fn set_layout_of(
+        &self,
+        generation: u64,
+        request: LayoutRequest,
+    ) -> Result<LayoutResult, SessionError> {
+        let of = Some(generation);
+        self.ask(move |reply| Cmd::SetLayout { of, request, reply })
+            .await?
     }
 
     /// The messages no agent has seen. With none there, waits up to `wait` for one; an empty
@@ -417,9 +469,31 @@ impl SessionHandle {
     }
 
     /// Parameter panel: these pins replace all earlier ones; rebuilds. A pin with a bad value
-    /// or name refuses the whole set, shows the reason in its row and builds nothing.
-    pub async fn set_params(&self, pins: BTreeMap<String, String>) -> Result<u64, SessionError> {
-        self.ask(|reply| Cmd::SetParams { pins, reply }).await?
+    /// refuses the whole set, shows the reason in its row and builds nothing. `live`: the user is
+    /// still dragging, so the build that runs goes on, and of the pins that wait for its end only
+    /// the newest are built. Returns the generation that has them.
+    #[cfg_attr(not(test), allow(dead_code))] // The tabs have their own ([`Tab::set_params`]).
+    pub async fn set_params(
+        &self,
+        pins: BTreeMap<String, String>,
+        live: bool,
+    ) -> Result<u64, SessionError> {
+        let by = None;
+        self.ask(move |reply| Cmd::SetParams {
+            by,
+            pins,
+            live,
+            edited: None,
+            reply,
+        })
+        .await?
+    }
+
+    /// The values the user tried that these builds were made with, instead of the source's. A
+    /// build without any is left out, and so is one whose files are gone.
+    pub async fn tried(&self, builds: Vec<u64>) -> BTreeMap<u64, Vec<ParamChange>> {
+        let tried = self.ask(|reply| Cmd::Tried { builds, reply }).await;
+        tried.unwrap_or_default()
     }
 
     /// Write the wrapper file for the current pins, exactly as `datum configure --headless`
@@ -438,9 +512,9 @@ impl SessionHandle {
         let _ = self.ask(|reply| Cmd::Shutdown { reply }).await;
     }
 
-    /// A browser tab connected.
-    pub(super) async fn attach(&self) -> Result<Tab, SessionError> {
-        self.ask(|reply| Cmd::Attach { reply }).await
+    /// A browser tab connected, which holds these chunks of scenes.
+    pub(super) async fn attach(&self, holds: Vec<ChunkId>) -> Result<Tab, SessionError> {
+        self.ask(|reply| Cmd::Attach { holds, reply }).await
     }
 
     /// The user pressed Send. A message sent before is returned as it is now.

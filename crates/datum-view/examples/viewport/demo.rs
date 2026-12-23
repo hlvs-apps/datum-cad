@@ -45,6 +45,16 @@ impl Place {
         std::array::from_fn(|k| self.x[k] * v[0] + self.y[k] * v[1] + self.z[k] * v[2])
     }
 
+    /// Where it is when everything there stands like `pose`.
+    pub fn moved(&self, pose: &Pose) -> Place {
+        Place {
+            at: pose.point(self.at),
+            x: pose.direction(self.x),
+            y: pose.direction(self.y),
+            z: pose.direction(self.z),
+        }
+    }
+
     fn point(&self, v: V3) -> V3 {
         let d = self.dir(v);
         std::array::from_fn(|k| self.at[k] + d[k])
@@ -594,6 +604,30 @@ fn hexagon(across: f64) -> Outline {
     Outline::polygon(&p)
 }
 
+/// A plate with a bore, a pin in it and a block beside the pin, each BUILT where the pose puts it:
+/// what a view must show and find when it is given the poses instead.
+pub fn stood(poses: [Pose; 3]) -> Scene {
+    let mut b = Builder::default();
+    let [plate, pin, block] =
+        ["plate", "pin", "block"].map(|name| b.node(None, NodeRole::Part, name, "cut"));
+    let bore = b.node(Some(plate), NodeRole::Feature, "bore", "bore_hole");
+    let square = |w: f64| Outline::polygon(&[[-w, -w], [w, -w], [w, w], [-w, w]]);
+    let place = |i: usize, x, y, z| Place::at(x, y, z).moved(&poses[i]);
+    let hole = Outline::circle([0.0, 0.0], 5.0);
+    let at = place(0, 0.0, 0.0, 0.0);
+    b.extrude(plate, at, &square(20.0), &[(bore, hole)], [0.0, 8.0]);
+    let round = Outline::circle([0.0, 0.0], 4.5);
+    b.extrude(pin, place(1, 0.0, 0.0, -2.0), &round, &[], [0.0, 24.0]);
+    b.extrude(
+        block,
+        place(2, 12.0, 6.0, 8.0),
+        &square(5.0),
+        &[],
+        [0.0, 9.0],
+    );
+    b.finish("stood.datum")
+}
+
 /// The demo machine.
 pub fn machine() -> Scene {
     let mut b = Builder::default();
@@ -726,6 +760,47 @@ pub fn machine() -> Scene {
         );
     }
     b.finish("shaft_stand.datum")
+}
+
+/// The scene as it comes from a server, which cuts it into its parts: each a body with a name.
+/// What belongs to a part must follow each other in every list.
+pub fn in_bodies(mut scene: Scene) -> Scene {
+    let part = |scene: &Scene, face: u32| scene.part_of(scene.faces[face as usize].node);
+    let m = &scene.mesh;
+    let mut bodies: Vec<Body> = Vec::new();
+    for f in 0..scene.faces.len() as u32 {
+        let node = part(&scene, f).expect("a face of a part");
+        match bodies.last_mut().filter(|b| b.node == node) {
+            Some(b) => b.faces.end = f + 1,
+            None => {
+                let end = |b: &Body| (b.edges.end, b.vertices.end, b.triangles.end, b.points.end);
+                let (e, v, t, p) = bodies.last().map_or((0, 0, 0, 0), end);
+                bodies.push(Body {
+                    node,
+                    faces: f..f + 1,
+                    edges: e..e,
+                    vertices: v..v,
+                    triangles: t..t,
+                    points: p..p,
+                    ..Body::default()
+                });
+            }
+        }
+        let b = bodies.last_mut().unwrap();
+        while b.triangles.end < m.triangles.len() as u32
+            && m.triangle_face[b.triangles.end as usize] == f
+        {
+            let last = m.triangles[b.triangles.end as usize].iter().max();
+            b.vertices.end = b.vertices.end.max(last.unwrap() + 1);
+            b.triangles.end += 1;
+        }
+        while (scene.edges.get(b.edges.end as usize)).is_some_and(|e| e.faces[0] < b.faces.end) {
+            b.points.end += scene.edges[b.edges.end as usize].count;
+            b.edges.end += 1;
+        }
+    }
+    scene.bodies = bodies;
+    decode_scene(&encode_scene(&scene).unwrap()).unwrap()
 }
 
 /// A row-by-row field of machines with at least this many triangles.

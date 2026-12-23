@@ -130,12 +130,26 @@ impl<'a> Orders<'a> {
         let (cell, &root) = (self.own.get(k)?, self.roots.get(k)?);
         let order = cell.get_or_init(|| {
             let d = Deliverable::new(self.design, root);
-            self.gate_order(root, &d.graph).cloned().unwrap_or_else(|| {
-                let check = datum_core::mechanism::check_view(&d.design);
-                crate::insertion_order_with(&check, &d.graph, &d.solved, &self.uncertified(k))
-            })
+            let gate = self.gate_order(root, &d.graph).cloned();
+            gate.unwrap_or_else(|| self.search(k, &d))
         });
         Some(order.clone())
+    }
+
+    /// The settled order of deliverable `index` for who has nothing of it yet: the gate's, else
+    /// searched here. `None`: there is no such deliverable.
+    #[cfg_attr(not(feature = "occt"), allow(dead_code))]
+    pub(crate) fn settled(&self, index: usize) -> Option<InsertionOrder> {
+        let root = *self.roots.get(index)?;
+        let d = Deliverable::new(self.design, root);
+        let gate = self.gate_order(root, &d.graph).cloned();
+        Some(gate.unwrap_or_else(|| self.order(index, || self.search(index, &d))))
+    }
+
+    /// The search of deliverable `index`, which is `d`, at its own pose.
+    fn search(&self, index: usize, d: &Deliverable<'_>) -> InsertionOrder {
+        let check = datum_core::mechanism::check_view(&d.design);
+        crate::insertion_order_with(&check, &d.graph, &d.solved, &self.uncertified(index))
     }
 
     /// The gate's deliverables and the settled orders it solved, by deliverable.

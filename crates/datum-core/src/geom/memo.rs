@@ -31,10 +31,12 @@
 //!    identity member transforms can reuse its boolean result after building and
 //!    recording its inputs. Any subtree containing such a fuse still runs its walker.
 //!    NOT `union` (it records [`super::Placements`]), NOT `cut_opt` (its `W0491` warning carries the instance's
-//!    span), NOT imports or anything measuring one (`import_geometry`,
-//!    `import_assembly`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`: the
-//!    asset is re-read and re-hashed every build), NOT `opaque`, and no kind added later
-//!    until someone opts it in here.
+//!    span), NOT `opaque`, and no kind added later until someone opts it in here.
+//!  - **No imported file below it.** An `import_geometry` / `import_assembly`, and so whatever
+//!    is built on one or measures one, has no `StructId`: the bytes of its file decide what it
+//!    is, and this memo outlives a lowering without asking for them. The persistent geometry
+//!    cache does serve such shapes. Its digests hold the file's content ([`super::asset`]), and
+//!    they also serve the second instance within one lowering.
 //!  - **Closed subtree.** Every non-axis node strictly below it is referenced exactly
 //!    ONCE in the whole design (by its parent inside the subtree). Then no kernel shape of
 //!    the subtree is shared with anything outside it, so handing a later instance a
@@ -64,9 +66,10 @@
 
 use std::collections::BTreeMap;
 
+use super::asset::AssetContents;
 use crate::ir::{
-    Design, FilletRadii, Path, PathId, PointPathUp, Profile, ProfileId, Quantity, SegmentShape,
-    Shape, ShapeId, ShapeKind, SubShapeKind, SubShapeRef,
+    AssetFormat, ChannelClearance, Design, FilletRadii, Path, PathId, PointPathUp, Profile,
+    ProfileId, Quantity, SegmentShape, Shape, ShapeId, ShapeKind, SubShapeKind, SubShapeRef,
 };
 use crate::units::Dimension;
 
@@ -423,7 +426,7 @@ fn node_key(
     if matches!(shape.kind, ShapeKind::Fuse) {
         k.push(Atom::Tag("fuse-result"));
     } else {
-        kind_atoms(design, shape, &child, &mut k)?;
+        kind_atoms(design, shape, &child, None, &mut k)?;
     }
     // The inputs, in order: a construction axis is a constant atom; every other input
     // must be keyed AND referenced only here (the closed-subtree rule).
@@ -443,11 +446,13 @@ fn node_key(
 }
 
 /// The kind and parameters of `shape` (no inputs), or `None` when its kind is never
-/// shared. `child` names a shape a sub-shape reference points at outside the inputs.
+/// shared. `child` names a shape a sub-shape reference points at outside the inputs; `assets`
+/// are the contents of the imported files (without them an import is never shared).
 fn kind_atoms(
     design: &Design,
     shape: &Shape,
     child: &dyn Fn(ShapeId) -> Option<Atom>,
+    assets: Option<&AssetContents>,
     k: &mut Vec<Atom>,
 ) -> Option<()> {
     match &shape.kind {
@@ -622,21 +627,98 @@ fn kind_atoms(
             k.push(Atom::Tag("circular_pattern"));
             quantities(k, &[count, radius]);
         }
+        ShapeKind::ImportedSolid { asset } => {
+            let format = design.imported_assets.get(asset.0)?.format;
+            let product = design.asset_products.get(asset).map(String::as_str);
+            let content = assets?.get(*asset)?;
+            import_atoms("import_geometry", format, product, &content.sha256, k);
+        }
+        ShapeKind::ImportedAssembly { asset } => {
+            let format = design.imported_assets.get(asset.0)?.format;
+            let content = assets?.get(*asset)?;
+            import_atoms("import_assembly", format, None, &content.sha256, k);
+        }
+        // What these measure is their second input, the imported part, whose digest stands
+        // beside the base's in the key.
+        ShapeKind::PocketToFit { mate, fit } => {
+            k.push(Atom::Tag("pocket_to_fit"));
+            k.push(Atom::Tag(mate.tag()));
+            k.push(Atom::Text(fit.as_str().to_string()));
+        }
+        ShapeKind::InsertionBevel {
+            mouth,
+            mate,
+            clearance,
+            lead_in,
+            fit,
+        } => {
+            k.push(Atom::Tag("insertion_bevel"));
+            sub_shape_atoms(shape, mouth, child, k)?;
+            k.push(Atom::Tag(mate.tag()));
+            quantities(k, &[clearance, lead_in]);
+            k.push(Atom::Text(fit.as_str().to_string()));
+        }
+        ShapeKind::InsertionChannel {
+            entry,
+            clearance,
+            mate,
+            depth,
+            through,
+        } => {
+            k.push(Atom::Tag("insertion_channel"));
+            sub_shape_atoms(shape, entry, child, k)?;
+            match clearance {
+                ChannelClearance::Length(gap) => {
+                    k.push(Atom::Tag("length"));
+                    quantities(k, &[gap]);
+                }
+                ChannelClearance::Fit(fit) => {
+                    k.push(Atom::Tag("fit"));
+                    k.push(Atom::Text(fit.as_str().to_string()));
+                }
+            }
+            k.push(Atom::Tag(mate.tag()));
+            quantities(k, &[depth]);
+            k.push(Atom::Int(u64::from(*through)));
+        }
         // NEVER shared (module docs): `axis` (a datum, no geometry — it enters a parent's
         // key as the constant atom `axis` instead), `union` / `fuse` (design-wide
         // connector placement + recorded placements), `cut_opt` (an instance-spanned
-        // warning), imports and the fit / channel features that read them (I/O + the
-        // per-build hash guard), `opaque` (an error) — and any kind added later.
+        // warning), `opaque` (an error) — and any kind added later.
         _ => return None,
     }
     Some(())
 }
 
+/// An import: the builtin, the file's format, the `#product` it selects and the SHA-256 of the
+/// file's bytes. (The unit of a STEP file is in its bytes, and an STL is read as millimetres.)
+fn import_atoms(
+    builtin: &'static str,
+    format: AssetFormat,
+    product: Option<&str>,
+    content: &[u8; 32],
+    k: &mut Vec<Atom>,
+) {
+    k.push(Atom::Tag(builtin));
+    k.push(Atom::Tag(match format {
+        AssetFormat::Step => "step",
+        AssetFormat::Stl => "stl",
+    }));
+    match product {
+        None => k.push(Atom::Tag("whole")),
+        Some(name) => {
+            k.push(Atom::Tag("product"));
+            k.push(Atom::Text(name.to_string()));
+        }
+    }
+    k.push(Atom::Digest(*content));
+}
+
 /// A content digest (SHA-256) of one shape's UNPLACED geometry subtree: the key of the
 /// persistent geometry cache ([`super::GeometryBackend::geom_cache_load`]). Unlike a
 /// [`StructId`] it is meaningful across processes: equal digests ⇔ equal canonical keys
-/// (kind, every parameter by its bit pattern, the profiles / paths inline, the inputs'
-/// digests in order).
+/// (kind, every parameter by its bit pattern, the profiles / paths inline, an imported file by
+/// the SHA-256 of its bytes, the inputs' digests in order).
 pub type GeomDigest = [u8; 32];
 
 /// The content digest of every shape the geometry cache may serve, indexed by shape
@@ -651,30 +733,65 @@ pub type GeomDigest = [u8; 32];
 /// is ever read).
 /// The content digest of every shape (see [`content_digests`]) with every `fuse` /
 /// `union` eligible: two shapes with the same digest are the same geometry built the same
-/// way (the export groups identical parts by it). `None` = not digestable.
+/// way (the export groups identical parts by it). `None` = not digestable: an import and what
+/// is built on one among them, since this reads no file.
 pub fn shape_digests(design: &Design) -> Vec<Option<GeomDigest>> {
-    content_digests(design, &|_| true)
+    content_digests(design, None, &|_| true)
 }
 
+/// `assets`: the contents of the design's imported files; without them nothing built on an
+/// import has a digest.
 pub(crate) fn content_digests(
     design: &Design,
+    assets: Option<&AssetContents>,
     compound_ok: &dyn Fn(&Shape) -> bool,
 ) -> Vec<Option<GeomDigest>> {
-    content_digests_in_domain(design, compound_ok, b"datum-geom-digest-v1")
+    content_digests_in_domain(design, assets, compound_ok, DIGEST_DOMAIN)
 }
 
 /// Keys for the result of a boolean after its operands have been built and placed.
 /// The caller checks the actual transforms of every fuse and union in the subtree.
-pub(crate) fn boolean_result_digests(design: &Design) -> Vec<Option<GeomDigest>> {
-    content_digests_in_domain(design, &|_| true, b"datum-geom-boolean-result-v1")
+pub(crate) fn boolean_result_digests(
+    design: &Design,
+    assets: Option<&AssetContents>,
+) -> Vec<Option<GeomDigest>> {
+    content_digests_in_domain(design, assets, &|_| true, b"datum-geom-boolean-result-v1")
+}
+
+/// The digest of `import_geometry x "file.step#product"` for a file whose bytes have the
+/// SHA-256 `content`: the backend that reads one product of a file keeps the others under the
+/// digests their own imports ask for.
+pub fn step_product_digest(product: &str, content: &[u8; 32]) -> GeomDigest {
+    let mut k = Vec::new();
+    import_atoms(
+        "import_geometry",
+        AssetFormat::Step,
+        Some(product),
+        content,
+        &mut k,
+    );
+    k.push(Atom::Int(0)); // it has no inputs
+    digest_of(DIGEST_DOMAIN, &k)
+}
+
+const DIGEST_DOMAIN: &[u8] = b"datum-geom-digest-v1";
+
+fn digest_of(domain: &[u8], atoms: &[Atom]) -> GeomDigest {
+    use sha2::{Digest as _, Sha256};
+    let mut h = Sha256::new();
+    h.update(domain);
+    for atom in atoms {
+        feed_atom(&mut h, atom);
+    }
+    h.finalize().into()
 }
 
 fn content_digests_in_domain(
     design: &Design,
+    assets: Option<&AssetContents>,
     compound_ok: &dyn Fn(&Shape) -> bool,
     domain: &[u8],
 ) -> Vec<Option<GeomDigest>> {
-    use sha2::{Digest as _, Sha256};
     let n = design.shapes.len();
     let mut out: Vec<Option<GeomDigest>> = vec![None; n];
     for (i, shape) in design.shapes.iter().enumerate() {
@@ -693,7 +810,7 @@ fn content_digests_in_domain(
             }));
         } else {
             let child = |id: ShapeId| out.get(id.0).copied().flatten().map(Atom::Digest);
-            if kind_atoms(design, shape, &child, &mut k).is_none() {
+            if kind_atoms(design, shape, &child, assets, &mut k).is_none() {
                 continue;
             }
         }
@@ -718,14 +835,7 @@ fn content_digests_in_domain(
         if !inputs_ok {
             continue;
         }
-        let mut h = Sha256::new();
-        h.update(domain);
-        for atom in &k {
-            feed_atom(&mut h, atom);
-        }
-        let mut d = [0u8; 32];
-        d.copy_from_slice(&h.finalize());
-        out[i] = Some(d);
+        out[i] = Some(digest_of(domain, &k));
     }
     out
 }

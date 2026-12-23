@@ -31,6 +31,18 @@ pub fn find_file(entry: &Path) -> Option<PathBuf> {
     crate::naming::find_up(entry, FILE)
 }
 
+/// A file that decides about the calibration, whether or not it was there and of any use: with
+/// another one the same design can have other threads.
+#[derive(Clone, Debug)]
+pub struct Sought {
+    /// Looked for under this name on the way up from the design ([`crate::naming::find_up`]).
+    pub name: &'static str,
+    /// Canonical; `None`: not on the whole way.
+    pub path: Option<PathBuf>,
+    /// What was read; `None` when it is not there or no text.
+    pub text: Option<String>,
+}
+
 /// What [`load`] found.
 #[derive(Clone, Debug, Default)]
 pub struct Loaded {
@@ -46,6 +58,8 @@ pub struct Loaded {
     pub files: Vec<SourceFile>,
     /// `--printer` names no printer (or there is no file): the message, for a usage error.
     pub flag_error: Option<String>,
+    /// The project file and [`FILE`].
+    pub sought: Vec<Sought>,
 }
 
 impl Loaded {
@@ -71,23 +85,35 @@ pub fn load(entry: &Path, flag: Option<&str>) -> Loaded {
     let file = find_file(entry);
     // The project's default printer (a broken project file is reported by the compile).
     let mut project: Option<(String, Span, PathBuf)> = None;
-    if let Some(p) = crate::naming::find_project(entry) {
-        if let Ok(text) = std::fs::read_to_string(&p) {
-            let (spec, _) = crate::naming::parse_project(&text, 0);
-            if let Some((id, _)) = spec.and_then(|s| s.printer_default) {
-                // Placed in the combined source only when it is used, so its carets land.
-                let shown = crate::naming::display_path(&p);
-                let base = append(&mut out, &shown, &text);
-                let (spec, _) = crate::naming::parse_project(&text, base);
-                let span = spec
-                    .and_then(|s| s.printer_default)
-                    .map(|(_, s)| s)
-                    .unwrap_or(Span::new(base, base));
-                project = Some((id, span, shown));
-            }
+    let project_file = crate::naming::find_project(entry);
+    let read = |p: &PathBuf| std::fs::read_to_string(p).ok();
+    let project_text = project_file.as_ref().and_then(read);
+    if let (Some(p), Some(text)) = (&project_file, &project_text) {
+        let (spec, _) = crate::naming::parse_project(text, 0);
+        if let Some((id, _)) = spec.and_then(|s| s.printer_default) {
+            // Placed in the combined source only when it is used, so its carets land.
+            let shown = crate::naming::display_path(p);
+            let base = append(&mut out, &shown, text);
+            let (spec, _) = crate::naming::parse_project(text, base);
+            let span = spec
+                .and_then(|s| s.printer_default)
+                .map(|(_, s)| s)
+                .unwrap_or(Span::new(base, base));
+            project = Some((id, span, shown));
         }
     }
-    let Some(path) = file else {
+    out.sought.push(Sought {
+        name: crate::naming::PROJECT_FILE,
+        path: project_file,
+        text: project_text,
+    });
+    let text = file.as_ref().map(std::fs::read_to_string);
+    out.sought.push(Sought {
+        name: FILE,
+        path: file.clone(),
+        text: text.as_ref().and_then(|t| t.as_ref().ok().cloned()),
+    });
+    let Some((path, text)) = file.zip(text) else {
         if let Some(id) = flag {
             out.flag_error = Some(format!(
                 "--printer `{id}`: no printer calibration `{FILE}` found walking up from `{}` \
@@ -115,7 +141,7 @@ pub fn load(entry: &Path, flag: Option<&str>) -> Loaded {
     };
     let shown = crate::naming::display_path(&path);
     let label = shown.display().to_string();
-    let text = match std::fs::read_to_string(&path) {
+    let text = match text {
         Ok(t) => t,
         Err(e) => {
             let base = append(&mut out, &shown, "");

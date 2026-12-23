@@ -70,9 +70,7 @@ impl Section {
         // Just below the plane; see the module text.
         let level = cut.offset - cut.eps;
         let mut crossing = Vec::new();
-        model
-            .triangle_bvh
-            .crossing(cut.normal, level, |t| crossing.push(t));
+        model.crossing(cut.normal, level, |t| crossing.push(t));
         // By triangle, so the result does not depend on the search tree.
         crossing.sort_unstable();
         let mut by_body: BTreeMap<u32, Vec<CutLine>> = BTreeMap::new();
@@ -94,7 +92,7 @@ impl Section {
         }
 
         let mut flush = Vec::new();
-        model.triangle_bvh.crossing(cut.normal, cut.offset, |t| {
+        model.crossing(cut.normal, cut.offset, |t| {
             let corners = model.corners(t);
             let lies = corners.iter().all(|p| cut.height(*p).abs() <= cut.eps);
             if lies && shown.faces[model.triangle_face[t as usize] as usize] {
