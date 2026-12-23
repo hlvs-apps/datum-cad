@@ -3,6 +3,7 @@
 use super::{Checker, Scope};
 use crate::ast::{Arg, BinOp, Expr};
 use crate::span::Span;
+use crate::text::call::{align_word, is_word, TextCall};
 use crate::types::Type;
 use crate::units::Dimension;
 
@@ -24,7 +25,79 @@ fn unit_literal(t: &Type) -> Option<&'static str> {
     }
 }
 
+/// The option of `text_profile` a value of type `t` can be for.
+fn option_for(t: &Type) -> Option<&'static str> {
+    match t {
+        Type::Scalar(Dimension::Length) => Some("stroke"),
+        _ => None,
+    }
+}
+
 impl Checker {
+    /// `text_profile(content, height, …options) -> Profile` and
+    /// `text_width(content, height, …options) -> Length`.
+    pub(super) fn check_text_call(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> Type {
+        let ret = match name {
+            "text_width" => Type::length(),
+            _ => Type::Profile,
+        };
+        // A bare word has no type, neither behind `align:` nor where that is missing.
+        let known = |scope: &Scope, a: &Arg| match &a.value {
+            Expr::Ident { name, .. } => scope.lookup(name).is_some(),
+            _ => true,
+        };
+        let types: Vec<(Span, Type)> = args
+            .iter()
+            .map(|a| {
+                let word = is_word(name, a)
+                    || (a.name.is_none() && align_word(&a.value).is_some() && !known(scope, a));
+                let t = if word {
+                    Type::Error
+                } else {
+                    self.infer_expr(&a.value, scope)
+                };
+                (a.value.span(), t)
+            })
+            .collect();
+        let type_of = |e: &Expr| {
+            let found = types.iter().find(|(at, _)| *at == e.span());
+            found.map_or(Type::Error, |(_, t)| t.clone())
+        };
+        let call = match TextCall::read(name, args, span, &|e| option_for(&type_of(e))) {
+            Ok(call) => call,
+            Err(d) => {
+                self.diagnostics.push(d);
+                return ret;
+            }
+        };
+        let wanted = [
+            ("argument 1", Some(call.content), Type::Text),
+            ("argument 2", Some(call.height), Type::length()),
+            ("`stroke:`", call.stroke, Type::length()),
+        ];
+        for (what, value, want) in wanted {
+            let Some(value) = value else { continue };
+            let found = type_of(value);
+            if !found.assignable_to(&want) {
+                self.error(
+                    format!(
+                        "{what} of `{name}` expects `{}`, found `{}`",
+                        want.display(),
+                        found.display()
+                    ),
+                    value.span(),
+                );
+            }
+        }
+        ret
+    }
+
     /// The arguments of `label(a, b, …)`, already inferred as `types`: a Text, a number, a Length or
     /// an Angle each, or a spread list of them (`E0110`).
     pub(super) fn check_label_args(&mut self, args: &[Arg], types: &[Type], scope: &mut Scope) {
