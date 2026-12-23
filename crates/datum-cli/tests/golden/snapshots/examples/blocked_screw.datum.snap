@@ -56,6 +56,9 @@ args of `blocked_screw`: Ok(
                 declared_at: Some(
                     2375..2399,
                 ),
+                set_at: Some(
+                    2393..2399,
+                ),
             },
             ArgRow {
                 name: "plate_height",
@@ -72,6 +75,9 @@ args of `blocked_screw`: Ok(
                 group: None,
                 declared_at: Some(
                     2401..2429,
+                ),
+                set_at: Some(
+                    2424..2429,
                 ),
             },
         ],

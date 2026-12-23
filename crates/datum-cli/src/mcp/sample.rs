@@ -116,6 +116,7 @@ pub fn scene() -> Scene {
             edge_ends: vec![[[23.0, 0.0, 8.0]; 2]],
             ..Mesh::default()
         },
+        ..Scene::default()
     }
 }
 

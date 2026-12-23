@@ -1,6 +1,7 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/shim.cpp`, `src/measure.cpp`, `src/rays.cpp`, `src/viewer_*.cpp`) together with the cxx bridges
+//! Compiles the C++ shim (`src/shim.cpp`, `src/boolean.cpp`, `src/measure.cpp`, `src/rays.cpp`,
+//! `src/viewer_*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
@@ -164,6 +165,8 @@ fn fem_source_hash(manifest: &str) -> String {
     for name in [
         "src/shim.cpp",
         "src/shim.h",
+        "src/boolean.cpp",
+        "src/boolean.h",
         "src/measure.cpp",
         "src/measure.h",
         "src/rays.cpp",
@@ -195,6 +198,8 @@ fn fem_source_hash(manifest: &str) -> String {
 /// embedded by `src/geom_cache.rs` (whose test checks every `src/` file is covered).
 const SHIM_SOURCES: &[&str] = &[
     "build.rs",
+    "src/boolean.cpp",
+    "src/boolean.h",
     "src/fem.rs",
     "src/lib.rs",
     "src/measure.cpp",
@@ -208,6 +213,7 @@ const SHIM_SOURCES: &[&str] = &[
     "src/viewer.h",
     "src/viewer.rs",
     "src/viewer_closest.cpp",
+    "src/viewer_faces.cpp",
     "src/viewer_mesh.cpp",
     "src/viewer_point.cpp",
     "src/viewer_render.cpp",
@@ -242,10 +248,12 @@ fn main() {
 
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
+        .file("src/boolean.cpp")
         .file("src/measure.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
         .file("src/viewer_closest.cpp")
+        .file("src/viewer_faces.cpp")
         .file("src/viewer_mesh.cpp")
         .file("src/viewer_point.cpp")
         .file("src/viewer_render.cpp")

@@ -4,7 +4,7 @@
 use datum_view_proto::{Mounting, NoOrder, QueryError, Scene, Standing, Units};
 use egui::{Align, Align2, Layout, Pos2, Rect, RichText, ScrollArea, Ui};
 
-use super::{grouped, Act, Stage, Tool};
+use super::{grouped, Act, Stage, Tool, Waits};
 use crate::app::icons::{self, Icon};
 use crate::app::overlay::{self, card};
 use crate::app::theme::{self, small_button, tokens};
@@ -23,6 +23,8 @@ const STEPS: f32 = 8.0;
 pub struct Around<'a> {
     pub scene: &'a Scene,
     pub online: bool,
+    /// Why nobody is asked for the mounting order yet.
+    pub waits: Option<Waits>,
     /// Without an agent: `datum configure` has a fixed time limit.
     pub alone: bool,
     /// The app's clock.
@@ -107,7 +109,11 @@ fn standing(ui: &mut Ui, stage: &Stage, around: &Around, out: &mut Vec<Action>) 
         return;
     }
     let Some(known) = stage.search.known() else {
-        let text = format!("Not checked yet. {}", working(ui, stage, around));
+        let so_far = match stage.search.is_earlier() {
+            true => "As before the change, not checked for it yet.",
+            false => "Not checked yet.",
+        };
+        let text = format!("{so_far} {}", working(ui, stage, around));
         ui.add(egui::Label::new(RichText::new(text).color(t.weak)).wrap());
         return;
     };
@@ -141,11 +147,18 @@ fn standing(ui: &mut Ui, stage: &Stage, around: &Around, out: &mut Vec<Action>) 
     }
 }
 
-/// What the search for the order is doing.
+/// What the search for the order is doing, or waits for.
 fn working(ui: &Ui, stage: &Stage, around: &Around) -> String {
-    match stage.search.since() {
-        _ if !around.online => "The mounting order follows when the connection is back.".into(),
-        since => {
+    match (stage.search.since(), around.waits) {
+        (None, Some(waits)) => {
+            let when = match waits {
+                Waits::Connection => "the connection is back",
+                Waits::Build => "the build is done",
+                Waits::Values => "the values are settled",
+            };
+            format!("The mounting order follows when {when}.")
+        }
+        (since, _) => {
             ui.ctx().request_repaint_after_secs(1.0);
             let time = words::so_far(since.map_or(0.0, |s| around.now - s));
             format!("Working out the mounting order… {time}")

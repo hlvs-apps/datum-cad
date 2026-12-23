@@ -138,9 +138,13 @@ impl Explosion {
         let mut homes: BTreeMap<u32, Pose> = BTreeMap::new();
         for a in &scene.assemblies {
             let proven = mountings.and_then(|m| m.proven(a.node));
-            let these = proven.map_or(&a.ways, |m| &m.ways);
-            bases.extend(these.first().map(|_| ways.len()));
-            ways.extend(these);
+            let known = proven.map_or(&[][..], |m| &m.ways);
+            let there: BTreeSet<u32> = known.iter().map(|w| w.node).collect();
+            // Of an earlier build it may know some of them only.
+            let rest = a.ways.iter().filter(|w| !there.contains(&w.node));
+            let first = ways.len();
+            ways.extend(known.iter().chain(rest));
+            bases.extend((ways.len() > first).then_some(first));
             if let Some(m) = proven {
                 homes.extend(m.homes.iter().map(|h| (h.node, h.pose)));
                 group_ways.extend(m.group_ways.iter().map(|w| (w.node, *w)));

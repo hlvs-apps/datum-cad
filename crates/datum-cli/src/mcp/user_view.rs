@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::names::{face_id, node_id};
 use super::text;
-use super::tools::{share, Picture, Reply};
+use super::tools::{share, tried_json, Picture, Reply, Tried};
 use crate::display::user_view::{
     displaced, draw, moments, pick_color, Drawn, Entry, Moment, NoPicture, Owner, Seen, Why,
 };
@@ -47,13 +47,15 @@ pub fn which(record: &MessageRecord, first: Option<usize>) -> Result<Range<usize
 }
 
 /// The answer about message `record`, with the pictures `which`. `scenes`: the builds it is
-/// about, as far as they are still there. `now`: the build on screen.
+/// about, as far as they are still there. `now`: the build on screen. `tried`: the values the user
+/// tried in the builds that are drawn.
 pub fn reply(
     record: &MessageRecord,
     scenes: &BTreeMap<u64, Arc<Scene>>,
     others: bool,
     which: Range<usize>,
     now: Option<u64>,
+    tried: &Tried,
 ) -> Result<Reply, String> {
     let m = &record.message;
     let moments = moments(m);
@@ -65,7 +67,17 @@ pub fn reply(
         let why: Vec<NoPicture> = drawn.into_iter().filter_map(Result::err).collect();
         return Err(none_at_all(record, &why));
     }
-    let mut head = format!("Message {}: \"{}\".", record.id, m.text.trim());
+    let drawn_builds: BTreeSet<u64> = drawn.iter().flatten().map(|s| s.scene.generation).collect();
+    let mut head = String::new();
+    for build in &drawn_builds {
+        if let Some(said) = tried.get(build).and_then(|v| text::tried(*build, v)) {
+            head.push_str(&format!("{said}\n"));
+        }
+    }
+    head.push_str(&match m.text.trim() {
+        "" => format!("Message {}: values from the parameter panel.", record.id),
+        text => format!("Message {}: \"{text}\".", record.id),
+    });
     head.push_str(&match m.picks.len() {
         0 => format!(
             " Nothing was selected, so {} is the user's view when they sent it, with everything \
@@ -140,6 +152,7 @@ pub fn reply(
         "others": others,
         "pictures_in_all": count,
         "pictures": data,
+        "tried": tried_json(tried, drawn_builds),
     });
     let mut reply = Reply::ok(head, data);
     reply.pictures = pictures;

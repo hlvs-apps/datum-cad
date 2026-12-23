@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use datum_view::viewport::plane::Plane;
-use datum_view::viewport::{node_colors, Dimension, Grid, Look, Marked, Viewport};
+use datum_view::viewport::{node_colors, Dimension, EarlyBodies, Grid, Look, Marked, Viewport};
 use datum_view_proto::{
     Arrangement, Camera, ColorBy, Moved, NamedView, NodeRole, Pose, Scene, SectionPlane,
 };
@@ -597,6 +597,67 @@ fn the_grid_fades_towards_the_horizon_and_edge_on() {
     assert!(far < 100.0, "{far}");
 }
 
+/// How many pixels differ by more than rounding.
+fn unlike(a: &Picture, b: &Picture) -> usize {
+    let pixels = a.rgba.chunks(4).zip(b.rgba.chunks(4));
+    let far = |(p, q): (&[u8], &[u8])| p.iter().zip(q).any(|(x, y)| x.abs_diff(*y) > 8);
+    pixels.map(far).filter(|far| *far).count()
+}
+
+/// A body of the build that runs looks as it will when that is done, also where it is cut, and
+/// the old one is gone. Without it the picture is the old one again, to the last pixel.
+// Value: protects=what is shown early is what will be there; fails_when=the old body shines
+// through, the new one has another colour, no cap or no edges, or the old picture does not return.
+#[test]
+fn an_early_body_looks_as_in_its_scene_and_leaves_without_a_trace() {
+    let machine = |height: f64| {
+        let mut b = demo::Builder::default();
+        b.block("ground", [-40.0, -30.0, -4.0], [40.0, 30.0, 0.0]);
+        b.block("left", [-30.0, -15.0, 0.0], [-5.0, 15.0, height]);
+        b.block("right", [5.0, -15.0, 0.0], [30.0, 15.0, 20.0]);
+        demo::in_bodies(b.finish("parts.datum"))
+    };
+    let (old, new) = (machine(20.0), machine(9.0));
+    let mut early = demo::Builder::default();
+    early.block("left", [-30.0, -15.0, 0.0], [-5.0, 15.0, 9.0]);
+    let early = EarlyBodies {
+        scene: Arc::new(demo::in_bodies(early.finish(""))),
+        instead_of: vec![Some(1)],
+    };
+    for look in [Look::default(), cut([0.0, -1.0, 0.0], 1.0)] {
+        let mut s = Stage::new(old.clone(), NamedView::Iso, false);
+        let before = s.shoot(&look);
+        s.view.set_early(Some(early.clone()));
+        let camera = s.view.camera();
+        let meanwhile = s.shoot(&look);
+        assert_eq!(s.view.camera(), camera);
+        s.view.set_early(None);
+        assert_eq!(unlike(&s.shoot(&look), &before), 0);
+        s.view.set_early(Some(early.clone()));
+        s.view.set_scene(Arc::new(new.clone()));
+        let done = s.shoot(&look);
+        assert!(
+            unlike(&before, &done) > 1000,
+            "the old body looks like the new one"
+        );
+        // Where edges of two bodies meet, the order they are drawn in may show.
+        assert!(
+            unlike(&meanwhile, &done) < 40,
+            "{}",
+            unlike(&meanwhile, &done)
+        );
+
+        // Hidden is hidden, whichever build it is of.
+        let hidden = Look {
+            hidden: BTreeSet::from([1]),
+            ..look.clone()
+        };
+        let without = s.shoot(&hidden);
+        s.view.set_early(Some(early.clone()));
+        assert_eq!(unlike(&s.shoot(&hidden), &without), 0);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Bodies that are not in their places
 // ---------------------------------------------------------------------------
@@ -674,14 +735,6 @@ fn what_stays_is_drawn_the_same_beside_what_is_moved() {
     s.view
         .set_arrangement(&moved(&[(inside, Pose::shifted([1.0, 0.0, 0.0]))]));
     assert!(s.shoot(&look).rgba == before.rgba);
-}
-
-/// How many pixels differ by more than rounding.
-fn unlike(a: &Picture, b: &Picture) -> usize {
-    let pixels = a.rgba.chunks(4).zip(b.rgba.chunks(4));
-    pixels
-        .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 24))
-        .count()
 }
 
 /// Faces, edges, silhouettes, selections and marks: all as if the parts had been built there.

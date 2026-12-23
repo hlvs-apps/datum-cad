@@ -64,6 +64,9 @@ args of `spring_fixture`: Ok(
                 declared_at: Some(
                     645..667,
                 ),
+                set_at: Some(
+                    662..667,
+                ),
             },
             ArgRow {
                 name: "roof_b",
@@ -80,6 +83,9 @@ args of `spring_fixture`: Ok(
                 group: None,
                 declared_at: Some(
                     669..692,
+                ),
+                set_at: Some(
+                    686..692,
                 ),
             },
         ],

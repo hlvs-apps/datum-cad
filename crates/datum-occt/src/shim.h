@@ -21,6 +21,7 @@
 
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <gp_Trsf.hxx>
 
 namespace datum_occt {
 
@@ -123,6 +124,15 @@ struct PairAnswerRaw;
 // A checked boolean's result (`shim.cpp`).
 struct CheckedBoolean;
 
+// The shares of a shape's faces in its volume, in the order of its face map (`FaceIndex`), and the
+// volume they give together. A share is computed from its face alone, so a boolean's result has
+// those of the faces it took over from its operands.
+struct ShapeShares {
+  std::vector<FaceShare> faces;
+  Integral volume;
+  bool upright = false;  // each solid of the shape has a positive one, beyond doubt
+};
+
 struct OcctCtx {
   // The shape arena. A handle is `(generation << 32) | slot`: `slot` indexes `shapes`,
   // and `generation` must equal `gens[slot]` (see `push` / `at` / `arena_truncate`).
@@ -135,12 +145,25 @@ struct OcctCtx {
   // caller asks for both again.
   mutable std::vector<Integral> volumes;
   mutable std::mutex volumes_lock;
-  // Per-slot handle of the shape this one is a rigid copy of: their volumes are the same but
-  // for rounding, which is all a bound needs (`bound_volume`).
-  std::vector<std::size_t> moved_from;
-  std::size_t push_moved(const TopoDS_Shape& s, std::size_t from, FaceHist hist = FaceHist());
+  // Per-slot shares of the faces in that volume (null: not needed yet), behind the same lock.
+  mutable std::vector<std::shared_ptr<const ShapeShares>> shares;
+  // Per-slot handle of the shape this one is a rigid copy of, and the move that took it here:
+  // their volumes are the same but for rounding, which is all a bound needs (`bound_volume`,
+  // `shares_of`).
+  struct MovedFrom {
+    std::size_t shape;
+    gp_Trsf by;
+  };
+  std::vector<MovedFrom> moved_from;
+  std::size_t push_moved(const TopoDS_Shape& s, std::size_t from, const gp_Trsf& by,
+                         FaceHist hist = FaceHist());
+  // Whether the shape that slot `slot` was moved from is still there.
+  bool origin_lives(std::size_t slot) const;
   Integral bound_volume(std::size_t h) const;
   Integral measured_volume(std::size_t h) const;
+  // The shares of `h`, computed if need be, or as they are known (null when they are not).
+  std::shared_ptr<const ShapeShares> shares_of(std::size_t h) const;
+  std::shared_ptr<const ShapeShares> known_shares(std::size_t h) const;
   // Per-slot face history, released with the slot.
   std::vector<FaceHist> hists;
   // Advances once per (non-empty) `arena_truncate`; new slots are stamped with it.
@@ -185,8 +208,13 @@ struct OcctCtx {
   std::size_t memo_keep(std::size_t h);
   std::size_t memo_instance(std::size_t slot);
   // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
-  rust::Vec<std::uint8_t> brep_bytes(std::size_t h);
-  std::size_t brep_load(rust::Slice<const std::uint8_t> bytes);
+  rust::Vec<std::uint8_t> brep_bytes(std::size_t h) const;
+  // With `check`, only a shape that writes these very bytes again (else it throws): what
+  // `brep_bytes` makes sure of before it returns any, and `brep_write` leaves to the reader.
+  std::size_t brep_load(rust::Slice<const std::uint8_t> bytes, bool check);
+  rust::Vec<std::uint8_t> brep_write(std::size_t h) const;
+  // Whether shape `h` holds triangles or polygons, which `brep_bytes` leaves out.
+  bool has_mesh(std::size_t h) const;
   // Parallel lowering: MOVE every shape created since the mark (len, epoch) out of the
   // arena into a bundle, in arena order, and write their handles to `handles`; the arena
   // is then truncated to the mark (every one of those handles is stale here afterwards).
@@ -245,6 +273,10 @@ struct OcctCtx {
   std::size_t mirror(std::size_t h, double nx, double ny, double nz);
   std::size_t fuse(std::size_t a, std::size_t b);
   std::size_t fuse_many(rust::Slice<const std::size_t> parts);
+  // The same booleans for the lowering (`op`: 0 cut, 1 intersect, 2 fuse; the first part against
+  // the rest), the same shape and the same errors. The volume of the result is only bounded
+  // (`volume_bounds`) where that is enough to check it, and measured when `volume` asks.
+  std::size_t construct(std::uint8_t op, rust::Slice<const std::size_t> parts);
 
   // Placement.
   std::size_t translate(std::size_t h, double dx, double dy, double dz);
@@ -621,7 +653,8 @@ struct OcctCtx {
   // throws "E0466: …" rather than an arbitrary order. A missing/malformed file throws
   // (-> a Rust Err), never a crash. Returns the member handles (a `rust::Vec`, which a
   // member method may return); the content hash is computed Rust-side.
-  rust::Vec<std::size_t> import_assembly(rust::Str path);
+  // (`path` and `bytes` as in `import_step`.)
+  rust::Vec<std::size_t> import_assembly(rust::Str path, rust::Slice<const std::uint8_t> bytes);
 
   // `datum inspect` (measurements only, nothing is built).
   // Every solid of a STEP file at its place in the file, pushed in file order (free shapes,
@@ -738,6 +771,9 @@ struct OcctCtx {
   // Volume of a single solid (M5 mass objective). Finite and non-negative. `const`
   // (measurement batches): reads the arena and the shape only.
   double volume(std::size_t h) const;
+  // Bounds of what `volume` of `h` returns, [low, high], when they are known without measuring it
+  // (of a boolean's operands and its result); empty otherwise.
+  rust::Vec<double> volume_bounds(std::size_t h) const;
   // Whether shape `h` has an open surface outside its solids, whose `volume` is none.
   bool open_surface(std::size_t h) const;
   // TESTS: how far (mm^3) `volume` may be off (infinite: not known).
@@ -761,10 +797,13 @@ struct OcctCtx {
   // measurement (returns f64): a failure throws (-> a Rust Err), like `volume`.
   double bounding_extent(std::size_t h, double dx, double dy, double dz);
 
-  // (Import — `import_step` / `import_stl` — is declared as a FREE function in the
-  // cxx bridge, not a member here, because it returns the shared `ImportResult`
-  // struct which is only defined AFTER this header is included in the generated
-  // bridge. See `import_step`/`import_stl` in lib.rs + shim.cpp.)
+  // Every shape of a STEP file (Pillar 5), read from its `bytes` (`path` only names it).
+  // Gates on STEPControl_Reader's done-flag + a non-null OneShape: a malformed file, or one
+  // without a shape, throws (-> a Rust Err), never a crash or a half/null shape.
+  std::size_t import_step(rust::Str path, rust::Slice<const std::uint8_t> bytes);
+  // (`import_step_product` / `import_stl` are FREE functions in the cxx bridge, not members
+  // here, because they return the shared `ImportResult` struct, which is only defined AFTER
+  // this header is included in the generated bridge.)
 
   // Export.
   void write_step(std::size_t h, rust::Str path);
@@ -864,6 +903,8 @@ void set_gap_reference(bool on);
 // TESTS: how many queries the gap engine has measured on this thread (0 where OCCT's version
 // has no engine).
 std::uint64_t gap_engine_queries();
+// TESTS: how many times the check of a boolean on this thread asked the kernel's point classifier.
+std::uint64_t boolean_witnesses();
 // TESTS: `true` measures this thread's commons without operand facts (`SolidFacts`): every
 // boolean checks its solids for inversion itself, every operand volume is measured anew (the
 // same values, bit for bit).
@@ -873,6 +914,9 @@ void set_common_reference(bool on);
 void set_imprint_crossings(bool on);
 void check_boolean_volume(std::uint8_t kind, rust::Slice<const double> values,
                           rust::Slice<const double> errors);
+// TESTS: whether `construct` passes a result by bounds of the volumes given like that.
+bool boolean_volume_allowed(std::uint8_t kind, rust::Slice<const double> values,
+                            rust::Slice<const double> errors);
 // TESTS: how many booleans on this thread left their inverted-solid check to the facts.
 std::uint64_t common_checks_skipped();
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.
@@ -891,11 +935,9 @@ void set_x_authorization(rust::Slice<const std::uint8_t> cookie);
 // Import readers (Pillar 5) — FREE functions (see the note in `OcctCtx`). Read a
 // foreign B-rep from `path` into `ctx`'s arena, returning {handle, content_hash}:
 // the imported solid's arena index + a deterministic FNV-1a hash of the file BYTES.
-// `import_step` gates on STEPControl_Reader's done-flag + a non-null OneShape;
 // `import_stl` reads the mesh into a TopoDS_Shape via StlAPI_Reader. A missing/
 // malformed file, or a reader yielding no solid, throws (-> a Rust Err), never a
 // crash or half/null shape.
-ImportResult import_step(OcctCtx& ctx, rust::Str path);
 // One product / sub-assembly of a STEP file, by name (`import_geometry x "f.stp#name";`).
 ImportResult import_step_product(OcctCtx& ctx, rust::Str path, rust::Str product,
                                  rust::Slice<const std::uint8_t> snapshot, bool& reusable);

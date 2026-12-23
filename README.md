@@ -89,6 +89,13 @@ builds again, and the page shows the result. You can also hide parts, cut the mo
 measure exactly, from any point to any other, pull an assembly apart and watch how it is put
 together. The viewer never changes source itself.
 
+**Parameters**, next to **Parts**, lists the numbers of the design: those of its contexts, and what
+its parts are called with. Drag one or type another value, and the model follows: already while you
+drag if the faster of the last two builds took no longer than 2 seconds, otherwise when you let go or
+hold still. Below each number stands where the source sets it. The values are only on the screen, and
+the bar says "values not in the source". **Send to agent** hands those you changed to the agent, which
+writes them there.
+
 | To | Mouse | Touchpad |
 | --- | --- | --- |
 | turn the model freely, as in Rhino: about the axes of the screen, around the middle of the picture. It can be tilted and turned upside down | drag with the right button | two fingers pressed and dragged |
@@ -200,7 +207,7 @@ codex mcp add datum -- "$PWD/target/release/datum" mcp      # Codex
 
 The tools, how your messages reach the agent and what to do when something is wrong:
 [AGENTS.md → Viewer](AGENTS.md#viewer). Without an agent, `datum configure` opens the same
-viewer with a panel to try the arguments of one part.
+viewer to try the arguments of one part, and Save writes them into a file.
 
 ### The CLI (`datum`)
 

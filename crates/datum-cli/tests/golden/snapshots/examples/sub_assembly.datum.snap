@@ -56,6 +56,9 @@ args of `product`: Ok(
                 declared_at: Some(
                     3056..3080,
                 ),
+                set_at: Some(
+                    3074..3080,
+                ),
             },
         ],
         structs: [],

@@ -48,11 +48,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::ast::walk::exclusive;
 use crate::ast::{
     Arg, Block, ContextDecl, Expr, FnDecl, FnParam, ForIter, Item, Program, Stmt, TypeExpr,
 };
 use crate::diag::{Diagnostic, Label};
 use crate::span::{Span, Spanned};
+
+/// The code of the note at every call that enters a module with a context.
+pub(crate) const ENTRY_NOTE: &str = "N0002";
 
 /// The separator the module loader mangles imported names with (`prefix·name`).
 const SEP: char = '\u{00B7}';
@@ -535,7 +539,7 @@ pub fn lower_with_entries(program: &mut Program, entries: &BTreeSet<String>) -> 
                         ),
                         call.span,
                     )
-                    .with_code("N0002")
+                    .with_code(ENTRY_NOTE)
                     .with_label(Label::new(decl.name.span, "the context")),
                 );
             }
@@ -613,10 +617,15 @@ pub fn lower_with_entries(program: &mut Program, entries: &BTreeSet<String>) -> 
                     f.params = lead;
                 }
                 if !passes.is_empty() {
-                    let mut pass = |callee: &str, args: &mut Vec<Arg>, span: Span| {
-                        let Some(ks) = uses_by_name.get(callee) else {
-                            return;
+                    let mut pass = |e: &mut Expr| {
+                        let Expr::Call { callee, args, span } = e else {
+                            return true;
                         };
+                        let ks = match callee.as_ref() {
+                            Expr::Ident { name, .. } => uses_by_name.get(name),
+                            _ => None,
+                        };
+                        let (ks, span) = (ks.map_or(&[][..], Vec::as_slice), *span);
                         for k in ks {
                             if !passes.contains(k)
                                 || args
@@ -634,13 +643,12 @@ pub fn lower_with_entries(program: &mut Program, entries: &BTreeSet<String>) -> 
                                 span,
                             });
                         }
+                        true
                     };
-                    for p in &mut f.params {
-                        if let Some(d) = &mut p.default {
-                            rewrite_calls_expr(d, &mut pass);
-                        }
+                    for d in f.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+                        exclusive::expr(d, &mut pass);
                     }
-                    rewrite_calls_block(&mut f.body, &mut pass);
+                    exclusive::block(&mut f.body, &mut pass);
                 }
                 out.push(Item::Fn(f));
             }
@@ -657,6 +665,24 @@ pub fn lower_with_entries(program: &mut Program, entries: &BTreeSet<String>) -> 
     // placed after its declaration.)
     *program = out;
     report
+}
+
+/// Take back what [`lower`] put into the program, which is then the one that was written.
+pub(crate) fn raise(program: &mut Program) {
+    program
+        .retain(|item| !matches!(item, Item::Fn(f) if default_fn_context(&f.name.node).is_some()));
+    for item in program {
+        if let Item::Fn(f) = item {
+            f.params.retain(|p| !p.context);
+        }
+        exclusive::item(item, &mut |e| {
+            // The arguments put in are named and carry the span of the whole call.
+            if let Expr::Call { args, span, .. } = e {
+                args.retain(|a| a.name.is_none() || a.span != *span);
+            }
+            true
+        });
+    }
 }
 
 /// Merge `fields` into `uses[k]`; whether anything changed.
@@ -890,99 +916,6 @@ fn scan_expr(
     }
 }
 
-// ---- rewriting the calls ------------------------------------------------------------
-
-fn rewrite_calls_block(b: &mut Block, f: &mut impl FnMut(&str, &mut Vec<Arg>, Span)) {
-    for s in &mut b.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::Return { value, .. }
-            | Stmt::Emit { value, .. } => rewrite_calls_expr(value, f),
-            Stmt::Process { settings, .. } => {
-                for fi in settings {
-                    rewrite_calls_expr(&mut fi.value, f);
-                }
-            }
-            Stmt::Assign { target, value, .. } => {
-                rewrite_calls_expr(target, f);
-                rewrite_calls_expr(value, f);
-            }
-            Stmt::Name { target, .. } => rewrite_calls_expr(target, f),
-            Stmt::Expr { expr, .. } => rewrite_calls_expr(expr, f),
-            Stmt::If {
-                cond,
-                then_block,
-                else_block,
-                ..
-            } => {
-                rewrite_calls_expr(cond, f);
-                rewrite_calls_block(then_block, f);
-                if let Some(e) = else_block {
-                    rewrite_calls_block(e, f);
-                }
-            }
-            Stmt::For { iter, body, .. } => {
-                rewrite_calls_iter(iter, f);
-                rewrite_calls_block(body, f);
-            }
-        }
-    }
-}
-
-fn rewrite_calls_iter(it: &mut ForIter, f: &mut impl FnMut(&str, &mut Vec<Arg>, Span)) {
-    match it {
-        ForIter::Range { start, end } => {
-            rewrite_calls_expr(start, f);
-            rewrite_calls_expr(end, f);
-        }
-        ForIter::List(e) => rewrite_calls_expr(e, f),
-    }
-}
-
-fn rewrite_calls_expr(e: &mut Expr, f: &mut impl FnMut(&str, &mut Vec<Arg>, Span)) {
-    match e {
-        Expr::Number { .. } | Expr::Int { .. } | Expr::Path { .. } | Expr::Ident { .. } => {}
-        Expr::Field { base, .. } => rewrite_calls_expr(base, f),
-        Expr::Binary { lhs, rhs, .. } => {
-            rewrite_calls_expr(lhs, f);
-            rewrite_calls_expr(rhs, f);
-        }
-        Expr::Unary { operand, .. } => rewrite_calls_expr(operand, f),
-        Expr::Call { callee, args, span } => {
-            for a in args.iter_mut() {
-                rewrite_calls_expr(&mut a.value, f);
-            }
-            match callee.as_mut() {
-                Expr::Ident { name, .. } => {
-                    let name = name.clone();
-                    f(&name, args, *span);
-                }
-                other => rewrite_calls_expr(other, f),
-            }
-        }
-        Expr::StructLit { fields, .. } => {
-            for fi in fields {
-                rewrite_calls_expr(&mut fi.value, f);
-            }
-        }
-        Expr::List { elems, .. } | Expr::Tuple { elems, .. } => {
-            for x in elems {
-                rewrite_calls_expr(x, f);
-            }
-        }
-        Expr::ListComp { elem, iter, .. } => {
-            rewrite_calls_iter(iter, f);
-            rewrite_calls_expr(elem, f);
-        }
-        Expr::Index { base, index, .. } => {
-            rewrite_calls_expr(base, f);
-            rewrite_calls_expr(index, f);
-        }
-        Expr::Spread { list, .. } => rewrite_calls_expr(list, f),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,6 +1012,25 @@ mod tests {
         let rep = lower(&mut p);
         assert!(rep.diagnostics.is_empty() && rep.contexts.is_empty());
         assert_eq!(p, before);
+    }
+
+    // Value: protects=trying values starts from the program as written, so that a read that is
+    // gone with the replaced expression is gone from the signatures too; fails_when=the
+    // lowering puts in something `raise` does not take back.
+    #[test]
+    fn raising_takes_back_exactly_what_lowering_put_in() {
+        let used_in_a_default = SRC.replace("h: Length = c.wb", "h: Length = t() * 2");
+        for src in [SRC, &used_in_a_default] {
+            let written = crate::parser::parse_source(src).program;
+            let mut p = written.clone();
+            let first = lower(&mut p);
+            assert!(p != written && !first.contexts.is_empty());
+            let lowered = p.clone();
+            raise(&mut p);
+            assert_eq!(p, written);
+            assert_eq!(lower(&mut p).contexts, first.contexts);
+            assert_eq!(p, lowered);
+        }
     }
 
     #[test]

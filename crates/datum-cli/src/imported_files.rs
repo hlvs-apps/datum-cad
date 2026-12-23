@@ -16,6 +16,7 @@ use std::path::Path;
 #[cfg(feature = "occt")]
 use std::{collections::BTreeSet, io::BufReader, path::PathBuf};
 
+use datum_core::geom::asset::{guarded, FileStamp};
 use datum_core::ir::Design;
 use sha2::{Digest, Sha256};
 
@@ -86,26 +87,14 @@ pub(crate) fn fingerprints(design: &Design) -> Result<Fingerprints, String> {
     Ok(all)
 }
 
-/// The content digest of an imported asset, read through the import's own guard (`datum_core`'s
-/// build-time asset gate): a regular file (a FIFO or a device is never opened: the read could
-/// block), inside the project root the loader recorded (a symlink swapped in since cannot
-/// point the read elsewhere). `Err` (why) when the asset cannot be fingerprinted WHOLE: the
-/// guard refuses it, it cannot be read, it changed while it was read, or it is a STEP file
-/// that names other files ([`names_other_files`]: the kernel's import reads those too, and no
-/// key holds their bytes). With the digest, the file's [`FileStamp`] from before the read.
+/// The content digest of an imported asset, read through the import's own guard ([`guarded`]).
+/// `Err` (why) when the asset cannot be fingerprinted WHOLE: the guard refuses it, it cannot be
+/// read, it changed while it was read, or it is a STEP file that names other files
+/// ([`names_other_files`]: the kernel's import reads those too, and no key holds their bytes).
+/// With the digest, the file's [`FileStamp`] from before the read.
 fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<(String, FileStamp), String> {
     let path = Path::new(&asset.path);
-    let meta = std::fs::metadata(path).map_err(|e| format!("cannot be read: {e}"))?;
-    if !meta.is_file() {
-        return Err("is not a regular file".into());
-    }
-    let stamp = FileStamp::of(&meta);
-    if let Some(root) = &asset.root {
-        let real = std::fs::canonicalize(path).map_err(|e| format!("cannot be resolved: {e}"))?;
-        if datum_core::module::asset_escapes_root(Path::new(root), &real) {
-            return Err("resolves outside the project root".into());
-        }
-    }
+    let stamp = guarded(asset)?;
     let contents = Contents::of(path).map_err(|e| format!("cannot be read: {e}"))?;
     if FileStamp::now(path).as_ref() != Some(&stamp) {
         return Err("changed while it was read".into());
@@ -114,35 +103,6 @@ fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<(String, FileSt
         return Err("references other files (STEP external references)".into());
     }
     Ok((contents.sha, stamp))
-}
-
-/// What an imported asset's file looked like: its size, its modification time and (unix)
-/// its device, inode and status-change time. A file replaced (renamed over) or rewritten
-/// since differs — the run's geometry may then have read other bytes than its key holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FileStamp {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    node: (u64, u64, i64, i64),
-}
-
-impl FileStamp {
-    fn of(meta: &std::fs::Metadata) -> FileStamp {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt as _;
-        FileStamp {
-            len: meta.len(),
-            modified: meta.modified().ok(),
-            #[cfg(unix)]
-            node: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
-        }
-    }
-
-    /// The stamp of `path` now; `None` when it cannot be read.
-    fn now(path: &Path) -> Option<FileStamp> {
-        std::fs::metadata(path).ok().map(|m| FileStamp::of(&m))
-    }
 }
 
 /// The first asset of `stamps` whose file is no longer as it was fingerprinted.

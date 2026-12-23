@@ -109,11 +109,12 @@ use std::process::ExitCode;
 
 use datum_core::diag::SourceMap;
 use datum_core::discharge::Status;
+use datum_core::geom::asset::FileStamp;
 use datum_core::ir::Design;
 use sha2::{Digest as _, Sha256};
 
 use crate::gate_cache::{hex, sha_hex, GateCache};
-use crate::imported_files::{changed_asset, fingerprints, FileStamp, Fingerprints};
+use crate::imported_files::{changed_asset, fingerprints, Fingerprints};
 use crate::sources::Program;
 
 /// Bump when the stored form changes (the source hash covers every code change).

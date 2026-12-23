@@ -56,6 +56,9 @@ args of `bolted_assembly`: Ok(
                 declared_at: Some(
                     2590..2614,
                 ),
+                set_at: Some(
+                    2608..2614,
+                ),
             },
             ArgRow {
                 name: "plate_height",
@@ -72,6 +75,9 @@ args of `bolted_assembly`: Ok(
                 group: None,
                 declared_at: Some(
                     2616..2644,
+                ),
+                set_at: Some(
+                    2639..2644,
                 ),
             },
         ],

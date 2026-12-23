@@ -140,12 +140,15 @@ pub struct Step {
 /// The step that is asked for. The first question about a build waits for the search for the
 /// mounting order; the viewer then gets the same answer at once. A client that gives up waiting ends
 /// this call and not the search, or one that takes longer than the client waits would never end.
+/// `tried`: the scene has values the user tries. `Err`: why there is none; nothing when another
+/// build has replaced this one.
 pub async fn step(
     handle: &SessionHandle,
     scene: &Scene,
+    tried: bool,
     of: Option<&str>,
     step: u32,
-) -> Result<Step, String> {
+) -> Result<Step, Option<String>> {
     let generation = scene.generation;
     let search = tokio::spawn(handle.query(Some(generation), Query::Mounting));
     let known = search.await.unwrap_or_else(|e| {
@@ -157,18 +160,20 @@ pub async fn step(
         Ok(Answer::Mounting(mountings)) if mountings.fits(scene) => mountings,
         Ok(_) => {
             let why = "internal: the answer is about other parts than those on screen. Call show";
-            return Err(why.to_string());
+            return Err(Some(why.to_string()));
         }
-        Err(e) => return Err(unknown(e, generation)),
+        Err(QueryError::StaleRef { .. }) => return Err(None),
+        Err(e) => return Err(Some(unknown(e, generation))),
     };
     let mounting = assembly(scene, of).and_then(|a| mountings.of(a));
     let Some(mounting) = mounting else {
-        return Err("internal: nothing is known of this assembly. Call show".to_string());
+        let why = "internal: nothing is known of this assembly. Call show";
+        return Err(Some(why.to_string()));
     };
-    pick(mounting, scene, step)
+    pick(mounting, scene, tried, step).map_err(Some)
 }
 
-fn pick(mounting: &Mounting, scene: &Scene, step: u32) -> Result<Step, String> {
+fn pick(mounting: &Mounting, scene: &Scene, tried: bool, step: u32) -> Result<Step, String> {
     if let Some(none) = &mounting.no_order {
         let stuck: Vec<&str> = (none.stuck.iter())
             .filter_map(|n| scene.nodes.get(*n as usize))
@@ -178,9 +183,16 @@ fn pick(mounting: &Mounting, scene: &Scene, step: u32) -> Result<Step, String> {
             true => String::new(),
             false => format!(" Stuck: {}.", stuck.join(", ")),
         };
+        let source = match tried {
+            true => {
+                " This is about the model with the values the user tries. The source was not \
+                 judged and may well have an order, so there is nothing to fix in it for this."
+            }
+            false => "",
+        };
         return Err(format!(
-            "nothing was changed: there are no steps to show. {}.{stuck} `explode` works without \
-             them",
+            "nothing was changed: there are no steps to show. {}.{stuck}{source} `explode` works \
+             without them",
             none.why.trim_end_matches('.')
         ));
     }
@@ -201,10 +213,10 @@ fn pick(mounting: &Mounting, scene: &Scene, step: u32) -> Result<Step, String> {
 fn unknown(e: QueryError, generation: u64) -> String {
     let why = match e {
         QueryError::SourceChanged => {
-            format!("the source was changed after build {generation}. Call show, then layout again")
-        }
-        QueryError::StaleRef { .. } => {
-            "the design was rebuilt meanwhile. Call layout again".to_string()
+            format!(
+                "the source is not the one of build {generation} any more, so the steps of that \
+                 build cannot be worked out. Once show has built the new one, call layout again"
+            )
         }
         QueryError::TimeLimit { .. } => format!(
             "the search for the mounting order was stopped: {e}. `explode` works without it; for \
@@ -252,6 +264,9 @@ pub fn text(apart: &Apart) -> String {
             let ways = match standing {
                 Standing::NotChecked => {
                     "the ways they leave are read off the connectors and NOT CHECKED yet"
+                }
+                Standing::Earlier => {
+                    "the ways they leave are those of an earlier build and NOT CHECKED for this one"
                 }
                 Standing::Proven => {
                     "proven: every part leaves the way it goes in when it is mounted"
@@ -316,6 +331,26 @@ mod tests {
             ..LayoutArgs::default()
         }
         .apart()
+    }
+
+    // Value: protects=ways that were found before the last change never pass for checked;
+    // fails_when=the agent is told that they are proven, or read off the connectors; no_claim=when
+    // the page shows them (datum-view app/tests/mounting.rs)
+    #[test]
+    fn ways_of_an_earlier_build_are_not_called_checked() {
+        let apart = Apart {
+            why: ApartWhy::Explode {
+                explode: Explode::default(),
+                standing: Standing::Earlier,
+            },
+            arrangement: Default::default(),
+        };
+        let said = text(&apart);
+        assert!(
+            said.contains("of an earlier build and NOT CHECKED for this one"),
+            "{said}"
+        );
+        assert_eq!(json(&apart, 7)["ways"], "earlier");
     }
 
     /// `open` says which step comes before anybody knows how many there are.

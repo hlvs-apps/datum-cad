@@ -17,13 +17,6 @@ struct Node {
 }
 
 impl Node {
-    const EMPTY: Node = Node {
-        min: [0.0; 3],
-        first: 0,
-        max: [0.0; 3],
-        count: 0,
-    };
-
     fn bounds(&self) -> Aabb {
         Aabb {
             min: self.min,
@@ -32,16 +25,12 @@ impl Node {
     }
 }
 
-/// Built once per scene; holds indices into the list of boxes it was built from.
+/// Holds indices into the list of boxes it was built from.
 #[derive(Default)]
 pub struct Bvh {
     nodes: Vec<Node>,
     items: Vec<u32>,
-    /// By group, the node that all of it is below; [`NOTHING`] for one without a box.
-    groups: Vec<u32>,
 }
-
-const NOTHING: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
 struct Item {
@@ -66,68 +55,29 @@ fn half_area(b: &Aabb) -> f32 {
 impl Bvh {
     /// Binned surface-area splits. Empty boxes are left out.
     pub fn build(boxes: &[Aabb]) -> Bvh {
-        Bvh::grouped(boxes, 1, |_| 0)
-    }
-
-    /// The same with every group below a node of its own, so that each can be searched alone too.
-    /// `group`: of a box, less than `count`.
-    pub fn grouped(boxes: &[Aabb], count: usize, group: impl Fn(u32) -> u32) -> Bvh {
-        let mut items: Vec<Item> = (0u32..)
-            .zip(boxes)
+        let mut items: Vec<Item> = boxes
+            .iter()
+            .enumerate()
             .filter(|(_, b)| !b.is_empty())
-            .map(|(index, b)| Item {
+            .map(|(i, b)| Item {
                 // A hair of room, so a ray along a flat box is not lost to rounding.
                 bounds: Aabb {
                     min: b.min.map(|x| x - x.abs() * 1e-6 - 1e-6),
                     max: b.max.map(|x| x + x.abs() * 1e-6 + 1e-6),
                 },
-                index,
+                index: i as u32,
             })
             .collect();
-        let mut out = Bvh {
-            groups: vec![NOTHING; count],
-            ..Bvh::default()
-        };
         if items.is_empty() {
-            return out;
+            return Bvh::default();
         }
-        items.sort_by_key(|i| group(i.index));
-        // Every group as one item, and where its own items are.
-        let mut runs: Vec<(usize, usize)> = Vec::new();
-        let mut whole: Vec<Item> = Vec::new();
-        for run in items.chunk_by(|a, b| group(a.index) == group(b.index)) {
-            let mut bounds = Aabb::EMPTY;
-            run.iter().for_each(|i| bounds.merge(&i.bounds));
-            whole.push(Item {
-                bounds,
-                index: runs.len() as u32,
-            });
-            let from = runs.last().map_or(0, |r| r.1);
-            runs.push((from, from + run.len()));
-        }
-        out.nodes.push(Node::EMPTY);
-        // Down to the single groups, then each of them from there.
-        for (node, at) in out.divide(0, &mut whole, (0, runs.len()), 1) {
-            let (from, to) = runs[whole[at].index as usize];
-            out.groups[group(items[from].index) as usize] = node as u32;
-            out.divide(node, &mut items, (from, to), LEAF);
-        }
-        out.items = items.iter().map(|i| i.index).collect();
-        out
-    }
-
-    /// Divide the items `from .. to` below `node` until there are `leaf` in each part at most, or it
-    /// does not pay any more; single ones on demand always. Returns the leaves, each with its first
-    /// item.
-    fn divide(
-        &mut self,
-        node: usize,
-        items: &mut [Item],
-        (from, to): (usize, usize),
-        leaf: usize,
-    ) -> Vec<(usize, usize)> {
-        let mut leaves = Vec::new();
-        let mut todo = vec![(node, from, to)];
+        let mut nodes = vec![Node {
+            min: [0.0; 3],
+            first: 0,
+            max: [0.0; 3],
+            count: 0,
+        }];
+        let mut todo = vec![(0usize, 0usize, items.len())];
         while let Some((at, from, to)) = todo.pop() {
             let slice = &mut items[from..to];
             let mut bounds = Aabb::EMPTY;
@@ -136,62 +86,50 @@ impl Bvh {
                 bounds.merge(&it.bounds);
                 centers.grow(std::array::from_fn(|k| it.center(k)));
             }
-            let mid = if slice.len() <= leaf {
+            nodes[at].min = bounds.min;
+            nodes[at].max = bounds.max;
+            let split = if slice.len() <= LEAF {
                 None
             } else {
-                split(slice, &centers).or((leaf == 1).then_some(slice.len() / 2))
+                split(slice, &centers)
             };
-            let here = &mut self.nodes[at];
-            (here.min, here.max) = (bounds.min, bounds.max);
-            match mid {
+            match split {
                 Some(mid) => {
-                    let left = self.nodes.len();
-                    (self.nodes[at].first, self.nodes[at].count) = (left as u32, 0);
-                    self.nodes.extend([Node::EMPTY, Node::EMPTY]);
+                    let left = nodes.len();
+                    nodes[at].first = left as u32;
+                    for _ in 0..2 {
+                        nodes.push(Node {
+                            min: [0.0; 3],
+                            first: 0,
+                            max: [0.0; 3],
+                            count: 0,
+                        });
+                    }
                     todo.push((left + 1, from + mid, to));
                     todo.push((left, from, from + mid));
                 }
                 None => {
-                    (here.first, here.count) = (from as u32, (to - from) as u32);
-                    leaves.push((at, from));
+                    nodes[at].first = from as u32;
+                    nodes[at].count = (to - from) as u32;
                 }
             }
         }
-        leaves
-    }
-
-    /// Where to begin: at the top, or at the one group.
-    fn start(&self, group: Option<u32>) -> Option<usize> {
-        match group {
-            None => (!self.nodes.is_empty()).then_some(0),
-            Some(g) => {
-                let node = self.groups.get(g as usize)?;
-                (*node != NOTHING).then_some(*node as usize)
-            }
+        Bvh {
+            nodes,
+            items: items.iter().map(|i| i.index).collect(),
         }
     }
 
     /// Visit the items whose box the ray meets before `reach`, roughly nearest first.
     /// `hit` may shorten `reach` to skip what lies behind.
-    pub fn cast(&self, ray: &Ray, reach: &mut f64, hit: impl FnMut(u32, &mut f64)) {
-        self.cast_in(None, ray, reach, hit);
-    }
-
-    /// The same in one group only.
-    pub fn cast_in(
-        &self,
-        group: Option<u32>,
-        ray: &Ray,
-        reach: &mut f64,
-        mut hit: impl FnMut(u32, &mut f64),
-    ) {
-        let Some(root) = self.start(group) else {
+    pub fn cast(&self, ray: &Ray, reach: &mut f64, mut hit: impl FnMut(u32, &mut f64)) {
+        let Some(root) = self.nodes.first() else {
             return;
         };
-        let Some(t) = enter(&self.nodes[root].bounds(), ray, 0.0) else {
+        let Some(t) = enter(&root.bounds(), ray, 0.0) else {
             return;
         };
-        let mut todo = vec![(t, root)];
+        let mut todo = vec![(t, 0usize)];
         while let Some((t, at)) = todo.pop() {
             if t > *reach {
                 continue;
@@ -222,19 +160,11 @@ impl Bvh {
 
     /// Visit the items that may come within `radius(box)` of the ray. A box with a negative radius
     /// is passed over with everything in it.
-    pub fn around(&self, ray: &Ray, radius: impl Fn(&Aabb) -> f64, visit: impl FnMut(u32)) {
-        self.around_in(None, ray, radius, visit);
-    }
-
-    /// The same in one group only.
-    pub fn around_in(
-        &self,
-        group: Option<u32>,
-        ray: &Ray,
-        radius: impl Fn(&Aabb) -> f64,
-        mut visit: impl FnMut(u32),
-    ) {
-        let mut todo: Vec<usize> = self.start(group).into_iter().collect();
+    pub fn around(&self, ray: &Ray, radius: impl Fn(&Aabb) -> f64, mut visit: impl FnMut(u32)) {
+        let mut todo = Vec::new();
+        if !self.nodes.is_empty() {
+            todo.push(0usize);
+        }
         while let Some(at) = todo.pop() {
             let n = &self.nodes[at];
             let b = n.bounds();

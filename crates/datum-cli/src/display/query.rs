@@ -105,6 +105,12 @@ impl Exact {
             let handle = backend
                 .load_shape(&path)
                 .map_err(|e| format!("cannot read `{}`: {}", path.display(), e.message))?;
+            // A face is asked for by its number.
+            let faces = backend.face_count(handle).map_err(|e| e.message)?;
+            if faces != (b.faces[1] - b.faces[0]) as usize {
+                let path = path.display();
+                return Err(format!("`{path}` has not the faces the build drew"));
+            }
             bodies.push(Body {
                 node: b.node,
                 handle,
