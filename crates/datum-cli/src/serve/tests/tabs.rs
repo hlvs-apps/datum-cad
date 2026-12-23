@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
-struct Browser(
+pub(super) struct Browser(
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
 );
 
@@ -23,7 +23,7 @@ enum Got {
 }
 
 impl Browser {
-    async fn connect(bench: &Bench) -> Self {
+    pub(super) async fn connect(bench: &Bench) -> Self {
         let mut tab = Self::silent(bench).await;
         tab.say(&ClientMsg::Hello {
             proto: PROTO_VERSION,
@@ -41,7 +41,7 @@ impl Browser {
         Browser(soon(connect).await.unwrap().0)
     }
 
-    async fn say(&mut self, msg: &ClientMsg) {
+    pub(super) async fn say(&mut self, msg: &ClientMsg) {
         self.raw(serde_json::to_string(msg).unwrap()).await;
     }
 
@@ -64,7 +64,7 @@ impl Browser {
     }
 
     /// Skip to the first message `wanted` takes.
-    async fn until<T>(&mut self, mut wanted: impl FnMut(ServerMsg) -> Option<T>) -> T {
+    pub(super) async fn until<T>(&mut self, mut wanted: impl FnMut(ServerMsg) -> Option<T>) -> T {
         loop {
             if let Got::Msg(msg) = self.next().await.expect("the server hung up") {
                 if let Some(found) = wanted(msg) {

@@ -4,6 +4,7 @@
 #
 #   fake_datum.sh __display-build <design> --out <dir> …   runs <design's folder>/build.sh
 #   fake_datum.sh __display-query <dir>                    runs <design's folder>/query.sh
+#   fake_datum.sh __display-mounting <dir>                 runs <design's folder>/mounting.sh
 #   fake_datum.sh __display-render <dir> --out <png> --legend <json>
 #                                                          runs <design's folder>/render.sh
 #
@@ -27,6 +28,12 @@ answer() {
     done
 }
 
+# Answer the question for the mounting: an assembly at node 0 without an order, because of $1.
+mounted() {
+    read -r _
+    echo "{\"request\":1,\"missing\":[],\"result\":{\"Ok\":{\"answer\":\"mounting\",\"nodes\":3,\"assemblies\":[{\"assembly\":0,\"no_order\":{\"why\":\"$1\",\"stuck\":[2]},\"ways\":[],\"group_ways\":[],\"homes\":[],\"steps\":[],\"checked\":[],\"not_checked\":[]}]}}}"
+}
+
 case "$1" in
 __display-build)
     here=$(dirname "$2")
@@ -41,6 +48,12 @@ __display-query)
     read -r here < "$out/here"
     echo "$$" >> "$here/query.pids"
     . "$here/query.sh"
+    ;;
+__display-mounting)
+    out=$2
+    read -r here < "$out/here"
+    echo "$$" >> "$here/mounting.pids"
+    . "$here/mounting.sh"
     ;;
 __display-render)
     out=$2 png=$4 legend=$6

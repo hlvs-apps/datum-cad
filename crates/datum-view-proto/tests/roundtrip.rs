@@ -281,3 +281,11 @@ fn a_message_arrives_with_every_view_and_measurement() {
     };
     assert_eq!(about_all.builds().collect::<Vec<_>>(), [7, 6]);
 }
+
+#[test]
+fn a_page_can_take_a_question_back() {
+    let cancel = ClientMsg::Cancel { request: 7 };
+    let text = serde_json::to_string(&cancel).unwrap();
+    assert_eq!(text, r#"{"type":"cancel","request":7}"#);
+    assert_eq!(serde_json::from_str::<ClientMsg>(&text).unwrap(), cancel);
+}

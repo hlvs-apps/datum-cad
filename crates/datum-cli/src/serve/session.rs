@@ -34,7 +34,7 @@ use super::messages::{Accepted, Messages};
 use super::numbers::{self, Counts};
 use super::outbox::Outbox;
 use super::panel::{Compiler, PanelState, Reading};
-use super::query::{Desk, Question, Setup};
+use super::query::{Desk, Question, Setup, Work};
 use super::render;
 use super::sources::Sources;
 use super::workdir::{GenDir, Workdir};
@@ -226,7 +226,9 @@ struct Shows {
     frame: Bytes,
     sources: Arc<Sources>,
     dir: Arc<GenDir>,
-    desk: Option<Desk>,
+    /// Who measures, and who looks for the mounting order; each once somebody asked.
+    measuring: Option<Desk>,
+    mounting: Option<Desk>,
 }
 
 impl Shows {
@@ -688,7 +690,8 @@ impl Session {
                     frame: built.frame,
                     sources: sources.clone(),
                     dir: built.dir,
-                    desk: None,
+                    measuring: None,
+                    mounting: None,
                 });
                 self.status.shown = Some(ended.generation);
                 if let (Some(panel), Some(reading)) = (&mut self.panel, ended.reading) {
@@ -795,9 +798,9 @@ impl Session {
         let counts = shows.counts();
         self.kept.insert(shows.generation, (shows.dir, counts));
         self.forget();
-        if let Some(desk) = shows.desk {
-            self.reaping.push(desk.retire(why));
-        }
+        let desks = [shows.measuring, shows.mounting].into_iter().flatten();
+        self.reaping
+            .extend(desks.map(|desk| desk.retire(why.clone())));
     }
 
     /// Delete the files of builds that nothing points to any more: no message without an answer
@@ -834,10 +837,20 @@ impl Session {
             }));
             return;
         }
-        let desk = shows.desk.get_or_insert_with(|| {
+        let work = Work::on(&query);
+        if work == Work::Mounting && shows.scene.assemblies.is_empty() {
+            let _ = reply.send(Err(QueryError::OnePart));
+            return;
+        }
+        let desk = match work {
+            Work::Measure => &mut shows.measuring,
+            Work::Mounting => &mut shows.mounting,
+        };
+        let desk = desk.get_or_insert_with(|| {
             Desk::open(
                 self.spawner.clone(),
                 Setup {
+                    work,
                     exe: self.cfg.datum_exe.clone(),
                     generation: shows.generation,
                     dir: shows.dir.clone(),

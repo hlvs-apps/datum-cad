@@ -4,6 +4,7 @@
 
 mod builds;
 mod messages;
+mod mounting;
 mod params;
 mod queries;
 mod render;

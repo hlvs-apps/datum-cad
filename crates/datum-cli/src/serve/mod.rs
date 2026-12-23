@@ -4,7 +4,8 @@
 //! ```text
 //!  agent tools (mcp/) ─┐                         ┌─ build child   (one slot, one per generation)
 //!  `datum configure`  ─┼─► SessionHandle ─► ACTOR┤
-//!  browser tabs (/ws) ─┘    (commands)           └─ query child   (one per generation, on demand)
+//!  browser tabs (/ws) ─┘    (commands)           └─ query children (one that measures and one that
+//!                                                    mounts per generation, on demand)
 //! ```
 //!
 //! All state lives in one actor task (`session.rs`) and changes only there, so the two

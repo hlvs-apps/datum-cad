@@ -33,6 +33,9 @@ pub enum ClientMsg {
         generation: u64,
         query: Query,
     },
+    /// Nobody waits for the answer to this query any more: it does not come, and the work on it
+    /// is stopped unless another page waits for the same.
+    Cancel { request: u64 },
     /// Parameter panel: these pins replace all earlier ones; the server rebuilds.
     SetParams { pins: BTreeMap<String, String> },
     /// Parameter panel: drop every pin and rebuild.
