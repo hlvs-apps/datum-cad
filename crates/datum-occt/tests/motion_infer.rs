@@ -11,7 +11,7 @@
 //! Per the determinism caveat every measured-value assertion uses a TOLERANCE BAND, never
 //! bit-exact equality.
 
-use datum_core::geom::{GeometryBackend, Handle, MateMeasurement};
+use datum_core::geom::{rounded_rect_outline, GeometryBackend, Handle, MateMeasurement};
 use datum_core::insertion::rotate_about_axis;
 use datum_core::motion_infer::{
     canonicalize_axis_sign, infer_mating_axis, infer_pair_motion, safe_sample_step,
@@ -213,6 +213,78 @@ fn infer_is_indeterminate_for_an_offset_parallel_pair() {
         matches!(out, MateInference::Indeterminate { code, .. } if code == E_NO_MATING_AXIS),
         "an offset-parallel pair is Indeterminate(E0481), got {out:?}"
     );
+}
+
+/// `part`, turned by `degrees` about the z axis, as it comes back from a STEP file.
+fn turned_import(b: &mut OcctBackend, part: Handle, degrees: f64) -> Handle {
+    let part = b
+        .rotate(part, 0.0, 0.0, 1.0, degrees.to_radians())
+        .expect("turn");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("part.step");
+    b.write_step(part, &path).expect("export");
+    b.import_step(&path).expect("import").0
+}
+
+// Value: protects=two parts of one outline, a tub and its lid, name the same corner as their mate at every angle, so that they have a mating axis; fails_when=corners that stand level are told apart by the last digits of their centroids, which differ from part to part (the tub and the lid turned by 45 deg named two corners: `robot-plan --infer` was E0481); why_new=every pair above has one outer cylinder each; seam=none; no_claim=parts of two outlines.
+#[test]
+fn a_tub_and_its_lid_name_the_same_corner_at_every_angle() {
+    let mut b = OcctBackend::new();
+    for size in [(50.0, 30.0, 5.0), (47.3, 31.1, 4.7), (33.3, 33.3, 3.3)] {
+        let outline = rounded_rect_outline(size.0, size.1, size.2);
+        let outline = b.profile_outline(&outline).expect("outline");
+        let tub = b.extrude(outline, 20.0).expect("block");
+        let bore = b.cylinder(8.0, 100.0).expect("bore");
+        let bore = b.translate(bore, 0.0, 0.0, 2.0).expect("place");
+        let tub = b.cut(tub, bore).expect("tub");
+        let lid = b.extrude(outline, 3.0).expect("lid");
+        let lid = b.translate(lid, 0.0, 0.0, 20.01).expect("place");
+        // Two corners stand level in y, too, where a side or a diagonal lies along x.
+        let (x, y): (f64, f64) = (size.0 / 2.0 - size.2, size.1 / 2.0 - size.2);
+        let diagonal = y.atan2(x).to_degrees();
+        // (Turned by -1e-4 deg, two corners differ by 5e-5 to 7e-5 mm in y: they stand level still.)
+        let odd = [
+            10.0,
+            22.5,
+            37.0,
+            diagonal,
+            -diagonal,
+            90.0 - diagonal,
+            -1e-4,
+        ];
+        for degrees in (0..24).map(|i| 15.0 * f64::from(i)).chain(odd) {
+            let [tub, lid] = [tub, lid].map(|part| turned_import(&mut b, part, degrees));
+            // The lowest y, then the lowest x, of the four corners.
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let want = [(x, y), (-x, y), (-x, -y), (x, -y)]
+                .map(|(x, y)| [cos * x - sin * y, sin * x + cos * y])
+                .into_iter()
+                .reduce(|a, c| {
+                    let level = (a[1] - c[1]).abs() < 1e-4;
+                    let first = if level { c[0] < a[0] } else { c[1] < a[1] };
+                    if first {
+                        c
+                    } else {
+                        a
+                    }
+                })
+                .expect("a corner");
+            for part in [tub, lid] {
+                let mate = b.measure_mate(part, 0).expect("a corner");
+                for i in 0..2 {
+                    assert!(
+                        (mate.axis_loc[i] - want[i]).abs() < 1e-6,
+                        "{size:?} turned by {degrees}: {:?} for {want:?}",
+                        mate.axis_loc
+                    );
+                }
+            }
+            if degrees == 45.0 {
+                let motion = infer_pair_motion(&mut b, tub, lid, &MateTol::default());
+                assert!(matches!(motion, PairMotion::Slip { .. }), "{motion:?}");
+            }
+        }
+    }
 }
 
 // ---- M2: straight-separation over REAL geometry -------------------------------------------

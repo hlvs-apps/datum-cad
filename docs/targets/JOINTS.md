@@ -60,7 +60,7 @@ pose(placed) = pose(base) ∘ F_base ∘ K ∘ F_placed⁻¹        K = T(offset
 | ride link (`ride(…)`) | rigid at the solved chain's relative pose (constant frames) | — | — |
 | `flexure_joint` (a printed living hinge) | rigid at the solved relative pose (constant frames, `W0920`: the hinge is frozen at its solved angle and curved translation) | — | — |
 | an installed spring (LANGUAGE.md §9.6) | none: its frozen operating body ([`MODEL.md`](MODEL.md) §3.1) is placed at the solved seat pose and grounded | — | — |
-| a bolted screw and its optional head washer | one rigid joint per purchased part | The seat is the top of the legacy stack. A located bolt measures the highest clamped material along its axis, inside the washer's annular footprint when a washer is installed. The washer's base sits at the seat, with the screw head one washer thickness above it. A bare screw seats directly on the measured height. | — |
+| a bolted screw and its optional head washer | one rigid joint per purchased part | The seat is the top of the legacy stack. A located bolt measures the highest clamped material along its axis, inside the annular footprint of the washer, or of the head where there is none. The washer's base sits at the seat, with the screw head one washer thickness above it. A bare screw seats on the highest clamped material under its own head. | — |
 | a `panel_mount` nut | rigid to the panel member | the hole's frame moved `−t` along its `+Z` (`t` = the panel thickness, tracked from the signature), the nut's own frame at its top (measured) | — |
 
 The joint kind follows datum's INTENDED freedoms (`Connector::intended_free`), never a residual
@@ -103,7 +103,8 @@ it (`W0920`; the involute gears themselves are frozen bodies, `W0910`).
 
 **Measured frames.** A located washer measures its seat on the portion of the clamped
 part under its bearing ring. An empty footprint fails assembled STEP export (`E0504`). A located
-bare screw uses the full clamped part's extent above the mating plane. The panel nut's top also
+bare screw measures it under its own head in the same way; with no material there (a hole wider than
+the head) it stays on the part's highest point. The panel nut's top also
 comes from geometry. The lowering keeps them as constants at export, and the pose check reports
 the pose as soon as a parameter moves it (`panel_mount_nut`: `nut_t` → `W0920` for `socket
 nut`). In the DOCUMENTS export every joint frame — a measured one too — is ANCHORED on its

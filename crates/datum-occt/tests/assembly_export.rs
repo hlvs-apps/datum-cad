@@ -132,9 +132,10 @@ fn two_writes_in_one_process_are_byte_identical() {
 }
 
 #[test]
-// Value: protects=located washers and their screws seat on material inside each annulus;
-// fails_when=a remote boss raises the seat or an oversized hole supports a washer;
-// why_new=the existing cover has a uniform top; seam=none; no_claim=bare bolt placement.
+// Value: protects=located washers, their screws and bare screws seat on material inside each
+// annulus; fails_when=a remote boss raises the seat (a screw floats beside it) or an oversized
+// hole supports a washer; why_new=the existing cover has a uniform top; seam=none;
+// no_claim=material over a head.
 fn located_washers_bear_on_the_cover_at_each_hole() {
     let src = include_str!("../../../examples/glued_assembly.datum")
         .replace("let body = cut(l2", "let flat = cut(l2")
@@ -152,12 +153,17 @@ fn located_washers_bear_on_the_cover_at_each_hole() {
     };
     let mut backend = OcctBackend::new();
     let plan = export(&src, &mut backend).unwrap();
-    // The boss is clear of the first washer and under the outer edge of the second.
-    for (name, bottom) in [
-        ("ISO 7089 M2", 14.),
-        ("ISO 4762 M2x6", 8.3),
-        ("ISO 7089 M2-2", 17.),
-        ("ISO 4762 M2x6-2", 11.3),
+    let bare = src.replace(", plain_washer(M2)", "");
+    let without = export(&bare, &mut backend).unwrap();
+    // The boss is clear of the first washer and under the outer edge of the second, and so for
+    // the heads.
+    for (plan, name, bottom) in [
+        (&plan, "ISO 7089 M2", 14.),
+        (&plan, "ISO 4762 M2x6", 8.3),
+        (&plan, "ISO 7089 M2-2", 17.),
+        (&plan, "ISO 4762 M2x6-2", 11.3),
+        (&without, "ISO 4762 M2x6", 8.),
+        (&without, "ISO 4762 M2x6-2", 11.),
     ] {
         let item = plan.items.iter().find(|item| item.name == name).unwrap();
         let bbox = backend.measure_bbox_tight(item.handle).unwrap();
@@ -327,5 +333,59 @@ fn bolt_rejects_mismatched_washers_and_non_washers_under_the_head() {
             "{:?}",
             result.diagnostics
         );
+    }
+}
+
+// Value: protects=a bolt that clamps a part supplied as STL is placed, on top of it, and the assembled
+// STEP is written; fails_when=the place of its head is asked of a boolean alone, which makes no solid
+// of a mesh: E0504, exit 1; why_new=every other clamped part is a solid; seam=none; no_claim=a
+// counterbore in an STL (the head sits on the highest point) and a washer on one (E0504)
+#[test]
+fn a_bolt_that_clamps_an_stl_part_is_placed() {
+    let dir = std::env::temp_dir().join(format!("datum_stl_cover_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let (stl, source) = (dir.join("cover.stl"), dir.join("machine.datum"));
+    let mut b = OcctBackend::new();
+    let cover = b.box3(20.0, 20.0, 10.0).expect("box");
+    let hole = b.cylinder(4.5, 12.0).expect("hole");
+    let hole = b.translate(hole, 10.0, 10.0, -1.0).expect("move");
+    let cover = b.cut(cover, hole).expect("cover");
+    let cover = b.translate(cover, 0.0, 0.0, 20.0).expect("move");
+    b.write_stl(cover, &stl, 0.1).expect("write stl");
+    let text = r#"
+        struct Hole { d: Length }
+        import_geometry cover "cover.stl";
+        fn main() {
+            let at = move(cylinder(4mm, 1mm, datum_z()), 10mm, 10mm, 20mm);
+            let base = cut(box(20mm, 20mm, 20mm), move(cylinder(3.3mm, 20mm, datum_z()), 10mm, 10mm, 5mm));
+            let lid = COVER;
+            bolt(provide(base.h, Hole { d: 4mm }, at), provide(lid.h, Hole { d: 4mm }, at), cap_screw(M4, 16));
+            emit assembly(base, lid);
+        }
+    "#;
+    // The mesh alone, and with a foot of its own beside it.
+    let plans = [
+        "move(cover, 0mm, 0mm, 0mm)",
+        "move(union(cover, move(box(5mm, 20mm, 4mm), 20mm, 0mm, 20mm)), 0mm, 0mm, 0mm)",
+    ]
+    .map(|lid| {
+        std::fs::write(&source, text.replace("COVER", lid)).expect("write the design");
+        let compiled = compile_path(&source);
+        assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+        let d = compiled.design.expect("design");
+        let g = build_graph(&d);
+        plan_assembly_export(&d, &g, &solve(&d, &g), &mut b)
+    });
+    for file in [&stl, &source] {
+        let _ = std::fs::remove_file(file);
+    }
+    let _ = std::fs::remove_dir(&dir);
+    for plan in plans {
+        let plan = plan.expect("every bolt placed");
+        assert_eq!((plan.members, plan.fasteners), (2, 1));
+        let screw = b.measure_bbox(plan.items[2].handle).expect("bbox");
+        // The shank from the cover's top down, the head on it.
+        assert!((screw.min[2] - 14.0).abs() < 1e-3, "{screw:?}");
+        assert!((screw.max[2] - 34.0).abs() < 1e-3, "{screw:?}");
     }
 }

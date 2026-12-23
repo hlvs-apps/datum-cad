@@ -2396,8 +2396,7 @@ pub trait GeometryBackend {
     /// The minimal distance (mm) between solids `a` and `b`. `0.0` when the two
     /// solids touch or overlap — but it is the gap between their BOUNDARIES, so a solid
     /// wholly inside another can read positive: never take it as proof that two bodies
-    /// are apart (that is [`Self::separation`], which also discharges a
-    /// `clearance(a, b) >= threshold` obligation).
+    /// are apart (that is [`Self::separation`]).
     ///
     /// A backend that cannot measure (e.g. the dependency-free stub) returns an
     /// `Err`, which the M2 discharge engine maps to an *indeterminate* result —
@@ -2716,10 +2715,10 @@ pub trait GeometryBackend {
     }
 
     /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of solid `h`.
-    /// The OCCT backend measures it with `BRepGProp::VolumeProperties` +
-    /// `GProp_GProps::CentreOfMass` (the SAME machinery [`GeometryBackend::volume`] and the
-    /// assembly-member canonical sort use), so it is the geometry's real centroid, NOT the
-    /// AABB midpoint.
+    /// The OCCT backend measures it over the same closed surface as [`GeometryBackend::volume`]
+    /// (the shim's `measure.cpp`), so it is the geometry's real centroid, NOT the AABB midpoint.
+    /// A shape with an open surface ([`GeometryBackend::has_open_surface`]) has none, and one
+    /// that is not known to 1e-4 mm is none: an `Err`.
     ///
     /// This is the reference assembly-motion inference pins the mating-axis SIGN from (the
     /// moving centroid projected on the axis relative to the static one). The AABB midpoint is
@@ -2849,9 +2848,9 @@ pub trait GeometryBackend {
     /// An EMPTY selection is `Ok(vec![])`, NOT an error: the caller (the FEM layer) must
     /// reject an empty load / fixture region with its own E-code. Errors (prefixed
     /// `faces_in_region:`): a null / face-less shape, an unusable region (as
-    /// [`classify_points`](Self::classify_points)), a stale/unknown handle. The stub cannot
-    /// select (no geometry) and returns an `Err` (INDETERMINATE); the default errors
-    /// likewise.
+    /// [`classify_points`](Self::classify_points)), a stale/unknown handle, a selected face
+    /// whose area is not known to a part in a million. The stub cannot select (no geometry) and
+    /// returns an `Err` (INDETERMINATE); the default errors likewise.
     fn faces_in_region(&mut self, _h: Handle, _region: Handle) -> GeometryResult<Vec<RegionFace>> {
         Err(GeometryError::new(
             "this backend does not select faces by region (faces_in_region unimplemented)",
@@ -3116,6 +3115,19 @@ pub trait GeometryBackend {
     fn interference_within(&mut self, _h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
         Err(GeometryError::new(
             "this backend does not measure interference within a shape (interference_within \
+             unimplemented)",
+        ))
+    }
+
+    /// Every pair of closed bodies in `h` that share volume, which [`Self::volume`] of `h`
+    /// therefore counts more than once: as [`Self::interference_within`], but however little
+    /// they share, and with the pairs that could not be measured ([`SolidOverlap::unknown`]). An
+    /// error where that volume is no sum over bodies (a mesh whose surface faces inwards and is no
+    /// cavity). The default errors: a backend that cannot tell must not pass for one whose solids
+    /// are apart.
+    fn volume_overlaps(&mut self, _h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        Err(GeometryError::new(
+            "this backend does not measure what the solids of a shape share (volume_overlaps \
              unimplemented)",
         ))
     }
@@ -6992,13 +7004,24 @@ fn positive_geom(value: f64, what: &str) -> GeometryResult<()> {
     }
 }
 
-/// One overlapping pair of solids found by [`GeometryBackend::interference_within`].
+/// One overlapping pair of solids found by [`GeometryBackend::interference_within`] or
+/// [`GeometryBackend::volume_overlaps`]. Only the latter measures `error`, `within` and `of`; the
+/// former leaves them at 0, and the box without bounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SolidOverlap {
     /// The common's volume (mm³).
     pub volume: f64,
+    /// How far that volume may be off (mm³).
+    pub error: f64,
     /// The common's centre of mass (mm).
     pub at: [f64; 3],
+    /// A box that holds the common: its least and its greatest corner (mm).
+    pub within: [[f64; 3]; 2],
+    /// The volumes of the two solids by themselves (mm³).
+    pub of: [f64; 2],
+    /// Why what they share could not be measured: `volume`, off by `error`, is then all that it
+    /// can be, from nothing to the whole of the smaller one.
+    pub unknown: Option<String>,
     /// The first solid's compound path (child indices from the measured shape).
     pub a: Vec<u32>,
     /// The second solid's compound path.
@@ -7107,7 +7130,7 @@ pub fn member_transforms(
 
 /// Member placements for one assembly graph. A union can be scoped to its deliverable,
 /// while a fuse always uses the design's graph. Nested operations share these poses.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct MemberTransforms(std::collections::BTreeMap<ShapeId, crate::assembly::Transform>);
 
 impl MemberTransforms {
@@ -7119,6 +7142,30 @@ impl MemberTransforms {
         };
         let solved = crate::assembly::solve(design, &graph);
         Self::from_solve(&graph, &solved)
+    }
+
+    /// Where the lowering of the deliverable `root` puts the members of its unions, or what it
+    /// fails with when it cannot place them.
+    pub(crate) fn of_unions(design: &Design, root: Option<ShapeId>) -> Result<Self, Diagnostic> {
+        let graph = union_assembly_graph(design, root);
+        // A gear train the closed-form solver cannot place (3+ meshing gears — the
+        // IR carries no mesh bearing angle) is REJECTED here rather than built with
+        // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
+        let train_diags = crate::assembly::gear_train_diagnostics(design, &graph);
+        if let Some(first) = train_diags.into_iter().next() {
+            return Err(first);
+        }
+        let solved = crate::assembly::solve(design, &graph);
+        // A located mate that cannot be derived (E0364) or a redundant located
+        // connector whose frames do not line up (E0365) is rejected rather than built
+        // with a silently-wrong pose.
+        if let Some(first) = crate::assembly::frame_diagnostics(design, &graph, &solved)
+            .into_iter()
+            .next()
+        {
+            return Err(first);
+        }
+        Ok(Self::from_solve(&graph, &solved))
     }
 
     fn from_solve(
@@ -10151,34 +10198,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             );
         }
 
-        // Build + solve the assembly graph ONCE. The graph's members are the union
-        // inputs in order, so member index == position in `shape.inputs`.
+        // Build + solve the assembly graph ONCE.
         if self.union_poses.is_none() {
-            let scoped_root = scoped_union_root(self.design, self.root);
-            let graph = match scoped_root {
-                Some(root) => crate::assembly::build_graph_for(self.design, root),
-                None => crate::assembly::build_graph(self.design),
-            };
-            // A gear train the closed-form solver cannot place (3+ meshing gears — the
-            // IR carries no mesh bearing angle) is REJECTED here rather than built with
-            // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
-            let train_diags = crate::assembly::gear_train_diagnostics(self.design, &graph);
-            if let Some(first) = train_diags.into_iter().next() {
-                return Err(first);
-            }
-            let solved = crate::assembly::solve(self.design, &graph);
-            // A located mate that cannot be derived (E0364) or a redundant located
-            // connector whose frames do not line up (E0365) is rejected rather than built
-            // with a silently-wrong pose.
-            if let Some(first) = crate::assembly::frame_diagnostics(self.design, &graph, &solved)
-                .into_iter()
-                .next()
-            {
-                return Err(first);
-            }
-
-            self.union_poses = Some(MemberTransforms::from_solve(&graph, &solved));
-            self.union_uses_fuse_graph = scoped_root.is_none();
+            self.union_poses = Some(MemberTransforms::of_unions(self.design, self.root)?);
+            self.union_uses_fuse_graph = scoped_union_root(self.design, self.root).is_none();
         }
         let poses: Vec<_> = shape
             .inputs
