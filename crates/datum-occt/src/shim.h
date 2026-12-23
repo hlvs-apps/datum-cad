@@ -161,7 +161,9 @@ struct OcctCtx {
   bool origin_lives(std::size_t slot) const;
   Integral bound_volume(std::size_t h) const;
   Integral measured_volume(std::size_t h) const;
+  // The shares of `h`, computed if need be, or as they are known (null when they are not).
   std::shared_ptr<const ShapeShares> shares_of(std::size_t h) const;
+  std::shared_ptr<const ShapeShares> known_shares(std::size_t h) const;
   // Per-slot face history, released with the slot.
   std::vector<FaceHist> hists;
   // Advances once per (non-empty) `arena_truncate`; new slots are stamped with it.

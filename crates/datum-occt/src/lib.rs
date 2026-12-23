@@ -94,6 +94,13 @@ pub fn boolean_volume_allowed(kind: u8, operands: &[(f64, f64)], result: (f64, f
     ffi::boolean_volume_allowed(kind, &values, &errors).unwrap_or(false)
 }
 
+/// TESTS: how many times a boolean on this thread put its solids together without the kernel's
+/// point classifier, from the volumes its shells bound (`src/boolean.cpp`).
+#[doc(hidden)]
+pub fn outer_shells_known() -> u64 {
+    ffi::outer_shells_known()
+}
+
 /// TESTS: how many common booleans on this thread left their inverted-solid check to the
 /// operand facts (every argument solid known not to be inverted).
 #[doc(hidden)]
@@ -203,6 +210,7 @@ mod ffi {
 
     unsafe extern "C++" {
         include!("src/shim.h");
+        include!("src/boolean.h");
 
         type OcctCtx;
         /// Shapes moved out of one context's arena, on their way into another's.
@@ -232,6 +240,7 @@ mod ffi {
         /// into twisted loft walls before a boolean.
         fn set_imprint_crossings(on: bool);
         fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
+        fn outer_shells_known() -> u64;
         fn boolean_volume_allowed(kind: u8, values: &[f64], errors: &[f64]) -> Result<bool>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the

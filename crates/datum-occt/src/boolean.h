@@ -1,0 +1,32 @@
+// The kernel's boolean of solids, without the parts of its work whose answer is known (see
+// boolean.cpp).
+#pragma once
+
+#include <cstdint>
+#include <functional>
+
+#include <BRepAlgoAPI_BooleanOperation.hxx>
+
+class TopoDS_Shape;
+
+namespace datum_occt {
+
+// Whether the faces of a closed shell are known to bound a positive volume, their normals outward.
+// `false` when they bound a negative one, or nobody can say.
+using OutwardShell = std::function<bool(const TopoDS_Shape& shell)>;
+
+// `BRepAlgoAPI_BooleanOperation` with the same result.
+class SolidBoolean : public BRepAlgoAPI_BooleanOperation {
+ public:
+  explicit SolidBoolean(OutwardShell outward) : outward_(std::move(outward)) {}
+  void Build(const Message_ProgressRange& range = Message_ProgressRange()) override;
+
+ private:
+  OutwardShell outward_;
+};
+
+// TESTS: how many times a `SolidBoolean` on this thread put solids together without asking the
+// kernel's point classifier.
+std::uint64_t outer_shells_known();
+
+}  // namespace datum_occt

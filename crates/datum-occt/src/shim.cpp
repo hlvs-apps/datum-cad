@@ -7,6 +7,8 @@
 // can never crash the kernel.
 
 #include "src/shim.h"
+
+#include "src/boolean.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -2544,6 +2546,39 @@ bool boolean_volume_allowed(std::uint8_t kind, rust::Slice<const double> values,
   return volume_allowed(given.kind, given.operands, given.result);
 }
 
+// The shares of faces (`FaceShare`), to begin with those of a boolean's operands. Any other is
+// computed when it is asked for, once.
+class FaceShares {
+ public:
+  FaceShares(const std::vector<TopoDS_Shape>& operands,
+             const std::vector<std::shared_ptr<const ShapeShares>>& known) {
+    for (std::size_t k = 0; k < operands.size(); ++k) {
+      upright_ = upright_ && known[k]->upright;
+      const FaceIndex index(operands[k]);
+      for (Standard_Integer i = 1; i <= index.faces.Extent(); ++i) {
+        shares_.Bind(index.faces(i), known[k]->faces[static_cast<std::size_t>(i - 1)]);
+      }
+    }
+  }
+
+  // Whether every solid of the operands has a positive volume, beyond doubt.
+  bool upright() const { return upright_; }
+
+  const FaceShare& of(const TopoDS_Face& face) {
+    const FaceShare* share = shares_.Seek(face);
+    return share != nullptr ? *share : *shares_.Bound(face, face_share(face));
+  }
+
+  // The volume the faces of `s` bound.
+  Integral volume(const TopoDS_Shape& s) {
+    return volume_from(s, [&](const TopoDS_Face& face) -> const FaceShare& { return of(face); });
+  }
+
+ private:
+  NCollection_DataMap<TopoDS_Shape, FaceShare, TopTools_ShapeMapHasher> shares_;
+  bool upright_ = true;
+};
+
 // One boolean of solids: the first operand against the rest. Non-destructive (no tolerance of
 // an operand bumped in place): a shape's later uses — another boolean on a shared tool, a memo
 // copy, the geometry cache — see it exactly as built. Throws when the kernel reports a
@@ -2551,16 +2586,31 @@ bool boolean_volume_allowed(std::uint8_t kind, rust::Slice<const double> values,
 // would hand a null or half-built shape to the next operation. Reads only its operands, so
 // `booleans` and `cut_measures` run it on many pairs at once. With `hist`, records where the
 // result's faces come from, `handles` naming the operands in the arena; that history is
-// unknown when `imprint_crossings` had to split an operand's walls first. `upright`: every solid of
-// the operands is known to have a positive volume. The kernel then need not ask a point classifier
-// for each whether it is inside out, which takes meshing all of its curved faces and is the only
-// thing `CheckInverted` switches (see `SolidFacts`).
+// unknown when `imprint_crossings` had to split an operand's walls first.
+//
+// `shares`: of the operands' faces, and room for those of the result. With them the kernel is not
+// asked what they answer (`SolidBoolean`), nor, when every solid of the operands has a positive
+// volume, whether one is inside out: that takes a point classifier, which meshes all curved faces
+// of the solid first, and is the only thing `CheckInverted` switches (see `SolidFacts`).
 static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                const std::vector<TopoDS_Shape>& operands,
                                const std::vector<std::size_t>* handles = nullptr,
-                               FaceHist* hist = nullptr, bool upright = false) {
+                               FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
-  BRepAlgoAPI_BooleanOperation op;
+  std::unique_ptr<BRepAlgoAPI_BooleanOperation> made;
+  if (shares != nullptr) {
+    made = std::make_unique<SolidBoolean>([&](const TopoDS_Shape& shell) {
+      try {
+        const Integral volume = shares->volume(shell);
+        return volume.value > 2.0 * volume.error;
+      } catch (...) {
+        return false;  // a face there is no share of
+      }
+    });
+  } else {
+    made = std::make_unique<BRepAlgoAPI_BooleanOperation>();
+  }
+  BRepAlgoAPI_BooleanOperation& op = *made;
   op.SetOperation(kind == BooleanKind::Cut    ? BOPAlgo_CUT
                   : kind == BooleanKind::Fuse ? BOPAlgo_FUSE
                                               : BOPAlgo_COMMON);
@@ -2572,7 +2622,8 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
   op.SetArguments(objects);
   op.SetTools(tools);
   op.SetNonDestructive(Standard_True);
-  op.SetCheckInverted(!upright || !std::equal(shapes.begin(), shapes.end(), operands.begin(),
+  op.SetCheckInverted(shares == nullptr || !shares->upright() ||
+                      !std::equal(shapes.begin(), shapes.end(), operands.begin(),
                                               [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
                                                 return a.IsEqual(b);
                                               }));
@@ -2628,24 +2679,6 @@ enum class VolumeOf {
   Check,   // only bounds it, where that is enough to check it
 };
 
-// The shares of the faces of `result`, a boolean of `operands`: those of the faces it took over,
-// from the operands' `known` shares, and the new faces' own.
-static std::shared_ptr<const ShapeShares> shares_after(
-    const TopoDS_Shape& result, const std::vector<TopoDS_Shape>& operands,
-    const std::vector<std::shared_ptr<const ShapeShares>>& known) {
-  NCollection_DataMap<TopoDS_Shape, const FaceShare*, TopTools_ShapeMapHasher> taken;
-  for (std::size_t k = 0; k < operands.size(); ++k) {
-    const FaceIndex index(operands[k]);
-    for (Standard_Integer i = 1; i <= index.faces.Extent(); ++i) {
-      taken.Bind(index.faces(i), &known[k]->faces[static_cast<std::size_t>(i - 1)]);
-    }
-  }
-  return shares_with(result, [&](const TopoDS_Face& face) {
-    const FaceShare* const* share = taken.Seek(face);
-    return share != nullptr ? **share : face_share(face);
-  });
-}
-
 // The boolean of the shapes `handles` of `ctx`, its faces and its volume checked. Keeps
 // nothing: the batches run it on many pairs at once. Throws on any failure.
 static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, const char* name,
@@ -2658,19 +2691,21 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
   }
   const bool bounded = std::none_of(operands.begin(), operands.end(), bounds_nothing);
   std::vector<std::shared_ptr<const ShapeShares>> known;
-  if (wanted == VolumeOf::Check && bounded) {
+  std::unique_ptr<FaceShares> shares;
+  if (bounded) {
     try {
       for (const std::size_t h : handles) {
-        known.push_back(ctx.shares_of(h));
+        known.push_back(wanted == VolumeOf::Check ? ctx.shares_of(h) : ctx.known_shares(h));
+      }
+      if (std::all_of(known.begin(), known.end(), [](const auto& s) { return s != nullptr; })) {
+        shares = std::make_unique<FaceShares>(operands, known);
       }
     } catch (...) {
-      known.clear();  // a face there are no shares of: the volume is measured
+      // A face there is no share of: the kernel answers everything, and the volume is measured.
     }
   }
-  const bool upright =
-      !known.empty() && std::all_of(known.begin(), known.end(), [](const auto& s) { return s->upright; });
   CheckedBoolean out;
-  out.shape = boolean_of(kind, name, operands, &handles, &out.hist, upright);
+  out.shape = boolean_of(kind, name, operands, &handles, &out.hist, shares.get());
   const auto measured = [](auto&& volume) {
     try {
       return volume();
@@ -2692,14 +2727,14 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
   if (wanted == VolumeOf::Check && !bounded) {
     return out;
   }
-  if (!known.empty()) {
+  if (shares) {
     try {
+      out.shares = shares_with(out.shape, [&](const TopoDS_Face& face) { return shares->of(face); });
       std::vector<Integral> volumes;
       for (const std::shared_ptr<const ShapeShares>& operand : known) {
         volumes.push_back(operand->volume);
       }
-      out.shares = shares_after(out.shape, operands, known);
-      if (volume_allowed(kind, volumes, out.shares->volume)) {
+      if (wanted == VolumeOf::Check && volume_allowed(kind, volumes, out.shares->volume)) {
         return out;
       }
     } catch (...) {
@@ -11320,6 +11355,12 @@ Integral OcctCtx::bound_volume(std::size_t h) const {
     }
     h = moved_from[slot].shape;
   }
+}
+
+std::shared_ptr<const ShapeShares> OcctCtx::known_shares(std::size_t h) const {
+  at(h);
+  std::lock_guard<std::mutex> g(volumes_lock);
+  return shares[h & HANDLE_SLOT_MASK];
 }
 
 std::shared_ptr<const ShapeShares> OcctCtx::shares_of(std::size_t h) const {
