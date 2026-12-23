@@ -19,7 +19,9 @@
 //!    the rest of the structure, the idler, the other links — except a joint's own parts (its
 //!    two links and its lock collar: the free-motion proof certifies them clear over the
 //!    joint's whole operating range, `E0734`, and this check certifies the joint stays in it,
-//!    `E0757`), and two members joined directly by another connector, which touch by design). The span is first
+//!    `E0757`), and two members joined directly by another connector, which touch by design). A
+//!    located bolt with its washer and a panel nut are part of the member they are on
+//!    ([`crate::insertion::hardware::on_members`]). The span is first
 //!    PARTITIONED until every interval has certified motion bounds ([`Ride::motion_between`]:
 //!    closure solves only, no kernel); the bounds are prefix-summed (total variation adds),
 //!    so `D_ij` — how far the two bodies' points can move between partition samples `i` and
@@ -40,7 +42,8 @@
 //! link frame, both joints' specs + frames + sides, and every part it carries (canonical
 //! geometry + its placement relative to the link COMPOSED ALONG ITS CONNECTORS — the closed
 //! forms the solve places it by — so links carrying identical but distinct collar / paddle
-//! parts are one kind, bit-exactly, wherever they sit; never the rounded world placements). The kind sequence's minimal period `m` is used as the span
+//! parts are one kind, bit-exactly, wherever they sit; never the rounded world placements), and
+//! the bolts and nuts between them. The kind sequence's minimal period `m` is used as the span
 //! ([`MotionSpan::PatternPeriod`]: joint 0 advances to where joint `m` was) only when it is
 //! a proper divisor of the link count — then every configuration of the span repeats (the
 //! same kinds at the same places, the tensioner at the same travel, the static structure
@@ -332,12 +335,12 @@ pub fn check_rides(
             Ok(_) => {
                 let placements = lowered.get_or_insert_with(|| {
                     crate::geom::lower_with_placements(design, backend)
-                        .map(|(_, p)| p)
                         .map_err(|d| {
                             d.first()
                                 .map(|d| d.message.clone())
                                 .unwrap_or_else(|| "the geometry could not be built".into())
                         })
+                        .and_then(|(_, p)| with_hardware(design, graph, &solved, p, backend))
                 });
                 Some(match placements {
                     Ok(p) => {
@@ -384,6 +387,33 @@ pub fn check_rides(
         }));
     }
     out
+}
+
+/// `placements` with every bolt, washer and nut that has a position on the member that carries
+/// it. `Err`: one of them could not be placed, so nobody knows what it runs into.
+fn with_hardware(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    placements: crate::geom::Placements,
+    backend: &mut impl GeometryBackend,
+) -> Result<crate::geom::Placements, String> {
+    use crate::insertion::hardware::{hardware, on_members};
+    let handles: Vec<_> = graph
+        .parts
+        .iter()
+        .map(|p| crate::geom::placement_of(&placements, p.shape))
+        .collect();
+    let mut bodies = Vec::new();
+    for h in hardware(design, graph, solved, &handles, backend) {
+        for piece in h.pieces.iter().filter(|_| h.located) {
+            let (solid, _) = piece
+                .solid
+                .ok_or_else(|| format!("`{}` could not be placed or measured", piece.name))?;
+            bodies.push((h.members.to_vec(), solid));
+        }
+    }
+    on_members(design, graph, placements, &bodies, backend).map_err(|e| e.message)
 }
 
 /// The RIGID GROUPS of a ride (W6b): what moves with what, from the connector graph alone
@@ -645,6 +675,29 @@ fn group_relatives(
         .collect()
 }
 
+/// What the bolt, washer or nut of `connector` is, whichever connector it is on. `None`: it
+/// has none.
+fn hardware_key(design: &Design, canon: &crate::joint::Canon, connector: usize) -> Option<String> {
+    let conn = design.connectors.get(connector)?;
+    let part = |i: usize| {
+        let p = design.standard_parts.get(i);
+        p.map(|p| (p.kind, &p.designation))
+    };
+    if let Some(screw) = conn.fastener() {
+        return Some(format!("{:?}+{:?}", part(screw), conn.washer().map(part)));
+    }
+    if conn.kind != crate::ir::ConnectorKind::PanelMount {
+        return None;
+    }
+    let nut = conn.panel_nut?;
+    Some(
+        match nut.nut {
+            crate::ir::NutRef::Standard(i) => format!("{:?}", part(i)),
+            crate::ir::NutRef::Solid(shape) => format!("nut {:?}", canon.id(shape)),
+        } + &format!(" under {}", nut.panel_t.to_bits()),
+    )
+}
+
 /// The link kinds (see the module docs) and the per-link kind sequence.
 pub(crate) fn link_kinds(
     design: &Design,
@@ -716,6 +769,26 @@ pub(crate) fn link_kinds(
                     ok = false;
                     break;
                 }
+            }
+        }
+        // The bolts and nuts on it: parts alike but fastened otherwise are no longer alike.
+        for e in &graph.edges {
+            let on_link = |m: usize| carriers.get(m) == Some(&Carrier::Link(k));
+            if !(on_link(e.a) && on_link(e.b)) {
+                continue;
+            }
+            let Some(hardware) = hardware_key(design, canon, e.connector) else {
+                continue;
+            };
+            let conn = &design.connectors[e.connector];
+            let frame =
+                crate::assembly::interface_member_frame(design, conn.a, graph.parts[e.a].shape);
+            let rel = rels.iter().find(|(x, _)| *x == e.a).map(|(_, t)| *t);
+            match (rel, frame) {
+                (Some(rel), Ok(Some(f))) => {
+                    carried.push(format!("{hardware}@{:?}", bits(&rel.compose(&f))))
+                }
+                _ => ok = false,
             }
         }
         carried.sort();

@@ -149,6 +149,9 @@ impl Writer<'_> {
                 if let Some(path) = &step.path {
                     text.push(' ');
                     text.push_str(&rigid_path_line("it", path, &name));
+                    if !path.threaded_lead {
+                        text.push_str(&format!(" From the last pose it goes {way} into its place."));
+                    }
                 }
                 // Side by side all the way in: every stage of one is a stage of all.
                 let mut stages: Vec<Vec<Move>> = Vec::new();

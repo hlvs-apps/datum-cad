@@ -427,6 +427,31 @@ fn main() { process fdm; emit union(plate(), post()); }
         assert!(no_order(of, &untried).stuck.is_empty());
     }
 
+    // Value: protects=wheels the solver has put one into another are never searched, and the answer
+    // says why; fails_when=the search is asked for their order; why_new=no test reached that
+    // answer; seam=none; no_claim=the display build, which refuses such a train (`E0420`), so that
+    // the bodies here are those of the train in a row.
+    #[test]
+    fn a_wheel_that_drives_three_has_no_order() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/gear_chain.datum"
+        );
+        let wheel = "        gear(module, 17, pa),\n";
+        let row = std::fs::read_to_string(path).unwrap();
+        let row = row.replace(wheel, &wheel.repeat(2));
+        let left = built(&row);
+        let hub = row.replace("mesh(gears[i - 1])", "mesh(gears[0])");
+        assert_ne!(row, hub);
+        std::fs::write(&left.made.design, hub).unwrap();
+        let compiled = compile(&left.made.design, &left.made.args);
+        let search = |_: &Orders<'_>, _| panic!("nothing is searched for");
+        let found = settle(&compiled, &left.known, &search).unwrap();
+        let none = found.assemblies[0].no_order.as_ref().unwrap();
+        assert!(none.why.contains("meshes with 3 gears"), "{}", none.why);
+        assert!(none.stuck.is_empty());
+    }
+
     #[test]
     fn an_edit_during_the_search_is_noticed() {
         let left = built(PAIR);

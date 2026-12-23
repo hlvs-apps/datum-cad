@@ -205,8 +205,10 @@ pub(crate) mod hardware;
 mod rigid_path;
 mod stack;
 pub mod threading;
-use bench::Piece;
-use dismantle::{hardware_status, stuck_hardware, Dismantling, Judge, Pruned};
+use bench::{Piece, Workbench};
+use dismantle::{
+    cannot_leave, hardware_status, hits_the_chain, stuck_hardware, Dismantling, Judge, Pruned,
+};
 pub use fastener_path::{FastenerPath, FastenerPose};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
@@ -1125,7 +1127,8 @@ fn solve_order_located_on(
     // the joint's two parts cannot be withdrawn (the fingers cannot spread).
     // W6b: a ride's chain is never withdrawn part by part here (`ride_assembly` proves its
     // open assembly): its members' joint motions, snaps and collar slides are not built.
-    let chain = crate::ride_assembly::chain_members(design, graph);
+    let links = crate::ride_assembly::chain_links(design, graph);
+    let chain = links.concat();
     let mut skip = vec![false; n];
     for &m in &chain {
         if let Some(x) = skip.get_mut(m) {
@@ -1241,10 +1244,12 @@ fn solve_order_located_on(
     // ([`both_ways_axes`]) — so neither a connector's operand order nor which connector
     // reached it first decides its axis; every other member keeps its one parent axis
     // (a retained joint's motion, a lock collar's slide, a legacy `+Z` drop).
+    // (Of a chain only what a link carries is taken off it, on the bench.)
     let mut both_ways = vec![false; n];
+    let on_a_link = |m: usize| links.iter().any(|link| link[1..].contains(&m));
     let cands: Vec<Vec<Candidate>> = (0..n)
         .map(|m| {
-            let dirs = (m > 0 && !skip[m] && !slid[m])
+            let dirs = (m > 0 && (!skip[m] || on_a_link(m)) && !slid[m])
                 .then(|| both_ways_axes(design, graph, solved, &boxes, m))
                 .flatten();
             match dirs {
@@ -1505,11 +1510,11 @@ fn solve_order_located_on(
     // closed pose: its links and the parts they carry go in LAST, in chain order, and this
     // search orders the structure without them. What is bolted to a link goes on with its
     // bolts while the link is still on the bench.
-    let mut chain_stuck = Vec::new();
-    let on_chain: Vec<usize> = (chain.iter().rev().copied())
-        .filter(|&m| m != 0 && m < n && state.present[m])
-        .collect();
+    let mut chain_stuck: Vec<(Status, StuckHardware)> = Vec::new();
     // A bolt into a reference goes in when the chain is where it stays.
+    let on_chain: Vec<usize> = (chain.iter().rev().copied())
+        .filter(|&m| state.present[m])
+        .collect();
     for h in geom.holding(&on_chain, &state.present) {
         if !geom.item(h).is_some_and(hardware::Item::waits) {
             continue;
@@ -1517,45 +1522,51 @@ fn solve_order_located_on(
         match judge.first_clear(&geom, backend, h, &state.present) {
             Some(way) => state.take_hardware(&geom, h, way, 0),
             None => {
-                let st = judge.status(&geom, backend, h, &state.present);
-                let own = geom.item(h).map(|i| i.connector);
-                let all = stuck_hardware(&geom, &mut judge, backend, &state.present);
-                let stuck = all.into_iter().filter(|s| Some(s.connector) == own);
-                chain_stuck.extend(stuck.map(|s| (st, s)));
+                let all = state.present.clone();
+                chain_stuck.extend(cannot_leave(&geom, &mut judge, backend, h, &all));
                 state.present[h] = false;
             }
         }
     }
-    for &m in chain.iter().rev() {
-        if m == 0 || m >= n || !state.present[m] {
+    for link in links.iter().rev() {
+        let on_it: Vec<usize> = link
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&m| state.present[m])
+            .collect();
+        let Some(&base) = on_it.last() else { continue };
+        let unit = geom.with_hardware(&on_it, &state.present);
+        let Some(hardware) = unit.get(on_it.len()..).filter(|h| !h.is_empty()) else {
+            on_it.into_iter().for_each(|m| state.take(m, None));
+            continue;
+        };
+        for &h in hardware {
+            chain_stuck.extend(hits_the_chain(&geom, backend, h, &unit, &chain));
+        }
+        let mut bench = Workbench::new(&geom, base, &unit, Vec::new());
+        if bench.take_apart(backend) {
+            let pieces = bench.off;
+            take_off_the_bench(&geom, &mut state, pieces, 0, &mut chosen, &mut chosen_pre);
+            state.take(base, None);
             continue;
         }
-        for h in geom.fittings(m, &state.present) {
-            let bench: Vec<usize> = (0..n)
-                .filter(|o| chain.contains(o) && clusters[*o] == clusters[m])
-                .chain(geom.item(h).map(|i| i.mounted.clone()).unwrap_or_default())
-                .collect();
-            let on_bench = geom.with_hardware(&bench, &state.present);
-            let bench: Vec<bool> = (0..state.present.len())
-                .map(|x| on_bench.contains(&x))
-                .collect();
-            match judge.first_clear(&geom, backend, h, &bench) {
-                Some(way) => state.take_bench_hardware(&geom, h, way, 0),
-                None => {
-                    let st = judge.status(&geom, backend, h, &bench);
-                    let alone = stuck_hardware(&geom, &mut judge, backend, &bench);
-                    let own = geom.item(h).map(|i| i.connector);
-                    chain_stuck.extend(
-                        alone
-                            .into_iter()
-                            .filter(|s| Some(s.connector) == own)
-                            .map(|s| (st, s)),
-                    );
-                    state.present[h] = false;
+        // (Whether what it carries can be put onto a link is not judged; a bolt has to go in with
+        // all of that there.)
+        let bench: Vec<bool> = (0..state.present.len())
+            .map(|x| unit.contains(&x))
+            .collect();
+        for m in on_it {
+            for h in geom.fittings(m, &state.present) {
+                if let Some(way) = judge.first_clear(&geom, backend, h, &bench) {
+                    state.take_bench_hardware(&geom, h, way, 0);
+                    continue;
                 }
+                chain_stuck.extend(cannot_leave(&geom, &mut judge, backend, h, &bench));
+                state.present[h] = false;
             }
+            state.take(m, None);
         }
-        state.take(m, None);
     }
     loop {
         // A panel nut whose part is out lies loose in its room: it follows at once, so that in
@@ -1884,8 +1895,9 @@ fn solve_order_located_on(
         }
         if let Some(out) = removal {
             let base = out.base;
+            let displaced = maneuvers.len();
             for (h, way) in out.first {
-                state.take_hardware(&geom, h, way, maneuvers.len());
+                state.take_hardware(&geom, h, way, displaced);
             }
             if !out.bench.is_empty() {
                 let members = out.bench.iter().rev().filter_map(|p| match p {
@@ -1900,19 +1912,14 @@ fn solve_order_located_on(
             rigid_paths.extend(out.path.map(|path| (base, path)));
             threadings.extend(out.threadings);
             left_behind.extend(out.left.into_iter().map(|k| (k, base)));
-            for piece in out.bench {
-                match piece {
-                    Piece::Member(m, way) => {
-                        let way = way.map(|k| geom.cands[m][k]);
-                        chosen[m] = way.map(|c| c.axis);
-                        chosen_pre[m] = way.and_then(|c| c.pre);
-                        state.take(m, None);
-                    }
-                    Piece::Hardware(h, way) => {
-                        state.take_bench_hardware(&geom, h, way, maneuvers.len());
-                    }
-                }
-            }
+            take_off_the_bench(
+                &geom,
+                &mut state,
+                out.bench,
+                displaced,
+                &mut chosen,
+                &mut chosen_pre,
+            );
             state.take(base, None);
             continue;
         }
@@ -2072,6 +2079,30 @@ fn take_out(
     way.map(|k| geom.cands[m][k])
 }
 
+/// Take the pieces of a group on the bench off it, in this order, each along its way.
+fn take_off_the_bench(
+    geom: &LocatedGeom<'_>,
+    state: &mut Dismantling<'_>,
+    pieces: Vec<Piece>,
+    displaced: usize,
+    chosen: &mut [Option<[f64; 3]>],
+    chosen_pre: &mut [Option<([f64; 3], f64)>],
+) {
+    for piece in pieces {
+        match piece {
+            Piece::Member(m, way) => {
+                let way = way.map(|k| geom.cands[m][k]);
+                chosen[m] = way.map(|c| c.axis);
+                chosen_pre[m] = way.and_then(|c| c.pre);
+                state.take(m, None);
+            }
+            Piece::Hardware(h, way) => {
+                state.take_bench_hardware(geom, h, way, displaced);
+            }
+        }
+    }
+}
+
 /// The chains' assemblies, and the hardware `(item, way)` that goes in after them.
 type ChainsAndLast = (
     Vec<crate::ride_assembly::ChainAssembly>,
@@ -2104,13 +2135,23 @@ fn chain_assemblies(
                 .filter_map(|h| Some((h, judge.first_clear(geom, backend, h, &everything)?)))
                 .collect(),
         };
-        let after_all = |h: &usize| {
+        // (What goes in when the chain is where it stays is not in its way either.)
+        let waits = |h: &usize| {
             geom.item(*h)
                 .is_some_and(|i| i.waits() && i.mounted.iter().any(|m| chain.contains(m)))
         };
+        let mut early = everything.clone();
         let late = last.iter().map(|x| x.0);
-        let late: Vec<usize> = late.chain(geom.hardware().filter(after_all)).collect();
-        let fitted = geom.fitted(placements, &late, backend)?;
+        for h in late.chain(geom.hardware().filter(waits)) {
+            early[h] = false;
+        }
+        let fitted = hardware::on_members(
+            geom.design,
+            geom.graph,
+            placements.clone(),
+            &geom.standing_fittings(&early),
+            backend,
+        )?;
         let checked =
             crate::ride_assembly::check(geom.design, geom.graph, solved, &fitted, backend);
         Ok((checked, last))
@@ -2121,12 +2162,9 @@ fn chain_assemblies(
     if passes(&first.0) || geom.hardware().is_empty() {
         return Ok(first);
     }
+    // (Less is in the way then: what is still wrong is what keeps the chain out.)
     let second = check(Some(judge), backend)?;
-    Ok(if !second.1.is_empty() && passes(&second.0) {
-        second
-    } else {
-        first
-    })
+    Ok(if second.1.is_empty() { first } else { second })
 }
 
 /// `detail`, and that hardware `h` could not be measured, so nothing is proven about it.

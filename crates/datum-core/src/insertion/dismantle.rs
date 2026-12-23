@@ -465,11 +465,7 @@ pub(super) fn stuck_hardware(
         } else {
             "its way"
         };
-        let (blocker, who) = match (names.get(o), geom.item(o)) {
-            (Some(name), _) => (Some(o), format!("`{name}` (part #{o})")),
-            (None, Some(other)) => (None, format!("`{}`", other.name)),
-            (None, None) => (None, "another part".to_string()),
-        };
+        let (blocker, who) = called(geom, &names, o);
         let shank = !unsure && !tool && geom.shank_hits(backend, h, o);
         let narrow = shank.then(|| geom.narrow_hole(backend, h, o)).flatten();
         out.push(StuckHardware {
@@ -501,6 +497,71 @@ pub(super) fn stuck_hardware(
         });
     }
     out
+}
+
+/// Why hardware `h` cannot leave the state `present`, with the verdict ([`stuck_hardware`]).
+pub(super) fn cannot_leave(
+    geom: &LocatedGeom<'_>,
+    judge: &mut Judge,
+    backend: &mut impl GeometryBackend,
+    h: usize,
+    present: &[bool],
+) -> Option<(Status, StuckHardware)> {
+    let status = judge.status(geom, backend, h, present);
+    let own = geom.item(h)?.connector;
+    let mut all = stuck_hardware(geom, judge, backend, present).into_iter();
+    Some((status, all.find(|s| s.connector == own)?))
+}
+
+/// Body `o` in words, and its number when it is a member.
+fn called(geom: &LocatedGeom<'_>, names: &[String], o: usize) -> (Option<usize>, String) {
+    match (names.get(o), geom.item(o)) {
+        (Some(name), _) => (Some(o), format!("`{name}` (part #{o})")),
+        (None, Some(other)) => (None, format!("`{}`", other.name)),
+        (None, None) => (None, "another part".to_string()),
+    }
+}
+
+/// What the hardware `h` of one link of a ride (`unit`: the link, what it carries and the
+/// hardware between them) runs into in the closed `chain`: put in on the bench, it was judged
+/// past its own link alone.
+pub(super) fn hits_the_chain(
+    geom: &LocatedGeom<'_>,
+    backend: &mut impl GeometryBackend,
+    h: usize,
+    unit: &[usize],
+    chain: &[usize],
+) -> Option<(Status, StuckHardware)> {
+    let item = geom.item(h)?;
+    let on_the_chain = |o: &usize| match geom.item(*o) {
+        Some(other) => other.mounted.iter().any(|m| chain.contains(m)),
+        None => chain.contains(o),
+    };
+    let (_, st, o) = (0..geom.handles.len())
+        .filter(|o| !unit.contains(o) && on_the_chain(o))
+        .filter_map(|o| match geom.seated(backend, h, o) {
+            Status::Pass => None,
+            st => Some((st != Status::Fail, st, o)),
+        })
+        .min_by_key(|x| (x.0, x.2))?;
+    let names = crate::assembly::member_display_names(geom.design, geom.graph);
+    let (blocker, who) = called(geom, &names, o);
+    let why = match st {
+        Status::Fail => format!("`{}` runs into {who} in the closed chain", item.name),
+        _ => format!(
+            "`{}` is not shown to clear {who} in the closed chain",
+            item.name
+        ),
+    };
+    Some((
+        st,
+        StuckHardware {
+            connector: item.connector,
+            kind: item.kind,
+            blocker,
+            why,
+        },
+    ))
 }
 
 /// The worst of the verdicts of the hardware in the state `present`.

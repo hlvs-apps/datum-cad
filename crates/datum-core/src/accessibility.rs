@@ -1283,6 +1283,27 @@ mod tests {
             assert_eq!(warnings.len(), 1, "{warnings:#?}");
             assert!(warnings[0].message.contains(said), "{warnings:#?}");
         }
+        // One an order nobody could settle has not brought in: neither reachable nor obstructed.
+        let stuck = &finished.fasteners[0];
+        let order = crate::insertion::InsertionOrder {
+            outcome: crate::insertion::OrderOutcome::Indeterminate,
+            stuck_hardware: vec![crate::insertion::StuckHardware {
+                connector: stuck.connector,
+                kind: crate::insertion::HardwareKind::Bolt {
+                    screw: stuck.fastener,
+                    washer: None,
+                },
+                blocker: None,
+                why: "its way could not be measured".into(),
+            }],
+            ..Default::default()
+        };
+        let mut open = check_accessibility(&d, &g, &s, &mut FakeBackend::with_common_volume(0.0));
+        assert_eq!(open.reachable(), 2, "{open:#?}");
+        open.judge_in_order(&d, &g, &order);
+        assert_eq!(open.fasteners[0].status, Status::Indeterminate, "{open:#?}");
+        assert_eq!(open.fasteners[0].detail, "its way could not be measured");
+        assert_eq!((open.reachable(), open.obstructed()), (1, 0));
     }
 
     #[test]

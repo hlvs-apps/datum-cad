@@ -1265,6 +1265,31 @@ fn an_exploded_sheet_is_projected_once() {
     assert_eq!(times.matches("hidden lines").count(), 1, "{times}");
 }
 
+// Value: protects=a design without a mounting order still gets its sheet, which says in its title
+// that it is not proven; stderr says why; fails_when=the command stops at the missing order, or
+// its sheet looks like one that was proven; why_new=no test drew such a design with the command;
+// seam=none; no_claim=how its parts are laid out.
+#[test]
+fn a_design_without_an_order_has_a_sheet_that_says_so() {
+    let dir = Dir::new("sheet-unproven");
+    let sheet = dir.join("sheet.svg");
+    let said = run(&[
+        "draw",
+        &example("infer_bayonet_assembly.datum"),
+        "--exploded",
+        "-o",
+        &sheet.to_string_lossy(),
+    ]);
+    let why = text(&said.stderr);
+    assert_eq!(said.status.code(), Some(0), "{why}");
+    assert!(
+        why.contains("note: the ways out are not proven: datum found no order"),
+        "{why}"
+    );
+    let svg = std::fs::read_to_string(sheet).expect("the sheet");
+    assert!(svg.contains("not proven: no mounting order found"), "{svg}");
+}
+
 #[test]
 fn what_cannot_be_pulled_apart_writes_nothing() {
     let dir = Dir::new("no-sheet");
