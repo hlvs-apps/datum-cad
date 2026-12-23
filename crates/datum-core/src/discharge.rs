@@ -2698,7 +2698,8 @@ fn verdict_within(measured: f64, error: f64, pred: &ObligationPredicate) -> (Sta
         let unit = pred.metric.unit();
         let detail = format!(
             "measured {} between {} and {}{unit} does not decide the required {} {}{unit}: the \
-             kernel leaves gaps in what the solids share (indeterminate)",
+             kernel loses a part of what the solids share, or a second measurement of it differs \
+             that much (indeterminate)",
             pred.metric.name(),
             trim(low),
             trim(high),
@@ -2820,6 +2821,11 @@ fn pairs_text(pairs: &[SolidOverlap], tree: Option<&crate::step_names::NamedNode
         .map(|&i| {
             let p = &pairs[i];
             let [a, b] = names(p);
+            // (Where a common is not sure, neither is its place.)
+            if p.error > NEAR_BOUNDARY_EPSILON {
+                let (low, high) = ((p.volume - p.error).max(0.0), p.volume + p.error);
+                return format!("{a} <-> {b}: {} to {}mm³", trim(low), trim(high));
+            }
             format!(
                 "{a} <-> {b}: {}mm³ at ({}, {}, {})",
                 trim(p.volume),
@@ -3250,15 +3256,20 @@ fn first_message(diags: Vec<crate::diag::Diagnostic>) -> String {
 fn bodies(design: &Design, part: ShapeId) -> Vec<(Vec<ShapeId>, f64)> {
     let mut times = std::collections::BTreeMap::from([(part, 1.0)]);
     let mut bodies = Vec::new();
-    // (The last one is used by none of the others: a shape stands after its inputs.)
+    // (A shape stands after its inputs: none of the others uses the last one.)
     while let Some((id, n)) = times.pop_last() {
-        match design.shapes.get(id.0) {
-            Some(shape) if design.manufacturing.assemblies.contains(&id) => {
-                for &input in &shape.inputs {
-                    *times.entry(input).or_insert(0.0) += n;
+        let parts = design.shapes.get(id.0).filter(|shape| {
+            matches!(shape.kind, crate::ir::ShapeKind::Union)
+                && design.manufacturing.assemblies.contains(&id)
+                && shape.inputs.iter().all(|&input| input < id)
+        });
+        match parts {
+            Some(assembly) => {
+                for &part in &assembly.inputs {
+                    *times.entry(part).or_insert(0.0) += n;
                 }
             }
-            _ => bodies.push((crate::assembly::leaf_members(design, id), n)),
+            None => bodies.push((crate::assembly::leaf_members(design, id), n)),
         }
     }
     bodies
@@ -3490,7 +3501,7 @@ fn discharge_physical(
     let mut unknown: Option<String> = None;
     if one_sided || decide(ends(&twice)) != Status::Indeterminate {
         if bodies.iter().any(|(members, _)| members.len() > 1) {
-            whatever = ", whatever its solids share,";
+            whatever = " whatever its solids share";
         }
     } else {
         pairs.clear();
@@ -3544,6 +3555,8 @@ fn discharge_physical(
     // (Less is what a touching contact leaves.)
     pairs.retain(|p| p.volume > 1e-6 && p.unknown.is_none());
     pairs.sort_by(|x, y| (&x.a, &x.b).cmp(&(&y.a, &y.b)));
+    // (A part that stands twice has its pairs once.)
+    pairs.dedup_by(|x, y| (&x.a, &x.b) == (&y.a, &y.b));
     let overlaps = if pairs.is_empty() {
         String::new()
     } else {
@@ -3596,8 +3609,9 @@ fn discharge_physical(
         Status::Indeterminate => format!(
             "measured {metric} {m} does not decide the required {op} {t}{unit}: what its solids \
              hold together is known no closer where three or more of them may share one place, \
-             where two of different materials share one or two overlap by less than a micrometre, \
-             or where the deliverables place them differently (indeterminate)"
+             where two of different materials share one, where two overlap by less than a \
+             micrometre or the kernel loses a part of what they share, or where the deliverables \
+             place them differently (indeterminate)"
         ),
     };
     ObligationResult {

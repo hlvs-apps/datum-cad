@@ -9900,7 +9900,8 @@ static double in_tolerances(const TopoDS_Shape& s) {
 //
 // For an OBLIGATION the volume, also one of nothing, is held against `seen`: what the two share when
 // measured without a boolean. `about` then receives where the common is and how far its volume may
-// be off. The collision, insertion and motion checks do without (null).
+// be off: where no attempt agrees with that measurement, it is between the two. The collision,
+// insertion and motion checks do without (null).
 static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
                              const SolidFacts* facts_a, const SolidFacts* facts_b,
                              const Overlap* seen, CommonAt& about) {
@@ -9927,6 +9928,7 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
   TopoDS_Shape result;
   bool wrong = false;
   const double vol = common_of(sa, sb, 0.0, result, wrong, facts_a, facts_b);
+  const bool believed = !wrong;
   if (!wrong && fits(vol)) {
     if (!(vol > 1e-6)) {
       return vol;
@@ -9950,13 +9952,13 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
   if (seen != nullptr && !seen->told()) {
     throw std::runtime_error(std::string("common_volume: ") + NOT_TOLD);
   }
-  if (!fits(vol)) {
-    char buf[320];
-    std::snprintf(buf, sizeof(buf),
-                  "common_volume: the boolean intersection contradicts its operands even with a "
-                  "fuzzy tolerance: it holds %.6g mm^3, and they share %.6g mm^3, give or take %.2g",
-                  vol, seen->measured().value, seen->measured().error);
-    throw std::runtime_error(buf);
+  if (believed && !fits(vol)) {
+    // The two disagree: what is shared is what the one says, or the other, or lies between.
+    const Integral& other = seen->measured();
+    const double low = std::max(0.0, std::min(vol, other.value - other.error));
+    const double high = std::max(vol, other.value + other.error);
+    about.error = 0.5 * (high - low);
+    return 0.5 * (low + high);
   }
   throw std::runtime_error(
       "common_volume: the boolean intersection is inconsistent with the point classifier "

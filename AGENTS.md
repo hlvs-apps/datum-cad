@@ -884,8 +884,9 @@ Where an OBLIGATION is decided (`proven_common_volume`, `proven_separation`,
 `interference_within`, `volume_overlaps`) the kernel's answer, an empty common too, is also held
 against a measurement that uses no boolean (`Overlap`, `src/overlap.cpp`): OCCT can lose the line
 in which two faces cross and return nothing, a part or too much, and its extrema find no gap of 0
-between faces that cross in a ring within both. The collision, insertion, motion and joint checks
-do without: there such a pair can still read as clear.
+between faces that cross in a ring within both. Where the two disagree, the shared volume is a range
+that holds both. The collision, insertion, motion and joint checks do without: there such a pair can
+still read as clear.
 Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs`.
 
 **Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with

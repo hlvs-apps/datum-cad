@@ -2156,17 +2156,20 @@ count.
 Whatever the solids share, they hold together no more than all of them added up, and no less than
 the largest one. An obligation that both of these decide alike needs no more, and the report gives the
 two (`whatever its solids share`). Else what each two of them share is measured. That gives one
-number, unless three of them may share one place, two of different materials overlap, or two overlap
-by less than 0.001 mm: then the volume lies between two bounds, both reported, and an obligation that
-they do not decide is INDETERMINATE. The same holds, with the reason, where what two solids share
-cannot be measured:
+number, except where
 
+- three solids may share one place, or two of different materials overlap;
+- two overlap by less than 0.001 mm;
 - the kernel gets it wrong, which solids nearly in one place or two rings above each other can make
-  it do. What it says is held against a second measurement, made without a boolean. So it is for an
-  `interference` or a `clearance` obligation, but not in the collision, insertion and motion checks.
-  (Solids that enter each other by less than about 0.001 mm may count as touching);
-- one of the two is a mesh with a cavity, and they touch or enter each other (a body in the cavity,
-  or beside the mesh, shares nothing).
+  it do. Its answer is held against a second measurement, made without a boolean, and what is shared
+  is taken to lie between the two;
+- what two share cannot be measured at all: a mesh with a cavity that another body touches or enters
+  (one in the cavity, or beside the mesh, shares nothing).
+
+Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
+INDETERMINATE. An `interference` or `clearance` obligation is held against the second measurement in
+the same way; the collision, insertion and motion checks are not. (Solids that enter each other by
+less than about 0.001 mm may count as touching.)
 
 Without the kernel (the dependency-free stub) every such obligation is INDETERMINATE (exit `3`),
 never a number; so is one on

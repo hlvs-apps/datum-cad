@@ -203,6 +203,17 @@ fn an_open_stl_is_never_measured_as_clear_where_it_meets_a_body() {
     assert!(b.interference_within(spread).expect("measured").is_empty());
     let d = b.separation(open, far).expect("separation");
     assert!((d - 20.0).abs() < 1e-6, "separation {d} (want 20)");
+    // Nor where only their boxes meet, also for an obligation.
+    let around = bracket(&mut b, 10.0, 5.0);
+    let d = b.proven_separation(open, around).expect("separation");
+    assert!((d - 5.0).abs() < 1e-6, "separation {d} (want 5)");
+}
+
+/// An L around the corner (`side`, `side`), `gap` away from both its walls.
+fn bracket(b: &mut OcctBackend, side: f64, gap: f64) -> Handle {
+    let foot = block(b, [-30.0, side + gap, 0.0], [60.0, 5.0, 20.0]);
+    let wall = block(b, [side + gap, -30.0, 0.0], [5.0, 60.0, 20.0]);
+    b.fuse(foot, wall).expect("bracket")
 }
 
 // Value: protects=a hollow mesh's cavity is never counted as material; fails_when=each closed surface of the mesh becomes a solid of its own and a body in the cavity reads a 64 mm³ overlap (or, fused, a containment check passes on void); why_new=the other meshes are one closed surface; seam=nested surfaces of one mesh; no_claim=measuring hollow meshes (they are refused).
@@ -425,13 +436,8 @@ fn a_hollow_stl_is_apart_where_its_surface_is() {
     let mut b = OcctBackend::new();
     let hollow = [([0.0; 3], [20.0; 3], false), ([5.0; 3], [10.0; 3], true)];
     let hollow = mesh_of(&mut b, "beside", &hollow);
-    let bracket = |b: &mut OcctBackend, gap: f64| {
-        let foot = block(b, [-30.0, 20.0 + gap, 0.0], [60.0, 5.0, 20.0]);
-        let wall = block(b, [20.0 + gap, -30.0, 0.0], [5.0, 60.0, 20.0]);
-        b.fuse(foot, wall).expect("bracket")
-    };
-    let beside = bracket(&mut b, 5.0);
-    let touching = bracket(&mut b, 0.0);
+    let beside = bracket(&mut b, 20.0, 5.0);
+    let touching = bracket(&mut b, 20.0, 0.0);
     let held = block(&mut b, [8.0; 3], [4.0; 3]);
     let inside = block(&mut b, [1.0; 3], [2.0; 3]);
     let around = block(&mut b, [-5.0; 3], [30.0; 3]);
@@ -531,23 +537,17 @@ fn crossing_pairs(b: &mut OcctBackend) -> Vec<(&'static str, Handle, Handle, f64
 fn curved_solids_that_cross_are_never_apart() {
     let mut b = OcctBackend::new();
     for (name, x, y, shared) in crossing_pairs(&mut b) {
-        let near = |v: f64| (v - shared).abs() < 0.01 * shared;
+        let holds = |v: f64, off: f64| (v - shared).abs() < off + 0.01 * shared;
         for (x, y) in [(x, y), (y, x)] {
-            if let Ok((v, _)) = b.proven_common_volume(x, y) {
-                assert!(near(v), "{name}: {v} (want {shared})");
-            }
+            let (v, off) = b.proven_common_volume(x, y).expect(name);
+            assert!(holds(v, off), "{name}: {v} give or take {off}");
             let both = b.compound(&[x, y]).expect("compound");
-            if let Ok(pairs) = b.interference_within(both) {
-                let v: f64 = pairs.iter().map(|p| p.volume).sum();
-                assert!(near(v), "{name}: {pairs:?} (want {shared})");
+            for pairs in [b.interference_within(both), b.volume_overlaps(both)] {
+                let pairs = pairs.expect(name);
+                assert_eq!(pairs.len(), 1, "{name}: {pairs:?}");
+                let same = (pairs[0].volume, pairs[0].error);
+                assert!(holds(same.0, same.1), "{name}: {pairs:?}");
             }
-            let pairs = b.volume_overlaps(both).expect("pairs");
-            let (v, off) = (pairs[0].volume, pairs[0].error);
-            assert!(near(v) || pairs[0].unknown.is_some(), "{name}: {pairs:?}");
-            assert!(
-                (v - shared).abs() < off + 0.01 * shared,
-                "{name}: {pairs:?}"
-            );
             let gap = b.proven_separation(x, y).expect("separation");
             assert!(gap < 1e-7, "{name}: {gap}");
         }
@@ -586,9 +586,11 @@ fn a_common_with_a_part_wrong_is_not_believed() {
         ("hollow", hollow, cone, 53.195),
         ("rods", rod, beside, 34.076),
     ] {
-        if let Ok((v, _)) = b.proven_common_volume(x, y) {
-            assert!((v - shared).abs() < 0.05, "{name}: {v} (want {shared})");
-        }
+        let (v, off) = b.proven_common_volume(x, y).expect(name);
+        assert!(
+            (v - shared).abs() < off + 0.05,
+            "{name}: {v} give or take {off}"
+        );
     }
 }
 
@@ -684,6 +686,9 @@ fn what_two_solids_share_is_measured_without_a_boolean() {
     let ring = torus(&mut b, 12.0, 3.0);
     let ring_turned = b.rotate(ring, 0.0, 0.0, 1.0, 0.7).expect("turned");
     let table = block(&mut b, [-30.0, -30.0, 9.0], [60.0, 60.0, 5.0]);
+    let large = b.sphere(200.0).expect("sphere");
+    let large_moved = b.translate(large, 0.0, 0.0, 190.0).expect("moved");
+    let room = block(&mut b, [-150.0; 3], [300.0; 3]);
     let whole = |r: f64| 4.0 / 3.0 * PI * r * r * r;
     for (name, x, y, want) in [
         ("boxes", cube, half, 500.0),
@@ -702,6 +707,8 @@ fn what_two_solids_share_is_measured_without_a_boolean() {
         ("rods across", rod, across, 16.0 / 3.0 * 125.0),
         ("one rod turned", rod, turned, PI * 25.0 * 40.0),
         ("a pin in its bore", sleeve, turned, 0.0),
+        ("large balls", large, large_moved, PI * 59000.0 / 12.0),
+        ("a large ball in a room", large, room, whole(100.0)),
         (
             "one ring turned",
             ring,
@@ -726,7 +733,7 @@ fn what_two_solids_share_is_measured_without_a_boolean() {
                 (seen - want).abs() <= error,
                 "{name}: {seen} give or take {error} (want {want})"
             );
-            assert!(error < 4.0, "{name}: {error}");
+            assert!(error < 4.0 + 2e-5 * want, "{name}: {error}");
         }
     }
 }

@@ -2481,8 +2481,8 @@ pub trait GeometryBackend {
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64>;
 
     /// [`Self::common_volume`] for an OBLIGATION, and how far (mm³) it may be off: a kernel that can
-    /// lose what two solids share holds its answer against a second measurement, and errs where the
-    /// two disagree. The default is for backends whose volumes are exact.
+    /// lose what two solids share holds its answer against a second measurement, and gives a range
+    /// that holds both where the two disagree. The default is for backends whose volumes are exact.
     fn proven_common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
         Ok((self.common_volume(a, b)?, 0.0))
     }
@@ -3114,8 +3114,8 @@ pub trait GeometryBackend {
         self.write_step(h, path)
     }
 
-    /// `interference(x)`: every pair of distinct SOLIDS of `h` that share volume (a
-    /// touching contact is none), each with the common's volume and centre and the two
+    /// `interference(x)`: every pair of distinct SOLIDS of `h` (the closed bodies of a mesh are
+    /// solids too) that share volume (a touching contact is none), each with the common's volume and centre and the two
     /// solids' compound paths (child indices from `h`, which
     /// [`crate::step_names::NamedNode::path_name`] turns into member names), in pair order.
     /// The default errors (the obligation is then INDETERMINATE, never a pass).
@@ -3128,10 +3128,10 @@ pub trait GeometryBackend {
 
     /// Every pair of closed bodies in `h` that share volume, which [`Self::volume`] of `h`
     /// therefore counts more than once: as [`Self::interference_within`], but however little
-    /// they share, with the bodies of one mesh too, and with the pairs that could not be measured
-    /// ([`SolidOverlap::unknown`]). An error where that volume is no sum over bodies (a mesh
-    /// whose surface faces inwards and is no cavity). The default errors: a backend that cannot tell must not pass for one whose
-    /// solids are apart.
+    /// they share, and with the pairs that could not be measured ([`SolidOverlap::unknown`]). An
+    /// error where that volume is no sum over bodies (a mesh whose surface faces inwards and is no
+    /// cavity). The default errors: a backend that cannot tell must not pass for one whose solids
+    /// are apart.
     fn volume_overlaps(&mut self, _h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
         Err(GeometryError::new(
             "this backend does not measure what the solids of a shape share (volume_overlaps \

@@ -834,7 +834,6 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
           const double da = q.a - p.a, db = q.b - p.b, dc = q.c - p.c;
           const double near = p.most + q.most;
           Below below;
-          double seen = 0.0;
           const auto fan = [](const Polygon& polygon, const auto& use) {
             for (int k = 2; k < polygon.n; ++k) {
               use(Triangle{polygon.at[0], polygon.at[k - 1], polygon.at[k]});
@@ -846,16 +845,15 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
           part = both;
           part.cut(-da, -db, -dc - near);
           fan(part, [&](const Triangle& t) { below.q += add_below(q, t, lo[2], below); });
-          fan(both, [&](const Triangle& t) { seen += area_of(t); });
           both.cut(da, db, dc + near);
           both.cut(-da, -db, near - dc);
           const Doubt unsure = doubt(p, q);
           fan(both, [&](const Triangle& t) { add_lower(p, q, t, lo[2], unsure, 4, below); });
-          const bool near_each_other = below.error > 0.2 * SHARP * seen * std::max(p.up, q.up);
-          if (p.patch->face >= 0 && (near_each_other || (below.p > 0.0 && p.patch->rest > 0.5 * SHARP))) {
+          const bool unclear = below.error > 0.2 * SHARP * below.close;
+          if (p.patch->face >= 0 && (unclear || (below.p > 0.0 && p.patch->rest > 0.5 * SHARP))) {
             few.doubted[p.index] = 1;
           }
-          if (q.patch->face >= 0 && (near_each_other || (below.q > 0.0 && q.patch->rest > 0.5 * SHARP))) {
+          if (q.patch->face >= 0 && (unclear || (below.q > 0.0 && q.patch->rest > 0.5 * SHARP))) {
             many.doubted[q.index] = 1;
           }
           volume += p.sign * q.sign * below.volume;
