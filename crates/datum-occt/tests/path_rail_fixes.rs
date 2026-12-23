@@ -1030,7 +1030,8 @@ fn a_bolt_beside_the_track_waits_for_the_carriage_threaded_past_it() {
                 &format!(
                     "let hole = move(cylinder(1.6mm, 6mm, datum_z()), {at}, 6mm, 1mm);
                      let rim = move(box(60mm, 4mm, 8.7mm), -25mm, 7mm, -4mm);
-                     let base = cut(fuse(track, rim), hole);
+                     let ends = fuse(move(box(4mm, 9mm, 1.7mm), -29mm, 2mm, 3mm), move(box(4mm, 9mm, 1.7mm), 35mm, 2mm, 3mm));
+                     let base = cut(fuse(track, rim, ends), hole);
                      let strip = cut(move(box(60mm, 5mm, 0.8mm), -25mm, 2mm, 4mm),
                                      move(cylinder(2.4mm, 6mm, datum_z()), {at}, 6mm, 1mm));
                      let spot = move(cylinder(2mm, 1mm, datum_z()), {at}, 6mm, 4mm);
@@ -1051,7 +1052,10 @@ fn a_bolt_beside_the_track_waits_for_the_carriage_threaded_past_it() {
     assert!(order.is_ordered(), "{order:#?}");
     let place_of = |m: usize| order.order.iter().position(|&x| x == m).unwrap();
     assert!(order.threadings.contains_key(&1), "{order:#?}");
-    assert!(place_of(2) < place_of(1), "the strip is under the carriage");
+    assert!(
+        place_of(2) < place_of(1),
+        "the strip lies under the carriage, in a bay of the track"
+    );
     let [bolt] = &order.hardware[..] else {
         panic!("one bolt: {order:#?}");
     };

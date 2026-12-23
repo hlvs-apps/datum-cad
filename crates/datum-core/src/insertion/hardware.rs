@@ -266,6 +266,11 @@ pub(super) struct Item {
     threaded: Option<(Vec<usize>, Boxed)>,
     /// The tool's room: against other parts, and against its own parts and other hardware.
     tool: Option<[Boxed; 2]>,
+    /// How far (mm) along its axis it comes off its thread: before that it does not go
+    /// sideways while the part it is threaded onto is in.
+    off_thread: f64,
+    /// The unit direction off along its axis.
+    off: [f64; 3],
 }
 
 /// The items of `hardware` for the search tables: the item, its solid with its box, and its
@@ -303,6 +308,7 @@ pub(super) fn items(
                 solid,
                 threaded,
                 tool,
+                off_thread,
                 legs,
             }) = built
             else {
@@ -327,6 +333,8 @@ pub(super) fn items(
                     legacy: !h.located,
                     threaded,
                     tool,
+                    off_thread,
+                    off: legs.first().map_or([0.0; 3], |l| l.0),
                 },
                 solid,
                 ways(&legs, &solid.1, &reach, h.axis),
@@ -341,6 +349,7 @@ struct Body {
     solid: Solid,
     threaded: Option<(Vec<usize>, Boxed)>,
     tool: Option<[Boxed; 2]>,
+    off_thread: f64,
     legs: Vec<([f64; 3], Option<f64>)>,
 }
 
@@ -460,6 +469,7 @@ fn bolt(
             solid: (solid, member_box(backend, solid)?),
             threaded: None,
             tool,
+            off_thread: 0.0,
             legs: vec![(room.axis, None)],
         });
     }
@@ -497,6 +507,7 @@ fn bolt(
         solid: (whole, bounds),
         threaded: Some((h.members.to_vec(), boxed(backend, slim))),
         tool,
+        off_thread: length,
         legs,
     })
 }
@@ -537,17 +548,19 @@ fn nut(
     });
     let mut legs = vec![(off, None)];
     // Off the end of the part's thread, then sideways.
-    if let Some(b) = handles.get(part).and_then(|&p| member_box(backend, p)) {
-        let past = span(&b, off)[1] - span(&solid.1, off)[0];
-        if past > 0.0 {
-            legs.push((off, Some(past + OFF_THREAD_MM)));
-        }
+    let end = handles.get(part).and_then(|&p| member_box(backend, p));
+    let off_thread = end.map_or(0.0, |b| {
+        (span(&b, off)[1] - span(&solid.1, off)[0]).max(0.0)
+    });
+    if off_thread > 0.0 {
+        legs.push((off, Some(off_thread + OFF_THREAD_MM)));
     }
     legs.extend(NUT_DROPS_MM.map(|l| (off, Some(l))));
     Some(Body {
         solid,
         threaded,
         tool: None,
+        off_thread,
         legs,
     })
 }
@@ -667,6 +680,20 @@ impl LocatedGeom<'_> {
     pub(super) fn threaded(&self, x: usize, y: usize) -> Option<(Handle, Option<BBox>)> {
         let (members, body) = self.item(x)?.threaded.as_ref()?;
         members.contains(&y).then_some(*body)
+    }
+
+    /// Whether way `k` of `x` turns aside while `x` is a panel nut still on the thread of a part
+    /// that is `present`: no way out, and nothing to measure.
+    pub(super) fn on_its_thread(&self, x: usize, k: usize, present: &[bool]) -> bool {
+        let Some(i) = self.item(x).filter(|i| i.kind == HardwareKind::PanelNut) else {
+            return false;
+        };
+        let way = self.cands[x][k];
+        present[i.members[1]]
+            && match way.pre {
+                Some((_, length)) => length < i.off_thread,
+                None => dot(i.off, way.axis) < 1.0 - 1e-9,
+            }
     }
 
     /// Whether `x` is a legacy bolt: judged by its tool room alone, past other parts.

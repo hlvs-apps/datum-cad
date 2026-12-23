@@ -92,6 +92,9 @@ impl Judge {
         let Some(p) = &mut self.pruned else {
             return geom.status_exhaustive_along(backend, m, k, present);
         };
+        if geom.on_its_thread(m, k, present) {
+            return Status::Fail;
+        }
         let mv = *p.movers[m].get_or_insert_with(|| geom.mover(backend, m));
         let seed = match geom.extra[m].press_status(present) {
             Status::Pass if mv.taint => Status::Indeterminate,

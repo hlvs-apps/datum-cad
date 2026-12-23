@@ -5303,7 +5303,7 @@ impl SpringSearch<'_> {
         let springs = self.scene.standing_springs(present);
         let mv = *self.movers[h].get_or_insert_with(|| geom.mover(backend, h));
         for (k, way) in geom.cands[h].iter().enumerate() {
-            if way.pre.is_some() && !springs.is_empty() {
+            if way.pre.is_some() && !springs.is_empty() || geom.on_its_thread(h, k, present) {
                 continue;
             }
             let mark = backend.arena_mark();
@@ -8516,7 +8516,11 @@ impl LocatedGeom<'_> {
         present: &[bool],
     ) -> Status {
         if self.item(m).is_some() {
-            return self.item_exhaustive_along(backend, m, k, present);
+            return if self.on_its_thread(m, k, present) {
+                Status::Fail
+            } else {
+                self.item_exhaustive_along(backend, m, k, present)
+            };
         }
         let Candidate {
             axis: d,
@@ -8758,6 +8762,9 @@ impl LocatedGeom<'_> {
                     present,
                 );
             }
+            if self.on_its_thread(m, k, present) {
+                continue;
+            }
             best = better(
                 best,
                 member_from_pairs(&mut memos[k], m, present, seed, |o| {
@@ -8791,6 +8798,9 @@ impl LocatedGeom<'_> {
             }
         };
         for (k, memo) in memos.iter_mut().enumerate().take(self.cands[m].len()) {
+            if self.on_its_thread(m, k, present) {
+                continue;
+            }
             let st = member_from_pairs(memo, m, present, Status::Pass, |o| {
                 self.pair_settled(backend, pending, &mv, m, k, o)
             });
@@ -9370,7 +9380,9 @@ impl LocatedGeom<'_> {
                 .then(vol(&self.boxes[y]).total_cmp(&vol(&self.boxes[x])))
                 .then(x.cmp(&y))
         });
-        let ks: Vec<usize> = ks.filter(|&k| !decided(k, memos)).collect();
+        let ks: Vec<usize> = ks
+            .filter(|&k| !decided(k, memos) && !self.on_its_thread(m, k, present))
+            .collect();
         let first: Vec<(usize, usize)> = ks
             .iter()
             .flat_map(|&k| {
