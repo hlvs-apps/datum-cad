@@ -85,8 +85,9 @@ cargo test
 `datum` contains a 3D viewer that runs in the browser, for working on a design together with an
 AI agent. You click a part, a bore or a single face, write "make this 2 mm bigger", and the agent
 gets your words together with the source line that made what you clicked. It edits the source,
-builds again, and the page shows the result. You can also hide parts, cut the model open and
-measure exactly, from any point to any other. The viewer never changes source itself.
+builds again, and the page shows the result. You can also hide parts, cut the model open,
+measure exactly, from any point to any other, pull an assembly apart and watch how it is put
+together. The viewer never changes source itself.
 
 | To | Mouse | Touchpad |
 | --- | --- | --- |
@@ -144,6 +145,19 @@ its length follow the pointer, and between the two clicks you can turn, move and
 Every result says whether it is exact, can be copied, and can be added to your message ("make this
 10 mm"). **Things** next to **Points** measures between whole faces, edges and parts instead: the
 smallest distance, the distance of two axes, the angle of two faces.
+
+**Explode** (E) pulls the parts of an assembly apart, with a slider from together to apart. It works
+at once, along the connectors, with the note "Not checked yet"; when datum has found the mounting
+order the parts glide to where the checked ways lead and the note goes. **Groups** moves the groups
+of the source apart first and then opens them. Hidden parts do not count: show only one group, and
+only that opens.
+
+**Mounting** (B) plays the mounting step by step, once the order is found: Space plays and pauses,
+← and → go one step back and on, and the list jumps to any step. Parts that are not in yet are
+hidden, those of the step are marked. The card says what datum has checked and what it has not. For
+a design without a proven order there are no steps; the card names the parts that are stuck, and why.
+While parts are away from their places, nothing can be measured or cut. On a phone both are behind
+one button.
 
 The page finds out by itself whether you scroll with a wheel or with two fingers. Where it is wrong
 (a Magic Mouse is a touchpad to macOS), say so under **View → Scrolling**.
