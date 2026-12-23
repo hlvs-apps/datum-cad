@@ -547,3 +547,25 @@ fn a_rail_is_not_held_past_an_opening_in_its_neck() {
     assert_eq!(most_shared(32.0), 0.0);
     assert!(most_shared(0.0) > 0.1);
 }
+
+#[test]
+fn a_rail_in_a_guide_of_several_solids_is_held_by_their_material() {
+    // Value: protects=the length of a straight groove is read from the material of a guide of
+    // several solids (a moved `union`, a STEP file's), as a `rail_along`'s is; fails_when=the faces
+    // of all its solids are counted together along a ray (where two of them meet they do not pair
+    // up, and a sound groove reads as none); why_new=issue #53; seam=none; no_claim=none
+    let dir = tempfile::tempdir().unwrap();
+    let whole = Outline::new(100, 1.7, 0.0, 0.0, 0.0..0.0);
+    for (what, block) in [
+        ("they meet", "move(box(5mm, 14mm, 16mm), 100mm, 0mm, 0mm)"),
+        ("they overlap", "move(box(45mm, 14mm, 1.9mm), 60mm, 0mm, 0mm), move(box(5mm, 14mm, 16mm), 100mm, 0mm, 0mm)"),
+    ] {
+        let src = RAIL
+            .replace("return fuse(channel,", "return move(union(channel,")
+            .replace("0mm, 7mm, 0mm), block);", "0mm, 7mm, 0mm), block), 0mm, 0mm, 0mm);")
+            .replace("move(box(5mm, 14mm, 16mm), 100mm, 0mm, 0mm);", &format!("move(union({block}), 0mm, 0mm, 0mm);"));
+        assert!(src.contains("union(channel") && src.contains("block), 0mm"), "{src}");
+        let [(ahead, why), (back, _)] = slides_off(&design(dir.path(), &whole, &src));
+        assert_eq!((ahead, back), (Pass, Fail), "{what}: {why}");
+    }
+}

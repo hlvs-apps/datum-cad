@@ -1910,11 +1910,11 @@ fn groove_length(
             .collect()
     };
     // The stretch around `u` where every ray of `hits` is inside (a ray whose crossings
-    // do not pair up has none).
-    let around = |hits: Vec<Vec<f64>>| -> Option<(f64, f64)> {
+    // do not pair up, or that cannot be read, has none).
+    let around = |hits: Vec<Option<Vec<f64>>>| -> Option<(f64, f64)> {
         let mut common: Option<Vec<(f64, f64)>> = None;
         for h in hits {
-            let t = crossings(&h);
+            let t = h?;
             if t.len() % 2 == 1 {
                 return None;
             }
@@ -1928,8 +1928,11 @@ fn groove_length(
     };
     let gr = axial(&cert.guide);
     let cr = axial(&cert.carriage);
-    let (ga, gb) = around(backend.ray_hits(guide, &gr).ok()?)?;
-    around(backend.ray_hits(carriage, &cr).ok()?)?;
+    // (Solid by solid: where solids of one part overlap or meet, their faces along a ray do not
+    // pair up.)
+    let mut spent = 0;
+    let (ga, gb) = around(material_hits(backend, guide, &gr, &mut spent)?)?;
+    around(material_hits(backend, carriage, &cr, &mut spent)?)?;
     // The carriage moved by `t` along +Z keeps its certified section `u + t` facing wall
     // points that are material for u + t ∈ (ga, gb): the chain holds there and nowhere it
     // is not proven.
