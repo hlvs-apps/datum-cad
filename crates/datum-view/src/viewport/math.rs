@@ -1,5 +1,7 @@
 //! The few vector operations the view needs, in `f64`.
 
+use datum_view_proto::Pose;
+
 pub type Vec3 = [f64; 3];
 
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {
@@ -203,6 +205,17 @@ impl Aabb {
                 })
             })
         })
+    }
+
+    /// Around the box when it stands somewhere else.
+    pub fn moved(&self, pose: &Pose) -> Aabb {
+        let mut out = Aabb::EMPTY;
+        if !self.is_empty() {
+            self.corners()
+                .into_iter()
+                .for_each(|c| out.grow(narrow(pose.point(c))));
+        }
+        out
     }
 
     /// The smallest and largest `n . p` over the box.

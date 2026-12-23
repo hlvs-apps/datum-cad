@@ -1363,7 +1363,7 @@ impl ViewerApp {
         if in_tree.is_none() {
             let alt = ui.input(|i| i.modifiers.alt);
             self.look.hovered = output.hover.map(|h| match (self.measure.on, h.snap) {
-                (true, Snap::Corner(p)) => Marked::Point(p),
+                (true, Snap::Corner(at)) => Marked::PointOn { node: h.node, at },
                 (true, Snap::Edge(e)) => Marked::Edge(e),
                 (true, Snap::Face(f)) => Marked::Face(f),
                 (false, _) if alt => Marked::Face(h.face),
@@ -1403,7 +1403,7 @@ impl ViewerApp {
             if let Some(h) = &click.hit {
                 // "Click a flat face or a bore", it says: then that is what the click is for.
                 if self.section.ask.is_none() || !self.recut(&scene, h) {
-                    self.measure.pick(&scene, measure::target_of(h));
+                    self.measure.pick(&scene, measure::target_of(h), h.node);
                 }
             }
             return;
@@ -1594,7 +1594,7 @@ impl ViewerApp {
         };
         match action {
             Action::Pick { node, .. } if self.measure.on && self.measure.things => {
-                self.measure.pick(&scene, Target::Node { node });
+                self.measure.pick(&scene, Target::Node { node }, node);
             }
             Action::Pick { node, add } => {
                 let view = Some(self.view_state());

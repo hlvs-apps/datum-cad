@@ -32,6 +32,8 @@ mod tests;
 #[cfg(feature = "occt")]
 mod tree;
 pub(crate) mod user_view;
+#[cfg(feature = "occt")]
+mod ways;
 
 #[cfg(feature = "occt")]
 pub(crate) use commands::run;

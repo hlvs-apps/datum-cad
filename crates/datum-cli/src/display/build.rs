@@ -32,6 +32,7 @@ use datum_view_proto::{BBox, Curve, Diagnostic, Edge, Face, NodeRole, Scene, Sur
 use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, joined, Tree};
+use super::ways::{self, Placed, PlacedFastener, PlacedNut, PlacedSpring};
 use crate::serve::sources::{name, Folder, Source, Sources};
 
 /// What to build.
@@ -519,8 +520,11 @@ impl Assembling {
             self.missing.push(Missing::Hardware(group));
         }
         let mut new = Vec::with_capacity(plan.items.len());
+        let mut placed = Placed::default();
         for (part, item) in graph.parts.iter().zip(&plan.items) {
-            if let Some(&node) = top.members.get(&part.shape) {
+            let node = top.members.get(&part.shape).copied();
+            placed.members.push(node);
+            if let Some(node) = node {
                 new.push(NewBody::of(node, Some(part.shape), item.handle));
             }
         }
@@ -531,6 +535,12 @@ impl Assembling {
             let (kind, span) = (part.designation.clone(), part.span);
             let source = tree.places.at(span);
             let node = tree.add_part(top.group, NodeRole::Part, &fastener.name, kind, source);
+            let conn = &tree.design().connectors[graph.edges[fastener.edge].connector];
+            placed.fasteners.push(PlacedFastener {
+                node,
+                edge: fastener.edge,
+                washer: conn.washer() == Some(fastener.part),
+            });
             new.push(NewBody::of(node, None, item.handle));
         }
         for (nut, item) in named.nuts.iter().zip(&mut items) {
@@ -549,6 +559,10 @@ impl Assembling {
                     (node, None)
                 }
             };
+            placed.nuts.push(PlacedNut {
+                node,
+                connector: nut.site.connector,
+            });
             new.push(NewBody::of(node, made_from, item.handle));
         }
         for (site, item) in plan.spring_sites.iter().zip(&mut items) {
@@ -560,7 +574,14 @@ impl Assembling {
                 None => item.name.clone(),
             };
             let node = tree.add_part(top.group, NodeRole::Part, &name, "spring".into(), source);
+            placed.springs.push(PlacedSpring { node, site: site.0 });
             new.push(NewBody::of(node, None, item.handle));
+        }
+        if let Some(group) = top.group {
+            let started = Stamp::now();
+            let assembly = ways::assembly(tree, group, &graph, &solved, &placed);
+            self.scene.assemblies.extend(assembly);
+            note("display: which way every body comes off", started);
         }
         self.add_bodies(tree, new)?;
         Ok(warnings)
