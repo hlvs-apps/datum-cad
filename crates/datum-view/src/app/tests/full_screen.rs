@@ -91,6 +91,12 @@ fn who_cannot_have_full_screen_or_cannot_end_it_here_is_told() {
     rig.must_say("This browser did not go full screen");
     rig.page_says(Esc::Back, &[ScreenNews::NotOurs]);
     rig.must_say("ends with F11");
+    // An iPhone has none for a page, and no F11 either.
+    rig.h.ctx.set_os(egui::os::OperatingSystem::IOS);
+    // It names the keys of a Mac, and none of our fonts has ⌥.
+    (rig.h.ctx).set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+    rig.page_says(Esc::Back, &[ScreenNews::Refused]);
+    rig.must_say("Add to Home Screen");
 }
 
 #[test]

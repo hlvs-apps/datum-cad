@@ -13,6 +13,9 @@ const FOV_DEG: f64 = 32.0;
 /// Dragging over the whole height of the view turns it by this much.
 const ORBIT_DEG_PER_POINT: f64 = 0.4;
 
+/// So many times as fast as it is turned, a tilted model stands up.
+const STAND_UP: f64 = 2.0;
+
 /// Room left around a framed model.
 const FIT_MARGIN: f64 = 1.14;
 
@@ -39,6 +42,24 @@ pub struct Covered {
     pub left: f32,
     pub right: f32,
     pub top: f32,
+}
+
+impl Covered {
+    /// The free part of a picture of this `size`: its corner, and how wide and high it is.
+    fn free(&self, size: [f64; 2]) -> ([f64; 2], [f64; 2]) {
+        let [left, right, top] = [self.left, self.right, self.top].map(f64::from);
+        let high = (size[1] - top).max(0.5 * size[1]);
+        let wide = (size[0] - left - right).max(0.3 * size[0]);
+        // Too much is covered: what is taken for free then lies between both sides all the same.
+        let x = 0.5 * (size[0] + left - right - wide);
+        ([x, size[1] - high], [wide, high])
+    }
+
+    /// The middle of that, where [`View::frame`] puts things.
+    pub fn middle(&self, size: [f64; 2]) -> [f64; 2] {
+        let (at, free) = self.free(size);
+        [0, 1].map(|k| at[k] + 0.5 * free[k])
+    }
 }
 
 /// `origin + t * dir` with `dir` a unit vector and `t >= t_min`.
@@ -240,32 +261,73 @@ impl View {
         ])
     }
 
-    /// Turn the model under a drag, around `pivot`, which stays where it is on the screen.
+    /// Turn the model under a drag, around `pivot`, which stays where it is on the screen. Z stays
+    /// up, and it stops where one looks straight from above or below. A model that was left
+    /// tilted, by [`View::tumble`] or by an agent's exact camera, stands up again on the way.
     pub fn orbit(&mut self, drag: [f64; 2], pivot: Vec3) {
         let k = ORBIT_DEG_PER_POINT.to_radians();
-        let d = sub(pivot, self.target);
-        let seen = [dot(d, self.right), dot(d, self.up), dot(d, self.back)];
-        if let Some((yaw, pitch)) = self.angles() {
-            let top = std::f64::consts::FRAC_PI_2;
-            let (r, u, b) = axes(yaw - drag[0] * k, (pitch + drag[1] * k).clamp(-top, top));
-            (self.right, self.up, self.back) = (r, u, b);
-        } else {
-            // A rolled view (an agent's exact camera) turns freely about its own axes.
-            let turn = |v: Vec3, axis: Vec3, angle: f64| rotate(v, axis, angle);
-            let up = self.up;
-            self.right = turn(self.right, up, -drag[0] * k);
-            self.back = turn(self.back, up, -drag[0] * k);
-            let right = self.right;
-            self.back = turn(self.back, right, -drag[1] * k);
-            self.back = unit(self.back).unwrap_or([0.0, -1.0, 0.0]);
-            self.right = unit(cross(self.up, self.back)).unwrap_or(right);
-            self.up = cross(self.back, self.right);
-        }
+        let seen = self.seen(pivot);
+        let (yaw, pitch, roll) = match self.angles() {
+            Some((yaw, pitch)) => (yaw, pitch, 0.0),
+            None => {
+                let (yaw, pitch) = angles_from(self.back);
+                let (right, up, _) = axes(yaw, pitch);
+                let roll = dot(self.right, up).atan2(dot(self.right, right));
+                (yaw, pitch, roll)
+            }
+        };
+        // The model goes with the pointer also while it is tilted.
+        let (s, c) = roll.sin_cos();
+        let aside = drag[0] * c + drag[1] * s;
+        let down = drag[1] * c - drag[0] * s;
+        let top = std::f64::consts::FRAC_PI_2;
+        let (right, up, back) = axes(yaw - aside * k, (pitch + down * k).clamp(-top, top));
+        let less = STAND_UP * k * drag[0].hypot(drag[1]);
+        let (s, c) = (roll.signum() * (roll.abs() - less).max(0.0)).sin_cos();
+        self.right = add(scale(right, c), scale(up, s));
+        self.up = add(scale(up, c), scale(right, -s));
+        self.back = back;
+        self.put(pivot, seen);
+    }
+
+    /// Turn the model as Rhino does, freely: a drag to the side turns it about the upright axis of
+    /// the screen, one up or down about the level one, both through `pivot`. It can be tilted and
+    /// turned upside down, and nothing stops it.
+    pub fn tumble(&mut self, drag: [f64; 2], pivot: Vec3) {
+        let axis = add(scale(self.right, -drag[1]), scale(self.up, -drag[0]));
+        // Both at once are one turn about the line across the drag, so neither goes first.
+        let Some(axis) = unit(axis) else {
+            return;
+        };
+        let angle = ORBIT_DEG_PER_POINT.to_radians() * drag[0].hypot(drag[1]);
+        let seen = self.seen(pivot);
+        let turned = |v: Vec3| rotate(v, axis, angle);
+        // Made square again each time, or a long drag would add up what is rounded off.
+        let right = unit(turned(self.right)).unwrap_or(self.right);
+        let up = unit(cross(turned(self.back), right)).unwrap_or(self.up);
+        (self.right, self.up, self.back) = (right, up, cross(right, up));
+        self.put(pivot, seen);
+    }
+
+    /// `p` from the target, along the axes of the view.
+    fn seen(&self, p: Vec3) -> Vec3 {
+        let d = sub(p, self.target);
+        [self.right, self.up, self.back].map(|axis| dot(d, axis))
+    }
+
+    /// Move the target so that `p` is [`View::seen`] there.
+    fn put(&mut self, p: Vec3, seen: Vec3) {
         self.target = along(
-            along(along(pivot, self.right, -seen[0]), self.up, -seen[1]),
+            along(along(p, self.right, -seen[0]), self.up, -seen[1]),
             self.back,
             -seen[2],
         );
+    }
+
+    /// The point at a position of the screen that is as deep in the picture as `p`.
+    pub fn level_with(&self, p: Vec3, pos: [f64; 2], size: [f64; 2]) -> Vec3 {
+        let ray = self.ray(pos, size);
+        ray.at(dot(sub(p, ray.origin), self.back) / dot(ray.dir, self.back))
     }
 
     /// Move the model with a drag; `grabbed` stays under the pointer.
@@ -317,11 +379,10 @@ impl View {
         aside < 0.15 * other.height && (self.height / other.height - 1.0).abs() < 0.15
     }
 
-    /// Center `points` in what of the picture is not `covered` and fill that with them.
-    pub fn frame(&mut self, points: &[Vec3], size: [f64; 2], covered: Covered) {
-        let [left, right] = [covered.left, covered.right].map(f64::from);
-        let free = (size[1] - f64::from(covered.top)).max(0.5 * size[1]);
-        let wide = (size[0] - left - right).max(0.3 * size[0]);
+    /// Center `points` in what of the picture is not `covered` and fill that with them. Returns
+    /// the middle of them, `None` if there are none.
+    pub fn frame(&mut self, points: &[Vec3], size: [f64; 2], covered: Covered) -> Option<Vec3> {
+        let (_, [wide, free]) = covered.free(size);
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         let axes = [self.right, self.up, self.back];
@@ -333,12 +394,13 @@ impl View {
             }
         }
         if !lo.iter().chain(&hi).all(|x| x.is_finite()) {
-            return;
+            return None;
         }
         self.target = [0.0; 3];
         for k in 0..3 {
             self.target = along(self.target, axes[k], 0.5 * (lo[k] + hi[k]));
         }
+        let middle = self.target;
         let aspect = wide.max(1.0) / free.max(1.0);
         let wanted = if self.perspective {
             // The distance at which each point is just inside the picture.
@@ -357,8 +419,10 @@ impl View {
         let height = (wanted * FIT_MARGIN).max(depth * 0.05).max(1e-3);
         let k = height / free.max(1.0);
         self.height = k * size[1].max(1.0);
-        self.target = along(self.target, self.up, 0.5 * (size[1] - free) * k);
-        self.target = along(self.target, self.right, 0.5 * (right - left) * k);
+        let at = covered.middle(size);
+        self.target = along(self.target, self.up, (at[1] - 0.5 * size[1]) * k);
+        self.target = along(self.target, self.right, (0.5 * size[0] - at[0]) * k);
+        Some(middle)
     }
 
     /// Near and far distance from the eye that hold the sphere around `center`.
@@ -617,12 +681,105 @@ mod tests {
 
     #[test]
     fn dragging_down_shows_the_top_and_dragging_right_the_left_side() {
-        let mut v = View::default().looking_from([0.0, -1.0, 0.0]);
-        v.orbit([0.0, 40.0], [0.0; 3]);
-        assert!(v.back[2] > 0.1);
-        let mut v = View::default().looking_from([0.0, -1.0, 0.0]);
-        v.orbit([40.0, 0.0], [0.0; 3]);
-        assert!(v.back[0] < -0.1);
+        for turn in [View::orbit, View::tumble] {
+            let mut v = View::default().looking_from([0.0, -1.0, 0.0]);
+            turn(&mut v, [0.0, 40.0], [0.0; 3]);
+            assert!(v.back[2] > 0.1);
+            let mut v = View::default().looking_from([0.0, -1.0, 0.0]);
+            turn(&mut v, [40.0, 0.0], [0.0; 3]);
+            assert!(v.back[0] < -0.1);
+        }
+    }
+
+    /// Every drag turns about the axes of the screen as they are, whatever was turned before.
+    #[test]
+    fn tumbling_turns_about_the_axes_of_the_screen() {
+        let (mut tilted, mut upside_down) = (false, false);
+        for start in views() {
+            let mut v = start;
+            let pivot = [14.0, -2.0, 9.0];
+            let at = v.project(pivot, SIZE).unwrap();
+            let k = ORBIT_DEG_PER_POINT.to_radians();
+            for i in 0..300 {
+                let was = v;
+                let by = 3.0 + f64::from(i % 7);
+                let (c, s) = ((by * k).cos(), (by * k).sin());
+                if i % 2 == 0 {
+                    // To the right: what is in front goes there, and upright stays upright.
+                    v.tumble([by, 0.0], pivot);
+                    assert!(near(v.up, was.up));
+                    assert!(near(v.back, add(scale(was.back, c), scale(was.right, -s))));
+                } else {
+                    // Down: more of the top is seen, and level stays level.
+                    v.tumble([0.0, by], pivot);
+                    assert!(near(v.right, was.right));
+                    assert!(near(v.back, add(scale(was.back, c), scale(was.up, s))));
+                }
+                assert!(near(cross(v.right, v.up), v.back));
+                let now = v.project(pivot, SIZE).unwrap();
+                assert!((at[0] - now[0]).hypot(at[1] - now[1]) < 1e-6);
+                tilted |= v.right[2].abs() > 0.3;
+                upside_down |= v.up[2] < -0.5;
+            }
+        }
+        assert!(tilted && upside_down);
+    }
+
+    #[test]
+    fn tumbling_all_the_way_round_ends_where_it_began() {
+        for v in views() {
+            for drag in [[1.0, 0.0], [0.0, -1.0], [0.6, 0.8]] {
+                let mut turned = v;
+                for _ in 0..900 {
+                    turned.tumble(drag, [14.0, -2.0, 9.0]);
+                }
+                // 900 points at 0.4 degrees.
+                assert!(length(sub(turned.back, v.back)) < 1e-9, "{drag:?}");
+                assert!(length(sub(turned.up, v.up)) < 1e-9);
+                assert!(length(sub(turned.target, v.target)) < 1e-6);
+            }
+        }
+    }
+
+    /// The other way to turn keeps Z up. What the first one left tilted does not jump there.
+    #[test]
+    fn a_tilted_view_stands_up_while_it_is_turned() {
+        let pivot = [14.0, -2.0, 9.0];
+        for tilt in [[60.0, 0.0], [-200.0, 80.0], [30.0, 420.0]] {
+            for perspective in [false, true] {
+                let mut v = View {
+                    perspective,
+                    ..View::default()
+                };
+                v.tumble([0.0, 50.0], pivot);
+                v.tumble(tilt, pivot);
+                v.tumble([0.0, -90.0], pivot);
+                assert!(v.right[2].abs() > 0.05, "{:?}", v.right);
+                let at = v.project(pivot, SIZE).unwrap();
+                for _ in 0..80 {
+                    let was = v;
+                    v.orbit([3.0, 0.5], pivot);
+                    assert!(length(sub(v.right, was.right)) < 0.12);
+                    assert!(length(sub(v.up, was.up)) < 0.12);
+                    assert!(length(sub(v.back, was.back)) < 0.03);
+                    assert!(near(cross(v.right, v.up), v.back));
+                    let now = v.project(pivot, SIZE).unwrap();
+                    assert!((at[0] - now[0]).hypot(at[1] - now[1]) < 1e-6);
+                }
+                assert!(v.right[2].abs() < 1e-9 && v.up[2] >= 0.0, "{:?}", v.up);
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_as_deep_as_another_is_at_its_place_on_the_screen() {
+        for v in views() {
+            let p = [12.0, -3.0, 5.0];
+            let at = v.level_with(p, [200.0, 450.0], SIZE);
+            let seen = v.project(at, SIZE).unwrap();
+            assert!((seen[0] - 200.0).hypot(seen[1] - 450.0) < 1e-6);
+            assert!((v.depth(at) - v.depth(p)).abs() < 1e-9);
+        }
     }
 
     #[test]
@@ -669,7 +826,9 @@ mod tests {
                     right: right as f32,
                     top: top as f32,
                 };
-                v.frame(&corners, size, covered);
+                let middle = v.frame(&corners, size, covered).unwrap();
+                let (seen, free) = (v.project(middle, size).unwrap(), covered.middle(size));
+                assert!((seen[0] - free[0]).hypot(seen[1] - free[1]) < 1e-6);
                 let mut used = 0.0_f64;
                 for c in corners {
                     let p = v.project(c, size).unwrap();

@@ -3,7 +3,7 @@
 use egui::{Align2, Rect, RichText, Ui};
 
 use super::icons::{self, Icon};
-use super::theme::{tokens, tokens_of, Tokens};
+use super::theme::{self, tokens, tokens_of, Tokens};
 use super::words;
 
 /// So many failures are shown at a time, the newest. More would cover the model.
@@ -191,7 +191,7 @@ impl Toasts {
                     ui.horizontal(|ui| {
                         let text = words::some(more, "more failure");
                         ui.label(RichText::new(text).color(t.strong));
-                        if ui.small_button("Show them").clicked() {
+                        if theme::small_button(ui, "Show them").clicked() {
                             egui::Popup::open_id(ui.ctx(), list);
                         }
                     });
@@ -199,7 +199,7 @@ impl Toasts {
             }
             for (i, note) in self.shown.iter().enumerate() {
                 card(note.edge(t)).show(ui, |ui| {
-                    if let Some(what) = one(ui, note) {
+                    if let Some(what) = one(ui, note, view.width()) {
                         done = Some((i, what));
                     }
                 });
@@ -237,7 +237,8 @@ impl Toasts {
     }
 }
 
-fn one(ui: &mut Ui, note: &Toast) -> Option<Done> {
+/// One note in a view so wide; what the user did with it.
+fn one(ui: &mut Ui, note: &Toast, view: f32) -> Option<Done> {
     let t = tokens(ui);
     let mut done = None;
     let say = |ui: &mut Ui, label: egui::Label| {
@@ -260,18 +261,25 @@ fn one(ui: &mut Ui, note: &Toast) -> Option<Done> {
                 few
             };
             ui.scope(|ui| {
-                ui.set_max_width(420.0);
+                ui.set_max_width(420.0_f32.min((view - 190.0).max(120.0)));
                 say(
                     ui,
                     egui::Label::new(RichText::new(few).color(t.strong)).wrap(),
                 );
             });
             let label = if more { "Read all" } else { "Answer" };
-            if ui.small_button(label).clicked() {
+            if theme::small_button(ui, label).clicked() {
                 done = Some(Done::Opened);
             }
         } else {
-            say(ui, egui::Label::new(words));
+            // On one line where there is room for it.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let line = ui.painter().layout_no_wrap(note.text.clone(), font, t.text);
+            let most = (view - 60.0 - ui.spacing().interact_size.y).max(120.0);
+            ui.scope(|ui| {
+                ui.set_max_width(most.min(line.size().x + 1.0));
+                say(ui, egui::Label::new(words).wrap());
+            });
         }
         if icons::button(ui, Icon::Close, "Close this note", "", false).clicked() {
             done = Some(Done::Closed(note.tone));

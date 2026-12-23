@@ -261,6 +261,10 @@ pub mod path_frame;
 // on a `rack_along` rack by the travel: the coupled turn, the mesh's geometry and phase).
 pub mod path_rail;
 
+// The exact spine of a `segment_path`: lines, arcs and sampled clothoid transitions in arc
+// length, their upright frames and the pieces the kernel sweeps.
+pub mod segment_path;
+
 // W6b RIDES: the `ride(track, path, links, phase [, tensioner])` connector in the assembly
 // walk — resolve the chain against the graph (link frames derived from the joints, one
 // pitch), close the loop with the tensioner at the build phase, place every link and the

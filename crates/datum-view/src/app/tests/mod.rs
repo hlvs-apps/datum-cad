@@ -15,6 +15,7 @@ mod picking;
 mod pointing;
 mod shots;
 mod states;
+mod touch;
 mod tree_panel;
 
 use std::cell::Cell;
@@ -86,6 +87,15 @@ impl Rig {
             view,
             hidden,
         };
+        rig.settle();
+        rig
+    }
+
+    /// On a touch screen of this size.
+    fn touched(server: FakeServer, size: [f32; 2], theme: egui::Theme) -> Rig {
+        let mut rig = Self::sized(server, size, theme);
+        let ctx = rig.h.ctx.clone();
+        rig.app_mut().use_fingers(&ctx, true);
         rig.settle();
         rig
     }

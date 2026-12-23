@@ -114,7 +114,8 @@ function dot(a: any, n: number[]) { return a.x * n[0] + a.y * n[1] + a.z * n[2];
 // A sketch whose (u, v) plane frame (origin `o`, axes `u`, `v`; model mm) maps onto the
 // sketch axes by a signed permutation; `flip` when the sketch normal is against u x v.
 interface Frame { sk: Sketch; xu: number; xv: number; yu: number; yv: number; flip: boolean; }
-function frame(c: Component, plane: any, name: string, o: number[], u: number[], v: number[]): Frame {
+// `_axes`: the turned axes as text (writer `turned`), read by the structure only.
+function frame(c: Component, plane: any, name: string, o: number[], u: number[], v: number[], _axes = ''): Frame {
   const sk = c.sketches.add(plane)!;
   sk.name = name;
   const m = (q: number[]) => sk.modelToSketchSpace(P(q[0], q[1], q[2]));
@@ -138,9 +139,31 @@ function at(f: Frame, u: number, v: number) { return P(f.xu * u + f.xv * v, f.yu
 // Chain / polygon vertices: a FIXED 0.1 µm·k off, sign kept (FUSION.md §11 item 16).
 function jitc(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.01 * k : c + Math.sign(c) * 1e-4 * k; }
 
+// Every change of a design costs Fusion a pass over the whole of it: one dimension's expression
+// 5 ms in an empty document, 55-80 ms in a part of 240 timeline items (measured 2026-12-22).
+// `once` draws in sketch `f` with the solver held and sets every dimension `setDim` was given
+// in ONE call, then solves once. The caller checks where the sketch ended.
+let DIMQ: [any, string][] | null = null;
+function setDim(d: any, e: string) { if (DIMQ) DIMQ.push([d.parameter, e]); else d.parameter.expression = e; }
+function setAll(q: [any, string][]) {
+  const D: any = DESIGN;
+  if (q.length < 2 || !D.modifyParameters) { for (const [p, e] of q) p.expression = e; return; }
+  if (!D.modifyParameters(q.map((x) => x[0]), q.map((x) => adsk.core.ValueInput.createByString(x[1])))) throw new Error('dimensions were not set: ' + q.map((x) => x[1]).join(' | ').slice(0, 300));
+}
+function once(f: Frame, draw: () => void) {
+  f.sk.isComputeDeferred = true;
+  const q: [any, string][] = DIMQ = [];
+  try {
+    draw();
+    DIMQ = null;
+    setAll(q);
+  } finally { DIMQ = null; f.sk.isComputeDeferred = false; }
+}
+
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
-// the side the point is drawn on, so it is the expression times the sign of its default.
+// the side the point is drawn on, so it is the expression times the sign of its default —
+// what rounding leaves of a zero (-1.8e-15) is drawn on the positive side (jit, jitc).
 // `only`: 0 = only the sketch-x pin, 1 = only the sketch-y pin (default both).
 function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: number, only = -1) {
   const sk = f.sk, o = sk.originPoint, gc = sk.geometricConstraints, dm = sk.sketchDimensions;
@@ -152,11 +175,11 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   if (xe === '' && ye === '') { if (only !== 1) gc.addCoincident(pt, o); return; }
   if (only !== 1) {
     if (xe === '') gc.addVerticalPoints(o, pt);
-    else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
+    else setDim(dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3)), xn > -1e-9 ? X(xe, 'mm') : neg(X(xe, 'mm')));
   }
   if (only !== 0) {
     if (ye === '') gc.addHorizontalPoints(o, pt);
-    else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+    else setDim(dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2)), yn > -1e-9 ? X(ye, 'mm') : neg(X(ye, 'mm')));
   }
 }
 // The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then
@@ -164,7 +187,13 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
 // that does not end at its target, deletes what was drawn and draws it again in the next order.
 const PIN_ORDERS = [[-1], [0, 1], [1, 0]];
 function pinIn(f: Frame, order: number[], pins: [SketchPoint, any[]][]) {
-  for (const a of order) for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1], a);
+  // First try a single solve for the new sketch. Restore computation before
+  // measuring or retrying with the incremental orders. No feature uses it yet.
+  if (!order.length) {
+    once(f, () => { for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1]); });
+  } else {
+    for (const a of order) for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1], a);
+  }
   for (const [pt, c] of pins) solvedAt(f, pt, c[0], c[1]);
 }
 function undraw(curves: any[], pts: SketchPoint[]) {
@@ -184,7 +213,7 @@ function poly(f: Frame, pts: number[][], ex: string[][]) {
   const L = f.sk.sketchCurves.sketchLines;
   const D = (i: number) => at(f, jitc(pts[i][0], 2 * i + 1), jitc(pts[i][1], 2 * i + 2));
   let err: any = null;
-  for (const order of PIN_ORDERS) {
+  for (const order of [[], ...PIN_ORDERS]) {
     let prev = L.addByTwoPoints(D(0), D(1));
     const first = prev, lines: any[] = [prev];
     const vs: SketchPoint[] = [prev.startSketchPoint, prev.endSketchPoint];

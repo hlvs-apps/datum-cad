@@ -2,7 +2,7 @@
 
 use datum_view_proto::{AgentLink, BBox, ChainStep, MessageState, NodeRole, SourceRef, Surface};
 
-use super::Esc;
+use super::{theme, Esc};
 
 /// A length or other number: at least two decimals, a third only where it says something.
 pub fn num(v: f64) -> String {
@@ -34,9 +34,12 @@ pub fn deg(v: f64) -> String {
 }
 
 /// Keys that work right now, as they are printed on the keyboard of this computer: a Mac has ⌥
-/// for Alt, and a browser in full screen may keep Esc for itself.
+/// for Alt, and a browser in full screen may keep Esc for itself. Fingers tap, a mouse clicks.
 pub fn keys(ui: &egui::Ui, text: &str) -> String {
     let mut text = text.to_owned();
+    if theme::fingers(ui.ctx()) {
+        text = text.replace("Click", "Tap").replace("click", "tap");
+    }
     if Esc::now(ui.ctx()) == Esc::EndsFullScreen {
         text = text.replace("Esc", "Backspace");
     }

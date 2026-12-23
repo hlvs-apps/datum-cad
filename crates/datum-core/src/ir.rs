@@ -141,9 +141,9 @@ pub enum FilletRadii {
 pub struct PathId(pub usize);
 
 /// A sweep PATH produced by a path-builder builtin (`arc_path`, `helix_path`,
-/// `point_path`, `closed_point_path`) (Pillar 2 Phase 3, W3). Like [`Profile`], it is
-/// OPAQUE and produced only by builtins. `arc_path`/`helix_path` carry only
-/// dimensioned builder parameters; a point path carries FEATURE-LOCAL spine points (a
+/// `segment_path`, `point_path`, `closed_point_path`) (Pillar 2 Phase 3, W3). Like
+/// [`Profile`], it is OPAQUE and produced only by builtins. `arc_path`/`helix_path`/
+/// `segment_path` carry only dimensioned builder parameters; a point path carries FEATURE-LOCAL spine points (a
 /// curve drawn in the part's own modeling frame, like a `polygon_profile`'s outline or
 /// a `cut` tool's `move`) — never a part's position in an assembly, so the
 /// absolute-coordinate ban on PART PLACEMENT (LANGUAGE §0) holds. A
@@ -186,20 +186,67 @@ pub enum Path {
         /// The `up` control.
         up: PointPathUp,
     },
-    /// `sub_path(path, from, to)` — the stretch of a POINT path's spine (`base`, always a
-    /// [`Path::Points`]) between the arc lengths `from` and `to` (Lengths along the base,
-    /// `from < to`; on a closed base `from` in `[0, L)` and `to` up to one lap past it).
-    /// The SAME curve and `up` field as the base — not a re-fitted spline — so a sweep
-    /// along it is exactly the base sweep's stretch and its frames are the base's
-    /// ([`crate::path_frame::Rail`]); its own arc length starts at `0` at `from`. Swept by
-    /// [`crate::geom::GeometryBackend::sweep_point_path_range`].
+    /// `segment_path(start, heading, segments)` — an open upright path of lines, level turns
+    /// and vertical bends joined tangentially, as authored. Its spine is EXACT
+    /// ([`crate::segment_path::SegmentPath`]): straight edges and circular arcs, and a cubic
+    /// spline through points of the true clothoid for each transition. `up` is `+Z`. Checked
+    /// at evaluation (`E0528`); swept by
+    /// [`crate::geom::GeometryBackend::sweep_segment_path`].
+    Segments {
+        /// The start `(x, y, z)` (Lengths), feature-local like a point path's points.
+        start: (Quantity, Quantity, Quantity),
+        /// The start direction in the XY plane, from `+X` toward `+Y` (an Angle).
+        heading: Quantity,
+        /// The segments, in order.
+        segments: Vec<PathSegment>,
+    },
+    /// `sub_path(path, from, to)` — the stretch of a POINT or SEGMENT path's spine (`base`,
+    /// always a [`Path::Points`] or a [`Path::Segments`]) between the arc lengths `from` and
+    /// `to` (Lengths along the base, `from < to`; on a closed base `from` in `[0, L)` and `to`
+    /// up to one lap past it). The SAME curve and `up` field as the base — not a re-fitted
+    /// spline — so a sweep along it is exactly the base sweep's stretch and its frames are the
+    /// base's ([`crate::path_frame::Rail`]); its own arc length starts at `0` at `from`. Swept
+    /// by [`crate::geom::GeometryBackend::sweep_point_path_range`] (a segment path's by
+    /// [`crate::geom::GeometryBackend::sweep_segment_path`]).
     Sub {
-        /// The point path it is a stretch of.
+        /// The path it is a stretch of.
         base: PathId,
         /// The start, as an arc length along `base`.
         from: Quantity,
         /// The end, as an arc length along `base`.
         to: Quantity,
+    },
+}
+
+/// One segment of a [`Path::Segments`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathSegment {
+    /// A line's length along the slope, a curve's radius (Lengths, positive).
+    pub size: Quantity,
+    /// What it is.
+    pub shape: SegmentShape,
+}
+
+/// The shape of a [`PathSegment`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SegmentShape {
+    /// `path_line(length)`.
+    Line,
+    /// `path_turn(radius, angle[, transition])`: the heading changes on level ground, to the
+    /// left for a positive angle.
+    Turn {
+        /// The signed change of the heading (an Angle, nonzero).
+        angle: Quantity,
+        /// The length of the clothoid at either end (a Length, `0`: a plain arc).
+        transition: Quantity,
+    },
+    /// `path_bend(radius, angle[, transition])`: the grade changes in the vertical plane of
+    /// the heading, upward for a positive angle.
+    Bend {
+        /// The signed change of the grade (an Angle, nonzero).
+        angle: Quantity,
+        /// The length of the clothoid at either end (a Length, `0`: a plain arc).
+        transition: Quantity,
     },
 }
 

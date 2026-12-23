@@ -18,12 +18,18 @@ use super::messages;
 use super::overlay::{self, OnModel};
 use super::panels::{self, At};
 use super::problems;
+use super::theme;
 use super::toasts::{Done, Tone};
 use super::{inspector, Action, ViewerApp};
 
 /// Nothing slides in or out for so long after a gesture, in seconds. Between two events of one
 /// the pointer rests too.
 const AFTER_GESTURE: f64 = 0.3;
+
+/// So much of the model stays free between two panels, or one of them goes; and so much where the
+/// tools between them are as large as a finger.
+const LEAST: f32 = 120.0;
+const TOOLS: f32 = 240.0;
 
 /// The tools are drawn clearly for so long at first: one has to see once what there is, and how
 /// to get back.
@@ -72,8 +78,17 @@ impl ViewerApp {
         let view = ui.available_rect_before_wrap();
         let most = panels::most(view.width());
         self.slide_panels(ui, view);
+        // On a phone there is never room for both, and what is left beside a pinned one is too
+        // little for the tools: they stay where they are, under it.
+        let least = match (self.slim, self.fingers) {
+            (true, _) => f32::INFINITY,
+            (false, true) => TOOLS,
+            (false, false) => LEAST,
+        };
+        panels::one_at_a_time([&mut self.left, &mut self.right], view.width(), least);
         let left = self.only.since + INTRODUCTION - self.now;
-        self.only.quiet = left <= 0.0;
+        // Nobody's pointer comes near a tool on a touch screen, to make it clear.
+        self.only.quiet = left <= 0.0 && !theme::fingers(ui.ctx());
         if left > 0.0 {
             ui.ctx().request_repaint_after_secs(left as f32);
         }
@@ -82,8 +97,8 @@ impl ViewerApp {
         panels::over(ui, view, At::Right, |ui| {
             self.side(At::Right, ui, most, out)
         });
-        self.look.covered.left = self.left.taken(most);
-        self.look.covered.right = self.right.taken(most);
+        let taken = |side: &panels::Side| if self.slim { 0.0 } else { side.taken(most) };
+        (self.look.covered.left, self.look.covered.right) = (taken(&self.left), taken(&self.right));
         let mut room = Rect::from_x_y_ranges(
             view.left() + self.look.covered.left..=view.right() - self.look.covered.right,
             view.y_range(),
@@ -103,7 +118,10 @@ impl ViewerApp {
             let at = room.center_bottom() - vec2(0.0, 8.0);
             // Without a model there is nothing it could hide.
             let share = if self.scene.is_some() { 0.42 } else { 0.8 };
-            let size = vec2((room.width() - 16.0).min(900.0), room.height() * share);
+            let size = vec2(
+                (room.width() - 16.0).clamp(100.0, 900.0),
+                room.height() * share,
+            );
             let (pivot, id) = (Align2::CENTER_BOTTOM, "problems");
             let card = overlay::card(ui, room, id, "Problems", pivot, at, |ui| {
                 ui.set_width(size.x - 12.0);
@@ -137,6 +155,17 @@ impl ViewerApp {
         // Who is on the way to the next point may well rest near an edge.
         let placing = self.measure.on && self.measure.busy();
         let at = at.filter(|_| !held && !gesture && !used && !placing);
+        if theme::fingers(ui.ctx()) {
+            let touched = ui.input(|i| match i.pointer.any_pressed() {
+                true => i.pointer.interact_pos(),
+                false => None,
+            });
+            if let Some(at) = touched.filter(|_| !used) {
+                self.left.touched(view, at);
+                self.right.touched(view, at);
+            }
+            return;
+        }
         for side in [&mut self.left, &mut self.right] {
             side.follow(ui.ctx(), view, at, self.now);
         }
@@ -148,12 +177,13 @@ impl ViewerApp {
     /// The line to write in, at the lower edge; returns where it begins.
     fn message_line(&mut self, ui: &Ui, room: Rect, out: &mut Vec<Action>) -> f32 {
         let at = room.center_bottom() - vec2(0.0, 8.0);
-        let width = (room.width() - 16.0).min(820.0);
+        let width = (room.width() - 16.0).clamp(100.0, 820.0);
         let (pivot, id) = (Align2::CENTER_BOTTOM, "message line");
         let card = overlay::card(ui, room, id, "Message line", pivot, at, |ui| {
             ui.set_width(width - 12.0);
+            let unread = self.unread();
             self.with_messages(|draft, around, only| {
-                messages::line(ui, draft, around, &mut only.talk, out);
+                messages::line(ui, draft, around, (&mut only.talk, unread), true, out);
             });
         });
         if self.only.talk {
@@ -171,18 +201,22 @@ impl ViewerApp {
             return;
         }
         // Under the view cube, and what it says of the grid.
-        let down = if self.look.grid.is_some() {
-            164.0
-        } else {
-            142.0
-        };
+        let down = self.look.cube_down
+            + if self.look.grid.is_some() {
+                164.0
+            } else {
+                142.0
+            };
         let at = self.room.right_top() + vec2(-8.0, down);
         let (pivot, id) = (Align2::RIGHT_TOP, "selected");
         overlay::card(ui, self.room, id, "Selected", pivot, at, |ui| {
             ui.set_max_width(290.0);
             inspector::brief(ui, scene, &self.selection);
             let tip = "Everything about it (D)";
-            if ui.small_button("Details").on_hover_text(tip).clicked() {
+            if theme::small_button(ui, "Details")
+                .on_hover_text(tip)
+                .clicked()
+            {
                 out.push(Action::Show(At::Right));
             }
         });
@@ -207,6 +241,14 @@ impl ViewerApp {
             .sum()
     }
 
+    /// Whether one sees what was said.
+    pub(super) fn talk_in_sight(&self) -> bool {
+        match self.only.on {
+            true => self.only.line && self.only.talk,
+            false => !self.folded() || self.only.talk,
+        }
+    }
+
     /// The conversation is in sight.
     pub(super) fn read_all(&mut self) {
         if self.unread() > 0 {
@@ -220,7 +262,7 @@ impl ViewerApp {
     /// conversation is not in sight they are shown by themselves for a while, and after that the
     /// tools say that there is something to read.
     pub(super) fn replied(&mut self, m: &MessageRecord, known: usize) {
-        if !self.only.on || self.only.line && self.only.talk {
+        if self.talk_in_sight() {
             return;
         }
         let read = self.read.get(&m.id).copied().unwrap_or(0);
@@ -237,6 +279,8 @@ impl ViewerApp {
             Done::Opened => {
                 self.write_to_agent(true);
                 self.only.talk = true;
+                // Whoever wants to read has no use for a keyboard over half of the window.
+                self.draft.focus &= !self.fingers;
             }
             Done::Closed(Tone::Reply { message, count }) => {
                 let read = self.read.entry(message).or_default();

@@ -1546,6 +1546,18 @@ static TopoDS_Shape require_valid_positive_solid(TopoDS_Shape solid) {
   if (!(vol > 1e-9)) {
     throw std::runtime_error("the result encloses no volume");
   }
+  if (solid.ShapeType() == TopAbs_SOLID && solid.Orientation() == TopAbs_REVERSED) {
+    // An inside-out SHELL is turned, not the solid around it: a boolean that finds a solid
+    // flagged reversed inside a compound takes it for its complement (a pattern of helix sweeps
+    // fused with a body lost their overlap).
+    BRep_Builder builder;
+    TopoDS_Solid turned;
+    builder.MakeSolid(turned);
+    for (TopoDS_Iterator shell(solid); shell.More(); shell.Next()) {
+      builder.Add(turned, shell.Value());
+    }
+    return turned;
+  }
   return solid;
 }
 
@@ -5837,14 +5849,18 @@ bool OcctCtx::section_plane_on_face(std::size_t h, std::size_t axis, double offs
 // declares its real accuracy on its curved faces and their edges and vertices: the booleans
 // then treat the circle as lying ON the face, as built. Tolerances are only ever RAISED
 // (LimitTolerance with no upper bound), so vertex >= edge >= face stays true.
-static void declare_pipe_error(const TopoDS_Shape& s, double err) {
+//
+// `fitted_only`: a sweep that also has exact walls (a segment path's prisms and solids of
+// revolution) declares it on the B-spline walls alone.
+static void declare_pipe_error(const TopoDS_Shape& s, double err, bool fitted_only = false) {
   if (!(err > 0.0) || !std::isfinite(err)) {
     return;
   }
   ShapeFix_ShapeTolerance fix;
   for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
-    if (BRepAdaptor_Surface(TopoDS::Face(ex.Current()), Standard_False).GetType() !=
-        GeomAbs_Plane) {
+    const GeomAbs_SurfaceType type =
+        BRepAdaptor_Surface(TopoDS::Face(ex.Current()), Standard_False).GetType();
+    if (fitted_only ? type == GeomAbs_BSplineSurface : type != GeomAbs_Plane) {
       fix.LimitTolerance(ex.Current(), err);
     }
   }
@@ -5997,6 +6013,32 @@ static std::string pp_point(const gp_Pnt& p) {
   return std::string(buf);
 }
 
+// The station of `curve` at parameter `u` with the `up` in force there.
+static SpineStation upright_station(const Handle(Geom_BSplineCurve)& curve, double u, gp_Vec up) {
+  SpineStation s;
+  s.u = u;
+  curve->D2(s.u, s.p, s.d1, s.d2);
+  const double m = s.d1.Magnitude();
+  if (!(m > 1e-12)) {
+    throw std::runtime_error("the spine has a cusp (zero tangent) near " + pp_point(s.p));
+  }
+  s.T = gp_Dir(s.d1);
+  const double um = up.Magnitude();
+  if (!(um > 0.5)) {
+    throw std::runtime_error("the `up` directions turn too fast near " + pp_point(s.p));
+  }
+  up /= um;
+  // The frame is (tangent, up): it degenerates where the path runs along `up`.
+  const gp_Vec uperp = up - gp_Vec(s.T) * up.Dot(gp_Vec(s.T));
+  if (uperp.Magnitude() < PP_UP_MIN_SIN) {
+    throw std::runtime_error("the path runs parallel to `up` near " + pp_point(s.p) +
+                             "; give an `up` the path never runs along there");
+  }
+  s.U = gp_Dir(uperp);
+  s.X = s.U.Crossed(s.T);
+  return s;
+}
+
 // The `up` FIELD along the spine parameter: one fixed direction, or one direction per path
 // point blended between points by a non-uniform Catmull-Rom (cubic Hermite) on the
 // spine's own point parameters — C1-smooth, exact at every point, periodic for a loop.
@@ -6071,7 +6113,9 @@ struct UpField {
 
 // The profile's boundary points in its own (x, y) section frame: every vertex of a straight
 // edge, and PP_PROFILE_CURVE_SAMPLES points along a curved one. A linear function over the
-// section (the fold test below) is extreme on these.
+// section (the fold test below) is extreme on these: exactly on a polygon, and along the
+// section's own axes (every bend of a segment path) also on circles and ellipses, whose points
+// furthest out that way are added; else to the sag between two samples.
 static std::vector<gp_XY> profile_boundary_points(const TopoDS_Face& face) {
   std::vector<gp_XY> out;
   for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
@@ -6087,15 +6131,38 @@ static std::vector<gp_XY> profile_boundary_points(const TopoDS_Face& face) {
       const gp_Pnt p = c.Value(a + (b - a) * static_cast<double>(k) / static_cast<double>(n - 1));
       out.push_back(gp_XY(p.X(), p.Y()));
     }
+    gp_Vec major, minor;  // the curve is centre + cos(u) major + sin(u) minor
+    if (c.GetType() == GeomAbs_Circle) {
+      const gp_Circ e = c.Circle();
+      major = gp_Vec(e.XAxis().Direction()) * e.Radius();
+      minor = gp_Vec(e.YAxis().Direction()) * e.Radius();
+    } else if (c.GetType() == GeomAbs_Ellipse) {
+      const gp_Elips e = c.Ellipse();
+      major = gp_Vec(e.XAxis().Direction()) * e.MajorRadius();
+      minor = gp_Vec(e.YAxis().Direction()) * e.MinorRadius();
+    } else {
+      continue;
+    }
+    for (const double u : {std::atan2(minor.X(), major.X()), std::atan2(minor.Y(), major.Y())}) {
+      for (int half = 0; half < 2; ++half) {
+        const double at = a + std::fmod(std::fmod(u + half * M_PI - a, 2.0 * M_PI) + 2.0 * M_PI, 2.0 * M_PI);
+        if (at <= b) {
+          const gp_Pnt p = c.Value(at);
+          out.push_back(gp_XY(p.X(), p.Y()));
+        }
+      }
+    }
   }
   return out;
 }
 
 // Interpolate a C2 cubic B-spline through `pts` at the given parameters (closed: periodic,
-// `params` has one more entry — the closure parameter of the first point again).
+// `params` has one more entry — the closure parameter of the first point again). `d0`, `d1`:
+// the derivatives at both ends of an open one, instead of the interpolant's own.
 static Handle(Geom_BSplineCurve) interpolate_through(const std::vector<gp_Pnt>& pts,
                                                     const std::vector<double>& params,
-                                                    bool closed) {
+                                                    bool closed, const gp_Vec* d0 = nullptr,
+                                                    const gp_Vec* d1 = nullptr) {
   Handle(TColgp_HArray1OfPnt) hp =
       new TColgp_HArray1OfPnt(1, static_cast<Standard_Integer>(pts.size()));
   for (std::size_t i = 0; i < pts.size(); ++i) {
@@ -6107,6 +6174,9 @@ static Handle(Geom_BSplineCurve) interpolate_through(const std::vector<gp_Pnt>& 
     hu->SetValue(static_cast<Standard_Integer>(i + 1), params[i]);
   }
   GeomAPI_Interpolate interp(hp, hu, closed ? Standard_True : Standard_False, 1e-9);
+  if (d0 != nullptr && d1 != nullptr) {
+    interp.Load(*d0, *d1, /*Scale=*/Standard_False);
+  }
   interp.Perform();
   if (!interp.IsDone()) {
     return Handle(Geom_BSplineCurve)();
@@ -6211,7 +6281,8 @@ static PipePiece pipe_piece(const Handle(Geom_BSplineCurve)& curve, const SpineS
 // plus, for an open path, its two planar end `caps` — into ONE closed solid with no
 // internal caps.
 static TopoDS_Shape sew_stretches(const std::vector<PipePiece>& pieces,
-                                  const std::vector<TopoDS_Face>& caps) {
+                                  const std::vector<TopoDS_Face>& caps,
+                                  bool fitted_only = false) {
   BRepBuilderAPI_Sewing sew(1e-6);
   for (const PipePiece& pc : pieces) {
     for (TopExp_Explorer ex(pc.shell, TopAbs_FACE); ex.More(); ex.Next()) {
@@ -6246,7 +6317,7 @@ static TopoDS_Shape sew_stretches(const std::vector<PipePiece>& pieces,
   for (const PipePiece& pc : pieces) {
     err = std::max(err, pc.err);
   }
-  declare_pipe_error(solid, err);
+  declare_pipe_error(solid, err, fitted_only);
   return solid;
 }
 
@@ -6499,6 +6570,155 @@ static bool sub_stretches_meet(const TopoDS_Shape& a, const TopoDS_Shape& b, gp_
   return false;
 }
 
+// The bend at a station as the section sees it: the curvature vector (toward the centre of
+// curvature, 1/mm) on the section's own axes.
+static gp_XY section_bend(const SpineStation& s) {
+  const double m2 = s.d1.SquareMagnitude();
+  const gp_Vec kv = s.d1.Crossed(s.d2).Crossed(s.d1) / (m2 * m2);
+  return gp_XY(kv.Dot(gp_Vec(s.X)), kv.Dot(gp_Vec(s.U)));
+}
+
+// The profile reaches `reach` (a fraction of the bend's radius 1 / `kappa`) toward the bend.
+[[noreturn]] static void throw_fold(const SpineStation& s, double kappa, double reach) {
+  char buf[160];
+  std::snprintf(buf, sizeof(buf),
+                ": the path bends at radius %.4g mm there but the profile reaches "
+                "%.4g mm toward the bend",
+                1.0 / kappa, reach / kappa);
+  throw std::runtime_error("the sweep folds on itself near " + pp_point(s.p) + buf);
+}
+
+// The AUXILIARY SPINE of `pipe_piece`: `curve` over [u0, u1] shifted by `lift` along the
+// projected `up` (`upw` its field), through `ng` samples on the spine's own parameters.
+template <typename Up>
+static Handle(Geom_BSplineCurve) upright_guide(const Handle(Geom_BSplineCurve)& curve, double u0,
+                                              double u1, int ng, double lift, bool closed,
+                                              const Up& upw) {
+  std::vector<gp_Pnt> gpts;
+  std::vector<double> gparams;
+  for (int k = 0; k <= ng; ++k) {
+    if (closed && k == ng) {
+      gparams.push_back(u1);  // the closure parameter of the first guide point
+      break;
+    }
+    const double u = k == ng ? u1 : u0 + (u1 - u0) * static_cast<double>(k) / ng;
+    gp_Pnt p;
+    gp_Vec d1;
+    curve->D1(u, p, d1);
+    const gp_Vec t = d1.Normalized();
+    gp_Vec up = upw(u).Normalized();
+    const gp_Dir U(up - t * up.Dot(t));
+    gpts.push_back(p.Translated(gp_Vec(U) * lift));
+    gparams.push_back(u);
+  }
+  Handle(Geom_BSplineCurve) guide = interpolate_through(gpts, gparams, closed);
+  if (guide.IsNull()) {
+    throw std::runtime_error("could not build the auxiliary spine");
+  }
+  return guide;
+}
+
+// GLOBAL SELF-INTERSECTION of a sweep: its stretches (stretch i the stations cuts[i] ..
+// cuts[i + 1], turning at most PP_PIECE_TURN), but for the neighbours, must stay apart.
+//
+// Two stretches sharing an end (consecutive, or last + first of a loop) together turn
+// < pi, so with no local fold their sweeps meet only in the shared section; every
+// OTHER pair must be strictly apart. Every point of a stretch lies within R (the
+// profile's largest reach from its origin) of a spine point, and every spine point
+// within one station spacing of a station: so only material near station pairs closer
+// than 2R + both spacings can touch. Such pairs are found on a deterministic grid, and
+// the EXACT distance (BRepExtrema) is taken between short sub-stretches covering just
+// those stations (`sub_stretch(i, a, b)`: the solid of stretch i between the stations a and
+// b) — sound, and cheap unless the path really comes close to itself.
+//
+// `turned`: how far the path has turned up to each cut, every bend added up. What holds for two
+// neighbours holds for any run of stretches that turns no more than two of them may (a path of
+// many short pieces): none of it meets the rest. Empty: only neighbours are known to.
+template <typename SubStretch>
+static void require_stretches_apart(const std::vector<SpineStation>& st,
+                                    const std::vector<std::size_t>& cuts,
+                                    const std::vector<double>& turned, double reach_max,
+                                    bool closed, const SubStretch& sub_stretch) {
+  const std::size_t np = cuts.size() - 1;
+  std::vector<double> spacing(np, 0.0);
+  std::vector<Bnd_Box> sboxes(np);
+  for (std::size_t i = 0; i < np; ++i) {
+    for (std::size_t k = cuts[i]; k <= cuts[i + 1]; ++k) {
+      if (k < cuts[i + 1]) {
+        spacing[i] = std::max(spacing[i], st[k].p.Distance(st[k + 1].p));
+      }
+      sboxes[i].Add(st[k].p);
+    }
+    sboxes[i].Enlarge(reach_max + spacing[i] + PP_TOUCH_TOL);
+  }
+  for (std::size_t i = 0; i < np; ++i) {
+    for (std::size_t j = i + 2; j < np; ++j) {
+      if (!turned.empty() && turned[j + 1] - turned[i] <= 2.0 * PP_PIECE_TURN) {
+        continue;
+      }
+      if (closed && i == 0 && j == np - 1) {
+        continue;  // the loop's last stretch shares the seam section with the first
+      }
+      if (sboxes[i].IsOut(sboxes[j])) {
+        continue;
+      }
+      const double thr = 2.0 * reach_max + spacing[i] + spacing[j] + PP_TOUCH_TOL;
+      std::map<std::array<long, 3>, std::vector<std::size_t>> grid;
+      auto cell = [&](const gp_Pnt& p) {
+        return std::array<long, 3>{static_cast<long>(std::floor(p.X() / thr)),
+                                   static_cast<long>(std::floor(p.Y() / thr)),
+                                   static_cast<long>(std::floor(p.Z() / thr))};
+      };
+      for (std::size_t m = cuts[j]; m <= cuts[j + 1]; ++m) {
+        grid[cell(st[m].p)].push_back(m);
+      }
+      std::size_t ki0 = st.size(), ki1 = 0, mj0 = st.size(), mj1 = 0;
+      for (std::size_t k = cuts[i]; k <= cuts[i + 1]; ++k) {
+        const std::array<long, 3> c = cell(st[k].p);
+        for (long dx = -1; dx <= 1; ++dx) {
+          for (long dy = -1; dy <= 1; ++dy) {
+            for (long dz = -1; dz <= 1; ++dz) {
+              auto it = grid.find({c[0] + dx, c[1] + dy, c[2] + dz});
+              if (it == grid.end()) {
+                continue;
+              }
+              for (std::size_t m : it->second) {
+                if (st[k].p.Distance(st[m].p) <= thr) {
+                  ki0 = std::min(ki0, k);
+                  ki1 = std::max(ki1, k);
+                  mj0 = std::min(mj0, m);
+                  mj1 = std::max(mj1, m);
+                }
+              }
+            }
+          }
+        }
+      }
+      if (ki0 > ki1) {
+        continue;  // the spines never come within reach: apart
+      }
+      // The sub-stretches holding all material that could touch (one station beyond
+      // the close ones on each side, within the stretch).
+      auto sub = [&](std::size_t stretch, std::size_t a, std::size_t b) {
+        const std::size_t lo = cuts[stretch], hi = cuts[stretch + 1];
+        a = a > lo ? a - 1 : lo;
+        b = std::min(b + 1, hi);
+        if (a == b) {
+          b < hi ? ++b : --a;
+        }
+        return sub_stretch(stretch, a, b);
+      };
+      const TopoDS_Shape si = sub(i, ki0, ki1);
+      const TopoDS_Shape sj = sub(j, mj0, mj1);
+      gp_Pnt where;
+      if (sub_stretches_meet(si, sj, where)) {
+        throw std::runtime_error("the swept solid intersects itself near " + pp_point(where) +
+                                 ": the path passes through its own profile there");
+      }
+    }
+  }
+}
+
 std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, rust::Slice<const double> path_pts,
                                       bool closed, rust::Slice<const double> up_dirs, double u_from,
                                       double u_to) {
@@ -6648,31 +6868,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
         PP_MAX_STATIONS));
     std::vector<SpineStation> st(static_cast<std::size_t>(ns) + 1);
     double kappa_max = 0.0;
-    auto station_at = [&](double u) -> SpineStation {
-      SpineStation s;
-      s.u = u;
-      curve->D2(s.u, s.p, s.d1, s.d2);
-      const double m = s.d1.Magnitude();
-      if (!(m > 1e-12)) {
-        throw std::runtime_error("the spine has a cusp (zero tangent) near " + pp_point(s.p));
-      }
-      s.T = gp_Dir(s.d1);
-      gp_Vec up = upw(s.u);
-      const double um = up.Magnitude();
-      if (!(um > 0.5)) {
-        throw std::runtime_error("the `up` directions turn too fast near " + pp_point(s.p));
-      }
-      up /= um;
-      // The frame is (tangent, up): it degenerates where the path runs along `up`.
-      const gp_Vec uperp = up - gp_Vec(s.T) * up.Dot(gp_Vec(s.T));
-      if (uperp.Magnitude() < PP_UP_MIN_SIN) {
-        throw std::runtime_error("the path runs parallel to `up` near " + pp_point(s.p) +
-                                 "; give an `up` the path never runs along there");
-      }
-      s.U = gp_Dir(uperp);
-      s.X = s.U.Crossed(s.T);
-      return s;
-    };
+    auto station_at = [&](double u) { return upright_station(curve, u, upw(u)); };
     // A loop's stretch that runs across its SEAM: the periodic spine is only C1 there (its
     // curvature jumps), and one swept surface across the jump rings (a measured 2e-3 mm dip
     // 16 mm before it). A station is put exactly on the seam and the stretch is cut there.
@@ -6701,17 +6897,14 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     // tighter than the profile's reach toward it. Exact criterion, checked per station.
     const std::vector<gp_XY>& prof = boundaries.front();
     for (const SpineStation& s : st) {
-      const double m2 = s.d1.SquareMagnitude();
-      const gp_Vec kv = s.d1.Crossed(s.d2).Crossed(s.d1) / (m2 * m2);
-      const double kappa = kv.Magnitude();
+      const gp_XY bend = section_bend(s);
+      const double kappa = bend.Modulus();
       if (!(kappa > 1e-12)) {
         continue;  // straight here: nothing can fold
       }
-      const double kx = kv.Dot(gp_Vec(s.X));
-      const double ky = kv.Dot(gp_Vec(s.U));
       double reach = 0.0;
       auto extent = [&](const std::vector<gp_XY>& boundary) {
-        for (const gp_XY& q : boundary) reach = std::max(reach, q.X() * kx + q.Y() * ky);
+        for (const gp_XY& q : boundary) reach = std::max(reach, q.Dot(bend));
       };
       if (varying) {
         // Both profiles bounding this span must clear its inside bend.
@@ -6728,12 +6921,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
               "the section envelope reaches the bend at " + pp_point(s.p) +
               "; insert a smaller section near the bend or increase the bend radius");
         }
-        char buf[160];
-        std::snprintf(buf, sizeof(buf),
-                      ": the path bends at radius %.4g mm there but the profile reaches "
-                      "%.4g mm toward the bend",
-                      1.0 / kappa, reach / kappa);
-        throw std::runtime_error("the sweep folds on itself near " + pp_point(s.p) + buf);
+        throw_fold(s, kappa, reach);
       }
     }
 
@@ -6743,27 +6931,7 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     const double lift = kappa_max > 0.0 ? std::min(1.0, std::max(1e-3, 0.05 / kappa_max)) : 1.0;
     const int ng = static_cast<int>(std::min<long>(
         std::max<long>(std::max<long>(spans, 1) * PP_GUIDE_PER_SPAN, PP_GUIDE_MIN), PP_GUIDE_MAX));
-    std::vector<gp_Pnt> gpts;
-    std::vector<double> gparams;
-    for (int k = 0; k <= ng; ++k) {
-      if (closed_sweep && k == ng) {
-        gparams.push_back(u1);  // the closure parameter of the first guide point
-        break;
-      }
-      const double u = k == ng ? u1 : u0 + (u1 - u0) * static_cast<double>(k) / ng;
-      gp_Pnt p;
-      gp_Vec d1;
-      curve->D1(u, p, d1);
-      const gp_Vec t = d1.Normalized();
-      gp_Vec up = upw(u).Normalized();
-      const gp_Dir U(up - t * up.Dot(t));
-      gpts.push_back(p.Translated(gp_Vec(U) * lift));
-      gparams.push_back(u);
-    }
-    Handle(Geom_BSplineCurve) guide = interpolate_through(gpts, gparams, closed_sweep);
-    if (guide.IsNull()) {
-      throw std::runtime_error("could not build the auxiliary spine");
-    }
+    Handle(Geom_BSplineCurve) guide = upright_guide(curve, u0, u1, ng, lift, closed_sweep, upw);
 
     // ---- stretches: pieces turning <= PP_PIECE_TURN each, balanced -------------------
     // A loop is built from them (sewn); for an open path they only scope the
@@ -6869,93 +7037,18 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     }
 
     // ---- global self-intersection: non-adjacent stretches must stay apart ------------
-    // Two stretches sharing an end (consecutive, or last + first of a loop) together turn
-    // < pi, so with no local fold their sweeps meet only in the shared section; every
-    // OTHER pair must be strictly apart. Every point of a stretch lies within R (the
-    // profile's largest reach from its origin) of a spine point, and every spine point
-    // within one station spacing of a station: so only material near station pairs closer
-    // than 2R + both spacings can touch. Such pairs are found on a deterministic grid, and
-    // the EXACT distance (BRepExtrema) is taken between short sub-stretches covering just
-    // those stations — sound, and cheap unless the path really comes close to itself.
     double reach_max = 0.0;
     for (const gp_XY& q : prof) {
       reach_max = std::max(reach_max, q.Modulus());
     }
-    std::vector<double> spacing(np, 0.0);
-    std::vector<Bnd_Box> sboxes(np);
-    for (std::size_t i = 0; i < np; ++i) {
-      for (std::size_t k = cuts[i]; k <= cuts[i + 1]; ++k) {
-        if (k < cuts[i + 1]) {
-          spacing[i] = std::max(spacing[i], st[k].p.Distance(st[k + 1].p));
-        }
-        sboxes[i].Add(st[k].p);
-      }
-      sboxes[i].Enlarge(reach_max + spacing[i] + PP_TOUCH_TOL);
-    }
-    for (std::size_t i = 0; i < np; ++i) {
-      for (std::size_t j = i + 2; j < np; ++j) {
-        if (closed_sweep && i == 0 && j == np - 1) {
-          continue;  // the loop's last stretch shares the seam section with the first
-        }
-        if (sboxes[i].IsOut(sboxes[j])) {
-          continue;
-        }
-        const double thr = 2.0 * reach_max + spacing[i] + spacing[j] + PP_TOUCH_TOL;
-        std::map<std::array<long, 3>, std::vector<std::size_t>> grid;
-        auto cell = [&](const gp_Pnt& p) {
-          return std::array<long, 3>{static_cast<long>(std::floor(p.X() / thr)),
-                                     static_cast<long>(std::floor(p.Y() / thr)),
-                                     static_cast<long>(std::floor(p.Z() / thr))};
-        };
-        for (std::size_t m = cuts[j]; m <= cuts[j + 1]; ++m) {
-          grid[cell(st[m].p)].push_back(m);
-        }
-        std::size_t ki0 = st.size(), ki1 = 0, mj0 = st.size(), mj1 = 0;
-        for (std::size_t k = cuts[i]; k <= cuts[i + 1]; ++k) {
-          const std::array<long, 3> c = cell(st[k].p);
-          for (long dx = -1; dx <= 1; ++dx) {
-            for (long dy = -1; dy <= 1; ++dy) {
-              for (long dz = -1; dz <= 1; ++dz) {
-                auto it = grid.find({c[0] + dx, c[1] + dy, c[2] + dz});
-                if (it == grid.end()) {
-                  continue;
-                }
-                for (std::size_t m : it->second) {
-                  if (st[k].p.Distance(st[m].p) <= thr) {
-                    ki0 = std::min(ki0, k);
-                    ki1 = std::max(ki1, k);
-                    mj0 = std::min(mj0, m);
-                    mj1 = std::max(mj1, m);
-                  }
-                }
-              }
-            }
-          }
-        }
-        if (ki0 > ki1) {
-          continue;  // the spines never come within reach: apart
-        }
-        // The sub-stretches holding all material that could touch (one station beyond
-        // the close ones on each side, within the stretch).
-        auto sub = [&](std::size_t a, std::size_t b, std::size_t lo, std::size_t hi) {
-          a = a > lo ? a - 1 : lo;
-          b = std::min(b + 1, hi);
-          if (a == b) {
-            b < hi ? ++b : --a;
-          }
-          double ga = 0.0, gb = 0.0;
-          guide_range(st[a].u, st[b].u, ga, gb);
-          return pipe_piece(curve, st[a], st[b], /*seat_end=*/false, face, guide, ga, gb).solid;
-        };
-        const TopoDS_Shape si = sub(ki0, ki1, cuts[i], cuts[i + 1]);
-        const TopoDS_Shape sj = sub(mj0, mj1, cuts[j], cuts[j + 1]);
-        gp_Pnt where;
-        if (sub_stretches_meet(si, sj, where)) {
-          throw std::runtime_error("the swept solid intersects itself near " + pp_point(where) +
-                                   ": the path passes through its own profile there");
-        }
-      }
-    }
+    require_stretches_apart(st, cuts, {}, reach_max, closed_sweep,
+                            [&](std::size_t, std::size_t a, std::size_t b) {
+                              double ga = 0.0, gb = 0.0;
+                              guide_range(st[a].u, st[b].u, ga, gb);
+                              return pipe_piece(curve, st[a], st[b], /*seat_end=*/false, face,
+                                                guide, ga, gb)
+                                  .solid;
+                            });
 
     // ---- the sweep ---------------------------------------------------------------------
     TopoDS_Shape solid;
@@ -6985,6 +7078,288 @@ std::size_t OcctCtx::sweep_point_path(rust::Slice<const std::size_t> profiles, r
     throw std::runtime_error(std::string("sweep_point_path: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT sweep_point_path: unknown C++ exception");
+  }
+}
+
+// One piece of a segment path's spine, between two joints. Its parameter runs from 0 to
+// `length`: the arc length on a line and an arc, the spline's own (from `from` on) else.
+struct SegmentPiece {
+  enum Kind { Line, Arc, Spline } kind = Line;
+  double length = 0.0;
+  SpineStation start, end;           // the joints (their `u` the piece's own parameter)
+  gp_Ax1 axis;                       // Arc: turned about this ...
+  double angle = 0.0;                // ... by this (rad)
+  Handle(Geom_BSplineCurve) curve;   // Spline: the whole curve ...
+  Handle(Geom_BSplineCurve) guide;   // ... its auxiliary spine ...
+  double from = 0.0;                 // ... and where on it the piece starts
+
+  // How the section moves from the piece's start to its parameter `t` (Line, Arc).
+  gp_Trsf motion(double t) const {
+    gp_Trsf m;
+    if (kind == Arc) {
+      m.SetRotation(axis, angle * t / length);
+    } else {
+      m.SetTranslation(gp_Vec(start.T) * t);
+    }
+    return m;
+  }
+
+  SpineStation at(double t) const {
+    if (t <= 0.0) return start;
+    if (t >= length) return end;
+    SpineStation s;
+    if (kind == Spline) {
+      s = upright_station(curve, from + t, gp_Vec(0.0, 0.0, 1.0));
+    } else {
+      const gp_Trsf m = motion(t);
+      s.p = start.p.Transformed(m);
+      s.d1 = start.d1.Transformed(m);
+      s.d2 = start.d2.Transformed(m);
+      s.T = start.T.Transformed(m);
+      s.U = start.U.Transformed(m);
+      s.X = start.X.Transformed(m);
+    }
+    s.u = t;
+    return s;
+  }
+
+  // The walls between the parameters `a` and `b` (stations of the piece), and `solid` them
+  // capped: a prism, a solid of revolution, or the guided pipe along the spline.
+  PipePiece sweep(const SpineStation& a, const SpineStation& b, const TopoDS_Face& face,
+                  bool solid) const {
+    if (kind == Spline) {
+      SpineStation sa = a, sb = b;
+      sa.u += from;
+      sb.u += from;
+      // The guide runs a little past both ends, as far as it goes: the end sections' normal
+      // planes meet it inside its range.
+      const double margin = 4.0 * (b.u - a.u) / PP_MIN_STATIONS;
+      return pipe_piece(curve, sa, sb, /*seat_end=*/true, face, guide,
+                        std::max(sa.u - margin, guide->FirstParameter()),
+                        std::min(sb.u + margin, guide->LastParameter()));
+    }
+    PipePiece out;
+    TopoDS_Shape section = seat_section(face, a.p, a.T, a.X);
+    if (solid) {
+      BRepBuilderAPI_MakeFace cap(TopoDS::Wire(section), /*OnlyPlane=*/Standard_True);
+      if (!cap.IsDone()) throw std::runtime_error("could not build a section of the sweep");
+      section = cap.Face();
+    }
+    TopoDS_Shape swept;
+    if (kind == Arc) {
+      BRepPrimAPI_MakeRevol revol(section, axis, angle * (b.u - a.u) / length);
+      if (revol.IsDone()) swept = revol.Shape();
+    } else {
+      BRepPrimAPI_MakePrism prism(section, gp_Vec(a.p, b.p));
+      if (prism.IsDone()) swept = prism.Shape();
+    }
+    if (swept.IsNull()) {
+      throw std::runtime_error("could not sweep the section along a line or an arc");
+    }
+    if (solid) {
+      out.solid = require_valid_positive_solid(swept);
+    } else {
+      out.shell = swept;
+    }
+    return out;
+  }
+};
+
+std::size_t OcctCtx::sweep_segment_path(std::size_t profile, rust::Slice<const double> joints,
+                                        rust::Slice<const std::size_t> kinds,
+                                        rust::Slice<const double> data) {
+  try {
+    // ---- inputs (datum-core checked their form: SegmentSweepSpec::defect) ------------
+    const std::size_t n = kinds.size();
+    if (n == 0 || joints.size() != 9 * (n + 1)) {
+      throw std::runtime_error("malformed segment path");
+    }
+    std::size_t next = 0;
+    auto num = [&]() -> double {
+      if (next >= data.size()) throw std::runtime_error("malformed segment path");
+      return data[next++];
+    };
+    auto xyz = [&]() {
+      const double x = num(), y = num(), z = num();
+      return gp_XYZ(x, y, z);
+    };
+    const TopoDS_Face face = planar_z0_face(at(profile));
+    int nwires = 0;
+    for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next()) ++nwires;
+    if (nwires != 1) {
+      throw std::runtime_error("the profile must be a single closed outline (no holes)");
+    }
+    const std::vector<gp_XY> prof = profile_boundary_points(face);
+    if (prof.empty()) throw std::runtime_error("the profile has no boundary");
+    double reach_max = 0.0;
+    for (const gp_XY& q : prof) {
+      reach_max = std::max(reach_max, q.Modulus());
+    }
+
+    // ---- the pieces ------------------------------------------------------------------
+    auto joint = [&](std::size_t i) {
+      auto v = [&](std::size_t k) {
+        return gp_XYZ(joints[9 * i + k], joints[9 * i + k + 1], joints[9 * i + k + 2]);
+      };
+      SpineStation s;
+      s.u = 0.0;
+      s.p = gp_Pnt(v(0));
+      s.X = gp_Dir(v(3));
+      s.T = gp_Dir(v(6));
+      s.U = s.T.Crossed(s.X);
+      s.d1 = gp_Vec(s.T);
+      s.d2 = gp_Vec(0.0, 0.0, 0.0);
+      return s;
+    };
+    const auto up = [](double) { return gp_Vec(0.0, 0.0, 1.0); };
+    std::vector<SegmentPiece> pieces(n);
+    double total = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+      SegmentPiece& pc = pieces[i];
+      pc.start = joint(i);
+      pc.end = joint(i + 1);
+      if (kinds[i] == 0) {
+        pc.length = pc.start.p.Distance(pc.end.p);
+      } else if (kinds[i] == 1) {
+        pc.kind = SegmentPiece::Arc;
+        const gp_Pnt centre(xyz());
+        pc.axis = gp_Ax1(centre, gp_Dir(xyz()));
+        pc.angle = num();
+        const double r = centre.Distance(pc.start.p);
+        pc.length = r * pc.angle;
+        for (SpineStation* s : {&pc.start, &pc.end}) {
+          s->d2 = gp_Vec(s->p, centre) / (r * r);
+        }
+      } else {
+        pc.kind = SegmentPiece::Spline;
+        const std::size_t count = static_cast<std::size_t>(num());
+        pc.from = num();
+        pc.length = num() - pc.from;
+        const gp_Vec t0(xyz()), t1(xyz());
+        std::vector<gp_Pnt> pts;
+        std::vector<double> params;
+        for (std::size_t k = 0; k < count; ++k) {
+          params.push_back(num());
+          pts.push_back(gp_Pnt(xyz()));
+        }
+        pc.curve = interpolate_through(pts, params, false, &t0, &t1);
+        if (pc.curve.IsNull()) {
+          throw std::runtime_error("could not fit a transition's spline");
+        }
+        double kappa_max = 0.0;
+        for (SpineStation* s : {&pc.start, &pc.end}) {
+          const double u = s == &pc.start ? pc.from : pc.from + pc.length;
+          gp_Pnt p;
+          pc.curve->D2(u, p, s->d1, s->d2);
+          if (p.Distance(s->p) > 1e-7) {
+            throw std::runtime_error("a transition's spline misses its joint");
+          }
+          kappa_max = std::max(kappa_max, section_bend(*s).Modulus());
+        }
+        const double u0 = pc.curve->FirstParameter(), u1 = pc.curve->LastParameter();
+        const long spans = static_cast<long>(pc.curve->NbKnots()) - 1;
+        const int ng = static_cast<int>(
+            std::min<long>(std::max<long>(spans * PP_GUIDE_PER_SPAN, PP_GUIDE_MIN), PP_GUIDE_MAX));
+        const double lift =
+            kappa_max > 0.0 ? std::min(1.0, std::max(1e-3, 0.05 / kappa_max)) : 1.0;
+        pc.guide = upright_guide(pc.curve, u0, u1, ng, lift, false, up);
+      }
+      pc.start.u = 0.0;
+      pc.end.u = pc.length;
+      if (!(pc.length > 0.0)) throw std::runtime_error("a piece of the path has no length");
+      total += pc.length;
+    }
+
+    // ---- stations and stretches: no piece's stretch turns more than PP_PIECE_TURN -----
+    std::vector<SpineStation> st{pieces.front().start};
+    std::vector<std::size_t> cuts{0};
+    std::vector<double> turned{0.0};
+    std::vector<std::pair<std::size_t, double>> origin;  // stretch -> its piece, and that's u
+    double before = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+      const SegmentPiece& pc = pieces[i];
+      // (A transition turns one way, by half a turn at most: the angle between its ends. Cut
+      // into equal lengths, the one at its tight end turns nearly twice its share.)
+      const bool arc = pc.kind == SegmentPiece::Arc;
+      const double turn = arc ? pc.angle : 2.0 * pc.start.T.Angle(pc.end.T);
+      const int np = std::max(1, static_cast<int>(std::ceil(turn / PP_PIECE_TURN - 1e-9)));
+      const double step = std::max(0.25 * reach_max, total / 20000.0);
+      const int per = std::max(4, static_cast<int>(std::ceil(pc.length / np / step)));
+      for (int j = 0; j < np; ++j) {
+        for (int k = 1; k <= per; ++k) {
+          const bool last = j == np - 1 && k == per;
+          SpineStation s = last ? pc.end : pc.at(pc.length * (j * per + k) / (np * per));
+          s.u += before;
+          st.push_back(s);
+        }
+        turned.push_back(turned.back() + st[cuts.back()].T.Angle(st.back().T));
+        cuts.push_back(st.size() - 1);
+        origin.emplace_back(i, before);
+      }
+      before += pc.length;
+    }
+    // ---- local fold (see sweep_point_path): on an arc the same all along, on a transition
+    // worst at its tight end — both among the piece's own ends.
+    for (const SegmentPiece& pc : pieces) {
+      for (const SpineStation& s : {pc.start, pc.end}) {
+        const gp_XY bend = section_bend(s);
+        const double kappa = bend.Modulus();
+        double reach = 0.0;
+        for (const gp_XY& q : prof) reach = std::max(reach, q.Dot(bend));
+        if (reach >= 1.0 - 1e-9) throw_fold(s, kappa, reach);
+      }
+    }
+    auto local = [&](std::size_t stretch, std::size_t k) {
+      const auto& [i, u0] = origin[stretch];
+      const SegmentPiece& pc = pieces[i];
+      if (k == cuts[stretch] && (stretch == 0 || origin[stretch - 1].first != i)) return pc.start;
+      if (k == cuts[stretch + 1] && (stretch + 1 == origin.size() || origin[stretch + 1].first != i))
+        return pc.end;
+      SpineStation s = st[k];
+      s.u -= u0;
+      return s;
+    };
+    require_stretches_apart(st, cuts, turned, reach_max, /*closed=*/false,
+                            [&](std::size_t i, std::size_t a, std::size_t b) {
+                              return pieces[origin[i].first]
+                                  .sweep(local(i, a), local(i, b), face, /*solid=*/true)
+                                  .solid;
+                            });
+
+    // ---- the sweep: every piece's walls, sewn on the sections they share --------------
+    std::vector<PipePiece> walls;
+    for (std::size_t i = 0; i < n; ++i) {
+      const SegmentPiece& pc = pieces[i];
+      // One face round at most a quarter turn (OCCT's tight box can miss the rim of a longer
+      // one, see analytic_sweep_sections); a spline in its stretches.
+      std::vector<SpineStation> ends{pc.start};
+      if (pc.kind == SegmentPiece::Arc) {
+        const int parts = std::max(1, static_cast<int>(std::ceil(pc.angle / M_PI_2 - 1e-9)));
+        for (int j = 1; j < parts; ++j) ends.push_back(pc.at(pc.length * j / parts));
+      } else if (pc.kind == SegmentPiece::Spline) {
+        for (std::size_t j = 1; j < origin.size(); ++j) {
+          if (origin[j].first == i && origin[j - 1].first == i) ends.push_back(local(j, cuts[j]));
+        }
+      }
+      ends.push_back(pc.end);
+      for (std::size_t j = 0; j + 1 < ends.size(); ++j) {
+        walls.push_back(pc.sweep(ends[j], ends[j + 1], face, /*solid=*/false));
+      }
+    }
+    std::vector<TopoDS_Face> caps;
+    for (const SpineStation& s : {pieces.front().start, pieces.back().end}) {
+      BRepBuilderAPI_MakeFace cap(TopoDS::Wire(seat_section(face, s.p, s.T, s.X)),
+                                  /*OnlyPlane=*/Standard_True);
+      if (!cap.IsDone()) throw std::runtime_error("could not build an end cap of the sweep");
+      caps.push_back(cap.Face());
+    }
+    return push(sew_stretches(walls, caps, /*fitted_only=*/true), FaceHist::made());
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT sweep_segment_path: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("sweep_segment_path: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT sweep_segment_path: unknown C++ exception");
   }
 }
 

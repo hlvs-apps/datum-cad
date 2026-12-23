@@ -8,8 +8,8 @@ use egui::{Key, RichText, Ui};
 
 use super::icons::{self, Icon};
 use super::selection::Selection;
-use super::theme::tokens;
-use super::{words, Action};
+use super::theme::{self, tokens};
+use super::{overlay, words, Action};
 
 /// The height of a pick's chip.
 const CHIP: f32 = 28.0;
@@ -50,6 +50,10 @@ pub struct Draft {
     pub focus: bool,
     /// So many chips did not fit beside the words, in a line as long as this.
     crowded: Option<(usize, f32)>,
+    /// How high the box was in which a long text was scrolled in the last frame.
+    boxed: Option<f32>,
+    /// For so many frames more its cursor is followed, until the window has its new shape.
+    follow: u8,
 }
 
 impl Draft {
@@ -126,15 +130,28 @@ fn blocked(draft: &Draft, around: &Around) -> Option<String> {
 
 pub fn show(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
     conversation(ui, draft, around, out);
-    write(ui, draft, around, None, out);
+    write(ui, draft, around, Beside::Nothing, out);
 }
 
-/// For over the model: the line to write in, and the conversation only when it is asked for.
+/// What stands before the line to write in.
+enum Beside<'a> {
+    Nothing,
+    /// A button that shows the conversation, or not; and `close` one that takes the line away.
+    Talk {
+        talk: &'a mut bool,
+        unread: usize,
+        close: bool,
+    },
+}
+
+/// For over the model and for a low window: the line to write in, and the conversation only when
+/// it is asked for. `close`: the line can be taken away.
 pub fn line(
     ui: &mut Ui,
     draft: &mut Draft,
     around: &Around,
-    talk: &mut bool,
+    (talk, unread): (&mut bool, usize),
+    close: bool,
     out: &mut Vec<Action>,
 ) {
     if *talk && !around.silent() {
@@ -142,7 +159,12 @@ pub fn line(
         list(ui, draft, around, most, out);
         ui.separator();
     }
-    write(ui, draft, around, Some(talk), out);
+    let beside = Beside::Talk {
+        talk,
+        unread,
+        close,
+    };
+    write(ui, draft, around, beside, out);
 }
 
 fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Action>) {
@@ -152,7 +174,8 @@ fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<A
     let share = if draft.tall { 0.5 } else { 0.14 };
     let most = (ui.ctx().content_rect().height() * share).max(72.0);
     ui.horizontal_top(|ui| {
-        let size = egui::vec2(ui.available_width() - 34.0, 0.0);
+        let button = ui.spacing().interact_size.y + ui.spacing().item_spacing.x + 2.0;
+        let size = egui::vec2(ui.available_width() - button, 0.0);
         let down = egui::Layout::top_down(egui::Align::Min);
         ui.allocate_ui_with_layout(size, down, |ui| {
             list(ui, draft, around, most, out);
@@ -234,7 +257,7 @@ fn message(ui: &mut Ui, m: &ViewerMessage, state: &str, answered: bool) {
     let t = tokens(ui);
     // As high as a chip, so that text and chips stand level.
     let chips = m.picks.len() + m.measurements.len();
-    let high = if chips == 0 { 20.0 } else { CHIP };
+    let high = theme::in_line(ui, if chips == 0 { 20.0 } else { CHIP });
     let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, high);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("You").small().color(t.weak));
@@ -277,18 +300,25 @@ fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> boo
         .inner_margin(egui::Margin::symmetric(6, 1));
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().interact_size.y = theme::in_line(ui, 20.0);
         ui.horizontal(|ui| {
             if let Some(n) = number {
                 ui.label(RichText::new(n.to_string()).small().color(t.accent));
             }
-            ui.label(RichText::new(&name).color(t.strong))
+            // In a slim window it says only what it is.
+            let slim = overlay::slim(ui);
+            let few = match slim {
+                true => shortened(&name),
+                false => name.clone(),
+            };
+            ui.label(RichText::new(few).color(t.strong))
                 .on_hover_text(path_words(p));
             // Six pegs of a pattern and four bores of a loop have one name and one line.
             if let Some(which) = p.path.last().and_then(which) {
                 ui.label(RichText::new(which).small().color(t.accent));
             }
-            if let Some(at) = p.path.last().and_then(|n| n.source.as_ref()) {
+            let source = p.path.last().and_then(|n| n.source.as_ref());
+            if let Some(at) = source.filter(|_| !slim) {
                 ui.label(RichText::new(words::place(at)).monospace().color(t.weak));
             }
             if stale {
@@ -309,6 +339,16 @@ fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> boo
         });
     });
     gone
+}
+
+/// The beginning of a long name.
+fn shortened(name: &str) -> String {
+    const MOST: usize = 24;
+    if name.chars().count() <= MOST {
+        return name.to_owned();
+    }
+    let start: String = name.chars().take(MOST - 1).collect();
+    format!("{}…", start.trim_end())
 }
 
 /// Which of the things with this name: `#6` of a pattern, `i = 2` of a loop.
@@ -364,7 +404,7 @@ fn measured(ui: &mut Ui, m: &MeasureContext, removable: bool, stale: bool) -> bo
         .inner_margin(egui::Margin::symmetric(6, 1));
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().interact_size.y = theme::in_line(ui, 20.0);
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
             icons::paint(ui.painter(), rect, Icon::Ruler, t.accent);
@@ -385,15 +425,8 @@ fn measured(ui: &mut Ui, m: &MeasureContext, removable: bool, stale: bool) -> bo
     gone
 }
 
-/// The line itself. With `talk` it lies over the model: it can be closed, and the conversation
-/// shown.
-fn write(
-    ui: &mut Ui,
-    draft: &mut Draft,
-    around: &Around,
-    talk: Option<&mut bool>,
-    out: &mut Vec<Action>,
-) {
+/// The line itself.
+fn write(ui: &mut Ui, draft: &mut Draft, around: &Around, beside: Beside, out: &mut Vec<Action>) {
     let t = tokens(ui);
     let id = box_id();
     let ended = around.link == Some(AgentLink::Ended);
@@ -411,17 +444,37 @@ fn write(
     let chips = draft.kept.len() + around.selection.picks.len() + draft.measured.len();
     let line = ui.available_width();
     let crowded = |(n, w): (usize, f32)| chips >= n && line <= w;
-    let beside = !draft.crowded.is_some_and(crowded);
-    if chips > 0 && !beside {
-        let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, CHIP);
-        ui.horizontal_wrapped(|ui| attached(ui, draft, around, out));
+    let chips_beside = !draft.crowded.is_some_and(crowded);
+    if chips > 0 && !chips_beside {
+        let high = theme::in_line(ui, CHIP);
+        let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, high);
+        if overlay::slim(ui) {
+            // Always one line, which can be pushed to the side: several would take the model
+            // the little room it has. The latest is in sight.
+            egui::ScrollArea::horizontal()
+                .id_salt("about")
+                .stick_to_right(true)
+                // It would take room of its own as soon as there is something to push.
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| attached(ui, draft, around, out));
+                });
+        } else {
+            ui.horizontal_wrapped(|ui| attached(ui, draft, around, out));
+        }
         ui.spacing_mut().interact_size.y = normal;
     }
     // All in this line are as high as the button, so that they stand level.
-    ui.spacing_mut().interact_size.y = 30.0;
+    let high = ui.spacing().interact_size.y.max(30.0);
+    ui.spacing_mut().interact_size.y = high;
     ui.horizontal(|ui| {
-        if let Some(talk) = talk {
-            if icons::button(ui, Icon::Close, "Close this line", "", false).clicked() {
+        if let Beside::Talk {
+            talk,
+            unread,
+            close,
+        } = beside
+        {
+            if close && icons::button(ui, Icon::Close, "Close this line", "", false).clicked() {
                 out.push(Action::Write(false));
             }
             let (icon, label) = if *talk {
@@ -429,11 +482,19 @@ fn write(
             } else {
                 (Icon::Up, "Show the conversation")
             };
-            if !around.silent() && icons::button(ui, icon, label, "", false).clicked() {
-                *talk = !*talk;
+            if !around.silent() {
+                let label = match unread {
+                    0 => label.to_owned(),
+                    n => format!("{label}, {} not read yet", words::replies(n)),
+                };
+                let r = icons::button(ui, icon, &label, "", false);
+                overlay::count(ui, r.rect, unread);
+                if r.clicked() {
+                    *talk = !*talk;
+                }
             }
         }
-        if chips > 0 && beside {
+        if chips > 0 && chips_beside {
             attached(ui, draft, around, out);
             draft.crowded = (ui.available_width() < WORDS + SEND).then_some((chips, line));
             if draft.crowded.is_some() {
@@ -448,31 +509,65 @@ fn write(
         } else {
             "Tell the agent what to change. Click something first, and the message is about that."
         };
+        let hint = words::keys(ui, hint);
         let rows = draft.text.lines().count().clamp(1, 6);
+        // A long text is scrolled in its box, or it would push the model and itself out of a small
+        // window.
+        let margin = if high > 30.0 { 10 } else { 6 };
+        let most = (ui.ctx().content_rect().height() * 0.3).max(2.0 * high);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let text = ui
+            .painter()
+            .layout(draft.text.clone(), font, t.text, width - 16.0);
+        let high_text = text.size().y + 2.0 * f32::from(margin);
         let edit = egui::TextEdit::multiline(&mut draft.text)
             .id(id)
             .hint_text(hint)
             .desired_rows(rows)
             .desired_width(width)
-            .margin(egui::Margin::symmetric(8, 6))
+            .margin(egui::Margin::symmetric(8, margin))
             .return_key(egui::KeyboardShortcut::new(
                 egui::Modifiers::SHIFT,
                 Key::Enter,
             ));
-        let r = ui
-            .scope(|ui| {
-                ui.visuals_mut().selection.stroke.color = t.accent;
-                ui.add_enabled(!ended, edit)
+        // egui follows the cursor when it moves, and not when the box around it changes.
+        let boxed = (high_text > most).then_some(most);
+        if std::mem::replace(&mut draft.boxed, boxed) != boxed {
+            draft.follow = 4;
+        }
+        let follow = draft.follow > 0;
+        if follow {
+            draft.follow -= 1;
+            ui.ctx().request_repaint();
+        }
+        let field = |ui: &mut Ui| {
+            ui.visuals_mut().selection.stroke.color = t.accent;
+            let r = ui.add_enabled(!ended, edit);
+            let ime = ui.output(|o| o.ime).filter(|_| follow && r.has_focus());
+            if let Some(ime) = ime {
+                let at_once = egui::style::ScrollAnimation::none();
+                ui.scroll_to_rect_animation(ime.cursor_rect, None, at_once);
+            }
+            r
+        };
+        let r = if high_text > most {
+            let row = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(egui::vec2(width, most), row, |ui| {
+                let area = egui::ScrollArea::vertical().id_salt("the message");
+                area.max_height(most).show(ui, field).inner
             })
             .inner
-            .accessible_name("Message to the agent");
+        } else {
+            ui.scope(field).inner
+        };
+        let r = r.accessible_name("Message to the agent");
         if std::mem::take(&mut draft.focus) {
             r.request_focus();
         }
         let label = RichText::new("Send").color(t.on_accent);
         let button = egui::Button::new(label)
             .fill(t.accent)
-            .min_size(egui::vec2(72.0, 30.0));
+            .min_size(egui::vec2(72.0, high));
         let tip = stop
             .as_deref()
             .unwrap_or("Enter sends, Shift+Enter starts a new line");

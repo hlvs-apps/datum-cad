@@ -216,7 +216,8 @@ function pathPlane(c: Component, path: any, name: string) {
 // A sketch whose (u, v) plane frame (origin `o`, axes `u`, `v`; model mm) maps onto the
 // sketch axes by a signed permutation; `flip` when the sketch normal is against u x v.
 interface Frame { sk: Sketch; xu: number; xv: number; yu: number; yv: number; flip: boolean; }
-function frame(c: Component, plane: any, name: string, o: number[], u: number[], v: number[]): Frame {
+// `_axes`: the turned axes as text (writer `turned`), read by the structure only.
+function frame(c: Component, plane: any, name: string, o: number[], u: number[], v: number[], _axes = ''): Frame {
   const sk = c.sketches.add(plane)!;
   sk.name = name;
   const m = (q: number[]) => sk.modelToSketchSpace(P(q[0], q[1], q[2]));
@@ -243,9 +244,31 @@ function jit(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.1 * k : c * (
 // Chain / polygon vertices: a FIXED 0.1 µm·k off, sign kept (FUSION.md §11 item 16).
 function jitc(c: number, k: number) { return Math.abs(c) < 1e-9 ? 0.01 * k : c + Math.sign(c) * 1e-4 * k; }
 
+// Every change of a design costs Fusion a pass over the whole of it: one dimension's expression
+// 5 ms in an empty document, 55-80 ms in a part of 240 timeline items (measured 2026-12-22).
+// `once` draws in sketch `f` with the solver held and sets every dimension `setDim` was given
+// in ONE call, then solves once. The caller checks where the sketch ended.
+let DIMQ: [any, string][] | null = null;
+function setDim(d: any, e: string) { if (DIMQ) DIMQ.push([d.parameter, e]); else d.parameter.expression = e; }
+function setAll(q: [any, string][]) {
+  const D: any = DESIGN;
+  if (q.length < 2 || !D.modifyParameters) { for (const [p, e] of q) p.expression = e; return; }
+  if (!D.modifyParameters(q.map((x) => x[0]), q.map((x) => adsk.core.ValueInput.createByString(x[1])))) throw new Error('dimensions were not set: ' + q.map((x) => x[1]).join(' | ').slice(0, 300));
+}
+function once(f: Frame, draw: () => void) {
+  f.sk.isComputeDeferred = true;
+  const q: [any, string][] = DIMQ = [];
+  try {
+    draw();
+    DIMQ = null;
+    setAll(q);
+  } finally { DIMQ = null; f.sk.isComputeDeferred = false; }
+}
+
 // Pin sketch point `pt` to plane coordinates: `ue` / `ve` are expression templates ('' =
 // structurally zero), `u` / `v` their default values. A dimension is signed relative to
-// the side the point is drawn on, so it is the expression times the sign of its default.
+// the side the point is drawn on, so it is the expression times the sign of its default —
+// what rounding leaves of a zero (-1.8e-15) is drawn on the positive side (jit, jitc).
 // `only`: 0 = only the sketch-x pin, 1 = only the sketch-y pin (default both).
 function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: number, only = -1) {
   const sk = f.sk, o = sk.originPoint, gc = sk.geometricConstraints, dm = sk.sketchDimensions;
@@ -257,11 +280,11 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
   if (xe === '' && ye === '') { if (only !== 1) gc.addCoincident(pt, o); return; }
   if (only !== 1) {
     if (xe === '') gc.addVerticalPoints(o, pt);
-    else dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3))!.parameter.expression = xn >= 0 ? X(xe, 'mm') : neg(X(xe, 'mm'));
+    else setDim(dm.addDistanceDimension(o, pt, H, P(x / 2, y + 3)), xn > -1e-9 ? X(xe, 'mm') : neg(X(xe, 'mm')));
   }
   if (only !== 0) {
     if (ye === '') gc.addHorizontalPoints(o, pt);
-    else dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2))!.parameter.expression = yn >= 0 ? X(ye, 'mm') : neg(X(ye, 'mm'));
+    else setDim(dm.addDistanceDimension(o, pt, Vt, P(x + 3, y / 2)), yn > -1e-9 ? X(ye, 'mm') : neg(X(ye, 'mm')));
   }
 }
 // The pin ORDERS a drawn chain / polygon tries (FUSION.md §11 item 19): point by point, then
@@ -269,7 +292,13 @@ function pin(f: Frame, pt: SketchPoint, ue: string, u: number, ve: string, v: nu
 // that does not end at its target, deletes what was drawn and draws it again in the next order.
 const PIN_ORDERS = [[-1], [0, 1], [1, 0]];
 function pinIn(f: Frame, order: number[], pins: [SketchPoint, any[]][]) {
-  for (const a of order) for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1], a);
+  // First try a single solve for the new sketch. Restore computation before
+  // measuring or retrying with the incremental orders. No feature uses it yet.
+  if (!order.length) {
+    once(f, () => { for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1]); });
+  } else {
+    for (const a of order) for (const [pt, c] of pins) pin(f, pt, c[2], c[0], c[3], c[1], a);
+  }
   for (const [pt, c] of pins) solvedAt(f, pt, c[0], c[1]);
 }
 function undraw(curves: any[], pts: SketchPoint[]) {
@@ -287,12 +316,23 @@ function solvedAt(f: Frame, pt: SketchPoint, u: number, v: number) {
 // ---- sketch curves -----------------------------------------------------------------
 // Axis-aligned rectangle: corner (u0, v0), size (w, h) along (u, v) — FUSION.md §4.2.
 function rect(f: Frame, u0: number, v0: number, w: number, h: number, ue: string, ve: string, we: string, he: string) {
+  const du = ue !== '' && Math.abs(u0) < 1e-9 ? 0.1 : u0, dv = ve !== '' && Math.abs(v0) < 1e-9 ? 0.1 : v0;
+  const draw = () => f.sk.sketchCurves.sketchLines.addTwoPointRectangle(at(f, du, dv), at(f, du + w, dv + h));
+  const ls = draw(), cs: any[] = [0, 1, 2, 3].map((i) => ls.item(i)), vs: SketchPoint[] = cs.map((l) => l.startSketchPoint).concat(cs.map((l) => l.endSketchPoint));
+  try {
+    once(f, () => rectIn(f, ls, u0, v0, w, h, ue, ve, we, he));
+    for (const t of [at(f, u0, v0), at(f, u0 + w, v0 + h)])
+      if (!vs.some((p) => p.geometry.distanceTo(t) <= 1e-6)) throw new Error('sketch ' + f.sk.name + ': the rectangle is not where it was drawn');
+    return;
+  } catch (e) { undraw(cs, vs); }
+  rectIn(f, draw(), u0, v0, w, h, ue, ve, we, he);
+}
+function rectIn(f: Frame, ls: any, u0: number, v0: number, w: number, h: number, ue: string, ve: string, we: string, he: string) {
   const sk = f.sk, gc = sk.geometricConstraints, dm = sk.sketchDimensions;
   const H = adsk.fusion.DimensionOrientations.HorizontalDimensionOrientation;
   const Vt = adsk.fusion.DimensionOrientations.VerticalDimensionOrientation;
   // A corner coordinate that only EVALUATES to 0 is drawn off zero, then dimensioned.
   const du = ue !== '' && Math.abs(u0) < 1e-9 ? 0.1 : u0, dv = ve !== '' && Math.abs(v0) < 1e-9 ? 0.1 : v0;
-  const ls = sk.sketchCurves.sketchLines.addTwoPointRectangle(at(f, du, dv), at(f, du + w, dv + h));
   const target = at(f, du, dv);
   let c = ls.item(0).startSketchPoint;
   for (let i = 0; i < 4; i++) {
@@ -308,19 +348,28 @@ function rect(f: Frame, u0: number, v0: number, w: number, h: number, ue: string
     const a = l.startSketchPoint.geometry, b = l.endSketchPoint.geometry;
     const hz = Math.abs(a.y - b.y) < 1e-12;
     const e = hz === (f.xu !== 0) ? we : he;
-    dm.addDistanceDimension(l.startSketchPoint, l.endSketchPoint, hz ? H : Vt,
+    setDim(dm.addDistanceDimension(l.startSketchPoint, l.endSketchPoint, hz ? H : Vt,
       hz ? adsk.core.Point3D.create((a.x + b.x) / 2, Math.min(a.y, b.y) - 0.6, 0)
-         : adsk.core.Point3D.create(Math.min(a.x, b.x) - 0.6, (a.y + b.y) / 2, 0))!.parameter.expression = X(e, 'mm');
+         : adsk.core.Point3D.create(Math.min(a.x, b.x) - 0.6, (a.y + b.y) / 2, 0)), X(e, 'mm'));
   }
   pin(f, c, ue, u0, ve, v0);
 }
 // Circle: centre pinned, diameter dimensioned.
 function circle(f: Frame, cu: number, cv: number, d: number, ue: string, ve: string, de: string) {
   const sk = f.sk;
-  const c = sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, ue === '' ? cu : jit(cu, 1), ve === '' ? cv : jit(cv, 2)), d / 2 * MM);
-  pin(f, c.centerSketchPoint, ue, cu, ve, cv);
   const m = at(f, cu, cv);
-  f.sk.sketchDimensions.addDiameterDimension(c, adsk.core.Point3D.create(m.x + d * MM, m.y + d * MM, 0))!.parameter.expression = X(de, 'mm');
+  const draw = () => sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, ue === '' ? cu : jit(cu, 1), ve === '' ? cv : jit(cv, 2)), d / 2 * MM);
+  const dims = (c: any) => {
+    pin(f, c.centerSketchPoint, ue, cu, ve, cv);
+    setDim(sk.sketchDimensions.addDiameterDimension(c, adsk.core.Point3D.create(m.x + d * MM, m.y + d * MM, 0)), X(de, 'mm'));
+  };
+  const c = draw(), o = c.centerSketchPoint;
+  try {
+    once(f, () => dims(c));
+    if (o.geometry.distanceTo(m) <= 1e-6 && Math.abs(c.radius - d / 2 * MM) <= 1e-6) return;
+  } catch (e) { /* drawn again, pin by pin */ }
+  undraw([c], [o]);
+  dims(draw());
 }
 // Full diameters along datum's signed (u,v) sketch axes. Fusion dimensions ellipses
 // by major/minor radius. The axis-order guard protects this assignment on edits.
@@ -344,7 +393,7 @@ function poly(f: Frame, pts: number[][], ex: string[][]) {
   const L = f.sk.sketchCurves.sketchLines;
   const D = (i: number) => at(f, jitc(pts[i][0], 2 * i + 1), jitc(pts[i][1], 2 * i + 2));
   let err: any = null;
-  for (const order of PIN_ORDERS) {
+  for (const order of [[], ...PIN_ORDERS]) {
     let prev = L.addByTwoPoints(D(0), D(1));
     const first = prev, lines: any[] = [prev];
     const vs: SketchPoint[] = [prev.startSketchPoint, prev.endSketchPoint];
@@ -358,6 +407,10 @@ function poly(f: Frame, pts: number[][], ex: string[][]) {
 // A closed polyline drawn AT its vertices [u0, v0, u1, v1, …] (no parameter moves it, so
 // nothing pins it).
 function polyAt(f: Frame, uv: number[]) {
+  f.sk.isComputeDeferred = true;
+  try { polyIn(f, uv); } finally { f.sk.isComputeDeferred = false; }
+}
+function polyIn(f: Frame, uv: number[]) {
   const L = f.sk.sketchCurves.sketchLines, n = uv.length / 2;
   const first = L.addByTwoPoints(at(f, uv[0], uv[1]), at(f, uv[2], uv[3]));
   let prev = first;
@@ -369,7 +422,7 @@ function polyAt(f: Frame, uv: number[]) {
 // mid point)]. `closed`: the last segment ends at the start. Returns the curves in order.
 function chain(f: Frame, s: any[], segs: any[][], closed: boolean): SketchCurve[] {
   let err: any = null;
-  for (const order of PIN_ORDERS) {
+  for (const order of [[], ...PIN_ORDERS]) {
     const r = chainIn(f, s, segs, closed, order);
     if (r.ok) return r.curves;
     err = r.err;
@@ -505,8 +558,11 @@ function OP(k: number) {
   return k === 0 ? adsk.fusion.FeatureOperations.NewBodyFeatureOperation : k === 1 ? adsk.fusion.FeatureOperations.JoinFeatureOperation
     : k === 2 ? adsk.fusion.FeatureOperations.CutFeatureOperation : adsk.fusion.FeatureOperations.IntersectFeatureOperation;
 }
-function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null) {
+// `start`: how far along the frame's normal (u × v) it starts, an expression ('' = on the
+// sketch); Fusion counts it along the sketch's own normal.
+function extrude(c: Component, f: Frame, prof: Profile, t: string, positive: boolean, op: number, target: BRepBody[] | null, start = '') {
   const ei = c.features.extrudeFeatures.createInput(prof, OP(op));
+  if (start) ei.startExtent = adsk.fusion.OffsetStartDefinition.create(V(f.flip ? neg(start) : start, 'mm'));
   if (positive !== f.flip) ei.setDistanceExtent(false, V(t, 'mm'));
   else ei.setOneSideExtent(adsk.fusion.DistanceExtentDefinition.create(V(t, 'mm')), adsk.fusion.ExtentDirections.NegativeExtentDirection);
   if (target) ei.participantBodies = target;
@@ -771,14 +827,40 @@ function datumThreads(c: Component): any[] {
 // A box / cylinder built where its constant moves put it (writer fold.rs): the footprint
 // `uv` (polygon, model mm) or the circle `circ` = [x, y, d] on XY, extruded from `z0` up by
 // `h`.
-function prismAt(c: Component, name: string, uv: number[] | null, circ: number[] | null, z0: number, h: number): BRepBody[] {
+function prismAt(c: Component, name: string, uv: number[] | null, circ: number[] | null, z0: number | string, h: number | string): BRepBody[] {
+  const L = (v: number | string) => V(typeof v === 'string' ? v : String(v) + ' mm', 'mm');
   const f = frame(c, c.xYConstructionPlane, name + ' sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   if (uv) polyAt(f, uv);
   else if (circ) f.sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, circ[0], circ[1]), circ[2] / 2 * MM);
-  const ei = c.features.extrudeFeatures.createInput(profileOf(f, 1), OP(0));
-  if (z0 !== 0) ei.startExtent = adsk.fusion.OffsetStartDefinition.create(V(String(z0) + ' mm', 'mm'));
-  ei.setDistanceExtent(false, V(String(h) + ' mm', 'mm'));
+  // A single footprint needs no high-accuracy area comparison.
+  const ps = f.sk.profiles;
+  const p = ps.count === 1 && ps.item(0).profileLoops.count === 1 ? ps.item(0) : profileOf(f, 1);
+  const ei = c.features.extrudeFeatures.createInput(p, OP(0));
+  if (z0 !== 0) ei.startExtent = adsk.fusion.OffsetStartDefinition.create(L(z0));
+  ei.setDistanceExtent(false, L(h));
   return named(bodiesOf(c.features.extrudeFeatures.add(ei)!), name);
+}
+// Several of them with one height range, their footprints `feet` (a polygon, or a circle
+// [x, y, d]) apart from each other: one sketch, one extrude, a body each.
+function prismsAt(c: Component, name: string, feet: number[][], z0: number | string, h: number | string): BRepBody[] {
+  const L = (v: number | string) => V(typeof v === 'string' ? v : String(v) + ' mm', 'mm');
+  const f = frame(c, c.xYConstructionPlane, name + ' sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
+  f.sk.isComputeDeferred = true;
+  try {
+    for (const p of feet) {
+      if (p.length === 3) f.sk.sketchCurves.sketchCircles.addByCenterRadius(at(f, p[0], p[1]), p[2] / 2 * MM);
+      else polyIn(f, p);
+    }
+  } finally { f.sk.isComputeDeferred = false; }
+  const ps = f.sk.profiles, oc = adsk.core.ObjectCollection.create();
+  for (let i = 0; i < ps.count; i++) oc.add(ps.item(i));
+  if (oc.count !== feet.length) throw new Error('sketch ' + f.sk.name + ': ' + oc.count + ' profiles for ' + feet.length + ' footprints');
+  const ei = c.features.extrudeFeatures.createInput(oc, OP(0));
+  if (z0 !== 0) ei.startExtent = adsk.fusion.OffsetStartDefinition.create(L(z0));
+  ei.setDistanceExtent(false, L(h));
+  const bs = bodiesOf(c.features.extrudeFeatures.add(ei)!);
+  if (bs.length !== feet.length) throw new Error(name + ': ' + bs.length + ' bodies for ' + feet.length + ' footprints');
+  return named(bs, name);
 }
 // ONE move of `bs` by the constant rigid motion m = [r | t] (row-major, t in mm).
 function moveM(c: Component, bs: BRepBody[], m: number[]) {
@@ -958,11 +1040,17 @@ function anchorEntity(c: Component, k: number, p: number[], n: number[], r: numb
 }
 // Group g of a part's build starts here: its hash and the timeline position, kept in the
 // design (`datum` / `marks`) for a rebuild that resumes after the unchanged groups (§14.3).
-function TLM(g: number, h: string) {
-  const a = DESIGN.attributes.itemByName('datum', 'marks');
-  const m: any[] = a ? JSON.parse(a.value).filter((x: any) => x[0] < g) : [];
+// A stage has one private array. Only its last mark crosses the attributes API.
+// On resume discard the old suffix once, retaining the prefix before this stage.
+function TLM(g: number, h: string, flush = false) {
+  let m: any[] = (TLM as any).rows;
+  if (!m) {
+    const a = g ? DESIGN.attributes.itemByName('datum', 'marks') : null;
+    m = a ? JSON.parse(a.value).filter((x: any) => x[0] < g) : [];
+    (TLM as any).rows = m;
+  }
   m.push([g, h, DESIGN.timeline.markerPosition]);
-  DESIGN.attributes.add('datum', 'marks', JSON.stringify(m));
+  if (flush) DESIGN.attributes.add('datum', 'marks', JSON.stringify(m));
 }
 // Kept joint origins (FUSION.md §14.3).
 let JO_EXIST: any[] = [];
@@ -1001,7 +1089,9 @@ function jointOrigins(c: Component, rows: any[], keep = false) {
   const roll = (b: boolean) => { const j = EX(); if (j) j.timelineObject.rollTo(b); return EX(); };
   const off0 = (jo: any, a: string, f: boolean, off: string[]) => {
     if (jo.isFlipped !== f) jo.isFlipped = f;
-    jo.angle.expression = a; jo.offsetX.expression = off[0]; jo.offsetY.expression = off[1]; jo.offsetZ.expression = off[2];
+    // (the wipe left them at zero: setting that again costs as much as a change)
+    const ps = [jo.angle, jo.offsetX, jo.offsetY, jo.offsetZ], es = [a, ...off];
+    setAll(ps.map((p: any, i: number): [any, string] => [p, es[i]]).filter(([p, e]) => p.expression !== e));
   };
   const done = (jo: any, name: string, key: string) => {
     if (exN !== null) { jo = roll(false); exN = name; }
@@ -1027,13 +1117,15 @@ function jointOrigins(c: Component, rows: any[], keep = false) {
     const t0 = jo.transform.asArray(), axs = [0, 1, 2].map((q) => [t0[q], t0[4 + q], t0[8 + q]]), p0 = [t0[3] * 10, t0[7] * 10, t0[11] * 10];
     const want = [x, cr(z, x), z];
     if (exN !== null) jo = roll(true);
+    const set: [any, string][] = [];
     for (let q = 0; q < 3; q++) {
       const s = dt(axs[q], want[q]);
       if (Math.abs(Math.abs(s) - 1) > 1e-9) bad(name, jo);
       const v = off[q], at = dt(p0, axs[q]), fix = Math.abs(at) > 1e-9 ? ' - (' + at + ' mm)' : '';
       const e = typeof v === 'number' ? (s * v - at) + ' mm' : (s > 0 ? X(v, 'mm') : neg(X(v, 'mm'))) + fix;
-      (q === 0 ? jo.offsetX : q === 1 ? jo.offsetY : jo.offsetZ).expression = e;
+      set.push([q === 0 ? jo.offsetX : q === 1 ? jo.offsetY : jo.offsetZ, e]);
     }
+    setAll(set);
     jo = done(jo, name, key);
     const t = jo.transform.asArray(), to = [t[3] * 10, t[7] * 10, t[11] * 10];
     if (Math.hypot(to[0] - o[0], to[1] - o[1], to[2] - o[2]) > 1e-4 || dt([t[0], t[4], t[8]], x) < 1 - 1e-9 || dt([t[2], t[6], t[10]], z) < 1 - 1e-9) bad(name, jo);

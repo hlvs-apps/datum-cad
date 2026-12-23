@@ -4,6 +4,114 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.36.0.0] - 2026-12-22
+
+### Added
+
+- **Use the viewer on a phone or a tablet.** Open the same link. Everything you can touch is as
+  large as a fingertip, and in a narrow window the parts and the details lie under the model, where
+  you can pull them larger or shut. Tap to select, hold for one more, tap twice to zoom to a part,
+  hold a part's name to hide it or show only it. The page makes room for the keyboard, so the model
+  and the message box stay in sight. Tested with an emulated phone, not on a real one yet.
+
+### Changed
+
+- **The right button turns the model freely, as in Rhino.** A drag with the right button, or with two
+  fingers pressed on a touchpad, turns it about the axes of the screen and around the middle of the
+  picture. It can be tilted and turned upside down. It used to turn around the point under the
+  pointer and to stop at the top.
+- Shift and two fingers still turn around the point under the pointer, with Z up. A model that was
+  left tilted stands up again on the way, and so it does when you drag the view cube.
+- In a low window the conversation is folded away behind an arrow, which counts the replies you did
+  not read.
+
+### Fixed
+
+- The buttons in the bar at the top no longer lie over each other in a narrow window, and neither do
+  the tools and the view cube.
+- A click on Save straight from a number field saves what you just typed there. It used to save the
+  value from before.
+- A long message is scrolled in its box. It used to push the model out of the window.
+
+## [0.35.0.0] - 2026-12-22
+
+### Added
+
+- **Push a design through the Fusion on your own computer.** `datum fusion-push --local` sends the
+  export to the desktop Fusion that is open instead of a cloud session, without a login and without
+  the cloud's quota. Turn on "Fusion MCP Server" first, in Fusion's preferences under General and
+  API. When Fusion shows another address than `http://127.0.0.1:27182/mcp`, set it as
+  `DATUM_FUSION_LOCAL_URL`. You can look at other documents while it works. A document with your
+  unsaved changes is refused (`E0929`) and never closed.
+
+### Changed
+
+- **An update takes a fraction of the time.** The same change to a machine with 14 parts took 32
+  minutes through the cloud and takes 3 to 4 with `--local`, every body and every placement
+  checked as before. A part that cannot be edited in place is no longer built twice to find that
+  out, in the cloud too.
+- **Shorter timelines in Fusion.** A block, a cylinder or a drawn outline is built where it ends
+  up instead of being moved there step by step, and equal ones in a pattern are one feature. That
+  machine went from 941 timeline steps to 499. The first push with this version rebuilds the parts
+  this concerns, in their own documents.
+- `fusion-push` remembers what it saved (`~/.cache/datum/fusion`), so the next push opens only the
+  documents that changed since. `DATUM_FUSION_SCAN_CACHE=off` turns that off.
+
+### Fixed
+
+- The parameter checks of a documents export (`--param-check`) run again. `fusion-push` stopped
+  before the first one with "its placeholder is not a string literal of its own".
+
+## [0.33.1.0] - 2026-12-22
+
+### Fixed
+
+- **A carriage is now held everywhere on its way, not only at the checked places.** `datum assembly`
+  looked every 25 mm at whether the guide of a `rail_along` carriage holds it sideways. An
+  opening between two of those places went unnoticed, and the machine passed although the
+  carriage falls out there. The guide is now followed all the way. An opening the carriage fits
+  through leaves the claim INDETERMINATE and the report names an `s` inside it; a screw hole, a
+  joint or a gap that one of its two pins has already passed does no harm.
+- A track or carriage made of several solids (an imported STEP file, a moved `union`) is read as the
+  material it is, also where the solids overlap or touch.
+
+### Changed
+
+- A design that passed only because nobody looked between two places can now read INDETERMINATE
+  (exit `3`). Close the opening named in the report, or give the carriage a second pin that is
+  still held while the first one crosses.
+
+## [0.33.0.0] - 2026-12-22
+
+### Added
+
+- **Change a track in Fusion.** A sweep along a `segment_path` without transitions is exported as
+  real, parameter-driven sweeps: change a length, a radius or an angle in Fusion and the track
+  follows. The scripts refuse a value that would make it another shape (a turn the other way, a
+  climb that does not end level). A path with transitions stays a fixed body. Checked by building
+  the exported model again in datum's own kernel, not yet run in Fusion.
+
+### Changed
+
+- **Lines and turns of a `segment_path` are exact.** A sweep along them has true planes, cylinders
+  and tori, in the STEP file too, where one fitted spline used to follow the whole path. Only a
+  transition is still a spline. A test track with a groove builds in a fraction of the time, and
+  its STEP file is an eighth of the size.
+- `sub_path` and `rack_along` along a `segment_path` cut its exact lines and arcs.
+- `sweep_sections` along a `segment_path` is an error (`E0442`): the path has no points to put
+  sections at. Sweep along a `point_path` through the stations you want instead.
+- A `segment_path` may have at most 2,500 lines, arcs and transitions, none shorter than
+  0.0001 mm (`E0528`).
+
+### Fixed
+
+- A pattern or union of helix sweeps (springs, threads) can be fused with a body it enters. It
+  was refused as a wrong solid (`E0417`).
+- A sweep whose round outline reaches a little past the centre of a bend is refused (`E0496`). It
+  could fold by a few hundredths of a millimetre without a word.
+- In a Fusion export, a point that lies on an axis only by rounding no longer jumps to the other
+  side when a parameter changes.
+
 ## [0.32.0.0] - 2026-12-22
 
 ### Added

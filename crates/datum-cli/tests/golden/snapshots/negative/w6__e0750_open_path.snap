@@ -4,15 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w6__e0750_open_path.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1880 bytes, sha256 d1f4c3839099b5081871dbe95b7a613282e37f33b0af1f82a00f3b57e621d407
+stderr: 1916 bytes, sha256 87f704427f1a02ec7c30dff2224cc03f8321a1761f8f6fa90e936c70962f7e15
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
-[E0750] Error: a ride's chain is a closed loop, so its path must be CLOSED: use `closed_point_path(...)` (an open `point_path` has ends the chain would run off)
+[E0750] Error: a ride's chain is a closed loop, so its path must be CLOSED: use `closed_point_path(...)` (an open `point_path` or `segment_path` has ends the chain would run off)
     ╭─[ crates/datum-cli/tests/golden/negative/w6__e0750_open_path.datum:83:17 ]
     │
  83 │     ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
     │                 ──┬─  
-    │                   ╰─── a ride's chain is a closed loop, so its path must be CLOSED: use `closed_point_path(...)` (an open `point_path` has ends the chain would run off)
+    │                   ╰─── a ride's chain is a closed loop, so its path must be CLOSED: use `closed_point_path(...)` (an open `point_path` or `segment_path` has ends the chain would run off)
 ────╯
 
 error: `crates/datum-cli/tests/golden/negative/w6__e0750_open_path.datum` rejected with 1 error

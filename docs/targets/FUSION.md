@@ -43,7 +43,8 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `extrude(profile, h, z)` | sketch + `extrudeFeatures` | **works** |
 | `revolve(profile, angle[, offset])` / `revolve(w, h, angle, axis)` | sketch on XZ + `revolveFeatures` about `zConstructionAxis` | **works** |
 | `sweep(profile, arc_path)` | path sketch + profile on `setByDistanceOnPath` plane + `sweepFeatures` | **works** |
-| `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** in the spike (spline through the points; not expression-driven); the writer **freezes** every point-path sweep (also along a `segment_path` or a `sub_path`, e.g. `rack_along`'s band): the fitted spline is another curve than datum's (§13.1) |
+| `sweep(profile, point_path)` | 3D `sketchFittedSplines` path | **works** in the spike (spline through the points; not expression-driven); the writer **freezes** every point-path sweep (also along a `sub_path`, e.g. `rack_along`'s band): the fitted spline is another curve than datum's (§13.1) |
+| `sweep(profile, segment_path)` | one path sketch of lines and three-point arcs per planar run (level or vertical), the path through its whole chain (`createPath` of the collection, in order), the profile on the YZ plane; each run turned about Z and moved into place, then one combine join ([MODEL.md §7.2](MODEL.md)) | parametric without transitions: **verified by kernel replay, not yet run in Fusion**; a path with a transition **freezes** (§13.1) |
 | `sweep(…, helix_path)` | the profile on XZ (the helix's axial section) swept along the helix as fixed NURBS curves (one per half turn, degree-9 Bézier pieces of the exact helix) with a GUIDE RAIL (a helix through the profile's box centre), `PerpendicularOrientationType` | **works for a printed thread's groove** (a 10-turn M6 groove 113.40553877 mm³ vs Pappus 113.40553869, area to 1e-11); every other helix sweep **freezes**: a large, steep section comes out WRONG (the funnel ramp, 11.6 × 21 mm at 76 mm pitch: 9120 vs 13469 mm³; measured 2026-12-02). A rail through a profile vertex fails (`ASM_SWEEP_INTERNAL_ERROR`); `coilFeatures.createInput` makes circle / square / triangle sections only. The helix is fixed at export (its radius, pitch and turns do not follow) |
 | `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works**; polygon sections whose vertices lie at different fractions of their outlines **freeze** (Fusion lofts by arc length, datum vertex to vertex, §13.1) |
 | `ellipse_profile(w,h)` | pinned center, axis-aligned major-axis construction line, two driving radius dimensions; equal diameters give a circle | live revolve and parameter update verified on Fusion 2707.1.7; extrude, revolve, arc sweep and ordinary loft verified by kernel replay |
@@ -812,8 +813,13 @@ What stays frozen:
   right only for a small section (§1); the funnel's ramps came out 32 % short — a real shape
   error, not a tolerance. Only the sweeps inside a printed thread's subtree are built
   (`lower::part`). In the Verschalung: the four ramps of `trichter`.
-- **Point-path sweeps** (`point_path`, `segment_path`, a `sub_path` stretch — `rack_along`'s
-  band): Fusion's fitted spline is another curve than datum's (`trichter`).
+- **Point-path sweeps** (`point_path`, a `sub_path` stretch — `rack_along`'s band): Fusion's
+  fitted spline is another curve than datum's (`trichter`).
+- **`segment_path` sweeps with a transition**: a clothoid is no sketch curve, and a fitted spline
+  is another curve. A transition that is 0 at export but follows a parameter freezes too: moving
+  the parameter would add curves. So does a `sub_path` of a segment path (which lines and arcs it
+  holds changes with the parameters), and a path whose coordinates print more than 10 000 characters in one sketch: the
+  script would not fit one call. Every other `segment_path` sweep is native (§1).
 - **Lofts of polygon sections whose vertices lie at different fractions of their outlines**:
   Fusion's loft joins the sections by arc length, datum's vertex to vertex — another skin
   (measured 2026-12-17, the Zentrifuge funnel, a 96-gon lofted to a square of 96 points on the
@@ -856,14 +862,43 @@ congruent. Built in Fusion: a frozen M6 hole cut into a block, volume 1.3e-7, ar
 
 ### 13.3 Fewer, larger features (`targets::fusion::fold`)
 
-Where no number follows a parameter, the writer folds: a `box` / `cylinder` and the moves
-after it that keep its axis vertical become ONE sketch at the final footprint and ONE
-extrude from the final bottom (`prismAt`, the start an `OffsetStartDefinition`); a frozen body
-is read at its final pose (`datumFrozenBody(…, m)`: every point and direction of the data
-moved, the copy motions conjugated); any other run of constant moves of the same bodies is
-ONE free move (`moveM`, `defineAsFreeMove`). A move is absorbed only across features that touch
-none of its bodies. Operations are codes (`OP(k)`: 0 new, 1 join, 2 cut, 3 intersect), so the
-`const enum` member is spelled once.
+datum builds a placed body at its origin and then one move per `move` / `rotate` of the source.
+The writer builds it where it ends up. A run of moves is read as one constant turn and then
+one offset, each component a constant plus expressions — so a move by a parameter is folded
+too, and the feature follows the parameter (a turn BY a parameter ends the run):
+
+- a `box` / `cylinder` with a fixed footprint whose moves keep its axis vertical is ONE sketch
+  at the final footprint and ONE extrude from the final bottom (`prismAt`; the start an
+  `OffsetStartDefinition`, an expression when a parameter drives it);
+- any other `box` / `cylinder` and a new extrude take the offset into their sketch's
+  coordinates (dimensioned) and the extrude's start; a turn that takes the sketch plane to
+  another coordinate plane puts the sketch there. Its axes are written beside the frame
+  (`'+x-z'`): the frame's numbers are no structure (§14.2). A polygon of over 16 fixed
+  vertices, an outline or an ellipse is not moved in its plane by a parameter (its move stays);
+- a new revolve likewise, moved along its axis only;
+- a frozen body is read at its final pose (`datumFrozenBody(…, m)`: every point and direction
+  of the data moved, the copy motions conjugated);
+- what is left of a run is one free move (`moveM`) and, when a parameter drives it, one
+  translation.
+
+A start along a sketch's normal counts in Fusion along ITS normal, whichever way the extrude
+goes (measured on all three planes); a start of 0 that a parameter drives is fine.
+
+Tools of a boolean: a chain of joins (or of cuts) of one body is ONE combine with every tool, at
+the last one's place. Not of intersections: with several tools Fusion keeps what lies in any
+of them. Upright boxes and cylinders with fixed footprints that are tools of the same join or
+cut, have the same bottom and height and lie apart (their footprints' boxes, 1e-3 mm) are ONE
+sketch and ONE extrude with a body each (`prismsAt`, which checks that Fusion found one profile
+and one body per footprint). Touching footprints are not: their edges would cut each other's
+profiles.
+
+NOT folded: a tool into a cut extrude. A cut that misses its target is healthy as a combine and
+a warning ("no target body") as an extrude, so a parameter that moves the tool off the part
+would break the timeline's health (measured 2026-12-22).
+
+A feature is taken only across features that touch none of its bodies, never across a thread or
+a feature pattern (either may lie on any body). Operations are codes (`OP(k)`: 0 new, 1 join,
+2 cut, 3 intersect), so the `const enum` member is spelled once.
 
 ### 13.4 Minified
 
@@ -987,6 +1022,85 @@ twice failed `An API Object refers to a deleted Object`, twice `openDoc` failed
 `InternalValidationError : status.isOk() && files` (cloud data), once the transport dropped
 (`io: Peer disconnected`) — each step passed when run again.
 
+### 13.7 A Fusion on this machine: `--local` (built 2026-12-22)
+
+`datum fusion-push --local` runs the same push through the MCP server of a desktop Fusion
+instead of a cloud engine: no login, no engine to start, no cloud quota. Turn it on in Fusion
+under Preferences → General → API → Fusion MCP Server. It listens on
+`http://127.0.0.1:27182/mcp`; Fusion may take another port (62379 after a restart, seen
+2026-12-22). `DATUM_FUSION_LOCAL_URL` gives another address, also for a port forwarded from a
+virtual machine. The Autodesk token is never sent to it.
+
+The generated scripts are the same. What differs, measured with Fusion 2707.1.38
+(`fusion_push/desktop.rs`):
+
+- A script is run by the tool `fusion_mcp_execute`; it must import `adsk` itself, and the
+  reply is `{ success, message, result | error }`. One of 500 KB runs, one of 2 MB is refused
+  (HTTP 413).
+- The server closes a connection after 5 requests, so every request gets its own.
+- A call costs about 0.5 s before the script starts (the TypeScript check), so a part is
+  stamped, saved and closed in ONE call, and the stages the export cut for the cloud's 30 KB
+  are one again: the push sends the part's whole build (its RESUME script, minified, in a
+  temporary folder) when that is at most 200 KB (`DATUM_FUSION_CALL_BYTES`). The
+  centrifuge's largest part is one script of 79 KB.
+- `save()` / `saveAs()` return at once and Fusion uploads in the background, also of a
+  document closed meanwhile. A new file has a local path as its id until then. The push goes
+  on building and waits for every upload where something needs the documents: after the
+  parameters document, before the assembly, before the final step. An upload that never
+  arrives is an error naming the document. Meanwhile a folder lists the local copy as well (a
+  path for its id), for a while beside the uploaded file: a scan drops it then, and waits for
+  one that has no uploaded file yet.
+- Closing AND opening a document in one script can crash Fusion. An unknown
+  `executeTextCommand` opens a dialog, and no script runs until somebody closes it.
+- An insert into an assembly, a new or a cleared one, now and then fails with
+  `InternalValidationError : group` and works a moment later: the step is run again after 2 s,
+  at most 10 times.
+- A script that lets Fusion handle its events (`adsk.doEvents()`) can have the NEXT script run
+  inside it; one that closed the documents it was working on crashed Fusion. No script of a
+  push waits: uploads are asked for in short calls, 0.3 s apart.
+- It is the user's own Fusion: it is never stopped or replaced, and a document with someone's
+  unsaved changes is refused, never closed (§14.5) — also one that somebody changes while the
+  push runs. You can look at other documents meanwhile: every step first makes ITS document the
+  active one (a new one by the mark `datum` / `run` it gets as it is made) and stops when
+  that is not open any more. A push of a documents export that fails closes what it left unfinished: designs this very
+  run made and never saved, and its own changed copies of saved documents.
+- **A part can lose its link to the parameters document.** Opened while that document is open
+  in the session and then saved, a part that was not saved again since its build keeps its
+  derived parameters, but its derive feature says `reference not found` from then on: no update
+  reaches it any more, and Fusion says nothing (measured with a part of three boxes, eight
+  orders of opening, building and saving). The part opened FIRST keeps the link, also when the
+  parameters document is opened after it. So an edit in place (§14.3), whose scratch build holds
+  the parameters document open, opens the part before it; a resumed rebuild closes the
+  parameters document first; and a part whose link is lost already is rebuilt, which derives
+  anew. Right after opening, `documentReferences` is empty also for a part whose link is whole.
+- A German Fusion spells a number with an exponent `-2.35E-10 mm` while the document is open and
+  `-2,35E-10 mm` after it was closed and opened again. The signature that tells whether somebody
+  edited a document (§14.1) reads both as the same.
+- A part whose save went through but whose reply was lost is found in its folder, not made a
+  second time. The parameter checks wait for the upload of what a step saved before the next one
+  reads it, and every step closes what it opens in a call of its own first.
+
+**What a change costs.** Every call that changes a design takes longer the larger the design
+is: a dimension 5–9 ms in an empty document, 65–100 ms at 240 timeline items (rolled-back ones
+included). The number of parameters, hidden bodies or another document in front make no
+difference (400 user parameters and no timeline: 5 ms). So:
+
+- a body is built where it ends up instead of being moved there, and blocks alike are one
+  feature (§13.3): the MSUP centrifuge's 14 parts went from 941 timeline items to 499;
+- the dimensions of a sketch are set in one `Design.modifyParameters` call with the solver
+  held (20 of them: 5 ms each instead of 55 ms); the result is checked, and a sketch that did
+  not end where it should is drawn again pin by pin; the offsets of a joint origin likewise;
+- a part is cleared for its rebuild by deleting its timeline as ONE group (143 items: 0.5 s
+  instead of 8.7 s), its joint origins kept;
+- parts that will be wiped anyway are cleared before the first one is built, so the
+  parameters document is opened once and not once per part.
+
+**What asks Autodesk's server.** `DataFile.hasOutofDateChildReferences` (0.3 s per document)
+and `Data.findFileById` (0.25 s) do, every time; a folder's listing gives every file's version
+at once. So a saved document's record (§14.2) holds the versions of the documents it uses, and
+the scan takes a document as known when the listing shows it and all of those at these versions
+— the rest it opens as before. Opening a document takes 2–4 s, whatever is in it.
+
 ## 14. Updating a pushed folder: incremental `fusion-push` (built 2026-12-03)
 
 For a larger project where only part of the machine is designed in datum and other documents in
@@ -1044,10 +1158,11 @@ older name, and renamed in place (§14.4).
 
 ### 14.2 What happens to each document
 
-`fusion-push` reads the folder first (every design opened invisibly, a few per call: its datum
-attributes, its signature now, whether a reference is out of date), then plans
-(`src/fusion_sync.rs`, pure and deterministic, unit-tested) and prints the plan. A document of
-the folder that is open in the session with UNSAVED changes is refused before anything is read
+`fusion-push` lists the folder, checks open documents for unsaved changes and
+reads the saved versions. It opens designs invisibly in batches to read datum
+attributes, compare signatures and check references. It then prints the plan
+from `fusion_sync.rs`. Before reading the designs, the runner refuses any
+document open in the session with UNSAVED changes
 (`E0929`: `document <name> has unsaved changes in Fusion — save or close it first`, also in a
 dry run) — datum never closes it, which would discard the changes, nor plans from an unsaved
 copy. Only datum's OWN unfinished copy is closed unsaved instead (also in a dry run: the plan
@@ -1055,7 +1170,7 @@ reads the saved version; and only when nothing is refused): every datum script t
 saved document — an update, an edit in place, the wipe of a rebuild, a resumed rebuild, the
 assembly's update, the parameters document's update, a parameter-check step, the stamp before a
 save — first stamps it `datum` / `work` = the version it opened (`sync::WORK_FN`; the wipe's
-`datum` / `rebuild` likewise), once its references are up to date. A run in a reused session
+`datum` / `rebuild` likewise), right after opening it and again once its references are up to date. A run in a reused session
 (`--session`, `--keep-session`) that stopped while changing a document (`E0930`, a lost engine,
 a failed check) leaves such a copy; the next run recognises it by that stamp naming its file's
 LATEST version (`sync::LEFTOVER_FN`) and closes it (`note: closed datum's own unfinished copy of
@@ -1111,7 +1226,43 @@ derived value only from the saved version of a closed source, §13.6); the rebui
 (§13.6) when anything changed. A run ends `new versions: n — <documents>` or `up to date: no
 document changed`.
 
+#### Measuring push time and reusing a folder scan
+
+The `fusion-push elapsed` line on stderr measures the command from connecting
+through final checks and session shutdown, including retries, waiting for Fusion,
+document transfers and saves. Compare the same starting versions, script options
+and session policy. A second push into an already updated folder measures a
+different workload. The individual `ran` lines omit much of that time.
+
+A clean scan stores one metadata record per file under
+`$XDG_CACHE_HOME/datum/fusion` (default `~/.cache/datum/fusion`). Set
+`DATUM_FUSION_SCAN_CACHE` to another directory or `off`. Custom MCP endpoints
+require an explicit directory to enable reuse. A hit requires the same file ID,
+name, version number, Fusion version and cloud version ID, the file closed and at
+its latest version, and every document it uses listed in the folder at the version
+it uses (read from the saved file where the open document lists none, §13.7). A changed version, an unreadable record, a visible sketch or a signature
+mismatch requires a fresh scan. An assembly's record is kept only when datum itself
+saved it; one that a scan read is walked again. The cache holds no geometry or login
+data. The unsaved-change check always reads the open documents, and the final check
+asks Fusion itself: about every document when the push saved one in its final step,
+else about the assembly, which uses them all.
+
+The runner sends the frozen-body library only when a part being built reads it
+or lacks a readable build script. New sketches batch polygon drawing and try
+solving point dimensions together. The script restores computation before
+checking vertex positions and retains the incremental pin orders as fallbacks.
+
 ### 14.3 Rebuilding a part in its own document
+
+Before opening a scratch document, the runner compares the number of saved
+build groups with the readable part script and compares the sequence of
+extrudes (including `prismAt`), revolves, sweeps, lofts and threads seen while
+reading the timeline signature. A mismatch goes straight to the resumed or
+whole rebuild. A group can contain several timeline items. A matching sequence
+and group count allow a checked edit even when a literal dimension changed
+the `structure` fingerprint. With incomplete evidence, a difference between
+comparable structure stamps skips the scratch build. The plan reports this in
+`--dry-run`. These comparisons never approve an edit or an update by themselves.
 
 A changed part keeps as much of its timeline as follows datum's new build — every face a kept
 feature makes stays the ENTITY an outside joint on that raw face holds (§14.4: a rebuild that
@@ -1138,11 +1289,16 @@ structure, a check that fails, an error) closes the document unsaved and goes on
 
 **2. RESUMED rebuild** (`<part>.resume.ts`, `stages::with_marks` / `resume_stages`;
 `resumed at mark g of n`): every part script carries a MARK statement
-`TLM(g, 'hash')` before each group of statements a stage boundary may fall between (the
+`TLM(g, 'hash')` (with a third argument `true` for the last mark of a call) before each group of statements a stage boundary may fall between (the
 splitter's groups, §13) that builds something (calls a function on a component): at run time it
-stores the hash of the build BEFORE it — the setup with the declared parameter values, the
+records the hash of the build BEFORE it — the setup with the declared parameter values, the
 export identities and the body-slot declarations left out, then every statement — and the
-timeline position where it stands (`datum` / `marks`, `[g, hash, markerPosition]`). The runner
+timeline position where it stands (`datum` / `marks`, `[g, hash, markerPosition]`). Each stage writes
+the accumulated marks once at its last mark. A resumed stage replaces the
+old suffix starting at its first mark. Body names used to recover slots are
+read once per component at the beginning of a stage. If the first hash already
+differs in the scan, the runner skips opening the document to search for a
+prefix. A forced rebuild after a manual edit keeps no prefix. Otherwise it
 compares the document's marks with the export's hashes: the timeline is kept up to the last
 mark whose hash did not change (the joint origins
 detached), everything after it deleted, the marker set there, the document stamped with the

@@ -23,6 +23,8 @@ pub struct ParamsPanel {
     wanted: Option<Pins>,
     /// `wanted` changed at this time and was not sent yet.
     unsent: Option<f64>,
+    /// Save was clicked in the last frame.
+    saving: bool,
 }
 
 fn server_pins(p: &Params) -> Pins {
@@ -214,20 +216,36 @@ pub fn show(
         return;
     }
     let mut done = false;
+    // When the keyboard comes out the list gets another height, and the field stays in sight.
+    let room = ui.available_height();
+    let known = egui::Id::unique("room for the parameters");
+    let before = ui.data_mut(|d| d.get_temp_mut_or(known, room).to_owned());
+    ui.data_mut(|d| d.insert_temp(known, room));
+    let reveal = (before - room).abs() > 1.0;
     ui.add_enabled_ui(around.online, |ui| {
-        let footer = 84.0;
+        let footer = 60.0 + ui.spacing().interact_size.y;
+        // In a low panel it is at the end of the list instead of below it.
+        let inside = room < footer + 130.0;
+        let most = if inside { room } else { room - footer };
         egui::ScrollArea::vertical()
             .id_salt("params")
-            .max_height((ui.available_height() - footer).max(80.0))
+            .max_height(most.max(40.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for r in &p.rows {
                     ui.separator();
-                    ui.push_id(&r.name, |ui| done |= row(ui, panel, p, r, around.now));
+                    ui.push_id(&r.name, |ui| {
+                        done |= row(ui, panel, p, r, around.now, reveal);
+                    });
                 }
                 ui.separator();
+                if inside {
+                    footer_ui(ui, panel, p, out);
+                }
             });
-        footer_ui(ui, panel, p, out);
+        if !inside {
+            footer_ui(ui, panel, p, out);
+        }
     });
     if !around.online {
         ui.colored_label(
@@ -242,8 +260,16 @@ pub fn show(
     }
 }
 
-/// One argument; whether the user just finished changing it.
-fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64) -> bool {
+/// One argument; whether the user just finished changing it. `reveal`: scroll to it if it is
+/// written in.
+fn row(
+    ui: &mut Ui,
+    panel: &mut ParamsPanel,
+    p: &Params,
+    r: &ParamRow,
+    now: f64,
+    reveal: bool,
+) -> bool {
     let t = tokens(ui);
     let pin = panel.pin(r).map(str::to_owned);
     let held = pin.is_some();
@@ -299,6 +325,9 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, r: &ParamRow, now: f64)
             let resp = resp
                 .accessible_name(&r.name)
                 .on_hover_text("Drag to change, click to type");
+            if reveal && resp.has_focus() {
+                resp.scroll_to_me(Some(egui::Align::Center));
+            }
             dragged = resp.dragged();
             done |= resp.drag_stopped() || resp.lost_focus();
             if reset.clicked() {
@@ -367,11 +396,16 @@ fn footer_ui(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, out: &mut Vec<Act
             missing.is_empty() && !refused,
             egui::Button::new(RichText::new("Save").color(t.on_accent)).fill(t.accent),
         );
-        if save.clicked() {
+        // A frame later: a click straight from a field ends the writing there, and what was typed
+        // is known only then.
+        if std::mem::replace(&mut panel.saving, save.clicked()) {
             if let Some(pins) = panel.due(f64::INFINITY, true) {
                 out.push(Action::SetParams(pins));
             }
             out.push(Action::SaveParams);
+        }
+        if panel.saving {
+            ui.ctx().request_repaint();
         }
         let any = panel.pinned(p) > 0;
         if ui
