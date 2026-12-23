@@ -703,7 +703,10 @@ fn spring_mounting_holds_the_closing_member_until_its_end_stops_are_in() {
         .unwrap();
     let keeper = mounting.find("5. Push `keeper2` into `lid`").unwrap();
     let release = mounting
-        .find("6. Release the hold on `lid`: with `keeper2` in, its end stops take the push")
+        .find(
+            "6. Release the hold on `lid`: with `keeper2` in, everything that takes the push of \
+             its spring(s) is in place",
+        )
         .unwrap();
     assert!(hold < keeper && keeper < release, "{mounting}");
     assert!(!mounting.contains("nothing holds it"), "{mounting}");
@@ -725,6 +728,222 @@ fn spring_mounting_holds_the_closing_member_until_its_end_stops_are_in() {
         "{out}"
     );
     assert!(err.contains("W0832"), "{err}");
+}
+
+// One lid on two coils, held down by two headed pins. The first coil stands on the base, the
+// second on a loose stand that only the clamp fastens to the base, after the pins are in.
+const TWIN_LID: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let rod_a = move(cylinder(16.3mm, 14mm, datum_z()), 15mm, 15mm, 3mm);
+    let rod_b = move(cylinder(16.3mm, 14mm, datum_z()), 47mm, 15mm, 3mm);
+    let base = fuse(move(box(36mm, 40mm, 3mm), 0mm, -10mm, 0mm), rod_a);
+    let stand = fuse(move(box(25mm, 40mm, 3mm), 37mm, -10mm, 0mm), rod_b);
+    let bore_a = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let bore_b = move(cylinder(17mm, 4mm, datum_z()), 47mm, 15mm, 0mm);
+    let bush1 = move(cylinder(5mm, 4mm, datum_z()), 31mm, 6mm, -0.5mm);
+    let bush2 = move(cylinder(5mm, 4mm, datum_z()), 31mm, 24mm, -0.5mm);
+    let lid = cut(cut(cut(cut(box(62mm, 30mm, 3mm), bore_a), bore_b), bush1), bush2);
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    spring(provide(base.seat, Seat { d: 20mm }, rod_a), provide(lid.seat_a, Seat { d: 20mm }, bore_a), coil,
+           spring_rod(provide(base.rod, Seat { d: 16.3mm }, rod_a), 0.6mm));
+    spring(provide(stand.seat, Seat { d: 20mm }, rod_b), provide(lid.seat_b, Seat { d: 20mm }, bore_b), coil,
+           spring_rod(provide(stand.rod, Seat { d: 16.3mm }, rod_b), 0.6mm));
+    let pin1 = move(cylinder(4mm, 16mm, datum_z()), 31mm, 6mm, 3mm);
+    let pin2 = move(cylinder(4mm, 16mm, datum_z()), 31mm, 24mm, 3mm);
+    let keeper1 = fuse(pin1, move(cylinder(8mm, 4mm, datum_z()), 31mm, 6mm, 18mm));
+    let keeper2 = fuse(pin2, move(cylinder(8mm, 4mm, datum_z()), 31mm, 24mm, 18mm));
+    let foot1 = move(cylinder(1mm, 1mm, datum_z()), 31mm, 6mm, 3mm);
+    let foot2 = move(cylinder(1mm, 1mm, datum_z()), 31mm, 24mm, 3mm);
+    glue(provide(base.keeper1, Seat { d: 1mm }, foot1), provide(keeper1.base, Seat { d: 1mm }, foot1));
+    glue(provide(base.keeper2, Seat { d: 1mm }, foot2), provide(keeper2.base, Seat { d: 1mm }, foot2));
+    let sleeve1 = move(cylinder(5mm, 15.5mm, datum_z()), 31mm, 6mm, -12mm);
+    let sleeve2 = move(cylinder(5mm, 15.5mm, datum_z()), 31mm, 24mm, -12mm);
+    slide(provide(keeper1.guide, Seat { d: 4mm }, pin1), provide(lid.bush1, Seat { d: 5mm }, sleeve1),
+          -2mm, 0mm, 0mm);
+    slide(provide(keeper2.guide, Seat { d: 4mm }, pin2), provide(lid.bush2, Seat { d: 5mm }, sleeve2),
+          -2mm, 0mm);
+    // the clamp bonds the stand to the base, its arm over the lid and the keepers: it goes in last
+    let clamp = fuse(move(box(30mm, 6mm, 3mm), 20mm, -9mm, 3mm), move(box(6mm, 6mm, 20mm), 28mm, -9mm, 3mm),
+                     move(box(6mm, 38mm, 3mm), 28mm, -9mm, 23mm));
+    let dot1 = move(cylinder(1mm, 1mm, datum_z()), 25mm, -6mm, 3mm);
+    let dot2 = move(cylinder(1mm, 1mm, datum_z()), 45mm, -6mm, 3mm);
+    glue(provide(base.clamp, Seat { d: 1mm }, dot1), provide(clamp.base, Seat { d: 1mm }, dot1));
+    glue(provide(clamp.stand, Seat { d: 1mm }, dot2), provide(stand.clamp, Seat { d: 1mm }, dot2));
+    emit assembly(base, stand, lid, keeper1, keeper2, clamp);
+}
+"#;
+
+/// The mounting instructions of an `assembly` run's output.
+fn mounting(out: &str) -> &str {
+    out.split_once("Mounting instructions (verified order):")
+        .unwrap()
+        .1
+}
+
+/// The lines of `text` that contain `what`.
+fn lines_with<'t>(text: &'t str, what: &str) -> Vec<&'t str> {
+    text.lines().filter(|l| l.contains(what)).collect()
+}
+
+// Value: protects=a closing member held for two springs is let go ONCE, when the last part that
+// either spring waits for is in, and both springs' lines name that part and step; fails_when=each
+// spring's own release is printed ("8. Release the hold on `lid`: with `keeper2` in" while the
+// second coil still pushes on a loose stand, then again after `clamp`), or a spring whose load path
+// is closed at once says "hold until the closure is secured" beside the other's HOLD;
+// why_new=every held closer in the tests closed one spring; seam=`mark_holds` on the search's
+// releases; no_claim=springs that share a first seat (one release anyway).
+#[test]
+fn a_closing_member_held_for_two_springs_is_released_once_after_the_last_part() {
+    let (out, err) = assemble(TWIN_LID, 0);
+    assert!(
+        out.contains("insert parts #1, #2, #3, #4, #5; #2 is held until #5 is in\n"),
+        "{out}"
+    );
+    assert!(!err.contains("W0832"), "{err}");
+    let steps = mounting(&out);
+    let holds = lines_with(steps, "HOLD `lid` there until");
+    assert!(
+        holds.len() == 2
+            && holds[0].starts_with("3. Seat spring #0 on `base`")
+            && holds[1].starts_with("4. Seat spring #1 on `stand`")
+            && holds
+                .iter()
+                .all(|l| l.ends_with("HOLD `lid` there until `clamp` is in (step 8).")),
+        "{steps}"
+    );
+    assert!(
+        steps.contains("\n7. Push `keeper2` into `lid`")
+            && steps.contains("\n8. Bond `clamp` to `base` with adhesive"),
+        "{steps}"
+    );
+    let releases = lines_with(steps, "Release the hold on");
+    assert!(
+        releases.len() == 1
+            && releases[0].starts_with("9. Release the hold on `lid`: with `clamp` in, "),
+        "{steps}"
+    );
+
+    // The lid bonded to a post of the base instead of pinned: the first spring's load path is
+    // closed as the lid goes in, the second's only by the clamp. No end stop is involved.
+    let (head, rest) = TWIN_LID.split_once("    let pin1 =").unwrap();
+    let (_, tail) = rest.split_once("    // the clamp bonds").unwrap();
+    let bonded = format!(
+        "{head}    let deck = move(cylinder(1mm, 1mm, datum_z()), 31mm, 4mm, 15mm);
+    let under = move(cylinder(1mm, 1mm, datum_z()), 31mm, 4mm, 0mm);
+    glue(provide(base.lid, Seat {{ d: 1mm }}, deck), provide(lid.base, Seat {{ d: 1mm }}, under));
+    // the clamp bonds{tail}"
+    )
+    .replace(
+        "0mm, -10mm, 0mm), rod_a);",
+        "0mm, -10mm, 0mm), rod_a, move(box(4mm, 4mm, 12mm), 29mm, 2mm, 3mm));",
+    )
+    .replace("lid, keeper1, keeper2, clamp);", "lid, clamp);");
+    assert!(bonded.contains("29mm, 2mm, 3mm") && !bonded.contains("keeper1"));
+    let (out, _) = assemble(&bonded, 0);
+    let steps = mounting(&out);
+    assert_eq!(
+        lines_with(steps, "HOLD `lid` there until `clamp` is in (step 6).").len(),
+        2,
+        "{steps}"
+    );
+    let releases = lines_with(steps, "Release the hold on");
+    assert!(
+        releases.len() == 1
+            && releases[0].starts_with("7. Release the hold on `lid`: with `clamp` in, ")
+            && !steps.contains("until the closure is secured")
+            && !steps.contains("end stops"),
+        "{steps}"
+    );
+}
+
+// Value: protects=a pad that one leaf pushes against a rail stop only the last part (the keeper)
+// brings is held until that part is in, also when the pad's other spring is secured as the pad
+// goes in; fails_when=the first declared leaf decides for the pad ("5. Release the preload on
+// `pad`" before "6. Bond `keeper`", as printed with exit 0), or a coil beside the leaf says "hold
+// until the closure is secured"; why_new=the leaf tests close one leaf per pad, and the kernel-free
+// test takes the steps as given; seam=`release_at_stop` in `mark_holds`; no_claim=the other
+// declaration order (`springs_on_one_closing_member_are_released_together`).
+#[test]
+fn a_pad_is_held_for_the_leaf_that_waits_for_its_rail_stop() {
+    let example = include_str!("../../../examples/printed_leaf_spring.datum");
+    let design = |pad: &str, stand: &str, spring: &str| {
+        let src = example
+            .replace(
+                "cut(cut(move(box(21mm, 20mm, 3mm), 28mm, 0mm, 0mm), bore), slot);",
+                &format!(
+                    "{pad}
+    {stand}
+    stand.material = petg;
+    stand.print_up = (0, 0, 1);
+    glue(provide(stand.pad, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 31.5mm, 39.5mm, 4.5mm)),
+         provide(pad.stand, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 31.5mm, 39.5mm, 0mm)));
+    {spring}"
+                ),
+            )
+            .replace("assembly(base, pad, keeper)", "assembly(base, stand, pad, keeper)");
+        assert!(src.contains(pad) && src.contains("(base, stand, pad"));
+        src
+    };
+    let check = |src: &str, held: &[&str]| {
+        let (out, err) = assemble(src, 0);
+        assert!(
+            out.contains("insert parts #1, #2, #3; #2 is held until #3 is in\n"),
+            "{out}"
+        );
+        assert!(!err.contains("W0832"), "{err}");
+        let steps = mounting(&out);
+        let keeper = held.len() + 4;
+        let until = format!("HOLD `pad` there until `keeper` is in (step {keeper}).");
+        let holds = lines_with(steps, &until);
+        assert!(
+            holds.len() == held.len() && holds.iter().zip(held).all(|(l, h)| l.starts_with(h)),
+            "{steps}"
+        );
+        let releases = lines_with(steps, "elease the ");
+        assert!(
+            steps.contains(&format!("\n{keeper}. Bond `keeper` to `base`"))
+                && releases.len() == 1
+                && releases[0].starts_with(&format!(
+                    "{}. Release the hold on `pad`: with `keeper` in, ",
+                    keeper + 1
+                ))
+                && !steps.contains("is secured"),
+            "{steps}"
+        );
+    };
+    // A second leaf, on a stand bonded to the pad: declared first, so it is spring #0.
+    check(
+        &design(
+            "cut(cut(fuse(move(box(21mm, 60mm, 3mm), 28mm, 0mm, 0mm),
+                          move(box(32mm, 30mm, 3mm), 28mm, 30mm, 0mm)), bore), slot);",
+            "let leaf2 = move(printed_leaf(18mm, 8mm, 1.2mm, 4mm, 1.5mm, 4mm), 36mm, 45mm, 0mm);
+    let stand = fuse(move(box(6mm, 14mm, 8.5mm), 30mm, 38mm, -4mm), leaf2);",
+            "let tip2 = move(cylinder(1mm, 1mm, datum_z()), 54mm, 45mm, 0mm);
+    leaf_between(leaf2, provide(pad.tip2, Seat { d: 3mm }, tip2));",
+        ),
+        &["3. Bring `pad` in down (−Z) to preload the integral leaf #0 on `stand` by 1 mm"],
+    );
+    // A coil on the stand instead: secured with the bond, while the leaf still waits.
+    check(
+        &design(
+            "cut(cut(fuse(move(box(21mm, 60mm, 3mm), 28mm, 0mm, 0mm),
+                          move(box(36mm, 32mm, 3mm), 28mm, 29mm, 0mm)), bore), slot);
+    let pad = cut(pad, move(cylinder(17mm, 5mm, datum_z()), 50mm, 45mm, -1mm));",
+            "let rod = move(cylinder(16.3mm, 13mm, datum_z()), 50mm, 45mm, -7.5mm);
+    let stand = fuse(move(box(7mm, 14mm, 15mm), 30mm, 38mm, -10.5mm),
+                     move(box(32mm, 32mm, 3mm), 30mm, 29mm, -10.5mm), rod);",
+            "let eye = move(cylinder(17mm, 5mm, datum_z()), 50mm, 45mm, 0mm);
+    spring(provide(stand.seat, Seat { d: 20mm }, rod), provide(pad.seat, Seat { d: 20mm }, eye),
+           printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1)),
+           spring_rod(provide(stand.rod, Seat { d: 16.3mm }, rod), 0.6mm));",
+        ),
+        &[
+            "3. Seat spring #0 on `stand`",
+            "4. Bring `pad` in down (−Z) to preload the integral leaf #1 on `base` by 1 mm",
+        ],
+    );
 }
 
 // Value: protects=a held closing member is released only onto guides that really hold it: the
@@ -1317,6 +1536,94 @@ fn a_closer_held_one_stroke_short_is_carried_home_by_its_guides() {
              (−Z), into place: the spring(s) compress by 2 mm"
         ),
         "{mounting}"
+    );
+}
+
+// [`CARRY`] with each coil on its own loose plate, fastened to the base only by its own clamp.
+const CARRY_ON_PLATES: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let sock1 = move(cylinder(16.4mm, 4mm, datum_z()), 15mm, 15mm, -2mm);
+    let sock2 = move(cylinder(16.4mm, 4mm, datum_z()), 45mm, 15mm, -2mm);
+    let base = cut(cut(move(box(60mm, 40mm, 4mm), 0mm, -10mm, -3mm), sock1), sock2);
+    // each coil stands on its own loose plate
+    let eye1 = move(cylinder(16.4mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let eye2 = move(cylinder(16.4mm, 4mm, datum_z()), 45mm, 15mm, 0mm);
+    let plate1 = cut(move(box(26mm, 40mm, 2mm), 2mm, -10mm, 1mm), eye1);
+    let plate2 = cut(move(box(26mm, 40mm, 2mm), 32mm, -10mm, 1mm), eye2);
+    let hole1 = move(cylinder(17mm, 5mm, datum_z()), 15mm, 15mm, 14mm);
+    let hole2 = move(cylinder(17mm, 5mm, datum_z()), 45mm, 15mm, 14mm);
+    let lid = cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2);
+    let shank1 = move(cylinder(16.3mm, 20mm, datum_z()), 15mm, 15mm, -2mm);
+    let shank2 = move(cylinder(16.3mm, 20mm, datum_z()), 45mm, 15mm, -2mm);
+    let rod1 = fuse(shank1, move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 18mm));
+    let rod2 = fuse(shank2, move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18mm));
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    let seat1 = move(cylinder(16.3mm, 1mm, datum_z()), 15mm, 15mm, 3mm);
+    let seat2 = move(cylinder(16.3mm, 1mm, datum_z()), 45mm, 15mm, 3mm);
+    let top1 = move(cylinder(17mm, 1mm, datum_z()), 15mm, 15mm, 15mm);
+    let top2 = move(cylinder(17mm, 1mm, datum_z()), 45mm, 15mm, 15mm);
+    spring(provide(plate1.seat, Seat { d: 20mm }, seat1), provide(lid.seat1, Seat { d: 20mm }, top1), coil,
+           spring_rod(provide(rod1.guide, Seat { d: 16.3mm }, shank1), 0.6mm));
+    spring(provide(plate2.seat, Seat { d: 20mm }, seat2), provide(lid.seat2, Seat { d: 20mm }, top2), coil,
+           spring_rod(provide(rod2.guide, Seat { d: 16.3mm }, shank2), 0.6mm));
+    let foot1 = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, -2mm);
+    let foot2 = move(cylinder(1mm, 1mm, datum_z()), 45mm, 15mm, -2mm);
+    glue(provide(base.rod1, Seat { d: 1mm }, foot1), provide(rod1.base, Seat { d: 1mm }, foot1));
+    glue(provide(base.rod2, Seat { d: 1mm }, foot2), provide(rod2.base, Seat { d: 1mm }, foot2));
+    let s1 = move(cylinder(17mm, 20mm, datum_z()), 15mm, 15mm, -2mm);
+    let s2 = move(cylinder(17mm, 20mm, datum_z()), 45mm, 15mm, -2mm);
+    slide(provide(rod1.slide, Seat { d: 16.3mm }, shank1), provide(lid.bush1, Seat { d: 17mm }, s1), -2mm, 0mm, 0mm);
+    slide(provide(rod2.slide, Seat { d: 16.3mm }, shank2), provide(lid.bush2, Seat { d: 17mm }, s2), -2mm, 0mm);
+    // a clamp per plate bonds it to the base, its arm over the lid: both go in after the lid
+    let clamp1 = fuse(move(box(8mm, 6mm, 3mm), 20mm, -9mm, 3mm), move(box(1.5mm, 6mm, 5mm), 28mm, -9mm, 1mm),
+                      move(box(4mm, 6mm, 21mm), 20mm, -9mm, 3mm), move(box(4mm, 15mm, 3mm), 20mm, -9mm, 21mm));
+    let clamp2 = fuse(move(box(8mm, 6mm, 3mm), 32mm, -9mm, 3mm), move(box(1.5mm, 6mm, 5mm), 30.5mm, -9mm, 1mm),
+                      move(box(4mm, 6mm, 21mm), 36mm, -9mm, 3mm), move(box(4mm, 15mm, 3mm), 36mm, -9mm, 21mm));
+    let dot1 = move(cylinder(1mm, 1mm, datum_z()), 28.7mm, -6mm, 1mm);
+    let dot2 = move(cylinder(1mm, 1mm, datum_z()), 31.3mm, -6mm, 1mm);
+    let dab1 = move(cylinder(1mm, 1mm, datum_z()), 25mm, -6mm, 3mm);
+    let dab2 = move(cylinder(1mm, 1mm, datum_z()), 35mm, -6mm, 3mm);
+    glue(provide(base.clamp1, Seat { d: 1mm }, dot1), provide(clamp1.base, Seat { d: 1mm }, dot1));
+    glue(provide(base.clamp2, Seat { d: 1mm }, dot2), provide(clamp2.base, Seat { d: 1mm }, dot2));
+    glue(provide(clamp1.plate, Seat { d: 1mm }, dab1), provide(plate1.clamp, Seat { d: 1mm }, dab1));
+    glue(provide(clamp2.plate, Seat { d: 1mm }, dab2), provide(plate2.clamp, Seat { d: 1mm }, dab2));
+    emit assembly(base, plate1, plate2, lid, rod1, rod2, clamp2, clamp1);
+}
+"#;
+
+// Value: protects=a CARRIED closing member is held until the last part that any of its springs
+// waits for is in; fails_when=the home stroke's line takes the first spring's part ("HOLD them
+// there until `clamp1` is in", released there) while the second coil still pushes on a loose
+// plate; why_new=the carry tests' guides secure every spring in the carry itself;
+// seam=`mark_holds` and `carry_home`; no_claim=which clamp the search puts in last.
+#[test]
+fn a_carried_closer_is_held_until_the_last_of_its_springs_is_secured() {
+    let (out, err) = assemble(CARRY_ON_PLATES, 0);
+    assert!(
+        verdict(&out).ends_with(
+            "insert parts #2, #1, #3, #4, #5, #7, #6; #3 is carried in on #4, #5; #3 is held \
+             until #6 is in"
+        ),
+        "{out}"
+    );
+    assert!(!err.contains("W0832"), "{err}");
+    let steps = mounting(&out);
+    let home = lines_with(steps, "HOLD them there until");
+    let releases = lines_with(steps, "Release the hold on");
+    assert!(
+        home.len() == 1
+            && home[0].starts_with("6. Push `rod2` in")
+            && home[0].ends_with("HOLD them there until `clamp2` is in (step 8)."),
+        "{steps}"
+    );
+    assert!(
+        steps.contains("\n7. Bond `clamp1` to `base`")
+            && steps.contains("\n8. Bond `clamp2` to `base`")
+            && releases.len() == 1
+            && releases[0].starts_with("9. Release the hold on `lid`: with `clamp2` in, "),
+        "{steps}"
     );
 }
 

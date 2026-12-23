@@ -1,6 +1,6 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/shim.cpp`, `src/measure.cpp`, `src/viewer_*.cpp`) together with the cxx bridges
+//! Compiles the C++ shim (`src/shim.cpp`, `src/measure.cpp`, `src/rays.cpp`, `src/viewer_*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
@@ -166,6 +166,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/shim.h",
         "src/measure.cpp",
         "src/measure.h",
+        "src/rays.cpp",
+        "src/rays.h",
         "src/fem.rs",
     ] {
         let path = Path::new(manifest).join(name);
@@ -199,6 +201,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/measure.h",
     "src/overlap.cpp",
     "src/overlap.h",
+    "src/rays.cpp",
+    "src/rays.h",
     "src/shim.cpp",
     "src/shim.h",
     "src/viewer.h",
@@ -240,6 +244,7 @@ fn main() {
         .file("src/shim.cpp")
         .file("src/measure.cpp")
         .file("src/overlap.cpp")
+        .file("src/rays.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_mesh.cpp")
         .file("src/viewer_point.cpp")

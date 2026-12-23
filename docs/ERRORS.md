@@ -3375,8 +3375,11 @@ every `slide` / `rail` of it runs along the push, sits at its end stop, is measu
 engaged on its finished guide, ends on a part fastened to the first seat, and together
 they lock its spin (a keyed rail or two round slides on distinct axes); it bears
 measurably on one of them. The mounting instructions then say to HOLD the member until
-that part is in (naming its step), and its release step says to let any adhesive joint
-carrying the push cure first. The coil's guide
+the last of those parts is in (naming its step), and one release step after it says to let
+any adhesive joint carrying the push cure first. A member that closes several springs is let
+go once, when the last of them has its push taken (a spring on a loose stand waits for the
+part that fastens the stand; a printed leaf whose pad is stopped only by its finished rail
+stop waits for the last part of the order). The coil's guide
 must be fastened to the first seat before the closing member compresses the coil, held or
 not ("printed coil guide must be fixed to the first seat during installation"); when the
 closing member provably cannot go in once that guide is in, the verdict is the determinate
@@ -3543,7 +3546,7 @@ disambiguation.
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
 | E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
-| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify` | a gear has `< 1` tooth / module or width `<= 0` / pressure angle not in (0°, 85°) / `bore_hole has no blank to drill into` |
+| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth / module or width `<= 0` / pressure angle not in (0°, 85°) / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B` | `bore_hole's blank is a construction datum, not a solid` |
 | E0406 | gear meshes don't unify: pressure angle `A ≠ B` | `union has no members to combine` |
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
@@ -3558,14 +3561,14 @@ disambiguation.
 | E0416 | — | (stub) `render_shaded() is unrenderable without a real kernel` (the `datum draw --color` OCCT shaded-render op on a no-OCCT build) |
 | E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, or a face that is missing or should not be there) |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
-| E0421 | — | `a gear's helix angle must be at most 45°` |
-| E0422 | — | `a box's x, y and z extents must all be positive` |
+| E0421 | `a gear's helix angle must be at most 45°` | the same |
+| E0422 | `a box's x, y and z extents must all be positive` / `a cylinder's diameter and height must both be positive` / `a bore_hole's diameter must be positive` | the same |
 | E0423 | — | `a linear_pattern needs a count of at least 1` |
 | E0424 | — | `a linear_pattern's spacing must be positive` |
 | E0425 | — | `a circular_pattern needs a count of at least 1` |
 | E0426 | — | `a circular_pattern's radius must be positive` |
-| E0427 | — | `a revolve's width and height must both be positive` |
-| E0428 | — | `a revolve's angle must be greater than 0 and at most 2π (a full turn)`; for the profile form `revolve(profile, angle[, axis_offset])` the evaluator reports it at the call: `invalid revolve: the revolve angle must be greater than 0 and at most 2π (got … rad)` |
+| E0427 | `a revolve's width and height must both be positive` | the same |
+| E0428 | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` | the same; for the profile form `revolve(profile, angle[, axis_offset])` the evaluator reports it at the call: `invalid revolve: the revolve angle must be greater than 0 and at most 2π (got … rad)` |
 | E0429 | — | `a fillet's radius must be positive` / `fillet_in's radius must be positive` |
 | E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count) |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
@@ -3601,7 +3604,7 @@ disambiguation.
 | E0461 | — | `insertion_channel`'s **base is not a box** (or the entry face is not an axis-aligned box face) — the v1 insertion axis is derived from a box face's outward normal only |
 | E0462 | — | `insertion_channel` **breaches the far wall** of the base (the seat depth ≥ the body extent along the entry normal) without `insertion_channel_through` |
 | E0463 | — | `insertion_channel`'s **insert is an STL mesh** (no reliable analytic offset/sweep — supply a STEP solid), or its `insertion_channel_fit` class has **no positive clearance** (an interference/transition fit — use a clearance shaft class g6/f7) |
-| E0468 | — | `cut removed no material` — an operand is a **compound** (a `union` of disjoint solids, or a pattern) OCCT cannot boolean, or the tool **misses** the base (a no-op cut, measured with the real kernel) |
+| E0468 | — | `cut removed no material` — the tool **misses** the base, or the kernel handed the base back unchanged (measured with the real kernel); also a cut whose effect cannot be measured |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
 | E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, `atan2(0mm, 0mm)` (a zero vector has no direction), or `asin(x)`/`acos(x)` with `x` outside `[-1, 1]` — never a silent `inf`/`NaN` |
@@ -3620,7 +3623,7 @@ disambiguation.
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
 | E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` / `… a clearance of … mm is more than a quarter of the … mm pitch …` / `… (clearance … mm) … does not engage … with the tested clearances it engages by … mm: give the … a clearance of at most … mm` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, a clearance (4th argument) past a quarter pitch, or a printed pair that does not engage |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
-| E0469 | — | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
+| E0469 | the same | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
 
@@ -3637,13 +3640,20 @@ disambiguation.
 - **`E0408` (check): an ISO fit pair is invalid.** A fit pair like `H7/H7` (two holes) or `g6/g6`
   (two shafts) has no defined interference. **Fix:** pair exactly one hole (uppercase, e.g. `H7`)
   with one shaft (lowercase, e.g. `g6`/`p6`/`s6`).
-- **`E0404` (geom): degenerate gear.** A gear with `< 1` tooth, non-positive module/width, or a
+- **`E0404` (check / geom): degenerate gear.** A gear with `< 1` tooth, non-positive module/width, or a
   pressure angle outside `(0°, 85°)`. **Fix:** give a real tooth count (≥ 1; ≥ 8 is the usual
   `require`), positive module/width, and a pressure angle like `20deg`.
-- **`E0421` (geom): helix angle too steep.** A helical gear's helix angle exceeds 45°. **Fix:** keep
+- **`E0421` (check / geom): helix angle too steep.** A helical gear's helix angle exceeds 45°. **Fix:** keep
   the helix angle ≤ 45°.
-- **`E0422` (geom): degenerate box.** A `box(x, y, z)` with a zero or negative extent (a zero-volume or
-  inverted solid). **Fix:** give all three extents a positive length.
+- **`E0422` (check / geom): degenerate box, cylinder or bore.** A `box(x, y, z)` with a zero or negative
+  extent, a `cylinder(diameter, height, axis)` with a zero or negative diameter or height, or a
+  `bore_hole(blank, diameter, axis)` with a zero or negative diameter (a zero-volume or inverted solid).
+  **Fix:** give every one of them a positive length.
+
+  `datum check` judges the primitives (`box`, `cylinder`, `bore_hole`, `cone`, `revolve`, the gears) by the
+  same rules as the build, without a kernel: `E0422`, `E0427`, `E0428`, `E0469`, and `E0404` / `E0421` for a
+  gear. It judges those an emitted deliverable is built from; one that the design computes and leaves out may
+  be degenerate.
 - **`E0423` (geom): empty linear pattern.** A `linear_pattern(solid, count, spacing, axis)` with a
   `count` below 1 (a pattern with no copies). **Fix:** give a count of at least 1 (a count of exactly 1
   is the base solid placed once).
@@ -3656,9 +3666,9 @@ disambiguation.
 - **`E0426` (geom): degenerate pattern radius.** A `circular_pattern(...)` with a zero or negative
   `radius` (every copy would collapse onto the axis). **Fix:** give a positive radius (typically larger
   than the solid's footprint so the copies do not overlap).
-- **`E0427` (geom): degenerate revolve section.** A `revolve(width, height, angle, axis)` with a zero or
+- **`E0427` (check / geom): degenerate revolve section.** A `revolve(width, height, angle, axis)` with a zero or
   negative `width` or `height` (a zero-area, no-volume section). **Fix:** give both a positive length.
-- **`E0428` (geom / eval): degenerate revolve angle.** A `revolve(...)` with an `angle` of zero or less,
+- **`E0428` (check / geom / eval): degenerate revolve angle.** A `revolve(...)` with an `angle` of zero or less,
   or greater than `2π` (a full turn, where the section would self-overlap). The profile form
   `revolve(profile, angle[, axis_offset])` is checked at the call, so `datum check` reports it. **Fix:** give an angle in
   `(0, 2π]` — e.g. `360deg` for a full disc, `90deg` for a quarter wedge.
@@ -3909,26 +3919,30 @@ disambiguation.
   that **misses** the `base` entirely — a no-op cut — is the hard error `E0468`, not `E0467`.)
   This guard needs a real kernel to measure, so it fires under the default `occt` build, not the stub.
 - **`E0468` (geom): cut removed NO material (no-op cut).** A `cut(base, tool)` that leaves the `base`
-  (within tolerance) unchanged — the result has the same volume as the base. `lower_cut` MEASURES it with
-  the real kernel and **rejects** it (a hard error, the no-silent-failures invariant), rather than reporting
-  success on a cut that did nothing. The dominant cause is an operand OCCT's boolean engine **silently
-  no-ops** on: a **compound** — a `union` of *disjoint* solids, or a *pattern* (`linear_pattern` /
-  `circular_pattern`), neither of which is a single solid. The other cause is a `tool` that simply **misses**
-  the `base` (a mis-`move`d/`rotate`d cutter). **Fix:** build the body so the pieces *overlap* into one
-  welded solid before cutting (use `fuse` to weld overlapping solids into one cuttable body — `union` stays a
-  separable compound), or cut one solid
-  at a time; or `move`/`rotate` the tool so it actually overlaps the material you mean to remove. (A `tool`
-  that fully **contains** the base — an empty result — is `E0467`, not this.) This guard needs a real kernel
-  to measure, so it fires under the default `occt` build, not the stub. An operand whose solids overlap *each
-  other* is `E0417`.
-- **`E0469` (geom): degenerate cone.** A `cone(base_diameter, top_diameter, height, axis)` whose dimensions
-  cannot build a valid frustum. `lower_cone` rejects, before any geometry is built (the no-silent-failures
-  invariant), any of: a non-positive `height`; a **negative** diameter; **both** diameters zero (a
+  unchanged is a hard error (the no-silent-failures invariant), never a success on a cut that did
+  nothing. It is MEASURED with the real kernel: the volume of the base before and after, and, where the
+  difference is less than a millionth of the base, the volume that tool and base share. So a small hole in
+  a large base is cut (Ø10 mm, 10 mm deep, in a 1 m block), however little of the base it is. The message
+  names the cause:
+  - `the tool does not reach the base`: they share no volume; touching is not enough. **Fix:** `move` /
+    `rotate` the tool so that it overlaps the material you mean to remove, or use `cut_opt` where a miss is
+    fine.
+  - `the tool overlaps the base: the kernel handed the base back unchanged`. **Fix:** weld an operand that is
+    a group of solids (a `union`, a pattern) into one with `fuse` first, or cut one solid at a time.
+  - `whether the tool reaches the base cannot be told`: the kernel could not measure one of these volumes.
+    **Fix:** change how the two solids meet, or cut in simpler steps.
+
+  A `tool` that fully **contains** the base (an empty result) is `E0467`, not this. This guard needs a real
+  kernel to measure, so it fires under the default `occt` build, not the stub. An operand whose solids
+  overlap *each other* is `E0417`.
+- **`E0469` (check / geom): degenerate cone.** A `cone(base_diameter, top_diameter, height, axis)` whose dimensions
+  cannot build a valid frustum. Rejected before any geometry is built (the no-silent-failures
+  invariant) is any of: a non-positive `height`; a **negative** diameter; **both** diameters zero (a
   zero-radius "cone" is a line with no volume); or the two diameters **equal** — an equal-Ø cone is just a
   cylinder, so it is rejected so authors reach for `cylinder` instead. Exactly **one** diameter `0` is
   **valid** — that is a true point-tipped cone (e.g. a 90° countersink tip). **Fix:** make the two diameters
   differ and positive (or set exactly one to `0`), and give a positive `height`; for a straight bore use
-  `cylinder`. Fires under both the stub and `occt` builds (a pure lowering guard).
+  `cylinder`. `datum check` reports it too, and so does a build without OCCT (it needs no kernel).
 - **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
   when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
   views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing
@@ -4626,7 +4640,8 @@ measured failure — not a false alarm.
   `E0479` a file at `-o` that is no generated wrapper, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
   **1** if the source is rejected, a parameter **default fails to evaluate** (its real spanned E-code),
   the part fails its own checks at the given values with `--headless` or the viewer's Save (a
-  `require`: `E0402`, an `ensure`: `E0403`, a connection — each with its real spanned E-code, judged
+  `require`: `E0402`, an `ensure`: `E0403`, a primitive's dimension such as `E0422`, a connection — each
+  with its real spanned E-code, judged
   with the process settings `fn main` declares; no wrapper written; `--render` refuses only a broken
   `require`),
   the wrapper does not compile against the original (`E0476`) or, with `--render`, the part cannot be built; **0** on a written wrapper. In the viewer a build that

@@ -98,18 +98,6 @@
   The fuel limit is 1 M steps; each can allocate an OCCT shape. 1 M shapes ≈ hundreds
   of MB. Add a shape-count cap to prevent runaway memory use on adversarial input.
 
-- **[P3] `bore_hole` bore diameter + `cylinder` dimensions are not positivity-guarded on the backend-independent path**  
-  **Priority:** P3  
-  `lower_bore_hole` only `finite_param`-checks the bore diameter, and the plain `Cylinder`
-  lowering has no positivity guard, so a non-positive `bore` / cylinder height is accepted on
-  the `StubBackend` (`datum check`) path — `datum build` still rejects it (the OCCT shim guards
-  positivity), so no wrong geometry is ever EXPORTED, but `check` should be the judge and reject
-  what `build` will. Mirror the box (`E0422`) / fillet (`E0429`) positivity guards: reject a
-  non-positive bore diameter and a non-positive cylinder dimension at lowering with a localized
-  E-code so `check` and `build` agree.  
-  _Source: codex adversarial review of the transform-aware-readers (`E0465`) change. Pre-existing;
-  out of scope for that change (parameter positivity, not transform-awareness)._
-
 ## Drawings (Pillar 1, Phase 2)
 
 These extend the M11 `datum draw` slice (deterministic 4 HLR views + title block). **Phase 2a
@@ -347,14 +335,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   hint text any more (`structural.rs`); the negative golden `w4b__e0800_load_case_on_an_assembly`
   is misnamed (it now tests `joint_tension`).  
   _Fix: add the unit tests, assert the real key, and rename the golden._  
-  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
-
-- **[P2] `fusion-push`: an interior change of a FROZEN body can pass the edit-in-place path**  
-  **Priority:** P2  
-  A rebuild first edits a changed part in place; for a frozen body the edit path compares only
-  volume, area and the tight box, and the final check sees the same scalars. Moving an interior
-  through-hole of a frozen plate keeps all of them, so the old hole position is stamped current.  
-  _Fix: rebuild a changed frozen feature (never edit it in place), or compare its full geometry against the scratch build._  
   _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
 
 - **[P3] `datum names csv -o` can still overwrite a sibling module file**  
@@ -665,19 +645,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   as trusted declarations._  
   _Source: issue #28 verdicts /ship review (2026-12-11)._
 
-- **[P1] Two springs on one held closer: the first release step comes too early**  
-  **Priority:** P1  
-  `hold_transition` (`spring_mount/hold.rs`) releases each spring site on its own, and the
-  renderer (`mounting.rs`, the `released` set keyed by `(closer, releasing member)`) prints a
-  "Release the hold on `closer`" step for each releasing member. When two springs share a held
-  closer and their end stops come in at different steps, the first release line tells the
-  assembler to let go while the other spring still needs the hold. The search itself keeps the
-  closer held until every spring is released; only the instructions are wrong.  
-  _Fix: render one release per closer, at the latest releasing member's step, and test two
-  springs with different end-stop parts._  
-  _Source: issue #28 verdicts /ship review, Codex read-only final review (2026-12-11);
-  found at the review cap, not fixed in this PR._
-
 - **[P2] The groove escape sweep is sampled and has no budget**  
   **Priority:** P2  
   When a groove capture's proven length runs out with nothing in the way, `retention.rs`
@@ -728,19 +695,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   (2026-12-11)._
 
 ## Deferred from the path rails ship review (2026-12-21)
-
-### Kernel rays can miss the faces of an opening on a long spline face
-
-**What:** Make the exact ray query (`ray_hits`) report every face a ray crosses on long spline faces, or stop proofs from relying on one ray alone.
-
-**Why:** On a face with many spline spans OCCT's ray intersector can miss both sides of an opening. The capture between stations (#43) guards itself with cross rays every 1 mm; the length of a straight `rail`'s groove (`groove_length` in `retention.rs`) reads rays along the walls without such a guard, so a missed opening there would be a false pass.
-
-**Context:** Seen on an imported STEP guide with one 100 mm spline face at its neck; datum's own `spline_profile` splits its outline at every knot. Not reproduced for the straight `rail`. Same place, by reading only: that groove counts the faces of all solids of a part together, which `material_hits` (`retention.rs`) no longer does for `rail_along`. Found in the reviews of #43 (2026-12-22).
-
-**Effort:** M
-**Issue:** #53
-**Priority:** P1
-**Depends on:** None
 
 ## Deferred from the local Fusion push (2026-12-22)
 
@@ -834,12 +788,69 @@ the cloud refused every call (HTTP 429).
 **Priority:** P3
 **Depends on:** None
 
+## Deferred from the first five backlog fixes (2026-12-23)
+
+### A part without a frozen body that an older push left wrong stays "unchanged"
+
+**What:** After the update, compare every part once that a datum up to v0.36.0.0 may have edited in place, not only those with a frozen body.
+
+**Why:** The edit in place kept a fillet at its old corner and stamped the part current (measured in a desktop Fusion). v0.36.1.0 refuses that, but a part already saved so has the same scripts as the export, so every later push calls it `unchanged`. The user's CAD is wrong and nothing says so.
+
+**Context:** `fusion_sync.rs` plans `unchanged` where `fp` is equal. A part with a frozen body is found because its document has no `frozen` stamp. A stamp "every face compared" on each part document would do the same for all; the price is one scratch build per part, once. The in-place edit then compares and rebuilds by itself (`datumFaces` in `sync.rs`).
+
+**Effort:** S
+**Issue:** #62
+**Priority:** P2
+**Depends on:** None
+
+### `datum build` writes a STEP file without a solid and says OK
+
+**What:** Write an offset of an ellipse (and any curve the STEP writer cannot translate) as a spline, and count the solids in what was written: a missing one is an error, whatever the reason.
+
+**Why:** `extrude(offset_profile(ellipse_profile(40mm, 24mm), 2mm), 10mm, datum_z())` prints `OK: wrote …`, exit 0, and the file holds no solid, while the volume of the same part measures right. A silent failure.
+
+**Context:** `write_step` in `shim.cpp`. Reproduced in v0.35.0.0 and after v0.36.0.0; found by the review of the first five backlog fixes.
+
+**Effort:** S
+**Issue:** #64
+**Priority:** P1
+**Depends on:** None
+
+### The remaining side and point tests of the kernel use OCCT's coarse face search
+
+**What:** Let `BooleanOperand::side` (the check after a boolean), `fillet_in` / `chamfer_in` and the choice of FEM faces (`faces_in_region`) find crossings through `rays.cpp`, as `ray_hits` and `classify_points` do. They use OCCT's `BRepClass3d_SolidClassifier` alone.
+
+**Why:** OCCT searches a free-form face on a mesh of some 40 x 40 points and steps over narrow openings (#53). A wrong side could let a wrong boolean pass its check, refuse a right one, or pick a wrong edge or face. Not reproduced for any of them.
+
+**Context:** `BooleanOperand::side` confirms a contradiction by other means before it counts one, so a miss there more likely hides a fault than invents one. Left alone in the fix of #53 because #48 and #49 were changing the same code.
+
+**Effort:** M
+**Issue:** #63
+**Priority:** P2
+**Depends on:** None
+
+### Smaller follow-ups of the same fixes
+
+**What:** (1) `datum check` still accepts degenerate values of operators (`fillet(b, 0mm)`, chamfer, extrude, shell, patterns); the build rejects them with their codes. (2) `bore_hole` and `pocket_to_fit` do not check that they removed anything. (3) "At most one closing member held at a time" (`holdable` in `hold.rs`) does not count a pad held for a leaf's rail stop, so an order could ask for two held parts at once; by reading only. (4) The dovetail and retained-joint attachment proofs take tolerances relative to the whole part (`dovetail.rs`, `joint.rs`), several mm² on a part of 1 m. (5) A ray exactly through the pole of a spline dome costs about 170 times a normal one. (6) A face that fills a very large spline surface (1000 x 1000 poles) still unpacks to about half a gigabyte before the first ray.
+
+**Why:** Each is a late error, a missing check or a cost in a rare case; none was seen on a real design.
+
+**Context:** Reports and reviews of the five fixes.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
 ## Completed
 
 - **[P1] `volume`, `mass` and `weight` count overlapping solids of a union twice (#49)** — **Completed:** v0.37.0.0 (2026-12-23). What the solids of one part share counts once; it is held against a second measurement that needs no boolean (`overlap.cpp`), and decided only where the range decides.
 - **[P2] Thread a carriage together with what it still carries (#47)** — **Completed:** v0.37.0.0 (2026-12-23). A loaded carriage, or a track with its load, goes together on the bench and is threaded in as one unit (`insertion/threading.rs`), every part, bolt and bought part of it swept along the path. A blocked run is INDETERMINATE.
 - **[P3] FEM region areas, centroids and inertia on faces with many spline spans (#48)** — **Completed:** v0.37.0.0 (2026-12-23). One integration from knot to knot for all of them (`measure.cpp`), each with its error. No example had a region on such a face, and the load was right: it comes from the mesh.
-
+- **[P1] Kernel rays can miss the faces of an opening on a long spline face (#53)** — **Completed:** v0.36.1.0 (2026-12-23). Free-form faces are searched span by span as Bezier patches (`rays.cpp`); pins, hubs and rail grooves are read solid by solid.
+- **[P1] Two springs on one held closer: the first release step comes too early** — **Completed:** v0.36.1.0 (2026-12-23). One release per closing member, after the last part any of its springs or leaves waits for.
+- **[P2] `fusion-push`: an interior change of a FROZEN body can pass the edit-in-place path** — **Completed:** v0.36.1.0 (2026-12-23). Frozen bodies are stamped and compared, and every face of the finished part with them, so a moved fillet is found too.
+- **[P3] `check` accepts a degenerate cylinder or bore** — **Completed:** v0.36.1.0 (2026-12-23). One rule for `check` and `build`, also for box, cone, revolve and gears.
+- **[P3] `cut` no-op tolerance scales with the base volume** — **Completed:** v0.36.1.0 (2026-12-23). In doubt the overlap of tool and base decides.
 - **Backlog triage (2026-12-23), checked against v0.36.0.0:** done in earlier releases, and removed
   from the open sections:
   - `datum draw`: hidden (dashed) lines, the shaded `--color` render, PDF and PNG output, the TOP and
@@ -931,18 +942,6 @@ the cloud refused every call (HTTP 429).
   _Source: dims/viewer/derived-params eng-review (outside-voice V8, NOT-in-scope)._
 
 ## Deferred from the configure ship pre-landing review (2026-07-06, branch hlvs-apps/cabinet-hinge-mount)
-
-- **[P3] `cut` no-op tolerance (E0468) scales its false-positive with base volume**
-  **Priority:** P3
-  `lower_cut`'s no-op guard is `tol = NOOP_ABS.max(vb.abs() * NOOP_REL)` with
-  `NOOP_REL = 1e-6`. On a very large base the relative term dominates: a 1 m³ base
-  (1e9 mm³) gives `tol = 1000 mm³`, so a real Ø10×10 mm hole (~785 mm³) is wrongly
-  rejected as "removed no material" (E0468). Datum parts are mm-scale today so this is
-  latent, but the threshold should track the tool's expected removed volume, not the
-  base's.
-  _Fix: drop the relative term, or compute the no-op tolerance from the tool's bounding
-  volume rather than the base's; keep `NOOP_ABS` as the kernel-noise floor._
-  _Source: configure ship review (adversarial, INVESTIGATE) — NOT-in-scope for this ship._
 
 ## Deferred from FIX-1 (profiles / trig / mirror / intersect / cut_opt / single-file import, 2026-11)
 
