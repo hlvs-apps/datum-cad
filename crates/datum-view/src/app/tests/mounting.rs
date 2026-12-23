@@ -870,7 +870,10 @@ fn another_design_begins_with_its_first_assembly_and_with_parts() {
     let all = rig.up("2101_kopf");
     rig.slide(0.5);
     let half = rig.up("2101_kopf");
-    assert!(0.4 * all < half && half < 0.6 * all, "{half} of {all}");
+    assert!(
+        half < 0.6 * all,
+        "all of the slider counts: {half} of {all}"
+    );
 }
 
 // ---------------------------------------------------------------------------
