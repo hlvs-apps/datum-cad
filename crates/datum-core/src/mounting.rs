@@ -754,7 +754,13 @@ pub fn instructions(
             lines.push((step_idx, LineKind::Group, text));
         }
     }
-    lines.extend(fastening.iter().filter(|f| !f.bench).map(Fastening::line));
+    // (On the bench: what was not written with its part above.)
+    for f in &fastening {
+        let own = |l: &(usize, LineKind, String)| matches!(l.1, LineKind::Hardware { number, .. } if number == f.number);
+        if !lines.iter().any(own) {
+            lines.push(f.line());
+        }
+    }
     // The maneuvers' undo steps, last maneuver first at the same place.
     for (i, mv) in order.maneuvers.iter().enumerate().rev() {
         let at = undo_after(mv);
