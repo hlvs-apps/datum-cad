@@ -6,7 +6,8 @@
 //! way, just clear of everything that is there. Nothing here decides which way something goes.
 //!
 //! What is put together on its own ([`Place::Bench`]) stands where the step that takes it to the
-//! machine begins, with room around it for what is still to be put onto it.
+//! machine begins, with room around it for what is still to be put onto it. For a chain that is
+//! beside the machine ([`Move::waits`]).
 //!
 //! What is not mounted (`reference(…)`) comes with the step that names it and goes where the part
 //! it is on goes. On the machine it is in nobody's way: it is the room that stands in.
@@ -15,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::assembly::{connector_is_located, Transform};
 use datum_core::insertion::{HardwareKind, HardwareStep};
-use datum_core::mounting::moves::{Come, Item, Move, Place, Step as Told};
+use datum_core::mounting::moves::{Come, Item, Move, Place, Step as Told, Wait};
 use datum_core::mounting_pose::Deliverable;
 use datum_core::spring_pose::resolve_poses;
 use datum_view_proto::{
@@ -236,7 +237,7 @@ struct Stage<'a> {
     /// What is still there.
     waiting: BTreeSet<Item>,
     /// How far out what comes from outside starts, by step and stage.
-    far: BTreeMap<(usize, usize), f64>,
+    far: BTreeMap<(usize, usize), Far>,
     /// The step and the stage everything comes to the machine in.
     arrives: BTreeMap<Item, (usize, usize)>,
     /// How everything comes: its way out, on the machine or on the bench, from its place next to
@@ -248,6 +249,23 @@ struct Stage<'a> {
     home: BTreeSet<Item>,
     /// What is there and is not mounted.
     references: BTreeSet<Item>,
+}
+
+/// How far from the machine something is before it comes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Far {
+    /// Along [`Move::from`], and out as [`Wait::out`] says.
+    out: f64,
+    /// Along [`Wait::beside`], or against it.
+    beside: f64,
+}
+
+impl Far {
+    fn waiting(&self, w: &Wait) -> Option<Pose> {
+        let by = |v: Option<Vec3>, far: f64| v.unwrap_or_default().map(|v| v * far);
+        let there = pose(&w.pose)?.then(&Pose::shifted(by(w.out, self.out)));
+        Some(there.then(&Pose::shifted(by(w.beside, self.beside))))
+    }
 }
 
 /// A way out of a place.
@@ -345,22 +363,24 @@ impl Stage<'_> {
                     self.begin((i, k), moves, &taken, clear_beyond)?
                 }
             };
-            let arrives = match moves.iter().any(|m| m.from.is_some()) {
-                true => time + self.long(far),
+            let comes = |m: &Move| m.from.is_some() && m.waits.is_empty();
+            let arrives = match moves.iter().any(comes) {
+                true => time + self.long(far.out),
                 false => time,
             };
             let takes = moves
                 .iter()
-                .map(|m| self.takes(m))
+                .map(|m| self.takes(m, far))
                 .collect::<Option<Vec<f64>>>()?;
             let ends = arrives + takes.into_iter().fold(0.0, f64::max);
             for m in moves {
-                let ways: Option<Vec<(f64, Pose)>> = (m.way.iter())
-                    .map(|k| Some((arrives + k.at * (ends - arrives), pose(&k.pose)?)))
-                    .collect();
-                let mut way = ways?;
-                if let (Some(from), Some((_, first))) = (m.from, way.first_mut().copied()) {
-                    let start = first.then(&Pose::shifted(from.map(|v| v * far)));
+                let at = |share: f64| arrives + share * (ends - arrives);
+                let waits = m.waits.iter().map(|w| Some((at(w.at), far.waiting(w)?)));
+                let ways = m.way.iter().map(|k| Some((at(k.at), pose(&k.pose)?)));
+                let mut way = waits.chain(ways).collect::<Option<Vec<(f64, Pose)>>>()?;
+                let from = m.from.filter(|_| comes(m));
+                if let (Some(from), Some((_, first))) = (from, way.first().copied()) {
+                    let start = first.then(&Pose::shifted(from.map(|v| v * far.out)));
                     way.insert(0, (time, start));
                     way[1].0 = arrives;
                 }
@@ -515,9 +535,12 @@ impl Stage<'_> {
         for (s, moves) in self.told[j].stages[..=k].iter().enumerate() {
             for m in moves {
                 let Some(first) = m.way.first() else { continue };
-                let out = if s == k { far } else { 0.0 };
-                let out = m.from.unwrap_or_default().map(|v| v * out);
-                let frame = pose(&first.pose)?.then(&Pose::shifted(out));
+                let far = if s == k { far } else { Far::default() };
+                let out = m.from.unwrap_or_default().map(|v| v * far.out);
+                let frame = match m.waits.first() {
+                    Some(waits) => far.waiting(waits)?,
+                    None => pose(&first.pose)?.then(&Pose::shifted(out)),
+                };
                 for x in m.items.iter().filter(|x| group.contains(x)) {
                     self.bench.entry(*x).or_insert(frame);
                 }
@@ -545,7 +568,7 @@ impl Stage<'_> {
         moves: &[Move],
         taken: &[BBox],
         clear: Clear,
-    ) -> Option<f64> {
+    ) -> Option<Far> {
         let mut taken = taken.to_vec();
         for (before, moves) in self.told[i].stages[..k].iter().enumerate() {
             let far = self.far.get(&(i, before)).copied().unwrap_or_default();
@@ -558,13 +581,13 @@ impl Stage<'_> {
     }
 
     /// The boxes around the straight way everything goes from `far` out, down to its end.
-    fn swept(&self, moves: &[Move], far: f64) -> Option<Vec<(Item, BBox)>> {
+    fn swept(&self, moves: &[Move], far: Far) -> Option<Vec<(Item, BBox)>> {
         let mut out = Vec::new();
         for m in moves {
             let (Some(first), Some(last)) = (m.way.first(), m.way.last()) else {
                 continue;
             };
-            let by = m.from.unwrap_or_default().map(|v| v * far);
+            let by = m.from.unwrap_or_default().map(|v| v * far.out);
             let begins = pose(&first.pose)?.then(&Pose::shifted(by));
             for (item, end) in m.items.iter().map(|x| (x, &last.pose)) {
                 let ends = self.bodies.boxed(item, pose(end)?);
@@ -576,23 +599,40 @@ impl Stage<'_> {
     }
 
     /// How far out of the first pose of their ways the `moves` from outside begin, all as far:
-    /// each clear of `taken`.
+    /// each clear of `taken`, and past all of it where it waits beside that and comes over it.
     fn start(
         &self,
         moves: &[Move],
         taken: &[BBox],
         clear: Clear,
         boxes: &dyn Fn(&Item, Pose) -> Vec<BBox>,
-    ) -> Option<f64> {
-        let mut far = 0.0_f64;
+    ) -> Option<Far> {
+        let gap = GAP * self.size;
+        let mut out = 0.0_f64;
+        // To the one side or the other.
+        let mut beside = [0.0_f64; 2];
         for m in moves {
+            let own = |there: Pose| -> Vec<BBox> {
+                let own = m.items.iter().flat_map(|x| boxes(x, there));
+                own.collect()
+            };
             if let (Some(from), Some(first)) = (m.from, m.way.first()) {
-                let there = pose(&first.pose)?;
-                let own: Vec<BBox> = m.items.iter().flat_map(|x| boxes(x, there)).collect();
-                far = far.max(clear(&own, from, taken, GAP * self.size));
+                out = out.max(clear(&own(pose(&first.pose)?), from, taken, gap));
+            }
+            for w in &m.waits {
+                let own = own(pose(&w.pose)?);
+                if let Some(v) = w.out {
+                    out = out.max(past(&own, v, taken, gap));
+                }
+                if let Some(v) = w.beside {
+                    beside[0] = beside[0].max(past(&own, v, taken, gap));
+                    beside[1] = beside[1].max(past(&own, v.map(|x| -x), taken, gap));
+                }
             }
         }
-        Some(far)
+        let [one, other] = beside;
+        let beside = if one <= other { one } else { -other };
+        Some(Far { out, beside })
     }
 
     /// So long a way of so many mm takes.
@@ -600,15 +640,19 @@ impl Stage<'_> {
         LEAST + WHOLE * (mm / self.size.max(1e-9)).min(1.0)
     }
 
-    /// And the one of `m` once it has come.
-    fn takes(&self, m: &Move) -> Option<f64> {
+    /// And the one of `m` once it has come, or all of it when it waits beside the machine.
+    fn takes(&self, m: &Move, far: Far) -> Option<f64> {
         let (mut mm, mut turn) = (0.0, 0.0);
+        for pair in m.waits.windows(2) {
+            let [a, b] = [far.waiting(&pair[0])?, far.waiting(&pair[1])?];
+            mm += norm(sub(b.point(m.pivot), a.point(m.pivot)));
+        }
         for pair in m.way.windows(2) {
             let [a, b] = [&pair[0], &pair[1]].map(|k| &k.pose);
             mm += norm(sub(b.apply(m.pivot), a.apply(m.pivot)));
             turn += b.compose(&a.inverse()).axis_angle()?.1;
         }
-        if m.way.len() < 2 {
+        if m.waits.is_empty() && m.way.len() < 2 {
             return Some(0.0);
         }
         let turns = turn / std::f64::consts::FRAC_PI_2 * QUARTER;
@@ -680,6 +724,25 @@ impl Stage<'_> {
             });
         }
         out
+    }
+}
+
+/// How far `boxes` have to go along the unit vector `out` until all of them are past everything of
+/// `taken`, wherever that is, with `gap` between.
+fn past(boxes: &[BBox], out: Vec3, taken: &[BBox], gap: f64) -> f64 {
+    let ends = |b: &BBox| {
+        let sides = (0..3).map(|k| [b.min[k] * out[k], b.max[k] * out[k]]);
+        sides.fold([0.0; 2], |[low, high], [a, b]| {
+            [low + a.min(b), high + a.max(b)]
+        })
+    };
+    let low = boxes.iter().map(|b| ends(b)[0]);
+    let high = taken.iter().map(|b| ends(b)[1]);
+    let far = high.fold(f64::NEG_INFINITY, f64::max) + gap - low.fold(f64::INFINITY, f64::min);
+    if far.is_finite() {
+        far.max(0.0)
+    } else {
+        0.0
     }
 }
 

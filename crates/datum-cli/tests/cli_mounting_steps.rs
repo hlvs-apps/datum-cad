@@ -254,6 +254,10 @@ fn ways_apart(shown: &Shown, m: &Mounting) -> Vec<String> {
         let Some(comes) = m.steps.iter().position(|s| s.brings.contains(&w.node)) else {
             continue;
         };
+        // A link of a chain waits beside the machine until the chain is over the track. (What it
+        // carries is on it.)
+        let carried = w.onto.is_some_and(|o| m.steps[comes].brings.contains(&o));
+        let mut waits = m.steps[comes].text.starts_with("Snap the ") && !carried;
         // The last step but one: the last of some is the travel to the pose of the scene.
         let steps = m.steps.len() - usize::from(!m.homes.is_empty());
         'steps: for (i, step) in m.steps.iter().enumerate().take(steps).skip(comes) {
@@ -274,7 +278,8 @@ fn ways_apart(shown: &Shown, m: &Mounting) -> Vec<String> {
                 let far = 1e6;
                 let end = std::array::from_fn(|k| w.first[k] + far * leaves[k]);
                 let off = off_line(at, [0.0; 3], w.first).min(off_line(at, w.first, end));
-                if off > 1e-2 {
+                waits &= off > 1e-2 || at.iter().all(|v| v.abs() < 1.0);
+                if off > 1e-2 && !waits {
                     out.push(format!(
                         "`{}` is said to leave by {:?} and then along {leaves:?}, but in step {} it \
                          comes past {at:?}",
@@ -288,6 +293,9 @@ fn ways_apart(shown: &Shown, m: &Mounting) -> Vec<String> {
             // Once it is in its place it has come all the way.
             let ended = pose_at(&shown.scene, m, i, 1.0);
             if away(&ended, w.node).is_none_or(|(d, _)| d.iter().all(|v| v.abs() < 1e-6)) {
+                if waits {
+                    out.push(format!("`{}` comes no way at all", shown.name(w.node)));
+                }
                 break;
             }
         }
@@ -488,7 +496,6 @@ ways! {
     a_bolt_before_its_cover: fixture("hardware/recessed_bolt_under_cover.datum");
     dovetails_and_bolts: example("dovetail_split_block.datum");
     printed_screws_in_a_lap: example("lap_dovetail_block.datum");
-    a_chain_laid_into_its_track: example("stand_in_chain.datum");
 }
 
 /// A chain pulled in from an opening. Each link is proven past the machine by itself, and shown
@@ -502,6 +509,109 @@ fn a_chain_pulled_into_its_track() {
     let link = |name: &str| matches!(name.as_bytes(), [b'a' | b'b', b'0'..=b'9']);
     hit.retain(|c| !c.split('`').skip(1).step_by(2).all(link));
     assert_eq!(hit, Vec::<String>::new());
+}
+
+/// A chain is bent over its track out of the line it waited in, joint by joint and none of them
+/// apart. Only the two ends of it go through each other, where the open joint snaps shut.
+#[test]
+fn a_chain_laid_into_its_track() {
+    let shown = shown(&example("stand_in_chain.datum")).unwrap();
+    assert_eq!(flaws(&shown), Vec::<String>::new());
+    let m = shown.mounted().next().unwrap();
+    let mut hit = collisions(&shown, m, 1);
+    hit.retain(|c| !(c.contains("`a0`") && c.contains("`b7`")));
+    assert_eq!(hit, Vec::<String>::new());
+}
+
+/// Until the chain goes in it is where its words say: in a straight line beside the machine, link
+/// after link, each clear of the others and of all that is there.
+#[test]
+fn a_chain_waits_in_a_straight_line_beside_the_machine() {
+    let designs = [
+        fixture("mounting/threaded_chain.datum"),
+        fixture("mounting/bolted_chain.datum"),
+        example("stand_in_chain.datum"),
+    ];
+    std::thread::scope(|s| {
+        for design in &designs {
+            s.spawn(|| waits_in_a_line(&shown(design).unwrap()));
+        }
+    });
+}
+
+fn waits_in_a_line(shown: &Shown) {
+    let m = shown.mounted().next().unwrap();
+    let at = |what: &str| m.steps.iter().position(|s| s.text.contains(what)).unwrap();
+    let snapped = at("in a straight line beside the machine");
+    let laid = at("the open chain into its track");
+    let mut kernel = Kernel::of(shown, m);
+    let pose = |i: usize, n: u32| {
+        let now = pose_at(&shown.scene, m, i, 1.0);
+        now.pose(n).copied().unwrap_or(Pose::STILL)
+    };
+
+    // From one link to the next it is always as far, and the same way.
+    let is_link = |n: &&u32| matches!(shown.name(**n).as_bytes(), [b'a' | b'b', b'0'..=b'9']);
+    let links = m.steps[snapped].brings.iter().filter(is_link);
+    let middles: Vec<[f64; 2]> = links
+        .map(|n| {
+            let own = kernel.standing(*n, &pose(snapped, *n));
+            let b = own.iter().map(|b| b.1).reduce(joined).unwrap();
+            std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k]))
+        })
+        .collect();
+    assert_eq!(middles.len(), 8);
+    let to = |p: &[[f64; 2]]| [p[1][0] - p[0][0], p[1][1] - p[0][1]];
+    let [x, y] = to(&middles[..2]);
+    let pitch = x.hypot(y);
+    assert!(pitch > 20.0, "{middles:?}");
+    for pair in middles.windows(2).map(to) {
+        let off = (pair[0] - x).hypot(pair[1] - y);
+        assert!(off < 0.05, "{off}: {middles:?}");
+    }
+
+    let across = [-y / pitch, x / pitch];
+    for i in snapped..laid {
+        let brings = |steps: &[Step]| -> Vec<u32> {
+            let brings = steps.iter().flat_map(|s| &s.brings);
+            brings.copied().collect()
+        };
+        let (machine, chain) = (brings(&m.steps[..snapped]), brings(&m.steps[snapped..=i]));
+        // The machine is on one side of the line.
+        let ends = |nodes: &[u32]| {
+            let corners = nodes.iter().flat_map(|n| shown.corners(*n, pose(i, *n)));
+            let across = corners.map(|p| p[0] * across[0] + p[1] * across[1]);
+            across.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], v| {
+                [a.min(v), b.max(v)]
+            })
+        };
+        let ([a, b], [c, d]) = (ends(&machine), ends(&chain));
+        assert!(b < c || d < a, "step {}: {:?}", i + 1, [a, b, c, d]);
+        let solids: Vec<_> = (chain.iter())
+            .map(|n| (*n, kernel.standing(*n, &pose(i, *n))))
+            .collect();
+        for (k, (a, one)) in solids.iter().enumerate() {
+            for (b, other) in &solids[..k] {
+                // (A bolt is in the thread it is modelled without.)
+                let bolt = [a, b].iter().any(|n| shown.name(**n).starts_with("ISO"));
+                let common = kernel.common(one, other);
+                assert!(
+                    common <= ALLOWED || bolt,
+                    "step {}: `{}` and `{}` have {common:.2} mm³ in common",
+                    i + 1,
+                    shown.name(*a),
+                    shown.name(*b)
+                );
+            }
+        }
+    }
+}
+
+fn joined(a: BBox, b: BBox) -> BBox {
+    BBox {
+        min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+        max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+    }
 }
 
 /// The track goes over the carriage and rolls the pinion on it.

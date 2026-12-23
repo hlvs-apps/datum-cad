@@ -1,6 +1,7 @@
 //! Reads the motion of every step off a verified order.
 
-use std::collections::BTreeMap;
+mod chain;
+
 use std::f64::consts::TAU;
 
 use super::moves::{
@@ -11,9 +12,9 @@ use crate::assembly::{world_interface_frame, AssemblyGraph, SolveResult, Transfo
 use crate::insertion::threading::{moved_aside, Mover, Replay};
 use crate::insertion::{HardwareKind, HardwareStep, InsertionOrder, JointWay, RigidPath};
 use crate::ir::{ConnectorKind, Design, NutRef};
-use crate::ride_assembly::{ChainInto, ChainWay};
-use crate::ride_motion::{Carrier, ThreadedChain};
 use crate::spring_pose::PoseSet;
+
+pub(super) use chain::ChainMoves;
 
 /// How a part turns in its thread.
 struct Helix {
@@ -587,119 +588,6 @@ impl Motions<'_> {
         let before = (1..movers.len()).map(before).collect();
         Some(rolled_in(&items, &pivots, before, samples))
     }
-
-    /// The open chain of ride `way.ride` into its track.
-    pub fn chain(&self, way: &ChainWay) -> ChainMoves {
-        match &way.into {
-            ChainInto::Lowered(links) => {
-                let links = links.iter().map(|link| {
-                    let items = self.with_hardware(&link.members, |h| h.bench);
-                    Move::along(items, Some(link.out), [0.0; 3], vec![Transform::IDENTITY])
-                });
-                ChainMoves {
-                    into: vec![links.collect()],
-                    on: None,
-                }
-            }
-            ChainInto::Threaded {
-                entry,
-                out,
-                travel,
-                window,
-            } => {
-                let found = self.threaded_chain(way.ride, (*entry, *travel), *out, *window);
-                found.unwrap_or_default()
-            }
-        }
-    }
-
-    /// The links put in at the entry one after the other, each pulled on along the track.
-    fn threaded_chain(
-        &self,
-        ride: usize,
-        held: (f64, f64),
-        out: Option<Vec3>,
-        window: (f64, f64),
-    ) -> Option<ChainMoves> {
-        let setup = crate::ride::setups(self.design, self.graph)
-            .into_iter()
-            .nth(ride)?
-            .ok()?;
-        let chain = ThreadedChain::new(self.design, self.graph, self.solved, &setup, held)?;
-        let movers = chain.movers();
-        let up = |k: usize, pose: &Transform| {
-            let own = self.solved.placement(setup.links[k]);
-            let z = own.map_or([0.0, 0.0, 1.0], |p| {
-                p.compose(&setup.link_frames[k]).z_axis()
-            });
-            out.unwrap_or_else(|| pose.apply_dir(z))
-        };
-        // A link waits over the entry, as far out as it still has to go.
-        let enters: BTreeMap<usize, f64> = (0..setup.links.len())
-            .filter_map(|k| Some((k, chain.enters(k)?)))
-            .collect();
-        let poses = |phase: f64| -> Option<Vec<Transform>> {
-            let now = chain.at(phase)?;
-            let of = |(c, members, _): &(Carrier, Vec<usize>, Vec3)| {
-                let first = *members.first()?;
-                let Carrier::Link(k) = c else {
-                    return now.get(first).copied();
-                };
-                let begin = *enters.get(k)?;
-                if phase >= begin {
-                    return now.get(first).copied();
-                }
-                let there = *chain.at(begin)?.get(first)?;
-                let to_go = scale(up(*k, &there), begin - phase);
-                Some(shift(to_go).compose(&there))
-            };
-            movers.iter().map(of).collect()
-        };
-        let pivots: Vec<Vec3> = movers.iter().map(|x| x.2).collect();
-        let samples = sampled(&pivots, window, &poses)?;
-        // (What the chain would be in the way of goes in after it.)
-        let is_in = |h: &HardwareStep| h.bench || h.after < self.order.order.len();
-        let items: Vec<Vec<Item>> = movers
-            .iter()
-            .map(|(_, members, _)| self.with_hardware(members, is_in))
-            .collect();
-        let links = movers.iter().filter(|x| matches!(x.0, Carrier::Link(_)));
-        let home = vec![Transform::IDENTITY; movers.len()];
-        let slack = samples.last()?.1.clone();
-        // (The wheels turn the shorter way round to where it begins.)
-        let turned = |stands: &[Transform], samples: &Samples, coming: usize| {
-            let begins = samples.first().map(|x| x.1.clone()).unwrap_or_default();
-            let both = stands.iter().zip(begins).skip(coming);
-            both.map(|(a, b)| vec![*a, b]).collect::<Vec<_>>()
-        };
-        let before = turned(&home, &samples, links.count());
-        let into = rolled_in(&items, &pivots, before, samples);
-        // Closed and tensioned it is certified all the way round.
-        let run = chain.on();
-        let closed = |phase: f64| {
-            let now = chain.closed(phase)?;
-            let of = |(_, members, _): &(Carrier, Vec<usize>, Vec3)| now.get(*members.first()?);
-            movers.iter().map(|x| of(x).copied()).collect()
-        };
-        let mut samples = sampled(&pivots, run, &closed)?;
-        samples.last_mut()?.1 = home;
-        let before = turned(&slack, &samples, 0);
-        let on = rolled_in(&items, &pivots, before, samples);
-        let far = (run.1 - run.0).abs();
-        Some(ChainMoves {
-            into,
-            on: Some((far, on)),
-        })
-    }
-}
-
-/// How a ride's chain goes into its track.
-#[derive(Default)]
-pub(super) struct ChainMoves {
-    pub into: Vec<Vec<Move>>,
-    /// How far (mm) and how it runs on to its place once it is closed, where it was closed
-    /// somewhere else.
-    pub on: Option<(f64, Vec<Vec<Move>>)>,
 }
 
 /// The stages of bodies that move together over `samples`. The last ones first go to where the run
