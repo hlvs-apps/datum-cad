@@ -5467,6 +5467,8 @@ mod tests {
             let params = Some("urn:params".to_string());
             let r = super::edit_part(&mut c, "urn:part", &build, &edit, &params);
             assert_eq!(r.map_err(|e| e.0).unwrap().is_none(), lost);
+            // (the server waits for every call: fewer than expected fail below, not hang)
+            while c.small("", "end();").is_ok() {}
             let seen = t.join().unwrap().split_off(first);
             let at = |s: &str| seen.iter().position(|q| q.contains(s));
             let opened = seen
