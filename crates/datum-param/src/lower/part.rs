@@ -1048,14 +1048,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
     }
 
     fn sketch(&mut self, id: ShapeId, suffix: &str, plane: SketchPlane, c: Curve) -> FeatureId {
-        self.feat(
-            id,
-            suffix,
-            FeatureKind::Sketch(Sketch {
-                plane,
-                curves: vec![c],
-            }),
-        )
+        self.feat(id, suffix, FeatureKind::Sketch(Sketch::new(plane, vec![c])))
     }
 
     fn primitive(&mut self, id: ShapeId, shape: Primitive) -> BodyId {

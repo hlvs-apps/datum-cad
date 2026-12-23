@@ -1,0 +1,14 @@
+// Fusion acceptance (datum-param): areas nested like an `@` raised on a plate.
+fn main() {
+    process fdm;
+    emit label_at();
+}
+
+fn label_at(w: Length = 40mm, d: Length = 20mm, t: Length = 3mm, depth: Length = 0.6mm, ring: Length = 14mm) -> Solid {
+    let outer = cut(cylinder(ring, depth, datum_z()), cylinder(ring - 2mm, depth, datum_z()));
+    let ends = fuse(move(cylinder(7mm, depth, datum_z()), -1mm, 0mm, 0mm), move(cylinder(7mm, depth, datum_z()), 1mm, 0mm, 0mm));
+    let slot = cut(fuse(move(box(2mm, 7mm, depth), -1mm, -3.5mm, 0mm), ends), cylinder(5mm, depth, datum_z()));
+    let dot = move(cylinder(1.5mm, depth, datum_z()), 20mm, 10mm, t);
+    let plate = fuse(box(w, d, t), move(outer, w / 2, d / 2, t));
+    return fuse(fuse(plate, move(slot, 20mm, 10mm, t)), dot);
+}

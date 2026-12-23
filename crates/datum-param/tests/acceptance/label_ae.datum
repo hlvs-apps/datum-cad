@@ -1,0 +1,13 @@
+// Fusion acceptance (datum-param): `Ä` raised on a plate, three areas and one hole.
+fn main() {
+    process fdm;
+    emit label_ae();
+}
+
+fn label_ae(w: Length = 40mm, d: Length = 20mm, t: Length = 3mm, depth: Length = 0.6mm) -> Solid {
+    let letter = extrude(polygon_profile([(18mm, 5mm), (18.75mm, 7mm), (21.25mm, 7mm), (22mm, 5mm), (23mm, 5mm), (20.5mm, 12mm), (19.5mm, 12mm), (17mm, 5mm)]), depth, datum_z());
+    let hole = extrude(polygon_profile([(19.125mm, 8mm), (20mm, 10.5mm), (20.875mm, 8mm)]), depth, datum_z());
+    let left = move(cylinder(1mm, depth, datum_z()), 18.75mm, 13.25mm, t);
+    let right = move(cylinder(1mm, depth, datum_z()), 21.25mm, 13.25mm, t);
+    return fuse(fuse(fuse(box(w, d, t), move(cut(letter, hole), 0mm, 0mm, t)), left), right);
+}

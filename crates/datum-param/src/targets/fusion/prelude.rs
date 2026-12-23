@@ -551,6 +551,33 @@ function profileOf(f: Frame, loops: number): Profile {
   if (!best) throw new Error('sketch ' + f.sk.name + ': no profile with ' + loops + ' loop(s)');
   return best;
 }
+// The filled AREAS of a sketch of several, for one extrude; `loops`: how many loops (boundary
+// and holes) each has. Every loop is the outer one of the region inside it and an inner one of
+// the region round it: the curves two regions share tell which lies in which, and the filled
+// ones are an even number of loops deep. Fusion's order of the profiles is not read.
+function areasOf(f: Frame, loops: number[]): any {
+  const ps = f.sk.profiles, n = ps.count, inside: any = Object.create(null), holes: string[][] = [], round: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const ls = ps.item(i).profileLoops;
+    holes.push([]);
+    round.push(-1);
+    for (let k = 0; k < ls.count; k++) {
+      const cs = ls.item(k).profileCurves;
+      if (!ls.item(k).isOuter) holes[i].push(cs.item(0).sketchEntity.entityToken);
+      else for (let j = 0; j < cs.count; j++) inside[cs.item(j).sketchEntity.entityToken] = i;
+    }
+  }
+  holes.forEach((hs, i) => { for (const h of hs) if (has(inside, h)) round[inside[h]] = i; });
+  const out = adsk.core.ObjectCollection.create(), found: number[] = [];
+  for (let i = 0; i < n; i++) {
+    let deep = 0;
+    for (let k = round[i]; k >= 0 && deep <= n; k = round[k]) deep++;
+    if (deep % 2 === 0) { out.add(ps.item(i)); found.push(ps.item(i).profileLoops.count); }
+  }
+  const row = (a: number[]) => a.slice().sort((x, y) => x - y).join(', ');
+  if (row(found) !== row(loops)) throw new Error('sketch ' + f.sk.name + ': areas of ' + row(found) + ' loop(s) instead of ' + row(loops));
+  return out;
+}
 
 // ---- features -------------------------------------------------------------------------
 // A body operation by its code: 0 new body, 1 join, 2 cut, 3 intersect.

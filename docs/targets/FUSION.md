@@ -48,6 +48,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `sweep(…, helix_path)` | the profile on XZ (the helix's axial section) swept along the helix as fixed NURBS curves (one per half turn, degree-9 Bézier pieces of the exact helix) with a GUIDE RAIL (a helix through the profile's box centre), `PerpendicularOrientationType` | **works for a printed thread's groove** (a 10-turn M6 groove 113.40553877 mm³ vs Pappus 113.40553869, area to 1e-11); every other helix sweep **freezes**: a large, steep section comes out WRONG (the funnel ramp, 11.6 × 21 mm at 76 mm pitch: 9120 vs 13469 mm³; measured 2026-12-02). A rail through a profile vertex fails (`ASM_SWEEP_INTERNAL_ERROR`); `coilFeatures.createInput` makes circle / square / triangle sections only. The helix is fixed at export (its radius, pitch and turns do not follow) |
 | `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works**; polygon sections whose vertices lie at different fractions of their outlines **freeze** (Fusion lofts by arc length, datum vertex to vertex, §13.1) |
 | `ellipse_profile(w,h)` | pinned center, axis-aligned major-axis construction line, two driving radius dimensions; equal diameters give a circle | live revolve and parameter update verified on Fusion 2707.1.7; extrude, revolve, arc sweep and ordinary loft verified by kernel replay |
+| a sketch of several filled areas (letters) | one extrude of all of them, found by `areasOf` (§4.3) | **works**, exact |
 | `rect/circle/polygon_profile` | sketch lines/circles pinned by dimensions | **works** (pinning recipe §4.2 — with the perturbation caveat) |
 | `regular_profile(n, af)` | `addScribedPolygon` + construction circle Ø `af` | **works**, `n` fixed at export (not a parameter) |
 | `rounded_rect_profile` / `fillet_profile` | sketch `addFillet` + radial dimension | **works** |
@@ -289,6 +290,39 @@ are found, and stamped on their next update).
   baked in at export (changing the count needs a re-export).
 - `sketch.isFullyConstrained` is readable — assert it in debug output.
 - Profiles: `sketch.profiles.item(i)`; `profile.areaProperties()` for checks.
+
+### 4.3 Several filled areas in one sketch
+
+Fusion makes a profile of the inside of EVERY closed loop, what lies in it cut out: an `Ä` gives
+four (the letter, its two dots, and the inside of the letter's hole), and lists them in an order
+of its own. For one area the writer takes the largest profile with its number of loops
+(`profileOf`); for a sketch of several (MODEL.md §2) that would drop letters or fill holes, so
+`areasOf(s, [loops of each area])` reads which profile lies in which: a loop is the OUTER one of
+the profile inside it (`ProfileLoop.isOuter`) and an inner one of the profile round it, and both
+name the same sketch curve (`ProfileCurve.sketchEntity`, compared by `entityToken`). The filled
+profiles are an even number of loops deep. Their loops must be the ones the model has, else the
+script stops. All of them go into one `ObjectCollection` for `extrudeFeatures.createInput`: a new
+body per area, or one join / cut.
+
+The loops per area are part of the document's structure (§14.1): a hole that goes to another area
+is a rebuild, a letter that only moves an update. The parameters script is not written for values
+at which areas touch.
+
+**Measured** (cloud `Latest`, 2026-12-23): `II`, `8`, `Ä` and an `@`-like nesting equal datum's
+build before and after a change of parameters (MODEL.md §6). What a long text costs, in one sketch:
+
+| 256 letters, half of them `I` (2 lines, 2 arcs), half `O` (2 circles) | ms |
+| --- | --- |
+| drawn exactly where they are, solver held, nothing pinned | 1173 |
+| `areasOf`: 256 of 384 profiles | 353 |
+| one cut 0.6 mm deep; volume exact to 1e-10 mm³ | 1953 |
+
+The same `I` with every point pinned by dimensions, as `chain` draws an outline (12 dimensions each):
+55 letters in 90 s. A `chain` whose numbers no parameter moves is pinned all the same; only `polyAt`
+draws a fixed polygon without dimensions.
+
+`cargo test -p datum-param --test fusion_areas -- --ignored` (needs node) runs `areasOf` against
+2000 random nestings, listed in random order.
 
 ## 5. References by geometric key
 

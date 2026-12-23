@@ -1,5 +1,6 @@
 //! Manufacturing contours in the plate's XY cutting frame. Each closed loop
 //! starts at its first vertex. A bulge is tan(signed included angle / 4).
+use crate::areas::{holes_fit, is_simple};
 use crate::geom::{GeometryError, GeometryResult};
 use cavalier_contours::core::math::{angle, delta_angle, Vector2};
 use cavalier_contours::polyline::{
@@ -48,25 +49,16 @@ impl CutProfile {
         }
         // Spatial checks on the actual vectors catch a curved hole crossing an
         // adjacent boundary after conversion to chords.
-        if loops
-            .iter()
-            .any(|p| p.area() == 0.0 || p.scan_for_self_intersect())
-        {
+        if !loops.iter().all(is_simple) {
             return Err(GeometryError::new(
                 "laser boundary is degenerate or self-intersecting",
             ));
         }
         let (outline, holes) = loops.split_last().ok_or_else(invalid)?;
-        for (i, hole) in holes.iter().enumerate() {
-            if outline.contains(hole) != PlineContainsResult::Pline2InsidePline1
-                || holes[..i]
-                    .iter()
-                    .any(|h| h.contains(hole) != PlineContainsResult::Disjoint)
-            {
-                return Err(GeometryError::new(
-                    "laser plate has touching or overlapping cut boundaries",
-                ));
-            }
+        if !holes_fit(outline, holes) {
+            return Err(GeometryError::new(
+                "laser plate has touching or overlapping cut boundaries",
+            ));
         }
         let outer = loops.len() - 1;
         if kerf_mm > 0.0 {

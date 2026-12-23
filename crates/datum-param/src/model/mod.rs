@@ -30,6 +30,7 @@
 
 mod build;
 mod eval;
+mod loops;
 mod prune;
 mod validate;
 
@@ -38,6 +39,7 @@ pub use eval::{
     axis_unit, frame_transform, joint_motion, turn_within, EvalIssue, EvaluatedFeature,
     EvaluatedModel, GuardStatus,
 };
+pub(crate) use loops::{area_issues, sketch_loops, Loop};
 pub use validate::{ModelError, MAX_OCCURRENCES};
 
 pub use datum_core::param::{CmpOp, Cond, ExprArena, ExprId, Func, Node};
@@ -524,13 +526,72 @@ impl Curve {
     }
 }
 
-/// A sketch: curves on a plane. A PROFILE sketch holds only closed curves — the first is
-/// the outer boundary, the others are holes in it; a PATH sketch holds exactly one open
-/// curve.
-#[derive(Clone, Debug, PartialEq)]
+/// A sketch: curves on a plane. A PROFILE sketch holds only closed curves, in one or more
+/// filled AREAS: each area is its outer boundary followed by the holes in it, and areas are
+/// clear of each other or lie in a hole of one another. A PATH sketch holds exactly one open
+/// curve. `Debug` (which an export's identity hashes) leaves [`Self::area_starts`] out while it
+/// is empty: a sketch of one area keeps the identity it had before the field.
+#[derive(Clone, PartialEq)]
 pub struct Sketch {
     pub plane: SketchPlane,
     pub curves: Vec<Curve>,
+    /// Where in [`Self::curves`] each area after the first starts, ascending (its outer
+    /// boundary). Empty: one area.
+    pub area_starts: Vec<usize>,
+}
+
+impl std::fmt::Debug for Sketch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Sketch {
+            plane,
+            curves,
+            area_starts,
+        } = self;
+        let mut d = f.debug_struct("Sketch");
+        d.field("plane", plane).field("curves", curves);
+        if !area_starts.is_empty() {
+            d.field("area_starts", area_starts);
+        }
+        d.finish()
+    }
+}
+
+impl Sketch {
+    /// A sketch of one area (its outer boundary, then its holes), or of one path.
+    pub fn new(plane: SketchPlane, curves: Vec<Curve>) -> Sketch {
+        Sketch {
+            plane,
+            curves,
+            area_starts: Vec::new(),
+        }
+    }
+
+    /// A profile sketch of several filled areas, each its outer boundary and its holes.
+    pub fn of_areas(plane: SketchPlane, areas: Vec<Vec<Curve>>) -> Sketch {
+        let mut out = Sketch::new(plane, Vec::new());
+        for (k, area) in areas.into_iter().enumerate() {
+            if k > 0 {
+                out.area_starts.push(out.curves.len());
+            }
+            out.curves.extend(area);
+        }
+        out
+    }
+
+    /// `per_curve` (one item per curve of the sketch) grouped by area.
+    pub(crate) fn by_area<'a, T>(&self, per_curve: &'a [T]) -> Vec<&'a [T]> {
+        let mut out = Vec::with_capacity(self.area_starts.len() + 1);
+        let mut rest = per_curve;
+        let mut at = 0;
+        for &start in &self.area_starts {
+            let (area, more) = rest.split_at(start.saturating_sub(at).min(rest.len()));
+            out.push(area);
+            rest = more;
+            at = start;
+        }
+        out.push(rest);
+        out
+    }
 }
 
 /// Where a body-making feature puts its result.
