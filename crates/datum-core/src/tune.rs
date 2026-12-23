@@ -26,12 +26,15 @@
 //! calls it. It says more only where that is not enough: which module's context
 //! (`lib::c.tb`), which of several calls of one function, by the `let` it is bound to or else
 //! by its number (`bracket@left.w`, `bracket@2.w`), and which call sets a context that others
-//! leave alone or set too (`lib::maschine.c.tb`).
+//! leave alone or set too (`lib::maschine.c.tb`). The defaults of two constructors that fill
+//! the same place stand under the constructors.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::walk::{exclusive, shared};
-use crate::ast::{Arg, Block, ContextDecl, Expr, FnDecl, FnParam, Item, Program, Stmt};
+use crate::ast::{
+    Arg, Block, ContextDecl, Expr, FnDecl, FnParam, Item, Program, Stmt, StructField, TypeExpr,
+};
 use crate::configure::{
     emit_source, field_doc, find_struct, is_constant, last_let, number_row, tunable_dim, ArgRow,
 };
@@ -104,6 +107,8 @@ pub fn apply(
 
 /// What every row comes to with `values` in place: a formula follows what it is made from. A row
 /// whose value cannot be told is left out.
+///
+/// A formula that several calls evaluate has the value it has in the first.
 ///
 /// Formulas are read off a run of `fn main` that stops as soon as it knows them. It recurses
 /// over the source like every evaluation: call it on a thread with the stack a compile gets.
@@ -296,14 +301,21 @@ struct Draft<'p> {
     at: Span,
     call: Call<'p>,
     param: &'p str,
+    /// Whether it is the default of that parameter, not what the call passes.
+    default: bool,
 }
 
-/// Where the parts of a struct belong: what the call itself passes, and what it leaves to
-/// the function's own defaults.
+/// Where the numbers of one call or one struct go.
 #[derive(Clone, Copy)]
-struct Owners<'p> {
+struct Place<'p, 'n> {
+    /// What the call itself passes.
     passed: Owner<'p>,
+    /// What it leaves to the function's own defaults.
     left: Owner<'p>,
+    /// What stands before each name (`c.` for the parts of a struct argument `c`).
+    prefix: &'n str,
+    /// The description of the struct they are parts of.
+    doc: Option<&'n str>,
 }
 
 struct Finder<'p> {
@@ -312,6 +324,9 @@ struct Finder<'p> {
     drafts: Vec<Draft<'p>>,
     /// The expressions that have their row.
     taken: BTreeSet<Span>,
+    /// The calls whose numbers have theirs. Looking into each once is enough, and is what ends
+    /// a constructor whose default needs itself.
+    seen: BTreeSet<Span>,
 }
 
 fn find(loaded: &LoadedModule) -> Vec<Found> {
@@ -329,15 +344,18 @@ fn find(loaded: &LoadedModule) -> Vec<Found> {
         functions,
         drafts: Vec::new(),
         taken: BTreeSet::new(),
+        seen: BTreeSet::new(),
     };
     let mut emitted = Vec::new();
     finder.emitted_calls(&main.body, &mut emitted);
     for call in &emitted {
-        let owners = Owners {
+        let place = Place {
             passed: Owner::Call(call.span),
             left: Owner::Function(&call.function.name.node),
+            prefix: "",
+            doc: None,
         };
-        finder.call(*call, owners, "", None, &mut Vec::new());
+        finder.call(*call, place);
     }
     let entered = finder.contexts(main);
     finder.named(&emitted, &entered)
@@ -384,38 +402,27 @@ impl<'p> Finder<'p> {
     }
 
     /// The numbers one call binds: what it passes, and the defaults it leaves alone.
-    fn call(
-        &mut self,
-        call: Call<'p>,
-        owners: Owners<'p>,
-        prefix: &str,
-        group: Option<&str>,
-        running: &mut Vec<&'p str>,
-    ) {
+    fn call(&mut self, call: Call<'p>, place: Place<'p, '_>) {
         let f = call.function;
-        let Some(passed) = passed(f, call.args) else {
+        let Some(passed) = passed(f, call.args).filter(|_| self.seen.insert(call.span)) else {
             return;
         };
-        // A constructor whose default calls itself is an error of the design, not ours.
-        if running.contains(&f.name.node.as_str()) {
-            return;
-        }
-        running.push(&f.name.node);
         let mut resolved = BTreeMap::new();
         for (p, given) in f.params.iter().zip(passed) {
             let Some(value) = given.or(p.default.as_ref()).filter(|_| !p.context) else {
                 continue;
             };
-            let owner = given.map_or(owners.left, |_| owners.passed);
-            let name = format!("{prefix}{}", p.name.node);
+            let owner = given.map_or(place.left, |_| place.passed);
+            let name = format!("{}{}", place.prefix, p.name.node);
             let Some(dim) = tunable_dim(&p.ty) else {
-                let scope = given.map_or(NOWHERE, |_| call.scope);
-                let doc = p.doc.as_deref().or(group);
-                let owners = Owners {
+                let parts = Place {
                     passed: owner,
-                    ..owners
+                    prefix: &format!("{name}."),
+                    doc: p.doc.as_deref().or(place.doc),
+                    ..place
                 };
-                self.fields(p, (value, scope), owners, &format!("{name}."), doc, running);
+                let scope = given.map_or(NOWHERE, |_| call.scope);
+                self.parts(&p.ty, (value, scope), call, parts);
                 continue;
             };
             // `let w = 20mm; emit f(w);`: the number is the `20mm`, for the first who reads it.
@@ -430,29 +437,54 @@ impl<'p> Finder<'p> {
             };
             resolved.extend(arg.default.map(|q| (p.name.node.clone(), q)));
             arg.description = arg.description.or_else(|| self.field_doc(f, p));
-            arg.group = group.map(str::to_string);
-            self.draft(owner, Some(name), arg, value, call, &p.name.node);
+            arg.group = place.doc.map(str::to_string);
+            let param = (p.name.node.as_str(), given.is_none());
+            self.draft(owner, Some(name), arg, value, call, param);
         }
-        running.pop();
     }
 
-    /// The numbers of a struct made by a constructor call: what [`crate::configure`] flattens
-    /// too, but a part of it that is no number is only left out.
-    fn fields(
+    /// The numbers of a struct value that `by` binds: the arguments of its constructor call,
+    /// which [`crate::configure`] flattens too, or the constants of a struct literal. A part
+    /// that is no number is left out.
+    fn parts(
         &mut self,
-        p: &'p FnParam,
+        ty: &TypeExpr,
         (value, scope): (&'p Expr, Scope<'p>),
-        owners: Owners<'p>,
-        prefix: &str,
-        group: Option<&str>,
-        running: &mut Vec<&'p str>,
+        by: Call<'p>,
+        place: Place<'p, '_>,
     ) {
-        if find_struct(&self.loaded.program, &p.ty).is_none() {
+        let Some(made) = find_struct(&self.loaded.program, ty) else {
             return;
-        }
+        };
         let (value, scope) = scope.source(value);
         if let Some(call) = self.called(value, scope) {
-            self.call(call, owners, prefix, group, running);
+            return self.call(call, place);
+        }
+        let Expr::StructLit { fields, .. } = value else {
+            return;
+        };
+        for init in fields.iter().filter(|init| is_constant(&init.value)) {
+            let same = |f: &&StructField| f.name.node == init.name.node;
+            let Some(field) = made.fields.iter().find(same) else {
+                continue;
+            };
+            let Some(dim) = tunable_dim(&field.ty) else {
+                continue;
+            };
+            let p = FnParam {
+                name: field.name.clone(),
+                ty: field.ty.clone(),
+                default: None,
+                context: false,
+                doc: field.doc.clone(),
+                span: field.span,
+            };
+            let name = format!("{}{}", place.prefix, init.name.node);
+            let value = Some(&init.value);
+            let mut arg = number_row(name.clone(), &p, dim, value, &mut BTreeMap::new());
+            arg.group = place.doc.map(str::to_string);
+            let param = (init.name.node.as_str(), false);
+            self.draft(place.passed, Some(name), arg, &init.value, by, param);
         }
     }
 
@@ -467,7 +499,7 @@ impl<'p> Finder<'p> {
         mut arg: ArgRow,
         value: &Expr,
         call: Call<'p>,
-        param: &'p str,
+        (param, default): (&'p str, bool),
     ) {
         // A constant of another dimension is the error the checks report.
         let fits = arg.default.is_none_or(|q| {
@@ -491,6 +523,7 @@ impl<'p> Finder<'p> {
             at,
             call,
             param,
+            default,
         });
     }
 
@@ -502,15 +535,12 @@ impl<'p> Finder<'p> {
                 continue;
             };
             let here = |e: &&Entered<'p>| std::ptr::eq(e.context, context);
-            let mut sources: Vec<Entered<'p>> = Vec::new();
-            for e in entered.iter().filter(here) {
-                let known = |s: &Entered<'p>| s.value.0.span() == e.value.0.span();
-                if !sources.iter().any(known) {
-                    sources.push(*e);
-                }
-            }
+            let mut known = BTreeSet::new();
+            let sources: Vec<&Entered<'p>> = (entered.iter().filter(here))
+                .filter(|e| known.insert(e.value.0.span()))
+                .collect();
             let declared = Owner::Context(&context.module, &context.name.node);
-            for e in &sources {
+            for e in sources.iter().copied() {
                 let passed = match sources.len() {
                     2.. if e.set => Owner::SetBy(e.by.span, &context.name.node),
                     _ => declared,
@@ -530,15 +560,16 @@ impl<'p> Finder<'p> {
         let (value, _) = e.value;
         if let Some(dim) = tunable_dim(&p.ty) {
             let arg = number_row(name.clone(), p, dim, Some(value), &mut BTreeMap::new());
-            self.draft(passed, None, arg, value, e.by, name);
+            self.draft(passed, None, arg, value, e.by, (name, false));
             return;
         }
-        let owners = Owners {
+        let place = Place {
             passed,
             left: declared,
+            prefix: "",
+            doc: e.context.doc.as_deref(),
         };
-        let doc = e.context.doc.as_deref();
-        self.fields(p, e.value, owners, "", doc, &mut Vec::new());
+        self.parts(&p.ty, e.value, e.by, place);
     }
 
     /// Where the design enters a module with a context, in the order the calls are reached
@@ -555,12 +586,13 @@ impl<'p> Finder<'p> {
             return out;
         }
         let mut reached = vec![main];
+        let mut known = BTreeSet::from(["main"]);
         let mut next = 0;
         while let Some(caller) = reached.get(next).copied() {
             next += 1;
             for call in self.calls_of(caller) {
                 let mut reach = |f: &'p FnDecl| {
-                    if !reached.iter().any(|known| std::ptr::eq(*known, f)) {
+                    if known.insert(f.name.node.as_str()) {
                         reached.push(f);
                     }
                 };
@@ -676,33 +708,52 @@ impl<'p> Finder<'p> {
         };
         let headings: BTreeMap<Owner<'p>, String> =
             owners.iter().map(|o| (*o, heading(*o))).collect();
-        let mut order: Vec<&str> = Vec::new();
+        let key = |heading: &str, below: &Option<String>| match below {
+            Some(name) => format!("{heading}.{name}"),
+            None => heading.to_string(),
+        };
+        let mut rows_of: BTreeMap<String, usize> = BTreeMap::new();
         for d in &self.drafts {
-            let heading = headings[&d.owner].as_str();
-            if !order.contains(&heading) {
-                order.push(heading);
-            }
+            *rows_of
+                .entry(key(&headings[&d.owner], &d.below))
+                .or_default() += 1;
         }
-        let mut found = Vec::new();
-        for heading in order {
-            for d in self.drafts.iter().filter(|d| headings[&d.owner] == heading) {
-                let key = match &d.below {
-                    Some(name) => format!("{heading}.{name}"),
-                    None => heading.to_string(),
-                };
-                found.push(Found {
-                    row: TuneRow {
-                        key,
-                        group: heading.to_string(),
-                        arg: d.arg.clone(),
-                        at: d.at,
+        // Below its heading: the rows, in the order they were found.
+        let mut groups: Vec<(String, Vec<Found>)> = Vec::new();
+        let mut keys = BTreeSet::new();
+        for d in &self.drafts {
+            let (mut group, mut below) = (headings[&d.owner].clone(), d.below.clone());
+            if d.default && rows_of[&key(&group, &below)] > 1 {
+                // Two constructors make the same struct: each has its own defaults.
+                group = self.spelled(&d.call.function.name.node);
+                below = Some(d.param.to_string());
+            }
+            let plain = key(&group, &below);
+            let more = (2..).map(|n| format!("{plain}#{n}"));
+            let free = std::iter::once(plain.clone())
+                .chain(more)
+                .find(|key| !keys.contains(key));
+            let key = free.unwrap_or(plain);
+            keys.insert(key.clone());
+            let row = Found {
+                row: TuneRow {
+                    key,
+                    group: group.clone(),
+                    arg: ArgRow {
+                        name: below.unwrap_or_else(|| d.arg.name.clone()),
+                        ..d.arg.clone()
                     },
-                    bound_by: d.call.key(),
-                    param: d.param.to_string(),
-                });
+                    at: d.at,
+                },
+                bound_by: d.call.key(),
+                param: d.param.to_string(),
+            };
+            match groups.iter_mut().find(|(known, _)| *known == group) {
+                Some((_, rows)) => rows.push(row),
+                None => groups.push((group, vec![row])),
             }
         }
-        found
+        groups.into_iter().flat_map(|(_, rows)| rows).collect()
     }
 
     /// A function as the entry file calls it, `lib::maschine`.
@@ -809,11 +860,16 @@ fn call_names(calls: &[Call], spelled: impl Fn(&str) -> String) -> BTreeMap<Span
     names
 }
 
+fn before_comment(line: &str) -> std::str::Bytes<'_> {
+    line.split("//").next().unwrap_or_default().bytes()
+}
+
 /// The whole expression at `at`: the parser gives `(a + b) * 2` the span from `a` on, so the
 /// parentheses it lacks are taken in from beside it.
 fn whole(source: &str, at: Span) -> Span {
     let (mut open, mut unopened) = (0usize, 0usize);
-    for c in source.get(at.start..at.end).unwrap_or_default().bytes() {
+    let text = source.get(at.start..at.end).unwrap_or_default();
+    for c in text.lines().flat_map(before_comment) {
         match c {
             b'(' => open += 1,
             b')' if open > 0 => open -= 1,
@@ -1033,6 +1089,455 @@ fn main() {
         assert!(
             all.iter().all(|key| covered.contains(key.as_str())),
             "{all:?}"
+        );
+    }
+
+    /// The rows of a design of one file, as [`listed`].
+    fn rows_of(source: &str) -> Vec<String> {
+        let tree = TempTree::new();
+        listed(&load(&tree.write("part.datum", source)))
+    }
+
+    // Value: protects=two calls of one function are two numbers and their shared default one;
+    // fails_when=one value reaches both calls, or a default gets a row for every call.
+    #[test]
+    fn every_call_has_its_own_arguments_and_all_share_a_default() {
+        let bracket =
+            "fn bracket(w: Length, h: Length = 3mm) -> Solid { return box(w, 9mm, h); }\n";
+        let main = "fn main() { process fdm; let left = bracket(10mm); let right = bracket(20mm, h: 4mm); \
+                    emit left; emit right; emit bracket(30mm); }\n";
+        let two = format!("{bracket}{main}");
+        assert_eq!(
+            rows_of(&two),
+            [
+                "bracket@left.w = 10mm",
+                "bracket.h = 3mm",
+                "bracket@right.w = 20mm",
+                "bracket@right.h = 4mm",
+                "bracket@3.w = 30mm",
+            ]
+        );
+        let tree = TempTree::new();
+        let entry = tree.write("part.datum", &two);
+        let mut loaded = load(&entry);
+        let model = discover(&loaded);
+        let values = BTreeMap::from([
+            ("bracket@right.w".to_string(), Quantity::mm(25.0)),
+            ("bracket.h".to_string(), Quantity::mm(5.0)),
+        ]);
+        apply(&mut loaded, &model, &values).expect("applied");
+        let design = compile(loaded, &entry).design.expect("a design");
+        let boxes: Vec<String> = (design.shapes.iter())
+            .map(|s| format!("{:?}", s.kind))
+            .collect();
+        let edited = two.replace("20mm", "25mm").replace("= 3mm", "= 5mm");
+        tree.write("part.datum", &edited);
+        let edited = compile(load(&entry), &entry).design.expect("a design");
+        let there: Vec<String> = (edited.shapes.iter())
+            .map(|s| format!("{:?}", s.kind))
+            .collect();
+        assert_eq!(boxes, there);
+    }
+
+    // Value: protects=the number of `let w = 20mm; emit f(w);` is the 20mm, which everything
+    // that reads `w` follows; fails_when=a shadowed or a comprehension's name is taken for it.
+    #[test]
+    fn an_argument_leads_to_the_let_it_is_written_in() {
+        let part = "fn part(w: Length, d: Length, h: Length) -> Solid { return box(w, d, h); }\n";
+        let main = "fn main() { process fdm; let w = 1mm; let w = 20mm; let h = w / 2; \
+                    let p = part(w, w, h); let w = 3mm; emit p; }\n";
+        assert_eq!(
+            rows_of(&format!("{part}{main}")),
+            ["part.w = 20mm", "part.d = w", "part.h = h"]
+        );
+    }
+
+    // Value: protects=the expression a row points at is whole, so that replacing its text
+    // leaves a source that parses; fails_when=parentheses the parser drops, or those in a
+    // comment, shift its ends.
+    #[test]
+    fn a_row_points_at_the_whole_expression() {
+        let part = "fn part(a: Length, b: Length = ((a + 1mm) * 2), c: Length = (a // (one\n + b) * 2) -> Solid {\n\
+                    return box(a, b, c); }\n";
+        let main = "fn main() { process fdm; emit part(2 * (1mm + 3mm)); }\n";
+        assert_eq!(
+            rows_of(&format!("{part}{main}")),
+            [
+                "part.a = 2 * (1mm + 3mm)",
+                "part.b = (a + 1mm) * 2",
+                "part.c = (a // (one\n + b) * 2",
+            ]
+        );
+    }
+
+    /// Two modules with a context `c`, and one that only passes through.
+    fn plates(main: &str) -> (TempTree, LoadedModule) {
+        let tree = TempTree::new();
+        let plate = "pub struct Cfg { t: Length, w: Length }\n\
+            pub fn cfg(t: Length = 3mm, w: Length = 16mm) -> Cfg { return Cfg { t: t, w: w }; }\n\
+            context c: Cfg = cfg();\n\
+            pub fn plate(l: Length) -> Solid { return box(l, c.w, c.t); }\n";
+        tree.write("a/util/util.datum", plate);
+        tree.write("b/util/util.datum", plate);
+        tree.write(
+            "b/cover.datum",
+            "import \"util\";\npub fn cover() -> Solid { return util::plate(7mm); }\n",
+        );
+        tree.write("main.datum", main);
+        let loaded = load(&tree.path("main.datum"));
+        (tree, loaded)
+    }
+
+    // Value: protects=a context somebody sets is changed where it is set, and only there;
+    // fails_when=the row points at the default while the call has its own value.
+    #[test]
+    fn a_context_set_at_a_call_is_changed_there() {
+        let rows = |body: &str| {
+            let main = format!("import \"a/util\";\nfn main() {{ process fdm; {body} }}\n");
+            listed(&plates(&main).1)
+        };
+        assert_eq!(
+            rows("emit util::plate(5mm, c: util::cfg(t: 4mm));"),
+            ["util::plate.l = 5mm", "c.t = 4mm", "c.w = 16mm"]
+        );
+        // Bound first, and read by two calls: still one number.
+        assert_eq!(
+            rows(
+                "let mine = util::cfg(t: 4mm); let x = util::plate(5mm, c: mine); \
+                 let y = util::plate(6mm, c: mine); emit x; emit y;"
+            ),
+            [
+                "util::plate@x.l = 5mm",
+                "util::plate@y.l = 6mm",
+                "c.t = 4mm",
+                "c.w = 16mm"
+            ]
+        );
+        // One call sets it, the other leaves it alone.
+        assert_eq!(
+            rows(
+                "let x = util::plate(5mm, c: util::cfg(t: 4mm)); let y = util::plate(6mm); \
+                 emit x; emit y;"
+            ),
+            [
+                "util::plate@x.l = 5mm",
+                "util::plate@y.l = 6mm",
+                "util::plate@x.c.t = 4mm",
+                "c.w = 16mm",
+                "c.t = 3mm",
+            ]
+        );
+        // The comprehension's `t`, not the one before it.
+        assert_eq!(
+            rows(
+                "let t = 9mm; let all = [util::plate(5mm, c: util::cfg(t: t)) for t in [2mm, 4mm]]; \
+                 emit all[0];"
+            ),
+            ["c.t = t", "c.w = 16mm"]
+        );
+    }
+
+    // Value: protects=contexts of one name in several modules, also modules of one name, are
+    // told apart by keys that stay readable; fails_when=two rows share a key.
+    #[test]
+    fn contexts_of_one_name_are_told_apart() {
+        let main = "import \"a/util\";\nimport \"b/cover.datum\";\n\
+                    fn main() { process fdm; emit util::plate(5mm); emit cover::cover(); }\n";
+        assert_eq!(
+            listed(&plates(main).1),
+            [
+                "a/util::plate.l = 5mm",
+                "a/util::c.t = 3mm",
+                "a/util::c.w = 16mm",
+                "b/util::c.t = 3mm",
+                "b/util::c.w = 16mm",
+            ]
+        );
+        // The one of the entry module has no other name.
+        let own = "import \"a/util\";\ncontext c: Length = 2mm;\n\
+                   fn bar() -> Solid { return box(c, c, 5mm); }\n\
+                   fn main() { process fdm; emit bar(); emit util::plate(5mm); }\n";
+        assert_eq!(
+            listed(&plates(own).1),
+            [
+                "util::plate.l = 5mm",
+                "c = 2mm",
+                "util::c.t = 3mm",
+                "util::c.w = 16mm",
+            ]
+        );
+    }
+
+    // Value: protects=two constructors of one struct keep their own defaults, under the name of
+    // the constructor; fails_when=both get the key of the parameter they fill, and a value goes
+    // to the first of them.
+    #[test]
+    fn the_defaults_of_two_constructors_are_told_apart() {
+        let lib = "struct P { d: Length, w: Length }\n\
+            fn small(d: Length = 1mm, w: Length = 2mm) -> P { return P { d: d, w: w }; }\n\
+            fn large(d: Length = 8mm) -> P { return P { d: d, w: 9mm }; }\n\
+            fn part(p: P) -> Solid { return box(p.d, p.w, 3mm); }\n";
+        let main = |body: &str| format!("{lib}fn main() {{ process fdm; {body} }}\n");
+        assert_eq!(
+            rows_of(&main(
+                "let a = part(small(w: 5mm)); let b = part(large()); emit a; emit b;"
+            )),
+            ["small.d = 1mm", "part@a.p.w = 5mm", "large.d = 8mm"]
+        );
+        // With one call there is nothing to tell apart.
+        assert_eq!(
+            rows_of(&main("emit part(small(w: 5mm));")),
+            ["part.p.d = 1mm", "part.p.w = 5mm"]
+        );
+        let context =
+            "context c: P = small();\nfn made() -> Solid { return box(c.d, c.w, 3mm); }\n";
+        let set = main("let a = made(); let b = made(c: large()); emit a; emit b;");
+        assert_eq!(
+            rows_of(&format!("{context}{set}")),
+            ["small.d = 1mm", "c.w = 2mm", "large.d = 8mm"]
+        );
+    }
+
+    // Value: protects=whatever is no number of a named dimension is left out and takes nothing
+    // else with it; fails_when=one odd parameter hides the rest, or discovery panics.
+    #[test]
+    fn what_is_no_number_is_left_out() {
+        let odd = "struct Cfg { a: Length, b: Area, n: [Length], other: Length }\n\
+            fn two() -> Length { return 2mm; }\n\
+            context k: Cfg = Cfg { a: 1mm, b: 2mm * 2mm, n: [1mm], other: two() };\n\
+            struct Hole { d: Length, at: [Length] }\n\
+            fn hole(d: Length = 2mm, at: [Length] = [1mm, 2mm], e: Length = d) -> Hole { return Hole { d: d + e, at: at }; }\n\
+            fn part(body: Solid, sizes: [Length], h: Hole = hole(d: 1.5mm), z: Length = 4mm) -> Solid {\n\
+                return cut(body, box(sizes[0], h.d, z + k.a)); }\n\
+            fn main() { process fdm; emit part(box(9mm, 9mm, 9mm), [1mm, 2mm]); }\n";
+        assert_eq!(
+            rows_of(odd),
+            [
+                "part.h.d = 1.5mm",
+                "part.h.e = d",
+                "part.z = 4mm",
+                "k.a = 1mm",
+                "k.b = 2mm * 2mm",
+            ]
+        );
+        for nothing in [
+            "fn main() { process fdm; emit box(1mm, 2mm, 3mm); }\n",
+            "fn part() -> Solid { return box(1mm, 1mm, 1mm); }\nfn main() { process fdm; emit part(); }\n",
+            "fn main() { process fdm; }\n",
+            "fn part(w: Length = 1mm) -> Solid { return box(w, w, w); }\n",
+        ] {
+            assert!(rows_of(nothing).is_empty(), "{nothing}");
+        }
+    }
+
+    // Value: protects=a source that does not compile has the rows it can have and never a
+    // panic; fails_when=discovery trusts what only the checks establish.
+    #[test]
+    fn a_broken_source_is_read_as_far_as_it_goes() {
+        let read = |source: &str| {
+            let tree = TempTree::new();
+            let loaded = crate::module::load(&tree.write("part.datum", source));
+            let model = discover(&loaded);
+            let _ = resolve(&loaded, &model, &BTreeMap::new());
+            model.rows.len()
+        };
+        let part = "fn part(w: Length, h: Length = 2mm) -> Solid { return box(w, w, h); }\n";
+        let with = |main: &str| read(&format!("{part}fn main() {{ process fdm; {main} }}\n"));
+        assert_eq!(with("emit part(1mm);"), 2);
+        assert_eq!(with("emit part(1kN);"), 1);
+        assert_eq!(with("emit part(1mm, 2mm, 3mm);"), 0);
+        assert_eq!(with("emit part(1mm, x: 2mm);"), 0);
+        assert_eq!(with("emit part(..[1mm]);"), 0);
+        assert_eq!(with("emit part();"), 1);
+        assert_eq!(with("emit nobody(1mm);"), 0);
+        assert_eq!(with("let x = x; emit x;"), 0);
+        assert_eq!(
+            read("import \"gone\";\nfn main() { emit gone::x(1mm); }\n"),
+            0
+        );
+        assert_eq!(read("fn main( {"), 0);
+        // Constructors that would be looked into 2^40 times if every way to one counted.
+        let deep: String = (0..40)
+            .map(|i| {
+                format!(
+                    "fn s{i}(x: C = s{0}(), y: C = s{0}()) -> C {{ return x; }}\n",
+                    i + 1
+                )
+            })
+            .collect();
+        assert_eq!(
+            read(&format!(
+                "struct C {{ a: Length }}\n{deep}fn s40(a: Length = 1mm) -> C {{ return C {{ a: a }}; }}\n\
+                 context k: C = s0();\nfn part() -> Solid {{ return box(k.a, k.a, k.a); }}\n\
+                 fn main() {{ process fdm; emit part(); }}\n"
+            )),
+            1
+        );
+        // A constructor that needs itself.
+        assert_eq!(
+            read(
+                "struct C { a: Length }\nfn cfg(a: Length = 1mm, c: C = cfg()) -> C { return C { a: a }; }\n\
+                 context k: C = cfg();\nfn part() -> Solid { return box(k.a, k.a, k.a); }\n\
+                 fn main() { process fdm; emit part(); }\n"
+            ),
+            1
+        );
+    }
+
+    // Value: protects=a value the user typed stays with its number while others work on the
+    // source; fails_when=a key depends on a line, an order or an unrelated import.
+    #[test]
+    fn a_key_survives_an_edit_elsewhere() {
+        let (tree, before) = machine();
+        let known = listed(&before);
+        tree.write(
+            "extra/extra.datum",
+            "pub fn block(w: Length) -> Solid { return box(w, w, w); }\n",
+        );
+        let parts = PARTS.replace(
+            "pub fn row(",
+            "fn unused(n: Count = 5) -> Count { return n; }\npub fn row(",
+        );
+        tree.write("lib/parts.datum", &format!("// A comment.\n{parts}"));
+        let main = MAIN
+            .replace("import", "import \"../extra\";\nimport")
+            .replace(
+                "    emit made",
+                "    emit extra::block(8mm);\n    emit made",
+            );
+        tree.write("main/main.datum", &main);
+        let after = listed(&load(&tree.path("main")));
+        assert_eq!(after.len(), known.len() + 1);
+        assert!(known.iter().all(|row| after.contains(row)), "{after:#?}");
+    }
+
+    // Value: protects=the values the panel shows are the evaluator's, with every pin in place;
+    // fails_when=a formula is worked out from the source's numbers instead of the pinned ones.
+    #[test]
+    fn formulas_follow_the_values_tried() {
+        let (_tree, loaded) = machine();
+        let model = discover(&loaded);
+        let mm = |values: &BTreeMap<String, Quantity>, key: &str| values.get(key).map(|q| q.value);
+        let plain = resolve(&loaded, &model, &BTreeMap::new());
+        assert_eq!(plain.len(), model.rows.len(), "every row has a value");
+        assert_eq!(mm(&plain, "lib::made.off"), Some(9.0));
+        assert_eq!(mm(&plain, "lib::made.h"), Some(58.0));
+        let pins = BTreeMap::from([
+            ("c.wall".to_string(), Quantity::mm(4.0)),
+            ("lib::made.len".to_string(), Quantity::mm(10.0)),
+        ]);
+        let tried = resolve(&loaded, &model, &pins);
+        // wall 4 + half 2 = 6, off = 6 * 2, h = (10 + 12) * 2
+        assert_eq!(mm(&tried, "c.half"), Some(2.0));
+        assert_eq!(mm(&tried, "lib::made.deep"), Some(6.0));
+        assert_eq!(mm(&tried, "lib::made.off"), Some(12.0));
+        assert_eq!(mm(&tried, "lib::made.h"), Some(44.0));
+        assert_eq!(mm(&tried, "c.wall"), Some(4.0));
+        // A pinned formula is a value like any other, and what follows it follows.
+        let pins = BTreeMap::from([("lib::made.off".to_string(), Quantity::mm(1.0))]);
+        assert_eq!(
+            mm(&resolve(&loaded, &model, &pins), "lib::made.h"),
+            Some(42.0)
+        );
+    }
+
+    // Value: protects=the panel keeps its values when the body of the part fails, which is
+    // when the user needs them; fails_when=resolving runs further than it has to.
+    #[test]
+    fn values_are_known_before_the_body_runs() {
+        let tree = TempTree::new();
+        let entry = tree.write(
+            "part.datum",
+            "fn part(w: Length, h: Length = w * 2) -> Solid { return box(w, h, part_h(w)); }\n\
+             fn part_h(w: Length) -> Length { return w * (1 / 0); }\n\
+             fn never(w: Length = 1mm, h: Length = w * 2) -> Solid { return box(w, w, h); }\n\
+             fn main() { process fdm; emit part(3mm); emit never(); }\n",
+        );
+        let loaded = load(&entry);
+        let model = discover(&loaded);
+        let values = resolve(&loaded, &model, &BTreeMap::new());
+        let keys: Vec<&str> = values.keys().map(String::as_str).collect();
+        // `never.h` cannot be told: nothing gets there.
+        assert_eq!(keys, ["never.w", "part.h", "part.w"]);
+        assert_eq!(values["part.h"], Quantity::mm(6.0));
+    }
+
+    // Value: protects=a runaway value ends as in the source, and one no source can hold is
+    // refused; fails_when=a pin gets round the evaluator's limits.
+    #[test]
+    fn a_huge_count_ends_like_the_same_count_in_the_source() {
+        let source = "fn part(n: Count = 0000000003) -> Solid {\n\
+            let t = steps(n); return box(t, 1mm, 1mm); }\n\
+            fn steps(n: Count) -> Length { for i in 0..n { let x = i; } return 1mm; }\n\
+            fn main() { process fdm; emit part(); }\n";
+        let tree = TempTree::new();
+        let entry = tree.write("part.datum", source);
+        let mut loaded = load(&entry);
+        let model = discover(&loaded);
+        let huge = model.parse("part.n", "1000000000").expect("a count");
+        let values = BTreeMap::from([("part.n".to_string(), huge)]);
+        apply(&mut loaded, &model, &values).expect("applied");
+        let ours = compile(loaded, &entry).diagnostics;
+        tree.write("part.datum", &source.replace("0000000003", "1000000000"));
+        let there = compile(load(&entry), &entry).diagnostics;
+        assert_eq!(ours[0].code.as_deref(), Some("E0300"));
+        assert_eq!(ours, there);
+
+        assert!(model
+            .parse("part.n", "1e30")
+            .unwrap_err()
+            .contains("out of range"));
+        assert!(model
+            .parse("part.n", "3mm")
+            .unwrap_err()
+            .contains("`part.n` is a Count"));
+        assert!(model
+            .parse("part.m", "3")
+            .unwrap_err()
+            .contains("no parameter `part.m`"));
+    }
+
+    // Value: protects=a set of values goes in whole or not at all; fails_when=an unknown key
+    // leaves the others applied.
+    #[test]
+    fn an_unknown_key_changes_nothing() {
+        let (_tree, mut loaded) = machine();
+        let model = discover(&loaded);
+        let before = loaded.program.clone();
+        let values = BTreeMap::from([
+            ("c.wall".to_string(), Quantity::mm(4.0)),
+            ("c.gone".to_string(), Quantity::mm(4.0)),
+        ]);
+        let why = apply(&mut loaded, &model, &values).unwrap_err();
+        assert_eq!(why, "the design has no parameter `c.gone`");
+        assert_eq!(loaded.program, before);
+    }
+
+    // Value: protects=a context the function no longer reads is not run any more either, as in
+    // the edited source; fails_when=values go into the lowered program and leave its shape.
+    #[test]
+    fn a_read_that_is_replaced_is_gone() {
+        let source = "struct Cfg { t: Length }\n\
+            fn cfg(t: Length = 3mm) -> Cfg { require(t < 1mm); return Cfg { t: t }; }\n\
+            context c: Cfg = cfg();\n\
+            fn part(t: Length = c.t) -> Solid { return box(t, t, t); }\n\
+            fn main() { process fdm; emit part(); }\n";
+        let tree = TempTree::new();
+        let entry = tree.write("part.datum", source);
+        assert!(
+            !compile(load(&entry), &entry).accepted(),
+            "the default is forbidden"
+        );
+        let mut loaded = load(&entry);
+        let model = discover(&loaded);
+        let values = BTreeMap::from([("part.t".to_string(), Quantity::mm(5.0))]);
+        apply(&mut loaded, &model, &values).expect("applied");
+        assert!(loaded.contexts[0].readers.is_empty());
+        let ours = compile(loaded, &entry);
+        assert!(
+            ours.accepted() && ours.diagnostics.is_empty(),
+            "{:?}",
+            ours.diagnostics
         );
     }
 }

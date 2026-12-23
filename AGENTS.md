@@ -355,7 +355,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
   src/
     token.rs lexer.rs        logos lexer → tokens (+ every `//` comment, recorded)
     doc.rs                   `///` doc comments attached to fn parameters / struct fields / contexts: a parameter's DESCRIPTION (E0960)
-    ast.rs parser.rs         chumsky parser → AST
+    ast.rs parser.rs         chumsky parser → AST (ast/walk.rs: every expression below a node)
     units.rs types.rs        dimensions (f64 + exponent-vector Dimension, unit suffixes) and the type lattice
     typeck.rs                dimensioned type checker
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
@@ -366,6 +366,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     naming.rs                part names (`part.name = "…"`): plain-name rule, distinct-part checks, the project file `datum.toml` (convention; `[tree]` folder rules, E0950), the name registry (E0200–E0210, W0200–W0202)
     partlist.rs              the part list `datum names csv`: `[partlist]` columns of datum.toml (E0965), rows, CSV for Excel, registry dates (W0965, W0966)
     context.rs               module `context` parameters: lowered to leading fn parameters + passing at calls (E0122–E0128, N0002)
+    tune.rs                  the numbers of a whole design that can be tried out without a file: which expression sets each (`discover`), other values in the loaded program (`apply`), what every formula comes to (`resolve`)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
