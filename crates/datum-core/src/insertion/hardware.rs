@@ -727,9 +727,9 @@ impl LocatedGeom<'_> {
         legacy_pair(x, o) || legacy_pair(o, x)
     }
 
-    /// The tool room of `x` against `o`.
+    /// The tool room of `x` against `o`, when it is judged ([`Self::unjudged`]).
     pub(super) fn tool_spec(&self, x: usize, o: usize) -> Option<SweepSpec> {
-        let i = self.item(x)?;
+        let i = self.item(x).filter(|_| !self.unjudged(x, o))?;
         let [wide, own] = i.tool?;
         let near = self.item(o).is_some() || i.members.contains(&o);
         Some(self.in_place(if near { own } else { wide }, o))

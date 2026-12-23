@@ -8754,6 +8754,17 @@ impl LocatedGeom<'_> {
                 mv
             }
         };
+        // Every way of a bolt needs its tool in place: judged once, not again along each.
+        let no_tool = |o| {
+            self.tool_spec(m, o)
+                .is_some_and(|spec| self.swept(backend, &spec) == Status::Fail)
+        };
+        if (0..present.len())
+            .filter(|&o| o != m && present[o])
+            .any(no_tool)
+        {
+            return Status::Fail;
+        }
         // A simultaneous press over the hand-press limit blocks this withdrawal outright.
         let press = self.extra[m].press_status(present);
         if press == Status::Fail {
@@ -9416,7 +9427,19 @@ impl LocatedGeom<'_> {
                     .collect::<Vec<_>>()
             })
             .collect();
-        self.prefill_tasks(backend, memos, pending, mv, m, first);
+        self.prefill_tasks(backend, memos, pending, mv, m, first.clone());
+        // One bolt in the way decides a slot, and the others are often as many as the ways: ask
+        // the kernel about the likeliest before all of them are meshed along each way.
+        for (k, o) in first.into_iter().filter(|t| self.item(t.1).is_some()) {
+            if decided(k, memos) || memos[k].get(m, o).is_some() {
+                continue;
+            }
+            let st = self.pair_settled(backend, pending, mv, m, k, o);
+            if let (Status::Fail, Some(b)) = (st, pending.blocks.get_mut(o)) {
+                *b += 1;
+            }
+            memos[k].set(m, o, st);
+        }
         let rest: Vec<(usize, usize)> = ks
             .iter()
             .copied()

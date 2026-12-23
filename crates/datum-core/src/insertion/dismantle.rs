@@ -152,26 +152,32 @@ impl Judge {
         backend: &mut impl GeometryBackend,
         present: &[bool],
     ) -> Option<usize> {
-        let fitted: Vec<usize> = geom.hardware().filter(|&h| present[h]).collect();
-        if fitted.is_empty() {
-            return None;
-        }
+        let free: Vec<usize> = geom
+            .hardware()
+            .filter(|&h| present[h])
+            .filter(|&h| self.status(geom, backend, h, present) == Status::Pass)
+            .collect();
         for x in (1..present.len()).filter(|&x| present[x]) {
             let own = geom.fittings(x, present);
+            let others: Vec<usize> = free
+                .iter()
+                .copied()
+                .filter(|h| *h != x && !own.contains(h))
+                .collect();
+            if others.is_empty() {
+                continue;
+            }
             let mut bare = present.to_vec();
-            for &h in fitted.iter().filter(|&&h| h != x) {
+            for h in geom.hardware().filter(|&h| h != x) {
                 bare[h] = false;
             }
             for k in 0..geom.cands[x].len() {
                 if self.along(geom, backend, (x, k), &bare) != Status::Pass {
                     continue;
                 }
-                for &h in fitted.iter().filter(|&&h| h != x && !own.contains(&h)) {
-                    if !self.passes(geom, backend, (x, k), h)
-                        && self.status(geom, backend, h, present) == Status::Pass
-                    {
-                        return Some(h);
-                    }
+                let blocks = |h: &usize| !self.passes(geom, backend, (x, k), *h);
+                if let Some(h) = others.iter().copied().find(blocks) {
+                    return Some(h);
                 }
             }
         }
