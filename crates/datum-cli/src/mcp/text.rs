@@ -3,12 +3,13 @@
 
 use datum_view_proto::{
     read_from_file, BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, FreePlane, MeasureContext,
-    MeasureKind, MeasuredEnd, Measurement, NodeRole, PickContext, PickScope, PickedNode, Scene,
-    SectionPlane, SnapKind, SourceRef, Surface, ViewState,
+    MeasureKind, MeasuredEnd, Measurement, NodeRole, ParamChange, PickContext, PickScope,
+    PickedNode, Scene, SectionPlane, SnapKind, SourceRef, Surface, ViewState,
 };
 use serde_json::{json, Value};
 
 use super::names::{edge_id, face_id, node_id};
+use crate::serve::NotTaken;
 
 /// A number as people write it: at most four decimals, no trailing zeros, never `-0`.
 pub fn num(x: f64) -> String {
@@ -577,8 +578,113 @@ pub fn measured(d: &MeasureContext, now: Option<u64>) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Values from the parameter panel
+// ---------------------------------------------------------------------------
+
+/// So many values are named in one sentence.
+const NAMED: usize = 10;
+
+fn named(mut all: Vec<String>) -> String {
+    if all.len() > NAMED {
+        let more = all.split_off(NAMED).len();
+        all.push(format!("and {more} more"));
+    }
+    all.join("; ")
+}
+
+fn at(source: Option<&SourceRef>) -> String {
+    source.map_or(String::new(), |s| format!(", {}", place(s)))
+}
+
+/// What an answer about build `build` begins with when that has other values than the source.
+pub fn tried(build: u64, values: &[ParamChange]) -> Option<String> {
+    let one = |c: &ParamChange| {
+        let has = match (&c.from, &c.formula) {
+            (Some(from), None) => format!("{from} in the source"),
+            (Some(from), Some(f)) => format!("{from} in the source, from the formula `{f}`"),
+            (None, Some(f)) => format!("the formula `{f}` in the source"),
+            (None, None) => "nothing in the source sets it".to_string(),
+        };
+        format!("{} = {} ({has}{})", c.name, c.to, at(c.source.as_ref()))
+    };
+    (!values.is_empty()).then(|| {
+        format!(
+            "TRIED VALUES: build {build} was made with values the user is trying in the parameter \
+             panel, not with the source's: {}.",
+            named(values.iter().map(one).collect())
+        )
+    })
+}
+
+/// What `show` says about values the user had sent and the source does not have.
+pub fn not_taken(values: &[NotTaken]) -> Option<String> {
+    let one = |v: &NotTaken| {
+        let has = match &v.has {
+            _ if v.gone => "the source has no parameter of that name now".to_string(),
+            Some(has) => format!("the source has {has}"),
+            None => "nothing in the source sets it".to_string(),
+        };
+        format!("{} = {} ({has}{})", v.name, v.wanted, at(v.source.as_ref()))
+    };
+    (!values.is_empty()).then(|| {
+        format!(
+            "NOT IN THE SOURCE: the user sent you {}. The viewer now shows what the source has. Put \
+             their value there and call show again, or tell them why not.",
+            named(values.iter().map(one).collect())
+        )
+    })
+}
+
+/// The values a message asks for, each with the place to write it.
+pub fn wanted(values: &[ParamChange]) -> String {
+    let one = |(i, c): (usize, &ParamChange)| {
+        let mut line = format!("{}. {}: {}", i + 1, c.name, c.to);
+        if let Some(from) = &c.from {
+            line.push_str(&format!(" instead of {from}"));
+        }
+        let place = match &c.source {
+            Some(s) => format!("set at {}", place_and_excerpt(s)),
+            None => "the viewer does not know where it is set".to_string(),
+        };
+        let formula = match &c.formula {
+            Some(f) => format!(", which is a formula: the value takes the place of `{f}`"),
+            None => String::new(),
+        };
+        format!("{line}\n   {place}{formula}")
+    };
+    let all: Vec<String> = values.iter().enumerate().map(one).collect();
+    all.join("\n")
+}
+
+// ---------------------------------------------------------------------------
 // The same facts as data
 // ---------------------------------------------------------------------------
+
+pub fn values_json(values: &[ParamChange]) -> Value {
+    let one = |c: &ParamChange| {
+        json!({
+            "name": c.name,
+            "from": c.from,
+            "to": c.to,
+            "replaces_formula": c.formula,
+            "source": c.source.as_ref().map(source_json),
+        })
+    };
+    values.iter().map(one).collect()
+}
+
+pub fn not_taken_json(values: &[NotTaken]) -> Value {
+    let one = |v: &NotTaken| {
+        json!({
+            "name": v.name,
+            "wanted": v.wanted,
+            "has": v.has,
+            "gone": v.gone,
+            "source": v.source.as_ref().map(source_json),
+        })
+    };
+    values.iter().map(one).collect()
+}
 
 pub fn measured_json(d: &MeasureContext, now: Option<u64>) -> Value {
     json!({

@@ -1,5 +1,6 @@
 //! One display build: a child process, watched from its start to one [`Outcome`].
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,8 +21,10 @@ pub(super) struct Job {
     pub exe: PathBuf,
     pub design: PathBuf,
     pub deflection: Option<f64>,
-    /// With a parameter panel: the part alone.
+    /// The part alone, instead of all the design.
     pub part: Option<Part>,
+    /// The values the user tries, as typed.
+    pub pins: BTreeMap<String, String>,
     /// When it was asked for, and how long it may take from then on.
     pub begun: Instant,
     pub timeout: Duration,
@@ -38,12 +41,11 @@ impl Job {
     }
 }
 
-/// A part function with its pins.
+/// A part function.
 pub(super) struct Part {
     pub function: String,
     /// Where the panel saves; an earlier wrapper there is no part of the design.
     pub wrapper: PathBuf,
-    pub pins: Vec<(String, String)>,
 }
 
 /// A build that came to an end.
@@ -142,9 +144,9 @@ fn command(job: &Job) -> io::Result<Command> {
     if let Some(part) = &job.part {
         c.arg("--wrapper").arg(&part.wrapper);
         c.arg("--fn").arg(&part.function);
-        for (name, value) in &part.pins {
-            c.arg("--set").arg(format!("{name}={value}"));
-        }
+    }
+    for (name, value) in &job.pins {
+        c.arg("--set").arg(format!("{name}={value}"));
     }
     c.stdin(Stdio::null())
         .stdout(Stdio::null())

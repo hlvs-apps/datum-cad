@@ -1,8 +1,8 @@
 //! The message bar: what is said to the agent and what comes back.
 
 use datum_view_proto::{
-    AgentLink, MeasureContext, MessageRecord, MessageState, PickContext, PickScope, PickedNode,
-    ViewerMessage, MAX_MEASUREMENTS, MAX_MESSAGE_TEXT, MAX_PICKS,
+    AgentLink, MeasureContext, MessageRecord, MessageState, ParamChange, PickContext, PickScope,
+    PickedNode, ViewerMessage, MAX_MEASUREMENTS, MAX_MESSAGE_TEXT, MAX_PICKS,
 };
 use egui::{Key, RichText, Ui};
 
@@ -192,6 +192,15 @@ fn conversation(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<A
     ui.separator();
 }
 
+/// How a message stands that the server has not confirmed.
+pub fn outbox_state(online: bool) -> &'static str {
+    if online {
+        "sending"
+    } else {
+        "waiting for the connection"
+    }
+}
+
 /// What was said, not higher than `most`, with the end of it in sight.
 fn list(ui: &mut Ui, draft: &Draft, around: &Around, most: f32, out: &mut Vec<Action>) {
     egui::ScrollArea::vertical()
@@ -207,12 +216,7 @@ fn list(ui: &mut Ui, draft: &Draft, around: &Around, most: f32, out: &mut Vec<Ac
                 record(ui, m, around.link);
             }
             for m in around.outbox {
-                let state = if around.online {
-                    "sending"
-                } else {
-                    "waiting for the connection"
-                };
-                message(ui, m, state, false);
+                message(ui, m, outbox_state(around.online), false);
             }
             for (i, r) in around.refused.iter().enumerate() {
                 message(ui, &r.message, &format!("not taken: {}", r.why), false);
@@ -256,7 +260,7 @@ fn record(ui: &mut Ui, m: &MessageRecord, link: Option<AgentLink>) {
 fn message(ui: &mut Ui, m: &ViewerMessage, state: &str, answered: bool) {
     let t = tokens(ui);
     // As high as a chip, so that text and chips stand level.
-    let chips = m.picks.len() + m.measurements.len();
+    let chips = m.picks.len() + m.measurements.len() + m.parameters.len();
     let high = theme::in_line(ui, if chips == 0 { 20.0 } else { CHIP });
     let normal = std::mem::replace(&mut ui.spacing_mut().interact_size.y, high);
     ui.horizontal_wrapped(|ui| {
@@ -267,11 +271,51 @@ fn message(ui: &mut Ui, m: &ViewerMessage, state: &str, answered: bool) {
         for d in &m.measurements {
             measured(ui, d, false, false);
         }
-        ui.label(&m.text);
+        values(ui, &m.parameters);
+        if !m.text.is_empty() {
+            ui.label(&m.text);
+        }
         let color = if answered { t.ok } else { t.weak };
         ui.label(RichText::new(format!("· {state}")).small().color(color));
     });
     ui.spacing_mut().interact_size.y = normal;
+}
+
+/// The values from the parameter panel, a small label for each.
+fn values(ui: &mut Ui, all: &[ParamChange]) {
+    const SHOWN: usize = 6;
+    let t = tokens(ui);
+    let line = |c: &ParamChange| {
+        let from = c.from.as_deref().map(words::value);
+        let from = from.map_or(String::new(), |from| format!("{from} → "));
+        format!("{from}{}", words::value(&c.to))
+    };
+    for c in all.iter().take(SHOWN) {
+        chip_frame(t, false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().interact_size.y = theme::in_line(ui, 20.0);
+            ui.horizontal(|ui| {
+                ui.label(&c.name);
+                let r = ui.label(RichText::new(line(c)).color(t.strong));
+                if let Some(at) = &c.source {
+                    r.on_hover_text(words::place(at));
+                }
+            });
+        });
+    }
+    if let Some(rest) = all.get(SHOWN..).filter(|rest| !rest.is_empty()) {
+        let list: Vec<String> = (rest.iter().map(|c| format!("{}  {}", c.name, line(c)))).collect();
+        ui.weak(format!("and {} more", rest.len()))
+            .on_hover_text(list.join("\n"));
+    }
+}
+
+fn chip_frame(t: &theme::Tokens, stale: bool) -> egui::Frame {
+    egui::Frame::new()
+        .fill(t.card)
+        .stroke(egui::Stroke::new(1.0, if stale { t.warn } else { t.line }))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(6, 1))
 }
 
 /// What a pick is called on its chip.
@@ -293,12 +337,7 @@ fn chip(ui: &mut Ui, p: &PickContext, number: Option<usize>, stale: bool) -> boo
     let t = tokens(ui);
     let name = pick_name(p);
     let mut gone = false;
-    let frame = egui::Frame::new()
-        .fill(t.card)
-        .stroke(egui::Stroke::new(1.0, if stale { t.warn } else { t.line }))
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(6, 1));
-    frame.show(ui, |ui| {
+    chip_frame(t, stale).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         ui.spacing_mut().interact_size.y = theme::in_line(ui, 20.0);
         ui.horizontal(|ui| {
@@ -397,12 +436,7 @@ fn attached(ui: &mut Ui, draft: &mut Draft, around: &Around, out: &mut Vec<Actio
 fn measured(ui: &mut Ui, m: &MeasureContext, removable: bool, stale: bool) -> bool {
     let t = tokens(ui);
     let mut gone = false;
-    let frame = egui::Frame::new()
-        .fill(t.card)
-        .stroke(egui::Stroke::new(1.0, if stale { t.warn } else { t.line }))
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(6, 1));
-    frame.show(ui, |ui| {
+    chip_frame(t, stale).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         ui.spacing_mut().interact_size.y = theme::in_line(ui, 20.0);
         ui.horizontal(|ui| {

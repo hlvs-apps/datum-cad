@@ -23,6 +23,8 @@ pub struct FakeServer {
     pub messages: Vec<MessageRecord>,
     pub agent: AgentLink,
     pub params: Option<Params>,
+    /// So many changes of them came over this connection.
+    pub changes: u64,
     /// Messages arrive but are never confirmed.
     pub mute: bool,
     /// Nobody answers the door.
@@ -66,6 +68,7 @@ impl FakeServer {
             messages: vec![],
             agent: AgentLink::Polling,
             params: None,
+            changes: 0,
             mute: false,
             down: false,
             heard: vec![],
@@ -124,6 +127,32 @@ impl FakeServer {
         self.scene = Some(scene);
     }
 
+    /// A build for changed parameters has started.
+    pub fn tuning(&mut self) {
+        let old = self.build.clone();
+        self.status(BuildStatus {
+            generation: old.generation + 1,
+            state: BuildState::Running {
+                trigger: Trigger::Params,
+            },
+            ..old
+        });
+    }
+
+    /// It has come to its end, so well.
+    pub fn tuned(&mut self) {
+        self.rebuilt(super::demo::scene(self.build.generation));
+    }
+
+    /// It has failed.
+    pub fn failed(&mut self) {
+        self.status(BuildStatus {
+            state: super::states::rejected(),
+            finished: Some(self.build.generation),
+            ..self.build.clone()
+        });
+    }
+
     /// The agent opens another design in the running session.
     pub fn open(&mut self, title: &str) {
         self.scene = None;
@@ -143,7 +172,15 @@ impl FakeServer {
         self.build = build;
     }
 
+    /// The rows as they are after all it has heard.
     pub fn set_params(&mut self, p: Params) {
+        let heard = self.changes;
+        self.set_params_after(p, heard);
+    }
+
+    /// The rows after so many changes.
+    pub fn set_params_after(&mut self, p: Params, heard: u64) {
+        let p = Params { heard, ..p };
         self.say(ServerMsg::Params {
             params: Some(p.clone()),
         });
@@ -188,7 +225,11 @@ impl FakeServer {
     fn hear(&mut self, m: ClientMsg) {
         self.heard.push(m.clone());
         match m {
-            ClientMsg::Hello { .. } => self.everything(),
+            ClientMsg::Hello { .. } => {
+                self.changes = 0;
+                self.everything();
+            }
+            ClientMsg::SetParams { .. } | ClientMsg::ResetParams => self.changes += 1,
             ClientMsg::Send(message) if !self.mute => {
                 let known = |r: &MessageRecord| r.message.client_id == message.client_id;
                 if self.messages.iter().any(known) {
@@ -231,13 +272,19 @@ impl FakeServer {
     }
 
     pub fn pins(&self) -> Vec<BTreeMap<String, String>> {
-        let mut out = Vec::new();
-        for m in &self.heard {
-            if let ClientMsg::SetParams { pins, .. } = m {
-                out.push(pins.clone());
-            }
-        }
-        out
+        self.changes_of_pins().map(|(pins, _)| pins).collect()
+    }
+
+    /// Which of them came while the user was dragging.
+    pub fn live(&self) -> Vec<bool> {
+        self.changes_of_pins().map(|(_, live)| live).collect()
+    }
+
+    fn changes_of_pins(&self) -> impl Iterator<Item = (BTreeMap<String, String>, bool)> + '_ {
+        self.heard.iter().filter_map(|m| match m {
+            ClientMsg::SetParams { pins, live } => Some((pins.clone(), *live)),
+            _ => None,
+        })
     }
 }
 

@@ -41,8 +41,8 @@ use std::sync::Arc;
 
 use datum_view_proto::{
     AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MeasureContext,
-    MessageRecord, NamedView, Params, PickContext, Scene, ServerMsg, Target, Trigger, ViewState,
-    ViewerMessage, MAX_CLIENT_FRAME,
+    MessageRecord, NamedView, ParamChange, Params, PickContext, Scene, ServerMsg, Target, Trigger,
+    ViewState, ViewerMessage, MAX_CLIENT_FRAME,
 };
 use egui::{Key, Modifiers, Panel, Rect, Ui};
 
@@ -113,10 +113,15 @@ pub struct ViewerApp {
     /// may have a build of that number too.
     outlived: bool,
     build: Option<BuildStatus>,
+    /// The last one that had come to an end.
+    ended: Option<BuildStatus>,
     /// When the running build was first heard of.
     build_since: f64,
     /// The last build was for changed parameters.
     tuned: bool,
+    /// All of the model was in the picture until the user dragged a part of it out. It is fitted
+    /// when they let go: under a finger the camera stays.
+    outgrown: bool,
     messages: Vec<MessageRecord>,
     agent: Option<AgentLink>,
     /// No agent belongs to this session: the window is for tuning parameters. Outlives a lost
@@ -262,7 +267,12 @@ enum Action {
     /// Write this refused message again.
     Correct(usize),
     Reload,
-    SetParams(BTreeMap<String, String>),
+    SetParams {
+        pins: BTreeMap<String, String>,
+        live: bool,
+    },
+    /// "Send to agent" in the panel.
+    SendParams(Vec<ParamChange>),
     ResetParams,
     SaveParams,
     ShowProblems(bool),
@@ -327,8 +337,10 @@ impl ViewerApp {
             scene: None,
             outlived: false,
             build: None,
+            ended: None,
             build_since: 0.0,
             tuned: false,
+            outgrown: false,
             messages: Vec::new(),
             agent: None,
             alone: false,
@@ -417,6 +429,17 @@ impl ViewerApp {
                     format!("The server sent something this page could not read: {why}"),
                 ),
             }
+        }
+        let shown = self.scene.as_ref().filter(|_| !self.outlived);
+        if let Some(b) = self.build.as_ref().filter(|b| {
+            let runs = matches!(b.state, BuildState::Running { .. } | BuildState::Idle);
+            !runs && shown.map(|s| s.generation) == b.shown
+        }) {
+            let seconds = match b.state {
+                BuildState::Done { seconds, .. } => Some(seconds),
+                _ => None,
+            };
+            (self.params_panel).pictured(b.generation, seconds, self.now);
         }
     }
 
@@ -556,6 +579,10 @@ impl ViewerApp {
             return;
         };
         let message = self.outbox.remove(i);
+        if message.text.is_empty() {
+            // Values: they are still in the panel, and can be sent again from there.
+            return;
+        }
         if self.draft.is_free() {
             self.take_back(message);
         } else {
@@ -614,13 +641,35 @@ impl ViewerApp {
             self.drop_scene();
         }
         // Errors come forward by themselves; warnings wait to be looked at.
-        let bad = problems::trouble(&b, self.alone).is_some_and(|t| !t.mild);
+        let bad = problems::trouble(&b, &self.who()).is_some_and(|t| !t.mild);
         // Over a model they wait too, unless one is looking at them.
         if !running {
             let over = self.only.on && b.shown.is_some();
             self.problems = bad && (self.problems || !over);
+            self.ended = Some(b.clone());
         }
         self.build = Some(b);
+    }
+
+    fn who(&self) -> problems::Who {
+        let held = self.params.as_ref().map(|p| self.params_panel.pinned(p));
+        problems::Who {
+            alone: self.alone,
+            trying: held.is_some_and(|n| n > 0),
+        }
+    }
+
+    /// The build that runs is for the values under the finger, or any others of the panel, and has
+    /// not run long enough yet to be worth a word: at every step of a slider something would
+    /// blink.
+    fn calm(&self) -> bool {
+        let running = matches!(
+            self.build.as_ref().map(|b| &b.state),
+            Some(BuildState::Running {
+                trigger: Trigger::Params
+            })
+        );
+        running && self.scene.is_some() && self.now - self.build_since < params::CALM
     }
 
     fn drop_scene(&mut self) {
@@ -638,6 +687,8 @@ impl ViewerApp {
             self.look.hidden.clear();
             self.look.highlight.clear();
             self.arranged = None;
+            self.params_panel.forget();
+            self.outgrown = false;
             self.reframe = true;
             self.view.set_scene(Arc::new(Scene::default()));
         }
@@ -675,8 +726,11 @@ impl ViewerApp {
                 _ => "",
             };
             self.toasts.forget("Build ");
-            let text = format!("Build {} is here.{what}", scene.generation);
-            self.toasts.add(self.now, Tone::Info, text);
+            // Who drags a slider sees that it is here, and would get one note after the other.
+            if !self.tuned {
+                let text = format!("Build {} is here.{what}", scene.generation);
+                self.toasts.add(self.now, Tone::Info, text);
+            }
         }
         self.tree.set_scene(old.as_deref(), &scene);
         self.colors = palette::node_colors(&scene, self.look.color_by);
@@ -689,14 +743,22 @@ impl ViewerApp {
         self.scene = Some(scene);
         self.visibility();
         // The camera is the user's. But who makes a part longer wants to see its end.
-        if self.tuned && whole && !self.view.shows_all(&self.look) {
-            self.view.fit(&[], &self.look);
-        }
+        self.outgrown |= self.tuned && whole;
+        self.fit_outgrown();
         if std::mem::take(&mut self.reframe) {
             self.view.look_from(NamedView::Iso, &[], &self.look);
         }
         if let Some(l) = self.layout.take() {
             self.new_layout(l);
+        }
+    }
+
+    fn fit_outgrown(&mut self) {
+        if self.outgrown && !self.params_panel.dragging() {
+            self.outgrown = false;
+            if !self.view.shows_all(&self.look) {
+                self.view.fit(&[], &self.look);
+            }
         }
     }
 
@@ -819,11 +881,14 @@ impl ViewerApp {
             self.beside_the_model(ui, &mut out)
         };
 
+        // A value that fails on the way to another one must not push the model aside.
+        let listed = self.problems && !self.params_panel.dragging();
+        let who = self.who();
         let trouble = self
             .build
             .as_ref()
-            .filter(|_| self.problems)
-            .and_then(|b| problems::trouble(b, self.alone));
+            .filter(|_| listed)
+            .and_then(|b| problems::trouble(b, &who));
         let middle = ui.available_rect_before_wrap();
         let t = theme::tokens(ui);
         let list = egui::Frame::new()
@@ -870,6 +935,7 @@ impl ViewerApp {
         for a in out {
             self.act(ui.ctx(), a);
         }
+        self.fit_outgrown();
         for (request, query) in self.measure_queries() {
             let generation = self.scene.as_ref().map_or(0, |s| s.generation);
             self.link.send(&ClientMsg::Query {
@@ -1024,7 +1090,7 @@ impl ViewerApp {
     }
 
     fn trouble(&self) -> Option<problems::Trouble<'_>> {
-        problems::trouble(self.build.as_ref()?, self.alone)
+        problems::trouble(self.build.as_ref()?, &self.who())
     }
 
     fn measure_queries(&mut self) -> Vec<(u64, datum_view_proto::Query)> {
@@ -1157,9 +1223,9 @@ impl ViewerApp {
     /// The tree or the parameters; returns the node the pointer is on.
     fn left_panel(&mut self, ui: &mut Ui, out: &mut Vec<Action>) -> Option<u32> {
         if let Some(p) = &self.params {
+            let held = self.params_panel.pinned(p);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Parts, "Parts");
-                let held = self.params_panel.pinned(p);
                 let name = match held {
                     0 => "Parameters".to_owned(),
                     n => format!("Parameters ({n} set)"),
@@ -1168,15 +1234,19 @@ impl ViewerApp {
             });
             ui.add_space(2.0);
             if self.tab == Tab::Params {
-                let building = matches!(
-                    self.build.as_ref().map(|b| &b.state),
-                    Some(BuildState::Running {
-                        trigger: datum_view_proto::Trigger::Params
-                    })
-                );
+                let build = self.build.as_ref();
+                let trigger = build.map(|b| &b.state).and_then(|state| match state {
+                    BuildState::Running { trigger } => Some(*trigger),
+                    _ => None,
+                });
+                let ended = self.agent == Some(AgentLink::Ended);
                 let around = params::Around {
-                    online: self.link.online() && self.agent != Some(AgentLink::Ended),
-                    building,
+                    online: self.link.online() && !ended,
+                    alone: self.alone,
+                    ended,
+                    building: (trigger == Some(Trigger::Params)).then_some(self.build_since),
+                    failed: held > 0 && build.is_some_and(|b| b.stale()),
+                    asked: asked(&self.outbox, &self.messages, self.agent, self.link.online()),
                     now: self.now,
                 };
                 params::show(ui, &mut self.params_panel, p, &around, out);
@@ -1712,8 +1782,14 @@ impl ViewerApp {
             Action::Reload => {
                 self.link.send(&ClientMsg::Reload);
             }
-            Action::SetParams(pins) => {
-                self.link.send(&ClientMsg::SetParams { pins, live: false });
+            Action::SetParams { pins, live } => {
+                self.link.send(&ClientMsg::SetParams { pins, live });
+            }
+            Action::SendParams(values) => {
+                let note = self.sent_note();
+                if self.send(String::new(), vec![], vec![], values) && self.only.on {
+                    self.toasts.add(self.now, Tone::Good, note);
+                }
             }
             Action::ResetParams => {
                 self.link.send(&ClientMsg::ResetParams);
@@ -1807,15 +1883,35 @@ impl ViewerApp {
             return;
         }
         self.date_back();
+        let picks = self.draft.picks(&self.selection);
+        let measured = self.draft.measured.iter().map(|a| a.context.clone());
+        if self.send(text, picks, measured.collect(), Vec::new()) {
+            self.draft.text.clear();
+            self.draft.kept.clear();
+            self.draft.measured.clear();
+            self.draft.focus = !self.only.on && !self.fingers;
+            if self.only.on {
+                self.only.line = false;
+                self.toasts.add(self.now, Tone::Good, self.sent_note());
+            }
+        }
+    }
+
+    /// Whether it went out.
+    fn send(
+        &mut self,
+        text: String,
+        picks: Vec<PickContext>,
+        measurements: Vec<MeasureContext>,
+        parameters: Vec<ParamChange>,
+    ) -> bool {
         self.sent += 1;
         let msg = ViewerMessage {
             client_id: format!("{}-{}", self.instance, self.sent),
             text,
-            picks: self.draft.picks(&self.selection),
-            parameters: Vec::new(),
-            measurements: (self.draft.measured.iter())
-                .map(|a| a.context.clone())
-                .collect(),
+            picks,
+            measurements,
+            parameters,
             view: match self.outlived {
                 true => ViewState::default(),
                 false => self.view_state(),
@@ -1832,20 +1928,34 @@ impl ViewerApp {
                  sent. Take some of the selected things or measurements out of it."
             );
             self.toasts.add(self.now, Tone::Bad, text);
-            return;
+            return false;
         }
-        if self.link.send(&frame) {
+        let gone = self.link.send(&frame);
+        if gone {
             self.outbox.push(msg);
-            self.draft.text.clear();
-            self.draft.kept.clear();
-            self.draft.measured.clear();
-            self.draft.focus = !self.only.on && !self.fingers;
-            if self.only.on {
-                self.only.line = false;
-                self.toasts.add(self.now, Tone::Good, self.sent_note());
-            }
         }
+        gone
     }
+}
+
+/// The last message with values from the parameter panel, on its way or there.
+fn asked<'a>(
+    outbox: &'a [ViewerMessage],
+    messages: &'a [MessageRecord],
+    link: Option<AgentLink>,
+    online: bool,
+) -> Option<params::Asked<'a>> {
+    let on_its_way = outbox.iter().rev().map(|m| params::Asked {
+        values: &m.parameters,
+        state: messages::outbox_state(online),
+        answered: false,
+    });
+    let there = messages.iter().rev().map(|m| params::Asked {
+        values: &m.message.parameters,
+        state: words::message_state(m.state, link),
+        answered: m.state == datum_view_proto::MessageState::Answered,
+    });
+    on_its_way.chain(there).find(|a| !a.values.is_empty())
 }
 
 /// The server whose build this was clicked on is gone. What the user saw stays true, the numbers

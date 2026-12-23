@@ -55,6 +55,9 @@ pub struct ArgRow {
     /// Where it is declared (the parameter, or the constructor parameter of a flattened
     /// struct row) — where a missing description is reported.
     pub declared_at: Option<crate::span::Span>,
+    /// The expression that sets it now: its default, or of a flattened struct row the
+    /// default call's own argument. `None` for a REQUIRED parameter.
+    pub set_at: Option<crate::span::Span>,
 }
 
 impl ArgRow {
@@ -630,6 +633,7 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
             description: p.doc.clone(),
             group: None,
             declared_at: Some(p.span),
+            set_at: default_expr.map(Expr::span),
         });
     }
 
@@ -691,7 +695,8 @@ fn struct_rows(program: &Program, sp: &StructParam, group: Option<&str>) -> Vec<
             .iter()
             .find(|(n, _)| n == &q.name.node)
             .map(|(_, e)| e);
-        let (derived, default, formula) = match given.or(q.default.as_ref()) {
+        let set_by = given.or(q.default.as_ref());
+        let (derived, default, formula) = match set_by {
             None => (false, None, None),
             Some(expr) if is_constant(expr) => {
                 let v = const_eval_default(expr, &resolved);
@@ -720,6 +725,7 @@ fn struct_rows(program: &Program, sp: &StructParam, group: Option<&str>) -> Vec<
             description,
             group: group.map(str::to_string),
             declared_at: Some(q.span),
+            set_at: set_by.map(Expr::span),
         });
     }
     rows

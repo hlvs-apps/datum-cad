@@ -617,6 +617,9 @@ pub enum QueryError {
 pub struct Params {
     pub of: ParamsOf,
     pub rows: Vec<ParamRow>,
+    /// So many [`ClientMsg::SetParams`] and [`ClientMsg::ResetParams`] of this connection are in
+    /// these rows, so an answer to an earlier one is not taken for one to the last.
+    pub heard: u64,
 }
 
 /// Whose parameters the panel shows.
@@ -665,6 +668,8 @@ pub struct ParamRow {
     pub unit: String,
     /// The value in the current build, in `unit`.
     pub value: Option<f64>,
+    /// What the source alone sets it to, in `unit`; `None`: nothing does, or it cannot be told.
+    pub own: Option<f64>,
     /// The user's pin as typed (`62.5mm`); `None`: the default or formula decides.
     pub pin: Option<String>,
     /// The default is a formula over other parameters.

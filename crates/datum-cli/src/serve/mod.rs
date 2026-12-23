@@ -42,7 +42,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use handle::{
-    Answered, CameraRequest, LayoutRequest, Open, Panel, SessionError, SessionHandle,
+    Answered, CameraRequest, LayoutRequest, NotTaken, Open, Panel, SessionError, SessionHandle,
 };
 pub use session::Claim;
 

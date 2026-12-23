@@ -17,8 +17,16 @@ pub struct Trouble<'a> {
     pub mild: bool,
 }
 
-/// `alone`: there is no agent that could help.
-pub fn trouble(build: &BuildStatus, alone: bool) -> Option<Trouble<'_>> {
+/// Who looks at it.
+pub struct Who {
+    /// There is no agent that could help.
+    pub alone: bool,
+    /// They try other values than the source has.
+    pub trying: bool,
+}
+
+pub fn trouble<'a>(build: &'a BuildStatus, who: &Who) -> Option<Trouble<'a>> {
+    let alone = who.alone;
     let still = match build.shown {
         Some(n) => format!("You still see build {n}, drawn grey."),
         None => String::new(),
@@ -44,10 +52,14 @@ pub fn trouble(build: &BuildStatus, alone: bool) -> Option<Trouble<'_>> {
             let errors = diagnostics.iter().filter(|d| d.error);
             // A `require` that does not hold has no code. The source is right then; it is the
             // parameters one is just trying out that break it.
-            let title = if alone && errors.clone().all(|d| d.code.is_none()) {
+            let title = if (alone || who.trying) && errors.clone().all(|d| d.code.is_none()) {
                 "These values do not work together".into()
             } else {
-                format!("The source has {}", words::some(errors.count(), "error"))
+                let errors = words::some(errors.count(), "error");
+                match who.trying {
+                    true => format!("With the values you try the source has {errors}"),
+                    false => format!("The source has {errors}"),
+                }
             };
             Trouble {
                 list: diagnostics,

@@ -2,6 +2,7 @@
 //! and the same facts as data.
 
 use std::collections::btree_map::{BTreeMap, Entry};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
@@ -9,7 +10,8 @@ use std::time::Duration;
 
 use datum_view_proto::{
     Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, Mesh, MessageRecord,
-    MessageState, NodeRole, Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
+    MessageState, NodeRole, ParamChange, Query, QueryError, Scene, SectionCurve, SectionPlane,
+    Target,
 };
 use rmcp::model::{ClientCapabilities, RequestId};
 use rmcp::service::{Peer, RoleServer};
@@ -238,14 +240,24 @@ impl Tools {
         }
         if let Some(path) = wrapper {
             notes.push(format!(
-                "The user can try the part's parameters in the panel; Save writes {}. The values \
-                 are in that file afterwards, use them in the source.",
+                "The user can try the part's parameters in the panel. Those they want arrive as a \
+                 message; Save writes {}. The values are in that file afterwards, use them in the \
+                 source.",
                 path.display()
             ));
             reply.data["wrapper"] = json!(path);
         }
         let url = handle.url();
         let status = handle.status().await.map_err(|e| ended(&e))?;
+        let parameters = status.params.as_ref().map_or(0, |p| p.rows.len());
+        if parameters > 0 && args.function.is_none() {
+            notes.push(format!(
+                "The user can try other values for {} in the panel. Those they want in the source \
+                 arrive as a message.",
+                count(parameters, "parameter", "parameters")
+            ));
+        }
+        reply.data["parameters"] = json!(parameters);
         let mut link = format!("Give the user this link: {url}");
         if self.setup.bind.ip().is_unspecified() {
             link.push_str(&format!(
@@ -380,6 +392,27 @@ impl Tools {
             .map_err(|e| refused(&e, "Nothing was built"))?;
         let scene = handle.scene().await;
         let mut reply = build_reply(&shown.status, scene.as_deref(), design);
+        let build = shown.status.generation;
+        let mut first: Vec<String> = text::not_taken(&shown.not_taken).into_iter().collect();
+        if let Some(mut tried) = text::tried(build, &shown.made_with) {
+            if reply.failed {
+                tried.push_str(
+                    " So it may be these values that fail and not your source: `datum check` \
+                     looks at the source alone.",
+                );
+            }
+            first.push(tried);
+        }
+        if reply.failed {
+            let still = shown.status.shown.unwrap_or_default();
+            if let Some(tried) = text::tried(still, &shown.status.tried) {
+                reply.text = format!("{}\n{tried}", reply.text);
+            }
+        }
+        first.push(reply.text);
+        reply.text = first.join("\n");
+        reply.data["tried"] = text::values_json(&shown.made_with);
+        reply.data["not_in_the_source"] = text::not_taken_json(&shown.not_taken);
         if !shown.unknown.is_empty() {
             if let Some(scene) = &scene {
                 reply
@@ -501,6 +534,7 @@ impl Tools {
         let now = scene.as_ref().map(|s| s.generation);
 
         let records = &claim.records;
+        let tried = tried_in(handle, records).await;
         let mut said = Vec::new();
         if records.is_empty() {
             said.push(if wait.is_zero() {
@@ -529,7 +563,7 @@ impl Tools {
                 ));
             }
             for record in records {
-                said.push(message_text(record, now));
+                said.push(message_text(record, now, &tried));
             }
             if let Some(built) = now {
                 said.extend(self.staleness(&session, built).await);
@@ -540,7 +574,7 @@ impl Tools {
         }
         said.append(&mut notes);
         let data = json!({
-            "messages": records.iter().map(|r| message_json(r, now)).collect::<Vec<_>>(),
+            "messages": records.iter().map(|r| message_json(r, now, &tried)).collect::<Vec<_>>(),
             "messages_arrive": self.arrival().1,
             "viewers": status.viewers,
         });
@@ -602,10 +636,11 @@ impl Tools {
             }
         }
         let now = handle.scene().await.map(|s| s.generation);
+        let tried = handle.tried(drawn).await;
         let record = record.clone();
         let draw = move || {
             let _until_drawn = my_turn;
-            user_view::reply(&record, &scenes, args.others, which, now)
+            user_view::reply(&record, &scenes, args.others, which, now, &tried)
         };
         tokio::task::spawn_blocking(draw)
             .await
@@ -619,7 +654,7 @@ impl Tools {
     pub async fn lookup(&self, args: LookupArgs) -> Result<Reply, Refused> {
         let point = args.point.point()?;
         let session = self.session().await?;
-        let scene = current_scene(&session).await?;
+        let Current { scene, tried } = current_scene(&session).await?;
         let answered = ask(&session, "lookup", &scene, Query::Lookup { point }).await?;
         let Answer::Lookup(found) = &answered.answer else {
             return Err(wrong_answer());
@@ -649,14 +684,13 @@ impl Tools {
             lines.push(format!("the whole step: {id}"));
             data["step_id"] = json!(id);
         }
-        Ok(self
-            .answer(&session, generation, lines.join("\n"), data)
-            .await)
+        let about = (generation, tried);
+        Ok(self.answer(&session, about, lines.join("\n"), data).await)
     }
 
     pub async fn measure(&self, args: MeasureArgs) -> Result<Reply, Refused> {
         let session = self.session().await?;
-        let scene = current_scene(&session).await?;
+        let Current { scene, tried } = current_scene(&session).await?;
         let a = resolve_in(&scene, &args.a)?;
         let b = match &args.b {
             Some(b) => Some(resolve_in(&scene, b)?),
@@ -681,14 +715,15 @@ impl Tools {
             fields.retain(|_, v| !v.is_null());
         }
         let data = json!({"measured": data});
-        Ok(self.answer(&session, answered.generation, text, data).await)
+        let about = (answered.generation, tried);
+        Ok(self.answer(&session, about, text, data).await)
     }
 
     pub async fn section(&self, args: SectionArgs) -> Result<Reply, Refused> {
         // The outline is the same from both sides.
         let plane = args.plane.plane([1.0; 3])?;
         let session = self.session().await?;
-        let scene = current_scene(&session).await?;
+        let Current { scene, tried } = current_scene(&session).await?;
         let answered = ask(&session, "section", &scene, Query::Section { plane }).await?;
         let Answer::Section(outline) = &answered.answer else {
             return Err(wrong_answer());
@@ -697,15 +732,14 @@ impl Tools {
         let (text, mut data) = section_text(&scene, &plane, &outline.curves);
         lines.push(text);
         data["without"] = without;
-        Ok(self
-            .answer(&session, answered.generation, lines.join("\n"), data)
-            .await)
+        let about = (answered.generation, tried);
+        Ok(self.answer(&session, about, lines.join("\n"), data).await)
     }
 
     pub async fn render(&self, args: RenderArgs) -> Result<Reply, Refused> {
         let section = args.cut()?;
         let session = self.session().await?;
-        let scene = current_scene(&session).await?;
+        let Current { scene, tried } = current_scene(&session).await?;
         let mut hidden = Vec::new();
         if !args.parts.is_empty() {
             let (others, unknown) = names::others(&scene, &args.parts);
@@ -748,7 +782,8 @@ impl Tools {
         if let Some(p) = &section {
             text = format!("Cut open at {}. {text}", text::cut(p));
         }
-        let mut reply = self.answer(&session, drawn.generation, text, data).await;
+        let about = (drawn.generation, tried);
+        let mut reply = self.answer(&session, about, text, data).await;
         reply.pictures.push(Picture {
             text: String::new(),
             png: Some(drawn.png),
@@ -756,21 +791,21 @@ impl Tools {
         Ok(reply)
     }
 
-    /// An exact answer with the build it is about.
+    /// An exact answer with the build it is about, and the values the user tries in that.
     async fn answer(
         &self,
         session: &Session,
-        generation: u64,
-        mut text: String,
+        (generation, tried): (u64, Vec<ParamChange>),
+        text: String,
         mut data: Value,
     ) -> Reply {
         let stale = self.staleness(session, generation).await;
         data["build"] = json!(generation);
         data["stale"] = json!(stale.is_some());
-        if let Some(note) = stale {
-            text = format!("{note}\n{text}");
-        }
-        Reply::ok(text, data)
+        data["tried"] = text::values_json(&tried);
+        let notes = stale.into_iter().chain(text::tried(generation, &tried));
+        let lines: Vec<String> = notes.chain([text]).collect();
+        Reply::ok(lines.join("\n"), data)
     }
 }
 
@@ -860,11 +895,21 @@ async fn no_scene(session: &Session) -> Refused {
     format!("there is no geometry yet, because no build has succeeded.\n{last}")
 }
 
-async fn current_scene(session: &Session) -> Result<Arc<Scene>, Refused> {
-    match session.handle.scene().await {
-        Some(scene) => Ok(scene),
-        None => Err(no_scene(session).await),
-    }
+/// What is on screen, and the values the user tries in it.
+struct Current {
+    scene: Arc<Scene>,
+    tried: Vec<ParamChange>,
+}
+
+async fn current_scene(session: &Session) -> Result<Current, Refused> {
+    let Some(scene) = session.handle.scene().await else {
+        return Err(no_scene(session).await);
+    };
+    // Now, not after the answer: a user who drags a slider makes many builds meanwhile.
+    let build = scene.generation;
+    let tried = session.handle.tried(vec![build]).await.remove(&build);
+    let tried = tried.unwrap_or_default();
+    Ok(Current { scene, tried })
 }
 
 /// Resolve a target and check that an id is of this build and exists.
@@ -1315,14 +1360,44 @@ fn unknown_text(scene: &Scene, unknown: &[String]) -> String {
 // Messages
 // ---------------------------------------------------------------------------
 
+/// By build, the values the user tried in it instead of the source's.
+pub type Tried = BTreeMap<u64, Vec<ParamChange>>;
+
+/// Of the builds the user clicked on or measured.
+pub async fn tried_in(handle: &SessionHandle, records: &[MessageRecord]) -> Tried {
+    let builds = records.iter().flat_map(|r| r.message.builds()).collect();
+    handle.tried(builds).await
+}
+
 /// A message as the agent reads it, pushed or pulled. `now`: the build on screen.
-pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
+pub fn message_text(record: &MessageRecord, now: Option<u64>, tried: &Tried) -> String {
     let m = &record.message;
-    let mut lines = vec![format!(
-        "MESSAGE {} from the user: \"{}\"",
-        record.id,
-        m.text.trim()
-    )];
+    let text = match m.text.trim() {
+        "" => String::new(),
+        text => format!("\"{text}\""),
+    };
+    let mut lines = vec![format!("MESSAGE {} from the user: {text}", record.id)];
+    if !m.parameters.is_empty() {
+        let ask = "They tried these values in the parameter panel and want them in the source:";
+        lines = match text.is_empty() {
+            true => vec![format!("{}{ask}", lines[0])],
+            false => vec![lines.remove(0), ask.to_string()],
+        };
+        lines.push(indented(&text::wanted(&m.parameters), "  "));
+        lines.push(format!(
+            "The lines are those of build {}.",
+            m.view.generation
+        ));
+    }
+    let only_values = text.is_empty() && m.picks.is_empty() && m.measurements.is_empty();
+    if only_values {
+        lines.push(format!(
+            "Write them there, call show, then reply(message_id = {}, text = what you did). From \
+             that show on the viewer has the values of the source.",
+            record.id
+        ));
+        return lines.join("\n");
+    }
     match m.picks.len() {
         0 => lines.push("Nothing is selected.".to_string()),
         1 => {
@@ -1349,6 +1424,9 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
         lines.push(format!("{which}: {first}"));
         lines.push(indented(rest, "  "));
     }
+    for build in clicked(record) {
+        lines.extend(tried.get(&build).and_then(|v| text::tried(build, v)));
+    }
     lines.push(format!("The user's view: {}", text::view(&m.view)));
     lines.push(format!(
         "To see {}: user_view(message_id = {}).",
@@ -1368,18 +1446,35 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>) -> String {
     lines.join("\n")
 }
 
-fn message_json(record: &MessageRecord, now: Option<u64>) -> Value {
+/// The builds of what the user clicked on and measured, each once.
+fn clicked(record: &MessageRecord) -> BTreeSet<u64> {
     let m = &record.message;
     let measured = m.measurements.iter().map(|d| d.generation);
-    let mut builds = m.picks.iter().map(|p| p.generation).chain(measured);
-    let stale = builds.any(|b| now != Some(b));
+    let picked = m.picks.iter().map(|p| p.generation);
+    picked.chain(measured).collect()
+}
+
+/// What answers about several builds say of the values tried in them.
+pub fn tried_json(tried: &Tried, builds: impl IntoIterator<Item = u64>) -> Value {
+    let builds = builds.into_iter();
+    let with = builds.filter_map(|b| Some((b, tried.get(&b)?)));
+    with.map(|(b, values)| json!({"build": b, "values": text::values_json(values)}))
+        .collect()
+}
+
+fn message_json(record: &MessageRecord, now: Option<u64>, tried: &Tried) -> Value {
+    let m = &record.message;
+    let builds = clicked(record);
+    let stale = builds.iter().any(|b| now != Some(*b));
     json!({
         "message_id": record.id,
         "text": m.text,
         "picks": m.picks.iter().map(|p| text::pick_json(p, now)).collect::<Vec<_>>(),
         "measurements": m.measurements.iter().map(|d| text::measured_json(d, now)).collect::<Vec<_>>(),
+        "parameters": text::values_json(&m.parameters),
         "view": text::view_json(&m.view),
         "stale": stale,
+        "tried": tried_json(tried, builds),
     })
 }
 

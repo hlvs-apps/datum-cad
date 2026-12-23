@@ -1,104 +1,261 @@
-//! The parameter panel: one row per argument of the part being tuned.
+//! The parameter panel: one row per number of the design, or of the part being tuned.
 //!
-//! The server owns the pins. What the user changes is kept here as `wanted` until the server
-//! sends the same pins back, so an answer to an earlier change never undoes a newer one.
+//! The server owns the pins. What the user changes is kept here as an [`Edit`] until the server
+//! says that it has it, so an answer to an earlier change never undoes a newer one.
+//!
+//! ```text
+//!  drag ──► edit ──► SetParams (live) ──► build ──► picture ──► the next edit goes out
+//!                         ▲                                              │
+//!                         └────────── if builds are quick ───────────────┘
+//! ```
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use datum_view_proto::{ParamRow, Params, ParamsOf};
+use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf};
 use egui::{RichText, Ui};
 
 use super::icons::{self, Icon};
-use super::theme::tokens;
-use super::Action;
+use super::theme::{self, tokens};
+use super::{words, Action};
 
 /// Typing or scrubbing pauses this long before it counts as done.
 const IDLE: f64 = 0.3;
 
+/// While the user drags, the next values are built as soon as the picture of the last ones is
+/// there, if the faster of the last two builds took no longer than this. (The faster one: a build
+/// that is slow for once changes nothing.)
+const QUICK: f64 = 2.0;
+
+/// A build that runs longer than this is worth a word; before that it would only flicker.
+pub const CALM: f64 = 0.7;
+
+/// With more rows than this one can search in them.
+const MANY: usize = 8;
+
+/// With more rows than this the headings are folded at first.
+const FOLDED: usize = 30;
+
 type Pins = BTreeMap<String, String>;
+
+/// What the user changed.
+struct Edit {
+    /// `None`: back to what the source says.
+    pin: Option<String>,
+    /// The number of the change it went out with.
+    sent: Option<u64>,
+}
+
+/// Values whose picture is still to come.
+struct Flight {
+    change: u64,
+    since: f64,
+    live: bool,
+}
+
+/// What is under the finger, and the ends its slider had when it came down: with others the same
+/// place would be another value.
+struct Drag {
+    name: String,
+    ends: Option<[f64; 2]>,
+}
 
 #[derive(Default)]
 pub struct ParamsPanel {
-    wanted: Option<Pins>,
-    /// `wanted` changed at this time and was not sent yet.
+    edits: BTreeMap<String, Edit>,
+    /// The last edit came at this time and was not sent yet.
     unsent: Option<f64>,
-    /// Save was clicked in the last frame.
+    /// How many changes went out on this connection, and how many of them the rows have.
+    sent: u64,
+    heard: u64,
+    flight: Option<Flight>,
+    drag: Option<Drag>,
+    /// How long the last two builds took until their picture was there.
+    took: [Option<f64>; 2],
+    /// The last build that counts there.
+    counted: u64,
+    /// These buttons were clicked in the last frame.
     saving: bool,
+    asking: bool,
+    filter: String,
+    /// The headings the user has folded (`true`) or opened.
+    folds: BTreeMap<String, bool>,
 }
 
-fn server_pins(p: &Params) -> Pins {
-    let pin = |r: &ParamRow| Some((r.name.clone(), r.pin.clone()?));
-    p.rows.iter().filter_map(pin).collect()
+fn with_unit(v: f64, row: &ParamRow) -> String {
+    format!("{v}{}", row.unit)
 }
 
 impl ParamsPanel {
     /// The server sent the rows again.
     pub fn received(&mut self, params: Option<&Params>) {
-        let confirmed = match (&self.wanted, params) {
-            (Some(w), Some(p)) => {
-                // A parameter the source no longer has cannot be held.
-                let exists = |name: &str| p.rows.iter().any(|r| r.name == name);
-                w.iter().filter(|(k, _)| exists(k)).eq(&server_pins(p))
-            }
-            _ => true,
+        let Some(p) = params else {
+            return self.reset();
         };
-        if confirmed {
-            *self = Self::default();
+        self.heard = p.heard;
+        let to_come = |e: &Edit| e.sent.is_none_or(|n| n > p.heard);
+        // A parameter the source no longer has cannot be held.
+        let exists = |name: &String| p.rows.iter().any(|r| r.name == *name);
+        self.edits.retain(|name, e| to_come(e) && exists(name));
+        if self.edits.values().all(|e| e.sent.is_some()) {
+            self.unsent = None;
         }
     }
 
-    /// A new connection: the server's state counts.
+    /// A new connection, or no parameters any more: the server's state counts.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = ParamsPanel {
+            took: self.took,
+            counted: self.counted,
+            filter: std::mem::take(&mut self.filter),
+            folds: std::mem::take(&mut self.folds),
+            ..Self::default()
+        };
+    }
+
+    /// Another design comes: nothing of this one says anything about it.
+    pub fn forget(&mut self) {
+        *self = Self {
+            sent: self.sent,
+            heard: self.heard,
+            ..Self::default()
+        };
+    }
+
+    /// Build `generation` has ended and the picture is up to date. `seconds`: how long it took, if
+    /// it gave one; one that failed says nothing about the time a good one takes.
+    pub fn pictured(&mut self, generation: u64, seconds: Option<f64>, now: f64) {
+        // That was one from before.
+        if self.flight.as_ref().is_some_and(|f| f.change > self.heard) {
+            return;
+        }
+        let flight = self.flight.take();
+        if self.counted == generation {
+            return;
+        }
+        self.counted = generation;
+        if let Some(seconds) = seconds {
+            // With the way to the screen, which can be the longer part.
+            let took = flight.map_or(seconds, |f| now - f.since);
+            self.took = [self.took[1], Some(took)];
+        }
+    }
+
+    /// Whether builds are quick enough to follow the finger.
+    fn quick(&self) -> bool {
+        self.took.iter().flatten().any(|took| *took <= QUICK)
+    }
+
+    /// Something is under the finger.
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Since when the picture of the last values has been awaited.
+    pub fn waiting(&self) -> Option<f64> {
+        self.flight.as_ref().map(|f| f.since)
     }
 
     /// How many parameters the user holds.
     pub fn pinned(&self, p: &Params) -> usize {
-        match &self.wanted {
-            Some(w) => w.len(),
-            None => p.rows.iter().filter(|r| r.pin.is_some()).count(),
-        }
+        p.rows.iter().filter(|r| self.pin(r).is_some()).count()
     }
 
     fn pin<'a>(&'a self, row: &'a ParamRow) -> Option<&'a str> {
-        match &self.wanted {
-            Some(w) => w.get(&row.name).map(|s| s.as_str()),
+        match self.edits.get(&row.name) {
+            Some(edit) => edit.pin.as_deref(),
             None => row.pin.as_deref(),
         }
     }
 
-    /// The number to show: the pin when it is in the row's unit, else the built value.
-    fn value(&self, row: &ParamRow) -> Option<f64> {
-        self.pin(row)
-            .and_then(|p| {
-                p.trim()
-                    .strip_suffix(row.unit.as_str())?
-                    .trim()
-                    .parse()
-                    .ok()
-            })
-            .filter(|v: &f64| v.is_finite())
-            .or(row.value)
+    /// What the user holds, in the order of the rows.
+    fn pins(&self, p: &Params) -> Pins {
+        let pin = |r: &ParamRow| Some((r.name.clone(), self.pin(r)?.to_owned()));
+        p.rows.iter().filter_map(pin).collect()
     }
 
-    fn edit(&mut self, p: &Params, name: &str, pin: Option<String>, now: f64) {
-        let w = self.wanted.get_or_insert_with(|| server_pins(p));
-        match pin {
-            Some(pin) => w.insert(name.to_owned(), pin),
-            None => w.remove(name),
+    /// The number a pin is, when it is in the row's unit.
+    fn number(&self, row: &ParamRow) -> Option<f64> {
+        let number = self.pin(row)?.trim().strip_suffix(row.unit.as_str())?;
+        number.trim().parse().ok().filter(|v: &f64| v.is_finite())
+    }
+
+    /// The number to show: the pin, else the built value.
+    fn value(&self, row: &ParamRow) -> Option<f64> {
+        self.number(row).or(row.value)
+    }
+
+    /// Whether the user holds something else than the source says.
+    fn changed(&self, row: &ParamRow) -> bool {
+        let same = row.own.is_some() && self.number(row) == row.own;
+        self.pin(row).is_some() && !(same && row.formula.is_none())
+    }
+
+    /// What the agent is to write into the source.
+    fn changes(&self, p: &Params) -> Vec<ParamChange> {
+        let changed = p.rows.iter().filter(|r| self.changed(r));
+        let change = |r: &ParamRow| {
+            Some(ParamChange {
+                name: r.name.clone(),
+                source: r.source.clone(),
+                from: r.own.map(|v| with_unit(v, r)),
+                to: self.pin(r)?.to_owned(),
+                formula: r.formula.clone(),
+            })
         };
+        changed.filter_map(change).collect()
+    }
+
+    fn edit(&mut self, name: &str, pin: Option<String>, now: f64) {
+        let edit = Edit { pin, sent: None };
+        self.edits.insert(name.to_owned(), edit);
         self.unsent = Some(now);
     }
 
-    /// The pins to send now; `done`: the user let go, so there is nothing to wait for.
-    fn due(&mut self, now: f64, done: bool) -> Option<Pins> {
-        let since = self.unsent?;
-        if !done && now - since < IDLE {
-            return None;
-        }
+    /// What to send now. `done`: the user let go, so there is nothing to wait for, and the build
+    /// that runs is of no use any more.
+    fn due(&mut self, p: &Params, now: f64, done: bool) -> Option<Action> {
+        // The values under the finger may still wait behind a build of older ones.
+        let behind = self.flight.as_ref().is_some_and(|f| f.live);
+        let live = match self.unsent {
+            None if done && behind => false,
+            None => return None,
+            Some(_) if done => false,
+            Some(_) if self.dragging() && self.quick() => {
+                if self.flight.is_some() {
+                    return None;
+                }
+                true
+            }
+            Some(since) if now - since < IDLE => return None,
+            Some(_) => false,
+        };
+        let pins = self.pins(p);
+        self.went_out(now, live);
+        Some(Action::SetParams { pins, live })
+    }
+
+    fn went_out(&mut self, now: f64, live: bool) {
         self.unsent = None;
-        self.wanted.clone()
+        self.sent += 1;
+        let change = self.sent;
+        for edit in self.edits.values_mut().filter(|e| e.sent.is_none()) {
+            edit.sent = Some(change);
+        }
+        self.flight = Some(Flight {
+            change,
+            since: now,
+            live,
+        });
+    }
+
+    /// Drop every pin.
+    fn reset_all(&mut self, p: &Params, now: f64) -> Action {
+        for r in &p.rows {
+            self.edit(&r.name, None, now);
+        }
+        self.went_out(now, false);
+        Action::ResetParams
     }
 }
 
@@ -184,10 +341,25 @@ fn required(row: &ParamRow, pin: Option<&str>) -> bool {
     pin.is_none() && row.value.is_none() && row.formula.is_none()
 }
 
-pub struct Around {
+/// The last message of the user that carried values.
+pub struct Asked<'a> {
+    pub values: &'a [ParamChange],
+    /// `the agent has it`.
+    pub state: &'static str,
+    pub answered: bool,
+}
+
+pub struct Around<'a> {
     pub online: bool,
-    /// A build for new parameters is running.
-    pub building: bool,
+    /// No agent belongs to this session.
+    pub alone: bool,
+    /// The agent session is over.
+    pub ended: bool,
+    /// Since when a build for other values has been running, whoever chose them.
+    pub building: Option<f64>,
+    /// The last build failed, and it was made with the user's values.
+    pub failed: bool,
+    pub asked: Option<Asked<'a>>,
     pub now: f64,
 }
 
@@ -199,26 +371,25 @@ pub fn show(
     out: &mut Vec<Action>,
 ) {
     let t = tokens(ui);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(match &p.of {
-                ParamsOf::Design => "Design".to_owned(),
-                ParamsOf::Function { function, .. } => format!("{function}()"),
-            })
-            .monospace()
-            .strong(),
-        );
-        if around.building {
-            ui.add(egui::Spinner::new().size(13.0));
-            ui.weak("building");
+    let name = match &p.of {
+        ParamsOf::Design => RichText::new("The whole design").strong(),
+        ParamsOf::Function { function, .. } => {
+            RichText::new(format!("{function}()")).monospace().strong()
         }
-    });
+    };
+    ui.label(name);
     if p.rows.is_empty() {
         ui.add_space(6.0);
         ui.weak("This part has no arguments to tune.");
         return;
     }
+    state(ui, panel, around);
+    if p.rows.len() > MANY || !panel.filter.is_empty() {
+        let hint = "Find a parameter, a file or a line";
+        super::tree::filter_box(ui, &mut panel.filter, hint);
+    }
     let mut done = false;
+    let mut held: Option<Drag> = None;
     // When the keyboard comes out the list gets another height, and the field stays in sight.
     let room = ui.available_height();
     let known = egui::Id::unique("room for the parameters");
@@ -235,19 +406,24 @@ pub fn show(
             .max_height(most.max(40.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                for r in &p.rows {
-                    ui.separator();
-                    ui.push_id(&r.name, |ui| {
-                        done |= row(ui, panel, p, r, around.now, reveal);
-                    });
-                }
+                let now = around.now;
+                rows(ui, panel, p, &mut |ui, panel, r| {
+                    let used = row(ui, panel, r, now, reveal);
+                    done |= used.done;
+                    if used.held {
+                        held = Some(Drag {
+                            name: r.name.clone(),
+                            ends: r.range,
+                        });
+                    }
+                });
                 ui.separator();
                 if inside {
-                    footer_ui(ui, panel, p, out);
+                    footer_ui(ui, panel, p, around, out);
                 }
             });
         if !inside {
-            footer_ui(ui, panel, p, out);
+            footer_ui(ui, panel, p, around, out);
         }
     });
     if !around.online {
@@ -256,35 +432,172 @@ pub fn show(
             "Not connected, so nothing can be changed right now.",
         );
     }
-    if let Some(pins) = panel.due(around.now, done) {
-        out.push(Action::SetParams(pins));
-    } else if panel.unsent.is_some() {
-        ui.ctx().request_repaint_after_secs(IDLE as f32);
+    // Also when the row itself is gone: then nobody says that the finger was lifted.
+    done |= panel.dragging() && held.is_none();
+    panel.drag = match (panel.drag.take(), held) {
+        (Some(before), Some(now)) if before.name == now.name => Some(before),
+        (_, now) => now,
+    };
+    match panel.due(p, around.now, done) {
+        Some(action) => out.push(action),
+        None if panel.unsent.is_some() => {
+            ui.ctx().request_repaint_after_secs(IDLE as f32);
+        }
+        None => {}
     }
 }
 
-/// One argument; whether the user just finished changing it. `reveal`: scroll to it if it is
-/// written in.
-fn row(
+/// Whether the picture has the values of the panel. Its line is always there, so that nothing
+/// moves under the finger.
+fn state(ui: &mut Ui, panel: &ParamsPanel, around: &Around) {
+    let t = tokens(ui);
+    let high = theme::in_line(ui, 18.0);
+    let down = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), high), down, |ui| {
+        ui.set_min_height(high);
+        let small = |text: &str| RichText::new(text).small();
+        let since = panel.waiting().or(around.building);
+        let left = since.map(|since| CALM - (around.now - since));
+        if left.is_some_and(|left| left <= 0.0) {
+            ui.add(egui::Spinner::new().size(12.0));
+            ui.label(small("The picture still shows the earlier values").color(t.weak));
+            return;
+        }
+        if around.failed {
+            ui.label(small("These values do not build").color(t.error));
+        }
+        if let Some(left) = left {
+            ui.ctx().request_repaint_after_secs(left as f32);
+        }
+    });
+}
+
+fn heading(r: &ParamRow) -> Option<&str> {
+    r.group.as_ref().map(|(group, _)| group.as_str())
+}
+
+/// The rows below their headings, as far as they are open and have what is looked for.
+fn rows(
     ui: &mut Ui,
     panel: &mut ParamsPanel,
     p: &Params,
-    r: &ParamRow,
-    now: f64,
-    reveal: bool,
-) -> bool {
+    draw: &mut impl FnMut(&mut Ui, &mut ParamsPanel, &ParamRow),
+) {
+    let filter = panel.filter.to_lowercase();
+    let wanted: Vec<&str> = filter.split_whitespace().collect();
+    let hit = |r: &ParamRow| {
+        if wanted.is_empty() {
+            return true;
+        }
+        let place = r.source.as_ref().map(words::place).unwrap_or_default();
+        let group = r.group.as_ref().map_or("", |(group, _)| group);
+        let doc = r.doc.as_deref().unwrap_or_default();
+        let text = format!("{} {group} {place} {doc}", r.name).to_lowercase();
+        wanted.iter().all(|w| text.contains(w))
+    };
+    let mut groups: Vec<(Option<&str>, Vec<&ParamRow>)> = Vec::new();
+    for r in p.rows.iter().filter(|r| hit(r)) {
+        match groups.iter_mut().find(|(group, _)| *group == heading(r)) {
+            Some((_, rows)) => rows.push(r),
+            None => groups.push((heading(r), vec![r])),
+        }
+    }
+    if groups.is_empty() {
+        ui.add_space(8.0);
+        ui.weak("Nothing has that name.");
+    }
+    let several = p.rows.iter().any(|r| heading(r) != heading(&p.rows[0]));
+    let foldable = several && p.rows.len() > FOLDED;
+    for (group, rows) in groups {
+        let open = match group {
+            None => true,
+            Some(group) => {
+                let changed = rows.iter().filter(|r| panel.changed(r)).count();
+                let at_first = foldable && changed == 0;
+                let folded = panel.folds.get(group).copied().unwrap_or(at_first);
+                let open = !folded || !wanted.is_empty();
+                ui.separator();
+                if fold(ui, group, open, rows.len(), changed) {
+                    panel.folds.insert(group.to_owned(), open);
+                }
+                open
+            }
+        };
+        for r in rows.into_iter().filter(|_| open) {
+            ui.separator();
+            ui.push_id(&r.name, |ui| draw(ui, panel, r));
+        }
+    }
+}
+
+/// A heading; whether it was clicked.
+fn fold(ui: &mut Ui, group: &str, open: bool, rows: usize, changed: usize) -> bool {
+    let t = tokens(ui);
+    let high = ui.spacing().interact_size.y;
+    let (id, rect) = ui.allocate_space(egui::vec2(ui.available_width(), high));
+    let r = ui.interact(rect, id.with(group), egui::Sense::click());
+    r.widget_info(|| {
+        let label = format!("{group}, {}", words::some(rows, "parameter"));
+        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+    });
+    (ui.ctx()).accesskit_node_builder(r.id, |b| b.set_expanded(open));
+    let p = ui.painter();
+    if r.hovered() || r.has_focus() {
+        p.rect_filled(rect, 4.0, t.text.gamma_multiply(0.08));
+    }
+    let arrow = egui::Rect::from_min_size(rect.min, egui::vec2(14.0, high));
+    let icon = if open { Icon::Down } else { Icon::Right };
+    icons::paint(p, arrow.shrink2(egui::vec2(1.0, 0.0)), icon, t.weak);
+    let count = match changed {
+        0 => rows.to_string(),
+        n => format!("{n} of {rows} changed"),
+    };
+    let color = if changed > 0 { t.accent } else { t.weak };
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let right = rect.right_center() - egui::vec2(4.0, 0.0);
+    let end = p.text(right, egui::Align2::RIGHT_CENTER, count, font, color);
+    let room = (end.min.x - arrow.max.x - 14.0).max(20.0);
+    let text = RichText::new(group).strong().color(t.strong);
+    let text = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        room,
+        egui::TextStyle::Body,
+    );
+    let at = egui::pos2(arrow.max.x + 6.0, rect.center().y - text.size().y / 2.0);
+    ui.painter().galley(at, text, t.strong);
+    r.on_hover_text(group).clicked()
+}
+
+/// What the user does with a row.
+struct Used {
+    /// They just finished changing it.
+    done: bool,
+    /// It is under the finger.
+    held: bool,
+}
+
+/// One number. `reveal`: scroll to it if it is written in.
+fn row(ui: &mut Ui, panel: &mut ParamsPanel, r: &ParamRow, now: f64, reveal: bool) -> Used {
     let t = tokens(ui);
     let pin = panel.pin(r).map(str::to_owned);
     let held = pin.is_some();
+    let changed = panel.changed(r);
     let follows = r.formula.is_some() && !held;
     let needs = required(r, pin.as_deref());
     let mut v = panel.value(r).unwrap_or(0.0);
     let before = v;
-    let mut done = false;
+    let mut used = Used {
+        done: false,
+        held: false,
+    };
     let mut entered = None;
     let mut dragged = false;
+    // Below a heading it needs no more than its own name.
+    let name = r.group.as_ref().map_or(&r.name, |(_, name)| name);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(&r.name).color(t.strong));
+        let text = RichText::new(name).color(if changed { t.accent } else { t.strong });
+        ui.label(text);
         if needs {
             ui.colored_label(t.error, RichText::new("needs a value").small());
         }
@@ -294,7 +607,7 @@ fn row(
                     let tip = if r.formula.is_some() {
                         "Let it follow its formula again"
                     } else {
-                        "Back to the default"
+                        "Back to what the source says"
                     };
                     icons::button(ui, Icon::Reset, &format!("Reset {}", r.name), tip, false)
                 })
@@ -332,14 +645,19 @@ fn row(
                 resp.scroll_to_me(Some(egui::Align::Center));
             }
             dragged = resp.dragged();
-            done |= resp.drag_stopped() || resp.lost_focus();
+            used.held |= dragged;
+            used.done |= resp.drag_stopped() || resp.lost_focus();
             if reset.clicked() {
-                panel.edit(p, &r.name, None, now);
-                done = true;
+                panel.edit(&r.name, None, now);
+                used.done = true;
             }
         });
     });
-    if let Some([lo, hi]) = r.range {
+    let ends = match &panel.drag {
+        Some(drag) if drag.name == r.name => drag.ends,
+        _ => r.range,
+    };
+    if let Some([lo, hi]) = ends {
         // The ends are a suggestion; the field takes what lies beyond them.
         let mut slider = egui::Slider::new(&mut v, lo..=hi)
             .show_value(false)
@@ -350,42 +668,88 @@ fn row(
         ui.spacing_mut().slider_width = ui.available_width() - 8.0;
         let s = ui.add(slider).accessible_name(format!("{} slider", r.name));
         dragged |= s.changed();
-        done |= s.drag_stopped();
+        used.held |= s.dragged();
+        used.done |= s.drag_stopped();
     }
     if let Some(text) = entered {
         let text = match typed(&text, &r.unit) {
-            Some(v) => format!("{v}{}", r.unit),
+            Some(v) => with_unit(v, r),
             // Not a number in this unit. The server says what is wrong with it; dropped silently
             // it would look as if the field were broken.
             None => text.trim().to_owned(),
         };
         // Held at that already.
         if pin.as_ref() != Some(&text) {
-            panel.edit(p, &r.name, Some(text), now);
-            done = true;
+            panel.edit(&r.name, Some(text), now);
+            used.done = true;
         }
     } else if v != before {
         let v = if dragged { snapped(v, &r.dimension) } else { v };
-        panel.edit(p, &r.name, Some(format!("{v}{}", r.unit)), now);
+        panel.edit(&r.name, Some(with_unit(v, r)), now);
     }
     if let Some(doc) = &r.doc {
         ui.label(RichText::new(doc.trim()).small().color(t.weak));
     }
-    if let Some(f) = &r.formula {
-        let text = if follows {
-            format!("follows  {f}")
-        } else {
-            format!("set by you instead of  {f}")
-        };
-        ui.label(RichText::new(text).small().color(t.weak));
-    }
+    source(ui, r, changed, follows);
     if let Some(e) = &r.error {
         ui.colored_label(t.error, RichText::new(e).small());
     }
-    done
+    used
 }
 
-fn footer_ui(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, out: &mut Vec<Action>) {
+/// Where the number is set, and what it is there.
+fn source(ui: &mut Ui, r: &ParamRow, changed: bool, follows: bool) {
+    let t = tokens(ui);
+    let small = |text: String| RichText::new(text).small().color(t.weak);
+    let formula = r.formula.as_ref().map(|f| match follows {
+        true => format!("follows  {f}"),
+        false => format!("set by you instead of  {f}"),
+    });
+    let own = r.own.filter(|_| changed && r.formula.is_none());
+    let own = own.map(|v| format!("{} in the source", words::value(&with_unit(v, r))));
+    let said = formula.or(own);
+    if said.is_none() && r.source.is_none() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if let Some(at) = &r.source {
+            ui.label(small(words::place(at)).monospace())
+                .on_hover_text(&at.excerpt);
+        }
+        if let Some(said) = said {
+            ui.label(small(said));
+        }
+    });
+}
+
+/// Why the values cannot go to the agent; `None`: they can.
+fn unsendable(p: &Params, around: &Around, changes: &[ParamChange]) -> Option<&'static str> {
+    if around.ended {
+        Some("The agent session has ended, nobody would read it")
+    } else if p.rows.iter().any(|r| r.error.is_some()) {
+        Some("First correct the value marked red")
+    } else if changes.is_empty() {
+        Some("Change a value first")
+    } else if (around.asked.as_ref()).is_some_and(|a| !a.answered && same(a.values, changes)) {
+        Some("You have sent these values already")
+    } else {
+        None
+    }
+}
+
+/// Whether two lists ask for the same values, wherever they are set by now.
+fn same(a: &[ParamChange], b: &[ParamChange]) -> bool {
+    let asks = |c: &ParamChange| (c.name.clone(), c.to.clone());
+    a.iter().map(asks).eq(b.iter().map(asks))
+}
+
+fn footer_ui(
+    ui: &mut Ui,
+    panel: &mut ParamsPanel,
+    p: &Params,
+    around: &Around,
+    out: &mut Vec<Action>,
+) {
     let t = tokens(ui);
     let missing: Vec<&str> = p
         .rows
@@ -394,20 +758,46 @@ fn footer_ui(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, out: &mut Vec<Act
         .map(|r| r.name.as_str())
         .collect();
     let refused = p.rows.iter().any(|r| r.error.is_some());
+    let changes = panel.changes(p);
+    let stop = unsendable(p, around, &changes);
+    let accent = |text: &str| {
+        let text = RichText::new(text).color(t.on_accent);
+        egui::Button::new(text).fill(t.accent)
+    };
+    // A button does its work a frame later: a click straight from a field ends the writing there,
+    // and what was typed is known only then.
+    let (saving, asking) = (panel.saving, panel.asking);
+    (panel.saving, panel.asking) = (false, false);
+    if saving || asking {
+        out.extend(panel.due(p, around.now, true));
+    }
+    // The agent gets nothing the server has not looked at.
+    let taken = panel.edits.is_empty();
     ui.horizontal(|ui| {
-        let save = ui.add_enabled(
-            missing.is_empty() && !refused,
-            egui::Button::new(RichText::new("Save").color(t.on_accent)).fill(t.accent),
-        );
-        // A frame later: a click straight from a field ends the writing there, and what was typed
-        // is known only then.
-        if std::mem::replace(&mut panel.saving, save.clicked()) {
-            if let Some(pins) = panel.due(f64::INFINITY, true) {
-                out.push(Action::SetParams(pins));
+        if !around.alone {
+            let tip = "The agent gets the values you changed, and where to write them";
+            let ask = ui
+                .add_enabled(stop.is_none(), accent("Send to agent"))
+                .on_hover_text(tip)
+                .on_disabled_hover_text(stop.unwrap_or_default());
+            panel.asking = ask.clicked() || asking && !taken;
+            if asking && taken && stop.is_none() {
+                out.push(Action::SendParams(changes.clone()));
             }
-            out.push(Action::SaveParams);
         }
-        if panel.saving {
+        if let ParamsOf::Function { .. } = &p.of {
+            let button = match around.alone {
+                true => accent("Save"),
+                false => egui::Button::new("Save"),
+            };
+            panel.saving = ui
+                .add_enabled(missing.is_empty() && !refused, button)
+                .clicked();
+            if saving {
+                out.push(Action::SaveParams);
+            }
+        }
+        if panel.saving || panel.asking {
             ui.ctx().request_repaint();
         }
         let any = panel.pinned(p) > 0;
@@ -415,11 +805,10 @@ fn footer_ui(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, out: &mut Vec<Act
             .add_enabled(any, egui::Button::new("Reset all"))
             .clicked()
         {
-            panel.wanted = Some(Pins::new());
-            panel.unsent = None;
-            out.push(Action::ResetParams);
+            out.push(panel.reset_all(p, around.now));
         }
     });
+    let asked = around.asked.as_ref();
     let (text, color) = if !missing.is_empty() {
         (
             format!("Before saving, set {}", missing.join(", ")),
@@ -430,12 +819,18 @@ fn footer_ui(ui: &mut Ui, panel: &mut ParamsPanel, p: &Params, out: &mut Vec<Act
             "Nothing is built or saved until the value marked red is corrected".into(),
             t.error,
         )
+    } else if let Some(asked) = asked.filter(|a| same(a.values, &changes)) {
+        (format!("Sent: {}", asked.state), t.weak)
     } else {
-        let writes = match &p.of {
-            ParamsOf::Design => String::new(),
-            ParamsOf::Function { output, .. } => format!("Save writes {output}"),
-        };
-        (writes, t.weak)
+        match &p.of {
+            ParamsOf::Function { output, .. } => (format!("Save writes {output}"), t.weak),
+            ParamsOf::Design if around.alone => (String::new(), t.weak),
+            ParamsOf::Design => (
+                "Trying a value does not change the source. The agent does, when you send it."
+                    .into(),
+                t.weak,
+            ),
+        }
     };
     ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
 }

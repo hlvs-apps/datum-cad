@@ -65,7 +65,7 @@ async fn pins_reach_the_build_and_the_rows_show_the_result() {
 
     let generation = bench
         .session
-        .set_params(pins(&[("w", "30mm")]))
+        .set_params(pins(&[("w", "30mm")]), false)
         .await
         .unwrap();
     // An agent's `show` keeps the user's pins.
@@ -92,7 +92,7 @@ async fn a_wrong_pin_refuses_the_whole_change() {
     let generation = bench.show().await.status.generation;
 
     let change = pins(&[("w", "40mm"), ("turn", "5mm")]);
-    assert!(bench.session.set_params(change).await.is_err());
+    assert!(bench.session.set_params(change, false).await.is_err());
     let status = bench.session.status().await.unwrap().build;
     assert_eq!(status.generation, generation);
     let turn = bench.row("turn").await;
@@ -321,7 +321,11 @@ async fn while_the_compiler_reads_only_the_newest_values_wait() {
     bench.open_panel(BTreeMap::new()).await.unwrap();
     // The compiler looks for an earlier wrapper before anything else, and is held there.
     let reading = bench.pause_point("tuned.gen.datum");
-    let set = |w: &'static str| bench.session.set_params([("w".into(), w.into())].into());
+    let set = |w: &'static str| {
+        bench
+            .session
+            .set_params([("w".into(), w.into())].into(), false)
+    };
     set("30mm").await.unwrap();
     let first = reading.reached().await;
     for w in ["31mm", "32mm", "33mm"] {
