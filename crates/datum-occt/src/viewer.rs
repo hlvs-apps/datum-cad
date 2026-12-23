@@ -5,6 +5,7 @@
 //! apart from the modelling operations in `shim.cpp`.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +14,7 @@ use datum_core::geom::display::{
     ClosestPoints, DisplayEdge, DisplayFace, EdgeCurve, FaceSurface, IdColored, PointRule,
     RenderView, SubShape,
 };
-use datum_core::geom::{BBox, GeometryError, GeometryResult};
+use datum_core::geom::{BBox, GeometryError, GeometryResult, Handle};
 
 #[cxx::bridge(namespace = "datum_occt")]
 mod bridge {
@@ -400,9 +401,9 @@ impl Model {
 struct Shared<'a, T>(&'a T);
 
 // SAFETY: the threads call only `bridge::own_frame`, `bridge::new_display_model`,
-// `bridge::turned_face_boxes` and `bridge::picture_mesh` through it. These read the arena and its
-// shapes and mesh a private copy, as `MeshCtx` does for the collision meshes; `PictureMeshes` is
-// locked inside. The batch borrows both for its whole run, so nothing else changes them
+// `bridge::turned_face_boxes`, `bridge::picture_mesh` and `OcctCtx::brep_bytes` through it. These
+// read the arena and its shapes and mesh a private copy, as `MeshCtx` does for the collision
+// meshes, or write a shape to bytes, as `mesh_keys` does; `PictureMeshes` is locked inside. The batch borrows both for its whole run, so nothing else changes them
 // meanwhile.
 unsafe impl<T> Sync for Shared<'_, T> {}
 
@@ -463,6 +464,25 @@ pub(crate) fn side_by_side<T: Send>(
     let mut costs = ctx.face_counts(handles).unwrap_or_default();
     costs.resize(handles.len(), 0);
     on_all_cores(ctx, &costs, mesh)
+}
+
+/// `GeometryBackend::save_shape`: the exact bytes of the geometry cache (they read back to a shape
+/// with the same bytes, or are refused), sealed with a checksum.
+pub(crate) fn save_shape(ctx: &OcctCtx, h: Handle, path: &Path) -> GeometryResult<()> {
+    let bytes = crate::geom_cache::seal(&ctx.brep_bytes(h.0).map_err(err)?);
+    crate::write_atomically(path, |staged| {
+        std::fs::write(staged, &bytes)
+            .map_err(|e| GeometryError::new(format!("write {}: {e}", path.display())))
+    })
+}
+
+/// `GeometryBackend::save_shapes`.
+pub(crate) fn save_shapes(ctx: &OcctCtx, shapes: &[(Handle, PathBuf)]) -> Vec<GeometryResult<()>> {
+    let handles: Vec<usize> = shapes.iter().map(|(h, _)| h.0).collect();
+    side_by_side(ctx, &handles, |ctx, i| {
+        let (h, path) = &shapes[i];
+        save_shape(ctx, *h, path)
+    })
 }
 
 /// `GeometryBackend::closest_points`.

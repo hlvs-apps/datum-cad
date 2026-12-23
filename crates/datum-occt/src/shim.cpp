@@ -1399,7 +1399,7 @@ rust::Vec<std::uint8_t> OcctCtx::brep_write(std::size_t h) const {
   }
 }
 
-rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) {
+rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) const {
   try {
     rust::Vec<std::uint8_t> out;
     append(out, read_back_bytes(at(h)));

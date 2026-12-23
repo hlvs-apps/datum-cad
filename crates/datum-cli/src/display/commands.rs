@@ -126,13 +126,15 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
 fn save(mut built: Built, packing: Packing, dir: &Path) -> Result<(), Failed> {
     use datum_core::geom::GeometryBackend;
     let started = datum_core::profile::Stamp::now();
+    let file = |i: usize| format!("body-{i}.shape");
+    let to = (built.bodies.iter().enumerate())
+        .map(|(i, b)| (b.handle, dir.join(file(i))))
+        .collect::<Vec<_>>();
+    let written = built.backend.save_shapes(&to);
     let mut saved = Vec::with_capacity(built.bodies.len());
-    for (i, b) in built.bodies.iter().enumerate() {
-        let file = format!("body-{i}.shape");
-        built
-            .backend
-            .save_shape(b.handle, &dir.join(&file))
-            .map_err(|e| usage(format!("cannot write `{file}`: {}", e.message)))?;
+    for ((i, b), written) in built.bodies.iter().enumerate().zip(written) {
+        let file = file(i);
+        written.map_err(|e| usage(format!("cannot write `{file}`: {}", e.message)))?;
         saved.push(SavedBody {
             file,
             node: b.node,
