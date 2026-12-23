@@ -6,6 +6,8 @@ use datum_view_proto::{Answer, ClientMsg, Mountings, Query, QueryError, Scene};
 pub struct Search {
     asked: Option<Asked>,
     found: Option<Result<Mountings, QueryError>>,
+    /// The ways that were found for an earlier build, as far as they are for bodies of this one.
+    earlier: Option<Mountings>,
 }
 
 #[derive(Debug)]
@@ -18,6 +20,17 @@ struct Asked {
 impl Search {
     pub fn known(&self) -> Option<&Mountings> {
         self.found.as_ref()?.as_ref().ok()
+    }
+
+    /// The ways the parts come off, as far as anybody knows; without the order of this build they
+    /// are [those of an earlier one](Self::is_earlier).
+    pub fn ways(&self) -> Option<&Mountings> {
+        self.known().or(self.earlier.as_ref())
+    }
+
+    /// The ways are from before the last change, and nobody has checked them for this build.
+    pub fn is_earlier(&self) -> bool {
+        self.known().is_none() && self.earlier.is_some()
     }
 
     /// Why nothing will be known.
@@ -71,9 +84,17 @@ impl Search {
         self.asked = None;
     }
 
-    /// Another build: what was found is about the last one.
-    pub fn renew(&mut self) {
+    /// `now` is shown, and `before` was until then: what was found is about that one.
+    pub fn renew(&mut self, before: Option<&Scene>, now: &Scene) {
+        let found = self.found.take().and_then(Result::ok);
+        let ways = found.or(self.earlier.take());
+        self.earlier = ways.and_then(|w| w.carried(before?, now));
+    }
+
+    /// Another design comes.
+    pub fn forget(&mut self) {
         self.found = None;
+        self.earlier = None;
     }
 
     /// Whether this was the answer to it.
@@ -96,6 +117,9 @@ impl Search {
             }),
             Err(e) => Err(e.clone()),
         });
+        if self.known().is_some() {
+            self.earlier = None;
+        }
         true
     }
 }

@@ -109,7 +109,11 @@ fn standing(ui: &mut Ui, stage: &Stage, around: &Around, out: &mut Vec<Action>) 
         return;
     }
     let Some(known) = stage.search.known() else {
-        let text = format!("Not checked yet. {}", working(ui, stage, around));
+        let so_far = match stage.search.is_earlier() {
+            true => "As before the change, not checked for it yet.",
+            false => "Not checked yet.",
+        };
+        let text = format!("{so_far} {}", working(ui, stage, around));
         ui.add(egui::Label::new(RichText::new(text).color(t.weak)).wrap());
         return;
     };

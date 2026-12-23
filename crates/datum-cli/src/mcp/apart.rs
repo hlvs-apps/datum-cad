@@ -253,6 +253,9 @@ pub fn text(apart: &Apart) -> String {
                 Standing::NotChecked => {
                     "the ways they leave are read off the connectors and NOT CHECKED yet"
                 }
+                Standing::Earlier => {
+                    "the ways they leave are those of an earlier build and NOT CHECKED for this one"
+                }
                 Standing::Proven => {
                     "proven: every part leaves the way it goes in when it is mounted"
                 }
@@ -316,6 +319,26 @@ mod tests {
             ..LayoutArgs::default()
         }
         .apart()
+    }
+
+    // Value: protects=ways that were found before the last change never pass for checked;
+    // fails_when=the agent is told that they are proven, or read off the connectors; no_claim=when
+    // the page shows them (datum-view app/tests/mounting.rs)
+    #[test]
+    fn ways_of_an_earlier_build_are_not_called_checked() {
+        let apart = Apart {
+            why: ApartWhy::Explode {
+                explode: Explode::default(),
+                standing: Standing::Earlier,
+            },
+            arrangement: Default::default(),
+        };
+        let said = text(&apart);
+        assert!(
+            said.contains("of an earlier build and NOT CHECKED for this one"),
+            "{said}"
+        );
+        assert_eq!(json(&apart, 7)["ways"], "earlier");
     }
 
     /// `open` says which step comes before anybody knows how many there are.

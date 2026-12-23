@@ -17,7 +17,7 @@ mod search;
 
 use datum_view_proto::{
     pose_at, ApartSpec, ApartWhy, Arrangement, BuildState, Camera, CameraSpec, Explode, Explosion,
-    Layout, Mounting, Scene, Trigger, Units,
+    Layout, Mounting, Scene, Standing, Trigger, Units,
 };
 use egui::{Key, Ui};
 
@@ -202,11 +202,11 @@ impl Stage {
         }
     }
 
-    /// Another build is here, whose nodes have other numbers. Whether a mounting was being shown,
-    /// which is over with that.
-    pub fn rebuilt(&mut self, scene: &Scene) -> bool {
+    /// Another build is here, whose nodes have other numbers; `before` it was this one, if both are
+    /// of one design. Whether a mounting was being shown, which is over with that.
+    pub fn rebuilt(&mut self, before: Option<&Scene>, scene: &Scene) -> bool {
         let shown = self.player.begun();
-        self.search.renew();
+        self.search.renew(before, scene);
         self.explosion = None;
         self.player = Player::default();
         self.roomy = false;
@@ -226,7 +226,7 @@ impl Stage {
 
     /// Another design comes, which may have neither this assembly nor groups.
     pub fn forget(&mut self) {
-        self.search.renew();
+        self.search.forget();
         self.assembly = 0;
         self.explode = Explode::default();
     }
@@ -273,7 +273,12 @@ impl Stage {
     fn explosion(&mut self, scene: &Scene, shown: &[bool]) -> &Explosion {
         self.explosion.get_or_insert_with(|| {
             let shown = |n: u32| shown.get(n as usize) == Some(&true);
-            Explosion::new(scene, self.search.known(), self.explode.by, 1.0, &shown)
+            let ways = self.search.ways();
+            let mut all = Explosion::new(scene, ways, self.explode.by, 1.0, &shown);
+            if self.search.is_earlier() {
+                all.standing = Standing::Earlier;
+            }
+            all
         })
     }
 

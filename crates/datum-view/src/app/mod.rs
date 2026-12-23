@@ -793,7 +793,8 @@ impl ViewerApp {
         }
         self.date_back();
         self.still_since = self.now;
-        self.outlived = false;
+        // Another server may have another design of the same name.
+        let outlived = std::mem::take(&mut self.outlived);
         let old = self.scene.take();
         self.draft.keep(&self.selection);
         let cleared = !self.selection.picks.is_empty();
@@ -807,7 +808,8 @@ impl ViewerApp {
             self.look.highlight = tree::carried(&self.look.highlight, old, &scene);
             self.section.rebuilt(old, &scene);
             self.measure.board.rebuilt(old, &scene);
-            let mounted = self.stage.rebuilt(&scene);
+            let before = (!outlived).then_some(&**old);
+            let mounted = self.stage.rebuilt(before, &scene);
             let what = match (cleared, measured, self.draft.kept.is_empty()) {
                 (true, _, false) => " Your message still refers to what you picked before.",
                 (true, _, true) => " The selection was cleared.",

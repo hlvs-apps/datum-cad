@@ -83,7 +83,7 @@ impl FaceRun {
 }
 
 /// A place in the source.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceRef {
     /// The file as the user would type it (relative to the opened design's folder where
     /// possible).
@@ -155,7 +155,7 @@ impl BBox {
 }
 
 /// One step of a node's build chain.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum ChainStep {
     /// `function` was called at `at`.

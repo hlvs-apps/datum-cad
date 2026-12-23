@@ -955,6 +955,77 @@ fn questions(rig: &Rig) -> Vec<u64> {
     server.heard.iter().filter_map(of_order).collect()
 }
 
+// Value: protects=the part one is changing stays in sight: while values are tried the parts leave
+// along the ways that were found last, marked as not checked, on the card and to the agent, until
+// the new order is there; fails_when=every build falls back to the connectors, where a part may go
+// out of sight, or the old ways pass for checked; why_new=seen in a review; no_claim=which part a
+// way belongs to (datum-view-proto tests/mounting.rs)
+#[test]
+fn the_ways_stay_as_they_were_while_values_are_tried() {
+    let mut rig = Rig::mounted();
+    rig.click("Explode");
+    rig.found();
+    let kopf = rig.node("2101_kopf", 0);
+    let aside = |a: &Arrangement| a.pose(kopf).map(|p| p.shift[1]);
+    assert_eq!(
+        aside(&rig.stands()),
+        Some(5.0),
+        "not where its connector leads"
+    );
+    let earlier = "As before the change, not checked for it yet.";
+    for generation in [13, 14] {
+        rig.view.get().stands.clear();
+        tries(&rig, generation);
+        rig.h.step();
+        tried(&rig, machine(generation));
+        frames(&mut rig, 2);
+        assert_eq!(rig.scene().generation, generation);
+        let stands: Vec<_> = rig.view.get().stands.iter().map(aside).collect();
+        assert!(!stands.is_empty() && stands.iter().all(|y| *y == Some(5.0)));
+        rig.must_say(earlier);
+    }
+    rig.type_message("this one");
+    rig.click("Send");
+    let apart = rig.server.get().sent().last().unwrap().view.apart.clone();
+    let ApartWhy::Explode { standing, .. } = apart.unwrap().why else {
+        panic!("it is an explosion")
+    };
+    assert_eq!(standing, Standing::Earlier);
+
+    // What is found for this build counts, whatever was known.
+    rig.settle();
+    assert_eq!(rig.asked().1, 14);
+    rig.must_say(earlier);
+    let mut order = order(&rig.scene());
+    order.assemblies[0].ways[3].first = [0.0, 9.0, 0.0];
+    rig.answer(Ok(order));
+    assert_eq!(aside(&rig.stands()), Some(9.0));
+    assert!(!rig.says(earlier) && !rig.says("Not checked"));
+    // Nor do they go over to another design, or to one of the same name on another server.
+    for restart in [false, true] {
+        if restart {
+            let mut other = FakeServer::with(machine(12));
+            other.session = 2;
+            rig.server.get().restart(other);
+            while !rig.app().link.online() {
+                rig.settle();
+            }
+        } else {
+            rig.server.get().open("other.datum");
+            rig.settle();
+            rig.server.get().rebuilt(machine(15));
+            rig.settle();
+            rig.click("Explode");
+        }
+        rig.settle();
+        rig.settle();
+        rig.must_say("Not checked yet.");
+        assert_eq!(aside(&rig.stands()), Some(0.0));
+        rig.found();
+        assert_eq!(aside(&rig.stands()), Some(5.0));
+    }
+}
+
 // Value: protects=a search that nobody needs costs nothing, also while a build is awaited, and none
 // is begun for a build that is about to be replaced, whoever changes the values; yet once it is
 // quiet the order comes, also when the last values fail; fails_when=the page only looks at its own
