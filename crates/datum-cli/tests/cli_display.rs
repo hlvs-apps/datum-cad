@@ -2397,3 +2397,34 @@ fn a_design_comes_all_apart_along_its_connectors() {
         }
     });
 }
+
+// Value: protects=the viewer says what the commands say about a text: that it is mirrored, and that
+// centres fall out; fails_when=the display build drops the warnings of its lowering or of the
+// evaluation; why_new=W0540 and W0541 are new; no_claim=how the page draws them
+#[test]
+fn a_mirrored_text_and_its_loose_centres_are_told() {
+    let s = show_source(
+        "\
+fn main() {
+    process fdm;
+    let letters = move(extrude(text_profile(\"OK\", 10mm), 5mm, datum_z()), 0mm, 0mm, -1mm);
+    let tag = cut(move(box(40mm, 20mm, 3mm), -20mm, -10mm, 0mm), mirror(letters, 1, 0, 0));
+    tag.name = \"tag\";
+    emit tag;
+}
+",
+    );
+    s.check();
+    for (code, says) in [
+        ("W0540", "the text \"OK\" comes out mirrored"),
+        ("W0541", "the centre of `O` falls out of part `tag`"),
+    ] {
+        let told: Vec<_> = (s.summary.warnings.iter())
+            .filter(|w| w.code.as_deref() == Some(code))
+            .collect();
+        assert!(
+            told.len() == 1 && told[0].message.contains(says),
+            "{told:?}"
+        );
+    }
+}
