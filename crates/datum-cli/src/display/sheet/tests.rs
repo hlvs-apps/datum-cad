@@ -239,7 +239,7 @@ fn every_part_has_its_number_and_the_table_has_none() {
     assert_eq!(rows(&sheet.layout), wanted);
     let numbers: Vec<usize> = balloons(&sheet.layout).iter().map(|b| b.0).collect();
     assert_eq!(numbers, [1, 2, 3, 4]);
-    assert_eq!((sheet.rows, sheet.bodies), (4, 5));
+    assert_eq!((sheet.rows, sheet.bodies), (4, 4));
     // The table is there, in thinner lines, and does not count for the size.
     let view = &of(&sheet.layout, &SectionKind::Exploded).lines;
     let thin = |l: &&LineP| l.kind == EdgeKind::Visible && l.width < 0.2;

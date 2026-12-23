@@ -60,7 +60,7 @@ pub(super) struct Subject<'a> {
 #[derive(Debug)]
 pub(super) struct Sheet {
     pub layout: SheetLayout,
-    /// How many rows the part list has, and how many bodies are drawn.
+    /// How many rows the part list has, and how many bodies these are.
     pub rows: usize,
     pub bodies: usize,
     /// The parts one sees nothing of, each with its number.
@@ -129,7 +129,7 @@ pub(super) fn draw(built: &mut Built, subject: &Subject<'_>) -> GeometryResult<S
     Ok(Sheet {
         layout,
         rows: list.len(),
-        bodies: bodies.len(),
+        bodies: mounted.len(),
         hidden: hidden
             .map(|((n, r), _)| format!("{n} `{}`", r.name))
             .collect(),
