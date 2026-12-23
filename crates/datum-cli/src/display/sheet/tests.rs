@@ -239,7 +239,7 @@ fn every_part_has_its_number_and_the_table_has_none() {
     assert_eq!(rows(&sheet.layout), wanted);
     let numbers: Vec<usize> = balloons(&sheet.layout).iter().map(|b| b.0).collect();
     assert_eq!(numbers, [1, 2, 3, 4]);
-    assert_eq!((sheet.rows, sheet.bodies), (4, 5));
+    assert_eq!((sheet.rows, sheet.bodies), (4, 4));
     // The table is there, in thinner lines, and does not count for the size.
     let view = &of(&sheet.layout, &SectionKind::Exploded).lines;
     let thin = |l: &&LineP| l.kind == EdgeKind::Visible && l.width < 0.2;
@@ -618,6 +618,45 @@ fn lines_too_small_to_print_do_not_fill_the_file() {
     picture.bodies[0].seen.truncate(4);
     picture.bodies[1].seen = (0..50).map(|i| [at(i), at(i + 1)]).collect();
     assert!(lines(&picture).len() > 4);
+}
+
+/// Two screws of a kind behind a plate. The end of a shank is no screw one knows, but something to
+/// point at; a corner of one is not.
+#[test]
+fn what_peeps_out_has_its_number_and_is_not_called_hidden() {
+    let title = |_: f64| std::array::from_fn(|_| String::new());
+    // Round each of the screws one sees so much of a square of 10 mm.
+    let behind = |shares: [f64; 2]| {
+        let mut picture = crowd(1);
+        picture.rows.push(Row {
+            name: "screw".to_string(),
+            count: 2,
+        });
+        for (piece, share) in shares.into_iter().enumerate() {
+            let x = 30.0 + 15.0 * piece as f64;
+            let line = |y: f64, w: f64| [(x, y), (x + w, y)];
+            picture.bodies.push(Shown {
+                piece: Some((1, piece)),
+                seen: vec![line(0.0, 10.0); (4.0 * share) as usize]
+                    .into_iter()
+                    .chain([line(5.0, 40.0 * (share % 0.25))])
+                    .collect(),
+                hidden: vec![line(0.0, 10.0), line(10.0, 10.0)],
+            });
+        }
+        let layout = paper::layout(&picture, title).unwrap();
+        fits(&layout);
+        let numbers = balloons(&layout).iter().any(|b| b.0 == 2);
+        let name = rows(&layout)[1].2.clone();
+        (name, numbers, picture.pointed_at()[1..].to_vec())
+    };
+    let wanted = |name: &str, at: [bool; 2]| (name.to_string(), at != [false; 2], at.to_vec());
+    let one = wanted("screw (1 of 2 hidden)", [true, false]);
+    assert_eq!(behind([0.2, 0.0]), one);
+    assert_eq!(behind([0.02, 0.05]), wanted("screw (hidden)", [false; 2]));
+    assert_eq!(behind([0.2, 0.15]), wanted("screw", [true; 2]));
+    // One that shows itself is the better one to point at.
+    assert_eq!(behind([0.2, 0.6]), wanted("screw", [false, true]));
 }
 
 #[test]

@@ -5,6 +5,11 @@
 //! have found their place before it, and a gap more. A straight line always leads out of a box,
 //! so this ends. What is hidden goes along with the body it is on and is in nobody's way.
 //!
+//! What was put together on the bench ([`Way::bench`]) comes apart there: first around the body that
+//! began it, as if there were nothing else, and then all of it moves as one until every box of it is
+//! clear. So a nut that goes in with its lid stays below the lid, and is not looked for on the far
+//! side of the machine.
+//!
 //! Units are the single bodies, or first the groups of the source and then the bodies in each. An
 //! open group needs more room, so the groups move on while they open.
 
@@ -111,6 +116,8 @@ struct Lump {
     bodies: Vec<usize>,
     /// `None`: it stays, the base is in it.
     way: Option<Start>,
+    /// The body outside of it that all of it was put together with on the bench.
+    bench: Option<usize>,
 }
 
 impl Explosion {
@@ -166,6 +173,14 @@ impl Explosion {
             })
             .collect();
 
+        let bench: Vec<Option<usize>> = (ways.iter().enumerate())
+            .map(|(i, w)| index.get(&w.bench?).copied().filter(|b| *b < i))
+            .collect();
+        // The nearest one of those that body was put together with, group in group, that `is` so.
+        let put_with = |i: usize, is: &dyn Fn(usize) -> bool| {
+            std::iter::successors(bench[i], |b| bench[*b]).find(|b| is(*b))
+        };
+
         let mut lumps: Vec<Lump> = Vec::new();
         let mut lump_of_group: BTreeMap<u32, usize> = BTreeMap::new();
         for (i, w) in ways.iter().enumerate() {
@@ -175,14 +190,20 @@ impl Explosion {
                 continue;
             }
             lump_of_group.extend(group.map(|g| (*g, lumps.len())));
-            let bodies = vec![i];
-            lumps.push(Lump { bodies, way: None });
+            lumps.push(Lump {
+                bodies: vec![i],
+                way: None,
+                bench: None,
+            });
         }
-        for lump in &mut lumps {
-            let Lump { bodies, way } = lump;
+        let of = lump_of(&lumps, ways.len());
+        for (u, lump) in lumps.iter_mut().enumerate() {
+            let Lump { bodies, way, bench } = lump;
             if bodies.iter().any(|i| bases.contains(i)) {
                 continue;
             }
+            let outside = |i: usize| put_with(i, &|b| of[b] != Some(u));
+            *bench = outside(bodies[0]).filter(|b| bodies.iter().all(|i| outside(*i) == Some(*b)));
             let group = group_of.get(&ways[bodies[0]].node);
             let as_one = group.and_then(|g| group_ways.get(g)).map(start);
             // Else like the first of them that goes onto something outside.
@@ -197,63 +218,57 @@ impl Explosion {
             *way = Some(as_one.or(like_one).unwrap_or_default());
         }
         let lumps = in_turn(lumps, ways.len());
-        let mut unit_of = vec![0; ways.len()];
-        for (u, lump) in lumps.iter().enumerate() {
-            lump.bodies.iter().for_each(|i| unit_of[*i] = u);
-        }
+        let unit_of = lump_of(&lumps, ways.len());
 
         // How each group opens.
         let mut checked = true;
         let mut within = vec![Leg::default(); ways.len()];
-        let mut inner = vec![NOWHERE; ways.len()];
+        let closed = vec![NOWHERE; ways.len()];
         // Those that stay are in each other's way, and what stands about is in theirs. A base never
         // moves, so all of them come first.
         let mut around = Room::new(gap, &others);
         around.taken.extend(bases.iter().flat_map(|b| &boxes[*b]));
-        for lump in &lumps {
+        for (u, lump) in lumps.iter().enumerate() {
             let mut alone = Room::new(gap, &[]);
             let room = if lump.way.is_none() {
                 &mut around
             } else {
                 &mut alone
             };
-            for (k, &i) in lump.bodies.iter().enumerate() {
-                let onto = starts[i].onto.filter(|o| lump.bodies.contains(o));
-                let from = onto.map_or(NOWHERE, |o| inner[o]);
-                let way = (k > 0).then_some(Start { onto, ..starts[i] });
-                within[i] = room.settle(boxes[i].clone(), from, way);
-                inner[i] = add(from, within[i].at(1.0));
-                checked &= starts[i].checked || !within[i].moves();
+            let inside = |b: usize| unit_of[b] == Some(u);
+            let own = lump.bodies.iter().enumerate().map(|(k, &i)| Lump {
+                bodies: vec![i],
+                way: (k > 0).then_some(Start {
+                    onto: starts[i].onto.filter(|o| inside(*o)),
+                    ..starts[i]
+                }),
+                bench: put_with(i, &inside),
+            });
+            let own = in_turn(own.collect(), ways.len());
+            for (body, leg) in own.iter().zip(settle(&own, &boxes, &closed, room)) {
+                let i = body.bodies[0];
+                checked &= starts[i].checked || !leg.moves();
+                within[i] = leg;
             }
         }
+        let open = inner(&within, 1.0);
         let mut place = |inner: &[Vec3]| -> Vec<Leg> {
-            let mut room = Room::new(gap, &others);
-            let mut gone: Vec<Vec3> = Vec::new();
-            let settle = |lump: &Lump| {
-                let onto = lump.way.and_then(|w| w.onto);
-                let from = onto.map_or(NOWHERE, |o| add(gone[unit_of[o]], inner[o]));
-                let moved = |i: &usize| {
-                    let by = Pose::shifted(inner[*i]);
-                    boxes[*i].iter().map(move |b| by.boxed(b))
-                };
-                let leg = room.settle(lump.bodies.iter().flat_map(moved).collect(), from, lump.way);
-                gone.push(add(from, leg.at(1.0)));
-                checked &= lump.way.is_none_or(|w| w.checked) || !leg.moves();
-                leg
-            };
-            lumps.iter().map(settle).collect()
+            let legs = settle(&lumps, &boxes, inner, &mut Room::new(gap, &others));
+            let mut all = lumps.iter().zip(&legs);
+            checked &= all.all(|(l, leg)| l.way.is_none_or(|w| w.checked) || !leg.moves());
+            legs
         };
-        let closed = place(&vec![NOWHERE; ways.len()]);
+        let closed = place(&closed);
         let open = match by {
             Units::Parts => closed.clone(),
-            Units::Groups => place(&inner),
+            Units::Groups => place(&open),
         };
 
         let bodies = (ways.iter().enumerate()).map(|(i, w)| Body {
             node: w.node,
             shown: !boxes[i].is_empty(),
             home: homes.get(&w.node).copied().unwrap_or(Pose::STILL),
-            unit: unit_of[i],
+            unit: unit_of[i].unwrap_or_default(),
             within: within[i],
         });
         Explosion {
@@ -359,13 +374,19 @@ impl Explosion {
 
     /// How far every body has gone within its group.
     fn inner(&self, t: f64) -> Vec<Vec3> {
-        let mut out: Vec<Vec3> = Vec::with_capacity(self.bodies.len());
-        for b in &self.bodies {
-            let from = b.within.onto.map_or(NOWHERE, |o| out[o]);
-            out.push(add(from, b.within.at(t)));
-        }
-        out
+        let within: Vec<Leg> = self.bodies.iter().map(|b| b.within).collect();
+        inner(&within, t)
     }
+}
+
+/// How far every body has gone on the share `t` of its way `within` its group.
+fn inner(within: &[Leg], t: f64) -> Vec<Vec3> {
+    let mut out: Vec<Vec3> = Vec::with_capacity(within.len());
+    for leg in within {
+        let from = leg.onto.map_or(NOWHERE, |o| out[o]);
+        out.push(add(from, leg.at(t)));
+    }
+    out
 }
 
 /// The boxes of every body where it is mounted, and those of what stands about and is no part of
@@ -397,21 +418,36 @@ fn boxes(
     (boxes, others)
 }
 
-/// Those that stay first, then each once what it goes onto is there. In a circle of groups on each
-/// other one has to begin, from where it is.
-fn in_turn(lumps: Vec<Lump>, bodies: usize) -> Vec<Lump> {
+/// Those that stay first, then each once what it goes onto is there, and what it was put together
+/// with. In a circle of groups on each other one has to begin, from where it is.
+fn in_turn(mut lumps: Vec<Lump>, bodies: usize) -> Vec<Lump> {
+    let of = lump_of(&lumps, bodies);
+    // On the bench there is only what is put together there.
+    for u in 0..lumps.len() {
+        let Some(bench) = lumps[u].bench else {
+            continue;
+        };
+        let onto = lumps[u].way.and_then(|w| w.onto).and_then(|o| of[o]);
+        let mut up = std::iter::successors(onto, |v| lumps[*v].bench.and_then(|b| of[b]));
+        let with_it = up.any(|v| Some(v) == of[bench]);
+        if let Some(way) = lumps[u].way.as_mut().filter(|_| !with_it) {
+            way.onto = Some(bench);
+        }
+    }
+
     let mut there = vec![false; bodies];
     let mut out: Vec<Lump> = Vec::with_capacity(lumps.len());
     let (stay, mut rest): (Vec<Lump>, Vec<Lump>) = lumps.into_iter().partition(|l| l.way.is_none());
     let mut next = stay.into_iter();
     while let Some(lump) = next.next().or_else(|| {
-        let onto = |l: &Lump| l.way.and_then(|w| w.onto);
-        let ready = |l: &Lump| onto(l).is_none_or(|o| there[o]);
+        let is_in = |b: Option<usize>| b.is_none_or(|b| there[b]);
+        let ready = |l: &Lump| is_in(l.bench) && is_in(l.way.and_then(|w| w.onto));
         let at = rest.iter().position(ready);
+        let begins = at.or_else(|| rest.iter().position(|l| is_in(l.bench)));
         (!rest.is_empty()).then(|| {
-            let mut lump = rest.remove(at.unwrap_or(0));
+            let mut lump = rest.remove(begins.unwrap_or(0));
             if let (None, Some(way)) = (at, &mut lump.way) {
-                way.onto = None;
+                way.onto = lump.bench;
             }
             lump
         })
@@ -420,6 +456,67 @@ fn in_turn(lumps: Vec<Lump>, bodies: usize) -> Vec<Lump> {
         out.push(lump);
     }
     out
+}
+
+/// Which of the lumps every body is in.
+fn lump_of(lumps: &[Lump], bodies: usize) -> Vec<Option<usize>> {
+    let mut out = vec![None; bodies];
+    for (u, lump) in lumps.iter().enumerate() {
+        lump.bodies.iter().for_each(|i| out[*i] = Some(u));
+    }
+    out
+}
+
+/// Find every lump its place in the `room`, in this order. `boxes`: of every body, and `inner`: how
+/// far each has gone within its lump.
+fn settle(lumps: &[Lump], boxes: &[Vec<BBox>], inner: &[Vec3], room: &mut Room) -> Vec<Leg> {
+    let of = lump_of(lumps, boxes.len());
+    let bench = |u: usize| lumps[u].bench.and_then(|b| of[b]);
+    // With one: what was put together with it on the bench. The last is the machine.
+    let mut with: Vec<Vec<usize>> = vec![Vec::new(); lumps.len() + 1];
+    for u in 0..lumps.len() {
+        with[bench(u).unwrap_or(lumps.len())].push(u);
+    }
+    let moved = |i: &usize| {
+        let by = Pose::shifted(inner[*i]);
+        boxes[*i].iter().map(move |b| by.boxed(b))
+    };
+    // The boxes of each, with all that is on it by now.
+    let own = |l: &Lump| l.bodies.iter().flat_map(moved).collect();
+    let mut own: Vec<Vec<BBox>> = lumps.iter().map(own).collect();
+    let mut legs = vec![Leg::default(); lumps.len()];
+    // How far each has gone from the one it was put together with.
+    let mut gone = vec![NOWHERE; lumps.len()];
+    // What is on another one comes after it: group in group is pulled apart first, and all of them
+    // before they go to the machine.
+    let machine = lumps.len();
+    for on in (0..machine).rev().chain([machine]) {
+        if with[on].is_empty() {
+            continue;
+        }
+        let mut alone = Room::new(room.gap, &[]);
+        let room = match on == machine {
+            true => &mut *room,
+            false => {
+                alone.settle(std::mem::take(&mut own[on]), NOWHERE, None);
+                &mut alone
+            }
+        };
+        for &u in &with[on] {
+            let onto = lumps[u].way.and_then(|w| w.onto);
+            let from = onto.map_or(NOWHERE, |o| {
+                let up = std::iter::successors(of[o], |v| bench(*v));
+                let up = up.take_while(|v| *v != on);
+                up.fold(inner[o], |far, v| add(far, gone[v]))
+            });
+            legs[u] = room.settle(std::mem::take(&mut own[u]), from, lumps[u].way);
+            gone[u] = add(from, legs[u].at(1.0));
+        }
+        if on != machine {
+            own[on] = alone.taken;
+        }
+    }
+    legs
 }
 
 /// The boxes that have found their place.

@@ -38,7 +38,7 @@ fn steps() -> Mounting {
             Step {
                 text: "Place `plate` (the base).".into(),
                 brings: vec![1],
-                tracks: vec![],
+                ..Step::default()
             },
             Step {
                 text: "Lower `lid` onto `plate`.".into(),
@@ -48,6 +48,7 @@ fn steps() -> Mounting {
                     pivot: [0.0; 3],
                     keys: vec![key(0.0, 40.0), key(1.0, 0.0)],
                 }],
+                ..Step::default()
             },
         ],
         ..Mounting::default()

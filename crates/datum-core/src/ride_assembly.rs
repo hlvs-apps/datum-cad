@@ -595,6 +595,18 @@ pub(crate) fn chain_links(design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usi
     out
 }
 
+/// The STRAIGHT open layout (member placements): link 0 at `p0`, every next link at its joint's
+/// neutral pose: `L_k = L_(k-1) ∘ F_prev ∘ F_next⁻¹`.
+pub(crate) fn straight(s: &RideSetup, p0: Transform) -> Vec<Transform> {
+    let mut layout = vec![p0];
+    for rj in s.joints.iter().take(s.links.len()).skip(1) {
+        let before = layout[layout.len() - 1];
+        let next = rj.next_member_frame.inverse();
+        layout.push(before.compose(&rj.prev_member_frame).compose(&next));
+    }
+    layout
+}
+
 /// A body: its handle at the build pose and its box.
 fn body(backend: &mut impl GeometryBackend, h: Handle) -> Option<(Handle, Option<BBox>)> {
     let b = backend
@@ -1154,19 +1166,10 @@ fn check_one(
             .map(|x| crate::joint::size_tolerance(&x))
             .unwrap_or_else(|| crate::joint::size_tolerance(&spec.sizing))
     };
-    // The STRAIGHT open layout: link 0 where it is built, every next link at its joint's
-    // neutral pose: L_k = L_(k-1) ∘ F_prev ∘ F_next⁻¹ (member placements).
     let Some(p0) = place(s.links[0]) else {
         return unavailable("link 0 is not placed".into());
     };
-    let mut layout = vec![p0];
-    for k in 1..n {
-        let rj = &s.joints[k];
-        let lk = layout[k - 1]
-            .compose(&rj.prev_member_frame)
-            .compose(&rj.next_member_frame.inverse());
-        layout.push(lk);
-    }
+    let layout = straight(s, p0);
     // W5c — the chain's LOCK collars ([`collars`]): every collar is PARKED on its socket
     // (pre-assembly) when its link joins the open chain, and LOCKED (slid up through its
     // certified detent, [`lock_step`]) right after its own joint's snap, before the next

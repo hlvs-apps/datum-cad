@@ -1015,6 +1015,78 @@ fn main() {
         assert!(later.contains("checked with `tag` in place"), "{later}");
     }
 
+    // Value: protects=a bought part comes with the first step that names it, not before what it is on,
+    // once, and goes along with that; fails_when=the servo of a unit is in the air until the plate it
+    // is on comes, is brought twice, or stays behind when the unit goes to the machine; why_new=it
+    // was in no step; seam=a hand-made order (kernel-free); no_claim=that a real design reaches it
+    #[test]
+    fn a_bought_part_comes_with_what_it_is_on_and_goes_along() {
+        let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let path = point_path([(0mm, 0mm, 0mm), (60mm, 0mm, 0mm)], (0, 0, 1));
+    let track = move(box(60mm, 10mm, 2mm), 0mm, -5mm, -4mm);
+    let carriage = move(box(20mm, 10mm, 4mm), 20mm, -5mm, 0mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 1mm }, on_path(m, path, 30mm)), path, 20mm, 40mm);
+    let plate = move(box(4mm, 4mm, 4mm), 28mm, -2mm, 4mm);
+    let a = move(m, 30mm, 0mm, 4mm);
+    glue(provide(carriage.a, Seat { d: 1mm }, a), provide(plate.a, Seat { d: 1mm }, a));
+    let servo = reference(move(box(4mm, 4mm, 2mm), 28mm, -2mm, 8mm));
+    let b = move(m, 30mm, 0mm, 8mm);
+    glue(provide(plate.b, Seat { d: 1mm }, b), provide(servo.b, Seat { d: 1mm }, b));
+    let horn = move(box(2mm, 2mm, 2mm), 29mm, -1mm, 10mm);
+    let c = move(m, 30mm, 0mm, 10mm);
+    glue(provide(servo.c, Seat { d: 1mm }, c), provide(horn.c, Seat { d: 1mm }, c));
+    emit assembly(track, carriage, plate, horn, servo);
+}
+"#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let up = Some([0.0, 0.0, 1.0]);
+        let order = InsertionOrder {
+            order: vec![0, 1, 2, 3],
+            withdrawals: vec![None, None, up, up, None],
+            withdrawal_pre: vec![None; 5],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![1, 2, 3],
+                axis: [0.0; 3],
+            }],
+            threadings: std::collections::BTreeMap::from([(
+                1,
+                crate::insertion::threading::Threading {
+                    connector: 0,
+                    entry: 0.0,
+                    seat: 30.0,
+                    clear: 30.0,
+                    samples: 2,
+                    with: vec![4],
+                    along: vec![2, 3, 4],
+                },
+            )]),
+            ..Default::default()
+        };
+        let steps = instructions(&d, &g, &solved, &order).steps;
+        let (servo, plate) = (Item::Member(4), Item::Member(2));
+        let named = |what: &str| steps.iter().position(|s| s.text.contains(what)).unwrap();
+        assert_eq!(named("`servo` (on `plate`) in place"), 1, "{steps:#?}");
+        let comes: Vec<Vec<Item>> = (steps.iter())
+            .map(|s| s.references.iter().map(|r| r.item).collect())
+            .collect();
+        let with_the_plate = named("Bond `plate` to `carriage`");
+        let wanted = |i: usize| match i == with_the_plate {
+            true => vec![servo],
+            false => vec![],
+        };
+        assert_eq!(comes, (0..steps.len()).map(wanted).collect::<Vec<_>>());
+        assert!(with_the_plate < named("Bond `horn` to `servo`"));
+        let run = &steps[named("Thread `carriage`")];
+        let mut moves = run.stages.iter().flatten();
+        assert!(moves.any(|m| m.items.contains(&plate) && m.items.contains(&servo)));
+    }
+
     // Value: protects=springs on one closing member are let go together: one release, at the last
     // part any of them waits for (the end of the order for a leaf that opens onto its rail stop),
     // whichever spring is declared first; fails_when=the first leaf decides for the others

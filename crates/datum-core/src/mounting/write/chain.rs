@@ -5,13 +5,12 @@ use super::super::moves::{Come, Item, Place, Step};
 use super::super::{and_list, direction_words, fmt};
 use super::{Line, LineKind, Writer};
 use crate::ride_assembly::ChainInto;
-use crate::ride_motion::Carrier;
 
 impl Writer<'_> {
     /// The rides' chains: each snapped together on its own, taken into its track as it was
     /// proven to go, and closed.
     pub(super) fn chain_lines(&mut self) {
-        if self.chained.is_empty() {
+        if self.links.is_empty() {
             return;
         }
         let setups = crate::ride::setups(self.design, self.graph);
@@ -19,22 +18,17 @@ impl Writer<'_> {
             let Some(Ok(setup)) = setups.get(way.ride) else {
                 continue;
             };
-            let carriers = crate::ride_motion::carriers(self.design, self.graph, setup);
-            let of_chain = |m: &&usize| matches!(carriers.get(**m), Some(Carrier::Link(_)));
-            let members = self.chained.iter().filter(of_chain).copied();
+            let of_chain = |l: &&Vec<usize>| l.first().is_some_and(|l| setup.links.contains(l));
+            let members = self.links.iter().filter(of_chain).flatten().copied();
             let mut members: Vec<(usize, usize)> =
                 members.filter_map(|m| Some((self.place(m)?, m))).collect();
             members.sort_unstable();
             let (Some(&(first, _)), Some(&(last, _))) = (members.first(), members.last()) else {
                 continue;
             };
-            let link_of = |m: usize| match carriers.get(m) {
-                Some(Carrier::Link(k)) => setup.links.get(*k).copied(),
-                _ => None,
-            };
             let with_its_link = members.iter().filter(|(_, m)| !self.put_on_a_link(*m));
             let brings = with_its_link.map(|&(_, m)| {
-                let onto = link_of(m).filter(|&l| l != m);
+                let onto = self.link(m).filter(|&l| l != m);
                 Come::onto(Item::Member(m), onto.or(Some(setup.track_member)))
             });
             // (A link is there before what it carries.)

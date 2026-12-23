@@ -185,6 +185,7 @@ impl Writer<'_> {
                             false => Place::Machine,
                         },
                         brings: brings.collect(),
+                        references: self.not_mounted(&step.members),
                         stages,
                     },
                 })

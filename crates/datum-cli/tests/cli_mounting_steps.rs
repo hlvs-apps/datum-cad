@@ -11,7 +11,8 @@ use std::process::{Command, Stdio};
 use datum_core::geom::{BBox, GeometryBackend, Handle};
 use datum_occt::OcctBackend;
 use datum_view_proto::{
-    decode_scene, pose_at, Answer, Mounting, Mountings, Pose, Query, Scene, Step, Track,
+    decode_scene, pose_at, Answer, Explosion, Mounting, Mountings, Pose, Query, Scene, Standing,
+    Step, Track, Units,
 };
 
 #[macro_use]
@@ -194,7 +195,8 @@ fn flaws(shown: &Shown) -> Vec<String> {
             let boxed = |n: &&u32| shown.scene.nodes[**n as usize].bbox.is_some();
             if let Some(before) = i.checked_sub(1) {
                 let ended = pose_at(&shown.scene, m, before, 1.0);
-                let there = m.steps[..i].iter().flat_map(|s| &s.brings);
+                let there = m.steps[..i].iter();
+                let there = there.flat_map(|s| s.brings.iter().chain(&s.references));
                 for n in there.filter(boxed) {
                     let by = far_apart(&stands(&ended, *n), &stands(&begins, *n));
                     if by > 1e-3 {
@@ -245,6 +247,10 @@ fn ways_apart(shown: &Shown, m: &Mounting) -> Vec<String> {
         let Some(comes) = m.steps.iter().position(|s| s.brings.contains(&w.node)) else {
             continue;
         };
+        // A link of a chain waits beside the machine until the chain is over the track. (What it
+        // carries is on it.)
+        let carried = w.onto.is_some_and(|o| m.steps[comes].brings.contains(&o));
+        let mut waits = m.steps[comes].text.starts_with("Snap the ") && !carried;
         // The last step but one: the last of some is the travel to the pose of the scene.
         let steps = m.steps.len() - usize::from(!m.homes.is_empty());
         'steps: for (i, step) in m.steps.iter().enumerate().take(steps).skip(comes) {
@@ -265,7 +271,8 @@ fn ways_apart(shown: &Shown, m: &Mounting) -> Vec<String> {
                 let far = 1e6;
                 let end = std::array::from_fn(|k| w.first[k] + far * leaves[k]);
                 let off = off_line(at, [0.0; 3], w.first).min(off_line(at, w.first, end));
-                if off > 1e-2 {
+                waits &= off > 1e-2 || at.iter().all(|v| v.abs() < 1.0);
+                if off > 1e-2 && !waits {
                     out.push(format!(
                         "`{}` is said to leave by {:?} and then along {leaves:?}, but in step {} it \
                          comes past {at:?}",
@@ -279,6 +286,9 @@ fn ways_apart(shown: &Shown, m: &Mounting) -> Vec<String> {
             // Once it is in its place it has come all the way.
             let ended = pose_at(&shown.scene, m, i, 1.0);
             if away(&ended, w.node).is_none_or(|(d, _)| d.iter().all(|v| v.abs() < 1e-6)) {
+                if waits {
+                    out.push(format!("`{}` comes no way at all", shown.name(w.node)));
+                }
                 break;
             }
         }
@@ -479,7 +489,6 @@ ways! {
     a_bolt_before_its_cover: fixture("hardware/recessed_bolt_under_cover.datum");
     dovetails_and_bolts: example("dovetail_split_block.datum");
     printed_screws_in_a_lap: example("lap_dovetail_block.datum");
-    a_chain_laid_into_its_track: example("stand_in_chain.datum");
 }
 
 /// A chain pulled in from an opening. Each link is proven past the machine by itself, and shown
@@ -493,6 +502,109 @@ fn a_chain_pulled_into_its_track() {
     let link = |name: &str| matches!(name.as_bytes(), [b'a' | b'b', b'0'..=b'9']);
     hit.retain(|c| !c.split('`').skip(1).step_by(2).all(link));
     assert_eq!(hit, Vec::<String>::new());
+}
+
+/// A chain is bent over its track out of the line it waited in, joint by joint and none of them
+/// apart. Only the two ends of it go through each other, where the open joint snaps shut.
+#[test]
+fn a_chain_laid_into_its_track() {
+    let shown = shown(&example("stand_in_chain.datum")).unwrap();
+    assert_eq!(flaws(&shown), Vec::<String>::new());
+    let m = shown.mounted().next().unwrap();
+    let mut hit = collisions(&shown, m, 1);
+    hit.retain(|c| !(c.contains("`a0`") && c.contains("`b7`")));
+    assert_eq!(hit, Vec::<String>::new());
+}
+
+/// Until the chain goes in it is where its words say: in a straight line beside the machine, link
+/// after link, each clear of the others and of all that is there.
+#[test]
+fn a_chain_waits_in_a_straight_line_beside_the_machine() {
+    let designs = [
+        fixture("mounting/threaded_chain.datum"),
+        fixture("mounting/bolted_chain.datum"),
+        example("stand_in_chain.datum"),
+    ];
+    std::thread::scope(|s| {
+        for design in &designs {
+            s.spawn(|| waits_in_a_line(&shown(design).unwrap()));
+        }
+    });
+}
+
+fn waits_in_a_line(shown: &Shown) {
+    let m = shown.mounted().next().unwrap();
+    let at = |what: &str| m.steps.iter().position(|s| s.text.contains(what)).unwrap();
+    let snapped = at("in a straight line beside the machine");
+    let laid = at("the open chain into its track");
+    let mut kernel = Kernel::of(shown, m);
+    let pose = |i: usize, n: u32| {
+        let now = pose_at(&shown.scene, m, i, 1.0);
+        now.pose(n).copied().unwrap_or(Pose::STILL)
+    };
+
+    // From one link to the next it is always as far, and the same way.
+    let is_link = |n: &&u32| matches!(shown.name(**n).as_bytes(), [b'a' | b'b', b'0'..=b'9']);
+    let links = m.steps[snapped].brings.iter().filter(is_link);
+    let middles: Vec<[f64; 2]> = links
+        .map(|n| {
+            let own = kernel.standing(*n, &pose(snapped, *n));
+            let b = own.iter().map(|b| b.1).reduce(joined).unwrap();
+            std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k]))
+        })
+        .collect();
+    assert_eq!(middles.len(), 8);
+    let to = |p: &[[f64; 2]]| [p[1][0] - p[0][0], p[1][1] - p[0][1]];
+    let [x, y] = to(&middles[..2]);
+    let pitch = x.hypot(y);
+    assert!(pitch > 20.0, "{middles:?}");
+    for pair in middles.windows(2).map(to) {
+        let off = (pair[0] - x).hypot(pair[1] - y);
+        assert!(off < 0.05, "{off}: {middles:?}");
+    }
+
+    let across = [-y / pitch, x / pitch];
+    for i in snapped..laid {
+        let brings = |steps: &[Step]| -> Vec<u32> {
+            let brings = steps.iter().flat_map(|s| &s.brings);
+            brings.copied().collect()
+        };
+        let (machine, chain) = (brings(&m.steps[..snapped]), brings(&m.steps[snapped..=i]));
+        // The machine is on one side of the line.
+        let ends = |nodes: &[u32]| {
+            let corners = nodes.iter().flat_map(|n| shown.corners(*n, pose(i, *n)));
+            let across = corners.map(|p| p[0] * across[0] + p[1] * across[1]);
+            across.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], v| {
+                [a.min(v), b.max(v)]
+            })
+        };
+        let ([a, b], [c, d]) = (ends(&machine), ends(&chain));
+        assert!(b < c || d < a, "step {}: {:?}", i + 1, [a, b, c, d]);
+        let solids: Vec<_> = (chain.iter())
+            .map(|n| (*n, kernel.standing(*n, &pose(i, *n))))
+            .collect();
+        for (k, (a, one)) in solids.iter().enumerate() {
+            for (b, other) in &solids[..k] {
+                // (A bolt is in the thread it is modelled without.)
+                let bolt = [a, b].iter().any(|n| shown.name(**n).starts_with("ISO"));
+                let common = kernel.common(one, other);
+                assert!(
+                    common <= ALLOWED || bolt,
+                    "step {}: `{}` and `{}` have {common:.2} mm³ in common",
+                    i + 1,
+                    shown.name(*a),
+                    shown.name(*b)
+                );
+            }
+        }
+    }
+}
+
+fn joined(a: BBox, b: BBox) -> BBox {
+    BBox {
+        min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
+        max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
+    }
 }
 
 /// The track goes over the carriage and rolls the pinion on it.
@@ -549,12 +661,135 @@ fn a_unit_is_threaded_with_the_bolts_between_its_parts() {
         at(&m, "Thread `carriage`"),
     );
     assert!(run < bolt, "{:#?}", m.steps);
-    assert_eq!(moved(&shown, &m.steps[run]), [["carriage", "horn"]]);
+    assert_eq!(
+        moved(&shown, &m.steps[run]),
+        [["carriage", "horn", "servo"]]
+    );
     assert_eq!(moved(&shown, &m.steps[bolt]), [["ISO 4762 M3x6"]]);
     // A pinion on the unit turns as the rack rolls it.
     let (shown, m) = shown_steps("mounting/loaded_pinion.datum");
     let run = &m.steps[at(&m, "Thread `carriage`")];
     assert_eq!(moved(&shown, run), [["carriage"], ["pinion"]]);
+}
+
+/// A fixture with other lines, each of which is in it once.
+fn changed(name: &str, lines: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let text = std::fs::read_to_string(fixture(name)).unwrap();
+    source(&lines.iter().fold(text, |text, (from, to)| {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text.replace(from, to)
+    }))
+}
+
+/// How a reference is seen at the beginning and the end of every step: where it stands, if at all.
+/// It is never what the step is about.
+fn seen(shown: &Shown, m: &Mounting, reference: &str) -> Vec<[Option<Pose>; 2]> {
+    // (The same in another assembly has a number after its name.)
+    let is_it = |n: &&u32| shown.name(**n).starts_with(reference);
+    let mut all = shown.scene.assemblies.iter();
+    let own = all.find(|a| a.node == m.assembly).unwrap();
+    let node = *own.references.iter().find(is_it).unwrap();
+    let at = |i: usize, u: f64| {
+        let now = pose_at(&shown.scene, m, i, u);
+        assert!(!now.marked.contains(&node), "step {}", i + 1);
+        let there = !now.hidden.contains(&node);
+        there.then(|| now.pose(node).copied().unwrap_or(Pose::STILL))
+    };
+    (0..m.steps.len())
+        .map(|i| [at(i, 0.0), at(i, 1.0)])
+        .collect()
+}
+
+/// Bolts go into a field and a horn is bonded to a servo, and one sees both from then on although no
+/// step brings them: the field where the machine stands, the servo on its carriage, on the bench too
+/// and on the way to the machine.
+#[test]
+fn what_is_not_mounted_is_there_once_something_is_fixed_to_it() {
+    let roof = "move(box(60mm, 60mm, 5mm), -60mm, 10mm, 12.5mm)";
+    let above = "cylinder(10mm, 9mm, datum_z())";
+    let open = format!(
+        "cut({roof}, fuse(move({above}, -36mm, 40mm, 10mm), move({above}, -24mm, 40mm, 10mm)))"
+    );
+    let (_folder, key) = changed("rigid_paths/bolted_key.datum", &[(roof, &open)]);
+    let (key, servo) = std::thread::scope(|s| {
+        let key = s.spawn(|| shown(&key).unwrap());
+        let servo = shown(&fixture("mounting/bought_on_a_carriage.datum")).unwrap();
+        (key.join().unwrap(), servo)
+    });
+    assert_eq!(flaws(&key), Vec::<String>::new());
+    let m = key.mounted().next().unwrap();
+    let bolts = m.steps.iter().position(|s| s.text.contains("to `field`"));
+    let field = seen(&key, m, "field");
+    for (i, at) in field.iter().enumerate() {
+        let wanted = (i >= bolts.unwrap()).then_some(Pose::STILL);
+        assert_eq!(*at, [wanted; 2], "step {}", i + 1);
+    }
+    assert!(field[0][0].is_none(), "{:#?}", m.steps);
+
+    assert_eq!(flaws(&servo), Vec::<String>::new());
+    let m = servo.mounted().next().unwrap();
+    let is_carriage = |w: &&datum_view_proto::Way| servo.name(w.node) == "carriage";
+    let carriage = m.ways.iter().find(is_carriage).unwrap().node;
+    let at = seen(&servo, m, "servo");
+    let on = |begins: &str| {
+        m.steps
+            .iter()
+            .position(|s| s.text.contains(begins))
+            .unwrap()
+    };
+    let (first, horn, run) = (
+        on("start with `carriage`"),
+        on("Bond `horn` to `servo`"),
+        on("Thread `carriage`"),
+    );
+    assert!(first < horn && horn < run && at[first - 1][1].is_none());
+    for (i, ends) in at.iter().enumerate().skip(first) {
+        for (u, servo_at) in [0.0, 1.0].into_iter().zip(ends) {
+            let now = pose_at(&servo.scene, m, i, u);
+            let carriage = now.pose(carriage).copied().unwrap_or(Pose::STILL);
+            assert_eq!(*servo_at, Some(carriage), "step {} at {u}", i + 1);
+        }
+    }
+    assert!(!at[horn][0].unwrap().is_still() && at[run][1].unwrap().is_still());
+}
+
+/// The machine is put together in another pose than the second one it is emitted in, and a gauge is
+/// bolted to the lid, which is at another place there: the gauge is with the lid when its bolt goes
+/// in, and travels with it. One that no step names stands on a tab that travels, and has no part in
+/// that.
+#[test]
+fn a_reference_on_a_part_that_travels_goes_along() {
+    let gauge = "move(box(4mm, 4mm, 2mm), 28mm, 2mm, 4mm + pick(at, 0mm, 2mm))";
+    let mark = "30mm, 4mm, 3mm)";
+    let attach = "    attach(provide(base.gauge, Seat { d: 1mm }, mark), provide(gauge.base, Seat { d: 1mm }, mark));\n";
+    let lid = "move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm)";
+    let tapped = format!("cut({lid}, move(cylinder(1.6mm, 5mm, datum_z()), 30mm, 4mm, 14mm))");
+    let bolted = [
+        (lid, tapped.as_str()),
+        (gauge, "cut(move(box(5mm, 5mm, 2mm), 27.5mm, 1.5mm, 18mm), move(cylinder(2.4mm, 5mm, datum_z()), 30mm, 4mm, 17mm))"),
+        (mark, "30mm, 4mm, 18mm)"),
+        (attach, "    bolt(provide(lid.gauge, Seat { d: 2mm }, mark), provide(gauge.lid, Seat { d: 2mm }, mark), cap_screw(M2, 5));\n"),
+    ];
+    let tab = "    glue(tab_on_lid, tab_foot);\n";
+    let on_the_tab = format!("{tab}{}", attach.replace("base", "tab"));
+    let attached = [
+        (gauge, "move(box(4mm, 4mm, 2mm), 28mm, 24mm, 20mm)"),
+        (mark, "30mm, 26mm, 20mm)"),
+        (attach, ""),
+        (tab, on_the_tab.as_str()),
+    ];
+    for (lines, named) in [(bolted, true), (attached, false)] {
+        let (_folder, design) = changed("spring_two_poses.datum", &lines);
+        let shown = shown(&design).unwrap();
+        assert_eq!(flaws(&shown), Vec::<String>::new());
+        let pressed = shown.mounted().find(|m| !m.homes.is_empty()).unwrap();
+        let at = seen(&shown, pressed, "gauge");
+        let last = at.len() - 1;
+        let lid = pressed.homes[0].pose;
+        assert!(!lid.is_still());
+        assert_eq!(at[0], [None; 2]);
+        assert_eq!(at[last], [named.then_some(lid), Some(Pose::STILL)]);
+    }
 }
 
 /// The measurement must be able to fail: the steps of `a_screw_round_a_corner` with one way bent.
@@ -601,6 +836,47 @@ fn the_ways_are_in_the_order_things_come_to_the_machine() {
     assert_eq!(names, order);
     let onto = m.ways[4].onto.map(|n| shown.name(n));
     assert_eq!(onto, Some("lid"));
+}
+
+/// Lid, gland and nut were put together before they went onto the tub. Pulled apart the nut is below
+/// the lid it was turned on under, not below the floor of the tub; the bolts, which came later, are
+/// above all of it.
+#[test]
+fn what_was_put_on_the_lid_on_the_bench_comes_off_it_above_the_tub() {
+    let shown = shown(&fixture("hardware/gland_in_a_lid.datum")).unwrap();
+    let m = shown.mounted().next().unwrap();
+    let bench: Vec<(&str, Option<&str>)> = (m.ways.iter())
+        .map(|w| (shown.name(w.node), w.bench.map(|b| shown.name(b))))
+        .collect();
+    let bolt = |name: &&(&str, Option<&str>)| name.0.starts_with("ISO 4762");
+    assert_eq!(
+        bench[..4],
+        [
+            ("tub", None),
+            ("lid", None),
+            ("gland", Some("lid")),
+            ("gland nut", Some("lid"))
+        ]
+    );
+    assert_eq!(bench.iter().filter(bolt).count(), 4);
+    assert!(bench[4..].iter().all(|b| b.1.is_none()), "{bench:?}");
+
+    let known = Some(&shown.mountings);
+    let e = Explosion::new(&shown.scene, known, Units::Parts, 1.0, &|_| true);
+    assert_eq!(e.standing, Standing::Proven);
+    let apart = e.at(1.0);
+    let heights = |name: &str| -> [f64; 2] {
+        let own = m.ways.iter().find(|w| shown.name(w.node) == name).unwrap();
+        let pose = apart.pose(own.node).copied().unwrap_or(Pose::STILL);
+        let up = shown.corners(own.node, pose).into_iter().map(|p| p[2]);
+        up.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], z| {
+            [a.min(z), b.max(z)]
+        })
+    };
+    for above in ["gland", "ISO 4762 M3x10"] {
+        let all = ["tub", "gland nut", "lid", above].map(heights);
+        assert!(all.windows(2).all(|p| p[0][1] < p[1][0]), "{all:?}");
+    }
 }
 
 /// A board that is lowered onto its peg in the end comes off it first, and out sideways then.

@@ -59,16 +59,24 @@ fn way(w: &Way, count: usize) -> bool {
 
 /// The bodies of an assembly, in order.
 fn bodies(ways: &[Way], count: usize) -> Result<BTreeSet<u32>, ProtoError> {
-    let mut before: BTreeSet<u32> = BTreeSet::new();
+    // Each with what it was put together with.
+    let mut before: BTreeMap<u32, Option<u32>> = BTreeMap::new();
     for w in ways {
         need(way(w, count), "the way of a body")?;
         need(
-            w.onto.is_none_or(|o| before.contains(&o)),
+            w.onto.is_none_or(|o| before.contains_key(&o)),
             "what a body goes onto",
         )?;
-        need(before.insert(w.node), "a body that is there twice")?;
+        // On the bench there is only what is put together there.
+        let with = |b: u32| {
+            let mut up = std::iter::successors(w.onto, |o| before.get(o).copied().flatten());
+            up.any(|o| o == b)
+        };
+        need(w.bench.is_none_or(with), "what a body is put together with")?;
+        let twice = before.insert(w.node, w.bench).is_some();
+        need(!twice, "a body that is there twice")?;
     }
-    Ok(before)
+    Ok(before.into_keys().collect())
 }
 
 impl Assembly {
@@ -107,7 +115,8 @@ impl Mountings {
 
 impl Mounting {
     /// `count`: the nodes of its scene. Every body comes exactly once, goes on from where it was
-    /// left, and after the last step it is where the scene has it.
+    /// left, and after the last step it is where the scene has it. So does a reference that comes
+    /// with a step.
     pub fn check(&self, count: usize) -> Checked {
         need((self.assembly as usize) < count, "an assembly's node")?;
         let bodies = bodies(&self.ways, count)?;
@@ -128,9 +137,19 @@ impl Mounting {
             let onto = w.onto.is_none_or(|o| bodies.contains(&o));
             need(way(w, count) && onto, "the way of a group")?;
         }
+        let references = self.steps.iter().flat_map(|s| &s.references);
+        let references: Vec<u32> = references.copied().collect();
+        let mounted = references.iter().any(|r| bodies.contains(r));
+        need(
+            distinct(&references, count) && !mounted,
+            "a reference of a step",
+        )?;
         moved(&self.homes, count)?;
-        let known = self.homes.iter().all(|h| bodies.contains(&h.node));
-        need(known, "where a body is mounted")?;
+        let known = |n: &u32| bodies.contains(n) || references.contains(n);
+        need(
+            self.homes.iter().all(|h| known(&h.node)),
+            "where a body is mounted",
+        )?;
 
         let mut there = BTreeSet::new();
         // Where the last track of each body has left it.
@@ -140,7 +159,8 @@ impl Mounting {
                 need(bodies.contains(b), "a body of a step")?;
                 need(there.insert(*b), "a body that comes twice")?;
             }
-            let comes: BTreeSet<u32> = step.brings.iter().copied().collect();
+            there.extend(&step.references);
+            let comes: BTreeSet<u32> = step.comes().collect();
             let mut moving = BTreeSet::new();
             for track in &step.tracks {
                 track.check()?;
@@ -156,7 +176,7 @@ impl Mounting {
                 }
             }
         }
-        need(there == bodies, "a body that never comes")?;
+        need(bodies.is_subset(&there), "a body that never comes")?;
         let ends: BTreeMap<u32, Pose> = self.motions(steps - 1, 1.0);
         let home = ends.values().all(|p| p.is_near(END_MM, UNIT));
         need(home, "the place of a body after the last step")

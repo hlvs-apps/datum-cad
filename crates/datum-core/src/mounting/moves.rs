@@ -32,6 +32,10 @@ pub struct Step {
     pub place: Place,
     /// What is there from this step on. Everything comes in exactly one step.
     pub brings: Vec<Come>,
+    /// What is not mounted (`reference(…)`) and is there from this step on, the first whose words
+    /// fix something to it. It is on [`Come::onto`] and goes along with that in all `stages` from
+    /// here on.
+    pub references: Vec<Come>,
     /// What moves, stage after stage; the moves of one stage at the same time.
     pub stages: Vec<Vec<Move>>,
 }
@@ -55,6 +59,9 @@ pub struct Come {
     pub item: Item,
     /// What it goes onto; `None` for the base, and for what nothing holds yet.
     pub onto: Option<Item>,
+    /// The first part of what it is put together with on the bench ([`Place::Bench`]): it goes to
+    /// the machine with that. `None` for that part itself, and for what goes in there on its own.
+    pub bench: Option<Item>,
     /// It is of a piece with `onto` and never apart from it (a living hinge's halves).
     pub fixed: bool,
 }
@@ -68,8 +75,24 @@ pub struct Move {
     pub from: Option<Vec3>,
     /// The world point they turn about.
     pub pivot: Vec3,
+    /// Where they are before they come from outside: a chain waits beside the machine. The last
+    /// one is where [`Self::from`] leads outside. Empty: they are there from the beginning.
+    pub waits: Vec<Wait>,
     /// Empty: the step is about them, and they stay where they are.
     pub way: Vec<Key>,
+}
+
+/// Where the items of a [`Move`] are at one moment before they come in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wait {
+    /// As [`Key::at`], before the first of the [`Move::way`].
+    pub at: f64,
+    /// As [`Key::pose`], but for how far they are from there: that is for who knows the bodies.
+    pub pose: Transform,
+    /// In this direction (a unit world direction) they are past everything.
+    pub out: Option<Vec3>,
+    /// And in this one or the other way round, whichever is nearer.
+    pub beside: Option<Vec3>,
 }
 
 /// Where the items of a [`Move`] are at one moment. Between two they turn the shorter way round,
@@ -123,6 +146,7 @@ impl Move {
             items,
             from,
             pivot,
+            waits: Vec::new(),
             way: keys.map(|(&at, pose)| Key { at, pose }).collect(),
         }
     }

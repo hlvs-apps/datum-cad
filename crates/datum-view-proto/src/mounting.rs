@@ -75,6 +75,11 @@ pub struct Way {
     /// Then straight on in this direction. `None` for the base, and for one that is of a piece
     /// with `onto` and never leaves it. One without either goes away from the others.
     pub out: Option<[f64; 3]>,
+    /// The body it was put together with on the bench, before that went in with all that was on it:
+    /// the first one of such a group. That goes the way of the group, and has no `bench` itself
+    /// unless its group was put onto another one there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench: Option<u32>,
     /// datum has checked that it goes in this way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checked: bool,
@@ -129,11 +134,17 @@ impl Mountings {
 
     /// Whether it is about this scene: it answers for every assembly, and an order brings in all
     /// that is mounted there. A body it does not know would be away in every step and never come.
+    /// What it shows besides is a reference there.
     pub fn fits(&self, scene: &Scene) -> bool {
         let bodies = |ways: &[Way]| ways.iter().map(|w| w.node).collect::<BTreeSet<u32>>();
         let whole = |a: &Assembly| {
             let known = self.of(a.node);
-            known.is_some_and(|m| m.no_order.is_some() || bodies(&m.ways) == bodies(&a.ways))
+            known.is_some_and(|m| {
+                let mut references = m.steps.iter().flat_map(|s| &s.references);
+                m.no_order.is_some()
+                    || bodies(&m.ways) == bodies(&a.ways)
+                        && references.all(|r| a.references.contains(r))
+            })
         };
         self.nodes as usize == scene.nodes.len() && scene.assemblies.iter().all(whole)
     }
@@ -174,16 +185,26 @@ pub struct Step {
     pub text: String,
     /// The bodies that are there from this step on. Every body comes exactly once.
     pub brings: Vec<u32>,
+    /// Those of [`Assembly::references`] that are there from this step on, the first that fixes
+    /// something to them: it would end in empty air without. They are not what the step is about,
+    /// but may be on a body and move with it. The others come when the last step is done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<u32>,
     /// What moves, all at the same time. A body stays where its last track left it, and its next
     /// one begins there; only when it comes it may begin anywhere.
     pub tracks: Vec<Track>,
 }
 
 impl Step {
-    /// The bodies it is about: those that come or move.
-    pub fn bodies(&self) -> BTreeSet<u32> {
+    /// What moves in it or comes with it, references too.
+    fn moves(&self) -> impl Iterator<Item = u32> + '_ {
         let moved = self.tracks.iter().flat_map(|t| &t.nodes);
-        self.brings.iter().chain(moved).copied().collect()
+        self.brings.iter().chain(moved).copied()
+    }
+
+    /// What is there from it on.
+    fn comes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.brings.iter().chain(&self.references).copied()
     }
 }
 
@@ -290,7 +311,8 @@ impl Arrangement {
 
 /// How everything stands during step `step` (from 0) of a mounting, at the moment `u` from 0 to 1.
 /// A step past the last is the last. What is not in yet is hidden, and so is all that does not
-/// belong to this assembly; its references come when the last step is done.
+/// belong to this assembly. A reference comes with the step that first fixes something to it
+/// ([`Step::references`]), else when the last step is done; it is never marked.
 pub fn pose_at(scene: &Scene, mounting: &Mounting, step: usize, u: f64) -> Arrangement {
     let Some(last) = mounting.steps.len().checked_sub(1) else {
         return Arrangement::default();
@@ -300,7 +322,11 @@ pub fn pose_at(scene: &Scene, mounting: &Mounting, step: usize, u: f64) -> Arran
     let done = step == last && u >= 1.0;
 
     let steps = &mounting.steps[..=step];
-    let mut there: BTreeSet<u32> = steps.iter().flat_map(|s| &s.brings).copied().collect();
+    let mut there: BTreeSet<u32> = steps.iter().flat_map(Step::comes).collect();
+    let references: BTreeSet<u32> = (steps.iter().flat_map(|s| &s.references))
+        .copied()
+        .collect();
+    let marked: BTreeSet<u32> = mounting.steps[step].moves().collect();
     // At its end everything is where the scene has it, to the last digit.
     let moved = match done {
         true => Vec::new(),
@@ -321,7 +347,7 @@ pub fn pose_at(scene: &Scene, mounting: &Mounting, step: usize, u: f64) -> Arran
     Arrangement {
         moved,
         hidden: hidden.collect(),
-        marked: mounting.steps[step].bodies().into_iter().collect(),
+        marked: marked.difference(&references).copied().collect(),
     }
 }
 
@@ -332,8 +358,8 @@ impl Mounting {
         for s in &self.steps {
             for track in &s.tracks {
                 let pose = track.at(0.0);
-                let come = track.nodes.iter().filter(|n| s.brings.contains(n));
-                from.extend(come.map(|n| (*n, pose)));
+                let come = s.comes().filter(|n| track.nodes.contains(n));
+                from.extend(come.map(|n| (n, pose)));
             }
         }
         let from = self.seen_from_home(from).into_iter();
