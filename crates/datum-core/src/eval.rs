@@ -1295,6 +1295,25 @@ struct Evaluator<'a> {
     racks: Vec<(ShapeId, PathId, crate::path_frame::RackSpec, f64)>,
 }
 
+/// How a thread is turned in its part; where it is moved to does not matter.
+#[derive(Clone, Copy)]
+struct Turned(Option<crate::assembly::Transform>);
+
+impl crate::tree_walk::Frame for Turned {
+    type Key = Option<[[u64; 3]; 3]>;
+
+    fn key(&self) -> Self::Key {
+        self.0.map(|t| t.rot.map(|row| row.map(f64::to_bits)))
+    }
+
+    fn below(&self, shape: &crate::ir::Shape, step: Option<crate::assembly::Transform>) -> Self {
+        match shape.kind {
+            ShapeKind::Translate { .. } | ShapeKind::LinearPattern { .. } => *self,
+            _ => Turned(self.0.below(shape, step)),
+        }
+    }
+}
+
 /// What a printed thread without a clearance argument is built for (LANGUAGE.md §11.4): the
 /// PRINTER that prints it (an index into the calibration's printers; `None`: no printer —
 /// datum's tested thread) and its PRINT ORIENTATION.
@@ -1600,6 +1619,8 @@ impl<'a> Evaluator<'a> {
         if self.aborted || self.thread_rerun.is_some() {
             return;
         }
+        self.diagnostics
+            .extend(crate::text::mirrored::warnings(&self.design, &roots));
         self.check_calibrated_pairs();
         if self.aborted {
             return;
@@ -2677,6 +2698,8 @@ impl<'a> Evaluator<'a> {
         if self.aborted || self.thread_rerun.is_some() {
             return;
         }
+        self.diagnostics
+            .extend(crate::text::mirrored::warnings(&self.design, &roots));
         self.check_calibrated_pairs();
         if self.aborted {
             return;
@@ -2884,13 +2907,12 @@ impl<'a> Evaluator<'a> {
     ///   walk's budget spent) while the two clearances differ keeps the one it was built
     ///   with: `W0713`.
     ///
-    /// The walk visits each (shape, rotation) once per part and stops after
-    /// [`ORIENTATION_WALK_BUDGET`] steps: bounded, deterministic (a `Vec` stack, `BTreeSet` /
-    /// `BTreeMap` lookups).
+    /// The walk ([`crate::tree_walk`]) visits each (shape, rotation) once per part and stops
+    /// after [`ORIENTATION_WALK_BUDGET`] steps.
     fn settle_thread_orientations(&mut self, roots: &[ShapeId]) {
         use crate::assembly::Transform;
         use crate::calibration::{describe_clearance, Clearances, Orientation};
-        use crate::ir::ShapeKind as K;
+        use crate::tree_walk::walk;
         let Some(cal) = self.calibration.clone() else {
             return;
         };
@@ -2927,14 +2949,14 @@ impl<'a> Evaluator<'a> {
                     })
             };
         // The calibrated threads whose clearance may depend on their part, by shape.
-        let mut watched: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut watched: BTreeMap<ShapeId, usize> = BTreeMap::new();
         for (k, t) in self.design.threads.iter().enumerate() {
             if !matches!(self.thread_uses.get(k), Some(ThreadUse::Calibrated { .. })) {
                 continue;
             }
             let c = measured(default.printer, t);
             if per_part || !(c.is_empty() || (c.standing.is_some() && c.standing == c.lying)) {
-                watched.insert(t.shape.0, k);
+                watched.insert(t.shape, k);
             }
         }
         if watched.is_empty() {
@@ -2942,127 +2964,47 @@ impl<'a> Evaluator<'a> {
         }
         // The deliverables' parts: every root's leaf members (through `union`s).
         let shapes = &self.design.shapes;
-        let mut parts: Vec<usize> = Vec::new();
-        let mut seen_part = vec![false; shapes.len()];
-        let mut stack: Vec<usize> = roots.iter().rev().map(|r| r.0).collect();
-        while let Some(i) = stack.pop() {
-            let Some(slot) = seen_part.get_mut(i) else {
-                continue;
-            };
-            if std::mem::replace(slot, true) {
-                continue;
-            }
-            match shapes.get(i) {
-                Some(s) if matches!(s.kind, K::Union) => {
-                    stack.extend(s.inputs.iter().rev().map(|x| x.0));
-                }
-                Some(_) => parts.push(i),
-                None => {}
-            }
-        }
+        let parts = crate::assembly::parts_of(&self.design, roots);
         let hint = |hints: &[ThreadHint], k: usize| hints.get(k).copied().unwrap_or(default);
         // Per thread: each (printer, orientation) it is printed with, the first part printing
         // it so, and whether that part names its printer; whether it was untraceable.
-        let mut found: Vec<Vec<(ThreadHint, usize, bool)>> = vec![Vec::new(); n];
+        let mut found: Vec<Vec<(ThreadHint, ShapeId, bool)>> = vec![Vec::new(); n];
         let mut unknown = vec![false; n];
         let resolver = self.design.manufacturing_resolver();
         let mut budget = ORIENTATION_WALK_BUDGET;
-        let bits = |t: &Transform| -> [u64; 9] {
-            let r = t.rot;
-            [
-                r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2],
-            ]
-            .map(f64::to_bits)
-        };
-        let compose =
-            |a: Option<Transform>, b: Option<Transform>| a.zip(b).map(|(a, b)| a.compose(&b));
-        'parts: for &part in &parts {
-            let up = resolver.part(ShapeId(part)).print_up;
-            let (printer, named) = self.part_printer(&resolver, ShapeId(part));
-            let mut seen: std::collections::BTreeSet<(usize, Option<[u64; 9]>)> =
-                std::collections::BTreeSet::new();
-            let mut stack: Vec<(usize, Option<Transform>)> =
-                vec![(part, Some(Transform::IDENTITY))];
-            while let Some((id, rot)) = stack.pop() {
-                if budget == 0 {
-                    break 'parts;
-                }
-                budget -= 1;
-                if !seen.insert((id, rot.as_ref().map(bits))) {
-                    continue;
-                }
-                if let Some(&k) = watched.get(&id) {
-                    let orientation = match rot.and_then(|r| Orientation::of(r.z_axis(), up)) {
-                        Some(o) => o,
-                        None => {
-                            // Untraceable: it keeps the orientation it was built for.
-                            unknown[k] = true;
-                            hint(&self.thread_hints, k).orientation
-                        }
-                    };
-                    let h = ThreadHint {
-                        printer,
-                        orientation,
-                    };
-                    if !found[k].iter().any(|(x, ..)| *x == h) {
-                        found[k].push((h, part, named));
-                    }
-                    // A thread's own construction holds no other thread.
-                    continue;
-                }
-                let Some(shape) = shapes.get(id) else {
-                    continue;
+        let mut whole = true;
+        for &part in &parts {
+            let up = resolver.part(part).print_up;
+            let (printer, named) = self.part_printer(&resolver, part);
+            let start = Turned(Some(Transform::IDENTITY));
+            whole = walk(&self.design, part, start, &mut budget, |id, at| {
+                let Some(&k) = watched.get(&id) else {
+                    return true;
                 };
-                let first = shape.inputs.first().map(|x| x.0);
-                match &shape.kind {
-                    K::Rotate { ax, ay, az, angle } => {
-                        let r = Transform::rotation(ax.value, ay.value, az.value, angle.value);
-                        if let Some(i) = first {
-                            stack.push((i, compose(rot, r)));
-                        }
+                let orientation = match at.0.and_then(|r| Orientation::of(r.z_axis(), up)) {
+                    Some(o) => o,
+                    None => {
+                        // Untraceable: it keeps the orientation it was built for.
+                        unknown[k] = true;
+                        hint(&self.thread_hints, k).orientation
                     }
-                    K::Mirror { nx, ny, nz } => {
-                        let v = [nx.value, ny.value, nz.value];
-                        let len2 = v.iter().map(|c| c * c).sum::<f64>();
-                        let m = (len2.is_finite() && len2 > 1e-24).then(|| {
-                            let mut m = [[0.0; 3]; 3];
-                            for (r, row) in m.iter_mut().enumerate() {
-                                for (c, cell) in row.iter_mut().enumerate() {
-                                    let unit = if r == c { 1.0 } else { 0.0 };
-                                    *cell = unit - 2.0 * v[r] * v[c] / len2;
-                                }
-                            }
-                            Transform {
-                                rot: m,
-                                trans: [0.0; 3],
-                            }
-                        });
-                        if let Some(i) = first {
-                            stack.push((i, compose(rot, m)));
-                        }
-                    }
-                    K::CircularPattern { count, .. } => {
-                        // Copy `j` is turned `j · 2π / count` about the Z axis.
-                        let Some(i) = first else { continue };
-                        let c = count.value;
-                        if !(c.is_finite() && (1.0..=ORIENTATION_WALK_BUDGET as f64).contains(&c)) {
-                            stack.push((i, None));
-                            continue;
-                        }
-                        let copies = c.round().max(1.0) as usize;
-                        for j in (0..copies).rev() {
-                            let a = std::f64::consts::TAU * j as f64 / copies as f64;
-                            stack.push((i, compose(rot, Transform::rotation(0.0, 0.0, 1.0, a))));
-                        }
-                    }
-                    // `move` / `linear_pattern` translate; every other kind keeps its inputs'
-                    // frame (booleans, fillets, …).
-                    _ => stack.extend(shape.inputs.iter().rev().map(|x| (x.0, rot))),
+                };
+                let h = ThreadHint {
+                    printer,
+                    orientation,
+                };
+                if !found[k].iter().any(|(x, ..)| *x == h) {
+                    found[k].push((h, part, named));
                 }
+                // A thread's own construction holds no other thread.
+                false
+            });
+            if !whole {
+                break;
             }
         }
-        if budget == 0 {
-            // Spent: a thread not reached cannot be told.
+        if !whole {
+            // The budget is spent: a thread not reached cannot be told.
             for &k in watched.values() {
                 if found[k].is_empty() {
                     unknown[k] = true;
@@ -3107,7 +3049,7 @@ impl<'a> Evaluator<'a> {
                         )
                         .with_code("E0714")
                         .with_label(crate::diag::Label::new(
-                            shapes[p].span,
+                            shapes[p.0].span,
                             "printed in this part, which names no printer",
                         )),
                     );
@@ -3151,7 +3093,7 @@ impl<'a> Evaluator<'a> {
                             format!(" on {}", printer_id(h.printer))
                         };
                         e = e.with_label(crate::diag::Label::new(
-                            shapes[p].span,
+                            shapes[p.0].span,
                             format!(
                                 "it prints {}{on} in this part ({})",
                                 h.orientation.word(),
@@ -3191,7 +3133,7 @@ impl<'a> Evaluator<'a> {
                     )
                     .with_code("W0712")
                     .with_label(crate::diag::Label::new(
-                        shapes[p].span,
+                        shapes[p.0].span,
                         format!("printed {} in this part", o.word()),
                     )),
                 );

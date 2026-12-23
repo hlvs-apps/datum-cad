@@ -4461,6 +4461,34 @@ transitions leave a shorter arc between them, make them take up the whole curve.
 A `Text` has at most **256** characters. Message: `a text has at most 256 characters, this one has N`.
 **Fix:** a part takes several short texts; shorten this one or split it.
 
+### W0540 — a text comes out mirrored (warning, non-fatal)
+
+Between the text and the finished part there is an odd number of `mirror`s, so its letters cannot be
+read. Message: `the text "LEFT" comes out mirrored: put it on the part after the mirror, or mirror the
+text once more`; a second caret shows the `mirror`. It is told by `datum check` and by every command
+that compiles the design, once for each text, also where the same text is in another part the right way
+round. Turning a text, onto the underside too, does not mirror it, and two mirrors cancel out. The exit
+code stays the same: a stamp or a mould wants its text mirrored.
+
+```datum
+fn tag(t: Text) -> Solid { … }                      // a plate with the text t on it
+let left = mirror(tag("LEFT"), 1, 0, 0);            // [W0540]
+```
+
+**Fix:** mirror the part first and put the text on the result.
+
+### W0541 — the centres of letters fall out (warning, non-fatal)
+
+A text is cut right through a part, and the centres of letters such as `O`, `A` or `8` are loose pieces.
+Message: ``the centres of `O`, `A` fall out of part `tag`: the text "OK A" is cut right through it. Cut
+the text less deep, or leave a bar across these letters``; a second caret shows the part. The finished
+part is measured, from a cache too: a blind pocket, a centre that something holds again, and a part that
+was in several pieces before give no warning. It comes from every command that builds the part and prints
+the warnings of the build (`build -o`, `export`, `draw`, `inspect`, the viewer, `verify` when it has
+obligations), not from `check`. The exit code stays the same. A laser-cut plate is refused with `E0512`
+instead. **Fix:** a depth less than the thickness, or a bar put back across the letters:
+`fuse(cut(plate, text), bar)`.
+
 ### W0542 — a value that is not zero prints as `0` (warning, non-fatal)
 
 `label` shows three decimals, so `0.0002mm` prints as `0mm`. The text is made, the exit code stays the

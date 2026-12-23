@@ -1041,9 +1041,10 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   accepted (E0488), because the kernel's vertex order is not an authored order. _Fix: carry the
   authored corner ids through the offset (the convex corners become arcs, the concave ones keep
   their index) so a list can address them._
-- **[P3] `W0491` is not surfaced by every consumer**
+- **[P3] `W0491` and `W0541` are not surfaced by every consumer**
   **Priority:** P3
-  `build -o`, `draw` and `verify` (when it has obligations) print a no-op `cut_opt`'s W0491;
+  `build -o`, `draw` and `verify` (when it has obligations) print a no-op `cut_opt`'s W0491 and the
+  letter centres that fall out of a part (W0541);
   `robot-plan`, `assembly` and `configure --render` lower through the warning-dropping entry points
   (the geometry is the intended base, so nothing is wrong — but the author is not told).
   _Fix: switch those callers to `geom::lower_shape_to_with_warnings` and render the warnings._
