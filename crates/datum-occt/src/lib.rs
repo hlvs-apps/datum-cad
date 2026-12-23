@@ -320,6 +320,14 @@ mod ffi {
             dy: f64,
             dz: f64,
         ) -> Result<usize>;
+        fn swept_volume(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+            travel: f64,
+        ) -> Result<usize>;
         fn swept_outline(
             self: Pin<&mut OcctCtx>,
             h: usize,
@@ -3338,6 +3346,20 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .extrude(h.0, height)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn swept_volume(
+        &mut self,
+        h: Handle,
+        direction: [f64; 3],
+        travel: f64,
+    ) -> GeometryResult<Handle> {
+        let [dx, dy, dz] = direction;
+        self.ctx
+            .pin_mut()
+            .swept_volume(h.0, dx, dy, dz, travel)
             .map(Handle)
             .map_err(err)
     }

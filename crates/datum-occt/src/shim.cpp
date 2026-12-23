@@ -7,6 +7,7 @@
 // can never crash the kernel.
 
 #include "src/shim.h"
+#include "src/sweep_volume.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -3592,6 +3593,28 @@ static TopoDS_Wire offset_curves_to_bsplines(const TopoDS_Wire& w) {
     throw std::runtime_error("the converted silhouette wire is not closed");
   }
   return mkw.Wire();
+}
+
+std::size_t OcctCtx::swept_volume(std::size_t h, double dx, double dy, double dz, double travel) {
+  try {
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz) || !std::isfinite(travel)) {
+      throw std::runtime_error("the direction and the travel must be finite");
+    }
+    if (std::sqrt(dx * dx + dy * dy + dz * dz) < 1e-12 || !(travel > 0.0)) {
+      throw std::runtime_error("the direction must not be zero and the travel must be positive");
+    }
+    const TopoDS_Shape solid = at(h);
+    if (solid.IsNull() || !TopExp_Explorer(solid, TopAbs_SOLID).More()) {
+      throw std::runtime_error("only a solid can be swept");
+    }
+    return push(sweep_volume(solid, gp_Dir(dx, dy, dz), travel), FaceHist::made());
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT swept_volume: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("swept_volume: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT swept_volume: unknown C++ exception");
+  }
 }
 
 std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,

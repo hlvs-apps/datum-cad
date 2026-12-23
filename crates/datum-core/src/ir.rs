@@ -864,6 +864,16 @@ pub enum ShapeKind {
         /// from `insertion_channel_through`). When `false`, a breach is E0462.
         through: bool,
     },
+    /// `swept_volume(solid, dx, dy, dz, travel)` — the exact volume `inputs[0]` passes
+    /// through on a straight move of `travel` along `direction` (dimensionless components,
+    /// any length). Its boundary keeps the part's own surfaces: the faces seen against the
+    /// move, the same faces seen along it, moved by `travel`, and ruled walls at the outline.
+    SweptVolume {
+        /// The move's direction (not normalized).
+        direction: [f64; 3],
+        /// How far the solid moves (mm).
+        travel: Quantity,
+    },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
 }

@@ -502,7 +502,7 @@ features is one frozen body.
 | `fuse` / `cut` / `intersect` | `Combine` join / cut / intersect | parametric; an operand that must be one body but is a group (a pattern, a union) → that shape is frozen |
 | `cut_opt` | decided as datum decides it (`lower_cut_opt`: the tool's removed volume / common volume): a hit is a cut; a miss is the base alone + a `FixedNumber` note | parametric |
 | `linear_pattern` / `circular_pattern` | body `Pattern` along +Z / about Z over a full turn (the circular base first moved +X by the radius); the count a parametric integer | parametric |
-| `spur_gear` / `helical_gear`, `import_*`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`, `fillet_in` / `chamfer_in`, a joint's mover / receiver | — | frozen (`W0910` gives the reason; `--explain-frozen` too, also without an ignored parameter). A helix sweep that is no printed thread: Fusion's sweep along a helix misses a large section (FUSION.md §1, §13.1). A printed thread is built from its own IR (its helix sweep, Fusion's booleans — within the 1e-4 mm surface tolerance, FUSION.md §12) |
+| `spur_gear` / `helical_gear`, `import_*`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`, `swept_volume`, `fillet_in` / `chamfer_in`, a joint's mover / receiver | — | frozen (`W0910` gives the reason; `--explain-frozen` too, also without an ignored parameter). A helix sweep that is no printed thread: Fusion's sweep along a helix misses a large section (FUSION.md §1, §13.1). A printed thread is built from its own IR (its helix sweep, Fusion's booleans — within the 1e-4 mm surface tolerance, FUSION.md §12) |
 
 Profiles (closed sketch curves):
 

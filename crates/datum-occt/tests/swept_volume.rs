@@ -1,0 +1,247 @@
+//! The volume a solid passes through on a straight move (`swept_volume`): it must have the solid's
+//! own surfaces, not a mesh of them, and be exactly that volume.
+
+use std::f64::consts::PI;
+
+use datum_core::geom::{lower, GeometryBackend, Handle};
+use datum_core::pipeline::compile;
+use datum_occt::{OcctBackend, SurfaceType};
+
+/// The solid that `source` emits.
+fn built(b: &mut OcctBackend, source: &str) -> Handle {
+    let result = compile(source);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    lower(&result.design.unwrap(), b).expect("build the design")
+}
+
+/// The code and the message with which lowering `source` fails.
+fn refused(source: &str) -> (String, String) {
+    let result = compile(source);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let e = lower(&result.design.unwrap(), &mut OcctBackend::new()).expect_err("must be refused");
+    (e.code.clone().unwrap_or_default(), e.message)
+}
+
+fn count(b: &mut OcctBackend, h: Handle, kind: SurfaceType) -> usize {
+    let types = b.face_surface_types(h).expect("surface types");
+    types.into_iter().filter(|t| *t == kind).count()
+}
+
+/// Two directions square to `d` and to each other.
+fn across(d: [f64; 3]) -> [[f64; 3]; 2] {
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let unit = |a: [f64; 3]| {
+        let l = a.iter().map(|x| x * x).sum::<f64>().sqrt();
+        a.map(|x| x / l)
+    };
+    let u = unit(cross(
+        d,
+        if d[0].abs() < 0.5 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        },
+    ));
+    [u, unit(cross(d, u))]
+}
+
+/// Along `n` x `n` lines through a square of `size` mm round the origin's axis, the swept volume runs
+/// from the first place where the line meets `solid` to the last one, `travel` further on. Returns
+/// how many lines met it.
+fn exact(
+    b: &mut OcctBackend,
+    solid: Handle,
+    swept: Handle,
+    d: [f64; 3],
+    travel: f64,
+    size: f64,
+) -> usize {
+    const FAR: f64 = 500.0;
+    let n = 23;
+    let l = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let d = d.map(|x| x / l);
+    let [u, v] = across(d);
+    let mut rays = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            // Off the symmetry planes, where edges and seams lie.
+            let s = size * ((i as f64 + 0.437) / n as f64 - 0.5);
+            let t = size * ((j as f64 + 0.391) / n as f64 - 0.5);
+            let o: [f64; 3] = std::array::from_fn(|k| s * u[k] + t * v[k] - FAR * d[k]);
+            rays.push([o[0], o[1], o[2], d[0], d[1], d[2]]);
+        }
+    }
+    let ends = |hits: &[f64]| {
+        let lo = hits.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = hits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (lo, hi)
+    };
+    let was = b.ray_hits(solid, &rays).expect("lines through the solid");
+    let is = b
+        .ray_hits(swept, &rays)
+        .expect("lines through the swept volume");
+    let mut met = 0;
+    for (k, (a, c)) in was.iter().zip(&is).enumerate() {
+        assert_eq!(a.is_empty(), c.is_empty(), "line {k}: {a:?} against {c:?}");
+        if a.is_empty() {
+            continue;
+        }
+        let ((a0, a1), (c0, c1)) = (ends(a), ends(c));
+        assert!((a0 - c0).abs() < 1e-6, "line {k} starts at {c0}, not {a0}");
+        assert!(
+            (a1 + travel - c1).abs() < 1e-6,
+            "line {k} ends at {c1}, not {}",
+            a1 + travel
+        );
+        assert!(
+            c.iter()
+                .all(|t| (t - c0).abs() < 1e-4 || (t - c1).abs() < 1e-4),
+            "line {k} meets something inside: {c:?}"
+        );
+        met += 1;
+    }
+    met
+}
+
+/// `solid` (a datum expression) swept: a valid solid that is exact along every line. Returns the
+/// backend and both.
+fn swept(solid: &str, d: [f64; 3], travel: f64) -> (OcctBackend, Handle, Handle) {
+    let mut b = OcctBackend::new();
+    let part = built(
+        &mut b,
+        &format!("fn main() {{ process fdm; emit {solid}; }}"),
+    );
+    let s = b.swept_volume(part, d, travel).expect("swept volume");
+    let survey = b.survey(s).expect("survey");
+    assert_eq!(survey.solids, 1);
+    assert!(survey.open.is_empty(), "{:?}", survey.open);
+    let met = exact(&mut b, part, s, d, travel, 80.0);
+    assert!(met > 20, "only {met} lines met {solid}");
+    (b, part, s)
+}
+
+const DIRECTIONS: [[f64; 3]; 4] = [
+    [0.0, 0.0, 1.0],
+    [0.0, 0.0, -1.0],
+    [1.0, 0.0, 0.0],
+    [1.0, 2.0, 3.0],
+];
+
+// Value: protects=a sphere sweeps to a capsule of two spheres and one ruled wall with the closed-form volume, whatever the direction; fails_when=the result is a mesh of planes, or a cap or the wall is misplaced; why_new=no test covered swept_volume; seam=GeometryBackend::swept_volume; no_claim=free-form surfaces.
+#[test]
+fn a_sphere_becomes_a_capsule_of_two_spheres_and_a_wall() {
+    for d in DIRECTIONS {
+        let (mut b, _, s) = swept("sphere(20mm)", d, 30.0);
+        assert_eq!(count(&mut b, s, SurfaceType::Plane), 0, "{d:?}");
+        assert!(count(&mut b, s, SurfaceType::Sphere) <= 4, "{d:?}");
+        assert!(b.face_count(s).unwrap() <= 7, "{d:?}");
+        let want = 4.0 / 3.0 * PI * 1000.0 + PI * 100.0 * 30.0;
+        let is = b.volume(s).unwrap();
+        assert!((is - want).abs() < 1e-2, "{d:?}: {is}, not {want}");
+    }
+}
+
+// Value: protects=B-spline faces come out as B-spline faces, not as facets, in a straight and an oblique move; fails_when=a face is triangulated or loses its border; why_new=the closed-form shapes have no free-form surface; seam=GeometryBackend::swept_volume; no_claim=scans of many thousand patches (too slow here).
+#[test]
+fn spline_faces_stay_spline_faces() {
+    let duct = include_str!("fixtures/placed_duct.datum");
+    for d in DIRECTIONS {
+        let mut b = OcctBackend::new();
+        let part = built(&mut b, duct);
+        let s = b.swept_volume(part, d, 60.0).expect("swept volume");
+        assert!(exact(&mut b, part, s, d, 60.0, 90.0) > 60);
+        let survey = b.survey(s).unwrap();
+        assert!(survey.solids == 1 && survey.open.is_empty());
+        // The duct has two planes, its rims. Each can be seen from both ends.
+        let planes = count(&mut b, s, SurfaceType::Plane);
+        assert!(planes <= 6, "{d:?}: {planes} planes");
+        assert!(count(&mut b, s, SurfaceType::BSpline) > 0);
+        assert!(b.face_count(s).unwrap() < 40, "{d:?}");
+    }
+}
+
+// Value: protects=fillets, holes, undercuts and several bodies seen one behind another; fails_when=a hidden border stays, a visible one is lost, or a wall is missing where one part covers another; why_new=the shapes above are convex or tubes; seam=GeometryBackend::swept_volume; no_claim=exact face counts.
+#[test]
+fn parts_that_cover_each_other_are_exact_along_every_line() {
+    let parts = [
+        "fillet(box(30mm, 20mm, 14mm), 3mm)",
+        "cut(box(30mm, 20mm, 14mm), move(cylinder(8mm, 40mm, datum_z()), 15mm, 10mm, -5mm))",
+        "fuse(box(40mm, 30mm, 6mm), move(cylinder(10mm, 30mm, datum_z()), 20mm, 15mm, 0mm), \
+         move(sphere(18mm), 20mm, 15mm, 30mm))",
+        "rotate(fillet(box(30mm, 20mm, 14mm), 3mm), datum_x(), 20deg)",
+        "cone(20mm, 0mm, 25mm)",
+    ];
+    std::thread::scope(|scope| {
+        for part in parts {
+            scope.spawn(move || {
+                for d in DIRECTIONS {
+                    swept(part, d, 45.0);
+                }
+            });
+        }
+    });
+}
+
+// Value: protects=the builder in datum source: the swept volume cuts a cavity, leaves as STEP and comes back the same; fails_when=a later boolean or the export does not take the result for a solid; why_new=the tests above stay in the kernel; seam=swept_volume(solid, dx, dy, dz, travel); no_claim=nothing about clearance, it has none.
+#[test]
+fn a_cavity_in_datum_source_survives_step() {
+    let mut b = OcctBackend::new();
+    let cavity = built(
+        &mut b,
+        "fn main() { process fdm; let ball = move(sphere(20mm), 20mm, 20mm, 20mm); \
+         emit cut(box(40mm, 40mm, 30mm), swept_volume(ball, 0, 0, 2, 25mm)); }",
+    );
+    // Half a ball at the bottom, a round shaft from its middle up through the top.
+    let want = 40.0 * 40.0 * 30.0 - (2.0 / 3.0 * PI * 1000.0 + PI * 100.0 * 10.0);
+    let is = b.volume(cavity).unwrap();
+    assert!((is - want).abs() < 1e-2, "{is}, not {want}");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cavity.step");
+    b.write_step(cavity, &path).expect("write STEP");
+    let (back, _) = b.import_step(&path).expect("read STEP");
+    assert_eq!(b.face_count(back).unwrap(), b.face_count(cavity).unwrap());
+    let read = b.volume(back).unwrap();
+    assert!((read - is).abs() < 1e-3, "{read} read back, {is} written");
+}
+
+// Value: protects=no silent wrong volume: a gap the travel leaves open is refused with the travel that closes it, a zero direction or travel has its own code; fails_when=the hollow is filled without a word; why_new=the refusals are new; seam=E0966 and E0967; no_claim=gaps finer than the search for them.
+#[test]
+fn a_gap_that_stays_open_is_refused() {
+    let part = "cut(box(30mm, 10mm, 30mm), move(box(10mm, 12mm, 10mm), 10mm, -1mm, 10mm))";
+    let source = |d: &str| format!("fn main() {{ process fdm; emit swept_volume({part}, {d}); }}");
+    let (code, message) = refused(&source("0, 0, 1, 6mm"));
+    assert_eq!(code, "E0967", "{message}");
+    assert!(message.contains("gap of 10 mm"), "{message}");
+    // Along the slot there is no gap, and a longer travel closes it.
+    let mut b = OcctBackend::new();
+    for (d, want) in [
+        ("0, 0, 1, 12mm", 30.0 * 10.0 * 42.0),
+        ("0, 1, 0, 6mm", 800.0 * 16.0),
+    ] {
+        let s = built(&mut b, &source(d));
+        let is = b.volume(s).unwrap();
+        assert!((is - want).abs() < 1e-3, "{d}: {is}, not {want}");
+    }
+    for d in ["0, 0, 0, 6mm", "0, 0, 1, 0mm", "0, 0, 1, -3mm"] {
+        assert_eq!(refused(&source(d)).0, "E0966", "{d}");
+    }
+}
+
+// Value: protects=the same source gives the same shape, though the work runs on many threads; fails_when=a result depends on which thread was first; why_new=swept_volume brings its own threads; seam=GeometryBackend::swept_volume; no_claim=equality across machines.
+#[test]
+fn the_same_solid_sweeps_to_the_same_bytes() {
+    let duct = include_str!("fixtures/placed_duct.datum");
+    let bytes = || {
+        let mut b = OcctBackend::new();
+        let part = built(&mut b, duct);
+        let s = b.swept_volume(part, [1.0, 2.0, 3.0], 60.0).unwrap();
+        b.exact_brep_bytes(s).unwrap()
+    };
+    assert!(bytes() == bytes());
+}

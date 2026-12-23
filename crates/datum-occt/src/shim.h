@@ -336,6 +336,12 @@ struct OcctCtx {
   // volume. Any failure throws (-> a Rust Err), never a crash.
   std::size_t prism_solid(std::size_t h, double dx, double dy, double dz);
 
+  // The volume the solid `h` passes through on a move of `travel` (mm, > 0) along the direction
+  // `(dx, dy, dz)` (any length but 0), with the solid's own surfaces: see sweep_volume.cpp. Throws
+  // (-> a Rust Err) where the travel does not close a gap the solid has along the move, or where no
+  // valid solid comes out.
+  std::size_t swept_volume(std::size_t h, double dx, double dy, double dz, double travel);
+
   // The EXACT swept SILHOUETTE of solid `h` along the unit direction `(dx, dy, dz)`,
   // grown by `clearance` (mm) and extruded by `length` (mm) — the insertion-channel
   // cutter. The swept volume of a solid along an axis equals the projection (shadow) of

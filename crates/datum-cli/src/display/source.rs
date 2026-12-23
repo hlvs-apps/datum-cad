@@ -514,6 +514,7 @@ fn builder_name(kind: &ShapeKind) -> &'static str {
         ShapeKind::PocketToFit { .. } => "pocket_to_fit",
         ShapeKind::InsertionBevel { .. } => "insertion_bevel",
         ShapeKind::InsertionChannel { .. } => "insertion_channel",
+        ShapeKind::SweptVolume { .. } => "swept_volume",
         ShapeKind::Opaque => "shape",
     }
 }

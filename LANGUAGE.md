@@ -1432,6 +1432,7 @@ All take **positional arguments only**.
 | `insertion_channel(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `insertion_channel_fit(base, insert, entry_face, depth, fit)` | `(Solid, Solid, FaceSet, Length, FitClass)` | `Solid` |
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
+| `swept_volume(solid, dx, dy, dz, travel)` | `(Solid, n, n, n, Length)` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2038,6 +2039,26 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       let block  = box(60.0mm, 40.0mm, 30.0mm);
       let carved = insertion_channel(block, widget, block.face_top, 20.0mm, 0.3mm);  // axis = +Z (top normal)
       emit assembly(carved);   // datum assembly sweeps + verifies the channel clears the spool
+  }
+  ```
+- `swept_volume(solid, dx, dy, dz, travel)` is the **exact volume `solid` passes through** on a straight
+  move of `travel` along the direction `(dx, dy, dz)` (plain numbers of any length). Cut it from a block
+  and the part slides in along that line and fits, undercuts and all.
+  - **It keeps the part's own surfaces.** What is seen of the part against the move stays where it is, what
+    is seen along the move is moved by `travel`, and ruled walls join the two. A NURBS face stays that NURBS
+    face with a new border, a sphere a sphere; nothing becomes a mesh. New borders are within 2e-5 mm of the
+    surfaces they lie on; where a face stands nearly upright to the move, edges can be up to some 1e-3 mm loose.
+  - **It has no clearance.** The part fits without play. For a printed cavity add the play in the slicer
+    (hole compensation), or sweep a slightly larger part.
+  - **The travel must close every gap** the part has along the move (a slot across it, say): a shorter one is
+    `E0967` and names the travel it needs. The solid has to be a closed one; an STL import is not.
+  - Large scans take time: 16,000 B-spline faces about half a minute to a few minutes, and 2 GB.
+  ```datum
+  import_geometry camera "camera.step";
+  fn main() {
+      process fdm;
+      let block = box(160.0mm, 180.0mm, 80.0mm);
+      emit cut(block, swept_volume(camera, 0, 0, 1, 120.0mm));   // goes in from above
   }
   ```
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
@@ -4640,6 +4661,8 @@ face tag naming no base face / a non-box base, `E0462` an `insertion_channel` fa
 without `insertion_channel_through`, `E0463` an `insertion_channel` STL insert / an
 `insertion_channel_fit` interference fit with no positive clearance, `E0464` a `rotate` whose axis
 direction `(ax, ay, az)` is zero (no rotation axis).
+A `swept_volume` whose direction is zero or whose travel is not positive is `E0966`; one that cannot be
+built exactly, or whose travel leaves a gap of the part open, is `E0967`.
 
 **Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
 §11.1): `E0500` minimum wall below the declared process `min_wall`.

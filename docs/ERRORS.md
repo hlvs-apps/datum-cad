@@ -2992,6 +2992,21 @@ have (`` the active hub has no project `X` — --into names a folder of an exist
 never makes one) ``) — a lookup never makes the project. Nothing changed, exit 1. **Fix:** the
 project's exact name, or make it in Fusion first.
 
+### Swept volumes — `E0966`, `E0967` (`swept_volume`, LANGUAGE.md §8.1)
+
+#### E0966 — a swept volume without a direction or a travel (geom)
+`swept_volume(solid, dx, dy, dz, travel)` got the direction `(0, 0, 0)`, or a travel that is not greater
+than 0 mm. **Fix:** name the way the part moves (`0, 0, 1` for up; any length will do) and how far.
+
+#### E0967 — the swept volume cannot be built exactly (geom)
+Either the part has a gap along the move that the travel does not close (`the part has a gap of 10 mm along
+the move; it must travel at least that far`): then the space it passes through has a hollow inside, which
+`swept_volume` does not build. **Fix:** let it travel at least as far as the message says; for a cavity a
+part goes into from outside, the depth of the cavity is more than enough. Or the part is not a closed solid
+(an STL import, an open shell). Or no valid solid came out, however close points were taken as one: this
+happens with scans of many thousand faces in some directions. datum refuses then instead of returning a
+shape that is not right. **Fix:** another direction, a degree or two off.
+
 ### Parameter descriptions — `E0960`, `W0960`–`W0962` (`///` doc comments, LANGUAGE.md §1.1, docs/targets/FUSION.md §3.4)
 
 #### E0960 — a parameter, field or context is described twice (parse)
