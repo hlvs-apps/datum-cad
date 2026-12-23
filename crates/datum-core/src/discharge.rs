@@ -1505,7 +1505,7 @@ impl Poses {
         })();
         Some(match measured {
             Ok((v, error, unproven)) => {
-                let (mut status, verdict) = verdict_within(v, error, pred);
+                let (mut status, measured, verdict) = verdict_within(v, error, pred);
                 let mut detail = format!(
                     "{verdict}; the screwed part of {} `screw` pair{} measured as its turn envelope \
                      outside the screw's thread {} (the engaged thread is the connector's own \
@@ -1522,7 +1522,7 @@ impl Poses {
                     status,
                     description: obligation.description.clone(),
                     target: obligation.target.clone(),
-                    measured: Some(v),
+                    measured,
                     threshold: Some(pred.threshold.value),
                     metric: Some(pred.metric),
                     detail,
@@ -2679,37 +2679,61 @@ fn discharge_one(
         }
     };
 
-    let (status, detail) = verdict_within(measured, error, pred);
+    let (status, value, detail) = verdict_within(measured, error, pred);
     ObligationResult {
         status,
+        measured: value,
         detail,
         ..measured_obligation(obligation, pred, measured)
     }
 }
 
-/// The verdict on `measured`, which may be off by `error`, and its words: what the two ends
-/// do not agree on is not decided. (An error within the determinism band changes nothing.)
-fn verdict_within(measured: f64, error: f64, pred: &ObligationPredicate) -> (Status, String) {
+/// The verdict on `measured`, which may be off by `error`, its number and its words: what the two
+/// ends do not agree on is not decided. (An error within the determinism band changes nothing, and
+/// one below a thousandth is not worth two numbers.)
+fn verdict_within(
+    measured: f64,
+    error: f64,
+    pred: &ObligationPredicate,
+) -> (Status, Option<f64>, String) {
     let (low, high) = ((measured - error).max(0.0), measured + error);
     let t = pred.threshold.value;
-    let ends = [low, high].map(|v| evaluate_predicate(v, pred));
-    let between = pred.op == CompareOp::Eq && low < t && t < high;
-    if error > NEAR_BOUNDARY_EPSILON && (ends[0] != ends[1] || between) {
-        let unit = pred.metric.unit();
+    let (at_low, at_high) = (
+        evaluate_predicate(low, pred),
+        evaluate_predicate(high, pred),
+    );
+    let around = pred.op == CompareOp::Eq && low < t && t < high;
+    let decided = at_low == at_high && at_low != Status::Indeterminate && !around;
+    if error <= NEAR_BOUNDARY_EPSILON || (decided && error <= 1e-3 * measured) {
+        let status = evaluate_predicate(measured, pred);
+        return (
+            status,
+            Some(measured),
+            verdict_detail(status, measured, pred),
+        );
+    }
+    let unit = pred.metric.unit();
+    let (metric, op) = (pred.metric.name(), pred.op.symbol());
+    let said = format!(
+        "measured {metric} between {} and {}{unit}",
+        trim(low),
+        trim(high)
+    );
+    if !decided {
         let detail = format!(
-            "measured {} between {} and {}{unit} does not decide the required {} {}{unit}: the \
-             kernel loses a part of what the solids share, or a second measurement of it differs \
-             that much (indeterminate)",
-            pred.metric.name(),
-            trim(low),
-            trim(high),
-            pred.op.symbol(),
+            "{said} does not decide the required {op} {}{unit}: the kernel loses a part of what the \
+             solids share, or a second measurement of it differs that much (indeterminate)",
             trim(t)
         );
-        return (Status::Indeterminate, detail);
+        return (Status::Indeterminate, None, detail);
     }
-    let status = evaluate_predicate(measured, pred);
-    (status, verdict_detail(status, measured, pred))
+    let word = match at_low {
+        Status::Pass => "satisfies",
+        _ => "violates",
+    };
+    let nearer = if t < low { low } else { high };
+    let detail = format!("{said} {word} required {op} {}{unit}", trim(t));
+    (at_low, Some(nearer), detail)
 }
 
 /// Decide pass/fail/near-boundary for a pose or a kernel measurement.
@@ -2773,7 +2797,7 @@ fn within_result(
 ) -> ObligationResult {
     let measured: f64 = pairs.iter().map(|p| p.volume).sum();
     let error: f64 = pairs.iter().map(|p| p.error).sum();
-    let (mut status, mut detail) = verdict_within(measured, error, pred);
+    let (mut status, measured, mut detail) = verdict_within(measured, error, pred);
     if !pairs.is_empty() {
         detail = format!("{detail}; {}", pairs_text(pairs, tree));
     }
@@ -2785,7 +2809,7 @@ fn within_result(
         status,
         description: obligation.description.clone(),
         target: obligation.target.clone(),
-        measured: Some(measured),
+        measured,
         threshold: Some(pred.threshold.value),
         metric: Some(pred.metric),
         detail,
@@ -4656,26 +4680,31 @@ mod tests {
     // (datum-occt common_volume_overlap.rs)
     #[test]
     fn an_interference_is_decided_only_beyond_its_error() {
-        for (op, status) in [
-            ("<= 95.0", Status::Indeterminate),
-            ("<= 102.0", Status::Pass),
-            ("<= 83.0", Status::Fail),
-            (">= 95.0", Status::Indeterminate),
-            ("== 95.0", Status::Indeterminate),
-            ("== 110.0", Status::Fail),
+        for (op, status, measured) in [
+            ("<= 95.0", Status::Indeterminate, None),
+            ("<= 102.0", Status::Pass, Some(101.19)),
+            ("<= 83.0", Status::Fail, Some(83.59)),
+            (">= 95.0", Status::Indeterminate, None),
+            ("== 95.0", Status::Indeterminate, None),
+            ("== 110.0", Status::Fail, Some(101.19)),
         ] {
+            let same = |r: &ObligationResult| {
+                assert_eq!(r.status, status, "{op}: {r:?}");
+                assert_eq!(r.measured.map(trim), measured.map(trim), "{op}: {r:?}");
+                assert!(r.detail.contains("between 83.59 and 101.19mm³"), "{r:?}");
+            };
             let d = design_of(&two_gear_program(&format!("interference(g1, g2) {op}")));
             let mut b = FakeBackend::with_common_volume(92.39);
             b.common_volume_error = 8.8;
-            let r = discharge(&d, &mut b).results.remove(0);
-            assert_eq!(r.status, status, "{op}: {r:?}");
+            same(&discharge(&d, &mut b).results[0]);
             // The same for the pairs inside one shape.
             let mut p = shares(0, 1, 92.39);
             p.error = 8.8;
             let o = &d.obligations[0];
             let pred = o.predicate.as_ref().expect("structured");
             let r = within_result(o, pred, &[p], None, None);
-            assert_eq!(r.status, status, "{op}: {r:?}");
+            same(&r);
+            assert!(r.detail.contains("solid 1 <-> solid 2: 83.59 to 101.19mm³"));
         }
     }
 

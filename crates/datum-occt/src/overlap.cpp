@@ -18,8 +18,10 @@
 // is measured, and the quadratic through the three goes into the sum. What is left is `rest`. The
 // error is what the rests can add up to where two surfaces come closer than they tell apart. Where
 // that is too much, the triangles there are cut in four, on the faces, and the sum is taken again.
-// Over the examples and some thousand random pairs of solids with a known common, no measurement was
-// off by more than half its error.
+// Over some thousand random pairs of solids whose common is known, no measurement was off by more
+// than its error and 1e-4 mm^3. What it can miss is a round edge that reaches into the other solid
+// between two corners of its triangles, by less than they leave out there (`COARSEST` at most). The
+// kernel does not lose such a common: an edge that enters a face is what it looks for first.
 
 #include "src/overlap.h"
 
@@ -118,8 +120,8 @@ gp_XYZ on_surface(const GeomAdaptor_Surface& s, const gp_XYZ& p, const gp_XY& uv
   return foot.XYZ();
 }
 
-// How far the face lies above the triangle of `patch`: `bulge`, `rest` and `lean`, from the points of
-// the face at the middle of the edges and of the triangle.
+// How far the face lies above the triangle of `patch`: `bulge`, `rest` and `lean`, from the points
+// of the face at the middle of the edges and of the triangle.
 void bend(Patch& patch, const GeomAdaptor_Surface& surface) {
   gp_XYZ normal = (patch.at[1] - patch.at[0]).Crossed(patch.at[2] - patch.at[0]);
   const double twice = normal.Modulus();
@@ -173,8 +175,8 @@ void bend(Patch& patch, const GeomAdaptor_Surface& surface) {
   }
   patch.rest += off + 0.02 * most;
   // Seen askew, a point of the face lies beside the point of the triangle below it, by its height,
-  // and the face is as much higher or lower there as it is inclined to the triangle (by 4 `slope` at
-  // an edge, where the height is 0; the product is largest between).
+  // and the face is as much higher or lower there as it is inclined to the triangle (by 4 `slope`
+  // at an edge, where the height is 0; the product is largest between).
   patch.lean = 1.6 * most * slope;
 }
 
@@ -383,8 +385,8 @@ struct Point {
 
 Point middle(const Point& a, const Point& b) { return {0.5 * (a.u + b.u), 0.5 * (a.v + b.v)}; }
 
-// A convex polygon, counterclockwise. A triangle cut to a box has at most 8 corners, and two of those
-// cut to each other and between two lines at most 20.
+// A convex polygon, counterclockwise. A triangle cut to a box has at most 8 corners, and two of
+// those cut to each other and between two lines at most 20.
 struct Polygon {
   int n = 0;
   std::array<Point, 24> at;
@@ -468,15 +470,15 @@ Placed place(const TopoDS_Shape& body, std::shared_ptr<const Skin> skin) {
   return out;
 }
 
-// Cuts the triangles in doubt in four, with the new corners on their face. False when there is none, or
-// too many. What lies between an edge and the point of the face above its middle is a triangle too:
-// it closes the surface where the neighbour stays whole, and where that is cut as well, the two that
-// face each other there add up to nothing.
+// Cuts the triangles in doubt in four, with the new corners on their face. False when there is none,
+// or too many. What lies between an edge and the point of the face above its middle is a triangle
+// too: it closes the surface where the neighbour stays whole, and where that is cut as well, the two
+// that face each other there add up to nothing.
 bool cut_doubted(Placed& body) {
   const std::vector<Patch>& patches = body.patches();
   const std::size_t before = patches.size();
-  if (before + 7 * static_cast<std::size_t>(std::count(body.doubted.begin(), body.doubted.end(), 1)) >
-      MOST_TRIANGLES) {
+  const auto doubted = std::count(body.doubted.begin(), body.doubted.end(), 1);
+  if (before + 7 * static_cast<std::size_t>(doubted) > MOST_TRIANGLES) {
     return false;
   }
   Placed out;
@@ -625,8 +627,8 @@ void add_lower(const Tile& p, const Tile& q, const Triangle& t, double floor, co
   }
 }
 
-// The tiles of `body` in the box from `lo` to `hi`, those that `wanted` takes by their extent along u
-// and v. What lies below the box counts for nothing.
+// The tiles of `body` in the box from `lo` to `hi`, those that `wanted` takes by their extent along
+// u and v. What lies below the box counts for nothing.
 template <class Wanted>
 std::vector<Tile> tiles_in(const Placed& body, const std::array<double, 3>& lo,
                            const std::array<double, 3>& hi, const Wanted& wanted) {
