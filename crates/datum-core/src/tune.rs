@@ -82,8 +82,14 @@ impl TuneModel {
 
     /// A value as typed (`4mm`), checked against the row's dimension.
     pub fn parse(&self, key: &str, text: &str) -> Result<Quantity, String> {
-        let row = self.row(key).ok_or_else(|| unknown(key))?;
-        let value = crate::configure::parse_value(key, text, row.arg.dim)?;
+        self.row(key).ok_or_else(|| unknown(key))?.parse(text)
+    }
+}
+
+impl TuneRow {
+    /// As [`TuneModel::parse`].
+    pub fn parse(&self, text: &str) -> Result<Quantity, String> {
+        let value = crate::configure::parse_value(&self.key, text, self.arg.dim)?;
         literal(&value).map(|_| value)
     }
 }

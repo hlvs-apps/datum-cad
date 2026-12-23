@@ -126,6 +126,16 @@ fn the_breadcrumb_runs_from_the_part_to_the_feature() {
     assert!(s.path(9).is_empty());
 }
 
+fn change() -> ParamChange {
+    ParamChange {
+        name: "lib::maschine_t.hub".into(),
+        source: Some(SourceRef::default()),
+        from: Some("40mm".into()),
+        to: "45.5mm".into(),
+        formula: Some("b + 10mm".into()),
+    }
+}
+
 #[test]
 fn session_messages_are_json_both_ways() {
     let msgs = vec![
@@ -144,6 +154,26 @@ fn session_messages_are_json_both_ways() {
             })),
         },
         ServerMsg::Params { params: None },
+        ServerMsg::Params {
+            params: Some(Params {
+                of: ParamsOf::Design,
+                rows: vec![ParamRow {
+                    name: "c.tb".into(),
+                    group: Some(("context c".into(), "tb".into())),
+                    source: Some(SourceRef::default()),
+                    doc: None,
+                    dimension: "Length".into(),
+                    unit: "mm".into(),
+                    value: Some(4.0),
+                    own: Some(0.1 + 0.2),
+                    pin: Some("4mm".into()),
+                    formula: None,
+                    range: Some([0.0, 6.0]),
+                    error: None,
+                }],
+                heard: 3,
+            }),
+        },
         ServerMsg::Agent {
             link: AgentLink::Polling,
         },
@@ -152,7 +182,7 @@ fn session_messages_are_json_both_ways() {
             state: BuildState::TimedOut { seconds: 300.0 },
             shown: Some(4),
             finished: Some(5),
-            tried: vec![],
+            tried: vec![change()],
         }),
     ];
     for m in msgs {
@@ -234,7 +264,7 @@ fn a_message_arrives_with_every_view_and_measurement() {
         client_id: "a".into(),
         text: "align this with that".into(),
         picks: vec![pick(0.1, Some(0)), pick(0.7, None)],
-        parameters: vec![],
+        parameters: vec![change()],
         measurements: vec![MeasureContext {
             generation: 6,
             kind: MeasureKind::Distance,

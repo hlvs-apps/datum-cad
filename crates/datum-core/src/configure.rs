@@ -55,6 +55,9 @@ pub struct ArgRow {
     /// Where it is declared (the parameter, or the constructor parameter of a flattened
     /// struct row) — where a missing description is reported.
     pub declared_at: Option<crate::span::Span>,
+    /// The expression that sets it now: its default, or of a flattened struct row the
+    /// default call's own argument. `None` for a REQUIRED parameter.
+    pub set_at: Option<crate::span::Span>,
 }
 
 impl ArgRow {
@@ -703,6 +706,7 @@ pub(crate) fn number_row(
         description: p.doc.clone(),
         group: None,
         declared_at: Some(p.span),
+        set_at: value.map(Expr::span),
     }
 }
 

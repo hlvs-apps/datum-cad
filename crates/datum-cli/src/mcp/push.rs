@@ -101,7 +101,8 @@ pub async fn run(handle: SessionHandle, peer: Peer<RoleServer>, push: Arc<Push>)
         while let Some(next) = handle.next_push().await {
             let id = next.record.id;
             let now = handle.scene().await.map(|s| s.generation);
-            let text = tools::message_text(&next.record, now);
+            let tried = tools::tried_in(&handle, std::slice::from_ref(&next.record)).await;
+            let text = tools::message_text(&next.record, now, &tried);
             // Only strings, and only identifiers as keys: the client drops anything else.
             let meta = json!({
                 "kind": "message",
