@@ -116,6 +116,76 @@ fn a_displaced_part_is_drawn_where_the_user_saw_it() {
     }
 }
 
+/// The promise of the pictures holds with the parts apart too: every pixel shows what a click there
+/// would hit, and the ring is where the user clicked, though the click is told in the coordinates
+/// of the assembled design.
+#[test]
+fn every_pixel_of_a_displaced_view_shows_what_a_click_there_would_hit() {
+    let scene = Arc::new(demo::machine());
+    let node = |name: &str| named(&scene, name, 0);
+    let mut arrangement = Arrangement {
+        moved: vec![
+            Moved {
+                node: node("wheel"),
+                pose: Pose::about(
+                    [0.0, 0.0, 50.0],
+                    Pose::turned([0.4, 0.2, 0.9]).turn,
+                    [10.0, -50.0, 40.0],
+                ),
+            },
+            Moved {
+                node: node("base_plate"),
+                pose: Pose::shifted([0.0, 0.0, -30.0]),
+            },
+        ],
+        ..Arrangement::default()
+    };
+    arrangement.moved.sort_by_key(|m| m.node);
+    // A picture for each of these takes its time.
+    const CLICKS: usize = 2;
+    for perspective in [false, true] {
+        for (from, size) in [
+            ([1.0, -1.0, 1.0], [640.0, 400.0]),
+            ([-0.3, -0.9, -0.2], [300.0, 520.0]),
+        ] {
+            let state = with(&view(&scene, from, size, perspective), arrangement.clone());
+            let mut viewer = Viewer::new(&scene, &state);
+            viewer.shown.apart = model::Apart::new(&viewer.model, &arrangement);
+            let model = raster::Model::new(&scene).standing(&arrangement);
+            let pixels = size.map(|s| s as usize);
+            let eye = raster::View::new(&state.camera.unwrap(), pixels);
+            let shown = model.look(&eye, &vec![Draw::Yes; scene.faces.len()], None);
+            let mut clicks = 0;
+            for y in (0..pixels[1]).step_by(3) {
+                for x in (0..pixels[0]).step_by(3) {
+                    let there = viewer.surface([x as f64 + 0.5, y as f64 + 0.5]);
+                    let wanted = there.map_or(NOTHING, |(face, _)| face);
+                    let here = shown[y * pixels[0] + x];
+                    assert_eq!(here, wanted, "{from:?} {perspective} at {x} {y}");
+                    let of_wheel = (scene.faces.get(here as usize))
+                        .is_some_and(|f| scene.is_below(f.node, node("wheel")));
+                    if !of_wheel || (x + y) % 40 != 0 || clicks == CLICKS {
+                        continue;
+                    }
+                    clicks += 1;
+                    let at = [x as f64 + 0.5, y as f64 + 0.5];
+                    let pick = viewer.click(at, PickScope::Part, &state);
+                    let seen =
+                        pictures(&message(vec![pick], state.clone()), &[&scene], true).remove(0);
+                    let clicked = seen.clicked.unwrap();
+                    let scale = 1500.0 / size[0].max(size[1]);
+                    for k in 0..2 {
+                        // A click near an edge is caught by it, a few points away.
+                        let off = (clicked[k] as f64 + 0.5) / scale - at[k];
+                        assert!(off.abs() < 12.0, "{at:?} {clicked:?}");
+                    }
+                }
+            }
+            assert_eq!(clicks, CLICKS);
+        }
+    }
+}
+
 /// While parts are apart the viewer cuts nothing open, and no line between two of them is where
 /// it was measured.
 #[test]
