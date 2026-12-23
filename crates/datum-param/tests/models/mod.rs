@@ -846,6 +846,219 @@ pub fn frozen_join() -> ParamModel {
     b.finish().unwrap()
 }
 
+/// The parameters and the plate `w x d x t` every label is on: its component and body slot.
+fn label_plate(name: &str, ps: &[(&str, Quantity)]) -> (ModelBuilder, ComponentId, BodyId) {
+    let mut b = ModelBuilder::new(name);
+    params(&mut b, &[("w", mm(40.0)), ("d", mm(20.0)), ("t", mm(3.0))]);
+    params(&mut b, ps);
+    let c = b.component(name, ComponentRole::Made);
+    let plate = b.body(c, name);
+    let r = rect(&mut b, "0mm", "0mm", "w", "d");
+    let sk = b.sketch(c, "plate", xy(), vec![r]);
+    let t = b.e("t").unwrap();
+    b.feature(
+        c,
+        "plate extrude",
+        FeatureKind::Extrude {
+            profile: sk,
+            distance: t,
+            direction: ExtentDirection::Positive,
+            op: BodyOp::New(plate),
+        },
+    );
+    (b, c, plate)
+}
+
+/// `areas` drawn on the top of the plate and extruded by `depth`: `Join` raises them, `Cut`
+/// engraves them.
+fn on_top(b: &mut ModelBuilder, c: ComponentId, areas: Vec<Vec<Curve>>, op: BodyOp) {
+    let plane = SketchPlane::Offset {
+        base: BasePlane::XY,
+        distance: b.e("t").unwrap(),
+    };
+    let sk = match areas.len() {
+        1 => b.sketch(c, "letter", plane, areas.concat()),
+        _ => b.sketch_areas(c, "letter", plane, areas),
+    };
+    let distance = b.e("depth").unwrap();
+    b.feature(
+        c,
+        "letter extrude",
+        FeatureKind::Extrude {
+            profile: sk,
+            distance,
+            direction: match op {
+                BodyOp::Cut(_) => ExtentDirection::Negative,
+                _ => ExtentDirection::Positive,
+            },
+            op,
+        },
+    );
+}
+
+/// The point `(u, v)` mm: a letter's shape is fixed.
+fn fixed(b: &mut ModelBuilder, u: f64, v: f64) -> P2 {
+    b.p2(&format!("{u}mm"), &format!("{v}mm")).unwrap()
+}
+
+fn round(b: &mut ModelBuilder, u: f64, v: f64, d: f64) -> Curve {
+    Curve::Circle {
+        center: fixed(b, u, v),
+        diameter: b.e(&format!("{d}mm")).unwrap(),
+    }
+}
+
+/// A closed outline from its first point: each step a line to `end`, or an arc through a point
+/// to it.
+fn outline(b: &mut ModelBuilder, steps: &[(Option<[f64; 2]>, [f64; 2])]) -> Curve {
+    let start = steps.last().expect("an outline").1;
+    let start = fixed(b, start[0], start[1]);
+    let segments = steps
+        .iter()
+        .map(|(mid, to)| {
+            let to = fixed(b, to[0], to[1]);
+            match mid {
+                None => Segment::Line { to },
+                Some(m) => Segment::Arc {
+                    mid: fixed(b, m[0], m[1]),
+                    to,
+                    radius: None,
+                },
+            }
+        })
+        .collect();
+    Curve::Outline { start, segments }
+}
+
+/// `tests/acceptance/label_ii.datum`: `II` engraved the way datum builds a text: two bars with
+/// round ends (their shape fixed) extruded as one tool, moved to the middle of the plate and
+/// cut from it. The two areas lie apart.
+pub fn label_ii() -> ParamModel {
+    let (mut b, c, plate) = label_plate("label_ii", &[("depth", mm(0.6))]);
+    let text = b.body(c, "text");
+    let bar = |b: &mut ModelBuilder, u: f64| {
+        let steps = [
+            (Some([u, -3.5]), [u + 0.5, -3.0]),
+            (None, [u + 0.5, 3.0]),
+            (Some([u, 3.5]), [u - 0.5, 3.0]),
+            (None, [u - 0.5, -3.0]),
+        ];
+        vec![outline(b, &steps)]
+    };
+    let areas = vec![bar(&mut b, -1.25), bar(&mut b, 1.25)];
+    let sk = b.sketch_areas(c, "text sketch", xy(), areas);
+    let distance = b.e("depth").unwrap();
+    b.feature(
+        c,
+        "text",
+        FeatureKind::Extrude {
+            profile: sk,
+            distance,
+            direction: ExtentDirection::Positive,
+            op: BodyOp::New(text),
+        },
+    );
+    let offset = b.v3("w / 2", "d / 2", "t - depth").unwrap();
+    b.feature(
+        c,
+        "place text",
+        FeatureKind::Move {
+            bodies: vec![text],
+            motion: Motion::Translate { offset },
+        },
+    );
+    b.feature(
+        c,
+        "engrave",
+        FeatureKind::Combine {
+            target: plate,
+            tools: vec![text],
+            op: CombineOp::Cut,
+            keep_tools: false,
+        },
+    );
+    one(&mut b, c, "label_ii");
+    b.finish().unwrap()
+}
+
+/// Where the outlines of the two rings of an `8` meet (x, and y above the lower one's centre):
+/// radius 2.25 about (0, 0) and 1.75 about (0, 3).
+pub const EIGHT_WAIST: [f64; 2] = [1.3043729868748775, 1.8333333333333333];
+
+/// `tests/acceptance/label_8.datum`: an `8` engraved from above: ONE area, an outline of two
+/// arcs of more than half a circle, with two holes.
+pub fn label_8() -> ParamModel {
+    let (mut b, c, plate) = label_plate("label_8", &[("depth", mm(0.6))]);
+    // About (20, 8).
+    let [x, y] = EIGHT_WAIST;
+    let steps = [
+        (Some([20.0, 5.75]), [20.0 + x, 8.0 + y]),
+        (Some([20.0, 12.75]), [20.0 - x, 8.0 + y]),
+    ];
+    let area = vec![
+        outline(&mut b, &steps),
+        round(&mut b, 20.0, 8.0, 2.5),
+        round(&mut b, 20.0, 11.0, 1.5),
+    ];
+    on_top(&mut b, c, vec![area], BodyOp::Cut(plate));
+    one(&mut b, c, "label_8");
+    b.finish().unwrap()
+}
+
+/// `tests/acceptance/label_ae.datum`: `Ä` raised: three areas (the letter and its two dots), one
+/// of them with a hole.
+pub fn label_ae() -> ParamModel {
+    let (mut b, c, plate) = label_plate("label_ae", &[("depth", mm(0.6))]);
+    let line = |p: [f64; 2]| (None, p);
+    let letter = [
+        [18.0, 5.0],
+        [18.75, 7.0],
+        [21.25, 7.0],
+        [22.0, 5.0],
+        [23.0, 5.0],
+        [20.5, 12.0],
+        [19.5, 12.0],
+        [17.0, 5.0],
+    ];
+    let hole = [[19.125, 8.0], [20.0, 10.5], [20.875, 8.0]];
+    let areas = vec![
+        vec![round(&mut b, 18.75, 13.25, 1.0)],
+        vec![
+            outline(&mut b, &letter.map(line)),
+            outline(&mut b, &hole.map(line)),
+        ],
+        vec![round(&mut b, 21.25, 13.25, 1.0)],
+    ];
+    on_top(&mut b, c, areas, BodyOp::Join(plate));
+    one(&mut b, c, "label_ae");
+    b.finish().unwrap()
+}
+
+/// `tests/acceptance/label_at.datum`: areas nested like an `@`: a ring of diameters `ring` and
+/// `ring - 2mm`, in its hole a slotted shape with a round hole, and in that hole a dot. The
+/// innermost area comes first: the order says nothing of the nesting.
+pub fn label_at() -> ParamModel {
+    let (mut b, c, plate) = label_plate("label_at", &[("depth", mm(0.6)), ("ring", mm(14.0))]);
+    let circle = |b: &mut ModelBuilder, d: &str| Curve::Circle {
+        center: b.p2("w / 2", "d / 2").unwrap(),
+        diameter: b.e(d).unwrap(),
+    };
+    let slot = [
+        (None, [21.0, 6.5]),
+        (Some([24.5, 10.0]), [21.0, 13.5]),
+        (None, [19.0, 13.5]),
+        (Some([15.5, 10.0]), [19.0, 6.5]),
+    ];
+    let areas = vec![
+        vec![round(&mut b, 20.0, 10.0, 1.5)],
+        vec![circle(&mut b, "ring"), circle(&mut b, "ring - 2mm")],
+        vec![outline(&mut b, &slot), round(&mut b, 20.0, 10.0, 5.0)],
+    ];
+    on_top(&mut b, c, areas, BodyOp::Join(plate));
+    one(&mut b, c, "label_at");
+    b.finish().unwrap()
+}
+
 /// Every golden case: (name, model, scope).
 pub fn cases() -> Vec<(&'static str, ParamModel, datum_param::target::Scope)> {
     use datum_param::target::Scope;
@@ -865,6 +1078,10 @@ pub fn cases() -> Vec<(&'static str, ParamModel, datum_param::target::Scope)> {
         ("pegboard_peg", peg_only, Scope::Component(peg_id)),
         ("nested", nested(), Scope::Assembly),
         ("frozen_join", frozen_join(), Scope::Assembly),
+        ("label_ii", label_ii(), Scope::Assembly),
+        ("label_8", label_8(), Scope::Assembly),
+        ("label_ae", label_ae(), Scope::Assembly),
+        ("label_at", label_at(), Scope::Assembly),
     ]
 }
 
@@ -890,6 +1107,10 @@ pub fn changes(name: &str) -> Vec<(&'static str, Quantity)> {
         "derived" => vec![("w", mm(60.0))],
         "pegboard" => vec![("w", mm(80.0)), ("peg_h", mm(15.0))],
         "frozen_join" => vec![("plate_t", mm(6.0))],
+        "label_ii" | "label_8" | "label_ae" => {
+            vec![("w", mm(50.0)), ("t", mm(4.0)), ("depth", mm(1.0))]
+        }
+        "label_at" => vec![("t", mm(4.0)), ("depth", mm(1.0)), ("ring", mm(17.0))],
         _ => Vec::new(),
     }
 }

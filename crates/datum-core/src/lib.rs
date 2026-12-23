@@ -68,6 +68,10 @@ pub mod history;
 pub mod laser;
 pub mod process;
 
+// Filled areas of a flat drawing (the letters of a sketch, a laser contour with its holes):
+// each a loop with holes, apart from each other or one in a hole of another. No kernel.
+pub mod areas;
+
 // LANGUAGE v2: the MODULE LOADER. A module is a directory of `.datum` files
 // sharing one scope (sibling files auto-visible); `import "path"` pulls in another
 // module; `pub` names are reached as `module::name`. The loader FLATTENS a module

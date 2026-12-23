@@ -7,6 +7,7 @@ use datum_core::geom::{
 };
 
 use super::kernel;
+use crate::model::Loop;
 
 pub(crate) type Vec3 = [f64; 3];
 
@@ -181,24 +182,6 @@ impl Frame {
     pub(crate) fn pose(&self) -> Pose {
         Pose::from_columns(self.u, self.v, self.n, self.o)
     }
-}
-
-/// One closed loop of a profile sketch, in some plane's 2D coordinates (mm).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Loop {
-    /// A closed polyline (the first point not repeated).
-    Poly(Vec<(f64, f64)>),
-    /// A closed chain of lines and exact arcs (the first vertex not repeated).
-    Outline(Vec<OutlinePoint>),
-    /// An exact circle.
-    Circle { c: (f64, f64), r: f64 },
-    /// Exact ellipse. Its first semi-axis makes angle `angle` with local +X.
-    Ellipse {
-        c: (f64, f64),
-        rx: f64,
-        ry: f64,
-        angle: f64,
-    },
 }
 
 impl Loop {

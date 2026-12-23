@@ -20,6 +20,7 @@ use super::names::fusion_names;
 use super::prelude::prelude_for;
 use crate::model::*;
 use crate::target::*;
+use datum_core::param::ExprEval;
 use datum_core::span::Span;
 
 /// The Fusion 360 target (TypeScript for `MCP.ExecuteTypeScript`).
@@ -883,17 +884,32 @@ impl<'m> Writer<'m> {
         }
     }
 
-    /// `profileOf(s…, loops)` for profile sketch `fid`.
+    /// What a feature takes of profile sketch `fid`: `profileOf(s…, loops)`, or for a sketch of
+    /// several areas `areasOf(s…, [loops of each])`.
     fn profile(&self, ci: usize, fid: FeatureId) -> String {
-        let loops = match self.model.components[ci]
+        let sketch = match self.model.components[ci]
             .features
             .get(fid.0)
             .map(|f| &f.kind)
         {
-            Some(FeatureKind::Sketch(s)) => s.curves.len(),
-            _ => 1,
+            Some(FeatureKind::Sketch(s)) => Some(s),
+            _ => None,
         };
-        format!("profileOf(s{ci}_{}, {loops})", fid.0)
+        match sketch {
+            Some(s) if !s.area_starts.is_empty() => {
+                let loops: Vec<String> = s
+                    .by_area(&s.curves)
+                    .iter()
+                    .map(|a| a.len().to_string())
+                    .collect();
+                format!("areasOf(s{ci}_{}, [{}])", fid.0, loops.join(", "))
+            }
+            _ => format!(
+                "profileOf(s{ci}_{}, {})",
+                fid.0,
+                sketch.map_or(1, |s| s.curves.len())
+            ),
+        }
     }
 
     /// The flip-aware frame variable of a sketch (for extrude directions).
@@ -3698,6 +3714,11 @@ pub fn set_parameters_script(
         };
         let (text, _) = literal(*q).map_err(|e| EmitError::Options(e.message()))?;
         rows.push(format!("[{}, {}, {}]", js(name), js(&text), js(unit)));
+    }
+    let mut point = model.default_point();
+    point.extend(values.iter().map(|(n, q)| (n.clone(), *q)));
+    if let Some(i) = area_issues(model, &mut ExprEval::new(&model.arena, &point)).first() {
+        return Err(EmitError::Options(format!("{}: {}", i.site, i.error)));
     }
     let (guard_rows, unchecked) = guard_table(model, flatten);
     let mut s = String::from(
