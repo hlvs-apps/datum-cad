@@ -1152,6 +1152,7 @@ dependencies = [
  "ariadne",
  "cavalier_contours",
  "chumsky",
+ "insta",
  "libc",
  "logos",
  "proc-macro2",

@@ -4,10 +4,13 @@
 //! [`LetterShape`]s (lines, circular arcs, Bézier curves). Everything after them (the kernel's solid,
 //! the laser contours, the Fusion sketches) reads only a [`TextProfile`].
 
+mod lettering;
 mod outline;
 mod solid;
+mod stroke;
 mod union;
 
+pub use lettering::Technical;
 pub use outline::{Area, Bounds, Edge, Loop, LoopVertex};
 pub(crate) use solid::extrude;
 
