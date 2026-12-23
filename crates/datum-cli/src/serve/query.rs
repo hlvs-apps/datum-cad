@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -327,9 +327,8 @@ async fn answer(
 }
 
 async fn start(spawner: &Spawner, setup: &Setup) -> io::Result<Line> {
-    let mut command = Command::new(&setup.exe);
+    let mut command = child::datum(&setup.exe, setup.work.command());
     command
-        .arg(setup.work.command())
         .arg(setup.dir.out())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
