@@ -59,6 +59,9 @@ TopoDS_Shape sweep_volume(const TopoDS_Shape& solid, const gp_Dir& direction, do
   if (turned) turn.SetTransformation(gp_Ax3(gp::Origin(), direction));
   const TopoDS_Shape source = turned ? BRepBuilderAPI_Transform(solid, turn, true).Shape() : solid;
 
+  // The kernel calls a solid valid however loose an edge says it is. What the source leaves loose
+  // cannot be tighter here; beyond that a loose place is a wrong one.
+  const double loose = std::max(5e-3, 4 * sweep::loosest(source));
   const int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 16u));
   std::string why;
   for (const double snap : {1e-8, 1e-9, 3e-8, 1e-7, 1e-6}) {
@@ -69,6 +72,10 @@ TopoDS_Shape sweep_volume(const TopoDS_Shape& solid, const gp_Dir& direction, do
       TopoDS_Shape result = sweeper.run(source, travel);
       if (!sweep::settle(result)) {
         why = "the result is not a valid solid";
+        continue;
+      }
+      if (sweep::loosest(result) > loose) {
+        why = "an edge of the result does not lie on its faces";
         continue;
       }
       if (turned) result = BRepBuilderAPI_Transform(result, turn.Inverted(), true).Shape();

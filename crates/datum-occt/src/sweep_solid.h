@@ -209,6 +209,55 @@ struct Sweeper : Fitter {
     B.Range(e, t0, t1);
     return e;
   }
+  // The loops of one region of map `s`, as the faces they bound: mostly one, but a wall that was
+  // joined to the crossing beside it can cut a region in two. A face has one loop round it, and its
+  // holes.
+  std::vector<std::vector<int>> facesOf(int s, const std::vector<int>& ids) const {
+    if (ids.size() < 2) return {ids};
+    std::vector<std::vector<Vec2>> line(ids.size());
+    std::vector<double> area(ids.size(), 0.);
+    int round = 0;
+    for (size_t i = 0; i < ids.size(); i++) {
+      for (int q : loops[s][ids[i]]) {
+        const Chain& c = chains_[q / 2];
+        const double a = q & 1 ? c.tb : c.ta, b = q & 1 ? c.ta : c.tb;
+        for (int j = 0; j < 16; j++) line[i].push_back(curveXy(c.curve, a + (b - a) * j / 16));
+      }
+      const Vec2 o = line[i][0];
+      for (size_t j = 0; j < line[i].size(); j++) {
+        const Vec2 &p = line[i][j], &n = line[i][(j + 1) % line[i].size()];
+        area[i] += ((p[0] - o[0]) * (n[1] - o[1]) - (n[0] - o[0]) * (p[1] - o[1])) / 2;
+      }
+      round += area[i] > 0;
+    }
+    if (round < 2) return {ids};
+    std::vector<std::vector<int>> r;
+    std::vector<size_t> outer;
+    for (size_t i = 0; i < ids.size(); i++)
+      if (area[i] > 0) {
+        r.push_back({ids[i]});
+        outer.push_back(i);
+      }
+    for (size_t i = 0; i < ids.size(); i++) {
+      if (area[i] > 0) continue;
+      const Vec2 p = line[i][line[i].size() / 2];
+      int in = -1;  // the smallest one round it
+      for (size_t k = 0; k < outer.size(); k++) {
+        const auto& l = line[outer[k]];
+        bool inside = false;
+        for (size_t j = 0; j < l.size(); j++) {
+          const Vec2 &a = l[j], &b = l[(j + 1) % l.size()];
+          if ((a[1] > p[1]) != (b[1] > p[1]) &&
+              p[0] < a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]))
+            inside = !inside;
+        }
+        if (inside && (in < 0 || area[outer[k]] < area[outer[in]])) in = (int)k;
+      }
+      if (in < 0) fail("a hole of a face lies outside it");
+      r[in].push_back(ids[i]);
+    }
+    return r;
+  }
   void makeFaces() {
     BRep_Builder B;
     size_t n = chains_.size();
@@ -257,15 +306,18 @@ struct Sweeper : Fitter {
     for (int s = 0; s < 2; s++) {
       std::map<int, std::vector<int>> byr;
       for (size_t i = 0; i < loops[s].size(); i++) byr[loopreg[s][i]].push_back((int)i);
-      for (auto& r : byr) {
-        const Hit& l = leftEnd(loops[s][r.second[0]][0], s).h;
+      std::vector<std::vector<int>> bounds;
+      for (auto& r : byr)
+        for (auto& face : facesOf(s, r.second)) bounds.push_back(face);
+      for (auto& r : bounds) {
+        const Hit& l = leftEnd(loops[s][r[0]][0], s).h;
         const Surf& S = faces_[l.face];
         Handle(Geom_Surface) sf =
             Handle(Geom_Surface)::DownCast(s ? S.s->Translated(up) : S.s->Copy());
         TopoDS_Face f;
         B.MakeFace(f, sf, BRep_Tool::Tolerance(S.f));
         bool rev = (S.sign * (s ? 1 : -1)) < 0;  // wire runs against the map direction
-        for (int li : r.second) {
+        for (int li : r) {
           std::vector<Use> u;
           for (int q : loops[s][li]) {
             int c = q / 2;
@@ -380,7 +432,7 @@ struct Sweeper : Fitter {
                 B.Range(de, 0, d.Magnitude());
                 B.Degenerated(de, true);
                 es.push_back(de.Oriented(TopAbs_FORWARD));
-              } else {
+              } else if (p.Distance(S.at(y.a)) > 2e-3) {
                 fail("a face's border jumps");
               }
             }
@@ -556,6 +608,16 @@ struct Sweeper : Fitter {
     moveToNodes();
     alignParams();
     geometryLive();
+    if (const auto w = joinEnds(); !w.empty()) {
+      geometry(&w);
+      dropFlat(w);
+    }
+    for (int k = 0; k < 3; k++) {
+      const auto w = divideCrossed();
+      if (w.empty()) break;
+      geometry(&w);
+      dropFlat(w);
+    }
     for (int k = 0; k < 6 && dropTiny(); k++) {
       auto w = moveToNodes();
       for (size_t i = 0; i < chains_.size(); i++)
@@ -567,6 +629,117 @@ struct Sweeper : Fitter {
     makeVertices();
     makeFaces();
     return result;
+  }
+  // Where a face passes through an edge of the solid by less than the edge is exact, the borders of
+  // the wall between them cross. Divide the wall there: one part has no height, the other is a
+  // wall. Returns the chains to compute anew, nothing if there are none.
+  std::vector<char> divideCrossed() {
+    std::vector<char> w(chains_.size(), 0);
+    const size_t n = chains_.size();
+    for (size_t i = 0; i < n; i++) {
+      const double t = chains_[i].split;
+      chains_[i].split = NAN;
+      if (dead_[i] || chains_[i].kind != 1 || chains_[i].flat || std::isnan(t)) continue;
+      const double most = chains_[i].tb - chains_[i].ta;
+      if (t < chains_[i].ta + 1e-6 * most || t > chains_[i].tb - 1e-6 * most) continue;
+      const int m = chains_[i].s, v = (int)map_.points.size(), j = (int)chains_.size();
+      const Vec2 xy = curveXy(chains_[i].curve, t);
+      map_.points.push_back(xy);
+      map_.out.emplace_back();
+      nodeXy_.push_back(xy);
+      mergedInto_.push_back(v);
+      Chain rest = chains_[i];
+      rest.ta = t;
+      rest.va = v;
+      chains_[i].tb = t;
+      chains_[i].vb = v;
+      for (int& q : around_[m][rest.vb])
+        if (q == 2 * (int)i + 1) q = 2 * j + 1;
+      around_[m][v] = {2 * (int)i + 1, 2 * j};
+      chains_.push_back(rest);
+      dead_.push_back(0);
+      w[i] = 1;
+      w.push_back(1);
+    }
+    if (chains_.size() == n) w.clear();
+    return w;
+  }
+  // A wall ends alone only where its height runs out, at a cusp. One that ends alone and high
+  // stopped a hair short of the crossing it belongs to: the last bit of its curve was taken for
+  // hidden. Join it to that point. Returns the chains to compute anew, nothing if there are none.
+  std::vector<char> joinEnds() {
+    std::vector<char> w(chains_.size(), 0);
+    bool any = false;
+    for (int m = 0; m < 2; m++) {
+      std::vector<std::pair<int, int>> ends;  // half chain, point
+      for (auto& a : around_[m])
+        if (a.second.size() == 1) {
+          const int q = a.second[0];
+          const Chain& c = chains_[q / 2];
+          if (dead_[q / 2] || c.kind != 1) continue;
+          const Curve& k = curves_[c.curve];
+          if (const double t = q & 1 ? c.tb : c.ta; t == k.ta || t == k.tb) continue;  // a cusp
+          const double h = q & 1 ? c.lo.b.Distance(c.hi.b) : c.lo.a.Distance(c.hi.a);
+          if (h > 5e-3) ends.push_back({q, a.first});
+        }
+      for (auto& e : ends) {
+        const int q = e.first, v = e.second;
+        const Vec2 p = nodeXy_[nodeOf(v)];
+        int to = -1;
+        double near = 1e-3;
+        for (auto& a : around_[m]) {
+          if (a.first == v || a.second.empty()) continue;
+          const Vec2 o = nodeXy_[nodeOf(a.first)];
+          const double d = std::hypot(o[0] - p[0], o[1] - p[1]);
+          if (d < near) {
+            near = d;
+            to = a.first;
+          }
+        }
+        if (to < 0) continue;
+        // Its place among the others: by where they cross a small circle round the point.
+        const Vec2 o = nodeXy_[nodeOf(to)];
+        const double r = std::max(20 * near, 1e-5);
+        auto angle = [&](int half) {
+          const Chain& c = chains_[half / 2];
+          const double a = half & 1 ? c.tb : c.ta, b = half & 1 ? c.ta : c.tb;
+          double in = 0, out = 1;
+          for (int i = 0; i < 40; i++) {
+            const double t = (in + out) / 2;
+            const Vec2 x = curveXy(c.curve, a + (b - a) * t);
+            (std::hypot(x[0] - o[0], x[1] - o[1]) < r ? in : out) = t;
+          }
+          const Vec2 x = curveXy(c.curve, a + (b - a) * out);
+          return std::atan2(x[1] - o[1], x[0] - o[0]);
+        };
+        auto after = [](double a, double from) {
+          double d = a - from;
+          while (d < 0) d += 2 * M_PI;
+          return d;
+        };
+        auto& others = around_[m][to];
+        const double mine = angle(q);
+        int at = -1;  // in a sector of the region it borders
+        for (int i = 0; i < (int)others.size(); i++)
+          if (leftEnd(others[i], m).reg == leftEnd(q, m).reg &&
+              (at < 0 || after(mine, angle(others[i])) < after(mine, angle(others[at]))))
+            at = i;
+        if (at < 0) continue;
+        others.insert(others.begin() + at + 1, q);
+        Chain& c = chains_[q / 2];
+        (q & 1 ? c.vb : c.va) = to;
+        around_[m].erase(v);
+        const int a = nodeOf(v), b = nodeOf(to);
+        if (a != b) mergedInto_[std::max(a, b)] = std::min(a, b);
+        nodeXy_[std::min(a, b)] = o;
+        w[q / 2] = 1;
+        any = true;
+      }
+    }
+    if (!any) return {};
+    const auto moved = moveToNodes();
+    for (size_t i = 0; i < w.size(); i++) w[i] |= moved[i];
+    return w;
   }
   // pieces of one curve that met at a point now merged go on from the same parameter
   void alignParams() {
@@ -722,6 +895,16 @@ struct Sweeper : Fitter {
     if (n) geometry(&again);
   }
 };
+
+// How far the loosest edge or corner of `s` may be from where it says it is.
+inline double loosest(const TopoDS_Shape& s) {
+  double most = 0;
+  for (TopExp_Explorer v(s, TopAbs_VERTEX); v.More(); v.Next())
+    most = std::max(most, BRep_Tool::Tolerance(TopoDS::Vertex(v.Current())));
+  for (TopExp_Explorer e(s, TopAbs_EDGE); e.More(); e.Next())
+    most = std::max(most, BRep_Tool::Tolerance(TopoDS::Edge(e.Current())));
+  return most;
+}
 
 // Whether the kernel takes `s` for a valid solid. Where it does not, every edge of the faces in
 // question first gets the tolerance it needs on both of its faces, as the kernel measures it

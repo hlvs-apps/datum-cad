@@ -37,11 +37,11 @@ struct Fitter : ChainBuilder {
   using Evaluator = std::function<bool(double, const Sample*, Sample&)>;
   // fit a cubic through exact points; byT keeps the principal parameter, otherwise 3D chord length
   // is used
+  // wallAt: the parameter curve that must run straight on along its wall; finer: of the usual
+  // distance
   Fitted fit(const Evaluator& ev, double ta, double tb, const std::vector<Handle(Geom_Surface)>& sf,
              bool byT, bool only2d, const Handle(Geom_Curve) & ref, double t0 = NAN,
-             const bool* tips = nullptr,
-             int wallAt = -1)
-      const {  // wallAt: the parameter curve that must run straight on along its wall
+             const bool* tips = nullptr, int wallAt = -1, double finer = 1) const {
     std::vector<Sample> s;
     const int n0 = 8;
     s.resize(n0 + 1);
@@ -145,7 +145,7 @@ struct Fitter : ChainBuilder {
         return g;
       }
     }
-    double tol = options_.fit, best = 1e300;
+    double tol = options_.fit * finer, best = 1e300;
     int dim = 3 + 2 * (int)nq;
     Fitted bg;
     for (int round = 0; round < 16; round++) {
@@ -539,6 +539,7 @@ struct Fitter : ChainBuilder {
     }
     w.kind = 2;
     Handle(Geom_BSplineCurve) bc = Handle(Geom_BSplineCurve)::DownCast(k.c);
+    if (!bc.IsNull() && c.tb - c.ta < 1e-7) bc.Nullify();  // too short a range to trim
     if (!bc.IsNull()) {
       bc = GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(bc, c.ta, c.tb));
       if (std::abs(bc->FirstParameter() - c.ta) + std::abs(bc->LastParameter() - c.tb) >
@@ -617,6 +618,53 @@ struct Fitter : ChainBuilder {
     return r;
   }
 
+  // Where the lower border of a wall rises above the upper one between their ends: the place, along
+  // the wall, up to which it does so from the nearer end. Not a number where it does not.
+  static double crossing(const Fitted& lo, const Fitted& hi) {
+    if (lo.pc.size() < 2 || hi.pc.size() < 2 || lo.pc[1].IsNull() || hi.pc[1].IsNull()) return NAN;
+    auto height = [](const Fitted& g, double u) {  // along a wall the parameter only runs one way
+      double a = g.t0, b = g.t1;
+      const bool up = g.pc[1]->Value(b).X() > g.pc[1]->Value(a).X();
+      for (int i = 0; i < 50; i++) {
+        const double t = (a + b) / 2;
+        ((g.pc[1]->Value(t).X() < u) == up ? a : b) = t;
+      }
+      return g.pc[1]->Value((a + b) / 2).Y();
+    };
+    const double u0 = lo.pc[1]->Value(lo.t0).X(), u1 = lo.pc[1]->Value(lo.t1).X();
+    auto wrong = [&](double w) {
+      const double u = u0 + (u1 - u0) * w;
+      return height(hi, u) < height(lo, u);
+    };
+    std::vector<double> at;
+    for (int i = 1; i < 32; i++) at.push_back(i / 32.);
+    for (double w = 1 / 64.; w > 1e-4; w /= 2) {
+      at.push_back(w);
+      at.push_back(1 - w);
+    }
+    std::sort(at.begin(), at.end());
+    double in = NAN,
+           out =
+               NAN;  // the last wrong place seen from the nearer end, and the right one next to it
+    for (size_t i = 0; i < at.size(); i++) {
+      if (!wrong(at[i])) continue;
+      if (at[i] <= .5) {
+        in = at[i];
+        out = i + 1 < at.size() ? at[i + 1] : 1;
+      } else if (std::isnan(in)) {
+        in = at[i];
+        out = i > 0 ? at[i - 1] : 0;
+        break;
+      }
+    }
+    if (std::isnan(in)) return NAN;
+    for (int i = 0; i < 40; i++) {
+      const double w = (in + out) / 2;
+      (wrong(w) ? in : out) = w;
+    }
+    return u0 + (u1 - u0) * out;
+  }
+
   struct pin {
     bool on[2] = {false, false};
     gp_Pnt P[2];
@@ -649,6 +697,7 @@ struct Fitter : ChainBuilder {
         auto it = alone[c.kind == 2 ? 0 : c.s].find(v);
         return c.kind == 1 && it != alone[c.s].end() && it->second == 1;
       };
+      double finer = 1;
       auto mk = [&](const Side& d, const Hit& l, int s, const Wall* w, double dz, const Side* d2,
                     const Hit* l2, bool left) {
         std::vector<Handle(Geom_Surface)> sf{faces_[l.face].s};
@@ -748,7 +797,7 @@ struct Fitter : ChainBuilder {
           }
         }
         return fit(e, c.ta, c.tb, sf, false, false, nullptr, tm, pins ? pins->on : nullptr,
-                   w ? 1 : -1);
+                   w ? 1 : -1, finer);
       };
       try {
         if (c.flat) {
@@ -779,6 +828,29 @@ struct Fitter : ChainBuilder {
               else
                 ge = mk(e.o, e.h, m, &c.w, 0, nullptr, nullptr, !in);
               pins = nullptr;
+            }
+            // Where the two leave one point in nearly the same direction they are closer than they
+            // are exact: they must not cross for that.
+            auto crossed = [&] { return m == 0 ? crossing(ge, gf) : crossing(gf, ge); };
+            while (finer > 1e-3 && !std::isnan(crossed())) {
+              finer /= 10;
+              ge = mk(e.o, e.h, m, &c.w, 0, nullptr, nullptr, !in);
+              gf = mk(f.o, f.h, m, &c.w, 0, nullptr, nullptr, in);
+            }
+            // If they still do, the surfaces themselves cross there: the wall begins at that place.
+            c.split = NAN;
+            if (const double u = crossed(); !std::isnan(u)) {
+              double a = c.ta, b = c.tb;
+              auto along = [&](double t) {
+                const Vec2 p = curveXy(c.curve, t);
+                return c.w.uv(t, gp_Pnt(p[0], p[1], 0)).X();
+              };
+              const bool up = along(b) > along(a);
+              for (int i = 0; i < 60; i++) {
+                const double t = (a + b) / 2;
+                ((along(t) < u) == up ? a : b) = t;
+              }
+              c.split = (a + b) / 2;
             }
             if (m == 0) {
               c.lo = ge;

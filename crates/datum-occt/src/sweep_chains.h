@@ -50,7 +50,8 @@ struct Chain {
   Fitted lo, hi;
   Wall w;
   int vlo[2], vhi[2];
-  bool flat = false;
+  bool flat = false;   // a wall that turned out to have no height
+  double split = NAN;  // where a wall's two borders cross
 };
 
 struct ChainBuilder : Arrangement {
@@ -653,7 +654,7 @@ struct ChainBuilder : Arrangement {
                                faces_[a.face].v1 - faces_[a.face].v0))
           continue;
         r.keep = true;
-        r.kind = dz < options_.zeps && r.o[0].k == r.o[1].k ? 0 : 1;
+        r.kind = dz < options_.zeps && r.o[0].k >= 0 && r.o[0].k == r.o[1].k ? 0 : 1;
       }  // two borders that merely touch here may drift apart further on
       if (covered_[side[0]] && covered_[side[1]])
         nd[gi] = std::max(
@@ -943,6 +944,14 @@ struct ChainBuilder : Arrangement {
 
         if (g < 0) continue;
         if (p < 0) {
+          // Hidden here, and only passing by: whatever is seen along these stretches is another
+          // curve's.
+          bool theirs = false;
+          for (int q : {g, o})
+            if (q >= 0)
+              for (const End& e : chains_[q / 2].e[m])
+                theirs |= e.o.k == z.guest || e.o.k == z.host;
+          if (!theirs) continue;
           if (R.size() == 1 && around_[m].count(V) && around_[m][V].size() == 1 &&
               chains_[g / 2].kind != 2) {
             setStart(g, V, GE, z.guest);
