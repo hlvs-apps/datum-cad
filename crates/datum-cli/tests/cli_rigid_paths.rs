@@ -208,7 +208,7 @@ fn a_hook_keeper_does_not_slide_in_without_its_spring() {
 fn a_cover_does_not_slide_into_a_bolt_on_the_bench() {
     let dir = tempfile::tempdir().unwrap();
     // With a spring the group is put together by the spring mounting search.
-    for (name, no_order) in [("bench_bolt.datum", 1), ("bench_bolt_spring.datum", 3)] {
+    for name in ["bench_bolt.datum", "bench_bolt_spring.datum"] {
         let out = assemble(&fixture(name), 0);
         let at = |what: &str| {
             out.find(what)
@@ -230,7 +230,7 @@ fn a_cover_does_not_slide_into_a_bolt_on_the_bench() {
         assert_ne!(source, narrow, "{name}");
         let path = dir.path().join(name);
         std::fs::write(&path, narrow).unwrap();
-        let out = assemble(&path, no_order);
+        let out = assemble(&path, 1);
         assert!(!out.contains("ORDERED: a collision-free"), "{out}");
     }
 }

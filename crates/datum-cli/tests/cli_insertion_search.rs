@@ -547,13 +547,19 @@ fn bolts_go_in_before_the_part_that_covers_them() {
 fn a_bolt_its_own_parts_keep_out_is_rejected() {
     let cases = [
         // The base's roof over the head; the clamped part's own flange, which has no hole.
-        ("bolt_under_roof.datum", "`a` (part #0)"),
-        ("roof_of_the_clamped.datum", "`bracket` (part #1)"),
+        (
+            "bolt_under_roof.datum",
+            "`a` (part #0) is in the way of its tool",
+        ),
+        (
+            "roof_of_the_clamped.datum",
+            "`bracket` (part #1) has no hole for its shank there",
+        ),
     ];
     for (fixture, blocker) in cases {
         let (code, out, err) = hardware(fixture, &[]);
         assert_eq!(code, Some(1), "{fixture}: {out}\n{err}");
-        let said = format!("`ISO 4762 M3x12` cannot be put in: {blocker} is in ");
+        let said = format!("`ISO 4762 M3x12` cannot be put in: {blocker}");
         assert!(
             out.contains(&format!("OBSTRUCTED: fastener at connector #0 — {said}")),
             "{out}"
@@ -600,7 +606,9 @@ fn a_bolt_needs_its_hole() {
         let (code, out, err) = hardware("recessed_bolt_under_cover.datum", &[(core, hole)]);
         assert_eq!(code, Some(1), "{what}: {out}\n{err}");
         assert!(
-            out.contains("`ISO 4762 M4x12-2` cannot be put in: `base` (part #0) is in its way"),
+            out.contains(
+                "`ISO 4762 M4x12-2` cannot be put in: `base` (part #0) has no hole for its shank"
+            ),
             "{what}: {out}"
         );
     }

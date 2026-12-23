@@ -669,13 +669,14 @@ impl LocatedGeom<'_> {
         members.contains(&y).then_some(*body)
     }
 
-    /// Whether nothing about the pair `(x, o)` is judged: a legacy bolt stands on the stack
-    /// axis, wherever its hole really is, so its place says nothing about its own parts and
-    /// other hardware. `Some(true)`: against `o` only its tool room is.
+    /// Whether `x` is a legacy bolt: judged by its tool room alone, past other parts.
     pub(super) fn by_tool_alone(&self, x: usize) -> bool {
         self.item(x).is_some_and(|i| i.legacy)
     }
 
+    /// Whether nothing about the pair `(x, o)` is judged: a legacy bolt stands on the stack
+    /// axis, wherever its hole really is, so its place says nothing about its own parts and
+    /// other hardware.
     pub(super) fn unjudged(&self, x: usize, o: usize) -> bool {
         let legacy_pair = |h: usize, y: usize| {
             self.by_tool_alone(h)
@@ -684,14 +685,32 @@ impl LocatedGeom<'_> {
         legacy_pair(x, o) || legacy_pair(o, x)
     }
 
-    /// The tool room of `x` against `o`, as a sweep of no length.
+    /// The tool room of `x` against `o`.
     pub(super) fn tool_spec(&self, x: usize, o: usize) -> Option<SweepSpec> {
         let i = self.item(x)?;
         let [wide, own] = i.tool?;
         let near = self.item(o).is_some() || i.members.contains(&o);
-        let (tool, bounds) = if near { own } else { wide };
-        Some(SweepSpec {
-            from: SweepFrom::Seat(tool),
+        Some(self.in_place(if near { own } else { wide }, o))
+    }
+
+    /// Whether bolt `h`, in its place, runs into the material of its own part `m`.
+    pub(super) fn shank_hits(
+        &self,
+        backend: &mut impl GeometryBackend,
+        h: usize,
+        m: usize,
+    ) -> bool {
+        let Some((body, bounds)) = self.threaded(h, m) else {
+            return false;
+        };
+        let spec = self.in_place((body, bounds), m);
+        self.swept(backend, &spec) == Status::Fail
+    }
+
+    /// `body` where it is against `o`, as a sweep of no length.
+    fn in_place(&self, (body, bounds): Boxed, o: usize) -> SweepSpec {
+        SweepSpec {
+            from: SweepFrom::Seat(body),
             mbox: bounds,
             axis: [0.0, 0.0, 1.0],
             travel: 0.0,
@@ -700,7 +719,7 @@ impl LocatedGeom<'_> {
             sbox: self.sboxes[o],
             excused: false,
             allowance: PRESS_FIT_ALLOWANCE,
-        })
+        }
     }
 
     /// Whether `x` can leave the state `present`, its own hardware first ([`Self::unfasten`]).

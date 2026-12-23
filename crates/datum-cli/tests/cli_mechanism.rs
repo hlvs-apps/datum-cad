@@ -940,15 +940,10 @@ fn a_panel_nut_goes_in_through_its_window() {
         "{out}"
     );
     // No body below the panel in the way: the nut comes from behind, after the part.
-    let open = example
-        .replace(
-            "top - plate_t - room_h), 0.0mm));",
-            "top - plate_t - room_h), 0.0mm));",
-        )
-        .replace(
-            "move(cylinder(31.5mm, 22.0mm, z), 0.0mm, 0.0mm, -1.0mm)",
-            "move(cylinder(38.0mm, 23.0mm, z), 0.0mm, 0.0mm, -1.0mm)",
-        );
+    let open = example.replace(
+        "move(cylinder(31.5mm, 22.0mm, z), 0.0mm, 0.0mm, -1.0mm)",
+        "move(cylinder(40.0mm, 23.0mm, z), 0.0mm, 0.0mm, -1.0mm)",
+    );
     let (code, out, steps) = mounted("panel_nut_open", &open);
     assert_eq!(code, Some(0), "{out}");
     assert!(

@@ -258,7 +258,12 @@ impl AccessibilityReport {
                 }
                 continue;
             }
-            let goes_in = order.hardware.iter().any(|s| s.connector == f.connector);
+            // (Put together as another emitted pose, the bolts are steps of that one's order.)
+            let elsewhere = order
+                .mounting_pose
+                .as_ref()
+                .is_some_and(|p| p.emitted.is_some());
+            let goes_in = elsewhere || order.hardware.iter().any(|s| s.connector == f.connector);
             if !order.is_ordered() || !goes_in || f.status == Status::Pass {
                 continue;
             }

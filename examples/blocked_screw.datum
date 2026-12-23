@@ -21,7 +21,7 @@
 // This is the real engineering lesson the check encodes: an assembly can be fully
 // constrained and collision-free yet still IMPOSSIBLE to build. With counterbores
 // for the heads in `b` it could be: the screws go in before `c`, and `datum assembly`
-// only warns that `c` covers them (`W0369`).
+// only warns that `c` covers them (`W0369`), so they stay out of reach now.
 //
 //   datum assembly examples/blocked_screw.datum
 //     # "OBSTRUCTED: ... blocked by part #2", exit 1

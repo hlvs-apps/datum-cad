@@ -461,7 +461,13 @@ pub(super) fn stuck_hardware(
             connector: item.connector,
             kind: item.kind,
             blocker,
-            why: if unsure {
+            why: if !unsure && !tool && geom.shank_hits(backend, h, o) {
+                format!(
+                    "`{}` cannot be put in: {who} has no hole for its shank there, or not one \
+                     long and wide enough",
+                    item.name
+                )
+            } else if unsure {
                 format!(
                     "`{}` is not shown to go in: {what} past {who} could not be measured",
                     item.name

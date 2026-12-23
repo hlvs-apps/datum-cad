@@ -379,14 +379,18 @@ pub fn instructions(
         let kind = design.connectors.get(c).map(|k| k.kind);
         match (fastened(c), kind) {
             (Some(f), Some(ConnectorKind::PanelMount)) => {
-                let text = action(design, graph, c, m, o, &name);
-                let own_nut = " and tighten its panel nut from behind";
+                let (who, onto) = (name(m), name(o));
                 let nut = if f.before_its_part {
                     ", into its nut, and tighten it"
                 } else {
                     ""
                 };
-                text.replace(own_nut, nut)
+                let is_part = |e: &crate::assembly::AssemblyEdge| e.connector == c && e.b == m;
+                if graph.edges.iter().any(is_part) {
+                    format!("Mount `{who}` through `{onto}`{nut}")
+                } else {
+                    format!("Put `{who}` over `{onto}`{nut}")
+                }
             }
             (Some(_), Some(_)) => format!("Place `{}` on `{}`", name(m), name(o)),
             _ => action(design, graph, c, m, o, &name),
@@ -1521,12 +1525,7 @@ fn action(
             }
         }
         ConnectorKind::PanelMount => {
-            let through = if m_is_second {
-                format!("Mount `{who}` through `{onto}`")
-            } else {
-                format!("Put `{who}` over `{onto}`")
-            };
-            format!("{through} and tighten its panel nut from behind")
+            format!("Mount `{who}` through `{onto}` and tighten its panel nut from behind")
         }
         ConnectorKind::Bolted { .. } => format!("Bolt `{who}` to `{onto}`"),
         ConnectorKind::BoltedWithWasher { .. } => {

@@ -648,6 +648,8 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   - One dense `PairMemo` per group axis (n² entries, the hardware counted in).
   - `enable_holds` keys its memo without `axial_compression`; a group's line does not say
     how long it must be held; group trials share the 256-state search budget.
+  - Without a modelled nut, the panel-mount line names socket and panel the wrong way round when
+    the socket is a group's base ("Mount `plate` through `socket`").  
   _Fix: each item on its own; none certifies an unproven verdict today except where noted
   as trusted declarations._  
   _Source: issue #28 verdicts /ship review (2026-12-11)._
