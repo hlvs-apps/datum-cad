@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BBox, ChainStep, Curve, Face, NodeRole, SourceRef, Surface};
+use crate::{
+    Apart, ApartSpec, BBox, ChainStep, Curve, Face, Mountings, NodeRole, SourceRef, Surface,
+};
 
 // ---------------------------------------------------------------------------
 // Viewer to server
@@ -261,6 +263,9 @@ pub struct ViewState {
     pub hidden_nodes: Vec<u32>,
     pub section: Option<SectionPlane>,
     pub color_by: ColorBy,
+    /// The parts were pulled apart, or it showed a step of the mounting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apart: Option<Box<Apart>>,
 }
 
 /// The view the AGENT set up, resolved against one generation. A viewer applies it when it
@@ -278,6 +283,9 @@ pub struct Layout {
     pub highlight: Vec<u32>,
     pub color_by: ColorBy,
     pub section: Option<SectionPlane>,
+    /// Pull the parts apart, or show a step of the mounting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apart: Option<ApartSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -487,6 +495,8 @@ pub enum Query {
     Section { plane: SectionPlane },
     /// The exact point that one found on the mesh stands for.
     Point(PointOn),
+    /// How the assemblies of the scene are mounted. It can take minutes.
+    Mounting,
 }
 
 /// Which point of an edge or a face is meant.
@@ -540,7 +550,11 @@ pub enum Answer {
     Measure(Measurement),
     Lookup(Found),
     Section(SectionOutline),
-    Point { at: [f64; 3] },
+    Point {
+        at: [f64; 3],
+    },
+    /// An assembly without an order is in it too, with the reason ([`crate::NoOrder`]).
+    Mounting(Mountings),
 }
 
 /// What is known exactly about a measurement; a field is absent where it has no meaning.
@@ -598,6 +612,30 @@ pub enum QueryError {
     StaleRef { built: u64, current: u64 },
     /// The kernel could not measure it, or the query process died.
     Kernel { why: String },
+    /// The source is not what the scene was built from any more: show it again.
+    SourceChanged,
+    /// It was stopped after so long.
+    TimeLimit { seconds: f64 },
+    /// The scene has no assembly of more than one part.
+    OnePart,
+}
+
+impl std::fmt::Display for QueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QueryError::NoScene => write!(f, "there is no finished build"),
+            QueryError::StaleRef { built, current } => {
+                write!(
+                    f,
+                    "this is about build {built}, the model is now build {current}"
+                )
+            }
+            QueryError::Kernel { why } => write!(f, "{why}"),
+            QueryError::SourceChanged => write!(f, "the source has changed, show it again"),
+            QueryError::TimeLimit { seconds } => write!(f, "it took longer than {seconds:.0} s"),
+            QueryError::OnePart => write!(f, "there is one part only, nothing is mounted"),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

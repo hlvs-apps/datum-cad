@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::Assembly;
+
 /// One successful display build.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
@@ -18,6 +20,8 @@ pub struct Scene {
     pub nodes: Vec<Node>,
     pub faces: Vec<Face>,
     pub edges: Vec<Edge>,
+    /// What can be taken apart; a design of single parts has none.
+    pub assemblies: Vec<Assembly>,
     #[serde(skip)]
     pub mesh: Mesh,
 }

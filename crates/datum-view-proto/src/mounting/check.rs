@@ -1,0 +1,212 @@
+//! What is refused when it arrives, so that whoever uses it need not look again.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::pose::likeness;
+use super::{
+    Apart, ApartWhy, Arrangement, Assembly, Mounting, Mountings, Moved, Pose, Step, Track, Way,
+    END_MM, MAX_KEYS, MAX_STEPS,
+};
+use crate::codec::bad;
+use crate::ProtoError;
+
+type Checked = Result<(), ProtoError>;
+
+/// A unit vector or quaternion is as long as one to this.
+const UNIT: f64 = 1e-6;
+
+/// Nothing is farther from anything than this, mm.
+const FARTHEST: f64 = 1e12;
+
+fn need(holds: bool, what: &str) -> Checked {
+    match holds {
+        true => Ok(()),
+        false => bad(what),
+    }
+}
+
+fn near(v: &[f64; 3]) -> bool {
+    v.iter().all(|x| x.abs() <= FARTHEST)
+}
+
+fn unit(v: &[f64]) -> bool {
+    (v.iter().map(|x| x * x).sum::<f64>().sqrt() - 1.0).abs() <= UNIT
+}
+
+fn rigid(p: &Pose) -> bool {
+    unit(&p.turn) && near(&p.shift)
+}
+
+/// Whether they are all nodes, each once and in order.
+fn listed(nodes: impl IntoIterator<Item = u32>, count: usize) -> bool {
+    let mut next = 0;
+    nodes.into_iter().all(|n| {
+        let fits = n >= next && (n as usize) < count;
+        next = n.saturating_add(1);
+        fits
+    })
+}
+
+/// Whether they are all nodes, each once.
+fn distinct(nodes: &[u32], count: usize) -> bool {
+    let known: BTreeSet<u32> = nodes.iter().copied().collect();
+    known.len() == nodes.len() && listed(known, count)
+}
+
+fn way(w: &Way, count: usize) -> bool {
+    (w.node as usize) < count && near(&w.first) && w.out.is_none_or(|out| unit(&out))
+}
+
+/// The bodies of an assembly, in order.
+fn bodies(ways: &[Way], count: usize) -> Result<BTreeSet<u32>, ProtoError> {
+    let mut before: BTreeSet<u32> = BTreeSet::new();
+    for w in ways {
+        need(way(w, count), "the way of a body")?;
+        need(
+            w.onto.is_none_or(|o| before.contains(&o)),
+            "what a body goes onto",
+        )?;
+        need(before.insert(w.node), "a body that is there twice")?;
+    }
+    Ok(before)
+}
+
+impl Assembly {
+    pub(crate) fn check(&self, count: usize) -> Checked {
+        need((self.node as usize) < count, "an assembly's node")?;
+        let bodies = bodies(&self.ways, count)?;
+        need(!bodies.is_empty(), "the number of an assembly's bodies")?;
+        need(listed_once(&self.groups), "a body of two groups")?;
+        for g in &self.groups {
+            let own = distinct(&g.bodies, count) && g.bodies.iter().all(|b| bodies.contains(b));
+            need((g.node as usize) < count && own, "a group's bodies")?;
+        }
+        need(distinct(&self.references, count), "a reference's node")
+    }
+}
+
+fn listed_once(groups: &[super::Group]) -> bool {
+    let mut seen = BTreeSet::new();
+    groups
+        .iter()
+        .flat_map(|g| &g.bodies)
+        .all(|b| seen.insert(b))
+}
+
+impl Mountings {
+    /// Whether all of it can be shown. Reading one from the wire asks this too.
+    pub fn check(&self) -> Checked {
+        let mut seen = BTreeSet::new();
+        for m in &self.assemblies {
+            need(seen.insert(m.assembly), "an assembly that is there twice")?;
+            m.check(self.nodes as usize)?;
+        }
+        Ok(())
+    }
+}
+
+impl Mounting {
+    /// `count`: the nodes of its scene. Every body comes exactly once, and after the last step it
+    /// is where the scene has it.
+    pub fn check(&self, count: usize) -> Checked {
+        need((self.assembly as usize) < count, "an assembly's node")?;
+        let bodies = bodies(&self.ways, count)?;
+        if let Some(none) = &self.no_order {
+            let nothing = self.steps.is_empty()
+                && bodies.is_empty()
+                && self.group_ways.is_empty()
+                && self.homes.is_empty();
+            need(nothing, "steps without a proven order: their number")?;
+            return need(distinct(&none.stuck, count), "a stuck body's node");
+        }
+        let steps = self.steps.len();
+        need((1..=MAX_STEPS).contains(&steps), "the number of steps")?;
+        let keys = |s: &Step| s.tracks.iter().map(|t| t.keys.len()).sum::<usize>();
+        let keys: usize = self.steps.iter().map(keys).sum();
+        need(keys <= MAX_KEYS, "the number of keys")?;
+        for w in &self.group_ways {
+            let onto = w.onto.is_none_or(|o| bodies.contains(&o));
+            need(way(w, count) && onto, "the way of a group")?;
+        }
+        moved(&self.homes, count)?;
+        let known = self.homes.iter().all(|h| bodies.contains(&h.node));
+        need(known, "where a body is mounted")?;
+
+        let mut there = BTreeSet::new();
+        for step in &self.steps {
+            for b in &step.brings {
+                need(bodies.contains(b), "a body of a step")?;
+                need(there.insert(*b), "a body that comes twice")?;
+            }
+            let mut moving = BTreeSet::new();
+            for track in &step.tracks {
+                track.check()?;
+                for n in &track.nodes {
+                    need(there.contains(n), "a body that moves before it comes")?;
+                    need(moving.insert(*n), "a body with two ways at once")?;
+                }
+            }
+        }
+        need(there == bodies, "a body that never comes")?;
+        let ends: BTreeMap<u32, Pose> = self.motions(steps - 1, 1.0);
+        let home = ends.values().all(|p| p.is_near(END_MM, UNIT));
+        need(home, "the place of a body after the last step")
+    }
+}
+
+impl Track {
+    fn check(&self) -> Checked {
+        need(!self.keys.is_empty(), "the number of keys")?;
+        let pivot = near(&self.pivot);
+        need(
+            pivot && self.keys.iter().all(|k| rigid(&k.pose)),
+            "a key's pose",
+        )?;
+        let mut before = 0.0;
+        let in_order = self.keys.iter().all(|k| {
+            let fits = (before..=1.0).contains(&k.at);
+            before = k.at;
+            fits
+        });
+        need(in_order, "a key's moment")?;
+        let quarter = std::f64::consts::FRAC_1_SQRT_2 - UNIT;
+        let far = |k: &[super::Key]| likeness(k[0].pose.turn, k[1].pose.turn) >= quarter;
+        need(self.keys.windows(2).all(far), "the turn between two keys")
+    }
+}
+
+fn moved(all: &[Moved], count: usize) -> Checked {
+    let fits = listed(all.iter().map(|m| m.node), count);
+    need(fits && all.iter().all(|m| rigid(&m.pose)), "a moved body")
+}
+
+impl Arrangement {
+    /// Whether it can be drawn. `count`: the nodes of its scene.
+    pub fn check(&self, count: usize) -> Checked {
+        moved(&self.moved, count)?;
+        let known = [&self.hidden, &self.marked];
+        let known = known.iter().all(|n| listed(n.iter().copied(), count));
+        need(known, "a hidden or a marked body")
+    }
+}
+
+impl Apart {
+    /// Like [`Arrangement::check`].
+    pub fn check(&self, count: usize) -> Checked {
+        let share = |x: f64| (0.0..=1.0).contains(&x);
+        match &self.why {
+            ApartWhy::Explode { explode, .. } => need(share(explode.amount), "how far apart")?,
+            ApartWhy::Step {
+                assembly,
+                step,
+                of,
+                done,
+                ..
+            } => {
+                need((*assembly as usize) < count, "an assembly's node")?;
+                need(step < of && share(*done), "a step")?;
+            }
+        }
+        self.arrangement.check(count)
+    }
+}

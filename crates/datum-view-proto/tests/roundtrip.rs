@@ -49,6 +49,7 @@ fn scene() -> Scene {
             faces: vec![0],
             smooth: false,
         }],
+        assemblies: Vec::new(),
         mesh: Mesh {
             positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.5, 0.0]],
             normals: vec![[0.0, 0.0, 1.0]; 3],
@@ -218,6 +219,7 @@ fn a_message_arrives_with_every_view_and_measurement() {
             offset: -12.7,
         }),
         color_by: ColorBy::Feature,
+        apart: None,
     };
     let pick = |x: f64, face_index| PickContext {
         generation: 7,

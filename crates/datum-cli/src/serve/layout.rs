@@ -136,6 +136,7 @@ pub(super) fn resolve(wanted: &Wanted, scene: &Scene) -> (Layout, Vec<String>) {
         highlight: nodes(&request.highlight),
         color_by: request.color_by,
         section: request.section,
+        apart: None,
     };
     (layout, unknown)
 }

@@ -110,6 +110,7 @@ pub fn scene() -> Scene {
             faces: vec![1],
             smooth: false,
         }],
+        assemblies: Vec::new(),
         mesh: Mesh {
             edge_points: vec![[23.0, 0.0, 8.0], [17.0, 0.0, 8.0]],
             edge_ends: vec![[[23.0, 0.0, 8.0]; 2]],

@@ -125,6 +125,10 @@ impl Exact {
             }),
             Query::Section { plane } => self.section(*plane).map(Answer::Section),
             Query::Point(p) => self.point(p).map(|at| Answer::Point { at }),
+            Query::Mounting => {
+                let why = "the exact shapes do not say how they are mounted".to_string();
+                return Err(QueryError::Kernel { why });
+            }
         }
         .map_err(|e| QueryError::Kernel { why: e.message })
     }

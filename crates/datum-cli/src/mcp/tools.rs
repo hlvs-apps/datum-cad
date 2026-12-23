@@ -849,6 +849,7 @@ async fn unanswered(session: &Session, e: QueryError) -> Refused {
         QueryError::Kernel { why } => {
             format!("the geometry kernel could not answer: {why}. Try it with another target")
         }
+        other => format!("{other}"),
     }
 }
 

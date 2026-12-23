@@ -533,7 +533,7 @@ impl Measure {
             QueryError::StaleRef { built, current } => format!(
                 "this was picked in build {built}, the model is now build {current}; pick again"
             ),
-            QueryError::Kernel { why } => why,
+            other => other.to_string(),
         });
         const OTHER: &str = "the server answered something else";
         // An answer to something removed or replaced meanwhile has no taker.

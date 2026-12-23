@@ -1798,6 +1798,7 @@ impl ViewerApp {
             hidden_nodes: self.look.hidden.iter().copied().collect(),
             section: self.section.plane(),
             color_by: self.look.color_by,
+            apart: None,
         }
     }
 
