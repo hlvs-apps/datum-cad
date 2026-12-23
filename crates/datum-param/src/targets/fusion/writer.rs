@@ -301,8 +301,9 @@ struct Writer<'m> {
     frozen_names: Vec<String>,
     /// The frozen bodies' functions (`brep::frozen_body_ts`), in emission order.
     frozen_fns: Vec<String>,
-    /// The stamps of the frozen bodies' exact geometry (`brep::frozen_stamp`), in emission order.
-    frozen_stamps: Vec<String>,
+    /// The numbers of the frozen bodies' exact geometry ([`BuildScript::frozen`]), in emission
+    /// order.
+    frozen: Vec<Vec<f64>>,
     /// SPLIT mode ([`emit_calls`]): every frozen body reads its data from the design's
     /// attributes (stored by the data scripts, slices of at most this many bytes) instead
     /// of carrying it inline.
@@ -1739,9 +1740,9 @@ impl<'m> Writer<'m> {
         self.frozen_fns
             .push(super::brep::body_fn(desc, &name, &key));
         let at = self.frozen_at.take();
-        let motion = at.as_ref().map(rigid_numbers);
-        self.frozen_stamps
-            .push(super::brep::frozen_stamp(&data, motion.as_deref()));
+        let mut numbers = data;
+        numbers.extend(at.iter().flat_map(rigid_numbers));
+        self.frozen.push(numbers);
         match at {
             Some(m) => self.line(&format!(
                 "b{ci}_{} = [datumFrozen_{name}({cv}, {})];",
@@ -3078,8 +3079,9 @@ struct BuildScript {
     text: String,
     /// Split mode: every frozen body's name and data slices.
     data: Vec<(String, Vec<String>)>,
-    /// The stamps of its frozen bodies, in timeline order.
-    frozen: Vec<String>,
+    /// The numbers its frozen bodies and surface sheets are built from (their data, then the
+    /// motion they are built at), in timeline order: what [`super::brep::frozen_stamp`] stamps.
+    frozen: Vec<Vec<f64>>,
 }
 
 /// The script, inline ([`build_script`]) or in SPLIT mode (`data_mode = Some(max)`): the
@@ -3110,7 +3112,7 @@ fn build_script_mode(
         occ_ids: occurrence_ids(model, flatten),
         frozen_names: Vec::new(),
         frozen_fns: Vec::new(),
-        frozen_stamps: Vec::new(),
+        frozen: Vec::new(),
         data_mode,
         frozen_data: Vec::new(),
         data_keys: Vec::new(),
@@ -3278,7 +3280,7 @@ fn build_script_mode(
     Ok(BuildScript {
         text: s,
         data: w.frozen_data,
-        frozen: w.frozen_stamps,
+        frozen: w.frozen,
     })
 }
 
@@ -3392,9 +3394,37 @@ impl<'a> DocumentWriter<'a> {
             files,
             resume,
             identity,
-            frozen,
+            frozen: frozen
+                .iter()
+                .map(|n| super::brep::frozen_stamp(n, None))
+                .collect(),
         })
     }
+}
+
+/// The numbers of the frozen bodies and surface sheets part `c`, built alone, is made with
+/// ([`BuildScript::frozen`]).
+pub(super) fn frozen_numbers(
+    model: &ParamModel,
+    c: ComponentId,
+) -> Result<Vec<Vec<f64>>, EmitError> {
+    let exact = |f: &Feature| {
+        matches!(
+            f.kind,
+            FeatureKind::Frozen(_) | FeatureKind::SurfacePatch { .. }
+        )
+    };
+    let comp = model.components.get(c.0);
+    if !comp.is_some_and(|c| c.features.iter().any(exact)) {
+        return Ok(Vec::new());
+    }
+    let options = EmitOptions {
+        stem: String::new(),
+        scope: Scope::Component(c),
+        report: true,
+        parameters: None,
+    };
+    Ok(build_script_mode(model, &options, None, None, Some(""), false)?.frozen)
 }
 
 fn calls_from_script(

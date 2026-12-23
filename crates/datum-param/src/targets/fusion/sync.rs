@@ -933,8 +933,8 @@ pub const SCRATCH_MARK: &str = "@datum-scratch@";
 ///
 /// A frozen body has no values to set: its exact geometry must be the new build's already, by the
 /// stamp on its base feature (`brep::frozen_stamp`). In a document of an older export without
-/// that stamp the bodies the two base features hold are compared (`datumShape`: every face,
-/// edge and vertex, points to 1e-5 mm) and the stamp is added.
+/// that stamp the bodies the two base features hold are compared (`datumShape`: the numbers that
+/// define every face and edge, points to 1e-5 mm) and the stamp is added.
 const EDIT_JS: &str = r#"
 function datumTimeline(d: any): any[] {
   const tl = d.timeline; let end = -1;
@@ -962,31 +962,55 @@ function datumSketchSig(s: any): string {
   return [s.sketchPoints.count, c.sketchLines.count, c.sketchCircles.count, c.sketchArcs.count, c.sketchEllipses.count,
     c.sketchFittedSplines.count, c.sketchFixedSplines.count, s.geometricConstraints.count, s.sketchDimensions.count, s.profiles.count].join(',');
 }
-// The exact geometry of the bodies base feature f holds (its SOURCE bodies: what datum put in,
-// whatever later features made of them), a row per volume, face, edge and vertex: its kind, its
-// measure, then lengths (cm). null: Fusion gives no source bodies.
-function datumShape(f: any): any[][] | null {
-  const bodies: any = f.sourceBodies, rows: any[][] = [];
-  if (!bodies || !bodies.length) return null;
-  const pt = (p: any): number[] => [p.x, p.y, p.z];
-  for (let n = 0; n < bodies.length; n++) {
-    const b = bodies[n];
-    rows.push(['body ' + n, b.volume]);
-    for (let k = 0; k < b.faces.count; k++) { const q = b.faces.item(k); rows.push([n + ' ' + q.geometry.objectType, q.area, ...pt(q.centroid)]); }
-    for (let k = 0; k < b.edges.count; k++) {
-      const e = b.edges.item(k), g = e.geometry, u = pt(e.startVertex.geometry), v = pt(e.endVertex.geometry);
-      const round = g.center && typeof g.radius === 'number' ? [...pt(g.center), g.radius] : [];
-      rows.push([n + ' ' + g.objectType, e.length, ...u.map((c, i) => (c + v[i]) / 2), Math.hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2]), ...round]);
-    }
-    for (let k = 0; k < b.vertices.count; k++) rows.push([n + ' vertex', 0, ...pt(b.vertices.item(k).geometry)]);
+// The numbers that define surface or curve g: its lengths (points and radii, cm) and the others
+// (directions, angles, degrees, knots, weights). A line has none (the ends of its edge), a plane
+// its normal (and its face's centroid). Another kind than a frozen body is built of, or one Fusion
+// does not give: thrown.
+function datumDefinition(g: any): number[][] {
+  const flat = (v: any): number[] => (typeof v === 'number' || typeof v === 'boolean' ? [Number(v)] : typeof v.x === 'number' ? [v.x, v.y, v.z] : Array.from(v as any[]).flatMap(flat));
+  const kind = g.objectType.split('::').pop();
+  if (kind === 'NurbsCurve3D' || kind === 'NurbsSurface') {
+    const [ok, ...data] = g.getData(), poles = (v: any) => v.length > 0 && typeof v[0].x === 'number';
+    if (ok !== true || !data.some(poles)) throw new Error('no definition');
+    return [flat(data.filter(poles)), flat(data.filter((v: any) => !poles(v)))];
   }
-  return rows;
+  const kinds: any = {
+    Line3D: [[], []], Circle3D: [['center', 'radius'], ['normal']],
+    Arc3D: [['center', 'radius'], ['normal', 'referenceVector', 'startAngle', 'endAngle']],
+    Plane: [[], ['normal']], Cylinder: [['origin', 'radius'], ['axis']], Cone: [['origin', 'radius'], ['axis', 'halfAngle']],
+    Sphere: [['origin', 'radius'], []], Torus: [['origin', 'majorRadius', 'minorRadius'], ['axis']],
+  };
+  if (!kinds[kind]) throw new Error('a ' + kind);
+  return kinds[kind].map((names: string[]) => names.flatMap((n) => flat(g[n])));
+}
+// The exact geometry of the bodies base feature f holds (its SOURCE bodies: what datum put in,
+// whatever later features made of them), a row [what, measure, lengths, other numbers] per
+// volume, face and edge: its measure alone does not tell a face from its mirror image. null:
+// Fusion does not give it.
+function datumShape(f: any): any[][] | null {
+  const rows: any[][] = [], pt = (p: any): number[] => [p.x, p.y, p.z];
+  try {
+    const bodies: any = f.sourceBodies;
+    for (let n = 0; n < bodies.length; n++) {
+      const b = bodies[n];
+      rows.push(['body ' + n, b.volume, [], []]);
+      for (let k = 0; k < b.faces.count; k++) {
+        const q = b.faces.item(k), g = q.geometry, [len, num] = datumDefinition(g);
+        rows.push([n + ' ' + g.objectType, q.area, [...pt(q.centroid), ...len], [Number(q.isParamReversed), ...num]]);
+      }
+      for (let k = 0; k < b.edges.count; k++) {
+        const e = b.edges.item(k), g = e.geometry, [len, num] = datumDefinition(g);
+        rows.push([n + ' ' + g.objectType, e.length, [...pt(e.startVertex.geometry), ...pt(e.endVertex.geometry), ...len], num]);
+      }
+    }
+  } catch (e) { return null; }
+  return rows.length ? rows : null;
 }
 // Whether p and q are the same rows in any order: measures to 1e-7 of their size, lengths to
-// 1e-6 cm.
+// 1e-6 cm, other numbers to 1e-9.
 function datumSameShape(p: any[][], q: any[][]): boolean {
-  const same = (a: any[], b: any[]) => a.length === b.length && a[0] === b[0] && Math.abs(a[1] - b[1]) <= 1e-7 * Math.max(1, Math.abs(b[1]))
-    && a.slice(2).every((v, i) => Math.abs(v - b[i + 2]) <= 1e-6);
+  const near = (a: number[], b: number[], t: number) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= t);
+  const same = (a: any[], b: any[]) => a[0] === b[0] && Math.abs(a[1] - b[1]) <= 1e-7 * Math.max(1, Math.abs(b[1])) && near(a[2], b[2], 1e-6) && near(a[3], b[3], 1e-9);
   const left = p.slice();
   return p.length === q.length && q.every((r) => { const j = left.findIndex((x) => same(x, r)); if (j >= 0) left.splice(j, 1); return j >= 0; });
 }

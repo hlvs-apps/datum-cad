@@ -472,9 +472,9 @@ pub const FROZEN_RECIPE: &str = "f1:";
 /// The STAMP of the exact geometry of a frozen body ([`FROZEN_RECIPE`] and 16 hex digits):
 /// FNV-1a 64 over the bytes of every number of its `data` and of the motion `at` it is built at
 /// (`datumFrozenBody`'s `d` and `m`), so equal only for the same body at the same place. The
-/// script stamps what it built (`datum` / `frozen` on the base feature); an update and an edit in
-/// place compare it (FUSION.md §14.3): volume, area and box do not tell a hole moved inside a
-/// plate.
+/// script stamps what it built (`datum` / `frozen` on the base feature); an update, an edit in
+/// place (FUSION.md §14.3) and a parameter check (§13.6) compare it: volume, area and box do not
+/// tell a hole moved inside a plate.
 pub fn frozen_stamp(data: &[f64], at: Option<&[f64]>) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for v in data.iter().chain(at.unwrap_or(&[])) {

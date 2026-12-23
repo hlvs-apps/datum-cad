@@ -961,8 +961,11 @@ the part documents DERIVE from:
 build of every part and its solve of every occurrence there) and writes the steps — `set`, `part
 <name>` for every part that reads the parameter (a feature's or a joint origin's expression —
 a part whose holes only MOVE keeps its volume and box, but its rims carry joints) or that datum
-builds differently there (`checkPart` against datum's build at the
-value, 1e-4 mm surface tolerance; a part whose derived parameter has not caught up yet is
+builds differently there, by its measurements or in a frozen body (`checkPart` against datum's
+build at the value, 1e-4 mm surface tolerance; `checkFrozen` against the `frozen` stamps (§14.1) of
+the bodies datum builds there when one is another: no parameter moves a frozen body, so such a part
+is reported not to follow, also when it measures the same — a hole moved inside a frozen plate, or
+only a cutting tool that got longer; a part whose derived parameter has not caught up yet is
 `datum: reference not updated` and retried by the runner), `assembly` (every occurrence against
 datum's solve, 1e-4 mm / rotation entries 1e-6; not saved), `reset`, the parts `back`,
 `assembly back` (saved at the exported value). The steps are listed in the parameters script's
@@ -1142,7 +1145,7 @@ values as design attributes (group `datum`) on every document it saves:
 | `structure` | what the scripts BUILD, read as a syntax tree (`sync::structure_masking`): every top-level statement but datum's helpers (a declaration of a name the prelude or the frozen-body runtime declares: a datum upgrade that changes a helper is an update, checked) — the build, each frozen body and its data key, every data table (the assembly's insert / joint / check rows, the member table); the part's own name, the joint origins' names and keys and the group marks (`TLM(…)`, §14.3) left out. A number is masked only where an explicit ALLOW-LIST says an update of the parameters changes it or only a check reads it: a declared value, expected value and comment (`paramRef`, `param`), a sketch's default coordinates and sizes beside their expressions (`rect`, `circle`, `ellipse`, `poly`, `chain`, `halfDisc`, `hole`, `pathCircle`), a sketch frame and an angled plane's normal, an edge's or face's KEY point beside the expressions it follows (`edgeByKey`, `faceByKey`, §5 — picked once on the default geometry, then Fusion's topology naming carries the entity through a parameter change), a joint origin's ANCHOR (its rim or face point, normal and radius — the entity it sits on, picked like a key) and its frame at the export values (origin, z, x — every update checks each joint origin is at datum's frame to 1e-4 mm), datum's measured build (`checkPart`), an occurrence's pose in the insert / check / motion rows and a part's box (every update checks them). Every other number is structure — a constant box placed by `prismAt`, a fixed polygon (`polyAt`), a merged move (`moveM`), a frozen body's pose, a helix, a spline, a key's expressions, direction and normal (another edge or face picked, also the mirror one of a symmetric box), a key without its expressions (an older script), a joint origin's anchor KIND (rim, face, component origin) and offset expressions, a joint's rows, document, kind, axis, twist and limits, a helper added later: a constant moved in datum, a joint changed, a part renamed or replaced in the assembly → `rebuild`. A keyed edge or face, or a joint origin's entity, that a change makes ANOTHER entity while the structure stays the same is caught on the update: `checkPart` (solids, volume, area, box to 1e-4 mm) and the joint-origin check fail, and the part is rebuilt. The rows of a table cut between scripts count as one run (where the cut falls is no structure; where a part's BUILD is cut between stage scripts is — a parameter that grows a part's script past the size of one call is a rebuild). Equal while only VALUES or DESCRIPTIONS moved. Stamped with its RECIPE: `s2:<hash>` (`sync::STRUCTURE_RECIPE`); a stored structure by another recipe — an older datum's, untagged — or none is not compared: such a document stays `unchanged` while its scripts are (a part: `fp` equal; the assembly: `fp` and `parts` equal, no reference out of date), else it is planned as a `rebuild` and stamped `s2:` — a part edited in place first (§14.3, keeping its faces and joint origins), the assembly's joints and occurrences deleted and inserted again (§14.2). An update's checks cannot see every change (a hole moved inside a plate keeps solids, volume, area and box), so such a document is never only updated. |
 | `sig` | the document's SIGNATURE when datum saved it, `2:<hash>`: its timeline items (name, kind, suppressed; a derive and an occurrence by kind only — their names carry the referenced document's name and version, which a rename or a new version of a part changes), its user and model parameters' expressions, its counts — the hand-edit check; a signature by another recipe (`2:` is the version) is not compared |
 | `parts` | the assembly: the hash of every part's and the parameters document's `fp` it was saved with |
-| `frozen` | NOT on the design: on the base feature of each frozen body and surface sheet, the STAMP of its exact geometry, `f1:<hash>` (`brep::frozen_stamp`): FNV-1a 64 over every number of its data and of the pose it is built at (§13.3), written by the build that makes the body. An update and an edit in place compare it (§14.2, §14.3): a hole moved inside a frozen plate keeps solids, volume, area and box, so no measurement tells it. |
+| `frozen` | NOT on the design: on the base feature of each frozen body and surface sheet, the STAMP of its exact geometry, `f1:<hash>` (`brep::frozen_stamp`): FNV-1a 64 over every number of its data and of the pose it is built at (§13.3), written by the build that makes the body. An update, an edit in place and a parameter check compare it (§14.2, §14.3, §13.6): a hole moved inside a frozen plate keeps solids, volume, area and box, so no measurement tells it. |
 
 Each joint origin is named after datum's SOURCE (`documents::joint_sites`, JOINTS.md §5):
 `datum:<key>`, the key the face its interface is provided on — `provide(kopf.auflage, …)` →
@@ -1298,16 +1301,22 @@ A document saved by datum v0.36.0.0 or older has no such stamp, and its frozen b
 ones although the document is stamped current (the edit compared their volume and area only). Its
 next update therefore stops with `datum check: part … was saved by a datum that did not stamp the exact geometry
 of its frozen body …`, and the part is compared with a new build ONCE: the bodies its base features
-hold (`BaseFeature.sourceBodies`) with the new build's, every face (kind, area, centroid), edge
-(kind, length, ends, a circle's centre and radius) and vertex, points to 1e-5 mm. The same: edited
-in place, every face kept, and stamped (`frozen_compared` in the reply). Not the same, or Fusion
-gives no source bodies: rebuilt. Parts without a frozen body are not touched by this.
+hold (`BaseFeature.sourceBodies`) with the new build's, by the numbers that DEFINE every face (a
+plane's normal, a cylinder's, cone's, sphere's or torus's place, axis and radii, a NURBS surface's
+poles, weights and knots; beside its area, centroid and side) and every edge (a circle's or arc's,
+a NURBS curve's; beside its length and ends), points to 1e-5 mm, directions, weights and knots to
+1e-9. Measures alone do not do: a free-form face and its mirror image can share area, centroid and
+edges. The same: edited in place, every face kept, and stamped (`frozen_compared` in the reply). Not
+the same, or Fusion does not give one of these: rebuilt. Parts without a frozen body are not touched
+by this.
 
-Offline only: the stamp, the comparison and the update's check run against a fake of the objects
-they use (`cargo test -p datum-param --test fusion_frozen_edit -- --ignored`, needs node). NOT run
-in Fusion: `attributes` of a `BaseFeature` (those of a `ThreadFeature` are in use)
-and [`BaseFeature.sourceBodies`](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_BaseFeature_sourceBodies.htm)
-(documented since October 2022).
+Offline only: the stamp, the comparison, the update's check and the parameter check's run against
+a fake of the objects they use (`cargo test -p datum-param --test fusion_frozen_edit -- --ignored`, needs node). NOT run
+in Fusion: `attributes` of a `BaseFeature` (those of a `ThreadFeature` are in use),
+[`BaseFeature.sourceBodies`](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_BaseFeature_sourceBodies.htm)
+(documented since October 2022) and `getData()` of a
+[`NurbsSurface`](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_NurbsSurface_getData.htm)
+and a [`NurbsCurve3D`](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_NurbsCurve3D_getData.htm).
 
 **2. RESUMED rebuild** (`<part>.resume.ts`, `stages::with_marks` / `resume_stages`;
 `resumed at mark g of n`): every part script carries a MARK statement
