@@ -1433,8 +1433,10 @@ pub(crate) fn finished_guide_engagement(
 /// cylinders). `None` when it cannot be measured (no kernel rays, a diameter or a box
 /// unknown, no pin or bore found on the axis — a groove around a rail's carriage has no
 /// material on the axis —, or the hub not on the pin at the solved pose). Every ray misses
-/// material between the samples, so the engagement can only be under-read — a stop beyond it
-/// is not counted (the safe direction).
+/// material between the samples, and each member is read solid by solid ([`material_hits`]: the
+/// faces of solids that touch do not pair up, and void would count as pin), so the engagement
+/// is under-read — a stop beyond it is not counted (the safe direction). (Only a ray that exactly
+/// touches two edges of ONE solid would still take the void between them for material.)
 #[allow(clippy::too_many_arguments)]
 fn rod_engagement(
     design: &Design,
@@ -1491,30 +1493,25 @@ fn rod_engagement(
     let hub_rays: Vec<[f64; 6]> = (0..RING_RAYS)
         .map(|k| ray_at(r_bore + BORE_RING_MM, k))
         .collect();
-    // A ray's inside stretches (axial positions); `None` when its crossings do not pair up
-    // (it grazed an edge) — that ray is not used.
-    let stretches = |hits: &[f64]| -> Option<Vec<(f64, f64)>> {
-        let mut t: Vec<f64> = hits
-            .iter()
-            .copied()
-            .filter(|t| t.is_finite() && *t >= 0.0)
-            .collect();
-        t.sort_by(f64::total_cmp);
-        t.dedup_by(|b, a| (*b - *a).abs() <= 1e-7);
-        if t.len() % 2 == 1 {
-            return None;
-        }
-        Some(t.chunks(2).map(|p| (u0 + p[0], u0 + p[1])).collect())
+    // Each ray's stretches in the material of a member (axial positions); `None` when its crossings
+    // do not pair up (every ray starts outside: it grazed an edge) — that ray is not used.
+    type Stretches = Vec<Option<Vec<(f64, f64)>>>;
+    let mut spent = 0;
+    let mut stretches = |h: Handle, rays: &[[f64; 6]]| -> Option<Stretches> {
+        let paired = |t: Vec<f64>| {
+            let ends = t.as_chunks::<2>();
+            let spans = ends.0.iter().map(|p| (u0 + p[0], u0 + p[1])).collect();
+            ends.1.is_empty().then_some(spans)
+        };
+        let hits = material_hits(backend, h, rays, &mut spent)?;
+        Some(hits.into_iter().map(|t| paired(t?)).collect())
     };
-    let mut pin_set = Vec::new();
-    for h in backend.ray_hits(pin, &pin_rays).ok()? {
-        pin_set.extend(stretches(&h).unwrap_or_default());
-    }
+    let mut pin_set: Vec<(f64, f64)> = Vec::new();
+    pin_set.extend(stretches(pin, &pin_rays)?.into_iter().flatten().flatten());
     // A pinion can carry the pivot locator while its motor's shaft is a separate
     // reference, attached to it. Only a direct attachment to the pin side counts.
-    // Read each solid separately: combining raw ray crossings at a shared face
-    // would lose parity. As for the wheel itself, only measured material within
-    // the pin diameter can extend engagement, never the attachment locator.
+    // As for the wheel itself, only measured material within the pin diameter can
+    // extend engagement, never the attachment locator.
     if matches!(conn.kind, crate::ir::ConnectorKind::Pivot { .. }) {
         for edge in &graph.edges {
             if edge.a != e.a
@@ -1528,21 +1525,17 @@ fn rod_engagement(
             }
             bboxes.get(edge.b).copied().flatten()?;
             let shaft = handles.get(edge.b).copied().flatten()?;
-            for h in backend.ray_hits(shaft, &pin_rays).ok()? {
-                pin_set.extend(stretches(&h).unwrap_or_default());
-            }
+            pin_set.extend(stretches(shaft, &pin_rays)?.into_iter().flatten().flatten());
         }
     }
     let pin_set = merge_spans(pin_set);
     let mut ring: Option<Vec<(f64, f64)>> = None;
-    for h in backend.ray_hits(hub, &hub_rays).ok()? {
-        if let Some(s) = stretches(&h) {
-            let s = merge_spans(s);
-            ring = Some(match ring {
-                None => s,
-                Some(r) => intersect_spans(&r, &s),
-            });
-        }
+    for s in stretches(hub, &hub_rays)?.into_iter().flatten() {
+        let s = merge_spans(s);
+        ring = Some(match ring {
+            None => s,
+            Some(r) => intersect_spans(&r, &s),
+        });
     }
     let ring = ring?;
     // Relative positions `t` of the hub (along +Z) at which a bore stretch overlaps a pin one.
