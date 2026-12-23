@@ -8,7 +8,7 @@
 //! `Number`/`Int` distinction. `logos` longest-match means `17` matches the
 //! `Number` regex (with an empty unit), so we re-classify a unit-less,
 //! dot-less numeric slice as [`Token::Int`] to keep `Count` literals distinct.
-//! It also resolves the escapes of a string ([`crate::string_lit`]).
+//! It also resolves the escapes of a string (`string_lit.rs`).
 
 use crate::diag::Diagnostic;
 use crate::span::{Span, Spanned};

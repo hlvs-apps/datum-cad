@@ -136,7 +136,7 @@ pub struct ImportDecl {
 ///
 /// Reference an externally-supplied B-rep (STEP/STL) as an IMMUTABLE, module-scoped
 /// reference `Solid` (Pillar 5 Approach A). The path reuses the same [`Token::Str`]
-/// (the only legal string literal) and passes through the same E0389 project-root
+/// and passes through the same E0389 project-root
 /// sandbox as `import`; the bound `name` is a full first-class `Solid` (measurable,
 /// boolean-able, connectable) that no in-place editor may mutate.
 ///
@@ -374,8 +374,8 @@ pub enum Stmt {
         span: Span,
     },
     /// `target.name = "3-BS-A-2001_Kopf";` — a part's NAME (LANGUAGE.md §7.5): the one
-    /// assignment whose value is a string literal (the second legal place for one, after
-    /// an `import` path). The parser accepts any target; typeck / eval require
+    /// assignment whose value is a string literal (never a text that is bound or
+    /// computed). The parser accepts any target; typeck / eval require
     /// `<part>.name` (or `<list of parts>.name`).
     Name {
         target: Expr,
@@ -447,6 +447,8 @@ pub enum Expr {
     },
     /// A bare integer literal (a `Count`): `17`.
     Int { value: i64, span: Span },
+    /// A text: `"M6"` (its escapes resolved).
+    Str { value: String, span: Span },
     /// An identifier reference: a variable, fn argument, fn, struct, fit class
     /// (`H7`), or process ident (`fdm`).
     Ident { name: String, span: Span },
@@ -530,6 +532,7 @@ impl Expr {
         match self {
             Expr::Number { span, .. } => *span,
             Expr::Int { span, .. } => *span,
+            Expr::Str { span, .. } => *span,
             Expr::Ident { span, .. } => *span,
             Expr::Path { span, .. } => *span,
             Expr::Binary { span, .. } => *span,

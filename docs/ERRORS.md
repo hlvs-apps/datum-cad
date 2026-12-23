@@ -105,7 +105,8 @@ fn main() { let (a) = foo(); emit a; }
 - No `while`, `loop`, `match`. The only loop is the bounded `for` (§5).
 - No maps/dicts/sets. Collections are homogeneous lists `[T]` and fixed tuples `(T, U, …)`.
 - No user types beyond `struct`. No enums, type aliases, or generics.
-- No general strings. The only string literal is an `import "…";` path.
+- No comparing, adding, indexing or measuring of a `Text`; join texts with `label(a, b)`.
+  A part name and an `import "…";` path are string literals, never a text that is computed.
 - No `true`/`false` literals (they lex as identifiers → "unknown name"). Booleans come from `==
   > >= < <=` only.
 - `let (a) = …` needs ≥ 2 names; for one binding write `let a = …`.
@@ -167,14 +168,26 @@ dimension (`*` and `/` derive a new one: `Force / Area` is a `Stress`); `Length`
 `Solid`→`Part` and `StandardPart`→`Part` auto-cast but **not** the reverse (so an `assembly(...)`
 `Part` cannot be returned from a `-> Solid` fn).
 
-### E0110 — `if` condition is not `Bool`
-The condition of an `if` statement must type as `Bool` (i.e. be a comparison).
+### E0110 — a value that is no `Bool`, or a `Text` that is no number
+**An `if` condition** must type as `Bool` (i.e. be a comparison).
 Message: `` `if` condition must be a Bool, found `T` ``.
 ```
 fn main() { if 1mm { } emit datum_z(); }   // [E0110]
 ```
 **Fix:** make the condition a comparison: `if 1mm > 0mm { }`. There are no boolean literals or
 boolean variables other than comparison results.
+
+**A `Text` is neither compared nor calculated with** (LANGUAGE.md §6.4). Messages: `` `+` does not join
+texts: write `label(a, b)` ``, `a Text cannot be compared: …`, `a Text is not a number: …`.
+```
+fn f(t: Text) -> Text { return t + "!"; }                       // [E0110]
+fn g(t: Text) -> Text { if t == "A" { return "B"; } return t; } // [E0110]
+```
+**Fix:** join with `label(t, "!")`. To decide, pass a `Count` or a `Bool` and choose the text by it.
+
+**`label` prints** a `Text`, a number (`Count`, `Dimensionless`), a `Length` and an `Angle`. Message:
+`` `label` cannot print `Force`: divide it by its unit and name the unit, `label(x / 1N, "N")` ``.
+**Fix:** divide by the unit; spread a list, `label(..xs)`.
 
 ### E0111 — `for` range bound is not an integer `Count`
 A `for` range `lo..hi` requires both bounds to be `Count` (a bare integer).
@@ -381,10 +394,10 @@ project files (`E0204`, `E0205`, `E0207` — their caret points INTO `datum.toml
 
 ### E0200 — a string literal where only a part name takes one
 A string literal assigned to anything but `x.name` (`part.process = "fdm";`), or `x.name`
-assigned a non-literal (`part.name = other;`). Messages: `` a string literal is only a part's
-name (`part.name = "…";`): `part.process` does not take a string ``, `` `part.name` must be a
-string literal ``. **Fix:** a part name is a literal written at the assignment; every other field
-takes its own kind of value. (`let s = "x";` anywhere else is the parse error `E0002`.)
+assigned a non-literal (`part.name = other;`, `part.name = label("Kopf_", 1);`). Messages: `` a
+string is assigned only to a part's name (`part.name = "…";`): `part.process` does not take a
+string ``, `` `part.name` must be a string literal ``. **Fix:** a part name is a literal written at
+the assignment, not a `Text` that is bound or computed; every other field takes its own kind of value.
 
 ### E0201 — not a plain part name
 The literal is empty, longer than 96 characters, holds a character outside `[A-Za-z0-9_-]`
@@ -4012,10 +4025,10 @@ disambiguation.
   `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
   `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the parameter panel
   cannot tune. `configure` pins **every** argument to a value, so such a parameter makes the function
-  non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
+  non-configurable. (A `Text` argument does not: it keeps its default and is not offered.) **`E0476`**: the generated wrapper does not compile against the original — the
   Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
   visibility resolves it; move the part into its own folder. **`E0477`**: a malformed `--set name=value`
-  override (unknown argument, a value whose unit does not match the argument's dimension, or a
+  override (unknown argument, a `Text` argument, which is written in the source, a value whose unit does not match the argument's dimension, or a
   **non-finite** value such as `inf`/`nan`). The units of each dimension: `mm` (or a bare number) for a
   `Length`, `deg`/`rad`, a bare number for a `Count`/ratio, `N`/`kN`, `MPa`/`GPa`, `mm²`, `mm³`,
   `N·mm`/`N·m`, `N/mm`, `kg`/`g`/`t`, `s`/`ms`, `g/cm³`/`kg/m³`/`t/mm³` (`²`/`³`/`·` also as `2`/`3`/`*`);
@@ -4025,6 +4038,7 @@ disambiguation.
   **Fix:** pass `--set <name>=<value>` or set it in the parameter panel. For example, a part `fn tiny(w: Length) -> Solid`
   with no default for `w`, run headless with no `--set`, reports
   `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the parameter panel`.
+  A `Text` parameter without a default is `E0478` too, and only the source can give it one.
   **`E0474`**: a STRUCT parameter or module `context` (LANGUAGE.md §3.7) is tunable only through
   its default CONSTRUCTOR call — `c: Cfg = cfg()` with `pub fn cfg(tb: Length = 3mm, …) -> Cfg` —
   flattened into one row per constructor parameter (`c.tb`); `E0474` names why this one cannot:
@@ -4033,8 +4047,8 @@ disambiguation.
   the function (or is private to an imported one), or — at export — the emitted call passes it a
   value that is not a call of its constructor. **Fix:** give the struct a constructor with number
   parameters and default arguments and use `cfg(…)` as the default (and as the value passed).
-  **`E0491`**: the constructor of such a parameter takes a parameter that is not a number of a
-  named dimension (`b: Solid`, a list, a struct) — message `` `c.b` cannot be a parameter: the
+  **`E0491`**: the constructor of such a parameter takes a parameter that is neither a `Text` nor a
+  number of a named dimension (`b: Solid`, a list, a struct) — message `` `c.b` cannot be a parameter: the
   constructor `mk` of `c` takes `b: Solid` … ``. **Fix:** build that value INSIDE the constructor
   from number parameters. (Both are configure / export usage errors, exit `2`.)
   **`E0479`**: the file at `-o` already exists and holds what a Save in the panel (or `--headless`) would
@@ -4393,6 +4407,19 @@ transitions leave a shorter arc between them, make them take up the whole curve.
 
 ### Text on parts (`text_profile`, `label`, `import_font`)
 
+### E0540 — a text that is too long
+
+A `Text` has at most **256** characters. Message: `a text has at most 256 characters, this one has N`.
+**Fix:** a part takes several short texts; shorten this one or split it.
+
+### W0542 — a value that is not zero prints as `0` (warning, non-fatal)
+
+`label` shows three decimals, so `0.0002mm` prints as `0mm`. The text is made, the exit code stays the
+same. Message: `` 0.0002mm is not zero, but a label shows it as `0mm` (three decimals): print it in a
+smaller unit, `label(a / 1mm * 1000, "µm")` ``. It comes once for each argument, also in a loop. An
+exact zero gives no warning. **Fix:** take the call from the message. A value like `5.55112e-17mm` is
+what floating-point arithmetic leaves of a sum that should be zero: print the zero itself.
+
 ### E0545 — a text where one closed outline is needed
 
 `offset_profile`, `fillet_profile`, `revolve`, `sweep`, `loft` and the other builders that take a
@@ -4738,7 +4765,9 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | `xs[1mm]` | E0116 | index with a bare integer |
 | `tuple[0]` | E0117 | destructure: `let (a,b) = tuple;` |
 | `len(5)` | E0118 | `len` takes a list |
-| `cylinder(..xs, …)` | E0119 | spread only into `union`/`assembly` |
+| `cylinder(..xs, …)` | E0119 | spread only into `union`/`assembly`/`label` |
+| `"M" + "6"`, `t == "A"` | E0110 | join with `label("M", 6)`; decide by a `Count` or a `Bool` |
+| `import "lib\teil";`, `"it\'s"` | E0541 | paths with `/`; only `\"` `\\` `\n` `\t` follow a backslash |
 | `mesh(g)` with no provided GearMesh | E0311 | `provide(g.axis, GearMesh{…})` first |
 | `clearance(a,b)` bound to a `let` | E0313 | use it only inside `obligation(pred, proc)` |
 | `assembly(a, screw)` | E0314 | join purchased parts via `bolt(…)`, not directly |

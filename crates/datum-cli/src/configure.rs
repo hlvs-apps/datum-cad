@@ -116,6 +116,9 @@ pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<
     let model = discover_args(&program, &target.symbol)
         .map_err(|e| Fail::usage(format!("[{}] {}", e.code(), e.message())))?
         .for_target(&target);
+    if let Some(message) = model.missing_text() {
+        return Err(Fail::usage(format!("[E0478] {message}")));
+    }
     Ok(Target {
         program,
         sources,
@@ -320,7 +323,7 @@ pub(crate) fn parse_pin(model: &ArgModel, name: &str, value: &str) -> Result<Qua
         .rows
         .iter()
         .find(|r| r.name == name)
-        .ok_or_else(|| format!("`{name}` is not a tunable argument of `{}`", model.fn_name))?;
+        .ok_or_else(|| model.not_settable(name))?;
     parse_value(name, value, row.dim)
 }
 
@@ -524,15 +527,10 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
     }
     let written = |e: &Expr| text.get(e.span().start..e.span().end).map(str::to_string);
     // The two lines at its top are the only comments.
-    let mut code = text.to_string();
-    if let Some(import) = import {
-        // A path may have `//` in it.
-        let path = import.path.span;
-        code.replace_range(path.start..path.end, "");
-    }
-    let comments = code
-        .lines()
-        .filter_map(|l| Some(l[l.find("//")?..].trim_end()));
+    let comments = datum_core::lexer::lex(text).comments;
+    let comments = comments
+        .iter()
+        .filter_map(|c| Some(text.get(c.span.start..c.span.end)?.trim_end()));
     if !comments.eq([FIRST_LINE, &format!("// Source fn: {}", written(callee)?)]) {
         return None;
     }
@@ -579,11 +577,11 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
     Some((called, values))
 }
 
-/// Whether a value is a number, however it is spelled (`0.002 * (9806.65N / standard_gravity())`)
-/// and not something of the user's: a name, or a call of their function.
+/// Whether a value is a number, however it is spelled (`0.002 * (9806.65N / standard_gravity())`),
+/// or a text, and not something of the user's: a name, or a call of their function.
 fn constant(value: &Expr) -> bool {
     match value {
-        Expr::Number { .. } | Expr::Int { .. } => true,
+        Expr::Number { .. } | Expr::Int { .. } | Expr::Str { .. } => true,
         Expr::Unary { operand, .. } => constant(operand),
         Expr::Binary { lhs, rhs, .. } => constant(lhs) && constant(rhs),
         Expr::Call { callee, args, .. } => {

@@ -68,7 +68,7 @@ impl ArgRow {
 
 /// The tunable-argument model of one part function: its name, written return type,
 /// and ordered rows. Drives the configure table and the generated wrapper.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ArgModel {
     /// The function's name as written in its own module (`holder`) — the
     /// wrapper is `fn <fn_name>_configured()`.
@@ -86,6 +86,34 @@ pub struct ArgModel {
     /// ([`StructParam`]): each contributes one row per constructor parameter, named
     /// `<param>.<ctor param>` (`c.tb`).
     pub structs: Vec<StructParam>,
+    /// The `Text` arguments: no rows, each keeps its value.
+    pub texts: Vec<TextArg>,
+}
+
+/// The dump names the texts only where there are some.
+impl std::fmt::Debug for ArgModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("ArgModel");
+        s.field("fn_name", &self.fn_name)
+            .field("callee", &self.callee)
+            .field("import", &self.import)
+            .field("ret", &self.ret)
+            .field("rows", &self.rows)
+            .field("structs", &self.structs);
+        if !self.texts.is_empty() {
+            s.field("texts", &self.texts);
+        }
+        s.finish()
+    }
+}
+
+/// A `Text` argument of a part function, or of the constructor of a struct one (`c.name`).
+/// Nothing sets it from outside: it keeps its default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextArg {
+    pub name: String,
+    /// Whether it has no default.
+    pub required: bool,
 }
 
 impl ArgModel {
@@ -108,6 +136,32 @@ impl ArgModel {
         self
     }
 
+    /// Why the argument `name` cannot be set (the `E0477` message).
+    pub fn not_settable(&self, name: &str) -> String {
+        if self.texts.iter().any(|t| t.name == name) {
+            format!(
+                "`{name}` of `{}` is a Text: a text is written in the source, only a number can be \
+                 set from outside",
+                self.fn_name
+            )
+        } else {
+            format!("`{name}` is not a tunable argument of `{}`", self.fn_name)
+        }
+    }
+
+    /// The `E0478` message of a `Text` argument without a default, if there is one: nothing can
+    /// give it a value.
+    pub fn missing_text(&self) -> Option<String> {
+        let t = self.texts.iter().find(|t| t.required)?;
+        Some(format!(
+            "required parameter `{}` of `{}` is a Text and has no value: a text cannot be set from \
+             outside, give it a default in the source (`{}: Text = \"…\"`)",
+            t.name,
+            self.fn_name,
+            t.name.rsplit('.').next().unwrap_or(&t.name)
+        ))
+    }
+
     /// The flattened struct parameter a row belongs to (`c.tb` → `c`), if any.
     pub fn struct_of(&self, row: &str) -> Option<&StructParam> {
         let (p, _) = row.split_once('.')?;
@@ -117,8 +171,8 @@ impl ArgModel {
 
 /// A STRUCT parameter (a module `context`, or an ordinary argument) that is tunable
 /// through its CONSTRUCTOR: its default is a call `cfg(…)` of a user function whose
-/// parameters are all numbers of a named dimension. It flattens into one row per
-/// constructor parameter, `<param>.<q>` — FREE when its value is a constant (an
+/// parameters are all numbers of a named dimension or texts. It flattens into one row per
+/// number parameter of the constructor, `<param>.<q>` — FREE when its value is a constant (an
 /// argument of the default call, or the constructor's own constant default), DERIVED
 /// when it is the constructor's default formula over its earlier parameters. Pinning
 /// `c.tb = 4mm` means `c: cfg(tb: 4mm, …the default call's own arguments…)`.
@@ -210,7 +264,7 @@ pub fn struct_param(
         )));
     }
     for q in &ctor.params {
-        if q.context || tunable_dim(&q.ty).is_none() {
+        if q.context || (tunable_dim(&q.ty).is_none() && !is_text(&q.ty)) {
             return Err(ConfigureError::NonTunableField {
                 param: p.name.node.clone(),
                 field: q.name.node.clone(),
@@ -233,7 +287,7 @@ pub fn struct_param(
                 }
             }
         };
-        if !is_constant(&a.value) {
+        if !is_constant(&a.value) && !matches!(a.value, Expr::Str { .. }) {
             return Err(no(format!(
                 "its default call passes `{q}: {}`, which is not a constant — only a call with \
                  constant arguments flattens",
@@ -328,8 +382,8 @@ impl ConfigureError {
                 ctor,
             } => format!(
                 "`{param}.{field}` cannot be a parameter: the constructor `{ctor}` of \
-                 `{param}` takes `{field}: {ty}`, not a number of a named dimension ({}) — \
-                 compute it inside `{ctor}` from number parameters",
+                 `{param}` takes `{field}: {ty}`, neither a Text nor a number of a named dimension \
+                 ({}) — compute it inside `{ctor}` from number parameters",
                 Dimension::named_type_names().collect::<Vec<_>>().join("/")
             ),
         }
@@ -346,6 +400,11 @@ fn tunable_dim(ty: &TypeExpr) -> Option<Dimension> {
         TypeExpr::Named { name, .. } => Dimension::from_type_name(name),
         _ => None,
     }
+}
+
+/// Whether a parameter type is `Text`.
+pub(crate) fn is_text(ty: &TypeExpr) -> bool {
+    matches!(ty, TypeExpr::Named { name, .. } if name == "Text")
 }
 
 /// Whether a default expression is a CONSTANT — a literal (`60.0mm`, `20N`, `4`) or a
@@ -576,11 +635,19 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
 
     let mut rows = Vec::with_capacity(f.params.len());
     let mut structs = Vec::new();
+    let mut texts = Vec::new();
     // The progressively-resolved default values, in declaration order, so a DERIVED
     // default (`cav_w + 2 * side_wall`) can const-evaluate against its earlier
     // params exactly as the fueled evaluator binds them left-to-right.
     let mut resolved: BTreeMap<String, Quantity> = BTreeMap::new();
     for p in &f.params {
+        if is_text(&p.ty) {
+            texts.push(TextArg {
+                name: p.name.node.clone(),
+                required: p.default.is_none(),
+            });
+            continue;
+        }
         let Some(dim) = tunable_dim(&p.ty) else {
             // A struct argument / context: flattened through its constructor call.
             let sp = match struct_param(program, f, p) {
@@ -595,6 +662,7 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
                 }
             };
             rows.extend(struct_rows(program, &sp, p.doc.as_deref()));
+            texts.extend(struct_texts(program, &sp));
             structs.push(sp);
             continue;
         };
@@ -646,7 +714,22 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
         ret,
         rows,
         structs,
+        texts,
     })
+}
+
+/// The `Text` parameters of a flattened struct parameter's constructor.
+fn struct_texts(program: &Program, sp: &StructParam) -> Vec<TextArg> {
+    let params = find_fn(program, &sp.ctor).map_or(&[][..], |ctor| &ctor.params);
+    params
+        .iter()
+        .filter(|q| is_text(&q.ty))
+        .map(|q| TextArg {
+            name: format!("{}.{}", sp.param, q.name.node),
+            required: q.default.is_none()
+                && !sp.default_args.iter().any(|(n, _)| *n == q.name.node),
+        })
+        .collect()
 }
 
 /// Whether a type annotation names a user struct.
@@ -767,10 +850,14 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
                 .rows
                 .iter()
                 .any(|r| r.name.starts_with(&prefix) && pinned.contains_key(&r.name));
+            // The texts of the default call go last: they have no row.
+            let texts = sp.default_args.iter().filter_map(|(q, given)| {
+                let given = matches!(given, Expr::Str { .. }).then(|| format_expr(given))?;
+                Some(format!("{q}: {given}"))
+            });
             let fields: Vec<String> = model
                 .rows
                 .iter()
-                .filter(|_| any_pinned)
                 .filter_map(|r| {
                     let q = r.name.strip_prefix(&prefix)?;
                     if let Some(v) = pinned.get(&r.name) {
@@ -779,8 +866,9 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
                     let (_, given) = sp.default_args.iter().find(|(n, _)| n == q)?;
                     Some(format!("{q}: {}", format_expr(given)))
                 })
+                .chain(texts)
                 .collect();
-            if !fields.is_empty() {
+            if any_pinned {
                 args.push_str(&format!(
                     "        {}: {}({}),\n",
                     sp.param,
@@ -1210,7 +1298,16 @@ pub fn parse_generated_wrapper(text: &str, model: &ArgModel) -> Option<BTreeMap<
                 return None;
             }
             for fa in fields {
-                let key = format!("{}.{}", sp.param, fa.name.as_ref()?.node);
+                let field = &fa.name.as_ref()?.node;
+                // A text is no pin: it is the default call's, or the call was changed by hand.
+                if matches!(fa.value, Expr::Str { .. }) {
+                    let (_, given) = sp.default_args.iter().find(|(n, _)| n == field)?;
+                    if format_expr(given) != format_expr(&fa.value) {
+                        return None;
+                    }
+                    continue;
+                }
+                let key = format!("{}.{field}", sp.param);
                 let row = model.rows.iter().find(|r| r.name == key)?;
                 pinned.insert(key, const_value(&fa.value, row.dim)?);
             }
@@ -2056,6 +2153,70 @@ mod struct_param_tests {
         let text = render_wrapper(&m, &pinned);
         assert!(text.contains("        c: cfg(tb: 4mm, n: 4),\n"), "{text}");
         assert_eq!(parse_generated_wrapper(&text, &m), Some(pinned));
+    }
+
+    #[test]
+    fn a_text_keeps_its_value_and_is_no_row() {
+        let src = "struct Cfg { tb: Length, name: Text, more: Text }\n\
+            fn cfg(tb: Length = 3mm, name: Text = \"A\", more: Text = label(name, tb)) -> Cfg {\n\
+                return Cfg { tb: tb, name: name, more: more };\n\
+            }\n\
+            context c: Cfg = cfg(name: \"2\\\" // \\\\\");\n\
+            fn part(w: Length = 10mm, t: Text = label(\"w\", w)) -> Solid { return box(w, w, c.tb); }\n\
+            fn main() { process fdm; emit part(); }\n";
+        let m = discover_args(&lowered(src), "part").expect("model");
+        let rows: Vec<&str> = m.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(rows, ["c.tb", "w"]);
+        let texts: Vec<(&str, bool)> = m
+            .texts
+            .iter()
+            .map(|t| (t.name.as_str(), t.required))
+            .collect();
+        assert_eq!(texts, [("c.name", false), ("c.more", false), ("t", false)]);
+        assert_eq!(m.missing_text(), None);
+        assert!(m.not_settable("t").contains("`t` of `part` is a Text"));
+        assert!(m.not_settable("c.name").contains("is a Text"));
+        assert!(m.not_settable("x").contains("not a tunable argument"));
+
+        // The one constructor call of the wrapper keeps the text of the default call.
+        let pinned = BTreeMap::from([("c.tb".to_string(), Quantity::mm(4.0))]);
+        let text = render_wrapper(&m, &pinned);
+        assert!(
+            text.contains(r#"        c: cfg(tb: 4mm, name: "2\" // \\"),"#),
+            "{text}"
+        );
+        assert_eq!(parse_generated_wrapper(&text, &m), Some(pinned));
+        // Another text there is not ours to drop silently.
+        let edited = text.replace("name: \"2", "name: \"3");
+        assert_eq!(parse_generated_wrapper(&edited, &m), None);
+        // Without a pin of the struct there is no call to keep it in.
+        assert!(!render_wrapper(&m, &BTreeMap::new()).contains("cfg("));
+
+        for (from, to, missing) in [
+            ("t: Text = label(\"w\", w)", "t: Text", "`t` of `part`"),
+            ("name: Text = \"A\"", "name: Text", ""),
+            (
+                "more: Text = label(name, tb)",
+                "more: Text",
+                "`c.more` of `part`",
+            ),
+        ] {
+            let required = src.replace(from, to);
+            assert_ne!(required, src);
+            let m = discover_args(&lowered(&required), "part").expect("model");
+            let message = m.missing_text().unwrap_or_default();
+            assert_eq!(message.is_empty(), missing.is_empty(), "{to}: {message}");
+            assert!(message.contains(missing), "{to}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_wrapper_writes_its_import_path_escaped() {
+        let mut m = discover_args(&lowered(SRC), "part").expect("model");
+        m.import = Some("a \"b\"".to_string());
+        let text = render_wrapper(&m, &BTreeMap::new());
+        assert!(text.contains(r#"import "a \"b\"";"#), "{text}");
+        assert_eq!(parse_generated_wrapper(&text, &m), Some(BTreeMap::new()));
     }
 
     #[test]

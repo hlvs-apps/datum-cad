@@ -1,0 +1,350 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/positive/text__values.datum
+exit: 0
+stdout: 186 bytes, sha256 9377f27753eb9f4094a34d05dad278c830bf1c25753c607b2b805f66fd6fcc7d
+stderr: 2184 bytes, sha256 d90c6ddb2c00258f3079724d932c3cb95dbbb87212f8acdbb51e75f887cd63a9
+----- stdout (ANSI styling stripped) -----
+OK: compiled 2 deliverables: p «Kopf» [fdm], labelled [fdm]; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for labelled (fdm), p (fdm)
+----- stderr (ANSI styling stripped) -----
+[N0002] Advice: `labelled` reads the context `maker: Text` of the entry module: not set here, so it is the default `"Säge \"Nr. 7\" \\ A"`
+    ╭─[ crates/datum-cli/tests/golden/positive/text__values.datum:39:10 ]
+    │
+  6 │ context maker: Text = "Säge \"Nr. 7\" \\ A";
+    │         ──┬──  
+    │           ╰──── the context
+    │ 
+ 39 │     emit labelled(title: a);
+    │          ─────────┬────────  
+    │                   ╰────────── `labelled` reads the context `maker: Text` of the entry module: not set here, so it is the default `"Säge \"Nr. 7\" \\ A"`
+────╯
+
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "p",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                0,
+            ),
+        ),
+        span: 1282..1289,
+    },
+    EmittedDeliverable {
+        name: "labelled",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                1,
+            ),
+        ),
+        span: 1294..1318,
+    },
+]
+args of `p`: Err(
+    FnNotFound {
+        name: "p",
+    },
+)
+args of `labelled`: Ok(
+    ArgModel {
+        fn_name: "labelled",
+        callee: "labelled",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [
+            ArgRow {
+                name: "w",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 20.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    806..822,
+                ),
+            },
+            ArgRow {
+                name: "t.size",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 6.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: None,
+                group: None,
+                declared_at: Some(
+                    303..321,
+                ),
+            },
+        ],
+        structs: [
+            StructParam {
+                param: "t",
+                context: false,
+                ctor: "tag",
+                ctor_callee: "tag",
+                default_args: [
+                    (
+                        "text",
+                        Str {
+                            value: "M8",
+                            span: 873..877,
+                        },
+                    ),
+                    (
+                        "size",
+                        Number {
+                            value: 6.0,
+                            unit: "mm",
+                            span: 885..888,
+                        },
+                    ),
+                ],
+            },
+        ],
+        texts: [
+            TextArg {
+                name: "maker",
+                required: false,
+            },
+            TextArg {
+                name: "title",
+                required: false,
+            },
+            TextArg {
+                name: "t.text",
+                required: false,
+            },
+        ],
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                1,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 755..789,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 755..789,
+            inputs: [],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "len(names) == len(t.lines) + 1",
+            span: 711..741,
+        },
+        Requirement {
+            holds: true,
+            description: "len(names) == len(t.lines) + 1",
+            span: 711..741,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+    part_names: {
+        ShapeId(
+            0,
+        ): PartName {
+            name: "Kopf",
+            sites: [
+                NameSite {
+                    literal: 1270..1276,
+                    stmt: 1261..1277,
+                    binding: "p",
+                },
+            ],
+        },
+    },
+}
+----- end -----

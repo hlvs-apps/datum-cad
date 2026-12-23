@@ -821,7 +821,7 @@ fn scan_expr(
     binds: &mut Vec<Spanned<String>>,
 ) {
     match e {
-        Expr::Number { .. } | Expr::Int { .. } | Expr::Path { .. } => {}
+        Expr::Number { .. } | Expr::Int { .. } | Expr::Str { .. } | Expr::Path { .. } => {}
         Expr::Ident { name, span } => {
             if mine.contains_key(name) {
                 note_read(fx, name, None, *span);
@@ -942,7 +942,11 @@ fn rewrite_calls_iter(it: &mut ForIter, f: &mut impl FnMut(&str, &mut Vec<Arg>, 
 
 fn rewrite_calls_expr(e: &mut Expr, f: &mut impl FnMut(&str, &mut Vec<Arg>, Span)) {
     match e {
-        Expr::Number { .. } | Expr::Int { .. } | Expr::Path { .. } | Expr::Ident { .. } => {}
+        Expr::Number { .. }
+        | Expr::Int { .. }
+        | Expr::Str { .. }
+        | Expr::Path { .. }
+        | Expr::Ident { .. } => {}
         Expr::Field { base, .. } => rewrite_calls_expr(base, f),
         Expr::Binary { lhs, rhs, .. } => {
             rewrite_calls_expr(lhs, f);
