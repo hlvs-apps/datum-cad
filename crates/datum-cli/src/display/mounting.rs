@@ -136,7 +136,7 @@ fn search(
     unchanged()?;
     let compiled = compile(&made.design, &made.args);
     // An edit that was undone again leaves no trace on the disk, only in what was read.
-    let read = compiled.sources(&made.design, made.args.wrapper.as_deref());
+    let mut read = compiled.sources(&made.design, made.args.wrapper.as_deref());
     let what = |s: &Sources| -> Vec<_> {
         let files = s.files.iter();
         files.map(|f| (f.path.clone(), f.content.clone())).collect()
@@ -146,6 +146,9 @@ fn search(
     }
     let out = settle(&compiled, known, &settled)?;
     unchanged()?;
+    if read.written_meanwhile() {
+        return Err(QueryError::SourceChanged);
+    }
     Ok(out)
 }
 
@@ -367,7 +370,10 @@ fn main() { process fdm; emit union(plate(), post()); }
     }
 
     fn built(source: &str) -> Left {
-        let dir = tempfile::tempdir().unwrap();
+        built_in(tempfile::tempdir().unwrap(), source)
+    }
+
+    fn built_in(dir: tempfile::TempDir, source: &str) -> Left {
         // Its own project file, so one further up is not looked for.
         std::fs::write(dir.path().join("datum.toml"), "").unwrap();
         let design = dir.path().join("pair.datum");
@@ -437,6 +443,30 @@ fn main() { process fdm; emit union(plate(), post()); }
         // Saved again as it was: the same source.
         std::fs::write(left.dir.path().join("pair.datum"), PAIR).unwrap();
         assert!(edit(PAIR).is_ok());
+    }
+
+    /// The kernel reads such a file itself, in the middle of the search.
+    #[test]
+    fn an_imported_file_that_was_another_one_meanwhile_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let step = std::fs::read(fixtures.join("laser_bezier_plate.step")).unwrap();
+        let file = dir.path().join("plate.step");
+        std::fs::write(&file, &step).unwrap();
+        let left = built_in(
+            dir,
+            "\
+import_geometry plate \"plate.step\";
+fn main() { process fdm; emit union(plate, move(box(5mm, 5mm, 5mm), 0mm, 0mm, 99mm)); }
+",
+        );
+        assert!(left.search(|_| {}).is_ok());
+        let found = left.search(|_| {
+            std::fs::write(&file, "another one").unwrap();
+            std::fs::write(&file, &step).unwrap();
+        });
+        assert_eq!(found, Err(QueryError::SourceChanged));
+        assert!(left.search(|_| {}).is_ok(), "it is again what was built");
     }
 
     /// Whatever the build says of the bodies must be so here, or their numbers mean others.

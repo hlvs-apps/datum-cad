@@ -326,6 +326,15 @@ fn what_an_imported_file_loads_is_a_source_too() {
     assert_eq!((built.files.len(), built.changed()), (4, None));
     put("finger.stp", "");
     assert_eq!(built.changed(), Some(file("finger.stp")));
+
+    // Saved again without a change: the same source, unless the kernel was still reading.
+    let mut built = read();
+    assert!(!built.written_meanwhile());
+    std::fs::copy(file("hand.stp"), file("copy")).unwrap();
+    std::fs::rename(file("copy"), file("hand.stp")).unwrap();
+    assert_eq!(built.changed(), None);
+    assert!(built.written_meanwhile());
+    assert_eq!(built.changed(), Some(file("hand.stp")));
 }
 
 /// What a build child starts must not outlive it: not when the build is replaced, and not when

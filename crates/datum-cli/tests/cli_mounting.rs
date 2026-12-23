@@ -13,7 +13,7 @@ use datum_view_proto::{decode_scene, Answer, Mountings, Query, QueryError, Scene
 #[allow(dead_code)]
 #[path = "../src/display/protocol.rs"]
 mod protocol;
-use protocol::{Ask, Reply, DESIGN_FILE, MEMBERS_FILE};
+use protocol::{Ask, Reply, DESIGN_FILE, MEMBERS_FILE, SOURCES_FILE};
 mod external_step;
 
 /// A design and what its display build left.
@@ -215,6 +215,37 @@ fn main() { process fdm; emit union(g, move(box(5mm, 5mm, 5mm), 20mm, 0mm, 0mm))
         let found = built.ask(Query::Mounting);
         assert_eq!(found, Err(QueryError::SourceChanged), "{form}");
     }
+}
+
+/// The build lists what a file holds, and only then the kernel reads it.
+#[cfg(unix)]
+#[test]
+fn a_file_written_while_the_kernel_reads_counts_as_changed() {
+    let files = |folder: &Path| {
+        let (main, part) = (folder.join("main.stp"), folder.join("extpart.stp"));
+        let assembly = external_step::assembly_step("document_file");
+        std::fs::write(&main, &assembly).unwrap();
+        external_step::write_part(folder, 10);
+        let real = folder.join("real.stp");
+        std::fs::rename(&part, &real).unwrap();
+        // The kernel waits at the component until somebody writes it.
+        let pipe = Command::new("mkfifo").arg(&part).status().unwrap();
+        assert!(pipe.success());
+        std::thread::spawn(move || {
+            let mut pipe = std::fs::File::options().write(true).open(&part).unwrap();
+            std::fs::write(&main, &assembly).unwrap();
+            let bytes = std::fs::read(&real).unwrap();
+            std::fs::rename(&real, &part).unwrap();
+            pipe.write_all(&bytes).unwrap();
+        });
+    };
+    let source = "import_geometry g \"main.stp#asm\";\nfn main() { process fdm; emit g; }\n";
+    let built = Built::beside(files, source, &[]);
+    let listed = std::fs::read(built.out().join(SOURCES_FILE)).unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&listed).unwrap();
+    let mut listed = listed["files"].as_array().unwrap().iter();
+    let main = listed.find(|f| f["path"].as_str().unwrap().ends_with("main.stp"));
+    assert_eq!(main.unwrap()["content"], "", "nobody knows what was read");
 }
 
 /// Measuring has its own process, and what is missing is said.

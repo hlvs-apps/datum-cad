@@ -25,8 +25,12 @@ pub struct Source {
     pub path: PathBuf,
     /// `None`: it was not there, or not any more what the build had read.
     pub stamp: Option<Stamp>,
-    /// The SHA-256 of what the build has read, in hex; `None` when it read no file.
+    /// The SHA-256 of what the build has read, in hex; `None` when it read no file, empty when
+    /// nobody knows what it was.
     pub content: Option<String>,
+    /// The kernel reads it itself, later than it was listed here.
+    #[serde(default)]
+    pub by_kernel: bool,
 }
 
 /// Says without reading a file that it is still the same one, also after a backup with an older
@@ -83,6 +87,23 @@ impl Sources {
     }
 }
 
+#[cfg(feature = "occt")]
+impl Sources {
+    /// Ask when the kernel is done: was a file that it reads itself written since it was listed?
+    /// What it has read of that one nobody knows, also when it is again as it was, so from here
+    /// on it counts as changed.
+    pub fn written_meanwhile(&mut self) -> bool {
+        let mut any = false;
+        for file in self.files.iter_mut().filter(|f| f.by_kernel) {
+            if Stamp::of(&file.path).ok() != file.stamp {
+                (file.stamp, file.content) = (None, Some(String::new()));
+                any = true;
+            }
+        }
+        any
+    }
+}
+
 impl Source {
     /// A file that nobody has read yet. An edit after this shows.
     pub fn now(path: &Path) -> Self {
@@ -91,6 +112,7 @@ impl Source {
             // The stamp first: what is written after it has another one.
             stamp: Stamp::of(path).ok(),
             content: content(path),
+            by_kernel: false,
         }
     }
 
@@ -112,6 +134,7 @@ impl Source {
                 content: bytes.map(|b| sha_hex(&b)),
                 path,
                 stamp,
+                by_kernel: true,
             });
         }
         listed
