@@ -160,72 +160,15 @@ fn galerkin(k: &Csr, interp: &Interpolation) -> Result<Csr, FemError> {
     Ok(coarse)
 }
 
-/// Reorder coarse translations in node blocks. A multilevel separator sees
-/// the actual condensed couplings across member interfaces and folds; a plane
-/// cutting the coordinates alone can create enormous dense fronts.
+/// The coarse system in the order of [`super::dissect`], its interpolation renumbered alike.
 fn order_coarse(k: Csr, interp: &mut Interpolation) -> Result<Csr, FemError> {
-    let mut by_node = std::collections::BTreeMap::<usize, usize>::new();
-    let mut block = Vec::with_capacity(k.n);
-    let mut blocks = Vec::<Vec<usize>>::new();
-    for (i, &dof) in interp.coarse_dofs.iter().enumerate() {
-        let b = *by_node.entry(dof / 3).or_insert_with(|| {
-            blocks.push(Vec::new());
-            blocks.len() - 1
-        });
-        block.push(b);
-        blocks[b].push(i);
-    }
-    let mut ptr = vec![0i32];
-    let mut idx = Vec::new();
-    let mut neighbours = Vec::new();
-    for dofs in &blocks {
-        neighbours.clear();
-        for &i in dofs {
-            neighbours.extend(k.row(i).0.iter().map(|&j| block[j] as i32));
-        }
-        neighbours.sort_unstable();
-        neighbours.dedup();
-        idx.extend_from_slice(&neighbours);
-        ptr.push(
-            i32::try_from(idx.len())
-                .map_err(|_| failure("coarse node graph exceeds 32-bit indexing"))?,
-        );
-    }
-    let pattern = feral_metis::CscPattern {
-        n: blocks.len(),
-        col_ptr: &ptr,
-        row_idx: &idx,
-    };
-    let order = feral_metis::metis_order(&pattern)
-        .map_err(|e| failure(format!("coarse ordering: {e:?}")))?;
-    let order: Vec<_> = order
-        .iter()
-        .flat_map(|&node| blocks[node as usize].iter().copied())
-        .collect();
+    let (order, ordered) = super::dissect(&k, &interp.coarse_dofs)?;
     let mut position = vec![0; k.n];
     for (new, &old) in order.iter().enumerate() {
-        position[old] = new;
+        position[old] = new as u32;
     }
     for p in &mut interp.parents {
-        *p = p.map(|i| position[i as usize] as u32);
-    }
-    let mut ordered = Csr {
-        n: k.n,
-        ptr: vec![0],
-        idx: Vec::with_capacity(k.idx.len()),
-        val: Vec::with_capacity(k.val.len()),
-    };
-    let mut row = Vec::new();
-    for old in order {
-        let (cols, values) = k.row(old);
-        row.clear();
-        row.extend(cols.iter().zip(values).map(|(&j, &v)| (position[j], v)));
-        row.sort_unstable_by_key(|&(j, _)| j);
-        for &(j, v) in &row {
-            ordered.idx.push(j);
-            ordered.val.push(v);
-        }
-        ordered.ptr.push(ordered.idx.len());
+        *p = p.map(|i| position[i as usize]);
     }
     Ok(ordered)
 }

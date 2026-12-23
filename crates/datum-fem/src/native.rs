@@ -82,6 +82,74 @@ pub(crate) struct Fields {
     pub ip_stress: Vec<[[f64; 6]; 4]>,
 }
 
+/// Reorder the translations of `k` in node blocks (`dofs`: the original translation of every
+/// row) and return the order with the reordered matrix. A multilevel separator sees the
+/// actual condensed couplings across member interfaces and folds; a plane cutting the
+/// coordinates, or an order found before the ties were condensed, can create enormous
+/// dense fronts.
+fn dissect(k: &Csr, dofs: &[usize]) -> Result<(Vec<usize>, Csr), FemError> {
+    let mut by_node = std::collections::BTreeMap::<usize, usize>::new();
+    let mut block = Vec::with_capacity(k.n);
+    let mut blocks = Vec::<Vec<usize>>::new();
+    for (i, &dof) in dofs.iter().enumerate() {
+        let b = *by_node.entry(dof / 3).or_insert_with(|| {
+            blocks.push(Vec::new());
+            blocks.len() - 1
+        });
+        block.push(b);
+        blocks[b].push(i);
+    }
+    let mut ptr = vec![0i32];
+    let mut idx = Vec::new();
+    let mut neighbours = Vec::new();
+    for rows in &blocks {
+        neighbours.clear();
+        for &i in rows {
+            neighbours.extend(k.row(i).0.iter().map(|&j| block[j] as i32));
+        }
+        neighbours.sort_unstable();
+        neighbours.dedup();
+        idx.extend_from_slice(&neighbours);
+        ptr.push(
+            i32::try_from(idx.len()).map_err(|_| failure("node graph exceeds 32-bit indexing"))?,
+        );
+    }
+    let pattern = feral_metis::CscPattern {
+        n: blocks.len(),
+        col_ptr: &ptr,
+        row_idx: &idx,
+    };
+    let order = feral_metis::metis_order(&pattern)
+        .map_err(|e| failure(format!("elimination order: {e:?}")))?;
+    let order: Vec<_> = order
+        .iter()
+        .flat_map(|&node| blocks[node as usize].iter().copied())
+        .collect();
+    let mut position = vec![0; k.n];
+    for (new, &old) in order.iter().enumerate() {
+        position[old] = new;
+    }
+    let mut ordered = Csr {
+        n: k.n,
+        ptr: vec![0],
+        idx: Vec::with_capacity(k.idx.len()),
+        val: Vec::with_capacity(k.val.len()),
+    };
+    let mut row = Vec::new();
+    for &old in &order {
+        let (cols, values) = k.row(old);
+        row.clear();
+        row.extend(cols.iter().zip(values).map(|(&j, &v)| (position[j], v)));
+        row.sort_unstable_by_key(|&(j, _)| j);
+        for &(j, v) in &row {
+            ordered.idx.push(j);
+            ordered.val.push(v);
+        }
+        ordered.ptr.push(ordered.idx.len());
+    }
+    Ok((order, ordered))
+}
+
 /// Solve on the selected backend. Large systems and over-budget CPU factors
 /// use the quadratic-to-linear preconditioner on the original reduced system.
 pub(crate) fn solve_spd(
@@ -101,7 +169,9 @@ pub(crate) fn solve_spd(
     {
         return Ok(());
     }
-    let upper = UpperColumns::from_symmetric(&k);
+    let (order, ordered) = dissect(&k, eq_dof)?;
+    let upper = UpperColumns::from_symmetric(&ordered);
+    drop(ordered);
     let factor = match Factor::new(&upper, max_factor_entries) {
         Ok(factor) => factor,
         Err(FactorError::TooLarge { .. } | FactorError::OutOfMemory { .. }) => {
@@ -112,7 +182,12 @@ pub(crate) fn solve_spd(
     };
     drop(k);
     drop(upper);
-    factor.solve(rhs).map_err(failure)
+    let mut x: Vec<f64> = order.iter().map(|&i| rhs[i]).collect();
+    factor.solve(&mut x).map_err(failure)?;
+    for (&i, x) in order.iter().zip(x) {
+        rhs[i] = x;
+    }
+    Ok(())
 }
 
 /// FieldCraft's `ordering::fill_reducing_order`, its two candidates worked out at the same
