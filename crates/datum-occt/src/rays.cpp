@@ -400,14 +400,29 @@ class SplineFace {
     }
   }
 
+  // How far to move a range that starts at `from`, by whole turns, so that it starts within the
+  // surface's own first turn from `least` to `most`.
+  static double turns(double from, double least, double most, bool periodic) {
+    return periodic ? -std::floor((from - least) / (most - least)) * (most - least) : 0.0;
+  }
+
   void approximate(double u0, double u1, double v0, double v1, int halvings) {
+    // A face may lie across the seam of a surface that closes on itself. OCCT trims such a surface
+    // within its first turn only: it moves the range there without a word, or (an offset surface)
+    // refuses it. So the range is moved here, and the patches are moved back to the face's.
+    double su0, su1, sv0, sv1;
+    surface_->Bounds(su0, su1, sv0, sv1);
+    const double pu = turns(u0, su0, su1, surface_->IsUPeriodic());
+    const double pv = turns(v0, sv0, sv1, surface_->IsVPeriodic());
     // (Not asked to keep the slopes too: at a tip there are none along the side drawn together.)
     const GeomConvert_ApproxSurface fit(
-        new Geom_RectangularTrimmedSurface(surface_, u0, u1, v0, v1), 0.1 * MOST_OFF, GeomAbs_C0,
-        GeomAbs_C0, 9, 9, 16, 1);
+        new Geom_RectangularTrimmedSurface(surface_, u0 + pu, u1 + pu, v0 + pv, v1 + pv),
+        0.1 * MOST_OFF, GeomAbs_C0, GeomAbs_C0, 9, 9, 16, 1);
     if (fit.HasResult() && fit.MaxError() <= MOST_OFF) {
       off_ = std::max(off_, fit.MaxError());
-      return add_patches(fit.Surface());
+      double fu0, fu1, fv0, fv1;
+      fit.Surface()->Bounds(fu0, fu1, fv0, fv1);
+      return add_patches(fit.Surface(), u0 - fu0, v0 - fv0);
     }
     if (halvings == 4) {
       refuse("a face lies on a surface that no spline follows to 1e-6 mm");
@@ -419,7 +434,8 @@ class SplineFace {
     approximate(u, u1, v, v1, halvings + 1);
   }
 
-  void add_patches(const Handle(Geom_BSplineSurface)& splines) {
+  // `splines` as patches, whose parameters are the face's after moving by `du` and `dv`.
+  void add_patches(const Handle(Geom_BSplineSurface)& splines, double du = 0.0, double dv = 0.0) {
     GeomConvert_BSplineSurfaceToBezierSurface spans(splines);
     TColStd_Array1OfReal us(1, spans.NbUPatches() + 1), vs(1, spans.NbVPatches() + 1);
     spans.UKnots(us);
@@ -427,10 +443,10 @@ class SplineFace {
     for (int i = 1; i <= spans.NbUPatches(); ++i) {
       for (int j = 1; j <= spans.NbVPatches(); ++j) {
         const Handle(Geom_BezierSurface) span = spans.Patch(i, j);
-        Patch patch{us(i),
-                    us(i + 1),
-                    vs(j),
-                    vs(j + 1),
+        Patch patch{us(i) + du,
+                    us(i + 1) + du,
+                    vs(j) + dv,
+                    vs(j + 1) + dv,
                     span->NbUPoles(),
                     span->NbVPoles(),
                     poles_.size(),

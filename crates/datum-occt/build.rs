@@ -166,6 +166,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/shim.h",
         "src/measure.cpp",
         "src/measure.h",
+        "src/rays.cpp",
+        "src/rays.h",
         "src/fem.rs",
     ] {
         let path = Path::new(manifest).join(name);

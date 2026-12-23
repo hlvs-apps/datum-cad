@@ -362,6 +362,18 @@ fn part(b: &mut OcctBackend, body: &str) -> Handle {
     lower(&design, b).unwrap()
 }
 
+/// The one shape of a packed STEP file.
+fn fixture(b: &mut OcctBackend, gz: &[u8]) -> Handle {
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_end(&mut text)
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("part.step");
+    std::fs::write(&file, text).unwrap();
+    b.import_step(&file).unwrap().0
+}
+
 /// `n` rays through a box round the origin, `size` mm from its middle to its sides, from outside.
 fn scattered(n: usize, size: [f64; 3]) -> Vec<[f64; 6]> {
     let mut state = 7u64;
@@ -494,16 +506,8 @@ fn an_offset_dome_is_crossed_up_to_its_tip() {
     // The fixture, written by OCCT: the half ellipsoid x² + y² = 6² (1 - (z / 8)²), z >= 0, as a
     // spline revolved round z, `BRepOffsetAPI_MakeOffsetShape` 0.2 mm outward. The spline is 1e-5
     // off the level at the tip, which the offset turns into the hole.
-    let gz: &[u8] = include_bytes!("fixtures/offset_dome.step.gz");
-    let mut text = Vec::new();
-    flate2::read::GzDecoder::new(gz)
-        .read_to_end(&mut text)
-        .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("dome.step");
-    std::fs::write(&file, text).unwrap();
     let mut b = OcctBackend::new();
-    let (h, _) = b.import_step(&file).unwrap();
+    let h = fixture(&mut b, include_bytes!("fixtures/offset_dome.step.gz"));
 
     // Along the axis and beside it, both ways: in at the flat bottom, out at the dome.
     for r in [0.0, 1e-7, 1e-6, 2.5e-6, 5e-6, 1e-5, 1e-4, 1e-3] {
@@ -530,6 +534,122 @@ fn an_offset_dome_is_crossed_up_to_its_tip() {
                 "at z = {z}: {got:?}, really {half} either side"
             );
         }
+    }
+}
+
+#[test]
+fn a_face_across_the_seam_of_a_closed_surface_is_crossed_where_it_is() {
+    // Value: protects=a face whose surface closes on itself and is followed by polynomials (an
+    // offset ellipse revolved part of a turn, or extruded and cut) shows every crossing and tells
+    // inside from outside, wherever it lies on the surface; fails_when=the polynomials keep the
+    // parameters of the turn OCCT moves the face's range to: every crossing is dropped without a
+    // word (10 of 14 rays at the half ring, which `datum inspect --ray` called a miss);
+    // why_new=a regression of the first fix of issue #53, found by its last review; seam=none;
+    // no_claim=rays that graze the ring's ends
+    // The ellipse 16 x 10 mm, 2 mm out: how far from its middle it is `up` mm above its long axis.
+    let half_width = |up: f64| {
+        let at = |turn: f64| {
+            let (x, y) = (5.0 * turn.cos(), 8.0 * turn.sin()); // its normal
+            let out = 2.0 / x.hypot(y);
+            (8.0 * turn.cos() + out * x, 5.0 * turn.sin() + out * y)
+        };
+        let (mut low, mut high) = (0.0, PI / 2.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (low + high);
+            *(if at(mid).1 < up { &mut low } else { &mut high }) = mid;
+        }
+        at(low).0
+    };
+    let mut b = OcctBackend::new();
+    // Turned round an axis 30 mm away. (Not looked at from z = 0: there two faces share an edge.)
+    let up = 1.5;
+    let (near, far) = (30.0 - half_width(up), 30.0 + half_width(up));
+    for turn in [90.0, 180.0, 270.0] {
+        let ring = part(
+            &mut b,
+            &format!(
+                "return revolve(offset_profile(ellipse_profile(16mm, 10mm), 2mm), {turn}deg, 30mm);"
+            ),
+        );
+        let mut met = 0;
+        for step in 0..72 {
+            let a = f64::to_radians(5.0 * f64::from(step) + 2.5);
+            let ray = [0.0, 0.0, up, a.cos(), a.sin(), 0.0];
+            let got = &b.ray_hits(ring, &[ray]).unwrap()[0];
+            let there = !got.is_empty();
+            met += i32::from(there);
+            if there {
+                assert!(same(got, &[near, far], 1e-5), "{turn} deg at {a}: {got:?}");
+            }
+            let at = |r: f64| [r * a.cos(), r * a.sin(), up];
+            let points = [at(near + 0.5), at(far - 0.5), at(near - 0.5), at(far + 0.5)];
+            let classes = b.classify_points(ring, &points, 1e-6).unwrap();
+            let within = if there {
+                PointClass::Inside
+            } else {
+                PointClass::Outside
+            };
+            assert_eq!(
+                classes,
+                [within, within, PointClass::Outside, PointClass::Outside],
+                "{turn} deg at {a}"
+            );
+        }
+        assert_eq!(f64::from(met), turn / 5.0, "{turn} deg: the rays that meet");
+    }
+    // The same outline extruded, one half kept: each half's wall lies elsewhere on the closed face.
+    for (corner, sign) in [("0mm", 1.0), ("-20mm", -1.0)] {
+        let half = part(
+            &mut b,
+            &format!(
+                "let bar = extrude(offset_profile(ellipse_profile(16mm, 10mm), 2mm), 10mm, datum_z());
+                 return intersect(bar, move(box(20mm, 40mm, 10mm), {corner}, -20mm, 0mm));"
+            ),
+        );
+        for y in [-6.0, -3.0, -0.5, 0.5, 3.0, 6.0_f64] {
+            let out = &b.ray_hits(half, &[[sign, y, 5.0, sign, 0.0, 0.0]]).unwrap()[0];
+            let really = half_width(y.abs()) - 1.0;
+            assert!(
+                same(out, &[really], 1e-5),
+                "side {sign}, y = {y}: {out:?}, really {really}"
+            );
+        }
+    }
+}
+
+#[test]
+fn half_a_turned_body_with_an_offset_face_answers_every_ray() {
+    // Value: protects=a body with an offset face over a surface that closes on itself, the face
+    // starting at the seam, answers every ray; fails_when=the face's range, a little widened, is
+    // trimmed from before the seam, which OCCT refuses for an offset surface: every ray at the body
+    // is an error; why_new=a refusal of the first fix of issue #53, found by its last review;
+    // seam=none; no_claim=rays that graze the flat side
+    //
+    // The fixture, written by OCCT: a spline from r = 10 to 13 mm turned about z, offset 0.3 mm,
+    // closed by two flats, the half y >= 0 kept. Turned, so at one height every point of the wall
+    // is as far from the axis.
+    let mut b = OcctBackend::new();
+    let h = fixture(
+        &mut b,
+        include_bytes!("fixtures/half_offset_turning.step.gz"),
+    );
+    for z in [4.0, 7.0, 9.0, 12.0, 15.0] {
+        let radius = {
+            let out = &b.ray_hits(h, &[[0.0, 1.0, z, 0.0, 1.0, 0.0]]).unwrap()[0];
+            assert_eq!(out.len(), 1, "z = {z}: {out:?}");
+            1.0 + out[0]
+        };
+        assert!((9.0..14.0).contains(&radius), "z = {z}: r = {radius}");
+        for y in [0.5, 3.0, 6.0, 9.0] {
+            let half = (radius * radius - y * y).sqrt();
+            let got = &b.ray_hits(h, &[[-20.0, y, z, 1.0, 0.0, 0.0]]).unwrap()[0];
+            assert!(
+                same(got, &[20.0 - half, 20.0 + half], 1e-4),
+                "z = {z}, y = {y}: {got:?}, really {half} either side"
+            );
+        }
+        let missed = &b.ray_hits(h, &[[-20.0, -1.0, z, 1.0, 0.0, 0.0]]).unwrap()[0];
+        assert!(missed.is_empty(), "z = {z}: {missed:?}");
     }
 }
 
