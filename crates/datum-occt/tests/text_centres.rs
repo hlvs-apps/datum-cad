@@ -104,6 +104,11 @@ fn only_centres_that_fall_out_are_told() {
              emit move(union(holed, move(plate(), 0mm, 0mm, -3.1mm)), 1mm, 0mm, 0mm);",
             vec![one("O", part, "O")],
         ),
+        (
+            "let holed = cut(plate(), through(\"OO\"));
+             emit move(union(holed, move(box(30mm, 20mm, 3mm), 0mm, 0mm, -3mm)), 1mm, 0mm, 0mm);",
+            vec![one("O", part, "OO")],
+        ),
         // Drilled away, and cut in two.
         (
             "emit cut(cut(plate(), through(\"O\")), move(cylinder(8mm, 5mm, datum_z()), 30mm, 10mm, -1mm));",
@@ -121,6 +126,12 @@ fn only_centres_that_fall_out_are_told() {
         (
             "emit cut(linear_pattern(plate(), 2, 20mm, datum_z()), through(\"O\"));",
             vec![one("O", part, "O")],
+        ),
+        // A loose piece under a blind pocket, in line with the centre of the letter.
+        (
+            "let holed = cut(plate(), blind(\"O\"));
+             emit move(union(holed, move(box(1mm, 1mm, 1mm), 29.5mm, 9.5mm, -5mm)), 1mm, 0mm, 0mm);",
+            vec![],
         ),
         (
             "emit cut(cut(plate(), blind(\"O\")), move(box(1mm, 20mm, 9mm), 5mm, 0mm, -1mm));",
