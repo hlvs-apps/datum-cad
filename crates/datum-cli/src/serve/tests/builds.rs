@@ -338,6 +338,25 @@ fn what_an_imported_file_loads_is_a_source_too() {
     assert_eq!(built.changed(), Some(file("hand.stp")));
 }
 
+/// The kernel asks no component for the ending of its name, and does without one that is not there.
+#[cfg(feature = "occt")]
+#[test]
+fn a_component_that_comes_later_is_seen_whatever_it_is_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.step");
+    for name in ["finger", "finger.prt", "Finger 2"] {
+        std::fs::write(&main, format!("#1=DOCUMENT_FILE('{name}','',$,#2,'',$);")).unwrap();
+        let built = Sources {
+            files: Source::imported(vec![main.clone()]),
+            ..Sources::default()
+        };
+        assert_eq!(built.changed(), None, "{name}");
+        let component = dir.path().join(name);
+        std::fs::write(&component, "").unwrap();
+        assert_eq!(built.changed(), Some(component), "{name}");
+    }
+}
+
 /// Another revision of the same length, copied into the file with the time of the old one: only
 /// the disk still says that it was written.
 #[cfg(all(feature = "occt", unix))]

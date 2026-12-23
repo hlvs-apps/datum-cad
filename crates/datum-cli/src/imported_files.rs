@@ -198,8 +198,8 @@ fn names_other_files(bytes: &[u8]) -> bool {
 #[cfg(feature = "occt")]
 #[derive(Debug, Default)]
 pub(crate) struct Named {
-    /// One that is not there only when it is called like a STEP file: the kernel leaves that
-    /// component out for as long.
+    /// Those that are not there too, whatever they are called: the kernel leaves such a component
+    /// out for as long.
     pub files: BTreeSet<PathBuf>,
     /// Why these may not be all of them, as the rest of a sentence about the file.
     pub unsure: Option<String>,
@@ -210,7 +210,6 @@ pub(crate) struct Named {
 /// that lies: the kernel follows an absolute path and one out of the project like any other.
 #[cfg(feature = "occt")]
 pub(crate) fn other_files(path: &Path) -> Named {
-    use datum_core::ir::AssetFormat;
     let read = File::open(path).and_then(|f| references::References::read(BufReader::new(f)));
     let references = match read {
         Ok(references) => references,
@@ -236,8 +235,7 @@ pub(crate) fn other_files(path: &Path) -> Named {
             let why = format!("names a component by a roundabout path (`{name}`)");
             named.unsure.get_or_insert(why);
         }
-        let step = || AssetFormat::from_path(&file.to_string_lossy()) == Some(AssetFormat::Step);
-        if file != path && !file.is_dir() && (file.exists() || step()) {
+        if file != path && !file.is_dir() {
             named.files.insert(file);
         }
     }
@@ -486,18 +484,15 @@ mod tests {
             (r"'teile\\Geh\X4\000000E4\X0\use.prt'", "teile/Gehäuse.prt"),
             (r"'teile/Geh\X\E4use.prt'", "teile/Gehäuse.prt"),
             (r"'teile/Geh\PA\\S\duse.prt'", "teile/Gehäuse.prt"),
-            // Not there yet, and the file itself and a folder.
+            // Not there yet.
             ("'later.STP'", "later.STP"),
+            ("'teile/later'", "teile/later"),
+            ("'a drawing'", "a drawing"),
         ] {
             assert_eq!(of(&reference(written)), [file], "{written}");
         }
-        for nothing in [
-            "''",
-            "'main.step'",
-            "'teile'",
-            "'a drawing'",
-            "'teile/later'",
-        ] {
+        // The file itself, and a folder.
+        for nothing in ["''", "'main.step'", "'teile'"] {
             assert!(of(&reference(nothing)).is_empty(), "{nothing}");
         }
         // Cut off, or no reference at all.
