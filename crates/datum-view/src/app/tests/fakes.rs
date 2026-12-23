@@ -412,6 +412,10 @@ impl View3d for FakeView {
         self.0.get().camera
     }
 
+    fn heads_for(&self) -> Option<Camera> {
+        self.camera()
+    }
+
     fn set_camera(&mut self, camera: Camera) {
         self.0.get().camera = Some(camera);
     }

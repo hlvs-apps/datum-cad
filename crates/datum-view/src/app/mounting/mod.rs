@@ -16,15 +16,15 @@ mod player;
 mod search;
 
 use datum_view_proto::{
-    pose_at, ApartSpec, ApartWhy, Arrangement, Camera, Explode, Explosion, Layout, Mounting, Scene,
-    Units,
+    pose_at, ApartSpec, ApartWhy, Arrangement, Camera, CameraSpec, Explode, Explosion, Layout,
+    Mounting, Scene, Units,
 };
 use egui::{Key, Ui};
 
 use self::player::{eased, Player};
 use self::search::Search;
 use super::toasts::Tone;
-use super::{Action, ViewerApp};
+use super::{overlay, Action, ViewerApp};
 
 /// So many seconds the parts take to where they belong, when that is suddenly elsewhere.
 const GLIDE: f64 = 0.6;
@@ -344,7 +344,10 @@ impl ViewerApp {
             Some(later) => ui.ctx().request_repaint_after_secs(later as f32),
             None => {}
         }
-        if self.stage.whole.take() == Some(true) {
+        // Until the step is known, and what the card covers.
+        let waits = self.stage.tool == Some(Tool::Mounting)
+            && (self.stage.wanted.is_some() || overlay::place(ui, cards::MOUNTING).is_none());
+        if !waits && self.stage.whole.take() == Some(true) {
             self.make_room(&scene);
         }
         if self.stage.moved {
@@ -357,18 +360,20 @@ impl ViewerApp {
     fn make_room(&mut self, scene: &Scene) {
         let stage = &mut self.stage;
         let all = match stage.tool {
-            Some(Tool::Explode) => stage.target(scene, &self.shown).0,
-            Some(Tool::Mounting) if stage.player.begun() => match stage.mounting(scene) {
+            // Nothing goes anywhere yet.
+            Some(Tool::Mounting) if !stage.player.begun() => return,
+            // The ways of all steps, and not only of this one. A single one the agent shows.
+            Some(Tool::Mounting) if stage.roomy => match stage.mounting(scene) {
                 Some(m) => m.beginnings(),
                 None => return,
             },
-            // Nothing goes anywhere yet.
-            _ => return,
+            Some(_) => stage.target(scene, &self.shown).0,
+            None => return,
         };
         self.view.set_arrangement(&all);
         if !self.view.shows_clear(&self.look) {
             if self.stage.camera.is_none() {
-                self.stage.camera = self.view.camera();
+                self.stage.camera = self.view.heads_for();
             }
             self.view.fit(&[], &self.look);
         }
@@ -479,9 +484,16 @@ impl ViewerApp {
     /// The agent arranged the view. `current`: its node numbers are those of this scene.
     pub(super) fn arranged_apart(&mut self, scene: &Scene, layout: &Layout, current: bool) {
         self.apart_as(scene, layout.apart, current);
-        if layout.camera.is_some() {
+        match &layout.camera {
+            None => {}
+            // All that is shown is to be in the picture. The card was not there when that was
+            // framed.
+            Some(CameraSpec::Named { fit, .. }) if fit.is_empty() && self.stage.tool.is_some() => {
+                self.stage.camera = None;
+                self.stage.whole = Some(true);
+            }
             // Where the agent looks from is not to be corrected.
-            self.camera_is_theirs();
+            Some(_) => self.camera_is_theirs(),
         }
     }
 

@@ -15,6 +15,8 @@ pub trait View3d {
     fn set_arrangement(&mut self, arrangement: &Arrangement);
     fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput;
     fn camera(&self) -> Option<Camera>;
+    /// The same, once it stands still.
+    fn heads_for(&self) -> Option<Camera>;
     fn set_camera(&mut self, camera: Camera);
     fn look_from(&mut self, view: NamedView, nodes: &[u32], look: &Look);
     fn fit(&mut self, nodes: &[u32], look: &Look);
@@ -36,6 +38,9 @@ impl View3d for Viewport {
     }
     fn camera(&self) -> Option<Camera> {
         Viewport::camera(self)
+    }
+    fn heads_for(&self) -> Option<Camera> {
+        Viewport::heads_for(self)
     }
     fn set_camera(&mut self, camera: Camera) {
         Viewport::set_camera(self, camera);

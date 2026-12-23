@@ -1248,6 +1248,35 @@ fn the_cards_leave_the_parts_to_be_seen() {
         rig.click("Close Explode");
         rig.settle();
         is_back(&rig);
+
+        // The agent looks at all of it from another side, or at one step.
+        let layout = |request, view, apart| {
+            ServerMsg::Layout(Layout {
+                generation: 12,
+                request,
+                camera: Some(CameraSpec::Named {
+                    name: view,
+                    fit: vec![],
+                }),
+                apart: Some(apart),
+                ..Layout::default()
+            })
+        };
+        let explode = ApartSpec::Explode(Explode {
+            amount: 1.0,
+            by: Units::Groups,
+        });
+        let front = layout(1, NamedView::Front, explode);
+        rig.server.get().say(front);
+        rig.settle();
+        assert!(clear(&rig), "{size:?}: as the agent wants it");
+        let step = ApartSpec::Step {
+            assembly: 0,
+            step: 2,
+        };
+        rig.server.get().say(layout(2, NamedView::Iso, step));
+        rig.settle();
+        assert!(clear(&rig), "{size:?}: a step of the agent");
     }
 }
 

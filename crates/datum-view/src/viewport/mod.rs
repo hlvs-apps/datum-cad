@@ -799,6 +799,11 @@ impl Viewport {
         matches!(self.framing, Framing::Done).then(|| self.camera.to_camera())
     }
 
+    /// Where the camera will stand when an animated move is over.
+    pub fn heads_for(&self) -> Option<Camera> {
+        self.camera().map(|_| self.goal().to_camera())
+    }
+
     /// Move the camera (animated). A camera without a direction or size is ignored. The
     /// opening angle is fixed: of a perspective camera `target`, `height` and the direction
     /// to `eye` count, and the eye is put at the distance that gives this height.
