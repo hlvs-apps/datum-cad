@@ -355,10 +355,7 @@ pub fn instructions(
                     " HOLD them there until `{}` is in (step \u{0}{until}\u{0}).",
                     name(y)
                 ));
-                Some((at, format!(
-                    "Release the hold on `{closer}`: with `{}` in, its end stops take the push of its spring(s) (allow any adhesive joint carrying the push to cure first).",
-                    name(y)
-                )))
+                Some((at, release_line(&closer, &name(y))))
             }
             None => {
                 text.push_str(
@@ -751,6 +748,8 @@ pub fn instructions(
         .map(|(i, (p, t))| (p, 1, Some(i), t))
         .collect();
     indexed.extend(carry_releases.into_iter().map(|(p, t)| (p, 2, None, t)));
+    // The held closing members whose release line is written: one per member, at the end of
+    // its hold (`SpringStep::held_until`, the same on all its spring steps).
     let mut released = std::collections::BTreeSet::new();
     let mut leaf_closures = std::collections::BTreeSet::new();
     for spring in &order.spring_steps {
@@ -768,23 +767,42 @@ pub fn instructions(
         let seat = name(spring.seat);
         let closer = name(spring.closer);
         let site = spring.site;
+        // A HELD closing member: the release waits for the last part that takes the push, and
+        // for any adhesive joint that carries it to cure.
+        let held = spring
+            .held_until
+            .and_then(|y| Some((y, entry(position.get(y).copied().flatten()?))));
+        if let Some((y, (at, _))) = held {
+            if released.insert(spring.closer) {
+                indexed.push((at, 2, None, release_line(&closer, &name(y))));
+            }
+        }
+        let hold = held.map(|(y, (_, until))| {
+            format!(
+                "HOLD `{closer}` there until `{}` is in (step \u{0}{until}\u{0})",
+                name(y)
+            )
+        });
         let general = match spring.action {
             MountAction::CompressCoil => None,
             MountAction::FlexLeaf => {
                 if !leaf_closures.insert(spring.closer) {
                     continue;
                 }
-                let hold = if let Some(travel) = spring.release_at_stop {
+                let hold = if let Some(hold) = hold {
+                    // Another spring on this closing member holds it: one release for both.
+                    format!("{hold}.")
+                } else if let Some(travel) = spring.release_at_stop {
                     indexed.push((order.order.len(), 2, None, format!(
                         "After the keeper is secured, release the preload on `{closer}` onto the verified stop ({} mm opening travel).",
                         fmt(travel)
                     )));
-                    "Hold until the rail keeper is secured."
+                    "Hold until the rail keeper is secured.".to_owned()
                 } else {
                     indexed.push((at, 2, None, format!(
                         "Release the preload on `{closer}` after it is secured and any adhesive carrying preload has cured."
                     )));
-                    "Hold until the pad is secured."
+                    "Hold until the pad is secured.".to_owned()
                 };
                 let preloads = order
                     .spring_steps
@@ -807,29 +825,10 @@ pub fn instructions(
             }
             MountAction::CompressPrintedCoil
             | MountAction::CompressDisc
-            | MountAction::CompressWave => Some(match spring
-                .held_until
-                .and_then(|y| Some((y, entry(position.get(y).copied().flatten()?))))
-            {
-                Some((y, (at, until))) => {
-                    // A HELD closing member: the release waits for the part that takes the
-                    // push (once per closing member and part) and for any adhesive joint
-                    // that carries it to cure.
-                    if released.insert((spring.closer, y)) {
-                        indexed.push((at, 2, None, format!(
-                            "Release the hold on `{closer}`: with `{}` in, its end stops take the push of its spring(s) (allow any adhesive joint carrying the push to cure first).",
-                            name(y)
-                        )));
-                    }
-                    format!(
-                        "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and HOLD `{closer}` there until `{}` is in (step \u{0}{until}\u{0}).",
-                        name(y)
-                    )
-                }
-                None => format!(
-                    "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and hold until the closure is secured."
-                ),
-            }),
+            | MountAction::CompressWave => Some(format!(
+                "Seat spring #{site} on `{seat}`, moving {direction}. During installation of `{closer}`, compress it {stroke} mm with up to {force} N and {}.",
+                hold.as_deref().unwrap_or("hold until the closure is secured")
+            )),
             MountAction::SqueezeRing => Some(format!(
                 "Stretch O-ring #{site} onto the inner wall of the groove in `{seat}`, moving {direction}. Install `{closer}` axially and squeeze the ring by {stroke} mm."
             )),
@@ -956,6 +955,15 @@ fn in_mounting_pose(
     }
     steps.push(line);
     Mounting { steps }
+}
+
+/// The step that ends the hold of closing member `closer`: `last` is the last part to come in
+/// of all that take the push of its springs — its end stops, or what fastens it, them or a
+/// spring's first seat (`crate::spring_mount::SpringStep::held_until`).
+fn release_line(closer: &str, last: &str) -> String {
+    format!(
+        "Release the hold on `{closer}`: with `{last}` in, everything that takes the push of its spring(s) is in place (allow any adhesive joint carrying the push to cure first)."
+    )
 }
 
 /// The line bringing a carry's closing member (`what`: the closer or its pre-assembled
@@ -1485,5 +1493,79 @@ fn main() {
             lines[1].contains("`cover`") && lines[1].contains("nothing holds it until step 5."),
             "{text}"
         );
+    }
+    // Value: protects=a leaf on a held closing member is let go with it: one release, at the last
+    // part any of its springs waits for, or after the last part when the leaf opens onto its rail
+    // stop; fails_when=the leaf keeps its own "Release the preload on `lid`" step beside the
+    // coil's HOLD, or a leaf's stop after the last step does not extend the hold; why_new=the
+    // end-to-end tests hold printed coils only; seam=hand-made spring steps on a hand-made order;
+    // no_claim=that a real design combines the two (kernel-free, the lines alone)
+    #[test]
+    fn a_leaf_on_a_held_closing_member_is_released_with_it() {
+        use crate::spring_mount::{mark_holds, MountAction, SpringStep};
+        let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let dot = cylinder(1mm, 1mm, datum_z());
+    let base = box(40mm, 40mm, 4mm);
+    let lid = box(20mm, 20mm, 4mm);
+    let clamp = box(5mm, 5mm, 4mm);
+    let cover = box(6mm, 6mm, 4mm);
+    glue(provide(base.lid, Seat { d: 1mm }, dot), provide(lid.base, Seat { d: 1mm }, dot));
+    glue(provide(base.clamp, Seat { d: 1mm }, dot), provide(clamp.base, Seat { d: 1mm }, dot));
+    glue(provide(base.cover, Seat { d: 1mm }, dot), provide(cover.base, Seat { d: 1mm }, dot));
+    emit assembly(base, lid, clamp, cover);
+}
+"#;
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let up = Some([0.0, 0.0, 1.0]);
+        let step = |action, site, release_at_stop| SpringStep {
+            action,
+            site,
+            seat: 0,
+            closer: 1,
+            seat_origin: [0.0; 3],
+            approach: [0.0, 0.0, -1.0],
+            stroke: 2.0,
+            peak_force: 1.0,
+            hub_entry_angle: None,
+            guide_entries: Vec::new(),
+            release_at_stop,
+            held_until: None,
+        };
+        // The coil (site 0) is released by #2; the leaf (site 1) is secured at once or opens
+        // onto its rail stop after the last part.
+        for (stop, last, at) in [(None, "clamp", 5), (Some(0.0), "cover", 6)] {
+            let mut spring_steps = vec![
+                step(MountAction::FlexLeaf, 1, stop),
+                step(MountAction::CompressPrintedCoil, 0, None),
+            ];
+            mark_holds(
+                &mut spring_steps,
+                &std::collections::BTreeMap::from([(0, 2)]),
+                &[0, 1, 2, 3],
+            );
+            let order = InsertionOrder {
+                order: vec![0, 1, 2, 3],
+                withdrawals: vec![None, up, up, up],
+                withdrawal_pre: vec![None; 4],
+                spring_steps,
+                ..Default::default()
+            };
+            let text = instructions(&d, &g, &solved, &order).render();
+            let hold = format!("HOLD `lid` there until `{last}` is in (step {at}).");
+            assert_eq!(text.matches(&hold).count(), 2, "{text}");
+            assert_eq!(text.matches("elease the").count(), 1, "{text}");
+            assert!(
+                text.contains(&format!(
+                    "{}. Release the hold on `lid`: with `{last}` in, ",
+                    at + 1
+                )),
+                "{text}"
+            );
+        }
     }
 }

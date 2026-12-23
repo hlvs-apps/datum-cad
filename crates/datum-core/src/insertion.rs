@@ -2253,9 +2253,7 @@ fn solve_spring_order(
                 carries,
                 releases,
             } = mounted;
-            for step in &mut spring_steps {
-                step.held_until = releases.get(&step.site).copied();
-            }
+            crate::spring_mount::mark_holds(&mut spring_steps, &releases, &order);
             let mut detail = order_detail(&order_excluding_ground(&order));
             for g in &subassemblies {
                 detail.push_str(&format!(

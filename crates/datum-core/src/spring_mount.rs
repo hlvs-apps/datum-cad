@@ -32,8 +32,10 @@ pub struct SpringStep {
     pub guide_entries: Vec<(usize, f64)>,
     /// Opening travel before a finished rail stop takes the load after the last step.
     pub release_at_stop: Option<f64>,
-    /// A HELD closing member ([`hold`]): the member whose insertion releases it (the hold
-    /// lasts from `closer`'s insertion until that member is in).
+    /// A HELD closing member ([`hold`]): the member that ends its hold, which lasts from
+    /// `closer`'s insertion until that member is in. A property of `closer`, not of this
+    /// spring: the LAST member that any spring it closes waits for, the same on every step of
+    /// that closer ([`hold::mark_holds`]).
     pub held_until: Option<usize>,
 }
 
@@ -56,6 +58,7 @@ mod general;
 mod hold;
 pub(crate) use carry::{CarryPlan, CarryRefusal, CARRY_CENTERING_MM};
 use general::GeneralInstalled;
+pub(crate) use hold::mark_holds;
 
 #[derive(Clone, Copy)]
 struct Solid {

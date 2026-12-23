@@ -3374,8 +3374,10 @@ every `slide` / `rail` of it runs along the push, sits at its end stop, is measu
 engaged on its finished guide, ends on a part fastened to the first seat, and together
 they lock its spin (a keyed rail or two round slides on distinct axes); it bears
 measurably on one of them. The mounting instructions then say to HOLD the member until
-that part is in (naming its step), and its release step says to let any adhesive joint
-carrying the push cure first. The coil's guide
+the last of those parts is in (naming its step), and one release step after it says to let
+any adhesive joint carrying the push cure first. A member that closes several springs is let
+go once, when the last of them has its push taken (a spring on a loose stand waits for the
+part that fastens the stand). The coil's guide
 must be fastened to the first seat before the closing member compresses the coil, held or
 not ("printed coil guide must be fixed to the first seat during installation"); when the
 closing member provably cannot go in once that guide is in, the verdict is the determinate
