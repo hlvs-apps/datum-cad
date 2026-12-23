@@ -138,6 +138,24 @@ impl Canvas {
         pixels
     }
 
+    /// A line around everything `inside`, thick enough to stand out from the borders of faces, on
+    /// the pixels beside it that are `free` for that.
+    pub(super) fn outline(&mut self, inside: &[bool], free: impl Fn(usize) -> bool) {
+        const WIDE: usize = 3;
+        let (width, height) = (self.width as usize, self.height as usize);
+        for at in (0..inside.len()).filter(|at| inside[*at]) {
+            let (x, y) = (at % width, at / width);
+            for y in y.saturating_sub(WIDE)..(y + WIDE + 1).min(height) {
+                for x in x.saturating_sub(WIDE)..(x + WIDE + 1).min(width) {
+                    let beside = y * width + x;
+                    if !inside[beside] && free(beside) {
+                        self.put(x, y, LINE);
+                    }
+                }
+            }
+        }
+    }
+
     /// As a compressed PNG. The encoder in `datum_core::draw_png` stores pixels as they are,
     /// 6 MB for such a picture; an agent receives this one as text.
     pub(crate) fn png(&self) -> std::io::Result<Vec<u8>> {
