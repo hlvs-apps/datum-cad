@@ -1921,7 +1921,8 @@ Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/p
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame
 not carried into its member, `E0365` a redundant located connector that does not line up (a
 mis-drilled hole pattern), `E0368` a connector to a shape in no emitted deliverable (a second
-builder call fused into nothing, or a whole part left out of the `emit`), `E0366` (`datum assembly`) a nested part not retained, `E0367`
+builder call fused into nothing, or a whole part left out of the `emit`), `E0366` (`datum assembly`) a nested part not retained,
+`W0369` (`datum assembly`, a warning) a bolt that a later part covers, `E0367`
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,

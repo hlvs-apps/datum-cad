@@ -211,6 +211,7 @@ pub(super) fn settle(
         };
         // (One that places nothing says nothing.)
         assemblies.push(if order.is_ordered() && !order.order.is_empty() {
+            let order = order.without_environment(&emitted.design, &emitted.graph);
             let mounted = mounted_as(design, &shapes, &emitted, &order);
             let mounted = mounted.as_ref();
             steps::steps(&Settled {
@@ -306,22 +307,19 @@ fn no_order(assembled: &Assembled, order: &InsertionOrder) -> NoOrder {
     }
 }
 
-/// The bolts, washers and nuts that cannot go in.
+/// The bolts, washers and nuts that cannot go in, each once however much is in its way.
 fn stuck_hardware(
     assembled: &Assembled,
     here: &Deliverable<'_>,
     order: &InsertionOrder,
 ) -> Vec<u32> {
     let placed = &assembled.placed;
-    let nodes = order.stuck_hardware.iter().flat_map(|h| {
-        let at = |edge: usize| here.graph.edges.get(edge).map(|e| e.connector);
-        let fasteners = placed.fasteners.iter();
-        let fasteners = fasteners.filter(move |f| at(f.edge) == Some(h.connector));
-        let nuts = placed.nuts.iter();
-        let nuts = nuts.filter(|n| n.connector == h.connector);
-        fasteners.map(|f| f.node).chain(nuts.map(|n| n.node))
-    });
-    nodes.collect()
+    let stuck = |connector| (order.stuck_hardware.iter()).any(|h| h.connector == connector);
+    let at = |edge: usize| here.graph.edges.get(edge).map(|e| e.connector);
+    let fasteners = placed.fasteners.iter();
+    let fasteners = fasteners.filter(|f| at(f.edge).is_some_and(stuck));
+    let nuts = placed.nuts.iter().filter(|n| stuck(n.connector));
+    (fasteners.map(|f| f.node).chain(nuts.map(|n| n.node))).collect()
 }
 
 fn without_order(assembled: &Assembled, none: NoOrder) -> Mounting {
@@ -485,6 +483,30 @@ hole = { standing = \"0mm\" }
                 _ => false,
             };
             assert!(design.shapes.iter().any(|s| is_post(&s.kind)), "{sets:?}");
+        }
+    }
+
+    /// On a chain a bolt can hit another link and have no way in either: then the search lists it
+    /// twice.
+    #[test]
+    fn a_bolt_that_is_stuck_for_two_reasons_is_named_once() {
+        let left = built(include_str!(
+            "../../tests/fixtures/hardware/bolt_under_roof.datum"
+        ));
+        let found = search(&left.made, &left.known, &left.sources, |orders, i| {
+            let mut order = orders.settled(i)?;
+            let mut again = order.stuck_hardware[0].clone();
+            again.why = "it runs into a link".into();
+            order.stuck_hardware.push(again);
+            Some(order)
+        });
+        let found = found.unwrap();
+        let none = found.assemblies[0].no_order.as_ref().unwrap();
+        let placed = &left.known.assemblies[0].placed;
+        let stuck = [placed.members[1].unwrap(), placed.fasteners[0].node];
+        assert_eq!(none.stuck, stuck);
+        for why in ["cannot be put in", "it runs into a link"] {
+            assert!(none.why.contains(why), "{}", none.why);
         }
     }
 

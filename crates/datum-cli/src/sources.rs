@@ -65,8 +65,9 @@ pub struct Source {
 }
 
 /// Says without reading a file that it is still the same one, also after a backup with an older
-/// time was put back, or a copy that keeps its time. One with another stamp can still have the same
-/// content: it was saved again, or lies on a drive that numbers its files anew.
+/// time was put back, or a copy that keeps its time, also when that was written into the file
+/// itself. One with another stamp can still have the same content: it was saved again, got another
+/// name or other rights, or lies on a drive that numbers its files anew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     pub size: u64,
@@ -74,6 +75,9 @@ pub struct Stamp {
     pub modified: i64,
     /// The file's number on its disk: two files written in the same moment have one time.
     pub number: u64,
+    /// When the disk last noted a change of it, in seconds and nanoseconds. Nobody can set that
+    /// back, as they can `modified`.
+    pub noted: (i64, i64),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -318,13 +322,17 @@ impl Stamp {
             Err(e) => i64::try_from(e.duration().as_nanos()).map_or(i64::MIN, |before| -before),
         };
         #[cfg(unix)]
-        let number = std::os::unix::fs::MetadataExt::ino(&file);
+        let (number, noted) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (file.ino(), (file.ctime(), file.ctime_nsec()))
+        };
         #[cfg(not(unix))]
-        let number = 0;
+        let (number, noted) = (0, (0, 0));
         Ok(Stamp {
             size: file.len(),
             modified,
             number,
+            noted,
         })
     }
 }

@@ -4,6 +4,52 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.39.0.0] - 2026-12-23
+
+### Added
+
+- **Pull an assembly apart in the viewer.** Explode, next to Section and Measure (key E), has a slider
+  from assembled to exploded. It works at once, along the connectors, and says "not checked yet";
+  when datum has found the mounting order, the parts glide to the ways they really go in. With groups
+  in the design you choose whether single parts or whole groups come apart. Hidden parts do not
+  count, so "Show only this" and Explode open one group.
+- **Play the mounting step by step.** Mounting (key B) shows how the machine goes together: play and
+  pause, one step back or on, a list of all steps to jump to, and what to do in each. It plays the
+  ways datum has checked, turns of a screw and tilted ways included, and says what it has not
+  checked. `reference(…)` parts appear with the first step that fixes something to them. A design
+  without a proven order gets no tutorial; the card names the parts that are stuck.
+- **Draw it exploded.** `datum draw <design> -o sheet.pdf --exploded` writes one large view with
+  numbered parts, lines to their places and a part list with counts, as SVG, PDF or PNG.
+  `--exploded=groups` pulls whole groups apart. The title says whether the mounting order is proven.
+- **The agent can use both.** `layout` takes an explosion or a step, your message says which one you
+  were looking at, and the agent's picture shows the parts where you saw them.
+
+### Changed
+
+- **Bolts, washers and panel nuts are part of the mounting order.** Each goes in on a way of its own,
+  is in the way of what comes later, and gets its step: "Put in 4 x ISO 4762 M4x12 and tighten".
+  `datum assembly` prints the mounting steps for every design with bolts.
+- **A bolt that a later part covers is fine, with a warning.** Whether a tool reaches a bolt is judged
+  when the bolt goes in, also on the bench. `W0369` names the part you have to take off again to
+  loosen it.
+- A bolt's head sits in its counterbore in the assembled STEP and in Fusion. It used to stand on the
+  outermost face of the part.
+- A bolt into `reference(…)` geometry goes in only when its part stands in its final place, so a tool
+  has to reach it there.
+- A design with joints that imports a STEP file which loads other files is proven anew on every run,
+  since a change of those files used to go unnoticed.
+
+### Fixed
+
+- **Bolts that cannot be put in are no longer accepted.** An M3x12 with 5 mm of room above its head, a
+  bolt through a part without a hole or with one too narrow for it, a part sliding in through a bolt's
+  head, a bolt head in the channel of a chain: `datum assembly` said OK to each of them.
+- A bolt put in on the bench no longer counts as out of reach because a part of the finished machine
+  covers it.
+- A step no longer tells you to hang a part on one that is not mounted yet.
+- `datum assembly` could take a mounting order from its cache after a file that an imported STEP
+  loads had changed.
+
 ## [0.38.0.0] - 2026-12-23
 
 ### Changed

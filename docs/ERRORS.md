@@ -926,6 +926,7 @@ nor while the part is moved aside, and its way and its tool have to pass the ref
 room there it is `OBSTRUCTED`, however well one could reach it before.
 **Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
 straight way for the tool), widen the hole, or use a shorter bolt.
+
 #### E0367 — `robot-plan` on located connectors (genuinely fires)
 The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
 its part along its own mate axis, which the planner does not model yet. **Fix:** use
@@ -1620,9 +1621,9 @@ with another option; select the bodies that can be measured with `--body`.
 `datum lookup` reports it the same way when the kernel cannot tell the distance from the point to a
 surface: nothing on stdout, exit `3`.
 `datum draw --exploded` too, when it cannot tell that the mounting order is that of the drawn parts: the
-design or an imported file changed while the sheet was drawn (draw it again), or a STEP file names the
-file of a component in a way datum cannot read for certain (rename that file with plain characters in
-the CAD system and export it again). Nothing is written.
+design or an imported file changed before the search for that order had ended (draw it again), or a STEP
+file names the file of a component in a way datum cannot read for certain (rename that file with plain
+characters in the CAD system and export it again). Nothing is written.
 
 #### W0770 — radial play below the running clearance (warning)
 A pivot's / slide's bore is larger than its pin / guide by less than twice the process
@@ -3389,8 +3390,8 @@ For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
 (`reference(…)`, imports) is not mounted, so the search neither orders nor avoids it,
-as the rigid order search does — unless a moving part carries it (`attach`) or a spring
-bears on it.
+as the rigid order search does — unless a moving part carries it (`attach`), a spring
+bears on it, or it is the one a bolt or panel nut goes into (that has to pass it).
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and

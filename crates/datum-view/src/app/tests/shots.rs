@@ -84,6 +84,8 @@ fn shots() {
     server.agent = AgentLink::Absent;
     let mut rig = Rig::new(server);
     shoot(&mut rig, "configure");
+
+    mounting::shots_of_the_cards();
 }
 
 /// A phone and a tablet, held both ways.

@@ -343,6 +343,47 @@ fn what_an_imported_file_loads_is_a_source_too() {
     assert_eq!(built.changed(), Some(file("hand.stp")));
 }
 
+/// The kernel asks no component for the ending of its name, and does without one that is not there.
+#[cfg(feature = "occt")]
+#[test]
+fn a_component_that_comes_later_is_seen_whatever_it_is_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.step");
+    for name in ["finger", "finger.prt", "Finger 2"] {
+        std::fs::write(&main, format!("#1=DOCUMENT_FILE('{name}','',$,#2,'',$);")).unwrap();
+        let built = Sources {
+            files: Source::imported(vec![main.clone()]),
+            ..Sources::default()
+        };
+        assert_eq!(built.changed(), None, "{name}");
+        let component = dir.path().join(name);
+        std::fs::write(&component, "").unwrap();
+        assert_eq!(built.changed(), Some(component), "{name}");
+    }
+}
+
+/// Another revision of the same length, copied into the file with the time of the old one: only
+/// the disk still says that it was written.
+#[cfg(all(feature = "occt", unix))]
+#[test]
+fn a_file_written_over_in_place_with_its_old_time_is_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("part.step");
+    std::fs::write(&file, "w = 77mm").unwrap();
+    let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let mut built = Sources {
+        files: vec![Source::by_kernel(&file)],
+        ..Sources::default()
+    };
+    // The clock of a disk may go in steps of some milliseconds.
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(&file, "w = 10mm").unwrap();
+    let written = File::options().write(true).open(&file).unwrap();
+    written.set_modified(time).unwrap();
+    assert_eq!(built.changed(), Some(file));
+    assert!(built.written_meanwhile());
+}
+
 /// What a build child starts must not outlive it: not when the build is replaced, and not when
 /// the child itself ends first.
 #[tokio::test]

@@ -3,7 +3,9 @@
 
 use super::tabs::Browser;
 use super::*;
-use datum_view_proto::{Answer, Assembly, ClientMsg, Mountings, QueryError, ServerMsg, Way};
+use datum_view_proto::{
+    Answer, ApartSpec, Assembly, ClientMsg, Explode, Mountings, QueryError, ServerMsg, Way,
+};
 use tokio::task::JoinHandle;
 
 /// A session that shows a tower of a base and a lid.
@@ -275,6 +277,41 @@ async fn a_step_of_a_replaced_build_is_not_shown() {
     assert_eq!((&layout.hidden[..], layout.apart), (&[2][..], None));
     let layout = set(2).await.unwrap().layout.unwrap();
     assert!(layout.apart.is_some() && layout.hidden.is_empty());
+}
+
+/// The rest of the layout is for every build, an explosion too, but a step is one of its own: a page
+/// that is opened later must not show it either.
+#[tokio::test]
+async fn a_new_build_begins_without_the_step_of_the_old_one() {
+    let bench = tower(|_| {}).await;
+    let set = |generation, apart| {
+        let request = LayoutRequest {
+            hide: vec!["lid".into()],
+            apart: Some(apart),
+            ..LayoutRequest::default()
+        };
+        bench.session.set_layout_of(generation, request)
+    };
+    let new_page = || async {
+        let mut tab = Browser::connect(&bench).await;
+        let layout = tab.until(|msg| match msg {
+            ServerMsg::Layout(layout) => Some(layout),
+            _ => None,
+        });
+        let layout = layout.await;
+        assert_eq!(layout.hidden, [2]);
+        layout.apart
+    };
+    let step = ApartRequest::Step { of: None, step: 0 };
+    set(1, step).await.unwrap();
+    assert!(new_page().await.is_some());
+    bench.show().await;
+    assert_eq!(new_page().await, None);
+
+    let explode = Explode::default();
+    set(2, ApartRequest::Explode(explode)).await.unwrap();
+    bench.show().await;
+    assert_eq!(new_page().await, Some(ApartSpec::Explode(explode)));
 }
 
 /// The answer would be full of the numbers of a scene that is gone.
