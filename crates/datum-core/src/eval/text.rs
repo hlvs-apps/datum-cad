@@ -171,13 +171,14 @@ impl Evaluator<'_> {
             set?
         };
         if name == "text_width" {
-            let width = made.bounds().map_or(0.0, |b| b.max.0 - b.min.0);
+            let moved = self.record_text(None, &text, &sizes, span);
+            let width = made.bounds().map_or(0.0, |b| b.max.0 - b.min.0) + moved;
             let fixed = text.numbers.is_empty() && sizes.iter().all(|s| s.1 == Sym::Const);
             let sym = if fixed { Sym::Const } else { Sym::Untracked };
             return Ok(Value::Number(Quantity::mm(width), sym));
         }
         let id = self.design.add_profile(Profile::Text(Box::new(made)));
-        self.record_text(id, &text, &sizes, span);
+        self.record_text(Some(id), &text, &sizes, span);
         Ok(Value::Profile(id))
     }
 
@@ -267,13 +268,20 @@ impl Evaluator<'_> {
         Ok(())
     }
 
-    /// Record what the text profile `profile` was made from: the numbers printed in its `text` and
-    /// the `sizes` (height, stroke) of its letters ([`crate::param::ParamRecord::texts`]).
-    fn record_text(&mut self, profile: ProfileId, text: &Text, sizes: &[Number], span: Span) {
-        if let Some(st) = self.param.as_mut() {
+    /// Record what the text of `profile`, or one that is measured, was made from: the numbers printed
+    /// in `text` and the `sizes` (height, stroke) of its letters
+    /// ([`crate::param::ParamRecord::texts`]). What to add to its width, 0 but in a check.
+    fn record_text(
+        &mut self,
+        profile: Option<ProfileId>,
+        text: &Text,
+        sizes: &[Number],
+        span: Span,
+    ) -> f64 {
+        self.param.as_mut().map_or(0.0, |st| {
             let numbers = text.numbers.iter().chain(sizes).copied();
-            st.text(profile, numbers.collect(), span);
-        }
+            st.text(profile, numbers.collect(), span)
+        })
     }
 }
 
@@ -533,12 +541,13 @@ mod tests {
 
         let height = (Quantity::mm(3.0), Sym::Untracked);
         let span = Span::new(1, 2);
-        ev.record_text(crate::ir::ProfileId(0), &t, &[height], span);
+        ev.record_text(Some(crate::ir::ProfileId(0)), &t, &[height], span);
         let record = ev.param.take().expect("a record").finish();
         let [made] = &record.texts[..] else {
             panic!("{:?}", record.texts)
         };
-        assert_eq!((made.profile, made.span), (crate::ir::ProfileId(0), span));
+        let first = Some(crate::ir::ProfileId(0));
+        assert_eq!((made.profile, made.span), (first, span));
         assert_eq!(
             record.text_reads(made).into_iter().collect::<Vec<_>>(),
             ["a", "d"]
@@ -582,7 +591,7 @@ mod tests {
                      let b = text_profile(\"M\", h, align: right); let c = text_profile(\"M\", 5mm);
                      return text_width(\"M\", 5mm, stroke: 0.5mm);";
         let (texts, sym) = reads(whole);
-        assert_eq!(texts, ["dhs", "h", ""]);
+        assert_eq!(texts, ["dhs", "h", "", ""]);
         // A width moves with the text and the sizes, by no expression.
         assert_eq!(sym, Sym::Const);
         for width in [
@@ -590,7 +599,8 @@ mod tests {
             "text_width(\"M\", h)",
             "text_width(\"M\", 5mm, stroke: s)",
         ] {
-            assert_eq!(reads(&format!("return {width};")), (vec![], Sym::Untracked));
+            let (texts, sym) = reads(&format!("return {width};"));
+            assert_eq!((texts.len(), texts[0].len(), sym), (1, 1, Sym::Untracked));
         }
     }
 }

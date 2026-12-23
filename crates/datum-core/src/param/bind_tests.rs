@@ -505,3 +505,73 @@ fn a_text_names_the_parameters_behind_its_letters() {
     let angle = r#"text_profile(label(atan2(w, 1mm) / 100rad), 5mm)"#;
     assert_eq!(behind(angle), [["w"]]);
 }
+
+// Value: protects=a number made from a `text_width` names every parameter behind the text, also where
+// the printed number hides a small step, and only the numbers that hold a width do; fails_when=the
+// dependence is read from the width, which stays the same, and an export keeps an old size without a
+// word; why_new=a width goes on through any arithmetic; seam=check_bindings; no_claim=the lowering
+#[test]
+fn a_number_made_from_a_width_names_the_parameters_behind_the_text() {
+    let check = |body: &str| {
+        let src = format!(
+            "fn probe(d: Length = 8mm, h: Length = 5mm, w: Length = 40mm) -> Solid {{
+                 // `0.315in` before a step of `d` and after it.
+                 let inch = label(d / 25.4mm, \"in\");
+                 {body}
+             }}"
+        );
+        report(&src, "probe")
+    };
+    let codes = |r: &DependencyReport| -> Vec<String> {
+        let codes = r.diagnostics.iter().filter_map(|d| d.code.clone());
+        codes.collect()
+    };
+    let r = check("return box(2 * text_width(inch, 5mm) + 4mm, w, d);");
+    assert_eq!(frozen(&r), [("#0 dx".to_string(), names(&["d"]))]);
+    assert!(r.frozen[0].text_width && r.structural.is_empty());
+    assert_eq!(codes(&r), ["W0910"]);
+    let message = &r.diagnostics[0].message;
+    assert!(
+        message.starts_with("value box #0 dx (= ")
+            && message.ends_with(
+                "holds the width of a text with the letters it has now: it does not follow \
+                 parameter `d` — a change of it needs a re-export"
+            ),
+        "{message}"
+    );
+    // The size of the letters counts too, and one that shows in the width is said the same way.
+    let r = check("let a = text_width(inch, h); return box(a, a + w, text_width(label(w), 5mm));");
+    let want = [
+        ("#0 dx", &["d", "h"][..]),
+        ("#0 dy", &["d", "h", "w"]),
+        ("#0 dz", &["w"]),
+    ];
+    let want: Vec<_> = want
+        .iter()
+        .map(|(s, n)| (s.to_string(), names(n)))
+        .collect();
+    assert_eq!(frozen(&r), want);
+    assert_eq!(codes(&r), ["W0910"]);
+    assert!(r.diagnostics[0].message.starts_with("3 values of box #0: "));
+
+    // A width that no number holds says nothing.
+    let r = check("require(text_width(inch, 5mm) <= w); return box(w, d, h);");
+    assert_eq!((codes(&r).len(), r.structural.len()), (0, 0), "{r:?}");
+    // The width of a text printed in another text.
+    let r = check(
+        "let size = label(text_width(inch, 5mm));
+         return cut(box(w, d, h), extrude(text_profile(size, 5mm), 1mm, datum_z()));",
+    );
+    let behind: Vec<_> = r.texts.into_iter().map(|t| t.depends_on).collect();
+    assert_eq!(behind, [["d"]]);
+    // A decision that no width near this one takes: the parameter is held at its value.
+    let r = check(
+        "require(text_width(inch, 5mm) == text_width(\"0.315in\", 5mm)); return box(w, d, h);",
+    );
+    assert_eq!(r.structural.len(), 1);
+    assert_eq!(r.structural[0].name, "d");
+    assert_eq!(
+        r.structural[0].reasons,
+        [check::StructuralReason::GuardFlip]
+    );
+}

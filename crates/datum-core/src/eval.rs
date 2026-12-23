@@ -507,6 +507,8 @@ pub(crate) struct EntrySpec {
     pub only: Option<std::collections::BTreeSet<String>>,
     /// The printer calibration the build uses (LANGUAGE.md §11.4); `None`: tested threads.
     pub calibration: crate::calibration::Calibration,
+    /// What to add to the width of some texts ([`crate::param::text_widths`]).
+    pub moved_widths: BTreeMap<usize, f64>,
 }
 
 /// The build default process (and its settings block) `fn main` ends with: an ordinary
@@ -570,7 +572,7 @@ pub(crate) fn evaluate_entry_point(
     let mut ev = settled(|hints| {
         let mut ev = Evaluator::new(program, fuel);
         if track {
-            ev.param = Some(ParamState::new(&spec.symbol));
+            ev.param = Some(ParamState::new(&spec.symbol).with_moved_widths(&spec.moved_widths));
         }
         ev.calibration = spec.calibration.clone();
         ev.thread_hints = hints;

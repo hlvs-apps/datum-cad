@@ -2644,6 +2644,11 @@ parameter `d` — a change of it needs a re-export``. It comes also where roundi
 (`label(d / 25.4mm, "in")`). A text in the letters of a font file, or whose letters touch, is a frozen
 body.
 
+A number made from a `text_width` is held at its value in the same way, because it measures the same
+letters: ``value box #0 dx (= 26.9mm) holds the width of a text with the letters it has now: it does not
+follow parameter `d` — a change of it needs a re-export``. A width that only a `require` compares is no
+number of the part and gives no warning.
+
 Every installed spring element always emits `W0910`: a purchased spring of any form
 (compression, extension, torsion, disc, wave, O-ring), a separate printed coil and a
 living-hinge web are each frozen at their operating pose (length, angle or squeeze) and

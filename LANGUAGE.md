@@ -2399,8 +2399,14 @@ A text has one outline or more for each letter, so only `extrude` takes it. `off
 outline and refuse it (`E0545`). The extruded text is a group of separate solids, which every boolean
 takes. Every letter costs evaluation fuel, more where letters overlap (`E0300`).
 
-The parametric export keeps the letters as they are at the exported values, because no expression drives
-their outlines.
+What a text looks like on the finished part is checked: `W0540` where it comes out mirrored, `W0541`
+where the centres of its letters fall out ([§6.4](#64-texts-text)). A number that `label` prints as `0`
+though it is not zero is `W0542`.
+
+**In the parametric export** the letters stay as they are at export, because no expression drives their
+outlines; the place and the depth of a text follow the parameters. Where a parameter is behind a number in
+the text, its height or its stroke, `W0910` names it: a change needs a re-export. The same holds for a
+size made from a `text_width`.
 
 See `examples/text_label.datum`.
 

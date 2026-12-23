@@ -79,8 +79,7 @@ fn a_text_is_refused_where_one_outline_is_needed() {
     assert!(raised.accepted(), "{:?}", raised.diagnostics);
 
     // The builtins of the reference with a `Profile` among their arguments.
-    let language = concat!(env!("CARGO_MANIFEST_DIR"), "/../../LANGUAGE.md");
-    let language = std::fs::read_to_string(language).expect("LANGUAGE.md");
+    let language = include_str!("../../../LANGUAGE.md");
     let mut taking: Vec<&str> = language
         .lines()
         .filter_map(|line| {

@@ -71,6 +71,7 @@ pub mod check;
 pub mod expr;
 pub(crate) mod frame;
 pub mod slots;
+mod text_widths;
 
 pub use build_check::check_against_build;
 pub use check::{check_bindings, check_bindings_only, DependencyReport};
@@ -311,16 +312,18 @@ pub struct Binding {
     pub span: Span,
 }
 
-/// What one text profile was made from ([`ParamRecord::texts`]).
+/// What one text was made from that a `text_profile` set or a `text_width` measured
+/// ([`ParamRecord::texts`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextNumbers {
-    pub profile: ProfileId,
+    /// The profile of a `text_profile`, `None` for a `text_width`.
+    pub profile: Option<ProfileId>,
     /// The numbers printed in the text and the sizes of its letters, each with its tracking. No
-    /// expression drives a letter, so a parameter any of them reads changes the profile without the
+    /// expression drives a letter, so a parameter any of them reads changes the text without the
     /// export following it. An `Untracked` one may depend on any parameter: its value here moves with
     /// it exactly, the printed text only from one rounding step to the next.
     pub numbers: Vec<(Quantity, Sym<ExprId>)>,
-    /// The builtin call that made the profile.
+    /// The builtin call.
     pub span: Span,
 }
 
@@ -387,7 +390,7 @@ pub struct ParamRecord {
     /// Every IR number's tracking, in the order the builtins stored them: exactly one
     /// per slot of [`slots::ir_numbers`] ([`coverage`]).
     pub bindings: Vec<Binding>,
-    /// What each text profile was made from, in the order they were made.
+    /// What each text was made from, in the order of the calls.
     pub texts: Vec<TextNumbers>,
     /// Values made untracked because their expression did not reproduce the
     /// evaluator's number bit for bit — the safety net of the correctness bar. Always
@@ -458,6 +461,9 @@ pub(crate) struct ParamState {
     /// interface's frame from its locator's `move` numbers).
     syms: BTreeMap<Slot, Sym<ExprId>>,
     texts: Vec<TextNumbers>,
+    /// What to add to the width of a text (mm), by its place in `texts`: a check that asks what
+    /// holds the width ([`text_widths`]) moves it.
+    moved_widths: BTreeMap<usize, f64>,
     dropped: u64,
 }
 
@@ -473,8 +479,15 @@ impl ParamState {
             bound: BTreeSet::new(),
             syms: BTreeMap::new(),
             texts: Vec::new(),
+            moved_widths: BTreeMap::new(),
             dropped: 0,
         }
+    }
+
+    /// The same state, with these widths moved.
+    pub(crate) fn with_moved_widths(mut self, moved: &BTreeMap<usize, f64>) -> Self {
+        self.moved_widths.clone_from(moved);
+        self
     }
 
     /// Bind `slot` (recorded even when it is bound already — [`coverage`] reports it).
@@ -484,18 +497,21 @@ impl ParamState {
         self.bindings.push(Binding { slot, sym, span });
     }
 
-    /// Record what the text profile `profile` was made from.
+    /// Record what the text of `profile` was made from, or one that is measured. What to add to its
+    /// width.
     pub(crate) fn text(
         &mut self,
-        profile: ProfileId,
+        profile: Option<ProfileId>,
         numbers: Vec<(Quantity, Sym<ExprId>)>,
         span: Span,
-    ) {
+    ) -> f64 {
+        let moved = self.moved_widths.get(&self.texts.len()).copied();
         self.texts.push(TextNumbers {
             profile,
             numbers,
             span,
         });
+        moved.unwrap_or(0.0)
     }
 
     /// The tracking `slot` was (first) bound with, if it is bound.
@@ -965,7 +981,8 @@ pub fn compile_parametric_calibrated(
             return out;
         }
     };
-    evaluate_resolved(out, program.into(), resolved, model, pinned, only)
+    let moved = BTreeMap::new();
+    evaluate_resolved(out, program.into(), resolved, model, pinned, only, &moved)
 }
 
 impl ParametricCompile {
@@ -975,6 +992,17 @@ impl ParametricCompile {
         &self,
         pinned: &BTreeMap<String, Quantity>,
         only: Option<&BTreeSet<String>>,
+    ) -> Self {
+        self.at_widths(pinned, only, &BTreeMap::new())
+    }
+
+    /// [`Self::at_pins`] with the widths of some texts moved (mm, by their place in
+    /// [`ParamRecord::texts`]).
+    fn at_widths(
+        &self,
+        pinned: &BTreeMap<String, Quantity>,
+        only: Option<&BTreeSet<String>>,
+        moved: &BTreeMap<usize, f64>,
     ) -> Self {
         let mut out = Self {
             source: self.source.clone(),
@@ -995,6 +1023,7 @@ impl ParametricCompile {
             model.clone(),
             pinned,
             only,
+            moved,
         )
     }
 }
@@ -1011,6 +1040,7 @@ fn evaluate_resolved(
     model: ArgModel,
     pinned: &BTreeMap<String, Quantity>,
     only: Option<&BTreeSet<String>>,
+    moved_widths: &BTreeMap<usize, f64>,
 ) -> ParametricCompile {
     out.frontend_diagnostics = out.diagnostics.clone();
     out.program = program.clone();
@@ -1108,6 +1138,7 @@ fn evaluate_resolved(
         pinned: pins,
         only: only.cloned(),
         calibration: out.calibration.clone(),
+        moved_widths: moved_widths.clone(),
     };
     let mut ev = crate::eval::evaluate_entry_point(&program, &spec, true);
     out.diagnostics.extend(ev.diagnostics);
