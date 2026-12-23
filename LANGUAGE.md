@@ -2122,9 +2122,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | **only inside `obligation(...)`** — direct use is `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
-| `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
-| `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³); an assembly sums its leaf members — same restriction as `clearance` (`E0313`) |
-| `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one) — `E0313` outside an obligation |
+| `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the bodies its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
+| `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³), what the solids of one part share counted once; an assembly sums its parts — same restriction as `clearance` (`E0313`) |
+| `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one), what the solids of one part share counted once (below) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
 | `spring_force(site)` | `(SpringSite)` | `Force` | axial force at the applicable emitted poses, inside `obligation` (§9.6) |
 | `wire_tensile_strength(wire, d)` | `(Material, Length)` | `Stress` | tabulated tensile minimum for round spring wire (§9.6) |
@@ -2146,13 +2146,46 @@ obligation(2 * weight(chain) <= hold, fdm);         // PROVEN: the hold carries 
 obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 g
 ```
 
-A sum of separate parts is one `assembly(...)` / `union(...)` of them. Without the kernel (the
-dependency-free stub) every such obligation is INDETERMINATE (exit `3`), never a number; so is one
-on an import with an open surface (a sheet, a mesh with a hole), which encloses no volume. The
-determinism band is RELATIVE (one part in a million of the threshold). The mass is that of the
-SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only an
-upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in
-the report), never a pass on an overstated value. Masses report in grams, weights in N.
+A sum of separate parts is one `assembly(...)` of them: each keeps its whole volume, as often as it
+stands there. To these metrics a `union(...)` is ONE part, and so is an import or a pattern: where
+its solids overlap, what they share counts once, and the report names the pairs. Members that
+connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
+does, as the measured part itself places them; where two deliverables place them differently, both
+count.
+
+Whatever the solids share, they hold together no more than all of them added up, and no less than
+the largest one. An obligation that both of these decide alike needs no more, and the report gives the
+two (`whatever its solids share`). Else what each two of them share is measured. That gives one
+number, except where
+
+- three solids may share one place, or two of different materials overlap;
+- two overlap by less than 0.001 mm;
+- the kernel gets it wrong, which solids nearly in one place or two rings above each other can make
+  it do. Its answer is held against a second measurement, made without a boolean, and what is shared
+  is taken to lie between the two;
+- what two share cannot be measured at all: a mesh with a cavity that another body touches or enters
+  (one in the cavity, or beside the mesh, shares nothing).
+
+Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
+INDETERMINATE. An `interference` or `clearance` obligation is held against the second measurement in
+the same way; the collision, insertion and motion checks are not. (Solids that enter each other by
+less than about 0.001 mm may count as touching.)
+
+Without the kernel (the dependency-free stub) every such obligation is INDETERMINATE (exit `3`),
+never a number; so is one on
+
+- a part that holds a union below a `move`, whose members connectors place in one emitted deliverable
+  and not, or elsewhere, in another;
+- an import with an open surface (a sheet, a mesh with a hole), which encloses no volume;
+- a mesh with a surface that passes through itself, or faces inwards and is no cavity, or with
+  bodies that overlap beside a cavity or at an edge they share (bodies that only touch there are
+  told apart): export them apart, or as STEP.
+
+One SOLID whose surface passes through itself is not noticed: where it does, its volume counts
+twice. The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
+of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only
+an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in the
+report), never a pass on an overstated value. Masses report in grams, weights in N.
 
 ### 8.3 Sub-shape tag catalog (Pillar 2)
 

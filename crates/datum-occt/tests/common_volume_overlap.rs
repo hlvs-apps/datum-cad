@@ -9,7 +9,7 @@
 //! measure the volume such a mesh bounds, and refuse (an error, INDETERMINATE upstream) a
 //! mesh that bounds none where it meets another body — never skip it as if it were empty.
 
-use datum_core::geom::{GeometryBackend, GeometryError, Handle};
+use datum_core::geom::{GeometryBackend, GeometryError, Handle, ProfileAxis, SolidOverlap};
 use datum_occt::OcctBackend;
 
 fn block(b: &mut OcctBackend, at: [f64; 3], size: [f64; 3]) -> Handle {
@@ -203,6 +203,17 @@ fn an_open_stl_is_never_measured_as_clear_where_it_meets_a_body() {
     assert!(b.interference_within(spread).expect("measured").is_empty());
     let d = b.separation(open, far).expect("separation");
     assert!((d - 20.0).abs() < 1e-6, "separation {d} (want 20)");
+    // Nor where only their boxes meet, also for an obligation.
+    let around = bracket(&mut b, 10.0, 5.0);
+    let d = b.proven_separation(open, around).expect("separation");
+    assert!((d - 5.0).abs() < 1e-6, "separation {d} (want 5)");
+}
+
+/// An L around the corner (`side`, `side`), `gap` away from both its walls.
+fn bracket(b: &mut OcctBackend, side: f64, gap: f64) -> Handle {
+    let foot = block(b, [-30.0, side + gap, 0.0], [60.0, 5.0, 20.0]);
+    let wall = block(b, [side + gap, -30.0, 0.0], [5.0, 60.0, 20.0]);
+    b.fuse(foot, wall).expect("bracket")
 }
 
 // Value: protects=a hollow mesh's cavity is never counted as material; fails_when=each closed surface of the mesh becomes a solid of its own and a body in the cavity reads a 64 mm³ overlap (or, fused, a containment check passes on void); why_new=the other meshes are one closed surface; seam=nested surfaces of one mesh; no_claim=measuring hollow meshes (they are refused).
@@ -215,4 +226,514 @@ fn a_hollow_stl_is_never_measured_with_its_cavity_as_material() {
     let hollow = as_stl(&mut b, "hollow", hollow, |t| t);
     let in_cavity = block(&mut b, [8.0, 8.0, 8.0], [4.0, 4.0, 4.0]);
     refused(b.common_volume(hollow, in_cavity), "a cavity");
+}
+
+/// Four-sided faces, counterclockwise seen from outside, as one STL, read back.
+fn mesh_of_quads(b: &mut OcctBackend, name: &str, quads: &[[[f64; 3]; 4]]) -> Handle {
+    let mut text = String::from("solid s\n");
+    for [p, q, r, s] in quads {
+        for t in [[p, q, r], [p, r, s]] {
+            text += "facet normal 0 0 0\nouter loop\n";
+            for [x, y, z] in t {
+                text += &format!("vertex {x} {y} {z}\n");
+            }
+            text += "endloop\nendfacet\n";
+        }
+    }
+    text += "endsolid s\n";
+    let any = block(b, [0.0; 3], [1.0; 3]);
+    as_stl(b, name, any, |_| text)
+}
+
+/// Boxes (corner, size, whether they face inwards) as one STL, read back.
+fn mesh_of(b: &mut OcctBackend, name: &str, boxes: &[([f64; 3], [f64; 3], bool)]) -> Handle {
+    let mut quads = Vec::new();
+    for (at, size, inwards) in boxes {
+        let corner = |k: usize| [0, 1, 2].map(|c| at[c] + size[c] * f64::from(k as u8 >> c & 1));
+        for mut quad in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            if *inwards {
+                quad.reverse();
+            }
+            quads.push(quad.map(corner));
+        }
+    }
+    mesh_of_quads(b, name, &quads)
+}
+
+/// A bar of 4 x 4 mm, bent three times so that its end runs through its beginning, as one STL.
+fn loop_through_itself(b: &mut OcctBackend) -> Handle {
+    // Where it bends, and the way to its left side there.
+    let sections = [
+        ([0.0, 0.0], [0.0, 1.0]),
+        ([30.0, 0.0], [-1.0, 1.0]),
+        ([30.0, 20.0], [-1.0, -1.0]),
+        ([10.0, 20.0], [1.0, -1.0]),
+        ([10.0, -20.0], [1.0, 0.0]),
+    ]
+    .map(|([x, y], [u, v]): ([f64; 2], [f64; 2])| {
+        [(2.0, 0.0), (2.0, 4.0), (-2.0, 4.0), (-2.0, 0.0)].map(|(s, z)| [x + s * u, y + s * v, z])
+    });
+    let ([a, c, d, e], last) = (sections[0], sections[4]);
+    let mut quads = vec![[a, e, d, c], last];
+    for two in sections.windows(2) {
+        for k in 0..4 {
+            let l = (k + 1) % 4;
+            quads.push([two[0][k], two[0][l], two[1][l], two[1][k]]);
+        }
+    }
+    mesh_of_quads(b, "loop", &quads)
+}
+
+// Value: protects=what the volume of a mesh counts twice is found among its own surfaces, bodies that
+// touch along whole edges are told apart, and a mesh whose volume adds up from no bodies is an error;
+// fails_when=a mesh is taken for one body (two that cross read their sum), the test for a surface
+// inside another looks at one vertex only (a cross: none of either lies in the other), a cavity counts
+// as a body that overlaps, a surface that faces inwards outside any material lowers the volume unseen,
+// one that passes through itself counts there twice,
+// two blocks that stand face to face are refused, or two that overlap at an edge they share are paired
+// up; why_new=the meshes above are one body each; seam=counts_once, mesh_surfaces,
+// material_pairs; no_claim=bodies of one mesh that overlap and share an edge (refused)
+#[test]
+fn the_surfaces_of_one_mesh_are_bodies_to_its_volume() {
+    let mut b = OcctBackend::new();
+    let cube = ([0.0; 3], [10.0; 3], false);
+    let shared = |b: &mut OcctBackend, name: &str, boxes: &[([f64; 3], [f64; 3], bool)]| {
+        let h = mesh_of(b, name, boxes);
+        let within = b.interference_within(h);
+        b.volume_overlaps(h).map(|pairs| {
+            let same = |p: &SolidOverlap| (p.volume, p.a.clone(), p.b.clone());
+            let within: Vec<_> = within.expect(name).iter().map(same).collect();
+            assert_eq!(within, pairs.iter().map(same).collect::<Vec<_>>(), "{name}");
+            assert!(
+                pairs.iter().all(|p| p.a != p.b),
+                "one name for two: {pairs:?}"
+            );
+            pairs.iter().map(|p| p.volume).sum::<f64>()
+        })
+    };
+    let hollow = [([0.0; 3], [20.0; 3], false), ([5.0; 3], [10.0; 3], true)];
+    for (name, boxes, want) in [
+        ("single", vec![cube], 0.0),
+        (
+            "apart",
+            vec![cube, ([20.0, 0.0, 0.0], [10.0; 3], false)],
+            0.0,
+        ),
+        (
+            "touch",
+            vec![cube, ([10.0, 2.0, 2.0], [5.0; 3], false)],
+            0.0,
+        ),
+        // The same triangles where they meet, or only the corners of an edge.
+        (
+            "face",
+            vec![cube, ([10.0, 0.0, 0.0], [5.0, 10.0, 10.0], false)],
+            0.0,
+        ),
+        (
+            "along",
+            vec![cube, ([10.0, 10.0, 0.0], [10.0; 3], false)],
+            0.0,
+        ),
+        (
+            "four",
+            [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]]
+                .map(|[x, y]| ([x, y, 0.0], [10.0; 3], false))
+                .to_vec(),
+            0.0,
+        ),
+        (
+            "face and half",
+            vec![
+                cube,
+                ([10.0, 0.0, 0.0], [10.0; 3], false),
+                ([15.0, 1.0, 1.0], [10.0; 3], false),
+            ],
+            405.0,
+        ),
+        (
+            "half",
+            vec![cube, ([5.0, 1.0, 1.0], [10.0; 3], false)],
+            405.0,
+        ),
+        (
+            "cross",
+            vec![cube, ([3.0, -5.0, 2.0], [4.0, 20.0, 5.0], false)],
+            200.0,
+        ),
+        ("inside", vec![cube, ([3.0; 3], [4.0; 3], false)], 64.0),
+        ("cavity", hollow.to_vec(), 0.0),
+        // Two cavities that share a corner, and one that a corner of the outside touches.
+        (
+            "pores",
+            vec![
+                hollow[0],
+                ([5.0; 3], [5.0; 3], true),
+                ([10.0; 3], [5.0; 3], true),
+            ],
+            0.0,
+        ),
+        ("pierced", vec![hollow[0], ([0.0; 3], [5.0; 3], true)], 0.0),
+        (
+            "held",
+            [&hollow[..], &[([8.0; 3], [4.0; 3], false)]].concat(),
+            0.0,
+        ),
+    ] {
+        let v = shared(&mut b, name, &boxes).expect("measured");
+        assert!((v - want).abs() < 1e-6, "{name}: {v} (want {want})");
+    }
+    for (name, boxes, why) in [
+        (
+            "out",
+            vec![cube, ([20.0, 0.0, 0.0], [5.0; 3], true)],
+            "faces inwards",
+        ),
+        (
+            "beside a cavity",
+            [&hollow[..], &[([15.0, 0.0, 0.0], [10.0; 3], false)]].concat(),
+            "bodies that overlap beside a cavity",
+        ),
+        (
+            "through",
+            vec![cube, ([5.0, 1.0, 1.0], [8.0; 3], true)],
+            "faces inwards",
+        ),
+        (
+            "edge",
+            vec![cube, ([0.0; 3], [10.0, 5.0, 10.0], false)],
+            "export the bodies apart",
+        ),
+    ] {
+        refused(shared(&mut b, name, &boxes), why);
+    }
+    let crossed = loop_through_itself(&mut b);
+    let sum = b.volume(crossed).expect("volume");
+    assert!(
+        (sum - 1760.0).abs() < 1e-6,
+        "premise: 64 mm³ count twice: {sum}"
+    );
+    refused(b.volume_overlaps(crossed), "passes through itself");
+    let inside_out = mesh_of(&mut b, "inside out", &[([0.0; 3], [10.0; 3], true)]);
+    assert_eq!(b.interference_within(inside_out).expect("one body"), []);
+}
+
+// Value: protects=a mesh with a cavity beside another body: they share nothing where they are
+// apart, in the cavity too, and may share all of the smaller one where they meet; fails_when=boxes that
+// meet are enough to refuse it (a bracket 5 mm away: INDETERMINATE), a body in its material counts
+// as apart because no surface is near, or what is not known reads as nothing; why_new=no solid
+// can be made of such a mesh, so no boolean tells; seam=faces_apart, sharing_pairs; no_claim=how much
+// the two share where they meet
+#[test]
+fn a_hollow_stl_is_apart_where_its_surface_is() {
+    let mut b = OcctBackend::new();
+    let hollow = [([0.0; 3], [20.0; 3], false), ([5.0; 3], [10.0; 3], true)];
+    let hollow = mesh_of(&mut b, "beside", &hollow);
+    let beside = bracket(&mut b, 20.0, 5.0);
+    let touching = bracket(&mut b, 20.0, 0.0);
+    let held = block(&mut b, [8.0; 3], [4.0; 3]);
+    let inside = block(&mut b, [1.0; 3], [2.0; 3]);
+    let around = block(&mut b, [-5.0; 3], [30.0; 3]);
+    let through = block(&mut b, [15.0, 0.0, 0.0], [10.0; 3]);
+    for (name, body, known) in [
+        ("beside", beside, true),
+        ("in the cavity", held, true),
+        ("touching", touching, false),
+        ("in the material", inside, false),
+        ("around", around, false),
+        ("through", through, false),
+    ] {
+        let both = b.compound(&[hollow, body]).expect("compound");
+        let pairs = b.volume_overlaps(both).expect("measured");
+        if known {
+            assert_eq!(pairs, [], "{name}");
+            assert_eq!(b.interference_within(both).expect(name), [], "{name}");
+            continue;
+        }
+        let smaller = b.volume(body).expect("volume").min(7000.0);
+        let [pair] = &pairs[..] else {
+            panic!("{name}: {pairs:?}");
+        };
+        let why = pair.unknown.as_deref().unwrap_or_default();
+        assert!(why.contains("a cavity"), "{name}: {pair:?}");
+        assert!((pair.volume - pair.error).abs() < 1e-9, "{name}: {pair:?}");
+        let most = pair.volume + pair.error;
+        assert!((most - smaller).abs() < 1e-6, "{name}: {pair:?}");
+        refused(b.interference_within(both), "a cavity");
+    }
+}
+
+// Value: protects=how far a shared volume may be off says when two solids may as well only touch;
+// fails_when=a sliver thinner than a shape may deviate from its own surface counts as material twice
+// for certain, or a real overlap as none; why_new=the volume of a common came without its error;
+// seam=checked_common; no_claim=fuzzy commons
+#[test]
+fn a_sliver_between_two_solids_may_be_nothing() {
+    let mut b = OcctBackend::new();
+    let left = block(&mut b, [0.0; 3], [10.0; 3]);
+    for (depth, sliver) in [(0.0005, true), (0.01, false)] {
+        let right = block(&mut b, [10.0 - depth, 0.0, 0.0], [10.0; 3]);
+        let both = b.compound(&[left, right]).expect("compound");
+        let pairs = b.volume_overlaps(both).expect("measured");
+        assert_eq!(pairs.len(), 1, "{pairs:?}");
+        let (volume, error) = (pairs[0].volume, pairs[0].error);
+        assert!((volume - 100.0 * depth).abs() < 1e-6, "{pairs:?}");
+        assert_eq!(error == volume, sliver, "{pairs:?}");
+        assert!(sliver || error < 1e-6 * volume, "{pairs:?}");
+    }
+}
+
+/// A ring about Z: a circle of radius `tube` whose centre runs at `radius`.
+fn torus(b: &mut OcctBackend, radius: f64, tube: f64) -> Handle {
+    let circle = datum_core::geom::circle_outline((radius, 0.0), tube).to_vec();
+    let face = b.profile_outline(&circle).expect("circle");
+    b.revolve_profile(face, ProfileAxis::Y, std::f64::consts::TAU)
+        .expect("ring")
+}
+
+/// Two solids by name, and the volume they share (mm³), known without the kernel.
+fn crossing_pairs(b: &mut OcctBackend) -> Vec<(&'static str, Handle, Handle, f64)> {
+    let turn = |b: &mut OcctBackend, h: Handle, axis: [f64; 3], degrees: f64, by: [f64; 3]| {
+        b.locate(h, axis, degrees.to_radians(), by).expect("placed")
+    };
+    let ring = torus(b, 8.0, 3.0);
+    // (Turned by a degree they share a little more than upright: 311.4.)
+    let above = turn(b, ring, [1.0, 0.0, 0.0], 1.0, [0.0, 0.0, 4.0]);
+    let rod = b.cylinder(8.0, 14.0).expect("cylinder");
+    let leaning = turn(b, rod, [1.0, 0.0, 0.0], 0.1, [0.0, 0.5, 0.0]);
+    let beside = turn(b, rod, [0.0; 3], 0.0, [0.01, 0.0, 0.0]);
+    let ball = b.sphere(8.0).expect("sphere");
+    let post = b.cylinder(10.0, 10.0).expect("cylinder");
+    let post = turn(b, post, [0.0; 3], 0.0, [0.1, 5.0, -5.0]);
+    let globe = b.sphere(30.0).expect("sphere");
+    let turned = turn(b, globe, [0.0, 1.0, 0.0], 90.0, [0.0, 0.5, 0.0]);
+    // (The box they share is 81 x 81 x 0.07 mm.)
+    let wire = torus(b, 40.0, 0.5);
+    let lifted = turn(b, wire, [0.0; 3], 0.0, [0.01, -0.3176, 0.93475]);
+    vec![
+        ("rings", ring, above, 312.0),
+        ("rods", leaning, beside, 650.0),
+        ("ball on a post", ball, post, 113.5),
+        ("globes", globe, turned, 13783.8),
+        ("wires", wire, lifted, 1.955),
+    ]
+}
+
+// Value: protects=two curved solids that cross are never said to share nothing, by any of the
+// questions asked of them; fails_when=the kernel loses the line in which they cross and an empty
+// common is believed (two rings: 0 of 312 mm³, so `interference <= 0` and a volume of both passed),
+// or the nearest points it finds pass for a gap (two spheres 0.5 mm off centre: 8 µm); why_new=the
+// checks of a common asked only what it holds, never what it lacks; seam=Overlap in
+// checked_common, apart_by and separation_of; no_claim=that such a common can be measured (most are
+// an error, INDETERMINATE upstream)
+#[test]
+fn curved_solids_that_cross_are_never_apart() {
+    let mut b = OcctBackend::new();
+    for (name, x, y, shared) in crossing_pairs(&mut b) {
+        let holds = |v: f64, off: f64| (v - shared).abs() < off + 0.01 * shared;
+        for (x, y) in [(x, y), (y, x)] {
+            let (v, off) = b.proven_common_volume(x, y).expect(name);
+            assert!(holds(v, off), "{name}: {v} give or take {off}");
+            let both = b.compound(&[x, y]).expect("compound");
+            for pairs in [b.interference_within(both), b.volume_overlaps(both)] {
+                let pairs = pairs.expect(name);
+                assert_eq!(pairs.len(), 1, "{name}: {pairs:?}");
+                let same = (pairs[0].volume, pairs[0].error);
+                assert!(holds(same.0, same.1), "{name}: {pairs:?}");
+            }
+            let gap = b.proven_separation(x, y).expect("separation");
+            assert!(gap < 1e-7, "{name}: {gap}");
+        }
+    }
+}
+
+// Value: protects=a common that lacks a part of what two solids share, or has too much, is not
+// believed; fails_when=the kernel splits only some of the faces (a ball with a hollow, in a cone:
+// the hollow's part of it counts as material), or gives a corner a tolerance of 1 mm instead of an
+// end to a wall (two rods side by side: 30.5 of 34.1 mm³), and only half an operand's volume is asked
+// about; why_new=the pairs above lose all they share; seam=Overlap in checked_common;
+// no_claim=a part thinner than about a micrometre
+#[test]
+fn a_common_with_a_part_wrong_is_not_believed() {
+    let mut b = OcctBackend::new();
+    let outside = b.sphere(8.0).expect("sphere");
+    let inside = b.sphere(4.0).expect("sphere");
+    let hollow = b.cut(outside, inside).expect("hollow");
+    let cone = b.cone(20.0, 24.0, 14.0).expect("cone");
+    let cone = b
+        .locate(
+            cone,
+            [0.0, 0.0, 1.0],
+            10f64.to_radians(),
+            [2.563725593150714, -12.0, -5.0],
+        )
+        .expect("placed");
+    let rod = b.cylinder(6.0, 6.0).expect("cylinder");
+    let leaning = b
+        .rotate(rod, 1.0, 0.0, 0.0, 0.003f64.to_radians())
+        .expect("turned");
+    let beside = b
+        .translate(leaning, -0.009457136825325594, 4.0, 0.5)
+        .expect("moved");
+    for (name, x, y, shared) in [
+        ("hollow", hollow, cone, 53.195),
+        ("rods", rod, beside, 34.076),
+    ] {
+        let (v, off) = b.proven_common_volume(x, y).expect(name);
+        assert!(
+            (v - shared).abs() < off + 0.05,
+            "{name}: {v} give or take {off}"
+        );
+    }
+}
+
+// Value: protects=two solids of one operand that overlap are joined into one that holds both, before
+// what they share with the other operand is added up for an obligation; fails_when=the kernel joins a
+// hollow ball and a post into a solid that counts their overlap twice (1243.55 of 1061.79 mm³, so
+// `interference >= 1200` passed); why_new=the overlapping solids above are boxes, which it joins
+// right; seam=fuse_groups; no_claim=that such solids can be joined
+#[test]
+fn solids_that_are_joined_wrongly_are_not_measured() {
+    let mut b = OcctBackend::new();
+    let outside = b.sphere(10.0).expect("sphere");
+    let inside = b.sphere(5.0).expect("sphere");
+    let ball = b.cut(outside, inside).expect("hollow");
+    let post = b.cylinder(10.0, 10.0).expect("cylinder");
+    let post = b.translate(post, 5.0, 0.2, -5.0).expect("moved");
+    let both = b.compound(&[ball, post]).expect("compound");
+    let around = block(&mut b, [-20.0; 3], [40.0; 3]);
+    if let Ok((v, _)) = b.proven_common_volume(both, around) {
+        assert!((v - 1061.79).abs() < 0.1, "{v}");
+    }
+}
+
+// Value: protects=the check of a common leaves tight fits as they were decided; fails_when=walls in
+// one place, a line contact or a clearance of a hundredth reads as a contradiction, or an edge that
+// the kernel calls good to 0.27 mm, and that is closed to 0.1, counts as open by the former;
+// why_new=the check measures near the faces, where these differ least; seam=Overlap, in_tolerances;
+// no_claim=threads (printed_thread.rs)
+#[test]
+fn tight_curved_fits_stay_decided() {
+    let mut b = OcctBackend::new();
+    let block = block(&mut b, [-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
+    let bore = b.cylinder(10.0, 10.0).expect("cylinder");
+    let plate = b.cut(block, bore).expect("bored");
+    let ball = b.sphere(10.0).expect("sphere");
+    let mut pin = |d: f64, at: [f64; 3]| {
+        let h = b.cylinder(d, 10.0).expect("cylinder");
+        b.locate(h, [0.0, 0.0, 1.0], 0.3, at).expect("placed")
+    };
+    let ring = |r: f64| std::f64::consts::PI * 10.0 * (r * r - 25.0);
+    let (press, fit, loose) = (
+        pin(10.02, [0.0; 3]),
+        pin(10.0, [0.0; 3]),
+        pin(9.98, [0.0; 3]),
+    );
+    let beside = pin(10.0, [10.0, 0.0, -5.0]);
+    for (name, x, y, want) in [
+        ("press fit", plate, press, ring(5.01)),
+        ("the same wall", plate, fit, 0.0),
+        ("clearance", plate, loose, 0.0),
+        ("a point", ball, beside, 0.0),
+    ] {
+        for (x, y) in [(x, y), (y, x)] {
+            let (v, _) = b.proven_common_volume(x, y).expect(name);
+            assert!((v - want).abs() < 1e-3, "{name}: {v} (want {want})");
+        }
+    }
+    let gap = b.proven_separation(plate, loose).expect("separation");
+    assert!((gap - 0.01).abs() < 1e-6, "{gap}");
+    let ring = torus(&mut b, 6.0, 2.0);
+    let ring = b.translate(ring, -3.25, -7.0, 3.0).expect("moved");
+    let ball = b.sphere(8.0).expect("sphere");
+    let (v, error) = b.proven_common_volume(ring, ball).expect("a loose edge");
+    // (Integrated in strips. The gap at the edge hides 0.0002 mm³ of it.)
+    assert!((v - 34.88622).abs() < 0.001, "{v}");
+    assert!((v - 34.88622).abs() < error && error < 0.02, "{v}: {error}");
+}
+
+// Value: protects=the measurement that every common, contact and gap is held against: it finds the
+// known volume to within the error it reports, and that error is small; fails_when=the bulge of a curved face over its triangles is left out (a ball reads
+// its polyhedron), surfaces that coincide count as open or not at all, a cavity counts as
+// material, or where the shapes stand changes what they share; why_new=the booleans it judges have no
+// other judge; seam=Overlap; no_claim=meshes, and pairs the kernel gets wrong (discharge.rs)
+#[test]
+fn what_two_solids_share_is_measured_without_a_boolean() {
+    use std::f64::consts::PI;
+    let mut b = OcctBackend::new();
+    let cube = block(&mut b, [0.0; 3], [10.0; 3]);
+    let half = block(&mut b, [5.0, 0.0, 0.0], [10.0; 3]);
+    let beside = block(&mut b, [10.0, 0.0, 0.0], [10.0; 3]);
+    let ball = b.sphere(20.0).expect("sphere");
+    let moved = b.translate(ball, 0.0, 12.0, 0.0).expect("moved");
+    let touching = b.translate(ball, 0.0, 0.0, 20.0).expect("moved");
+    let core = b.sphere(8.0).expect("sphere");
+    let void = b.sphere(12.0).expect("sphere");
+    let hollow = b.cut(ball, void).expect("hollow");
+    let rod = b.cylinder(10.0, 40.0).expect("cylinder");
+    let rod = b.translate(rod, 0.0, 0.0, -20.0).expect("moved");
+    let across = b.rotate(rod, 1.0, 0.0, 0.0, PI / 2.0).expect("turned");
+    let turned = b.rotate(rod, 0.0, 0.0, 1.0, 0.3).expect("turned");
+    let sleeve = b.cylinder(16.0, 20.0).expect("cylinder");
+    let sleeve = b.cut(sleeve, rod).expect("bored");
+    let ring = torus(&mut b, 12.0, 3.0);
+    let ring_turned = b.rotate(ring, 0.0, 0.0, 1.0, 0.7).expect("turned");
+    let table = block(&mut b, [-30.0, -30.0, 9.0], [60.0, 60.0, 5.0]);
+    let large = b.sphere(200.0).expect("sphere");
+    let large_moved = b.translate(large, 0.0, 0.0, 190.0).expect("moved");
+    let room = block(&mut b, [-150.0; 3], [300.0; 3]);
+    let whole = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    for (name, x, y, want) in [
+        ("boxes", cube, half, 500.0),
+        ("face on face", cube, beside, 0.0),
+        ("balls", ball, moved, PI * 64.0 * (144.0 + 480.0) / 144.0),
+        ("balls in a point", ball, touching, 0.0),
+        ("one inside", ball, core, whole(4.0)),
+        ("in a hollow", hollow, core, 0.0),
+        ("the hollow filled", hollow, void, 0.0),
+        (
+            "a hollow and all of it",
+            hollow,
+            ball,
+            whole(10.0) - whole(6.0),
+        ),
+        ("rods across", rod, across, 16.0 / 3.0 * 125.0),
+        ("one rod turned", rod, turned, PI * 25.0 * 40.0),
+        ("a pin in its bore", sleeve, turned, 0.0),
+        ("large balls", large, large_moved, PI * 59000.0 / 12.0),
+        ("a large ball in a room", large, room, whole(100.0)),
+        (
+            "one ring turned",
+            ring,
+            ring_turned,
+            2.0 * PI * PI * 12.0 * 9.0,
+        ),
+        (
+            "a ball through a table",
+            ball,
+            table,
+            PI * (30.0 - 1.0) / 3.0,
+        ),
+    ] {
+        let turn = 131f64.to_radians();
+        let mut skew = |h| {
+            b.locate(h, [3.0, -1.0, 2.0], turn, [50.0, -7.0, 3.0])
+                .expect("placed")
+        };
+        for (x, y) in [(x, y), (skew(y), skew(x))] {
+            let (seen, error) = b.overlap(x, y).expect(name);
+            assert!(
+                (seen - want).abs() <= error,
+                "{name}: {seen} give or take {error} (want {want})"
+            );
+            assert!(error < 4.0 + 2e-5 * want, "{name}: {error}");
+        }
+    }
 }
