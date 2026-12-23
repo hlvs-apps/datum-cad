@@ -47,23 +47,42 @@ pub fn w5_goldens() -> Vec<PathBuf> {
     out
 }
 
-/// The spring fixtures: settled motion, printed springs, flexures, retention, dovetails,
-/// mechanisms.
-pub fn spring_fixtures() -> Vec<PathBuf> {
-    let fixtures = workspace().join("crates/datum-cli/tests/fixtures");
-    let mut out = Vec::new();
-    for dir in [
-        "spring-review",
-        "spring-review-p2",
-        "spring-statics",
-        "spring_flexure",
-        "spring_review",
-        "",
-    ] {
-        out.extend(datum_files(&fixtures.join(dir), |_| true));
+/// The design `name` below `tests/fixtures`.
+pub fn fixture(name: &str) -> PathBuf {
+    workspace()
+        .join("crates/datum-cli/tests/fixtures")
+        .join(name)
+}
+
+/// Every design below `tests/fixtures`, sorted. A folder with a `main.datum` is one design.
+pub fn fixtures() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir).expect("read a folder of fixtures");
+        let mut entries: Vec<PathBuf> = entries.map(|e| e.expect("dir entry").path()).collect();
+        entries.sort();
+        for path in entries {
+            if path.join("main.datum").is_file() {
+                out.push(path);
+            } else if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|x| x == "datum") {
+                out.push(path);
+            }
+        }
     }
-    assert!(out.len() >= 15, "the fixtures are missing: {out:?}");
+    let mut out = Vec::new();
+    walk(&fixture(""), &mut out);
+    assert!(out.len() >= 60, "the fixtures are missing: {out:?}");
     out
+}
+
+/// Whether the fixture is there for the search for its mounting order: bolts and nuts, units
+/// that are threaded, parts that come in round a corner.
+pub fn is_for_the_search(fixture: &Path) -> bool {
+    let folder = fixture.parent().and_then(Path::file_name);
+    ["hardware", "mounting", "rigid_paths"]
+        .iter()
+        .any(|&f| folder.is_some_and(|folder| folder == f))
 }
 
 /// The committed link-chain fixture with `n` links: consecutive links glued head-to-tail

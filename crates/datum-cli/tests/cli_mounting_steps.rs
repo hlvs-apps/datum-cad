@@ -16,6 +16,8 @@ use datum_view_proto::{
 
 #[macro_use]
 mod in_parts;
+mod designs;
+use designs::fixture;
 use in_parts::check_part;
 
 // The files and lines the child processes exchange with their parent, as the server compiles them.
@@ -104,11 +106,6 @@ fn example(name: &str) -> PathBuf {
     here.join("../../examples").join(name)
 }
 
-fn fixture(name: &str) -> PathBuf {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    here.join("tests/fixtures").join(name)
-}
-
 impl Shown {
     fn name(&self, node: u32) -> &str {
         &self.scene.nodes[node as usize].name
@@ -148,12 +145,8 @@ check_in_parts!(
 );
 
 fn brings_everything_home(part: usize, parts: usize) {
-    let designs = in_parts::designs();
-    assert!(
-        designs.len() >= 100,
-        "the list looks wrong: {}",
-        designs.len()
-    );
+    let mut designs = in_parts::examples();
+    designs.extend(designs::fixtures());
     check_part("mounting steps", &designs, part, parts, |_, path| {
         shown(path).map_or_else(Vec::new, |shown| flaws(&shown))
     });

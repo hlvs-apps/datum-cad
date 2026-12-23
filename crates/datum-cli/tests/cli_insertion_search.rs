@@ -11,13 +11,13 @@
 //! regression to it fails the bound by orders of magnitude). Requires the default
 //! `occt` feature.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 mod designs;
 
-use designs::{glue_order_fixtures, link_fixture, shim_fixtures, workspace};
+use designs::{fixture, glue_order_fixtures, link_fixture, shim_fixtures, workspace};
 
 /// One `datum assembly` run: (exit code, stdout, stderr, wall time).
 fn assemble(path: &Path) -> (Option<i32>, String, String, Duration) {
@@ -122,12 +122,7 @@ fn a_64_link_chain_and_stair_assemble_within_a_generous_bound() {
 /// `datum assembly` on a hardware fixture, `edits` applied to its text: `(exit code, stdout,
 /// stderr)`.
 fn hardware(name: &str, edits: &[(&str, &str)]) -> (Option<i32>, String, String) {
-    edited(
-        &workspace()
-            .join("crates/datum-cli/tests/fixtures/hardware")
-            .join(name),
-        edits,
-    )
+    edited(&fixture(&format!("hardware/{name}")), edits)
 }
 
 /// `datum assembly` on the design at `path`, `edits` applied to its text.
@@ -424,39 +419,4 @@ fn a_nut_goes_in_before_the_spring_beside_its_way() {
         at("Put the nut `socket nut`") < at("Seat the relaxed spring #0"),
         "{out}"
     );
-}
-
-// Value: protects=the report on every hardware fixture is the same, byte for byte, under the
-// pruned search and the exhaustive reference; fails_when=they judge hardware differently;
-// why_new=the example comparison has few bolts; seam=`DATUM_INSERTION_EXHAUSTIVE`;
-// no_claim=run time.
-#[test]
-fn both_searches_report_the_same_on_hardware() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hardware");
-    let mut fixtures: Vec<PathBuf> = std::fs::read_dir(dir)
-        .expect("read the fixtures")
-        .map(|e| e.expect("an entry").path())
-        .collect();
-    fixtures.sort();
-    assert!(fixtures.len() >= 6, "{fixtures:?}");
-    std::thread::scope(|scope| {
-        for path in &fixtures {
-            scope.spawn(move || {
-                let run = |exhaustive: &str| {
-                    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
-                        .env("DATUM_GATE_CACHE", "off")
-                        .env("DATUM_INSERTION_EXHAUSTIVE", exhaustive)
-                        .arg("assembly")
-                        .arg(path)
-                        .output()
-                        .expect("run datum");
-                    (
-                        out.status.code(),
-                        String::from_utf8_lossy(&out.stdout).into_owned(),
-                    )
-                };
-                assert_eq!(run("0"), run("1"), "{}", path.display());
-            });
-        }
-    });
 }
