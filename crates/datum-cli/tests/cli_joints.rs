@@ -89,6 +89,56 @@ fn a_proven_joint_builds_exports_and_assembles() {
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
 }
 
+// Value: protects=small detail on a joint's moving body (engraved letters, a grid of holes) does not slow its free-motion proof, and the report is the kernel's; fails_when=a body whose surface is proven clear is cut into pieces in the kernel again, or the surface proves what the kernel does not; why_new=twelve engraved letters made that proof eight times as slow; seam=DATUM_JOINT_PROFILE, DATUM_MESH_COLLISION; no_claim=the time itself
+#[test]
+fn detail_far_from_a_joint_needs_no_cut_of_the_body() {
+    let dir = tmp("detail");
+    // Twelve pockets in the top of the moving part's plate.
+    let pockets =
+        "union(..[move(cylinder(1mm, 2mm, datum_z()), i * 1.6mm, 0mm, 0mm) for i in 0..12])";
+    let ball = pair(SNAP, false);
+    let plate = "4mm + j.receiver_bottom + j.mover_top), ball)";
+    assert!(ball.contains(plate));
+    let ball = ball
+        .replace("let hanger = fuse(", "let hanger = cut(fuse(")
+        .replace(
+            plate,
+            &format!(
+                "{plate}, move({pockets}, 1.2mm, 3mm, 6mm + j.receiver_bottom + j.mover_top))"
+            ),
+        );
+    let hinge = format!(
+        "fn main() {{
+            process fdm;
+            let j = hinge_joint(8mm, 12mm, -30deg, 30deg, keyed);
+            let barrel = move(j.barrel, 0mm, 0mm, j.receiver_bottom);
+            let a = fuse(move(box(14mm, 30mm, 4mm), -7mm, -15mm, -4mm), barrel);
+            let pin = move(j.pin, 0mm, 0mm, j.receiver_bottom);
+            let plate = move(box(30mm, 14mm, 3mm), -15mm, -7mm, j.receiver_bottom + j.mover_top);
+            let b = cut(fuse(plate, pin), move({pockets}, -9mm, 3mm, 2mm + j.receiver_bottom + j.mover_top));
+            joint(barrel, pin);
+            emit assembly(a, b);
+        }}"
+    );
+    // What is left to the kernel: nothing, and the cheeks between the pin and the plate.
+    for (name, src, left) in [
+        ("ball", ball, "[false, false]"),
+        ("hinge", hinge, "[true, false]"),
+    ] {
+        let src = write(&dir, &format!("{name}.datum"), &src);
+        let assembly = |env: &[(&str, &str)]| {
+            let env = [&[("DATUM_GATE_CACHE", "off")], env].concat();
+            run(&["assembly", &src], &env)
+        };
+        let (code, report, profile) = assembly(&[("DATUM_JOINT_PROFILE", "1")]);
+        assert_eq!(code, Some(0), "{name}: {report}\n{profile}");
+        let line = format!("surface (below, above left: {left})");
+        assert!(profile.contains(&line), "{name}: no `{line}` in\n{profile}");
+        let by_kernel = assembly(&[("DATUM_MESH_COLLISION", "off")]);
+        assert_eq!((code, report), (by_kernel.0, by_kernel.1), "{name}");
+    }
+}
+
 #[test]
 fn a_failing_joint_writes_nothing() {
     let dir = tmp("fail");

@@ -31,7 +31,7 @@ const JOIN: f64 = 1e-4;
 /// Points this close (mm) are one corner: an edge this short is left out, and so is a loop this
 /// narrow. Outlines that nearly coincide leave such edges and loops where they cross, and the
 /// kernel's booleans fail on them (seen up to 3e-5 mm).
-const CORNER: f64 = 5e-5;
+pub(super) const CORNER: f64 = 5e-5;
 
 /// Outlines this close (mm) touch: ten times what the kernel tells apart.
 pub(super) const TOUCH: f64 = 1e-6;

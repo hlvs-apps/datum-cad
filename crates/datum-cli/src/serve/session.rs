@@ -9,16 +9,22 @@
 //! The newer build waits until the older child is reaped, so there are never two. An end that
 //! was already on its way when a newer build started carries an older generation and is
 //! dropped.
+//!
+//! Only pins that the user is still dragging end no build. They wait for its end, and of several
+//! only the newest are built, so there is a picture as often as the design allows:
+//!
+//! ```text
+//!  live pins ──► BUILDING(gen N) ──ended──► scene := N ──► BUILDING(gen N+1, the newest pins)
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use axum::body::Bytes;
 use datum_view_proto::{
-    AgentLink, BuildState, BuildStatus, Layout, MessageRecord, Query, QueryError, Scene, ServerMsg,
-    Trigger, ViewerMessage, PROTO_VERSION,
+    AgentLink, BuildState, BuildStatus, ChunkId, Layout, MessageRecord, ParamChange, Query,
+    QueryError, Scene, ServerMsg, Trigger, ViewerMessage, PROTO_VERSION,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -26,15 +32,17 @@ use tokio::task::JoinHandle;
 use super::build::{self, Finished, Outcome};
 use super::child::Spawner;
 use super::handle::{
-    Answered, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus, Shown, Unread,
+    Answered, ApartRequest, LayoutRequest, LayoutResult, Rendered, SessionError, SessionStatus,
+    Shown, Unread,
 };
 use super::http::HttpServer;
 use super::layout::{self, Wanted};
 use super::messages::{Accepted, Messages};
 use super::numbers::{self, Counts};
-use super::outbox::Outbox;
-use super::panel::{Compiler, PanelState, Reading};
-use super::query::{Desk, Question, Setup};
+use super::outbox::{Outbox, Waiting};
+use super::panel::{Compiler, Of, PanelState, Pins, Reading};
+use super::parcel::{Before, EarlyBody, Parcel};
+use super::query::{Desk, Question, Setup, Work};
 use super::render;
 use super::sources::Sources;
 use super::workdir::{GenDir, Workdir};
@@ -50,7 +58,7 @@ const GOODBYE: Duration = Duration::from_secs(2);
 pub(super) enum Cmd {
     Open {
         design: PathBuf,
-        panel: Option<Box<PanelState>>,
+        panel: Box<PanelState>,
         reply: Reply<Result<(), SessionError>>,
     },
     Show {
@@ -60,8 +68,10 @@ pub(super) enum Cmd {
         reply: Reply<Result<u64, SessionError>>,
     },
     SetLayout {
+        /// The build it was worked out for, when it is good for no other.
+        of: Option<u64>,
         request: LayoutRequest,
-        reply: Reply<LayoutResult>,
+        reply: Reply<Result<LayoutResult, SessionError>>,
     },
     /// Claim every queued message; with none there and `wait`, the next one.
     Inbox {
@@ -118,14 +128,24 @@ pub(super) enum Cmd {
         reply: Reply<Vec<MessageRecord>>,
     },
     SetParams {
-        pins: BTreeMap<String, String>,
+        /// The tab they are from.
+        by: Option<u64>,
+        pins: Pins,
+        live: bool,
+        edited: Option<BTreeMap<String, u64>>,
         reply: Reply<Result<u64, SessionError>>,
+    },
+    /// What these builds were made with instead of the source's values.
+    Tried {
+        builds: Vec<u64>,
+        reply: Reply<BTreeMap<u64, Vec<ParamChange>>>,
     },
     SaveParams {
         reply: Reply<Result<PathBuf, SessionError>>,
     },
-    /// A tab connected.
+    /// A tab connected. It has these chunks from an earlier connection.
     Attach {
+        holds: Vec<ChunkId>,
         reply: Reply<Tab>,
     },
     Detach {
@@ -136,12 +156,22 @@ pub(super) enum Cmd {
         tab: u64,
         builds: BTreeSet<u64>,
     },
+    /// A tab does not hold these chunks, and wants what is on screen `again`.
+    Unusable {
+        tab: u64,
+        chunks: Vec<ChunkId>,
+        again: bool,
+    },
     /// A tab sent a message.
     Send {
         message: ViewerMessage,
         reply: Reply<Result<MessageRecord, SessionError>>,
     },
-    /// From the build task.
+    /// From the build task, as is what follows: a body of build `generation` is finished.
+    Early {
+        generation: u64,
+        body: Arc<EarlyBody>,
+    },
     Ended(Box<Ended>),
     Saved {
         path: PathBuf,
@@ -170,6 +200,31 @@ impl Tab {
     pub fn refers_to(&self, builds: Vec<u64>) {
         let (tab, builds) = (self.id, builds.into_iter().collect());
         let _ = self.cmds.send(Cmd::RefersTo { tab, builds });
+    }
+
+    pub fn unusable(&self, chunks: Vec<ChunkId>, again: bool) {
+        let tab = self.id;
+        let _ = self.cmds.send(Cmd::Unusable { tab, chunks, again });
+    }
+
+    /// As [`super::SessionHandle::set_params`]; the rows this tab gets then say that they have
+    /// this change.
+    pub async fn set_params(
+        &self,
+        pins: Pins,
+        live: bool,
+        edited: Option<BTreeMap<String, u64>>,
+    ) -> Result<u64, SessionError> {
+        let (reply, result) = oneshot::channel();
+        let by = Some(self.id);
+        let _ = self.cmds.send(Cmd::SetParams {
+            by,
+            pins,
+            live,
+            edited,
+            reply,
+        });
+        result.await.unwrap_or(Err(SessionError::Ended))
     }
 }
 
@@ -223,10 +278,12 @@ impl Drop for Claim {
 struct Shows {
     generation: u64,
     scene: Arc<Scene>,
-    frame: Bytes,
+    parcel: Arc<Parcel>,
     sources: Arc<Sources>,
     dir: Arc<GenDir>,
-    desk: Option<Desk>,
+    /// Who measures, and who looks for the mounting order; each once somebody asked.
+    measuring: Option<Desk>,
+    mounting: Option<Desk>,
 }
 
 impl Shows {
@@ -261,15 +318,31 @@ pub(super) struct Session {
     workdir: Workdir,
 
     design: Option<PathBuf>,
+    /// There is one as soon as a design is open.
     panel: Option<Box<PanelState>>,
+    /// What its rows were read from; `None` when that is not the source any more.
+    panel_from: Option<Arc<Sources>>,
+    /// The messages up to this one are about an earlier panel.
+    panel_after: u64,
     status: BuildStatus,
+    /// The pins of the last build that was started.
+    built_with: Pins,
+    /// Newer ones wait for its end.
+    again: bool,
     /// What the last finished build was made from, good or not.
     finished_from: Option<Arc<Sources>>,
+    /// The values the user tried that it was made with.
+    finished_with: Vec<ParamChange>,
     shows: Option<Shows>,
     /// The files of builds that are not on screen any more, but what the user saw of them may
     /// still be asked for ([`Session::forget`]).
     kept: BTreeMap<u64, (Arc<GenDir>, Counts)>,
+    /// Of the build on screen, of those that are kept and of those a message without an answer was
+    /// sent from: the values the user tried that they were made with, where there are any.
+    tried: BTreeMap<u64, Vec<ParamChange>>,
     running: Option<Running>,
+    /// What the tabs were told is finished of it.
+    early: Vec<Arc<EarlyBody>>,
     /// `show` calls waiting for the running build, with the generation each asked for.
     waiting: Vec<(u64, Reply<Result<Shown, SessionError>>)>,
     /// Pictures being drawn.
@@ -290,6 +363,8 @@ pub(super) struct Session {
     tabs: BTreeMap<u64, Arc<Outbox>>,
     /// The builds each tab said it needs.
     referred: BTreeMap<u64, BTreeSet<u64>>,
+    /// How many changes of the parameters came from each tab.
+    heard: BTreeMap<u64, u64>,
     next_tab: u64,
     /// One save at a time.
     saving: Arc<tokio::sync::Mutex<()>>,
@@ -313,16 +388,24 @@ impl Session {
             workdir: Workdir::create().map_err(StartError::Files)?,
             design: None,
             panel: None,
+            panel_from: None,
+            panel_after: 0,
             status: BuildStatus {
                 generation: 0,
                 state: BuildState::Idle,
                 shown: None,
                 finished: None,
+                tried: Vec::new(),
             },
+            built_with: Pins::new(),
+            again: false,
             finished_from: None,
+            finished_with: Vec::new(),
             shows: None,
             kept: BTreeMap::new(),
+            tried: BTreeMap::new(),
             running: None,
+            early: Vec::new(),
             waiting: Vec::new(),
             drawing: Vec::new(),
             reaping: Vec::new(),
@@ -334,6 +417,7 @@ impl Session {
             pushers: Vec::new(),
             tabs: BTreeMap::new(),
             referred: BTreeMap::new(),
+            heard: BTreeMap::new(),
             next_tab: 0,
             saving: Arc::default(),
         })
@@ -371,31 +455,28 @@ impl Session {
                 self.open(design, panel);
                 let _ = reply.send(Ok(()));
             }
-            Cmd::Show { reply } => match self.build(Trigger::Agent) {
-                Ok(asked) => {
-                    self.waiting.push((asked, reply));
-                    if self.running.is_none() {
-                        self.answer_shows(Vec::new());
+            Cmd::Show { reply } => {
+                if let Some(panel) = &mut self.panel {
+                    panel.agent_shows();
+                }
+                match self.build(Trigger::Agent) {
+                    Ok(asked) => {
+                        self.waiting.push((asked, reply));
+                        if self.running.is_none() {
+                            self.answer_shows(Vec::new());
+                        }
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
                     }
                 }
-                Err(e) => {
-                    let _ = reply.send(Err(e));
-                }
-            },
+                self.send_params();
+            }
             Cmd::Reload { reply } => {
                 let _ = reply.send(self.build(Trigger::Reload));
             }
-            Cmd::SetLayout { request, reply } => {
-                let shown = self.shows.as_ref().map(|s| &*s.scene);
-                self.layouts += 1;
-                self.layout = Some(Wanted {
-                    number: self.layouts,
-                    ids: shown.map_or_else(Default::default, |s| layout::ids(&request, s)),
-                    request,
-                    camera_due: true,
-                });
-                let (layout, unknown) = self.send_layout();
-                let _ = reply.send(LayoutResult { layout, unknown });
+            Cmd::SetLayout { of, request, reply } => {
+                let _ = reply.send(self.set_layout(of, request));
             }
             Cmd::Inbox { wait, reply } => {
                 self.inbox.push(reply);
@@ -416,6 +497,7 @@ impl Session {
             Cmd::Delivered { ids } => {
                 for record in self.messages.settle(&ids) {
                     tracing::info!(message = record.id, "delivered");
+                    self.received(&record, true);
                     self.tell(&ServerMsg::Message(record));
                 }
             }
@@ -430,6 +512,7 @@ impl Session {
             Cmd::Requeue { ids } => {
                 for record in self.messages.requeue(&ids) {
                     tracing::info!(message = record.id, "its answer was ignored, queued again");
+                    self.received(&record, false);
                     self.tell(&ServerMsg::Message(record));
                 }
                 self.deliver();
@@ -472,38 +555,56 @@ impl Session {
                     build: self.status.clone(),
                     shown_from: self.shows.as_ref().map(|s| s.sources.clone()),
                     finished_from: self.finished_from.clone(),
+                    finished_with: self.finished_with.clone(),
                     link: self.link,
                     viewers: self.tabs.len(),
                     queued: self.messages.queued(),
-                    params: self.panel.as_ref().map(|p| p.wire()),
+                    params: self.panel.as_ref().and_then(|p| p.wire(0)),
                 });
             }
             Cmd::Messages { reply } => {
                 let _ = reply.send(self.messages.all());
             }
-            Cmd::SetParams { pins, reply } => {
-                let result = match &mut self.panel {
-                    None => Err(SessionError::Refused(NO_PANEL.into())),
-                    Some(panel) => {
-                        let checked = panel.set(pins).map_err(SessionError::Refused);
-                        self.send_params();
-                        checked.and_then(|()| self.build(Trigger::Params))
+            Cmd::SetParams {
+                by,
+                pins,
+                live,
+                edited,
+                reply,
+            } => {
+                let tab = by.and_then(|tab| self.tabs.get(&tab));
+                if let (Some(panel), Some(edited), Some(tab)) = (&self.panel, &edited, tab) {
+                    for why in panel.late(edited) {
+                        tab.failed("parameter", why);
                     }
-                };
+                }
+                let result = self.set_params(pins, live, edited.as_ref());
+                if let Some(heard) = by.and_then(|tab| self.heard.get_mut(&tab)) {
+                    *heard += 1;
+                }
+                // After the build has started: a tab that hears of its change here knows that no
+                // picture from before is the one for it.
+                self.send_params();
                 let _ = reply.send(result);
+            }
+            Cmd::Tried { builds, reply } => {
+                let tried = builds.into_iter();
+                let tried = tried.filter_map(|b| Some((b, self.tried.get(&b)?.clone())));
+                let _ = reply.send(tried.collect());
             }
             Cmd::SaveParams { reply } => self.save(reply),
             Cmd::Saved { path } => self.tell(&ServerMsg::ParamsSaved {
                 path: path.display().to_string(),
             }),
-            Cmd::Attach { reply } => {
-                let _ = reply.send(self.attach());
+            Cmd::Attach { holds, reply } => {
+                let _ = reply.send(self.attach(holds));
             }
             // Until the next build the files stay: a tab that only lost its connection comes
             // back and names them again.
             Cmd::Detach { id } => {
                 self.tabs.remove(&id);
                 self.referred.remove(&id);
+                self.heard.remove(&id);
                 tracing::info!(tab = id, tabs = self.tabs.len(), "disconnected");
             }
             Cmd::RefersTo { tab, builds } => {
@@ -512,7 +613,19 @@ impl Session {
                     self.forget();
                 }
             }
+            Cmd::Unusable { tab, chunks, again } => {
+                if let Some(outbox) = self.tabs.get(&tab) {
+                    tracing::warn!(tab, ?chunks, again, "a tab cannot use what it was sent");
+                    outbox.put(|w| {
+                        w.unusable(&chunks);
+                        if again {
+                            self.put_model(w);
+                        }
+                    });
+                }
+            }
             Cmd::Send { message, reply } => self.take_in(message, reply),
+            Cmd::Early { generation, body } => self.finished_early(generation, body),
             Cmd::Ended(ended) => self.ended(*ended),
             // `run` handles it; here only to have every case.
             Cmd::Shutdown { reply } => drop(reply),
@@ -526,13 +639,22 @@ impl Session {
     // Builds
     // -----------------------------------------------------------------------
 
-    fn open(&mut self, design: PathBuf, panel: Option<Box<PanelState>>) {
-        let function = |p: &Option<Box<PanelState>>| p.as_ref().map(|p| p.function.clone());
-        let same =
-            self.design.as_ref() == Some(&design) && function(&self.panel) == function(&panel);
+    fn open(&mut self, design: PathBuf, panel: Box<PanelState>) {
+        let function = |p: &PanelState| match &p.of {
+            Of::Design => None,
+            Of::Function { name, .. } => Some(name.clone()),
+        };
+        let shown = self.panel.as_deref().map(function);
+        let same = self.design.as_ref() == Some(&design) && shown == Some(function(&panel));
         tracing::info!(design = %design.display(), function = ?function(&panel), same, "open");
         self.design = Some(design);
-        self.panel = panel;
+        // The same design again: what the user tries in it stays, as over a `show`. The values of
+        // a part function are read from its wrapper again.
+        if !same || panel.of != Of::Design {
+            self.panel = Some(panel);
+            self.panel_from = None;
+            self.panel_after = self.messages.newest();
+        }
         if !same {
             self.stop_build();
             for (_, reply) in self.waiting.drain(..) {
@@ -542,9 +664,11 @@ impl Session {
             }
             self.drop_scene(QueryError::NoScene);
             self.layout = None;
+            self.again = false;
             self.status.state = BuildState::Idle;
             self.status.finished = None;
             self.finished_from = None;
+            self.finished_with.clear();
         }
         let hello = self.hello();
         let status = self.status.clone();
@@ -553,8 +677,7 @@ impl Session {
                 w.hello = Some(hello.clone());
                 w.build = Some(status.clone());
                 if !same {
-                    w.scene = None;
-                    w.layout = None;
+                    w.end_scene();
                 }
             });
         }
@@ -571,12 +694,21 @@ impl Session {
         // Before anything of it is read, so no edit from here on is missed.
         let sources = Sources::of_design(&design);
         let replaced = self.stop_build();
+        // This one has the newest pins.
+        self.again = false;
         self.status.generation += 1;
         let generation = self.status.generation;
-        tracing::info!(generation, ?trigger, replaced, "build started");
+        let panel = self.panel.as_ref().map(|p| p.job(&design));
+        self.built_with = panel.as_ref().map(|p| p.pins.clone()).unwrap_or_default();
+        let pins = self.built_with.len();
+        tracing::info!(generation, ?trigger, replaced, pins, "build started");
         if !design.exists() {
             let path = design.display().to_string();
-            self.finish(BuildState::SourceMissing { path }, sources.into());
+            self.finish(
+                BuildState::SourceMissing { path },
+                sources.into(),
+                Vec::new(),
+            );
             return Ok(generation);
         }
         let dir = match self.workdir.generation(generation) {
@@ -588,7 +720,7 @@ impl Session {
                     status,
                     stderr_tail: String::new(),
                 };
-                self.finish(state, sources.into());
+                self.finish(state, sources.into(), Vec::new());
                 return Ok(generation);
             }
         };
@@ -597,24 +729,31 @@ impl Session {
             exe: self.cfg.datum_exe.clone(),
             design: design.clone(),
             deflection: self.cfg.deflection,
-            part: None,
+            part: match panel.as_ref().map(|p| p.of.clone()) {
+                Some(Of::Function { name, output }) => Some(build::Part {
+                    function: name,
+                    wrapper: output,
+                }),
+                _ => None,
+            },
+            pins: self.built_with.clone(),
             begun: Instant::now(),
             timeout: self.cfg.build_timeout,
             generation,
             sources,
             dir,
+            before: (self.shows.as_ref()).map(|s| Before::of(&s.scene, &s.parcel)),
         };
-        let panel = self.panel.as_ref().map(|p| p.job(&design));
         let spawner = self.spawner.clone();
         let compiler = self.compiler.clone();
         let cmds = self.cmds.clone();
+        let known = self.panel_from.clone();
         let before = std::mem::take(&mut self.reaping);
         let (cancel, mut cancelled) = oneshot::channel();
         let task = tokio::spawn(async move {
             for task in before {
                 let _ = task.await;
             }
-            let mut reading = None;
             let ended = |finished, reading| {
                 let _ = cmds.send(Cmd::Ended(Box::new(Ended {
                     generation,
@@ -622,33 +761,57 @@ impl Session {
                     reading,
                 })));
             };
-            if let Some(panel) = panel {
-                let read = tokio::select! {
+            // Given up with this task, and then it does not start any more.
+            let mut reading = AbortOnDrop(tokio::spawn({
+                let left = job.left();
+                async move {
+                    let read = async { panel?.read(&compiler).await };
+                    tokio::time::timeout(left, read).await.map_err(|_| ())
+                }
+            }));
+            let mut read = None;
+            // Pins are looked at before the build when the source may be another one by now: some
+            // may have no parameter any more. Else it is read beside the build, so neither
+            // opening a design nor dragging a slider takes longer for it.
+            let unchanged = move || known.is_some_and(|sources| sources.changed().is_none());
+            let first = !job.pins.is_empty()
+                && !tokio::task::spawn_blocking(unchanged)
+                    .await
+                    .unwrap_or(false);
+            if first {
+                read = tokio::select! {
                     biased;
                     _ = &mut cancelled => return,
-                    read = tokio::time::timeout(job.left(), panel.read(&compiler)) => read,
+                    read = &mut reading.0 => Some(read),
                 };
-                let pins = match read {
-                    Ok(Some((r, pins))) => {
-                        reading = Some(r);
-                        pins
-                    }
-                    Ok(None) => panel.pins(),
-                    Err(_) => {
+                match &read {
+                    Some(Ok(Ok(Some(reading)))) => job.pins = reading.pins.clone(),
+                    Some(Ok(Err(()))) => {
                         let outcome = Outcome::TimedOut;
                         let sources = job.sources;
                         return ended(Finished { outcome, sources }, None);
                     }
-                };
-                job.part = Some(build::Part {
-                    function: panel.function,
-                    wrapper: panel.output,
-                    pins,
-                });
+                    _ => {}
+                }
             }
-            if let Some(finished) = build::run(&spawner, job, &mut cancelled).await {
-                ended(finished, reading);
+            let early = |body| {
+                let _ = cmds.send(Cmd::Early { generation, body });
+            };
+            let Some(mut finished) = build::run(&spawner, job, &mut cancelled, early).await else {
+                return;
+            };
+            let read = match read {
+                Some(read) => read,
+                None => tokio::select! {
+                    biased;
+                    _ = &mut cancelled => return,
+                    read = &mut reading.0 => read,
+                },
+            };
+            if let Ok(Err(())) = read {
+                finished.outcome = Outcome::TimedOut;
             }
+            ended(finished, read.ok().and_then(Result::ok).flatten());
         });
         self.running = Some(Running { cancel, task });
         self.status.state = BuildState::Running { trigger };
@@ -663,7 +826,29 @@ impl Session {
         };
         let _ = running.cancel.send(());
         self.reaping.push(running.task);
+        self.end_early();
         true
+    }
+
+    fn finished_early(&mut self, generation: u64, body: Arc<EarlyBody>) {
+        // One of a build that was replaced may still be on its way.
+        if self.running.is_none() || generation != self.status.generation {
+            return;
+        }
+        if self.early.is_empty() {
+            tracing::info!(generation, "first new body");
+        }
+        for tab in self.tabs.values() {
+            tab.put(|w| w.early.push_back(body.clone()));
+        }
+        self.early.push(body);
+    }
+
+    fn end_early(&mut self) {
+        self.early.clear();
+        for tab in self.tabs.values() {
+            tab.put(|w| w.end_early());
+        }
     }
 
     fn ended(&mut self, ended: Ended) {
@@ -676,6 +861,16 @@ impl Session {
         }
         self.running = None;
         let sources = Arc::new(ended.finished.sources);
+        // A pin that does not fit the source would fail again.
+        let fits = |reading: &Reading| reading.pins == self.built_with;
+        if !ended.reading.as_ref().is_some_and(fits) {
+            self.panel_from = None;
+        }
+        let made_with = match (&ended.reading, &self.panel) {
+            (Some(reading), _) => reading.changes(),
+            (None, Some(panel)) => panel.changes(&self.built_with),
+            (None, None) => Vec::new(),
+        };
         let state = match ended.finished.outcome {
             Outcome::Done(built) => {
                 self.drop_scene(QueryError::StaleRef {
@@ -685,16 +880,20 @@ impl Session {
                 self.shows = Some(Shows {
                     generation: ended.generation,
                     scene: built.scene,
-                    frame: built.frame,
+                    parcel: built.parcel,
                     sources: sources.clone(),
                     dir: built.dir,
-                    desk: None,
+                    measuring: None,
+                    mounting: None,
                 });
                 self.status.shown = Some(ended.generation);
+                self.status.tried = made_with.clone();
+                if !made_with.is_empty() {
+                    (self.tried).insert(ended.generation, made_with.clone());
+                }
                 if let (Some(panel), Some(reading)) = (&mut self.panel, ended.reading) {
-                    for name in panel.built(reading) {
-                        let why =
-                            format!("the part has no such parameter now; `{name}` is unpinned");
+                    self.panel_from = Some(sources.clone());
+                    for why in panel.built(reading, ended.generation) {
                         self.tell(&ServerMsg::Failed {
                             what: "parameter".into(),
                             why,
@@ -723,14 +922,19 @@ impl Session {
                 seconds: self.cfg.build_timeout.as_secs_f64(),
             },
         };
-        self.finish(state, sources);
+        self.finish(state, sources, made_with);
+        // The scene was unpacked on all cores, and what it and the last one took stays with each of
+        // their threads otherwise: after 36 builds of a big machine 850 MB instead of 380.
+        tokio::task::spawn_blocking(crate::memory::give_back_freed);
     }
 
-    /// The build of the current generation, made from `sources`, ended like this.
-    fn finish(&mut self, state: BuildState, sources: Arc<Sources>) {
+    /// The build of the current generation, made from `sources` and with these values, ended like
+    /// this.
+    fn finish(&mut self, state: BuildState, sources: Arc<Sources>, made_with: Vec<ParamChange>) {
         let generation = self.status.generation;
         self.status.finished = Some(generation);
         self.finished_from = Some(sources);
+        self.finished_with = made_with;
         match &state {
             BuildState::Done {
                 seconds,
@@ -764,24 +968,39 @@ impl Session {
         let good = matches!(state, BuildState::Done { .. });
         self.status.state = state;
         let mut unknown = Vec::new();
-        if good {
-            if let Some(shows) = &self.shows {
-                for tab in self.tabs.values() {
-                    tab.put(|w| w.scene = Some(shows.frame.clone()));
-                }
+        if let Some(shows) = self.shows.as_ref().filter(|_| good) {
+            self.early.clear();
+            for tab in self.tabs.values() {
+                tab.put(|w| w.finished(shows.parcel.clone()));
             }
             unknown = self.send_layout().1;
+        } else {
+            self.end_early();
         }
-        self.send_status();
         self.answer_shows(unknown);
+        // Of values that wait the tabs hear in one breath with this end: to them the picture for
+        // the newest ones is still to come.
+        if !std::mem::take(&mut self.again) || self.build(Trigger::Params).is_err() {
+            self.send_status();
+        }
     }
 
     fn answer_shows(&mut self, unknown: Vec<String>) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        // Only a good build has read the source.
+        let good = matches!(self.status.state, BuildState::Done { .. });
+        let panel = self.panel.as_mut().filter(|_| good);
+        let not_taken = panel.map(|p| p.not_taken()).unwrap_or_default();
         for (asked, reply) in self.waiting.drain(..) {
             let _ = reply.send(Ok(Shown {
                 status: self.status.clone(),
                 asked,
                 unknown: unknown.clone(),
+                made_with: self.finished_with.clone(),
+                shown_from: self.shows.as_ref().map(|s| s.sources.clone()),
+                not_taken: not_taken.clone(),
             }));
         }
     }
@@ -789,15 +1008,20 @@ impl Session {
     /// Take the scene off the screen; questions still open about it are answered `why`.
     fn drop_scene(&mut self, why: QueryError) {
         self.status.shown = None;
+        self.status.tried.clear();
         let Some(shows) = self.shows.take() else {
             return;
         };
+        // A step is one of this build, the rest of the layout is for every one.
+        if let Some(wanted) = &mut self.layout {
+            (wanted.request.apart).take_if(|apart| matches!(apart, ApartRequest::Step { .. }));
+        }
         let counts = shows.counts();
         self.kept.insert(shows.generation, (shows.dir, counts));
         self.forget();
-        if let Some(desk) = shows.desk {
-            self.reaping.push(desk.retire(why));
-        }
+        let desks = [shows.measuring, shows.mounting].into_iter().flatten();
+        self.reaping
+            .extend(desks.map(|desk| desk.retire(why.clone())));
     }
 
     /// Delete the files of builds that nothing points to any more: no message without an answer
@@ -810,6 +1034,11 @@ impl Session {
             Some(*generation) == last
                 || messages.need(*generation)
                 || referred.values().any(|builds| builds.contains(generation))
+        });
+        let shown = self.shows.as_ref().map(|s| s.generation);
+        let kept = &self.kept;
+        (self.tried).retain(|build, _| {
+            Some(*build) == shown || kept.contains_key(build) || messages.looked_at(*build)
         });
     }
 
@@ -834,14 +1063,24 @@ impl Session {
             }));
             return;
         }
-        let desk = shows.desk.get_or_insert_with(|| {
+        let work = Work::on(&query);
+        if work == Work::Mounting && shows.scene.assemblies.is_empty() {
+            let _ = reply.send(Err(QueryError::OnePart));
+            return;
+        }
+        let desk = match work {
+            Work::Measure => &mut shows.measuring,
+            Work::Mounting => &mut shows.mounting,
+        };
+        let desk = desk.get_or_insert_with(|| {
             Desk::open(
                 self.spawner.clone(),
                 Setup {
+                    work,
                     exe: self.cfg.datum_exe.clone(),
                     generation: shows.generation,
                     dir: shows.dir.clone(),
-                    timeout: self.cfg.build_timeout,
+                    timeout: work.limit(self.cfg.build_timeout),
                 },
             )
         });
@@ -866,6 +1105,26 @@ impl Session {
         let (cancel, cancelled) = oneshot::channel();
         let task = tokio::spawn(render::run(self.spawner.clone(), job, cancelled, reply));
         self.drawing.push(Running { cancel, task });
+    }
+
+    fn set_layout(
+        &mut self,
+        of: Option<u64>,
+        request: LayoutRequest,
+    ) -> Result<LayoutResult, SessionError> {
+        let shown = self.shows.as_ref().map(|s| &*s.scene);
+        if of.is_some() && of != shown.map(|s| s.generation) {
+            return Err(SessionError::Rebuilt);
+        }
+        self.layouts += 1;
+        self.layout = Some(Wanted {
+            number: self.layouts,
+            ids: shown.map_or_else(Default::default, |s| layout::ids(&request, s)),
+            request,
+            camera_due: true,
+        });
+        let (layout, unknown) = self.send_layout();
+        Ok(LayoutResult { layout, unknown })
     }
 
     /// The remembered layout for the scene on screen, sent to the tabs. Its camera goes out
@@ -985,6 +1244,38 @@ impl Session {
     // Parameters
     // -----------------------------------------------------------------------
 
+    fn set_params(
+        &mut self,
+        pins: Pins,
+        live: bool,
+        edited: Option<&BTreeMap<String, u64>>,
+    ) -> Result<u64, SessionError> {
+        let panel = self.panel.as_mut().filter(|p| !p.is_empty());
+        let panel = panel.ok_or_else(|| SessionError::Refused(NO_PANEL.into()))?;
+        panel.set(pins, edited).map_err(SessionError::Refused)?;
+        let built = *panel.pins() == self.built_with;
+        let done = matches!(self.status.state, BuildState::Done { .. });
+        if built && (self.running.is_some() || done) {
+            // They let go of a slider that stands where it stood: the build for it is there, or on
+            // its way.
+            self.again = false;
+            return Ok(self.status.generation);
+        }
+        if live && self.running.is_some() {
+            self.again = true;
+            return Ok(self.status.generation + 1);
+        }
+        self.build(Trigger::Params)
+    }
+
+    /// The agent has got a message, or not after all.
+    fn received(&mut self, record: &MessageRecord, arrived: bool) {
+        let of_this = record.id > self.panel_after;
+        if let Some(panel) = self.panel.as_mut().filter(|_| of_this) {
+            panel.received(&record.message.parameters, arrived);
+        }
+    }
+
     fn save(&mut self, reply: Reply<Result<PathBuf, SessionError>>) {
         let refuse = |why: String| Err(SessionError::Refused(why));
         let (Some(panel), Some(design)) = (&self.panel, &self.design) else {
@@ -1018,10 +1309,10 @@ impl Session {
     // -----------------------------------------------------------------------
 
     /// A new tab gets the whole current state, in the order the outbox sends it.
-    fn attach(&mut self) -> Tab {
+    fn attach(&mut self, holds: Vec<ChunkId>) -> Tab {
         self.next_tab += 1;
         let id = self.next_tab;
-        let outbox = Arc::new(Outbox::default());
+        let outbox = Arc::new(Outbox::new(holds));
         let layout = match (&self.layout, &self.shows) {
             (Some(wanted), Some(shows)) => Some(layout::resolve(wanted, &shows.scene).0),
             _ => None,
@@ -1029,21 +1320,28 @@ impl Session {
         outbox.put(|w| {
             w.hello = Some(self.hello());
             w.build = Some(self.status.clone());
-            w.scene = self.shows.as_ref().map(|s| s.frame.clone());
+            self.put_model(w);
             w.layout = layout;
             w.events.push_back(ServerMsg::Messages {
                 all: self.messages.all(),
             });
-            w.params = Some(self.panel.as_ref().map(|p| p.wire()));
+            w.params = Some(self.panel.as_ref().and_then(|p| p.wire(0)));
             w.link = Some(self.link);
         });
         self.tabs.insert(id, outbox.clone());
+        self.heard.insert(id, 0);
         tracing::info!(tab = id, tabs = self.tabs.len(), "connected");
         Tab {
             outbox,
             id,
             cmds: self.cmds.clone(),
         }
+    }
+
+    /// The scene on screen, and what is finished of the build that runs.
+    fn put_model(&self, w: &mut Waiting) {
+        w.scene = self.shows.as_ref().map(|s| s.parcel.clone());
+        w.early = self.early.iter().cloned().collect();
     }
 
     fn hello(&self) -> ServerMsg {
@@ -1065,8 +1363,10 @@ impl Session {
     }
 
     fn send_params(&self) {
-        for tab in self.tabs.values() {
-            tab.put(|w| w.params = Some(self.panel.as_ref().map(|p| p.wire())));
+        for (id, tab) in &self.tabs {
+            let heard = self.heard.get(id).copied().unwrap_or_default();
+            let params = self.panel.as_ref().and_then(|p| p.wire(heard));
+            tab.put(|w| w.params = Some(params));
         }
     }
 
@@ -1103,7 +1403,16 @@ impl Session {
     }
 }
 
-const NO_PANEL: &str = "the design was opened without a parameter panel";
+const NO_PANEL: &str = "the design has no parameters to try";
+
+/// A task that does not outlive whoever waits for it.
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// The server's greeting; also what a tab of another protocol version gets, and only that.
 pub(super) fn hello(title: String, session: u64) -> ServerMsg {

@@ -4,9 +4,11 @@
 
 mod builds;
 mod messages;
+mod mounting;
 mod params;
 mod queries;
 mod render;
+mod scenes;
 mod tabs;
 
 use std::collections::BTreeMap;
@@ -223,6 +225,7 @@ fn message(id: &str, generation: u64) -> ViewerMessage {
             view: None,
         }],
         measurements: vec![],
+        parameters: vec![],
         view: ViewState::default(),
     }
 }

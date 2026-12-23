@@ -42,6 +42,11 @@
 // known to 1e-9 mm; the fixed rule was up to 0.09 mm off on a body there (a coil spring), 0.34 mm on
 // a face. That rule is off on FLAT faces, too, where the OUTLINE has many spans: by 0.5 % of the area
 // on the ground end of that spring, by 12 % where an outline of one spline has 16 waves.
+//
+// A boolean takes most faces of its operands over as they are, and only wants to know whether the
+// volume of its result is one they allow. `volume_from` answers that from the shares of the single
+// faces (`FaceShare`): each is taken about a point of the face itself, so it can be moved to any
+// other point, and serves in every shape the face is part of.
 
 #include "src/measure.h"
 
@@ -139,6 +144,8 @@ template <int T>
 struct Terms {
   std::array<double, T> value{}, error{}, size{};
   gp_XYZ normal{0.0, 0.0, 0.0};
+  // Of the normal's integral, and the area it was taken over.
+  double normal_error = 0.0, area = 0.0;
   void add(const Terms& part, double sign = 1.0) {
     for (int k = 0; k < T; ++k) {
       value[k] += sign * part.value[k];
@@ -146,6 +153,8 @@ struct Terms {
       size[k] += part.size[k];
     }
     normal += sign * part.normal;
+    normal_error += part.normal_error;
+    area += part.area;
   }
   Terms times(double by) const {
     Terms out;
@@ -154,6 +163,8 @@ struct Terms {
       out.error[k] *= std::fabs(by);
       out.size[k] *= std::fabs(by);
     }
+    out.normal_error *= std::fabs(by);
+    out.area *= std::fabs(by);
     return out;
   }
   // What a piece of surface at `arm` from the point adds. `by` is its area or the flux of the arm
@@ -226,6 +237,9 @@ class FaceIntegral {
       v_inside_ = true;
     }
   }
+
+  // Whether the pieces were halved as often as the rules asked for.
+  bool settled() const { return points_ > POINTS / 2; }
 
   Sum over(const TopoDS_Face& face) {
     const TopoDS_Face forward = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
@@ -343,6 +357,7 @@ class FaceIntegral {
         gauss.add(y.times(rule.gauss[i]));
       }
     }
+    kronrod.normal_error += (kronrod.normal - gauss.normal).Modulus();
     bool agree = !about_.volume ||
                  about_.open(kronrod.normal - gauss.normal) <= AGREE_NORMAL * kronrod.size[0];
     for (int k = 0; k < T; ++k) {
@@ -376,9 +391,11 @@ class FaceIntegral {
     surface_.D1(v_inside_ ? outer : inner, v_inside_ ? inner : outer, p, du, dv);
     const gp_Vec normal = du.Crossed(dv), arm(about_.point, p);
     const double area = normal.Magnitude();
-    return about_.volume ? Sum::at(about_, arm.XYZ(), arm.Dot(normal), arm.Magnitude() * area,
-                                   normal.XYZ())
-                         : Sum::at(about_, arm.XYZ(), area, area, gp_XYZ());
+    Sum out = about_.volume ? Sum::at(about_, arm.XYZ(), arm.Dot(normal), arm.Magnitude() * area,
+                                      normal.XYZ())
+                            : Sum::at(about_, arm.XYZ(), area, area, gp_XYZ());
+    out.area = area;
+    return out;
   }
 
   // The integrand along the inner parameter, from its first knot to `end`, at the outer `t`.
@@ -637,6 +654,62 @@ Terms<T> over_triangles(const TopoDS_Face& face, const About& about) {
   return out;
 }
 
+std::vector<TopoDS_Face> faces_of(TopExp_Explorer ex) {
+  std::vector<TopoDS_Face> faces;
+  for (; ex.More(); ex.Next()) {
+    faces.push_back(TopoDS::Face(ex.Current()));
+  }
+  return faces;
+}
+
+// The vertices of `faces`, each as often as a face has it.
+std::vector<gp_Pnt> corners_of(const std::vector<TopoDS_Face>& faces) {
+  std::vector<gp_Pnt> corners;
+  for (const TopoDS_Face& face : faces) {
+    for (TopExp_Explorer v(face, TopAbs_VERTEX); v.More(); v.Next()) {
+      corners.push_back(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
+    }
+  }
+  return corners;
+}
+
+// Points round the boundary of `face`: its vertices do not tell the size of a disc.
+std::vector<gp_Pnt> outline(const TopoDS_Face& face) {
+  std::vector<gp_Pnt> points = corners_of({face});
+  for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+    const TopoDS_Edge& edge = TopoDS::Edge(e.Current());
+    if (!BRep_Tool::Degenerated(edge)) {
+      const BRepAdaptor_Curve line(edge);
+      const double first = line.FirstParameter(), last = line.LastParameter();
+      for (const double part : {0.25, 0.5, 0.75}) {
+        points.push_back(line.Value(first + part * (last - first)));
+      }
+    }
+  }
+  return points;
+}
+
+// The middle of `corners` and how far they reach from there.
+About middle_of(bool volume, const std::vector<gp_Pnt>& corners) {
+  gp_XYZ middle(0.0, 0.0, 0.0);
+  for (const gp_Pnt& corner : corners) {
+    middle += corner.XYZ();
+  }
+  About about{volume,
+              gp_Pnt(corners.empty() ? middle : middle / static_cast<double>(corners.size()))};
+  for (const gp_Pnt& corner : corners) {
+    about.reach = std::max(about.reach, about.point.Distance(corner));
+  }
+  return about;
+}
+
+// Whether a face bounds a volume. It has material on both sides or on none otherwise.
+bool bounds(const TopoDS_Face& face) {
+  return face.Orientation() == TopAbs_FORWARD || face.Orientation() == TopAbs_REVERSED;
+}
+
+double side(const TopoDS_Face& face) { return face.Orientation() == TopAbs_REVERSED ? -1.0 : 1.0; }
+
 // The integral over some faces, and the point its moments are taken about.
 template <int T>
 struct Part {
@@ -644,42 +717,36 @@ struct Part {
   Terms<T> sum;
 };
 
-// The faces `ex` finds, together: their area or their volume, about the middle of their vertices.
-// What is open counts by its distance from there.
+// `faces` together: their area or their volume, about the middle of their vertices. What is open
+// counts by its distance from there.
 template <int T>
-Part<T> together(TopExp_Explorer ex, bool volume) {
-  std::vector<TopoDS_Face> faces;
-  std::vector<gp_Pnt> corners;
-  gp_XYZ middle(0.0, 0.0, 0.0);
-  for (; ex.More(); ex.Next()) {
-    faces.push_back(TopoDS::Face(ex.Current()));
-    for (TopExp_Explorer v(ex.Current(), TopAbs_VERTEX); (volume || T > MASS) && v.More();
-         v.Next()) {
-      corners.push_back(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
-      middle += corners.back().XYZ();
-    }
-  }
-  Part<T> out{
-      {volume, gp_Pnt(corners.empty() ? middle : middle / static_cast<double>(corners.size()))}};
-  About& about = out.about;
-  for (const gp_Pnt& corner : corners) {
-    about.reach = std::max(about.reach, about.point.Distance(corner));
-  }
+Part<T> together(const std::vector<TopoDS_Face>& faces, bool volume) {
+  const bool about_middle = volume || T > MASS;
+  Part<T> out{middle_of(volume, about_middle ? corners_of(faces) : std::vector<gp_Pnt>()), {}};
+  const About& about = out.about;
   for (const TopoDS_Face& face : faces) {
-    const TopAbs_Orientation side = face.Orientation();
-    if (volume && side != TopAbs_FORWARD && side != TopAbs_REVERSED) {
-      continue;  // has material on both sides or on none
+    if (volume && !bounds(face)) {
+      continue;
     }
     TopLoc_Location place;
     out.sum.add(BRep_Tool::Surface(face, place).IsNull()
                     ? over_triangles<T>(face, about)
                     : FaceIntegral<T>(face, about).over(face),
-                volume && side == TopAbs_REVERSED ? -1.0 : 1.0);
+                volume ? side(face) : 1.0);
   }
   for (int k = 0; k < T; ++k) {
     out.sum.error[k] += about.open(out.sum.normal, order_of(k));
   }
   return out;
+}
+
+// `take` for the faces of each solid of `s`, and then for those outside a solid.
+template <class Take>
+void each_group(const TopoDS_Shape& s, const Take& take) {
+  for (TopExp_Explorer solid(s, TopAbs_SOLID); solid.More(); solid.Next()) {
+    take(faces_of(TopExp_Explorer(solid.Current(), TopAbs_FACE)));
+  }
+  take(faces_of(TopExp_Explorer(s, TopAbs_FACE, TopAbs_SOLID)));
 }
 
 // Every solid of `s` about its own middle, and the faces outside them together. None where a face
@@ -688,10 +755,9 @@ template <int T>
 std::vector<Part<T>> parts(const TopoDS_Shape& s, bool volume) {
   std::vector<Part<T>> out;
   try {
-    for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
-      out.push_back(together<T>(TopExp_Explorer(ex.Current(), TopAbs_FACE), volume));
-    }
-    out.push_back(together<T>(TopExp_Explorer(s, TopAbs_FACE, TopAbs_SOLID), volume));
+    each_group(s, [&](const std::vector<TopoDS_Face>& faces) {
+      out.push_back(together<T>(faces, volume));
+    });
   } catch (...) {
     return {};
   }
@@ -782,7 +848,63 @@ MassProperties properties(const TopoDS_Shape& s, bool volume) {
   return out;
 }
 
+// What two integrals over the same faces may be apart by beyond the difference of their rules: what
+// the rules need not agree on, and rounding, in parts of the size of what was added up.
+constexpr double LEFT_OUT = 2e-10;
+
 }  // namespace
+
+FaceShare face_share(const TopoDS_Face& face) {
+  const About about = middle_of(true, outline(face));
+  TopLoc_Location place;
+  Terms<MASS> sum;
+  if (BRep_Tool::Surface(face, place).IsNull()) {
+    sum = over_triangles<MASS>(face, about);
+  } else {
+    FaceIntegral<MASS> integral(face, about);
+    sum = integral.over(TopoDS::Face(face.Oriented(TopAbs_FORWARD)));
+    if (!integral.settled()) {
+      sum.error[0] = UNKNOWN;
+    }
+  }
+  return {about.point.XYZ(), about.reach, sum.value[0],     sum.error[0],
+          sum.size[0],       sum.normal,  sum.normal_error, sum.area};
+}
+
+FaceShare moved_share(FaceShare share, const gp_Trsf& by) {
+  by.Transforms(share.at);
+  share.normal.Multiply(by.HVectorialPart());
+  return share;
+}
+
+Integral volume_from(const TopoDS_Shape& s, const FaceShareOf& share_of) {
+  Integral out;
+  each_group(s, [&](const std::vector<TopoDS_Face>& faces) {
+    std::vector<std::pair<const FaceShare*, double>> parts;
+    gp_XYZ middle(0.0, 0.0, 0.0);
+    for (const TopoDS_Face& face : faces) {
+      if (bounds(face)) {
+        parts.emplace_back(&share_of(face), side(face));
+        middle += parts.back().first->at;
+      }
+    }
+    middle /= std::max<double>(1.0, static_cast<double>(parts.size()));
+    gp_XYZ normal(0.0, 0.0, 0.0);
+    double reach = 0.0;
+    for (const auto& [share, sign] : parts) {
+      const gp_XYZ arm = share->at - middle;
+      const double far = arm.Modulus();
+      out.value += sign * (share->value + arm.Dot(share->normal) / 3.0);
+      out.error += share->error + far * share->normal_error / 3.0 +
+                   LEFT_OUT * (share->size + far * share->area / 3.0);
+      normal += sign * share->normal;
+      reach = std::max(reach, far + share->reach);
+    }
+    // `volume_integral` takes what is open from another middle, at most twice as far away.
+    out.error += 2.0 * normal.Modulus() * reach / 3.0;
+  });
+  return out;
+}
 
 Integral volume_integral(const TopoDS_Shape& s) { return measure(s, true); }
 

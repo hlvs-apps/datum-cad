@@ -59,6 +59,7 @@ args of `plunger`: Ok(
                 declared_at: Some(
                     38..50,
                 ),
+                set_at: None,
             },
         ],
         structs: [],

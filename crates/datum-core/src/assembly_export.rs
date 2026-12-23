@@ -713,38 +713,7 @@ pub fn fastener_pose(
         let Some(b_handle) = clamped else {
             return Err("the clamped part did not build".into());
         };
-        let local = place(backend, b_handle, &w.inverse()).map_err(|e| e.message)?;
-        let bounds = backend.measure_bbox(local).map_err(|e| e.message)?;
-        let seat = if let Some(washer) = conn.washer() {
-            let ring = design
-                .standard_parts
-                .get(washer)
-                .ok_or("its washer is missing")?;
-            bearing_height(backend, local, &bounds, &ring.envelope)
-                .map_err(|e| e.message)?
-                .ok_or("no clamped material under the washer's bearing annulus")?
-        } else if let (Some(&outer_diameter), Some(&bore)) = (
-            part.dimensions.get("head_diameter"),
-            part.dimensions.get("nominal"),
-        ) {
-            let head = Envelope::AnnularRing {
-                outer_diameter,
-                bore,
-                width: outer_diameter,
-            };
-            // A head with nothing under it, over a hole wider than itself, stays on top. So does
-            // one on a part with a mesh (an STL) in it: that is no solid the kernel could cut.
-            let seat = match bearing_height(backend, local, &bounds, &head) {
-                Err(_) if has_mesh(backend, local) => None,
-                seat => seat.map_err(|e| e.message)?,
-            };
-            seat.unwrap_or(bounds.max[2])
-        } else {
-            bounds.max[2]
-        };
-        if !seat.is_finite() {
-            return Err("the clamped part's extent is not finite".into());
-        }
+        let seat = bearing_face(design, conn, &w, b_handle, backend)?;
         let d = w.z_axis();
         let off = seat - shank_offset;
         Transform {
@@ -775,6 +744,57 @@ pub fn fastener_pose(
     Ok(pose)
 }
 
+/// How far out along the `+Z` of its mate frame `w` a LOCATED bolt's head — or the washer
+/// under it — bears on the clamped part, whose placed solid is `clamped` (mm): the outermost
+/// material under its bearing annulus, so a head in a counterbore sits in it. A head with no
+/// material under it (a hole wider than the head) keeps the part's outermost face, and so does
+/// one on a part with a mesh (an STL) in it.
+pub(crate) fn bearing_face(
+    design: &Design,
+    conn: &crate::ir::Connector,
+    w: &Transform,
+    clamped: Handle,
+    backend: &mut impl GeometryBackend,
+) -> Result<f64, String> {
+    let local = place(backend, clamped, &w.inverse()).map_err(|e| e.message)?;
+    let bounds = backend.measure_bbox(local).map_err(|e| e.message)?;
+    let seat = if let Some(washer) = conn.washer() {
+        let ring = design
+            .standard_parts
+            .get(washer)
+            .ok_or("its washer is missing")?;
+        annulus_seat(backend, local, &bounds, &ring.envelope)
+            .map_err(|e| e.message)?
+            .ok_or("no clamped material under the washer's bearing annulus")?
+    } else {
+        let top = bounds.max[2];
+        let ring = conn
+            .fastener()
+            .and_then(|i| design.standard_parts.get(i))
+            .and_then(|p| {
+                let dimension = |k: &str| p.dimensions.get(k).copied();
+                let outer_diameter = dimension("head_diameter")?;
+                Some(Envelope::AnnularRing {
+                    outer_diameter,
+                    bore: dimension("nominal")?,
+                    width: outer_diameter,
+                })
+            });
+        let under_head = match ring.map(|r| annulus_seat(backend, local, &bounds, &r)) {
+            // (A mesh is no solid the kernel could cut.)
+            Some(Err(_)) if has_mesh(backend, local) => None,
+            seat => seat.transpose().map_err(|e| e.message)?.flatten(),
+        };
+        // (The two measures of a plain outer face agree to the kernel's tolerance.)
+        under_head.filter(|&z| z < top - 1e-6).unwrap_or(top)
+    };
+    if seat.is_finite() {
+        Ok(seat)
+    } else {
+        Err("the clamped part's extent is not finite".into())
+    }
+}
+
 /// Whether faces of `h` belong to no solid, as those of an STL. (`false` where that is not known.)
 fn has_mesh(backend: &mut impl GeometryBackend, h: Handle) -> bool {
     let mut count = || -> GeometryResult<bool> {
@@ -788,9 +808,9 @@ fn has_mesh(backend: &mut impl GeometryBackend, h: Handle) -> bool {
     count().unwrap_or(false)
 }
 
-/// Height of the clamped material under the bearing annulus of a washer or a screw head, in the
-/// mate frame; `None` where there is none.
-fn bearing_height(
+/// Height of the clamped material under a bearing annulus (a washer's, a screw head's) in the
+/// mate frame; `None`: there is none. What the kernel cannot measure is an error, never `None`.
+fn annulus_seat(
     backend: &mut impl GeometryBackend,
     clamped: Handle,
     bounds: &BBox,
@@ -817,7 +837,12 @@ fn bearing_height(
     let column = backend.translate(column, 0., 0., bottom)?;
     let support = backend.intersect(clamped, column)?;
     let volume = backend.volume(support)?;
-    if !volume.is_finite() || volume <= 0. {
+    if !volume.is_finite() {
+        return Err(GeometryError::new(
+            "the clamped material under a bearing annulus has no finite volume",
+        ));
+    }
+    if volume <= 0. {
         return Ok(None);
     }
     Ok(Some(backend.measure_bbox_tight(support)?.max[2]))

@@ -1,0 +1,18 @@
+// The square nut lies flat under the panel, and the only way into its room is an upright slot: it
+// goes in on edge, is laid flat in there, and then the socket is turned into it.
+struct Panel { d: Length, t: Length }
+
+fn main() {
+    process fdm;
+    let z: Axis = datum_z();
+    let hole = move(cylinder(10.6mm, 10mm, z), 0mm, 0mm, 25mm);
+    let room = move(box(24mm, 24mm, 24mm), -12mm, -12mm, 3mm);
+    let slot = move(box(30mm, 6mm, 24mm), 0mm, -3mm, 3mm);
+    let block = cut(move(box(40mm, 40mm, 30mm), -20mm, -20mm, 0mm), fuse(hole, room, slot));
+    let socket = fuse(cylinder(18mm, 3mm, z), move(cylinder(10mm, 12mm, z), 0mm, 0mm, -12mm));
+    let nut = cut(move(box(16mm, 16mm, 5mm), -8mm, -8mm, 0mm), move(cylinder(10mm, 7mm, z), 0mm, 0mm, -1mm));
+    let seat = move(cylinder(2mm, 1mm, z), 0mm, 0mm, 30mm);
+    panel_mount(provide(block.hole, Panel { d: 10.6mm, t: 3mm }, seat),
+                provide(socket.flange, Panel { d: 10.6mm, t: 3mm }, socket), nut);
+    emit assembly(block, socket);
+}

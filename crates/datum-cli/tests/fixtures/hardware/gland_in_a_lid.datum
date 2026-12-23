@@ -1,0 +1,36 @@
+// A gland sits in the lid of a closed tub, its nut inside. Turned out of the nut first, it would
+// leave the nut in the tub, and the nut the lid on it: lid, gland and nut go in together.
+struct Hole { d: Length }
+struct Panel { d: Length, t: Length }
+
+fn main() {
+    process fdm;
+    emit closed_tub();
+}
+
+fn at_corners(d: Length, h: Length, z0: Length) -> Solid {
+    let hole = cylinder(d, h, datum_z());
+    return fuse(move(hole, -26mm, -16mm, z0), move(hole, 26mm, -16mm, z0),
+                move(hole, -26mm, 16mm, z0), move(hole, 26mm, 16mm, z0));
+}
+
+fn at(x: Length, y: Length) -> Solid {
+    return move(cylinder(2mm, 1mm, datum_z()), x, y, 30mm);
+}
+
+pub fn closed_tub() -> Part {
+    let z: Axis = datum_z();
+    let tub = cut(move(box(60mm, 40mm, 30mm), -30mm, -20mm, 0mm),
+        fuse(move(box(44mm, 34mm, 30mm), -22mm, -17mm, 3mm), at_corners(2.5mm, 12mm, 20mm)));
+    let lid = cut(move(box(60mm, 40mm, 3mm), -30mm, -20mm, 30mm),
+        fuse(move(cylinder(12.4mm, 20mm, z), 0mm, 0mm, 20mm), at_corners(3.4mm, 20mm, 20mm)));
+    let gland = fuse(cylinder(18mm, 4mm, z), move(cylinder(12mm, 12mm, z), 0mm, 0mm, -12mm));
+    let nut = cut(extrude(regular_profile(6, 17mm), 4mm, z), move(cylinder(12.4mm, 7mm, z), 0mm, 0mm, -1mm));
+    panel_mount(provide(lid.hole, Panel { d: 12.4mm, t: 3mm }, move(cylinder(2mm, 1mm, z), 0mm, 0mm, 33mm)),
+                provide(gland.flange, Panel { d: 12.4mm, t: 3mm }, gland), nut);
+    bolt(provide(tub.a, Hole { d: 3mm }, at(-26mm, -16mm)), provide(lid.a, Hole { d: 3mm }, at(-26mm, -16mm)), cap_screw(M3, 10));
+    bolt(provide(tub.b, Hole { d: 3mm }, at(26mm, -16mm)), provide(lid.b, Hole { d: 3mm }, at(26mm, -16mm)), cap_screw(M3, 10));
+    bolt(provide(tub.c, Hole { d: 3mm }, at(-26mm, 16mm)), provide(lid.c, Hole { d: 3mm }, at(-26mm, 16mm)), cap_screw(M3, 10));
+    bolt(provide(tub.d, Hole { d: 3mm }, at(26mm, 16mm)), provide(lid.d, Hole { d: 3mm }, at(26mm, 16mm)), cap_screw(M3, 10));
+    return assembly(tub, lid, gland);
+}

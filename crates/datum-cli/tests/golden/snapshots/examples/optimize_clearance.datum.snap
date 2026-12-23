@@ -64,6 +64,9 @@ args of `spaced_gears`: Ok(
                 declared_at: Some(
                     2651..2678,
                 ),
+                set_at: Some(
+                    2673..2678,
+                ),
             },
             ArgRow {
                 name: "module",
@@ -80,6 +83,9 @@ args of `spaced_gears`: Ok(
                 group: None,
                 declared_at: Some(
                     2680..2702,
+                ),
+                set_at: Some(
+                    2697..2702,
                 ),
             },
             ArgRow {
@@ -98,6 +104,9 @@ args of `spaced_gears`: Ok(
                 declared_at: Some(
                     2704..2718,
                 ),
+                set_at: Some(
+                    2716..2718,
+                ),
             },
             ArgRow {
                 name: "z2",
@@ -115,6 +124,9 @@ args of `spaced_gears`: Ok(
                 declared_at: Some(
                     2720..2734,
                 ),
+                set_at: Some(
+                    2732..2734,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -131,6 +143,9 @@ args of `spaced_gears`: Ok(
                 group: None,
                 declared_at: Some(
                     2736..2753,
+                ),
+                set_at: Some(
+                    2748..2753,
                 ),
             },
         ],

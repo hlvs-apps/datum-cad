@@ -1,10 +1,11 @@
 //! What floats over the 3D view: the tools, the section card, notes.
 
-use datum_view_proto::{Camera, ColorBy, NamedView};
+use datum_view_proto::{Camera, ColorBy, NamedView, Scene};
 use egui::{Align2, Rect, RichText, Ui};
 
 use super::icons::{self, Icon};
 use super::measure::Act;
+use super::mounting::{self, Stage, Tool};
 use super::params::{number_field, typed};
 use super::section::{Along, Ask, Section};
 use super::theme::tokens;
@@ -40,6 +41,22 @@ pub const SCROLLING: [(Scrolling, &str, &str); 3] = [
         "Two fingers move the model, a pinch zooms",
     ),
     (Scrolling::Mouse, "Mouse", "The wheel zooms"),
+];
+
+/// The two tools that move the parts: beside each other, or in one menu where there is no room.
+const APART: [(Tool, Icon, &str, &str); 2] = [
+    (
+        Tool::Explode,
+        Icon::Explode,
+        "Explode",
+        "Pull the parts apart (E)",
+    ),
+    (
+        Tool::Mounting,
+        Icon::Brick,
+        "Mounting",
+        "How it is put together, step by step (B)",
+    ),
 ];
 
 /// A card over the view, hanging at `at` by its `pivot`.
@@ -135,17 +152,17 @@ pub fn covered(ui: &Ui, view: f32, section: &Section) -> f32 {
 }
 
 /// Whether the tools were under the corner of the view in the last frame that the view cube is in.
-pub fn under_the_cube(ui: &Ui, view: Rect, section: &Section) -> bool {
+pub fn under_the_cube(ui: &Ui, view: Rect, section: &Section, explode: bool) -> bool {
     let reach = |id| place(ui, id).is_some_and(|r| r.right() > view.right() - CUBE);
-    reach("toolbar") || section.on && reach("section")
+    reach("toolbar") || section.on && reach("section") || explode && reach(mounting::cards::EXPLODE)
 }
 
-/// Whether the card of the measuring tool, as it was in the last frame, reaches up to the view cube
-/// that is so far down.
-pub fn on_the_cube(ui: &Ui, view: Rect, down: f32) -> bool {
+/// Whether the card called `id`, as it was in the last frame, reaches up to the view cube that is
+/// so far down.
+pub fn on_the_cube(ui: &Ui, view: Rect, down: f32, id: &str) -> bool {
     let at = view.right_top() + egui::vec2(-CUBE, down);
     let cube = Rect::from_min_size(at, egui::Vec2::splat(CUBE));
-    place(ui, "measure").is_some_and(|card| card.intersects(cube))
+    place(ui, id).is_some_and(|card| card.intersects(cube))
 }
 
 /// The items of a menu. In a low window they do not all fit, and egui would let the last ones
@@ -164,6 +181,8 @@ pub struct Tools<'a> {
     /// The grid stays while nothing is measured.
     pub grid: bool,
     pub section: &'a mut Section,
+    pub scene: &'a Scene,
+    pub stage: &'a Stage,
     pub color_by: ColorBy,
     pub camera: Option<Camera>,
     pub scrolling: Scrolling,
@@ -182,7 +201,8 @@ pub struct OnModel {
 /// Where the tools hang. The view cube has the right corner; where the middle is too near to it, go
 /// left. Without bars the state of the build is in the left one.
 fn hook(ui: &Ui, view: Rect, alone: bool) -> (Align2, egui::Pos2) {
-    if view.width() > 760.0 {
+    let own = place(ui, "toolbar").map_or(0.0, |r| r.width());
+    if view.width() > (own + 2.0 * CUBE + 8.0).max(760.0) {
         (Align2::CENTER_TOP, view.center_top() + egui::vec2(0.0, 8.0))
     } else {
         // In a slim one the dot is under the tools.
@@ -215,14 +235,59 @@ fn window_tools(ui: &mut Ui, on_model: &OnModel, out: &mut Vec<Action>) {
     model_only_button(ui, true, out);
 }
 
-pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
-    let wide = view.width() > 640.0 && tools.alone.is_none();
+/// How wide the tools are, as icons and with their words.
+fn widths(ui: &Ui, tight: bool, alone: Option<&OnModel>) -> [f32; 2] {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let long = |text: &str| {
+        let text = text.to_owned();
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, font.clone(), tokens(ui).text);
+        galley.size().x
+    };
+    let (square, pad) = (ui.spacing().interact_size.y, ui.spacing().button_padding.x);
+    let menus: &[&str] = if tight {
+        &["View ▾"]
+    } else {
+        &["View ▾", "Colours ▾"]
+    };
+    let window = alone.map_or(0, |a| {
+        1 + usize::from(a.unread.is_some()) + usize::from(!slim(ui))
+    });
+    let squares = TOOLS.len() + window;
+    let lines = 1 + usize::from(alone.is_some());
+    let menus_wide: f32 = menus.iter().map(|m| long(m) + 2.0 * pad).sum();
+    let gaps = squares + menus.len() + lines - 1;
+    let icons =
+        14.0 + squares as f32 * square + menus_wide + lines as f32 * 6.0 + gaps as f32 * GAP;
+    let words: f32 = TOOLS.iter().map(|name| long(name) + 8.0).sum();
+    [icons, icons + words]
+}
+
+/// Between two tools.
+const GAP: f32 = 4.0;
+
+const TOOLS: [&str; 5] = ["Measure", "Section", "Explode", "Mounting", "Fit"];
+
+/// Returns where a card hangs below the tools.
+pub fn toolbar(
+    ui: &Ui,
+    view: Rect,
+    tools: &mut Tools,
+    out: &mut Vec<Action>,
+) -> (Align2, egui::Pos2) {
     let tight = tight(ui, view.width());
+    let [icons_wide, words_wide] = widths(ui, tight, tools.alone.as_ref());
+    // Beside the cube, but on a phone without bars, where they never were.
+    let beside = if tools.alone.is_some() { 8.0 } else { CUBE };
+    let fits = |wide: f32| 8.0 + wide + beside <= view.width();
+    let wide = tools.alone.is_none() && fits(words_wide);
+    let few = !fits(icons_wide);
     let (pivot, at) = hook(ui, view, tools.alone.is_some());
     let opacity = match &tools.alone {
         Some(on_model) => {
             let tell = on_model.unread.is_some_and(|n| n > 0);
-            let busy = tools.measuring || tools.section.on;
+            let busy = tools.measuring || tools.section.on || tools.stage.tool.is_some();
             let used = !on_model.quiet || busy || tell || ui.ctx().any_popup_open();
             presence(ui, "toolbar", place(ui, "toolbar"), used)
         }
@@ -231,23 +296,58 @@ pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
     let name = ("toolbar", "View tools");
     let bar = faint_card(ui, view, opacity, name, pivot, at, |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let tool = |ui: &mut Ui, icon, label, tip, on| {
+            ui.spacing_mut().item_spacing.x = if few { 1.0 } else { GAP };
+            if few {
+                ui.spacing_mut().button_padding.x = 4.0;
+            }
+            let tool = |ui: &mut Ui, icon, label: &str, tip: &str, on| {
                 if wide {
                     icons::text_button(ui, icon, label, tip, on)
                 } else {
                     icons::button(ui, icon, label, tip, on)
                 }
             };
+            // Off, and why, or what it does.
+            let maybe = |ui: &mut Ui, off: Option<&str>, icon, label, tip, on| {
+                let tip = off.unwrap_or(tip);
+                ui.add_enabled_ui(off.is_none(), |ui| tool(ui, icon, label, tip, on))
+                    .inner
+            };
+            let off = tools.stage.blocks();
             let tip = "Measure from point to point, or between two things (M)";
-            if tool(ui, Icon::Ruler, "Measure", tip, tools.measuring).clicked() {
+            if maybe(ui, off, Icon::Ruler, "Measure", tip, tools.measuring).clicked() {
                 out.push(Action::Measure(!tools.measuring));
             }
             let tip = "Cut the model open (S)";
-            if tool(ui, Icon::Cut, "Section", tip, tools.section.on).clicked() {
+            if maybe(ui, off, Icon::Cut, "Section", tip, tools.section.on).clicked() {
                 out.push(Action::Section(!tools.section.on));
             }
-            ui.separator();
+            let off = mounting::single(tools.scene);
+            if few {
+                let (label, on) = ("Explode or mounting", tools.stage.tool.is_some());
+                let icon = match tools.stage.tool {
+                    Some(Tool::Mounting) => Icon::Brick,
+                    _ => Icon::Explode,
+                };
+                let r = maybe(ui, off, icon, label, label, on);
+                egui::Popup::menu(&r).show(|ui| {
+                    for (which, icon, label, tip) in APART {
+                        let (on, act) = tools.stage.press(which);
+                        if icons::text_button(ui, icon, label, tip, on).clicked() {
+                            out.push(act);
+                            ui.close();
+                        }
+                    }
+                });
+            } else {
+                for (which, icon, label, tip) in APART {
+                    let (on, act) = tools.stage.press(which);
+                    if maybe(ui, off, icon, label, tip, on).clicked() {
+                        out.push(act);
+                    }
+                }
+                ui.separator();
+            }
             if tool(ui, Icon::Fit, "Fit", "Show everything (F)", false).clicked() {
                 out.push(Action::Fit);
             }
@@ -267,20 +367,23 @@ pub fn toolbar(ui: &Ui, view: Rect, tools: &mut Tools, out: &mut Vec<Action>) {
                 ui.menu_button("Colours ▾", |ui| colors_menu(ui, tools.color_by, out));
             }
             if let Some(on_model) = &tools.alone {
-                ui.separator();
+                if !few {
+                    ui.separator();
+                }
                 window_tools(ui, on_model, out);
             }
         });
     });
+    let under = egui::pos2(at.x, bar.response.rect.max.y + 6.0);
     if tools.section.on {
-        let at = egui::pos2(at.x, bar.response.rect.max.y + 6.0);
-        card(ui, view, "section", "Section", pivot, at, |ui| {
+        card(ui, view, "section", "Section", pivot, under, |ui| {
             if tight {
                 ui.set_width((view.width() - 30.0).min(360.0));
             }
             section(ui, tools, view.width(), out);
         });
     }
+    (pivot, under)
 }
 
 fn view_menu(ui: &mut Ui, tools: &Tools, out: &mut Vec<Action>) {

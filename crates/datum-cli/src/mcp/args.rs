@@ -11,9 +11,9 @@ pub struct OpenArgs {
     /// The `.datum` file or module folder to show. Best an absolute path; a relative one
     /// counts from the folder this server was started in.
     pub design: String,
-    /// Leave out to show what `fn main` emits. A part function (`bracket` or
-    /// `alias::bracket`) shows that part alone and gives the user a panel to try its
-    /// parameters.
+    /// Leave out to show what `fn main` emits, with the parameters of the whole design in the
+    /// user's panel. A part function (`bracket` or `alias::bracket`) shows that part alone,
+    /// with its own parameters.
     #[serde(default)]
     pub function: Option<String>,
     /// How the user should see it first, as in the `layout` tool.
@@ -54,6 +54,30 @@ pub struct LayoutArgs {
     /// Cut the model open with this plane.
     #[serde(default)]
     pub section: Option<PlaneArg>,
+    /// Pull the parts of an assembly apart, from 0 (assembled) to 1 (all apart). Not together
+    /// with `step` or `section`.
+    #[serde(default)]
+    pub explode: Option<f64>,
+    /// With `explode`: what comes apart; `parts` when left out.
+    #[serde(default)]
+    pub explode_by: Option<ExplodeBy>,
+    /// Show this step of the mounting, counted from 1 as the viewer's Mounting card lists them:
+    /// what is in after it, without the parts that come later. Not together with `explode` or
+    /// `section`.
+    #[serde(default)]
+    pub step: Option<i64>,
+    /// With `step`: of which assembly, when the design emits several.
+    #[serde(default)]
+    pub step_of: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExplodeBy {
+    /// Every part and bolt at once.
+    Parts,
+    /// Up to 0.5 the groups the source makes, each in one piece; from there on they open.
+    Groups,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]

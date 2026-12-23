@@ -11,9 +11,9 @@ use serde_json::{json, Value};
 
 use super::names::{face_id, node_id};
 use super::text;
-use super::tools::{share, Picture, Reply};
+use super::tools::{share, tried_json, Picture, Reply, Tried};
 use crate::display::user_view::{
-    draw, moments, pick_color, Drawn, Entry, Moment, NoPicture, Owner, Seen, Why,
+    displaced, draw, moments, pick_color, Drawn, Entry, Moment, NoPicture, Owner, Seen, Why,
 };
 
 /// So many colours are explained, as for `render`.
@@ -47,13 +47,15 @@ pub fn which(record: &MessageRecord, first: Option<usize>) -> Result<Range<usize
 }
 
 /// The answer about message `record`, with the pictures `which`. `scenes`: the builds it is
-/// about, as far as they are still there. `now`: the build on screen.
+/// about, as far as they are still there. `now`: the build on screen. `tried`: the values the user
+/// tried in the builds that are drawn.
 pub fn reply(
     record: &MessageRecord,
     scenes: &BTreeMap<u64, Arc<Scene>>,
     others: bool,
     which: Range<usize>,
     now: Option<u64>,
+    tried: &Tried,
 ) -> Result<Reply, String> {
     let m = &record.message;
     let moments = moments(m);
@@ -65,7 +67,17 @@ pub fn reply(
         let why: Vec<NoPicture> = drawn.into_iter().filter_map(Result::err).collect();
         return Err(none_at_all(record, &why));
     }
-    let mut head = format!("Message {}: \"{}\".", record.id, m.text.trim());
+    let drawn_builds: BTreeSet<u64> = drawn.iter().flatten().map(|s| s.scene.generation).collect();
+    let mut head = String::new();
+    for build in &drawn_builds {
+        if let Some(said) = tried.get(build).and_then(|v| text::tried(*build, v)) {
+            head.push_str(&format!("{said}\n"));
+        }
+    }
+    head.push_str(&match m.text.trim() {
+        "" => format!("Message {}: values from the parameter panel.", record.id),
+        text => format!("Message {}: \"{text}\".", record.id),
+    });
     head.push_str(&match m.picks.len() {
         0 => format!(
             " Nothing was selected, so {} is the user's view when they sent it, with everything \
@@ -140,6 +152,7 @@ pub fn reply(
         "others": others,
         "pictures_in_all": count,
         "pictures": data,
+        "tried": tried_json(tried, drawn_builds),
     });
     let mut reply = Reply::ok(head, data);
     reply.pictures = pictures;
@@ -353,9 +366,23 @@ fn picture_text(
         Some(now) => format!("It shows build {build}, {then}; on screen is build {now} now."),
         None => format!("It shows build {build}, {then}; no scene is on screen now."),
     });
-    // That at Send is told with the message.
-    if let Some(view) = view.filter(|_| moment != Moment::Send) {
+    // That at Send is told with the message, but where things are drawn belongs to the picture.
+    if let Some(view) = view.filter(|v| moment != Moment::Send || v.apart.is_some()) {
         lines.push(format!("The user's view then: {}.", text::view(view)));
+    }
+    if displaced(view) {
+        lines.push(
+            "The parts are drawn where the user saw them. Positions in the message are those in \
+             the assembled design."
+                .to_string(),
+        );
+    }
+    if !seen.marked.is_empty() {
+        let names = seen.marked.iter().map(|n| name(scene, *n)).collect();
+        lines.push(format!(
+            "The step is about what has a thick black outline: {}.",
+            listed(names)
+        ));
     }
     let lengths = seen.measured.iter().map(|i| length(message, *i));
     let lengths: Vec<String> = lengths.collect();
@@ -369,9 +396,17 @@ fn picture_text(
         if seen.measured.contains(&j) {
             continue;
         }
-        let there = moments.iter().position(|(_, b, _)| *b == d.generation);
+        let shows_it = |(_, b, v): &(_, u64, _)| *b == d.generation && !displaced(*v);
+        let there = moments.iter().position(shows_it);
         let why = match there {
             _ if d.generation == build && d.line.is_empty() => "no line belongs to it".to_string(),
+            Some(k) if d.generation == build && displaced(view) => format!(
+                "it was taken between parts in their places, see picture {}",
+                k + 1
+            ),
+            None if d.generation == build => {
+                "it was taken between parts in their places, and here they are apart".to_string()
+            }
             _ if d.generation == build => "it is outside the view".to_string(),
             Some(k) => format!("taken on build {}, see picture {}", d.generation, k + 1),
             None => format!("taken on {}", called(d.generation)),
@@ -493,6 +528,7 @@ fn reason(scene: &Scene, why: &Why) -> String {
             pick_color(*other)
         ),
         Why::HiddenByUser => "the user had hidden it".to_string(),
+        Why::NotInYet => "it comes in a later step of the mounting".to_string(),
         Why::CutAway => "the cut takes it away".to_string(),
         Why::OutsideTheView => "it is outside the view".to_string(),
         Why::EdgeOn => "it is seen edge-on, or smaller than a pixel".to_string(),

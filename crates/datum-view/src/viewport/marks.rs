@@ -1,6 +1,7 @@
 //! Turns the app's [`super::Look`] into the colour and the flags of every face, edge and
 //! cap, as the renderer uploads them.
 
+use super::math::Aabb;
 use super::model::{Model, Shown};
 use super::palette::PLAIN;
 use super::section::Section;
@@ -14,6 +15,7 @@ pub mod flag {
     pub const HOVERED: u8 = 4;
     pub const MARKED: u8 = 8;
     pub const SMOOTH: u8 = 16;
+    pub const MOVING: u8 = 32;
 }
 
 /// Colour and marks of every face and edge.
@@ -45,6 +47,8 @@ pub struct Marks<'a> {
     pub hovered_faces: &'a [u32],
     pub hovered_edges: &'a [u32],
     pub marked_nodes: &'a [u32],
+    /// What a step of the mounting is about.
+    pub moving_nodes: &'a [u32],
 }
 
 /// Marks and colours from what the app asked for.
@@ -53,6 +57,7 @@ pub fn states(model: &Model, shown: &Shown, colors: &[[u8; 3]], marks: &Marks<'_
     let selected = below(marks.selected_nodes);
     let hovered = below(marks.hovered_nodes);
     let marked = below(marks.marked_nodes);
+    let moving = below(marks.moving_nodes);
     let faces = model
         .scene
         .faces
@@ -75,6 +80,9 @@ pub fn states(model: &Model, shown: &Shown, colors: &[[u8; 3]], marks: &Marks<'_
             }
             if on(&marked) {
                 bits |= flag::MARKED;
+            }
+            if on(&moving) {
+                bits |= flag::MOVING;
             }
             [r, g, b, bits]
         })
@@ -119,11 +127,23 @@ pub fn states(model: &Model, shown: &Shown, colors: &[[u8; 3]], marks: &Marks<'_
     }
 }
 
-/// The cap of every body of `section`.
+/// By node, for a node that is a body: whether its hatch turns the other way, [`flag::FLIP`].
+pub fn flips(model: &Model) -> Vec<bool> {
+    // Counted over all bodies, so the hatch does not turn while the plane moves.
+    let mut rank = 0u32;
+    let mut flip = |b: &Aabb| {
+        rank += u32::from(!b.is_empty());
+        rank.is_multiple_of(2)
+    };
+    model.body_box.iter().map(&mut flip).collect()
+}
+
+/// The cap of every body of `section`. `flips` as from [`flips`].
 pub fn cap_colors(
     model: &Model,
     section: &Section,
     colors: &[[u8; 3]],
+    flips: &[bool],
     marks: &Marks<'_>,
 ) -> Vec<CapColor> {
     let below = |nodes: &[u32]| model.at_or_below(|n| nodes.contains(&n));
@@ -132,22 +152,13 @@ pub fn cap_colors(
         (below(marks.hovered_nodes), flag::HOVERED),
         (below(marks.marked_nodes), flag::MARKED),
     ];
-    // Counted over all bodies, so the hatch does not turn while the plane moves.
-    let mut rank = 0u32;
-    let flip: Vec<bool> = model
-        .body_box
-        .iter()
-        .map(|b| {
-            rank += u32::from(!b.is_empty());
-            rank.is_multiple_of(2)
-        })
-        .collect();
     section
         .bodies
         .iter()
         .map(|b| {
             let n = b.node as usize;
-            let mut bits = if flip[n] { flag::FLIP } else { 0 };
+            let flip = flips.get(n) == Some(&true);
+            let mut bits = if flip { flag::FLIP } else { 0 };
             for (nodes, bit) in &marked {
                 if nodes[n] {
                     bits |= bit;

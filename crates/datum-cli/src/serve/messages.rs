@@ -55,7 +55,8 @@ impl Messages {
                 message.text.len()
             ));
         }
-        if message.text.trim().is_empty() {
+        // The values from the parameter panel say all there is to say.
+        if message.text.trim().is_empty() && message.parameters.is_empty() {
             return Err("the text is empty".into());
         }
         let id = self.all.len() as u64 + 1;
@@ -143,6 +144,11 @@ impl Messages {
         Ok(entry.record.clone())
     }
 
+    /// The id of the last one, 0 without any.
+    pub fn newest(&self) -> u64 {
+        self.all.len() as u64
+    }
+
     pub fn all(&self) -> Vec<MessageRecord> {
         self.all.iter().map(|e| e.record.clone()).collect()
     }
@@ -152,6 +158,13 @@ impl Messages {
         (self.all.iter())
             .filter(|e| e.record.state != MessageState::Answered)
             .any(|e| e.record.message.builds().any(|g| g == generation))
+    }
+
+    /// Whether the user looked at build `generation` when they sent one of those.
+    pub fn looked_at(&self, generation: u64) -> bool {
+        (self.all.iter())
+            .filter(|e| e.record.state != MessageState::Answered)
+            .any(|e| e.record.message.view.generation == generation)
     }
 
     /// The messages nobody has taken yet.

@@ -26,6 +26,8 @@ mod pick;
 #[path = "../../../datum-view/src/viewport/section.rs"]
 mod section;
 
+mod apart;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -155,6 +157,7 @@ fn message(picks: Vec<PickContext>, view: ViewState) -> ViewerMessage {
         text: "this".into(),
         picks,
         measurements: vec![],
+        parameters: vec![],
         view,
     }
 }
@@ -748,4 +751,23 @@ fn a_view_of_nothing_and_a_pick_of_nothing_are_survived() {
     let seen = pictures(&message(vec![pick], inside), &[&scene], true).remove(0);
     assert_eq!(seen.missing, [(0, Why::NotThere(1))]);
     assert_eq!(seen.clicked, None);
+}
+
+// Value: protects=a part is drawn as finely as its size asks for, and keeps its tolerance through an
+// edit that hardly changes the size; fails_when=a step is coarser than the size allows, finer than
+// an export or far finer than wanted; why_new=the tolerance used to follow every micrometre;
+// seam=display/build.rs deflection; no_claim=none
+#[test]
+fn the_tolerance_of_a_part_comes_in_steps() {
+    let of = super::build::deflection;
+    let mut steps = Vec::new();
+    for diagonal in (1..4000).map(|d| 0.05 * f64::from(d)) {
+        let (d, wanted) = (of(diagonal), (diagonal / 1000.0).clamp(0.01, 0.05));
+        assert!(d <= wanted && d >= 0.919 * wanted, "{diagonal}: {d}");
+        steps.push(d);
+    }
+    assert!(steps.is_sorted());
+    steps.dedup();
+    assert!(steps.len() < 25, "{steps:?}");
+    assert_eq!((of(0.0), of(1e6)), (0.01, 0.05));
 }

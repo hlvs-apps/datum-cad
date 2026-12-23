@@ -96,9 +96,18 @@ impl Area {
 
     /// The area moved by `d`.
     pub fn moved(&self, d: (f64, f64)) -> Area {
+        self.mapped(|p| (p.0 + d.0, p.1 + d.1))
+    }
+
+    /// The area `f` times as large, seen from the origin.
+    pub fn scaled(&self, f: f64) -> Area {
+        self.mapped(|p| (f * p.0, f * p.1))
+    }
+
+    pub(super) fn mapped(&self, to: impl Fn((f64, f64)) -> (f64, f64) + Copy) -> Area {
         Area {
-            outer: self.outer.moved(d),
-            holes: self.holes.iter().map(|h| h.moved(d)).collect(),
+            outer: self.outer.mapped(to),
+            holes: self.holes.iter().map(|h| h.mapped(to)).collect(),
         }
     }
 }
@@ -115,7 +124,11 @@ impl Loop {
 
     /// The loop moved by `d`.
     pub fn moved(&self, d: (f64, f64)) -> Loop {
-        let to = |p: (f64, f64)| (p.0 + d.0, p.1 + d.1);
+        self.mapped(|p| (p.0 + d.0, p.1 + d.1))
+    }
+
+    /// The loop with every point put through `to`, which moves or scales.
+    fn mapped(&self, to: impl Fn((f64, f64)) -> (f64, f64) + Copy) -> Loop {
         Loop {
             vertices: self
                 .vertices

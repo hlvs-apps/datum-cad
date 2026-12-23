@@ -52,6 +52,9 @@ args of `bolted_plate`: Ok(
                 declared_at: Some(
                     936..960,
                 ),
+                set_at: Some(
+                    954..960,
+                ),
             },
             ArgRow {
                 name: "plate_height",
@@ -68,6 +71,9 @@ args of `bolted_plate`: Ok(
                 group: None,
                 declared_at: Some(
                     962..990,
+                ),
+                set_at: Some(
+                    985..990,
                 ),
             },
         ],

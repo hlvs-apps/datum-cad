@@ -1,0 +1,48 @@
+// The panel nut goes in through the window along X, and a coil stands beside that way: the nut's
+// corner would meet it. So the nut goes in before the coil does.
+struct Panel { d: Length, t: Length }
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    emit stand();
+}
+
+fn bx(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid {
+    return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0);
+}
+
+pub fn stand() -> Part {
+    let z: Axis = datum_z();
+    let marker = cylinder(1mm, 1mm, z);
+    // The block of `examples/panel_mount_nut.datum`: a panel, the nut's room under it with a
+    // side window, a bore for the socket.
+    let room = fuse(
+        move(cylinder(27.8mm, 4mm, z), 0mm, 0mm, 27mm),
+        move(cylinder(38mm, 7mm, z), 0mm, 0mm, 21mm),
+        bx(0mm, 51mm, -18.5mm, 18.5mm, 21mm, 28mm),
+        move(cylinder(31.5mm, 22mm, z), 0mm, 0mm, -1mm));
+    // The coil's stand in front of the window: its rod is beside the nut's way, the coil is not.
+    let pin = move(cylinder(13mm, 34mm, z), 75mm, 25.5mm, 4mm);
+    let block = fuse(
+        cut(bx(-30mm, 50mm, -30mm, 30mm, 0mm, 30mm), room),
+        bx(63mm, 87mm, 13.5mm, 67.5mm, 0mm, 4mm),
+        bx(63mm, 87mm, 59.5mm, 67.5mm, 4mm, 36mm),
+        bx(45mm, 65mm, 14mm, 28mm, 0mm, 3mm),
+        pin);
+    provide(block.hole, Panel { d: 27.8mm, t: 2mm }, move(cylinder(2mm, 1mm, z), 0mm, 0mm, 30mm));
+    let socket = fuse(cylinder(34mm, 2.5mm, z), move(cylinder(27.5mm, 25mm, z), 0mm, 0mm, -25mm));
+    provide(socket.flange, Panel { d: 27.8mm, t: 2mm }, socket);
+    let hex = extrude(regular_profile(6, 32mm), 5mm, z);
+    let nut = rotate(cut(hex, move(cylinder(27.8mm, 7mm, z), 0mm, 0mm, -1mm)), 0, 0, 1, 30deg);
+    panel_mount(block.hole, socket.flange, nut);
+    let bore = move(cylinder(13.6mm, 5mm, z), 12mm, 12mm, 0mm);
+    let cap = cut(box(24mm, 54mm, 4mm), bore);
+    glue(provide(block.deck, Seat { d: 1mm }, move(marker, 75mm, 63.5mm, 36mm)),
+         provide(cap.deck, Seat { d: 1mm }, move(marker, 12mm, 50mm, 0mm)));
+    spring(provide(block.spring_seat, Seat { d: 18mm }, pin),
+           provide(cap.spring_seat, Seat { d: 18mm }, bore),
+           compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh),
+           spring_rod(provide(block.spring_guide, Seat { d: 13mm }, pin), 0.7mm));
+    return assembly(block, socket, cap);
+}

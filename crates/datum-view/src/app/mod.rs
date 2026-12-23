@@ -10,6 +10,7 @@
 //! and report [`Action`]s; [`ViewerApp::act`] is the one place that carries them out, after
 //! the whole window is drawn.
 
+mod early;
 mod geo;
 mod icons;
 mod inspector;
@@ -17,6 +18,7 @@ mod link;
 mod measure;
 mod messages;
 mod model_only;
+mod mounting;
 mod overlay;
 mod panels;
 mod params;
@@ -40,17 +42,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MeasureContext,
-    MessageRecord, NamedView, Params, PickContext, Scene, ServerMsg, Target, Trigger, ViewState,
-    ViewerMessage, MAX_CLIENT_FRAME,
+    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Early, Layout,
+    MeasureContext, MessageRecord, NamedView, ParamChange, Params, PickContext, Scene, ServerMsg,
+    Shape, Target, Trigger, ViewState, ViewerMessage, MAX_CLIENT_FRAME,
 };
 use egui::{Key, Modifiers, Panel, Rect, Ui};
 
+use self::early::EarlyParts;
 use self::link::{Link, LinkEvent, LinkState};
 use self::measure::card;
 use self::measure::{Act, Entry, Measure};
 use self::messages::{Attached, Draft, Refused};
 use self::model_only::ModelOnly;
+use self::mounting::{Stage, Tool};
 use self::panels::{At, Side};
 use self::params::ParamsPanel;
 pub use self::screen::{Esc, ScreenNews};
@@ -84,6 +88,12 @@ const CLICK: f64 = 0.8;
 /// How the note begins that says why a message stays here.
 const TOO_LARGE: &str = "The message is too large";
 
+/// How the note begins that says that a frame made no sense.
+const UNREADABLE: &str = "The server sent something this page could not read";
+
+/// How the note begins that says why a click picked nothing.
+const NOT_YET: &str = "Not yet:";
+
 /// What is remembered from one visit to the next, by name: what the user scrolls with, how wide
 /// the panels are, which snaps are on, and whether the grid stays.
 const HABITS: [&str; 4] = [
@@ -112,11 +122,20 @@ pub struct ViewerApp {
     /// The scene is still the one of an earlier server, until this one has sent its own. This one
     /// may have a build of that number too.
     outlived: bool,
+    /// What is here already of the build that runs.
+    early: Option<EarlyParts>,
     build: Option<BuildStatus>,
+    /// The last one that had come to an end.
+    ended: Option<BuildStatus>,
     /// When the running build was first heard of.
     build_since: f64,
+    /// When the server last said something of a build, or sent another scene.
+    still_since: f64,
     /// The last build was for changed parameters.
     tuned: bool,
+    /// All of the model was in the picture until the user dragged a part of it out. It is fitted
+    /// when they let go: under a finger the camera stays.
+    outgrown: bool,
     messages: Vec<MessageRecord>,
     agent: Option<AgentLink>,
     /// No agent belongs to this session: the window is for tuning parameters. Outlives a lost
@@ -146,6 +165,8 @@ pub struct ViewerApp {
     /// The result whose number in the view the pointer is on.
     on_label: Option<usize>,
     section: Section,
+    /// Pulled apart, or at a step of the mounting.
+    stage: Stage,
     /// When a click in the view last moved the cut.
     recut: f64,
     scrolling: Scrolling,
@@ -254,6 +275,8 @@ enum Action {
     /// Something about the measuring tool alone.
     Measuring(Act),
     Section(bool),
+    /// Something about how the parts stand.
+    Stage(mounting::Act),
     CutAcross(Along),
     CutFace,
     Unmark,
@@ -262,7 +285,13 @@ enum Action {
     /// Write this refused message again.
     Correct(usize),
     Reload,
-    SetParams(BTreeMap<String, String>),
+    SetParams {
+        pins: BTreeMap<String, String>,
+        live: bool,
+        edited: BTreeMap<String, u64>,
+    },
+    /// "Send to agent" in the panel.
+    SendParams(Vec<ParamChange>),
     ResetParams,
     SaveParams,
     ShowProblems(bool),
@@ -326,9 +355,13 @@ impl ViewerApp {
             title: String::new(),
             scene: None,
             outlived: false,
+            early: None,
             build: None,
+            ended: None,
             build_since: 0.0,
+            still_since: 0.0,
             tuned: false,
+            outgrown: false,
             messages: Vec::new(),
             agent: None,
             alone: false,
@@ -346,6 +379,7 @@ impl ViewerApp {
             drawn: Vec::new(),
             on_label: None,
             section: Section::default(),
+            stage: Stage::default(),
             recut: f64::NEG_INFINITY,
             scrolling: Scrolling::Auto,
             draft: Draft::default(),
@@ -407,16 +441,78 @@ impl ViewerApp {
         self.now = (self.clock)(ctx);
         for event in self.link.poll(ctx, self.now) {
             match event {
-                LinkEvent::Online => self.resync(),
+                LinkEvent::Online => {
+                    self.toasts.forget(UNREADABLE);
+                    self.resync();
+                }
                 LinkEvent::Msg(m) => self.heard(*m),
-                LinkEvent::Scene(s) => self.new_scene(*s),
-                LinkEvent::Lost => self.measure.forget_asked(),
-                LinkEvent::Garbage(why) => self.toasts.add(
-                    self.now,
-                    Tone::Bad,
-                    format!("The server sent something this page could not read: {why}"),
-                ),
+                LinkEvent::Scene(s) => {
+                    // What it lacked has come.
+                    self.toasts.forget(UNREADABLE);
+                    self.new_scene(s);
+                }
+                LinkEvent::Early {
+                    generation,
+                    body,
+                    shape,
+                } => self.early_body(generation, body, *shape),
+                LinkEvent::Lost => {
+                    self.measure.forget_asked();
+                    self.stage.search.forget_asked();
+                }
+                LinkEvent::Garbage(why) => {
+                    // One of them is enough to see.
+                    self.toasts.forget(UNREADABLE);
+                    let text = format!("{UNREADABLE}: {why}");
+                    self.toasts.add(self.now, Tone::Bad, text);
+                }
             }
+        }
+        let shown = self.scene.as_ref().filter(|_| !self.outlived);
+        if let Some(b) = self.build.as_ref().filter(|b| {
+            let runs = matches!(b.state, BuildState::Running { .. } | BuildState::Idle);
+            !runs && shown.map(|s| s.generation) == b.shown
+        }) {
+            let seconds = match b.state {
+                BuildState::Done { seconds, .. } => Some(seconds),
+                _ => None,
+            };
+            (self.params_panel).pictured(b.generation, seconds, self.now);
+        }
+        self.show_early(ctx);
+    }
+
+    fn early_body(&mut self, generation: u64, body: Early, shape: Shape) {
+        let build = self.build.as_ref().filter(|b| b.generation == generation);
+        let runs = build.is_some_and(|b| matches!(b.state, BuildState::Running { .. }));
+        if !runs || self.scene.is_none() {
+            return;
+        }
+        let early = self.early.take().filter(|e| e.generation == generation);
+        let early = self
+            .early
+            .insert(early.unwrap_or_else(|| EarlyParts::new(generation)));
+        early.put(body, shape);
+    }
+
+    fn show_early(&mut self, ctx: &egui::Context) {
+        // Where a new part belongs when they are pulled apart is known with the whole build.
+        if self.stage.is_apart() {
+            if self.early.take().is_some() {
+                self.view.set_early(None);
+            }
+            return;
+        }
+        let (Some(early), Some(scene)) = (&mut self.early, &self.scene) else {
+            return;
+        };
+        match early.due(self.now) {
+            Some(wait) if wait > 0.0 => ctx.request_repaint_after_secs(wait as f32),
+            Some(_) => {
+                let bodies = early.take(scene, self.now);
+                self.view.set_early(Some(bodies));
+            }
+            None => {}
         }
     }
 
@@ -440,6 +536,9 @@ impl ViewerApp {
             // It counts its agent's requests from the start again.
             self.arranged = None;
             self.outlived = self.scene.is_some();
+            // Its builds have the same numbers.
+            self.early = None;
+            self.view.set_early(None);
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             self.draft.kept.iter_mut().for_each(of_earlier_session);
@@ -523,8 +622,12 @@ impl ViewerApp {
                 self.agent = Some(link);
             }
             ServerMsg::Answer { request, result } => {
-                if let Some(scene) = &self.scene {
-                    self.measure.answer(scene, request, result);
+                if let Some(scene) = self.scene.clone() {
+                    if self.stage.search.answer(&scene, request, &result) {
+                        self.order_known(&scene);
+                        return;
+                    }
+                    self.measure.answer(&scene, request, result);
                     self.measured_better();
                 }
             }
@@ -556,6 +659,10 @@ impl ViewerApp {
             return;
         };
         let message = self.outbox.remove(i);
+        if message.text.is_empty() {
+            // Values: they are still in the panel, and can be sent again from there.
+            return;
+        }
         if self.draft.is_free() {
             self.take_back(message);
         } else {
@@ -609,18 +716,44 @@ impl ViewerApp {
         if let BuildState::Running { trigger } = b.state {
             self.tuned = trigger == Trigger::Params;
         }
+        self.still_since = self.now;
         self.look.stale = b.stale();
+        if self.early.take_if(|e| !e.belongs_to(&b)).is_some() {
+            self.view.set_early(None);
+        }
         if b.shown.is_none() {
             self.drop_scene();
         }
         // Errors come forward by themselves; warnings wait to be looked at.
-        let bad = problems::trouble(&b, self.alone).is_some_and(|t| !t.mild);
+        let bad = problems::trouble(&b, &self.who()).is_some_and(|t| !t.mild);
         // Over a model they wait too, unless one is looking at them.
         if !running {
             let over = self.only.on && b.shown.is_some();
             self.problems = bad && (self.problems || !over);
+            self.ended = Some(b.clone());
         }
         self.build = Some(b);
+    }
+
+    fn who(&self) -> problems::Who {
+        let held = self.params.as_ref().map(|p| self.params_panel.pinned(p));
+        problems::Who {
+            alone: self.alone,
+            trying: held.is_some_and(|n| n > 0),
+        }
+    }
+
+    /// The build that runs is for the values under the finger, or any others of the panel, and has
+    /// not run long enough yet to be worth a word: at every step of a slider something would
+    /// blink.
+    fn calm(&self) -> bool {
+        let running = matches!(
+            self.build.as_ref().map(|b| &b.state),
+            Some(BuildState::Running {
+                trigger: Trigger::Params
+            })
+        );
+        running && self.scene.is_some() && self.now - self.build_since < params::CALM
     }
 
     fn drop_scene(&mut self) {
@@ -634,18 +767,23 @@ impl ViewerApp {
             self.measure.clear();
             self.measure.board.home();
             self.section.forget();
+            self.clear_stage();
+            self.stage.forget();
             self.scene = None;
             self.look.hidden.clear();
             self.look.highlight.clear();
             self.arranged = None;
+            self.params_panel.forget();
+            self.outgrown = false;
             self.reframe = true;
+            self.early = None;
             self.view.set_scene(Arc::new(Scene::default()));
         }
     }
 
-    fn new_scene(&mut self, scene: Scene) {
+    fn new_scene(&mut self, scene: Arc<Scene>) {
         // The same build again, after the connection came back: nothing changed.
-        if self.scene.as_deref() == Some(&scene) {
+        if self.scene.as_ref().is_some_and(|s| Arc::ptr_eq(s, &scene)) {
             self.outlived = false;
             self.measured_better();
             return;
@@ -654,7 +792,9 @@ impl ViewerApp {
             self.drop_scene();
         }
         self.date_back();
-        self.outlived = false;
+        self.still_since = self.now;
+        // Another server may have another design of the same name.
+        let outlived = std::mem::take(&mut self.outlived);
         let old = self.scene.take();
         self.draft.keep(&self.selection);
         let cleared = !self.selection.picks.is_empty();
@@ -668,6 +808,8 @@ impl ViewerApp {
             self.look.highlight = tree::carried(&self.look.highlight, old, &scene);
             self.section.rebuilt(old, &scene);
             self.measure.board.rebuilt(old, &scene);
+            let before = (!outlived).then_some(&**old);
+            let mounted = self.stage.rebuilt(before, &scene);
             let what = match (cleared, measured, self.draft.kept.is_empty()) {
                 (true, _, false) => " Your message still refers to what you picked before.",
                 (true, _, true) => " The selection was cleared.",
@@ -675,28 +817,45 @@ impl ViewerApp {
                 _ => "",
             };
             self.toasts.forget("Build ");
-            let text = format!("Build {} is here.{what}", scene.generation);
-            self.toasts.add(self.now, Tone::Info, text);
+            let back = match mounted {
+                true => " The mounting starts again, all parts are in place.",
+                false => "",
+            };
+            // Who drags a slider sees that it is here, and would get one note after the other.
+            if !self.tuned || mounted {
+                let text = format!("Build {} is here.{what}{back}", scene.generation);
+                self.toasts.add(self.now, Tone::Info, text);
+            }
         }
         self.tree.set_scene(old.as_deref(), &scene);
         self.colors = palette::node_colors(&scene, self.look.color_by);
         if !scene.title.is_empty() {
             self.title = scene.title.clone();
         }
-        let scene = Arc::new(scene);
+        self.early = None;
         let whole = self.view.shows_all(&self.look);
         self.view.set_scene(scene.clone());
         self.scene = Some(scene);
         self.visibility();
+        self.put_in_place();
         // The camera is the user's. But who makes a part longer wants to see its end.
-        if self.tuned && whole && !self.view.shows_all(&self.look) {
-            self.view.fit(&[], &self.look);
-        }
+        self.outgrown |= self.tuned && whole;
+        self.stage.tuned |= self.tuned;
+        self.fit_outgrown();
         if std::mem::take(&mut self.reframe) {
             self.view.look_from(NamedView::Iso, &[], &self.look);
         }
         if let Some(l) = self.layout.take() {
             self.new_layout(l);
+        }
+    }
+
+    fn fit_outgrown(&mut self) {
+        if self.outgrown && !self.params_panel.dragging() {
+            self.outgrown = false;
+            if !self.view.shows_all(&self.look) {
+                self.view.fit(&[], &self.look);
+            }
         }
     }
 
@@ -712,6 +871,7 @@ impl ViewerApp {
                 .push(above && !self.look.hidden.contains(&(i as u32)));
         }
         self.section.measure(scene, &self.shown);
+        self.stage.sort_anew();
     }
 
     /// The agent arranged the view.
@@ -740,6 +900,7 @@ impl ViewerApp {
         self.colors = palette::node_colors(&scene, l.color_by);
         self.visibility();
         self.section.set(l.section, &scene, &self.shown);
+        self.arranged_apart(&scene, &l, current);
         self.look.section = self.section.plane();
         match l.camera {
             Some(CameraSpec::Exact { camera }) => self.view.set_camera(camera),
@@ -819,11 +980,14 @@ impl ViewerApp {
             self.beside_the_model(ui, &mut out)
         };
 
+        // A value that fails on the way to another one must not push the model aside.
+        let listed = self.problems && !self.params_panel.dragging();
+        let who = self.who();
         let trouble = self
             .build
             .as_ref()
-            .filter(|_| self.problems)
-            .and_then(|b| problems::trouble(b, self.alone));
+            .filter(|_| listed)
+            .and_then(|b| problems::trouble(b, &who));
         let middle = ui.available_rect_before_wrap();
         let t = theme::tokens(ui);
         let list = egui::Frame::new()
@@ -859,9 +1023,9 @@ impl ViewerApp {
         }
         let (only, room) = (self.only.on, self.room);
         let room = match only {
-            true => room,
+            true => self.beside_the_steps(ui, room),
             false if filled || self.unsettled => ui.ctx().content_rect(),
-            false => middle,
+            false => self.beside_the_steps(ui, middle),
         };
         if let Some(done) = self.toasts.show(ui, room, self.now, only) {
             self.note_done(done);
@@ -870,6 +1034,7 @@ impl ViewerApp {
         for a in out {
             self.act(ui.ctx(), a);
         }
+        self.fit_outgrown();
         for (request, query) in self.measure_queries() {
             let generation = self.scene.as_ref().map_or(0, |s| s.generation);
             self.link.send(&ClientMsg::Query {
@@ -878,6 +1043,7 @@ impl ViewerApp {
                 query,
             });
         }
+        self.ask_for_the_order(ui.ctx());
         self.refer();
         if ui.memory(|m| m.has_focus(messages::box_id())) {
             self.wrote = self.now;
@@ -1024,7 +1190,7 @@ impl ViewerApp {
     }
 
     fn trouble(&self) -> Option<problems::Trouble<'_>> {
-        problems::trouble(self.build.as_ref()?, self.alone)
+        problems::trouble(self.build.as_ref()?, &self.who())
     }
 
     fn measure_queries(&mut self) -> Vec<(u64, datum_view_proto::Query)> {
@@ -1157,9 +1323,9 @@ impl ViewerApp {
     /// The tree or the parameters; returns the node the pointer is on.
     fn left_panel(&mut self, ui: &mut Ui, out: &mut Vec<Action>) -> Option<u32> {
         if let Some(p) = &self.params {
+            let held = self.params_panel.pinned(p);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Parts, "Parts");
-                let held = self.params_panel.pinned(p);
                 let name = match held {
                     0 => "Parameters".to_owned(),
                     n => format!("Parameters ({n} set)"),
@@ -1168,15 +1334,19 @@ impl ViewerApp {
             });
             ui.add_space(2.0);
             if self.tab == Tab::Params {
-                let building = matches!(
-                    self.build.as_ref().map(|b| &b.state),
-                    Some(BuildState::Running {
-                        trigger: datum_view_proto::Trigger::Params
-                    })
-                );
+                let build = self.build.as_ref();
+                let trigger = build.map(|b| &b.state).and_then(|state| match state {
+                    BuildState::Running { trigger } => Some(*trigger),
+                    _ => None,
+                });
+                let ended = self.agent == Some(AgentLink::Ended);
                 let around = params::Around {
-                    online: self.link.online() && self.agent != Some(AgentLink::Ended),
-                    building,
+                    online: self.link.online() && !ended,
+                    alone: self.alone,
+                    ended,
+                    building: (trigger == Some(Trigger::Params)).then_some(self.build_since),
+                    failed: held > 0 && self.tuned && build.is_some_and(|b| b.stale()),
+                    asked: asked(&self.outbox, &self.messages, self.agent, self.link.online()),
                     now: self.now,
                 };
                 params::show(ui, &mut self.params_panel, p, &around, out);
@@ -1226,7 +1396,9 @@ impl ViewerApp {
         }
         self.look.section = self.section.plane();
         self.look.arrow = self.section.arrow();
-        self.look.covered.top = overlay::covered(ui, self.room.width(), &self.section);
+        self.look.covered.top = self.covered(ui, self.room.width());
+        self.clear_of_the_steps(ui, rect);
+        self.arrange(ui);
         (self.look.cube_down, self.look.no_cube) = self.cube(ui);
         self.look.quiet = self.only.on && self.only.quiet;
         self.look_measured();
@@ -1239,6 +1411,9 @@ impl ViewerApp {
                 })
                 .inner;
             self.section.pull(output.pull);
+            if output.camera_moved || output.side.is_some() {
+                self.camera_is_theirs();
+            }
             if let Some(side) = output.side {
                 self.measure.board.look_from(side);
             }
@@ -1265,14 +1440,56 @@ impl ViewerApp {
         self.notice(ui, rect);
     }
 
+    /// How far down from the upper edge of a view so wide the tools and what hangs below them
+    /// reach.
+    fn covered(&self, ui: &Ui, view: f32) -> f32 {
+        overlay::covered(ui, view, &self.section) + mounting::cards::covered(ui, &self.stage)
+    }
+
+    /// Where the steps of the mounting lie over the model: at the side of it if that leaves it half
+    /// of the view, else below it. Not by their height, which is another one at every step.
+    fn clear_of_the_steps(&mut self, ui: &Ui, view: Rect) {
+        self.look.below = 0.0;
+        let shown = self.stage.tool == Some(Tool::Mounting);
+        let card = overlay::place(ui, mounting::cards::MOUNTING).filter(|_| shown);
+        let Some(card) = card.filter(|c| c.intersects(view)) else {
+            return;
+        };
+        if view.right() - card.right() > 0.5 * view.width() {
+            let left = &mut self.look.covered.left;
+            *left = left.max(card.right() - view.left());
+        } else {
+            self.look.below = view.bottom() - card.top();
+        }
+    }
+
+    /// What of `room` the steps of the mounting leave for notes.
+    fn beside_the_steps(&self, ui: &Ui, mut room: Rect) -> Rect {
+        let shown = self.stage.tool == Some(Tool::Mounting);
+        let card = overlay::place(ui, mounting::cards::MOUNTING).filter(|_| shown);
+        match card.filter(|c| c.intersects(room)) {
+            Some(c) if room.right() - c.right() > 360.0 => room.min.x = c.right(),
+            Some(c) => room.max.y = c.top() + 28.0,
+            None => {}
+        }
+        room
+    }
+
     /// How far down the view cube is, to be clear of the tools, and whether there is no room for it.
     fn cube(&self, ui: &Ui) -> (f32, bool) {
-        let down = match overlay::under_the_cube(ui, self.room, &self.section) {
+        let explode = self.stage.tool == Some(Tool::Explode);
+        let down = match overlay::under_the_cube(ui, self.room, &self.section, explode) {
             true => self.look.covered.top,
             false => 0.0,
         };
-        let card = self.measure.on && !self.in_sight(At::Right);
-        (down, card && overlay::on_the_cube(ui, self.room, down))
+        let card = match self.stage.tool {
+            Some(Tool::Mounting) => Some(mounting::cards::MOUNTING),
+            _ => (self.measure.on && !self.in_sight(At::Right)).then_some("measure"),
+        };
+        (
+            down,
+            card.is_some_and(|id| overlay::on_the_cube(ui, self.room, down, id)),
+        )
     }
 
     /// What of measuring is in the view: the results, also when the tool is closed, the grid, and
@@ -1281,7 +1498,8 @@ impl ViewerApp {
         let towards = self.view.camera().map(|c| geo::sub(c.eye, c.target));
         let by_hand = self.section.by_hand;
         self.measure.follow(towards, self.look.section, by_hand);
-        let (drawn, dimensions) = match &self.scene {
+        // A length from place to place says nothing of parts that are elsewhere now.
+        let (drawn, dimensions) = match self.scene.as_ref().filter(|_| !self.stage.is_apart()) {
             Some(s) => self.measure.dimensions(s).into_iter().unzip(),
             None => Default::default(),
         };
@@ -1363,7 +1581,7 @@ impl ViewerApp {
         if in_tree.is_none() {
             let alt = ui.input(|i| i.modifiers.alt);
             self.look.hovered = output.hover.map(|h| match (self.measure.on, h.snap) {
-                (true, Snap::Corner(p)) => Marked::Point(p),
+                (true, Snap::Corner(at)) => Marked::PointOn { node: h.node, at },
                 (true, Snap::Edge(e)) => Marked::Edge(e),
                 (true, Snap::Face(f)) => Marked::Face(f),
                 (false, _) if alt => Marked::Face(h.face),
@@ -1379,6 +1597,19 @@ impl ViewerApp {
             ),
             None => spot.map_or(String::new(), |s| words::point(s.at)),
         };
+        if let Some((node, clicked)) = output.early {
+            let part = self.early.as_ref().and_then(|e| e.part(node));
+            let part = part.unwrap_or("?").to_owned();
+            self.readout = format!("{part}    new, can be picked when the build is done");
+            if clicked {
+                self.toasts.forget(NOT_YET);
+                let text = format!(
+                    "{NOT_YET} “{part}” is from the build that still runs. It can be picked when \
+                     that is done."
+                );
+                self.toasts.add(self.now, Tone::Info, text);
+            }
+        }
         let Some(click) = output.click else {
             return;
         };
@@ -1403,7 +1634,7 @@ impl ViewerApp {
             if let Some(h) = &click.hit {
                 // "Click a flat face or a bore", it says: then that is what the click is for.
                 if self.section.ask.is_none() || !self.recut(&scene, h) {
-                    self.measure.pick(&scene, measure::target_of(h));
+                    self.measure.pick(&scene, measure::target_of(h), h.node);
                 }
             }
             return;
@@ -1458,20 +1689,39 @@ impl ViewerApp {
             measuring: self.measure.on,
             grid: self.measure.board.always,
             section: &mut self.section,
+            scene: &scene,
+            stage: &self.stage,
             color_by: self.look.color_by,
             camera: self.view.camera(),
             scrolling: self.scrolling,
             alone,
         };
-        overlay::toolbar(ui, rect, &mut tools, out);
+        let under = overlay::toolbar(ui, rect, &mut tools, out);
+        let around = mounting::cards::Around {
+            scene: &scene,
+            online: self.link.online(),
+            waits: self.order_waits(),
+            alone: self.alone,
+            now: self.now,
+        };
+        match self.stage.tool {
+            Some(Tool::Explode) => {
+                mounting::cards::explode(ui, rect, under, &self.stage, &around, out);
+            }
+            Some(Tool::Mounting) => {
+                let top = self.covered(ui, rect.width());
+                mounting::cards::mounting(ui, rect, top, &self.stage, &around, out);
+            }
+            None => {}
+        }
         // The numbers are in the panel on the right; over the model they would hide it.
         if self.measure.on && !self.in_sight(At::Right) {
             let around = self.around_measuring();
-            let top = overlay::covered(ui, rect.width(), &self.section);
+            let top = self.covered(ui, rect.width());
             let hovered = card::floating(ui, rect, top, &self.measure, &around, out);
             self.measure.hovered = hovered.or(self.measure.hovered);
         }
-        if !self.measure.on && !self.measure.entries.is_empty() {
+        if !self.measure.on && !self.measure.entries.is_empty() && self.stage.tool.is_none() {
             card::kept(ui, rect, &self.measure, out);
         }
         let names: Vec<&str> = self
@@ -1481,8 +1731,12 @@ impl ViewerApp {
             .filter_map(|n| scene.nodes.get(*n as usize))
             .map(|n| n.name.as_str())
             .collect();
-        overlay::marks(ui, rect, &names, out);
-        if !self.readout.is_empty() && (!self.measure.on || self.in_sight(At::Right)) {
+        let steps = self.stage.tool == Some(Tool::Mounting);
+        if !steps || rect.width() >= SLIM {
+            overlay::marks(ui, rect, &names, out);
+        }
+        let corner = !steps && (!self.measure.on || self.in_sight(At::Right));
+        if !self.readout.is_empty() && corner {
             overlay::readout(ui, rect, &self.readout);
         }
     }
@@ -1544,6 +1798,18 @@ impl ViewerApp {
         if pressed(Key::S) {
             out.push(Action::Section(!self.section.on));
         }
+        for (key, tool) in [(Key::E, Tool::Explode), (Key::B, Tool::Mounting)] {
+            if pressed(key) {
+                out.push(self.stage.press(tool).1);
+            }
+        }
+        // Who walks through the controls with the keyboard presses and moves them with these.
+        if ui.memory(|m| m.focused().is_none()) {
+            let keys = [Key::Space, Key::ArrowLeft, Key::ArrowRight];
+            let key = keys.into_iter().find(|k| pressed(*k));
+            let act = key.and_then(|k| self.stage.key(self.scene.as_ref()?, k));
+            out.extend(act.map(Action::Stage));
+        }
         if pressed(Key::F) {
             out.push(Action::Fit);
         }
@@ -1592,9 +1858,22 @@ impl ViewerApp {
             self.act_on_session(ctx, action);
             return;
         };
+        let theirs = matches!(
+            action,
+            Action::Zoom(_) | Action::Fit | Action::Look(_) | Action::Perspective(_)
+        );
+        if theirs {
+            self.camera_is_theirs();
+        }
         match action {
+            // By key: the buttons are off then.
+            Action::Measure(true) | Action::Section(true) if self.stage.blocks().is_some() => {
+                let why = self.stage.blocks().unwrap_or_default();
+                self.toasts.add(self.now, Tone::Info, format!("{why}."));
+            }
+            Action::Stage(act) => self.act_on_stage(&scene, act),
             Action::Pick { node, .. } if self.measure.on && self.measure.things => {
-                self.measure.pick(&scene, Target::Node { node });
+                self.measure.pick(&scene, Target::Node { node }, node);
             }
             Action::Pick { node, add } => {
                 let view = Some(self.view_state());
@@ -1644,6 +1923,7 @@ impl ViewerApp {
                 self.colors = palette::node_colors(&scene, by);
             }
             Action::Measure(true) => {
+                self.clear_stage();
                 self.measure.enter();
                 self.look.hovered = None;
             }
@@ -1675,6 +1955,7 @@ impl ViewerApp {
             }
             Action::Measuring(act) => self.measure.act(&act),
             Action::Section(true) => {
+                self.clear_stage();
                 self.section.open();
                 if self.section.plane().is_none() {
                     self.cut_across(self.section.along, &scene);
@@ -1712,8 +1993,15 @@ impl ViewerApp {
             Action::Reload => {
                 self.link.send(&ClientMsg::Reload);
             }
-            Action::SetParams(pins) => {
-                self.link.send(&ClientMsg::SetParams { pins });
+            Action::SetParams { pins, live, edited } => {
+                let edited = Some(edited);
+                self.link.send(&ClientMsg::SetParams { pins, live, edited });
+            }
+            Action::SendParams(values) => {
+                let note = self.sent_note();
+                if self.send(String::new(), vec![], vec![], values) && self.only.on {
+                    self.toasts.add(self.now, Tone::Good, note);
+                }
             }
             Action::ResetParams => {
                 self.link.send(&ClientMsg::ResetParams);
@@ -1798,6 +2086,7 @@ impl ViewerApp {
             hidden_nodes: self.look.hidden.iter().copied().collect(),
             section: self.section.plane(),
             color_by: self.look.color_by,
+            apart: self.stage.seen(),
         }
     }
 
@@ -1807,14 +2096,35 @@ impl ViewerApp {
             return;
         }
         self.date_back();
+        let picks = self.draft.picks(&self.selection);
+        let measured = self.draft.measured.iter().map(|a| a.context.clone());
+        if self.send(text, picks, measured.collect(), Vec::new()) {
+            self.draft.text.clear();
+            self.draft.kept.clear();
+            self.draft.measured.clear();
+            self.draft.focus = !self.only.on && !self.fingers;
+            if self.only.on {
+                self.only.line = false;
+                self.toasts.add(self.now, Tone::Good, self.sent_note());
+            }
+        }
+    }
+
+    /// Whether it went out.
+    fn send(
+        &mut self,
+        text: String,
+        picks: Vec<PickContext>,
+        measurements: Vec<MeasureContext>,
+        parameters: Vec<ParamChange>,
+    ) -> bool {
         self.sent += 1;
         let msg = ViewerMessage {
             client_id: format!("{}-{}", self.instance, self.sent),
             text,
-            picks: self.draft.picks(&self.selection),
-            measurements: (self.draft.measured.iter())
-                .map(|a| a.context.clone())
-                .collect(),
+            picks,
+            measurements,
+            parameters,
             view: match self.outlived {
                 true => ViewState::default(),
                 false => self.view_state(),
@@ -1831,20 +2141,34 @@ impl ViewerApp {
                  sent. Take some of the selected things or measurements out of it."
             );
             self.toasts.add(self.now, Tone::Bad, text);
-            return;
+            return false;
         }
-        if self.link.send(&frame) {
+        let gone = self.link.send(&frame);
+        if gone {
             self.outbox.push(msg);
-            self.draft.text.clear();
-            self.draft.kept.clear();
-            self.draft.measured.clear();
-            self.draft.focus = !self.only.on && !self.fingers;
-            if self.only.on {
-                self.only.line = false;
-                self.toasts.add(self.now, Tone::Good, self.sent_note());
-            }
         }
+        gone
     }
+}
+
+/// The last message with values from the parameter panel, on its way or there.
+fn asked<'a>(
+    outbox: &'a [ViewerMessage],
+    messages: &'a [MessageRecord],
+    link: Option<AgentLink>,
+    online: bool,
+) -> Option<params::Asked<'a>> {
+    let on_its_way = outbox.iter().rev().map(|m| params::Asked {
+        values: &m.parameters,
+        state: messages::outbox_state(online),
+        answered: false,
+    });
+    let there = messages.iter().rev().map(|m| params::Asked {
+        values: &m.message.parameters,
+        state: words::message_state(m.state, link),
+        answered: m.state == datum_view_proto::MessageState::Answered,
+    });
+    on_its_way.chain(there).find(|a| !a.values.is_empty())
 }
 
 /// The server whose build this was clicked on is gone. What the user saw stays true, the numbers

@@ -82,6 +82,9 @@ args of `labelled`: Ok(
                 declared_at: Some(
                     806..822,
                 ),
+                set_at: Some(
+                    818..822,
+                ),
             },
             ArgRow {
                 name: "t.size",
@@ -98,6 +101,9 @@ args of `labelled`: Ok(
                 group: None,
                 declared_at: Some(
                     303..321,
+                ),
+                set_at: Some(
+                    885..888,
                 ),
             },
         ],

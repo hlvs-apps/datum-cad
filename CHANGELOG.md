@@ -4,6 +4,83 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.40.0.0] - 2026-12-23
+
+### Added
+
+- **Change the parameters of any design in the viewer.** Every opened design has a panel with its
+  numbers: those of its contexts, the defaults of the functions `fn main` calls, and the numbers in
+  those calls. Drag a slider or type, and the model follows, while you drag if the design builds
+  quickly. Each number says where the source sets it. The source is never touched.
+- **"Send to agent"** hands the values you like to the agent in one click, each with its place in the
+  source, the old and the new value. The agent edits the source; there is no button that does.
+- The agent is told when a build has values that are not in the source: `show`, `measure`, `lookup`,
+  `section`, `render`, `user_view` and an exploded `layout` start with `TRIED VALUES`.
+  `TRIED VALUES FAIL` says that such a value fails and not the source, and `NOT IN THE SOURCE` names a
+  value you sent that is still missing.
+- New parts appear in the viewer while the build still runs. In an exploded view the parts stay on
+  their ways while you try values; the mounting order is worked out again when you stop.
+
+### Changed
+
+- **A changed value is on screen much sooner.** From the new value to the finished picture, over a
+  50 Mbit/s link and on a busy computer: a machine of 231 parts took 41 to 49 s and takes 15 to 17 s,
+  one of 21 parts took 37 s and takes 8 to 12 s. On a calm computer the build itself takes 5 to 8 s.
+  The geometry is the same to the byte.
+  - Parts built on an imported STEP or STL are kept between builds.
+  - A cut looks only at the faces it changes, where the kernel used to look at all of them.
+  - Meshes are kept per part and per face. A part that only moved is not meshed again.
+  - The browser gets only the parts it does not have, compressed: about 2 MB instead of 99 MB.
+
+  The first two also make `datum build`, `verify`, `assembly` and `export` faster.
+- The faces of a part are meshed one by one for the viewer. Exported STL and 3MF files are as before.
+
+## [0.39.0.0] - 2026-12-23
+
+### Added
+
+- **Pull an assembly apart in the viewer.** Explode, next to Section and Measure (key E), has a slider
+  from assembled to exploded. It works at once, along the connectors, and says "not checked yet";
+  when datum has found the mounting order, the parts glide to the ways they really go in. With groups
+  in the design you choose whether single parts or whole groups come apart. Hidden parts do not
+  count, so "Show only this" and Explode open one group.
+- **Play the mounting step by step.** Mounting (key B) shows how the machine goes together: play and
+  pause, one step back or on, a list of all steps to jump to, and what to do in each. It plays the
+  ways datum has checked, turns of a screw and tilted ways included, and says what it has not
+  checked. `reference(…)` parts appear with the first step that fixes something to them. A design
+  without a proven order gets no tutorial; the card names the parts that are stuck.
+- **Draw it exploded.** `datum draw <design> -o sheet.pdf --exploded` writes one large view with
+  numbered parts, lines to their places and a part list with counts, as SVG, PDF or PNG.
+  `--exploded=groups` pulls whole groups apart. The title says whether the mounting order is proven.
+- **The agent can use both.** `layout` takes an explosion or a step, your message says which one you
+  were looking at, and the agent's picture shows the parts where you saw them.
+
+### Changed
+
+- **Bolts, washers and panel nuts are part of the mounting order.** Each goes in on a way of its own,
+  is in the way of what comes later, and gets its step: "Put in 4 x ISO 4762 M4x12 and tighten".
+  `datum assembly` prints the mounting steps for every design with bolts.
+- **A bolt that a later part covers is fine, with a warning.** Whether a tool reaches a bolt is judged
+  when the bolt goes in, also on the bench. `W0369` names the part you have to take off again to
+  loosen it.
+- A bolt's head sits in its counterbore in the assembled STEP and in Fusion. It used to stand on the
+  outermost face of the part.
+- A bolt into `reference(…)` geometry goes in only when its part stands in its final place, so a tool
+  has to reach it there.
+- A design with joints that imports a STEP file which loads other files is proven anew on every run,
+  since a change of those files used to go unnoticed.
+
+### Fixed
+
+- **Bolts that cannot be put in are no longer accepted.** An M3x12 with 5 mm of room above its head, a
+  bolt through a part without a hole or with one too narrow for it, a part sliding in through a bolt's
+  head, a bolt head in the channel of a chain: `datum assembly` said OK to each of them.
+- A bolt put in on the bench no longer counts as out of reach because a part of the finished machine
+  covers it.
+- A step no longer tells you to hang a part on one that is not mounted yet.
+- `datum assembly` could take a mounting order from its cache after a file that an imported STEP
+  loads had changed.
+
 ## [0.38.0.0] - 2026-12-23
 
 ### Changed

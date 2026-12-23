@@ -7,7 +7,7 @@
 use super::fakes::done;
 use super::*;
 
-fn shoot(rig: &mut Rig, name: &str) {
+pub fn shoot(rig: &mut Rig, name: &str) {
     let dir = std::env::var_os("DATUM_VIEW_SHOTS").expect("the folder to write to");
     let image = rig.h.render().expect("a renderer");
     std::fs::create_dir_all(&dir).unwrap();
@@ -39,7 +39,7 @@ fn shots() {
 
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let mut rig = Rig::sized(FakeServer::with(demo::scene(12)), [1280.0, 800.0], theme);
-        rig.key(egui::Key::M);
+        measuring::things(&mut rig);
         rig.hit("bore_hole", 0, "");
         rig.hit("bore_hole", 2, "");
         measuring::answer(&mut rig);
@@ -84,6 +84,8 @@ fn shots() {
     server.agent = AgentLink::Absent;
     let mut rig = Rig::new(server);
     shoot(&mut rig, "configure");
+
+    mounting::shots_of_the_cards();
 }
 
 /// A phone and a tablet, held both ways.
@@ -143,4 +145,55 @@ fn shots_of_touch_screens() {
         rig.settle();
         shoot(&mut rig, &format!("{name}_rejected_lost"));
     }
+}
+
+/// The parameters of a whole design: changed, sent, built slowly, failed, many of them.
+#[test]
+#[ignore = "draws pictures for people"]
+fn shots_of_parameters() {
+    let server = || {
+        let mut server = FakeServer::with(demo::scene(12));
+        server.params = Some(parameters::machine());
+        server.build.tried = parameters::machine()
+            .rows
+            .into_iter()
+            .filter_map(|r| {
+                Some(ParamChange {
+                    from: r.own.map(|v| format!("{v}{}", r.unit)),
+                    to: r.pin?,
+                    name: r.name,
+                    source: r.source,
+                    formula: r.formula,
+                })
+            })
+            .collect();
+        server
+    };
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let mut rig = Rig::sized(server(), [1280.0, 800.0], theme);
+        rig.click("Parameters (2 set)");
+        shoot(&mut rig, &format!("design_{theme:?}"));
+        rig.click("Send to agent");
+        shoot(&mut rig, &format!("design_{theme:?}_sent"));
+        rig.server.get().tuning();
+        rig.settle();
+        shoot(&mut rig, &format!("design_{theme:?}_building"));
+        rig.server.get().failed();
+        rig.settle();
+        shoot(&mut rig, &format!("design_{theme:?}_failed"));
+
+        for (name, size) in [("upright", [390.0, 760.0]), ("sideways", [844.0, 390.0])] {
+            let mut rig = Rig::touched(server(), size, theme);
+            rig.click("Show the parts");
+            rig.click("Parameters (2 set)");
+            shoot(&mut rig, &format!("design_{name}_{theme:?}"));
+            rig.click("Send to agent");
+            shoot(&mut rig, &format!("design_{name}_{theme:?}_sent"));
+        }
+    }
+    let mut server = server();
+    server.params = Some(parameters::grouped(40));
+    let mut rig = Rig::sized(server, [1280.0, 800.0], egui::Theme::Light);
+    rig.click("Parameters");
+    shoot(&mut rig, "design_many");
 }

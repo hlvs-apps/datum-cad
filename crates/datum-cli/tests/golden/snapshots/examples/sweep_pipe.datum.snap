@@ -52,6 +52,9 @@ args of `elbow_pipe`: Ok(
                 declared_at: Some(
                     1510..1543,
                 ),
+                set_at: Some(
+                    1537..1543,
+                ),
             },
             ArgRow {
                 name: "bend_radius",
@@ -69,6 +72,9 @@ args of `elbow_pipe`: Ok(
                 declared_at: Some(
                     1549..1577,
                 ),
+                set_at: Some(
+                    1571..1577,
+                ),
             },
             ArgRow {
                 name: "bend",
@@ -85,6 +91,9 @@ args of `elbow_pipe`: Ok(
                 group: None,
                 declared_at: Some(
                     1583..1602,
+                ),
+                set_at: Some(
+                    1597..1602,
                 ),
             },
         ],

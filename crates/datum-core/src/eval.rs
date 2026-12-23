@@ -249,6 +249,22 @@ pub(crate) fn evaluate_call_overrides(
     }
 }
 
+/// The calls [`numbers_at_calls`] watches, by the call's span and the function's symbol, and
+/// what the number parameters of each were bound to when it first ran (`None`: it did not yet).
+pub(crate) type CallNumbers = BTreeMap<(Span, String), Option<BTreeMap<String, Quantity>>>;
+
+/// What the number parameters of some calls come to when `fn main` runs. The evaluation ends
+/// as soon as each of them ran once, before the last one's body.
+pub(crate) fn numbers_at_calls(program: &Program, calls: CallNumbers) -> CallNumbers {
+    if calls.is_empty() {
+        return calls;
+    }
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.watched_calls = calls;
+    ev.run();
+    ev.watched_calls
+}
+
 /// The shared evaluation driver: explicit fuel + an override map (possibly empty).
 ///
 /// ## Overrides (the optimizer's recompile hook, Milestone 5)
@@ -1243,6 +1259,10 @@ struct Evaluator<'a> {
     /// Restricts [`Self::overrides`] to the one call of `fn main` at this span
     /// ([`evaluate_call_overrides`]); `None`: every eligible call (the optimizer's rule).
     override_call: Option<Span>,
+    /// The calls [`numbers_at_calls`] asks about. Empty on every other evaluation.
+    watched_calls: CallNumbers,
+    /// How many of them are binding their parameters now: the default of one may run another.
+    binding_watched: usize,
     /// The PRINTER CALIBRATION (LANGUAGE.md §11.4): a `printed_thread` /
     /// `printed_thread_hole` call without a clearance argument takes its clearance from it.
     /// `None` (every evaluation without one): datum's tested threads, exactly as before.
@@ -1374,6 +1394,8 @@ impl<'a> Evaluator<'a> {
             entry_only: None,
             param_live: false,
             override_call: None,
+            watched_calls: BTreeMap::new(),
+            binding_watched: 0,
             calibration: None,
             thread_hints: Vec::new(),
             thread_uses: Vec::new(),
@@ -7335,6 +7357,7 @@ impl<'a> Evaluator<'a> {
         }
 
         let call = self.call_chain(f, span);
+        let watched = self.watch_call(f, span);
         let mut callee_scope = Scope::new();
         for (param_name, src) in sources {
             let (v, prov) = match src {
@@ -7372,13 +7395,39 @@ impl<'a> Evaluator<'a> {
                     (v?, crate::ir::Provenance::None)
                 }
             };
+            if let (Some(key), Value::Number(q, _)) = (&watched, &v) {
+                if let Some(Some(seen)) = self.watched_calls.get_mut(key) {
+                    seen.insert(param_name.clone(), *q);
+                }
+            }
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);
             } else {
                 callee_scope.bind(param_name, v);
             }
         }
+        if watched.is_some() {
+            self.binding_watched -= 1;
+            if self.binding_watched == 0 && self.watched_calls.values().all(Option::is_some) {
+                // Nothing is left to ask, so nothing more is run or reported.
+                self.aborted = true;
+                return Err(Abort);
+            }
+        }
         self.run_fn_body(f, callee_scope, &call)
+    }
+
+    /// The key of the call of `f` at `span` in [`Self::watched_calls`] when somebody asks
+    /// about it and this is the first time it runs.
+    fn watch_call(&mut self, f: &FnDecl, span: Span) -> Option<(Span, String)> {
+        if self.watched_calls.is_empty() {
+            return None;
+        }
+        let key = (span, f.name.node.clone());
+        let numbers = self.watched_calls.get_mut(&key).filter(|n| n.is_none())?;
+        *numbers = Some(BTreeMap::new());
+        self.binding_watched += 1;
+        Some(key)
     }
 
     /// The running chain with the call of `f` at `span` in it. A context's synthesized

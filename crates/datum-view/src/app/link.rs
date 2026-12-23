@@ -1,9 +1,14 @@
 //! The connection to the server: dialling, the version handshake, trying again.
 
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 
-use datum_view_proto::{decode_scene, ClientMsg, ProtoError, Scene, ServerMsg, PROTO_VERSION};
+use datum_view_proto::{
+    Arrived, Assembler, ChunkId, ClientMsg, Early, ProtoError, Scene, ServerMsg, Shape,
+    PROTO_VERSION,
+};
 
 /// What arrives on a socket.
 #[derive(Debug)]
@@ -30,8 +35,8 @@ pub fn dial() -> Dial {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         let options = ewebsock::Options {
-            // A scene is one frame, and a big machine is a big scene. The browser has no
-            // limit; natively the WebSocket library still stops at 64 MiB a message.
+            // A body is one frame, and there may be big ones. The browser has no limit; natively
+            // the WebSocket library still stops at 64 MiB a message.
             max_incoming_frame_size: usize::MAX,
             ..Default::default()
         };
@@ -98,7 +103,13 @@ pub enum LinkEvent {
     /// The server said hello; its whole state follows.
     Online,
     Msg(Box<ServerMsg>),
-    Scene(Box<Scene>),
+    Scene(Arc<Scene>),
+    /// [`Arrived::Early`]
+    Early {
+        generation: u64,
+        body: Early,
+        shape: Box<Shape>,
+    },
     Lost,
     /// A frame that makes no sense although the versions agree.
     Garbage(String),
@@ -115,6 +126,11 @@ pub struct Link {
     pub ever_online: bool,
     /// Why the last try failed, if the system said.
     pub why: String,
+    scenes: Assembler,
+    /// The last build this connection told of.
+    build: u64,
+    /// What the server was asked to send again since then: a chunk, or the words about them.
+    asked: BTreeSet<Option<ChunkId>>,
 }
 
 /// Seconds to wait before try `n` (from 0).
@@ -132,6 +148,9 @@ impl Link {
             tries: 0,
             ever_online: false,
             why: String::new(),
+            scenes: Assembler::default(),
+            build: 0,
+            asked: BTreeSet::new(),
         }
     }
 
@@ -183,15 +202,27 @@ impl Link {
         while let Some(event) = self.wire.as_mut().and_then(|w| w.poll()) {
             match event {
                 WireEvent::Opened => {
+                    let holds = self.scenes.holds();
                     self.write(&ClientMsg::Hello {
                         proto: PROTO_VERSION,
+                        holds,
                     });
                 }
                 WireEvent::Text(text) => self.text(&text, &mut out),
-                WireEvent::Binary(bytes) => match decode_scene(&bytes) {
-                    Ok(scene) => out.push(LinkEvent::Scene(Box::new(scene))),
+                WireEvent::Binary(bytes) => match self.scenes.take(bytes) {
+                    Ok(None) => {}
+                    Ok(Some(Arrived::Scene(scene))) => out.push(LinkEvent::Scene(scene)),
+                    Ok(Some(Arrived::Early {
+                        generation,
+                        body,
+                        shape,
+                    })) => out.push(LinkEvent::Early {
+                        generation,
+                        body,
+                        shape,
+                    }),
                     Err(ProtoError::Version { .. }) => self.outdated(),
-                    Err(e) => out.push(LinkEvent::Garbage(e.to_string())),
+                    Err(e) => self.unusable(&e, &mut out),
                 },
                 WireEvent::Closed(why) => self.lost(now, why, &mut out),
             }
@@ -210,11 +241,37 @@ impl Link {
                     self.ever_online = true;
                     out.push(LinkEvent::Online);
                 }
+                if let ServerMsg::Build(b) = &msg {
+                    if self.build != b.generation {
+                        self.build = b.generation;
+                        self.asked.clear();
+                    }
+                    if b.shown.is_none() {
+                        // Another design. Here and not when the app has heard of it: the scene of
+                        // the new one may have come right behind this.
+                        self.scenes.stop();
+                    }
+                }
                 out.push(LinkEvent::Msg(Box::new(msg)));
             }
             // A server that cannot even say hello so that we understand is another version.
             Err(_) if !self.online() => self.outdated(),
             Err(e) => out.push(LinkEvent::Garbage(e.to_string())),
+        }
+    }
+
+    /// Nothing can be done with a frame of a scene. The server believes that it is held here, so it
+    /// is told, and sends once more what is missing. What is wrong again in the same build stays
+    /// wrong: then the user is told instead, and the next build brings what this one lacked.
+    fn unusable(&mut self, why: &ProtoError, out: &mut Vec<LinkEvent>) {
+        let chunks = self.scenes.unusable();
+        let mut again = chunks.is_empty() && self.asked.insert(None);
+        for id in &chunks {
+            again |= self.asked.insert(Some(*id));
+        }
+        self.write(&ClientMsg::Unusable { chunks, again });
+        if !again {
+            out.push(LinkEvent::Garbage(why.to_string()));
         }
     }
 
@@ -228,6 +285,8 @@ impl Link {
             out.push(LinkEvent::Lost);
         }
         self.wire = None;
+        self.scenes.stop();
+        self.asked.clear();
         self.why = why;
         self.state = LinkState::Waiting {
             until: now + pause(self.tries),

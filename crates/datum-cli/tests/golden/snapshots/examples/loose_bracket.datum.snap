@@ -56,6 +56,9 @@ args of `loose_bracket`: Ok(
                 declared_at: Some(
                     1748..1770,
                 ),
+                set_at: Some(
+                    1765..1770,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -72,6 +75,9 @@ args of `loose_bracket`: Ok(
                 group: None,
                 declared_at: Some(
                     1772..1786,
+                ),
+                set_at: Some(
+                    1784..1786,
                 ),
             },
             ArgRow {
@@ -90,6 +96,9 @@ args of `loose_bracket`: Ok(
                 declared_at: Some(
                     1788..1802,
                 ),
+                set_at: Some(
+                    1800..1802,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -106,6 +115,9 @@ args of `loose_bracket`: Ok(
                 group: None,
                 declared_at: Some(
                     1804..1821,
+                ),
+                set_at: Some(
+                    1816..1821,
                 ),
             },
         ],

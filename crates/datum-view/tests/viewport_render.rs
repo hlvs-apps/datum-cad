@@ -10,8 +10,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use datum_view::viewport::plane::Plane;
-use datum_view::viewport::{node_colors, Dimension, Grid, Look, Marked, Viewport};
-use datum_view_proto::{Camera, ColorBy, NamedView, NodeRole, Scene, SectionPlane};
+use datum_view::viewport::{node_colors, Dimension, EarlyBodies, Grid, Look, Marked, Viewport};
+use datum_view_proto::{
+    Arrangement, Camera, ColorBy, Moved, NamedView, NodeRole, Pose, Scene, SectionPlane,
+};
 use headless::{Headless, Picture};
 
 const SIZE: [u32; 2] = [480, 360];
@@ -593,4 +595,292 @@ fn the_grid_fades_towards_the_horizon_and_edge_on() {
     let (near, far) = (row(SIZE[1] - 20), row(20));
     assert!(near > 500.0, "{near}");
     assert!(far < 100.0, "{far}");
+}
+
+/// How many pixels differ by more than rounding.
+fn unlike(a: &Picture, b: &Picture) -> usize {
+    let pixels = a.rgba.chunks(4).zip(b.rgba.chunks(4));
+    let far = |(p, q): (&[u8], &[u8])| p.iter().zip(q).any(|(x, y)| x.abs_diff(*y) > 8);
+    pixels.map(far).filter(|far| *far).count()
+}
+
+/// A body of the build that runs looks as it will when that is done, also where it is cut, and
+/// the old one is gone. Without it the picture is the old one again, to the last pixel.
+// Value: protects=what is shown early is what will be there; fails_when=the old body shines
+// through, the new one has another colour, no cap or no edges, or the old picture does not return.
+#[test]
+fn an_early_body_looks_as_in_its_scene_and_leaves_without_a_trace() {
+    let machine = |height: f64| {
+        let mut b = demo::Builder::default();
+        b.block("ground", [-40.0, -30.0, -4.0], [40.0, 30.0, 0.0]);
+        b.block("left", [-30.0, -15.0, 0.0], [-5.0, 15.0, height]);
+        b.block("right", [5.0, -15.0, 0.0], [30.0, 15.0, 20.0]);
+        demo::in_bodies(b.finish("parts.datum"))
+    };
+    let (old, new) = (machine(20.0), machine(9.0));
+    let mut early = demo::Builder::default();
+    early.block("left", [-30.0, -15.0, 0.0], [-5.0, 15.0, 9.0]);
+    let early = EarlyBodies {
+        scene: Arc::new(demo::in_bodies(early.finish(""))),
+        instead_of: vec![Some(1)],
+    };
+    for look in [Look::default(), cut([0.0, -1.0, 0.0], 1.0)] {
+        let mut s = Stage::new(old.clone(), NamedView::Iso, false);
+        let before = s.shoot(&look);
+        s.view.set_early(Some(early.clone()));
+        let camera = s.view.camera();
+        let meanwhile = s.shoot(&look);
+        assert_eq!(s.view.camera(), camera);
+        s.view.set_early(None);
+        assert_eq!(unlike(&s.shoot(&look), &before), 0);
+        s.view.set_early(Some(early.clone()));
+        s.view.set_scene(Arc::new(new.clone()));
+        let done = s.shoot(&look);
+        assert!(
+            unlike(&before, &done) > 1000,
+            "the old body looks like the new one"
+        );
+        // Where edges of two bodies meet, the order they are drawn in may show.
+        assert!(
+            unlike(&meanwhile, &done) < 40,
+            "{}",
+            unlike(&meanwhile, &done)
+        );
+
+        // Hidden is hidden, whichever build it is of.
+        let hidden = Look {
+            hidden: BTreeSet::from([1]),
+            ..look.clone()
+        };
+        let without = s.shoot(&hidden);
+        s.view.set_early(Some(early.clone()));
+        assert_eq!(unlike(&s.shoot(&hidden), &without), 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bodies that are not in their places
+// ---------------------------------------------------------------------------
+
+fn moved(all: &[(u32, Pose)]) -> Arrangement {
+    let moved = all.iter().map(|&(node, pose)| Moved { node, pose });
+    Arrangement {
+        moved: moved.collect(),
+        ..Arrangement::default()
+    }
+}
+
+/// Looks with everything there is to draw.
+fn looks(s: &Stage) -> Vec<Look> {
+    let node = |name| s.node(name);
+    vec![
+        Look::default(),
+        Look {
+            selected: vec![Marked::Node(node("inside")), Marked::Edge(3)],
+            hovered: Some(Marked::Node(node("left"))),
+            highlight: BTreeSet::from([node("ground")]),
+            ..Look::default()
+        },
+        Look {
+            stale: true,
+            ..cut([0.0, 0.6, 0.8], 9.0)
+        },
+        Look {
+            hidden: BTreeSet::from([node("left")]),
+            color_by: ColorBy::Feature,
+            ..grid(NamedView::Top, [0.0; 3])
+        },
+    ]
+}
+
+/// Byte for byte, whatever was moved before.
+#[test]
+fn with_everything_in_its_place_the_picture_is_the_same_as_ever() {
+    for (from, dark) in [(NamedView::Iso, false), (NamedView::Front, true)] {
+        let mut s = Stage::new(parts(), from, dark);
+        let before: Vec<Picture> = looks(&s).iter().map(|l| s.shoot(l)).collect();
+        let apart = moved(&[
+            (s.node("right"), Pose::shifted([30.0, 0.0, 12.0])),
+            (s.node("inside"), Pose::turned([0.4, 0.0, 0.0])),
+        ]);
+        s.view.set_arrangement(&apart);
+        assert!(s.view.displaced());
+        let other = s.shoot(&Look::default());
+        assert!(other.rgba != before[0].rgba);
+        s.view.set_arrangement(&Arrangement::default());
+        assert!(!s.view.displaced());
+        for (look, before) in looks(&s).iter().zip(&before) {
+            assert!(s.shoot(look).rgba == before.rgba, "{look:?}");
+        }
+        // Another scene comes with everything in its place.
+        s.view.set_arrangement(&apart);
+        s.view.set_scene(s.scene.clone());
+        assert!(!s.view.displaced());
+        assert!(s.shoot(&Look::default()).rgba == before[0].rgba);
+    }
+}
+
+/// What is not moved is drawn as before while something else is, also byte for byte.
+#[test]
+fn what_stays_is_drawn_the_same_beside_what_is_moved() {
+    let mut s = Stage::new(parts(), NamedView::Iso, false);
+    let (inside, right) = (s.node("inside"), s.node("right"));
+    let look = Look {
+        hidden: BTreeSet::from([inside]),
+        selected: vec![Marked::Node(right)],
+        ..Look::default()
+    };
+    let before = s.shoot(&look);
+    // Out of sight, and not farther out than the others, or depth would be told differently.
+    s.view
+        .set_arrangement(&moved(&[(inside, Pose::shifted([1.0, 0.0, 0.0]))]));
+    assert!(s.shoot(&look).rgba == before.rgba);
+}
+
+/// Faces, edges, silhouettes, selections and marks: all as if the parts had been built there.
+#[test]
+fn a_displaced_part_looks_as_if_it_were_built_there() {
+    let turned = |v| Pose::turned(v).turn;
+    let poses = [
+        Pose::STILL,
+        Pose::about([0.0, 0.0, 5.0], turned([0.3, -0.5, 1.1]), [-6.0, 3.0, 21.0]),
+        Pose::about(
+            [12.0, 6.0, 8.0],
+            turned([0.0, 1.4, 0.0]),
+            [22.0, -9.0, -4.0],
+        ),
+    ];
+    let apart = moved(&[(1, poses[1]), (2, poses[2])]);
+    for (from, perspective) in [(NamedView::Iso, false), (NamedView::Front, true)] {
+        let mut built = Stage::new(demo::stood(poses), from, false);
+        let mut other = Stage::new(demo::stood([Pose::STILL; 3]), from, false);
+        other.view.set_arrangement(&apart);
+        let edge = (built.scene.edges.iter())
+            .position(|e| built.scene.faces[e.faces[0] as usize].node == 2)
+            .unwrap() as u32;
+        let marks = Look {
+            selected: vec![Marked::Node(1), Marked::Edge(edge)],
+            highlight: BTreeSet::from([2]),
+            ..Look::default()
+        };
+        for look in [Look::default(), marks] {
+            built.shoot(&look);
+            other.view.look_from(from, &[], &look);
+            other.shoot(&look);
+            // Framed as they stand, about as large as those that were built there.
+            assert!(other.view.shows_all(&look));
+            let [c, d] = [&built, &other].map(|s| s.view.camera().unwrap());
+            assert!((0.8..1.3).contains(&(d.height / c.height)), "{c:?} {d:?}");
+            for s in [&mut built, &mut other] {
+                s.view.set_camera(Camera { perspective, ..c });
+            }
+            let (a, b) = (built.shoot(&look), other.shoot(&look));
+            // As their lines are rounded differently, a few pixels of them may.
+            let n = unlike(&a, &b);
+            assert!(n < 60, "{from:?} {look:?}: {n} pixels");
+        }
+        let still = other.scene.clone();
+        let mut home = Stage::new((*still).clone(), from, false);
+        assert!(
+            unlike(
+                &home.shoot(&Look::default()),
+                &built.shoot(&Look::default())
+            ) > 2000
+        );
+    }
+}
+
+#[test]
+fn a_step_hides_what_is_not_in_yet_and_marks_what_moves() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let (left, right) = ([-17.0, 0.0, 20.0], [17.0, 0.0, 20.0]);
+    let plain = s.shoot(&Look::default());
+    s.view.set_arrangement(&Arrangement {
+        hidden: vec![s.node("left"), s.node("inside")],
+        marked: vec![s.node("right")],
+        ..Arrangement::default()
+    });
+    // Nothing is out of its place, so a cut is still one through the design.
+    assert!(!s.view.displaced());
+    let p = s.shoot(&Look::default());
+    let ground = s.color(&plain, [0.0, 25.0, 0.0]);
+    assert!(differ(s.color(&p, left), ground) < 4.0);
+    let marked = s.color(&p, right);
+    assert!(differ(marked, s.color(&plain, right)) > 15.0);
+    // Not to be taken for what the agent marked, or for a selection.
+    for look in [
+        Look {
+            highlight: BTreeSet::from([s.node("right")]),
+            ..Look::default()
+        },
+        Look {
+            selected: vec![Marked::Node(s.node("right"))],
+            ..Look::default()
+        },
+    ] {
+        let other = s.shoot(&look);
+        assert!(differ(marked, s.color(&other, right)) > 25.0, "{look:?}");
+    }
+    // Besides what the user has hidden.
+    let look = Look {
+        hidden: BTreeSet::from([s.node("right")]),
+        ..Look::default()
+    };
+    let p = s.shoot(&look);
+    assert!(differ(s.color(&p, right), ground) < 4.0);
+}
+
+/// A corner that was picked is marked where it is seen, though it is told where it belongs. Two
+/// parts that touch have a corner in the same place: only the node says whose it is.
+#[test]
+fn a_marked_point_is_painted_on_the_part_it_belongs_to() {
+    let mut s = Stage::new(parts(), NamedView::Top, false);
+    let (right, ground) = (s.node("right"), s.node("ground"));
+    let shift = [4.0, -8.0, 30.0];
+    let (corner, seen) = ([30.0, 15.0, 0.0], [34.0, 7.0, 30.0]);
+    s.view
+        .set_arrangement(&moved(&[(right, Pose::shifted(shift))]));
+    let plain = s.shoot(&Look::default());
+    let mut painted = |node| {
+        let look = Look {
+            selected: vec![Marked::PointOn { node, at: corner }],
+            ..Look::default()
+        };
+        let p = s.shoot(&look);
+        [seen, corner].map(|at| differ(s.color(&p, at), s.color(&plain, at)) > 15.0)
+    };
+    assert_eq!(painted(right), [true, false]);
+    assert_eq!(painted(ground), [false, true]);
+    s.view.set_arrangement(&Arrangement::default());
+    let plain = s.shoot(&Look::default());
+    let look = Look {
+        selected: vec![Marked::PointOn {
+            node: right,
+            at: corner,
+        }],
+        ..Look::default()
+    };
+    let p = s.shoot(&look);
+    assert!(differ(s.color(&p, corner), s.color(&plain, corner)) > 15.0);
+}
+
+/// A cut and a measurement speak of the design: where the parts are not there is neither.
+#[test]
+fn a_cut_and_measurements_are_not_drawn_on_displaced_parts() {
+    let mut s = Stage::new(parts(), NamedView::Iso, false);
+    let shift = Pose::shifted([25.0, 0.0, 15.0]);
+    let apart = moved(&[(s.node("right"), shift)]);
+    s.view.set_arrangement(&apart);
+    let plain = s.shoot(&Look::default());
+    let look = Look {
+        dimensions: vec![Dimension {
+            points: vec![[8.0, -8.0, 20.0], [27.0, -8.0, 20.0]],
+            text: "19.00".into(),
+            ..Dimension::default()
+        }],
+        ..cut([0.0, 0.0, 1.0], 10.0)
+    };
+    assert!(s.shoot(&look).rgba == plain.rgba);
+    s.view.set_arrangement(&Arrangement::default());
+    assert!(s.shoot(&look).rgba != s.shoot(&Look::default()).rgba);
 }

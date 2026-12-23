@@ -30,6 +30,8 @@
 
 use crate::span::{Span, Spanned};
 
+pub mod walk;
+
 /// A whole compilation unit (one `.datum` file): a sequence of top-level items.
 pub type Program = Vec<Item>;
 

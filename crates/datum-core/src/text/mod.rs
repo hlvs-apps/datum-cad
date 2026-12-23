@@ -6,10 +6,13 @@
 //! [`TextProfile`].
 
 pub(crate) mod label;
+mod lettering;
 mod outline;
 mod solid;
+mod stroke;
 mod union;
 
+pub use lettering::Technical;
 pub use outline::{Area, Bounds, Edge, Loop, LoopVertex};
 pub(crate) use solid::extrude;
 

@@ -3,12 +3,14 @@
 
 use datum_view_proto::{
     read_from_file, BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, FreePlane, MeasureContext,
-    MeasureKind, MeasuredEnd, Measurement, NodeRole, PickContext, PickScope, PickedNode, Scene,
-    SectionPlane, SnapKind, SourceRef, Surface, ViewState,
+    MeasureKind, MeasuredEnd, Measurement, NodeRole, ParamChange, PickContext, PickScope,
+    PickedNode, Scene, SectionPlane, SnapKind, SourceRef, Surface, ViewState,
 };
 use serde_json::{json, Value};
 
+use super::apart;
 use super::names::{edge_id, face_id, node_id};
+use crate::serve::NotTaken;
 
 /// A number as people write it: at most four decimals, no trailing zeros, never `-0`.
 pub fn num(x: f64) -> String {
@@ -276,9 +278,17 @@ pub fn pick(p: &PickContext, now: Option<u64>) -> String {
     if let Some(at) = p.point {
         lines.push(format!("clicked at: {}", vec3(at)));
     }
+    if let Some(a) = p.view.as_ref().and_then(|v| v.apart.as_deref()) {
+        lines.push(format!("the user's view then: {}", apart::text(a)));
+        lines.push(ASSEMBLED.to_string());
+    }
     lines.push(format!("build: {}", build_age(p.generation, now)));
     lines.join("\n")
 }
+
+/// Of a click into a view with the parts apart.
+const ASSEMBLED: &str = "\
+    all positions here are those in the assembled design, not where the user saw them";
 
 /// What lies at a point that was asked for.
 pub fn found(p: &PickContext) -> String {
@@ -428,6 +438,7 @@ pub fn view(v: &ViewState) -> String {
     if let Some(s) = &v.section {
         said.push(format!("cut open at {}", cut(s)));
     }
+    said.extend(v.apart.as_deref().map(apart::text));
     match v.color_by {
         ColorBy::Part => {}
         ColorBy::Feature => said.push("coloured by construction step".to_string()),
@@ -447,6 +458,7 @@ pub fn view_json(v: &ViewState) -> Value {
         "hidden": v.hidden,
         "section": v.section,
         "color_by": v.color_by,
+        "apart": v.apart.as_deref().map(|a| apart::json(a, v.generation)),
     })
 }
 
@@ -577,8 +589,153 @@ pub fn measured(d: &MeasureContext, now: Option<u64>) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Values from the parameter panel
+// ---------------------------------------------------------------------------
+
+/// So many values are named in one sentence.
+const NAMED: usize = 10;
+
+fn named(mut all: Vec<String>) -> String {
+    if all.len() > NAMED {
+        let more = all.split_off(NAMED).len();
+        all.push(format!("and {more} more"));
+    }
+    all.join("; ")
+}
+
+fn at(source: Option<&SourceRef>) -> String {
+    source.map_or(String::new(), |s| format!(", {}", place(s)))
+}
+
+/// Values the user tries, each with what the source has.
+fn beside_the_source(values: &[ParamChange]) -> String {
+    let one = |c: &ParamChange| {
+        let has = match (&c.from, &c.formula) {
+            (Some(from), None) => format!("{from} in the source"),
+            (Some(from), Some(f)) => format!("{from} in the source, from the formula `{f}`"),
+            (None, Some(f)) => format!("the formula `{f}` in the source"),
+            (None, None) => "nothing in the source sets it".to_string(),
+        };
+        format!("{} = {} ({has}{})", c.name, c.to, at(c.source.as_ref()))
+    };
+    named(values.iter().map(one).collect())
+}
+
+/// What an answer about build `build` begins with when that has other values than the source.
+pub fn tried(build: u64, values: &[ParamChange]) -> Option<String> {
+    (!values.is_empty()).then(|| {
+        format!(
+            "TRIED VALUES: build {build} was made with values the user is trying in the parameter \
+             panel, not with the source's: {}.",
+            beside_the_source(values)
+        )
+    })
+}
+
+/// Build `build` failed with these values, and only with them: `shown`, which is on screen, was made
+/// from the same source, and the values it has are `shown_with`.
+pub fn values_fail(
+    build: u64,
+    values: &[ParamChange],
+    shown: u64,
+    shown_with: &[ParamChange],
+) -> String {
+    let with: Vec<String> = (shown_with.iter())
+        .map(|c| format!("{} = {}", c.name, c.to))
+        .collect();
+    let with = match with.is_empty() {
+        true => "and without any such value".to_string(),
+        false => format!("with {}", named(with)),
+    };
+    format!(
+        "TRIED VALUES FAIL: build {build} failed with values the user is trying in the parameter \
+         panel: {}. Build {shown}, which is still on screen, was made from the source as \
+         it is now, {with}. So there is nothing to fix in the source.",
+        beside_the_source(values)
+    )
+}
+
+/// Build `build` failed with these values, and that may be their fault or the source's: it is
+/// another one too since the build on screen, or there is none to compare it with.
+pub fn values_may_fail(build: u64, values: &[ParamChange]) -> Option<String> {
+    let tried = tried(build, values)?;
+    Some(format!(
+        "{tried} So it may be these values that fail and not your source: `datum check` looks at \
+         the source alone."
+    ))
+}
+
+/// What `show` says about values the user had sent and the source does not have.
+pub fn not_taken(values: &[NotTaken]) -> Option<String> {
+    let one = |v: &NotTaken| {
+        let has = match &v.has {
+            _ if v.gone => "the source has no parameter of that name now".to_string(),
+            Some(has) => format!("the source has {has}"),
+            None => "nothing in the source sets it".to_string(),
+        };
+        format!("{} = {} ({has}{})", v.name, v.wanted, at(v.source.as_ref()))
+    };
+    (!values.is_empty()).then(|| {
+        format!(
+            "NOT IN THE SOURCE: the user sent you {}. The viewer now shows what the source has. Put \
+             their value there and call show again, or tell them why not.",
+            named(values.iter().map(one).collect())
+        )
+    })
+}
+
+/// The values a message asks for, each with the place to write it.
+pub fn wanted(values: &[ParamChange]) -> String {
+    let one = |(i, c): (usize, &ParamChange)| {
+        let mut line = format!("{}. {}: {}", i + 1, c.name, c.to);
+        if let Some(from) = &c.from {
+            line.push_str(&format!(" instead of {from}"));
+        }
+        let place = match &c.source {
+            Some(s) => format!("set at {}", place_and_excerpt(s)),
+            None => "the viewer does not know where it is set".to_string(),
+        };
+        let mut lines = vec![line, format!("   {place}")];
+        if c.formula.is_some() {
+            let follows =
+                "that is a formula; with the value in its place it follows the others no more";
+            lines.push(format!("   {follows}"));
+        }
+        lines.join("\n")
+    };
+    let all: Vec<String> = values.iter().enumerate().map(one).collect();
+    all.join("\n")
+}
+
+// ---------------------------------------------------------------------------
 // The same facts as data
 // ---------------------------------------------------------------------------
+
+pub fn values_json(values: &[ParamChange]) -> Value {
+    let one = |c: &ParamChange| {
+        json!({
+            "name": c.name,
+            "from": c.from,
+            "to": c.to,
+            "replaces_formula": c.formula,
+            "source": c.source.as_ref().map(source_json),
+        })
+    };
+    values.iter().map(one).collect()
+}
+
+pub fn not_taken_json(values: &[NotTaken]) -> Value {
+    let one = |v: &NotTaken| {
+        json!({
+            "name": v.name,
+            "wanted": v.wanted,
+            "has": v.has,
+            "gone": v.gone,
+            "source": v.source.as_ref().map(source_json),
+        })
+    };
+    values.iter().map(one).collect()
+}
 
 pub fn measured_json(d: &MeasureContext, now: Option<u64>) -> Value {
     json!({
@@ -627,6 +784,8 @@ pub fn pick_json(p: &PickContext, now: Option<u64>) -> Value {
         "bbox": selected.and_then(|n| n.bbox),
         "face": p.face.as_ref().map(face_json),
         "clicked_at": p.point,
+        "apart": (p.view.as_ref())
+            .and_then(|v| Some(apart::json(v.apart.as_deref()?, v.generation))),
         "build": p.generation,
         "stale": now != Some(p.generation),
     })
@@ -866,6 +1025,67 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("\ncorner: in free space"), "{said}");
+    }
+
+    fn change(name: &str, from: Option<&str>, formula: Option<&str>) -> ParamChange {
+        ParamChange {
+            name: name.into(),
+            source: Some(SourceRef {
+                file: "plate.datum".into(),
+                line: 3,
+                column: 21,
+                excerpt: formula.unwrap_or("3mm").into(),
+                ..SourceRef::default()
+            }),
+            from: from.map(str::to_string),
+            to: "4mm".into(),
+            formula: formula.map(str::to_string),
+        }
+    }
+
+    // Value: protects=each kind of value is told so that the agent can act on it, also one that
+    // nothing sets or whose formula cannot be worked out, and a long list stays readable;
+    // fails_when=a missing old value reads like a value; why_new=new texts; seam=none;
+    // no_claim=when they are said (cli_mcp.rs)
+    #[test]
+    fn values_are_told_with_what_the_source_has() {
+        let all = [
+            change("c.tb", Some("3mm"), None),
+            change("p.h", None, Some("depth(w)")),
+            ParamChange {
+                source: None,
+                ..change("w", None, None)
+            },
+        ];
+        assert_eq!(
+            tried(7, &all).unwrap(),
+            "TRIED VALUES: build 7 was made with values the user is trying in the parameter panel, \
+             not with the source's: c.tb = 4mm (3mm in the source, plate.datum:3); p.h = 4mm (the \
+             formula `depth(w)` in the source, plate.datum:3); w = 4mm (nothing in the source sets \
+             it)."
+        );
+        assert_eq!(
+            wanted(&all),
+            "1. c.tb: 4mm instead of 3mm\n   set at plate.datum:3:21  `3mm`\n\
+             2. p.h: 4mm\n   set at plate.datum:3:21  `depth(w)`\n   that is a formula; with the \
+             value in its place it follows the others no more\n\
+             3. w: 4mm\n   the viewer does not know where it is set"
+        );
+        assert!(tried(7, &[]).is_none() && not_taken(&[]).is_none());
+        let many = vec![change("c.tb", Some("3mm"), None); 14];
+        let said = tried(7, &many).unwrap();
+        assert_eq!(said.matches("c.tb = 4mm").count(), 10);
+        assert!(said.ends_with("; and 4 more."), "{said}");
+        let gone = NotTaken {
+            name: "c.tb".into(),
+            wanted: "4mm".into(),
+            has: None,
+            source: None,
+            gone: true,
+        };
+        let said = not_taken(&[gone]).unwrap();
+        let named = "you c.tb = 4mm (the source has no parameter of that name now).";
+        assert!(said.contains(named), "{said}");
     }
 
     #[test]

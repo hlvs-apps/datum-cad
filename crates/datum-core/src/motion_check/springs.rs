@@ -1318,6 +1318,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                 });
                 SpringHardware {
                     name: h.name.clone(),
+                    connector: h.connector,
                     span: h.span,
                     owner: h.owner,
                     members: h.members,

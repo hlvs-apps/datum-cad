@@ -1012,3 +1012,56 @@ fn a_track_threads_over_two_shoes_at_once() {
     let order = mounted(&over_two_shoes(("63mm", "115mm"), false));
     assert!(walled_in(&order), "{order:#?}");
 }
+
+#[test]
+fn a_bolt_beside_the_track_waits_for_the_carriage_threaded_past_it() {
+    // Value: protects=a carriage is threaded in past the bolts that are in, and one in its way
+    // goes in after it; a bolt that would stand in the carriage itself has no place in the order;
+    // fails_when=the run is certified against the parts alone (the carriage passes through the
+    // bolt's head, or the bolt is put in before it), or the strip that is under the carriage keeps
+    // its bolt from waiting; why_new=the run met no hardware; seam=none; no_claim=a bolt on the
+    // carriage.
+    let with_strip = |at: &str| {
+        LONG_GUIDE
+            .replace("LEFT", "150mm")
+            .replace("RIGHT", "158mm")
+            .replace(
+                "let demo = assembly(track, carriage);",
+                &format!(
+                    "let hole = move(cylinder(1.6mm, 6mm, datum_z()), {at}, 6mm, 1mm);
+                     let rim = move(box(60mm, 4mm, 8.7mm), -25mm, 7mm, -4mm);
+                     let ends = fuse(move(box(4mm, 9mm, 1.7mm), -29mm, 2mm, 3mm), move(box(4mm, 9mm, 1.7mm), 35mm, 2mm, 3mm));
+                     let base = cut(fuse(track, rim, ends), hole);
+                     let strip = cut(move(box(60mm, 5mm, 0.8mm), -25mm, 2mm, 4mm),
+                                     move(cylinder(2.4mm, 6mm, datum_z()), {at}, 6mm, 1mm));
+                     let spot = move(cylinder(2mm, 1mm, datum_z()), {at}, 6mm, 4mm);
+                     bolt(provide(base.h, Seat {{ d: 2mm }}, spot), provide(strip.h, Seat {{ d: 2mm }}, spot),
+                          cap_screw(M2, 3));
+                     let demo = assembly(base, carriage, strip);"
+                ),
+            )
+            .replace("rail_along(track,", "rail_along(base,")
+    };
+    // (The rail is on the finished track, so its line goes last.)
+    let place = |src: String| {
+        let rail = src.lines().find(|l| l.contains("rail_along(")).unwrap();
+        let without = src.replace(rail, "");
+        without.replace("let demo =", &format!("{}\n    let demo =", rail.trim()))
+    };
+    let order = mounted(&place(with_strip("-20mm")));
+    assert!(order.is_ordered(), "{order:#?}");
+    let place_of = |m: usize| order.order.iter().position(|&x| x == m).unwrap();
+    assert!(order.threadings.contains_key(&1), "{order:#?}");
+    assert!(
+        place_of(2) < place_of(1),
+        "the strip lies under the carriage, in a bay of the track"
+    );
+    let [bolt] = &order.hardware[..] else {
+        panic!("one bolt: {order:#?}");
+    };
+    assert_eq!(bolt.after, 3, "after the carriage: {order:#?}");
+    assert!(order.threadings[&1].clear > 0.0, "{order:#?}");
+    // Beside the carriage's own place there is no room for its head.
+    let order = mounted(&place(with_strip("30mm")));
+    assert!(!order.is_ordered(), "{order:#?}");
+}

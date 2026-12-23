@@ -20,12 +20,14 @@ struct Frame {
     size: vec4<f32>,
     // Plane normal, w: its offset relative to origin.
     cut: vec4<f32>,
-    // x: 1 with a cut plane, y: what counts as on it (mm), z: 1 for a stale scene.
+    // x: 1 with a cut plane, y: what counts as on it (mm), z: 1 for a stale scene, w: 1 when
+    // some body is not in its place.
     flags: vec4<f32>,
     edge: vec4<f32>,
     selected: vec4<f32>,
     marked: vec4<f32>,
     hovered: vec4<f32>,
+    moving: vec4<f32>,
     top: vec4<f32>,
     bottom: vec4<f32>,
     // The axes of the grid. w: where its origin is along them, relative to origin.
@@ -49,12 +51,20 @@ struct Frame {
 // Per face / edge: colour, and flags in the last channel.
 @group(0) @binding(1) var face_state: texture_2d<u32>;
 @group(0) @binding(2) var edge_state: texture_2d<u32>;
+// Per face / edge: which body it is of.
+@group(0) @binding(3) var face_body: texture_2d<u32>;
+@group(0) @binding(4) var edge_body: texture_2d<u32>;
+// Two per body: how it is turned (a quaternion), then how far it is shifted, and 1 when it is not
+// in its place.
+@group(0) @binding(5) var poses: texture_2d<f32>;
 
 const HIDDEN: u32 = 1u;
 const SELECTED: u32 = 2u;
 const HOVERED: u32 = 4u;
 const MARKED: u32 = 8u;
 const SMOOTH: u32 = 16u;
+const MOVING: u32 = 32u;
+const NO_BODY: u32 = 0xffffffffu;
 // Only for caps, which are never hidden.
 const FLIP: u32 = 1u;
 const STATE_WIDTH: u32 = 2048u;
@@ -64,6 +74,41 @@ const GONE: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 
 fn slot(i: u32) -> vec2<i32> {
     return vec2<i32>(i32(i % STATE_WIDTH), i32(i / STATE_WIDTH));
+}
+
+struct Pose {
+    turn: vec4<f32>,
+    shift: vec4<f32>,
+}
+
+fn pose_of(body: u32) -> Pose {
+    if body == NO_BODY {
+        return Pose(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(0.0));
+    }
+    return Pose(
+        textureLoad(poses, slot(2u * body), 0),
+        textureLoad(poses, slot(2u * body + 1u), 0),
+    );
+}
+
+fn turned(pose: Pose, v: vec3<f32>) -> vec3<f32> {
+    let q = pose.turn.xyz;
+    return v + 2.0 * cross(q, cross(q, v) + pose.turn.w * v);
+}
+
+// What is in its place goes on untouched, to the last bit.
+fn placed(pose: Pose, p: vec3<f32>) -> vec3<f32> {
+    if pose.shift.w == 0.0 {
+        return p;
+    }
+    return turned(pose, p) + pose.shift.xyz;
+}
+
+fn facing_as(pose: Pose, normal: vec3<f32>) -> vec3<f32> {
+    if pose.shift.w == 0.0 {
+        return normal;
+    }
+    return turned(pose, normal);
 }
 
 fn has(flags: u32, bit: u32) -> f32 {
@@ -105,19 +150,35 @@ struct FaceOut {
     @location(1) normal: vec3<f32>,
     // The same at all three corners, so plain interpolation leaves them alone.
     @location(2) color: vec3<f32>,
-    // Selected, marked, hovered.
-    @location(3) marks: vec3<f32>,
+    // Selected, marked, hovered, moving.
+    @location(3) marks: vec4<f32>,
 }
 
-fn face_vertex(position: vec3<f32>, normal: vec4<f32>, face: u32, only_marked: bool) -> FaceOut {
+fn marks_of(flags: u32) -> vec4<f32> {
+    return vec4<f32>(
+        has(flags, SELECTED),
+        has(flags, MARKED),
+        has(flags, HOVERED),
+        has(flags, MOVING),
+    );
+}
+
+fn face_vertex(at: vec3<f32>, outward: vec4<f32>, face: u32, only_marked: bool) -> FaceOut {
     let state = textureLoad(face_state, slot(face), 0);
+    var position = at;
+    var normal = outward.xyz;
+    if frame.flags.w != 0.0 {
+        let pose = pose_of(textureLoad(face_body, slot(face), 0).r);
+        position = placed(pose, at);
+        normal = facing_as(pose, normal);
+    }
     var out: FaceOut;
     out.rel = position - frame.origin.xyz;
-    out.normal = normal.xyz;
+    out.normal = normal;
     out.color = rgb(state);
-    out.marks = vec3<f32>(has(state.a, SELECTED), has(state.a, MARKED), has(state.a, HOVERED));
+    out.marks = marks_of(state.a);
     out.clip = frame.clip * vec4<f32>(out.rel, 1.0);
-    let idle = (state.a & (SELECTED | MARKED | HOVERED)) == 0u;
+    let idle = (state.a & (SELECTED | MARKED | HOVERED | MOVING)) == 0u;
     if (state.a & HIDDEN) != 0u || (only_marked && idle) {
         out.clip = GONE;
     }
@@ -155,8 +216,10 @@ fn shade(normal: vec3<f32>) -> f32 {
     return 0.50 + 0.45 * key + 0.14 * fill;
 }
 
-fn tint(color: vec3<f32>, marks: vec3<f32>) -> vec3<f32> {
-    var c = mix(color, frame.hovered.rgb, 0.30 * marks.z);
+fn tint(color: vec3<f32>, marks: vec4<f32>) -> vec3<f32> {
+    // Lightly: the part that moves keeps the colour one knows it by.
+    var c = mix(color, frame.moving.rgb, 0.30 * marks.w);
+    c = mix(c, frame.hovered.rgb, 0.30 * marks.z);
     c = mix(c, frame.marked.rgb, 0.62 * marks.y * (1.0 - marks.x));
     return mix(c, frame.selected.rgb, 0.78 * marks.x);
 }
@@ -183,7 +246,7 @@ fn fs_mask(in: FaceOut) -> @location(0) vec4<f32> {
     if cut_away(in.rel, normalize(in.normal)) {
         discard;
     }
-    return vec4<f32>(in.marks, 1.0);
+    return in.marks;
 }
 
 // ---------------------------------------------------------------------------
@@ -281,8 +344,8 @@ fn line(
 @vertex
 fn vs_edge(
     @builtin(vertex_index) vertex: u32,
-    @location(0) a: vec3<f32>,
-    @location(1) b: vec3<f32>,
+    @location(0) a_in: vec3<f32>,
+    @location(1) b_in: vec3<f32>,
     @location(2) edge: u32,
     @location(3) room: f32,
 ) -> LineOut {
@@ -291,6 +354,13 @@ fn vs_edge(
         var out: LineOut;
         out.clip = GONE;
         return out;
+    }
+    var a = a_in;
+    var b = b_in;
+    if frame.flags.w != 0.0 {
+        let pose = pose_of(textureLoad(edge_body, slot(edge), 0).r);
+        a = placed(pose, a);
+        b = placed(pose, b);
     }
     // Lines that stand closer than a few points melt into a black patch that hides the
     // colours, so they get fainter there. Never invisible: both edges of a narrow chamfer
@@ -321,19 +391,34 @@ fn facing(rel: vec3<f32>, normal: vec3<f32>) -> f32 {
 @vertex
 fn vs_silhouette(
     @builtin(vertex_index) vertex: u32,
-    @location(0) p0: vec3<f32>,
-    @location(1) p1: vec3<f32>,
-    @location(2) p2: vec3<f32>,
-    @location(3) n0: vec4<f32>,
-    @location(4) n1: vec4<f32>,
-    @location(5) n2: vec4<f32>,
+    @location(0) p0_in: vec3<f32>,
+    @location(1) p1_in: vec3<f32>,
+    @location(2) p2_in: vec3<f32>,
+    @location(3) n0_in: vec4<f32>,
+    @location(4) n1_in: vec4<f32>,
+    @location(5) n2_in: vec4<f32>,
     @location(6) face: u32,
 ) -> LineOut {
     var out: LineOut;
     out.clip = GONE;
-    let g0 = facing(p0 - frame.origin.xyz, n0.xyz);
-    let g1 = facing(p1 - frame.origin.xyz, n1.xyz);
-    let g2 = facing(p2 - frame.origin.xyz, n2.xyz);
+    var p0 = p0_in;
+    var p1 = p1_in;
+    var p2 = p2_in;
+    var n0 = n0_in.xyz;
+    var n1 = n1_in.xyz;
+    var n2 = n2_in.xyz;
+    if frame.flags.w != 0.0 {
+        let pose = pose_of(textureLoad(face_body, slot(face), 0).r);
+        p0 = placed(pose, p0);
+        p1 = placed(pose, p1);
+        p2 = placed(pose, p2);
+        n0 = facing_as(pose, n0);
+        n1 = facing_as(pose, n1);
+        n2 = facing_as(pose, n2);
+    }
+    let g0 = facing(p0 - frame.origin.xyz, n0);
+    let g1 = facing(p1 - frame.origin.xyz, n1);
+    let g2 = facing(p2 - frame.origin.xyz, n2);
     // All but edge on, like a bore seen along its axis: its edge is there already.
     if max(abs(g0), max(abs(g1), abs(g2))) < 2e-3 {
         return out;
@@ -377,10 +462,17 @@ fn vs_outline(
 @vertex
 fn vs_marked_edge(
     @builtin(vertex_index) vertex: u32,
-    @location(0) a: vec3<f32>,
-    @location(1) b: vec3<f32>,
+    @location(0) a_in: vec3<f32>,
+    @location(1) b_in: vec3<f32>,
     @location(2) edge: u32,
 ) -> LineOut {
+    var a = a_in;
+    var b = b_in;
+    if frame.flags.w != 0.0 {
+        let pose = pose_of(textureLoad(edge_body, slot(edge), 0).r);
+        a = placed(pose, a);
+        b = placed(pose, b);
+    }
     let flags = textureLoad(edge_state, slot(edge), 0).a;
     if (flags & SELECTED) != 0u {
         return line(vertex, a, b, 3.6, vec4<f32>(frame.selected.rgb, 1.0), true);
@@ -440,8 +532,7 @@ fn vs_cap(
     let rel = position - frame.origin.xyz;
     out.clip = frame.clip * vec4<f32>(rel, 1.0);
     let flags = u32(round(color.a * 255.0));
-    let marks = vec3<f32>(has(flags, SELECTED), has(flags, MARKED), has(flags, HOVERED));
-    out.color = tint(maybe_grey(color.rgb), marks);
+    out.color = tint(maybe_grey(color.rgb), marks_of(flags));
     let v = select(plane.y, -plane.y, (flags & FLIP) != 0u);
     out.across = (plane.x + v) * 0.70710678 / frame.eye.w;
     return out;
@@ -544,9 +635,9 @@ fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(x, y, 0.0, 1.0);
 }
 
-fn mask_at(p: vec2<i32>) -> vec3<f32> {
+fn mask_at(p: vec2<i32>) -> vec4<f32> {
     let last = vec2<i32>(textureDimensions(mask)) - vec2<i32>(1, 1);
-    return textureLoad(mask, clamp(p, vec2<i32>(0, 0), last), 0).rgb;
+    return textureLoad(mask, clamp(p, vec2<i32>(0, 0), last), 0);
 }
 
 @fragment
@@ -569,10 +660,12 @@ fn fs_compose(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             around = max(around, mask_at(vec2<i32>(floor(at.xy + d * r))));
             around = max(around, mask_at(vec2<i32>(floor(at.xy + d * r * 0.5))));
         }
-        let line = clamp(around - inside, vec3<f32>(0.0), vec3<f32>(1.0));
+        let line = clamp(around - inside, vec4<f32>(0.0), vec4<f32>(1.0));
         // Selected things shine through whatever is in front of them.
         c = mix(c, frame.selected.rgb, 0.44 * inside.x);
         c = mix(c, frame.marked.rgb, 0.28 * inside.y * (1.0 - inside.x));
+        c = mix(c, frame.moving.rgb, 0.18 * inside.w * (1.0 - max(inside.x, inside.y)));
+        c = mix(c, frame.moving.rgb, 0.95 * line.w);
         c = mix(c, frame.hovered.rgb, 0.55 * line.z);
         c = mix(c, frame.marked.rgb, 0.95 * line.y);
         c = mix(c, frame.selected.rgb, line.x);
