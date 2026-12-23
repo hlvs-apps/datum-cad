@@ -1464,8 +1464,8 @@ fn solve_order_located_on(
     let clusters = crate::retention::rigid_clusters(design, graph);
     // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
     // workpieces, a plug's room) is not mounted: absent from the search and the order.
-    for m in 1..n {
-        if environment(design, graph.parts[m].shape) {
+    for (m, part) in graph.parts.iter().enumerate().skip(1) {
+        if environment(design, part.shape) {
             state.leave_out(m);
         }
     }
@@ -2131,8 +2131,7 @@ fn solve_spring_order(
         solved,
         poses,
         &geom.handles[..n],
-        traced_screws,
-        hardware,
+        (traced_screws, hardware),
         backend,
     ) {
         Ok(scene) => scene,
@@ -5343,13 +5342,12 @@ impl SpringSearch<'_> {
     /// Take the hardware of member `m` out of the state `present` ([`LocatedGeom::unfasten`]):
     /// the pieces with their ways, and the state without them. `Err`: some of it keeps `m` in,
     /// and whether that is for a spring.
-    #[allow(clippy::type_complexity)]
     fn unfasten(
         &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
         m: usize,
-    ) -> Result<(Vec<(usize, usize)>, Vec<bool>), (crate::diag::Diagnostic, bool)> {
+    ) -> Result<hardware::Unfastened, (crate::diag::Diagnostic, bool)> {
         let geom = self.geom;
         let mut ways = BTreeMap::new();
         let mut spring = None;

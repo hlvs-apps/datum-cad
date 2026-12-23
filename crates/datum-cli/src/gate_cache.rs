@@ -318,15 +318,23 @@ struct StuckHardwareRec {
     why: String,
 }
 
-/// A chain's way in: its links lowered (`links`: members, the way out), or `threaded` (entry,
-/// the way out there, the tensioner's travel, joint 0's window).
+/// A chain's way in: its links lowered (`links`: members, the way out), or `threaded`.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ChainWayRec {
     ride: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     links: Vec<(Vec<usize>, LegRec)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    threaded: Option<(u64, Option<[u64; 3]>, u64, [u64; 2])>,
+    threaded: Option<ThreadedChainRec>,
+}
+
+/// [`datum_core::ride_assembly::ChainInto::Threaded`], every number `f64::to_bits`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ThreadedChainRec {
+    entry: u64,
+    out: Option<[u64; 3]>,
+    travel: u64,
+    window: [u64; 2],
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -532,9 +540,13 @@ fn chain_way_rec(way: &datum_core::ride_assembly::ChainWay) -> ChainWayRec {
             travel,
             window: (from, to),
         } => {
-            let window = [from, to].map(|x| x.to_bits());
-            let way = (entry.to_bits(), out.map(vec_bits), travel.to_bits(), window);
-            (Vec::new(), Some(way))
+            let threaded = ThreadedChainRec {
+                entry: entry.to_bits(),
+                out: out.map(vec_bits),
+                travel: travel.to_bits(),
+                window: [from, to].map(|x| x.to_bits()),
+            };
+            (Vec::new(), Some(threaded))
         }
     };
     ChainWayRec {
@@ -547,11 +559,11 @@ fn chain_way_rec(way: &datum_core::ride_assembly::ChainWay) -> ChainWayRec {
 fn chain_way_of(r: ChainWayRec) -> datum_core::ride_assembly::ChainWay {
     use datum_core::ride_assembly::{ChainInto, ChainWay, LinkWay};
     let into = match r.threaded {
-        Some((entry, out, travel, [from, to])) => ChainInto::Threaded {
-            entry: f64::from_bits(entry),
-            out: out.map(vec_of_bits),
-            travel: f64::from_bits(travel),
-            window: (f64::from_bits(from), f64::from_bits(to)),
+        Some(t) => ChainInto::Threaded {
+            entry: f64::from_bits(t.entry),
+            out: t.out.map(vec_of_bits),
+            travel: f64::from_bits(t.travel),
+            window: (f64::from_bits(t.window[0]), f64::from_bits(t.window[1])),
         },
         None => ChainInto::Lowered(
             r.links

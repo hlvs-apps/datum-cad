@@ -253,8 +253,7 @@ impl<'a> Scene<'a> {
         solved: &'a SolveResult,
         poses: PoseSet,
         handles: &[Handle],
-        traced_screws: std::collections::BTreeSet<usize>,
-        hardware: Vec<Hardware>,
+        (traced_screws, hardware): (std::collections::BTreeSet<usize>, Vec<Hardware>),
         backend: &mut impl GeometryBackend,
     ) -> Result<Self, Diagnostic> {
         let mut scene = Self {

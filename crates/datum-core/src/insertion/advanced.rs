@@ -322,7 +322,7 @@ impl RigidAssembly<'_, '_> {
         judge: &mut Judge,
         backend: &mut impl GeometryBackend,
         group: &[usize],
-    ) -> Option<(Vec<(usize, usize)>, Vec<bool>)> {
+    ) -> Option<super::hardware::Unfastened> {
         let geom = self.geom;
         let inside = geom.with_hardware(group, self.present);
         let mut present = self.present.to_vec();
