@@ -166,7 +166,13 @@ pub enum Marked {
     Node(u32),
     Face(u32),
     Edge(u32),
+    /// In space, where it is in the design.
     Point([f64; 3]),
+    /// The same on something below a node: it goes along with the body of that.
+    PointOn {
+        node: u32,
+        at: [f64; 3],
+    },
 }
 
 /// A measurement drawn in the view.
@@ -1325,8 +1331,13 @@ impl Viewport {
         self.labels = labels;
         let hovered = look.hovered.iter().map(|m| (m, false));
         for (m, strong) in hovered.chain(look.selected.iter().map(|m| (m, true))) {
-            if let Marked::Point(p) = m {
-                if let Some(at) = on_screen(*p) {
+            let point = match *m {
+                Marked::Point(at) => Some(at),
+                Marked::PointOn { node, at } => Some(self.standing(node, at)),
+                Marked::Node(_) | Marked::Face(_) | Marked::Edge(_) => None,
+            };
+            if let Some(p) = point {
+                if let Some(at) = on_screen(p) {
                     let color = if strong {
                         theme.selected
                     } else {
@@ -1341,6 +1352,15 @@ impl Viewport {
                 overlay::pivot(painter, at, dark);
             }
         }
+    }
+
+    /// Where a point of the design that belongs to `node` is seen.
+    fn standing(&self, node: u32, p: Vec3) -> Vec3 {
+        let apart = self.seen.as_ref().and_then(|s| s.shown.apart.as_ref());
+        let model = self.model.as_ref();
+        let stood = model.zip(apart).and_then(|(m, a)| a.body_of(m, node));
+        let pose = stood.and_then(|s| s.pose);
+        pose.map_or(p, |(pose, _)| pose.point(p))
     }
 
     /// The measurement that is going on.
@@ -1470,7 +1490,7 @@ fn upload_look(
             Marked::Face(f) => faces[k].push(*f),
             Marked::Edge(e) => edges[k].push(*e),
             // Painted over the picture.
-            Marked::Point(_) => {}
+            Marked::Point(_) | Marked::PointOn { .. } => {}
         }
     }
     let marked: Vec<u32> = look.highlight.iter().copied().collect();

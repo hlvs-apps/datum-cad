@@ -434,6 +434,12 @@ impl Apart {
         Some(Apart { bodies, bounds })
     }
 
+    /// The body that a node belongs to.
+    pub fn body_of(&self, model: &Model, node: u32) -> Option<&Stood> {
+        let body = model.node_body.get(node as usize)?;
+        self.bodies.get(model.bodies.binary_search(body).ok()?)
+    }
+
     /// The bodies that come within `radius(box)` of the ray, nearest first: which one, and where
     /// the ray begins to be near it.
     pub fn along(&self, ray: &Ray, radius: impl Fn(&Aabb) -> f64) -> Vec<(f64, u32)> {
