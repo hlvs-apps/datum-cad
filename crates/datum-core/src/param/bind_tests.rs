@@ -477,3 +477,31 @@ fn probe(l: Length = 20mm, r: Length = 50mm, a: Angle = 40deg, t: Length = 5mm, 
     // The start's x and z, the heading, two lines, the turn's three numbers and the bend's two.
     assert_eq!(r.tracked, 10);
 }
+
+// Value: protects=a text names every parameter behind its letters, also where the printed number
+// hides a small step, and none of them turns structural for it; fails_when=the dependence is read
+// from the letters, or their outline counts as the design's structure; seam=check_bindings;
+// no_claim=the W0910 of the export
+#[test]
+fn a_text_names_the_parameters_behind_its_letters() {
+    let behind = |text: &str| -> Vec<Vec<String>> {
+        let src = format!(
+            "fn probe(d: Length = 8mm, h: Length = 5mm, w: Length = 40mm) -> Solid {{
+                 return cut(box(w, d, h), extrude({text}, 1mm, datum_z()));
+             }}"
+        );
+        let r = report(&src, "probe");
+        assert!(r.structural.is_empty(), "{text}: {:?}", r.structural);
+        assert!(r.frozen.is_empty(), "{text}: {:?}", r.frozen);
+        r.texts.into_iter().map(|t| t.depends_on).collect()
+    };
+    assert_eq!(behind(r#"text_profile(label("M", 6), 5mm)"#), [[""; 0]; 0]);
+    // `0.315in` before the step and after it.
+    let inch = r#"text_profile(label(d / 25.4mm, "in"), 5mm)"#;
+    assert_eq!(behind(inch), [["d"]]);
+    let sizes = r#"text_profile(label("w", w), h, stroke: d / 16)"#;
+    assert_eq!(behind(sizes), [["d", "h", "w"]]);
+    // No expression records `atan2`: its value tells, unrounded.
+    let angle = r#"text_profile(label(atan2(w, 1mm) / 100rad), 5mm)"#;
+    assert_eq!(behind(angle), [["w"]]);
+}

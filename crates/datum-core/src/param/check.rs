@@ -16,6 +16,9 @@
 //!    error (`E0902`); there must never be one.
 //! 3. A CONSTANT or UNTRACKED slot whose number moved is [`Frozen`]: it depends on `p`
 //!    but no expression says how (`W0901`).
+//! 4. The letters of a text follow no parameter. What moves them is read from the numbers the
+//!    text was made from ([`super::ParamRecord::texts`]), not from the letters: a label prints
+//!    rounded numbers, which a small step may leave as they are ([`TextDependence`]).
 //!
 //! A parameter the record already calls structural (it reaches a range bound or an
 //! index) is reported structural whether or not a step was found. A tracked COUNT slot
@@ -27,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::slots::{ir_numbers, skeleton, Slot};
 use super::{coverage, Coverage, ExprEval, GuardKind, ParamKind, ParamRecord, Sym};
 use crate::diag::Diagnostic;
-use crate::ir::Design;
+use crate::ir::{Design, ProfileId};
 use crate::pipeline::CompileInput;
 use crate::span::Span;
 use crate::units::{Dimension, Quantity};
@@ -110,6 +113,17 @@ pub struct CountSlot {
     pub reads: Vec<String>,
 }
 
+/// A text whose letters depend on parameters: no expression says how, whether or not the step the
+/// check took changed the printed text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextDependence {
+    pub profile: ProfileId,
+    /// The parameters, in declaration order.
+    pub depends_on: Vec<String>,
+    /// The builtin call that made the profile.
+    pub span: Span,
+}
+
 /// The outcome of [`check_bindings`]. Deterministic: everything is in IR / declaration
 /// order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -132,6 +146,8 @@ pub struct DependencyReport {
     pub mismatches: Vec<Mismatch>,
     /// The tracked count slots, in slot order.
     pub counts: Vec<CountSlot>,
+    /// The texts a parameter changes, in the order they were made.
+    pub texts: Vec<TextDependence>,
     /// Slots without exactly one binding — always complete unless a builtin forgot one.
     pub coverage: Coverage,
     /// The compile's errors when it failed; otherwise one `W0901` per IR object holding
@@ -388,10 +404,12 @@ pub fn check_compiled_bindings(
             Some(Sym::Untracked) | None => rep.untracked += 1,
         }
     }
-    let base_skeleton = skeleton(design);
+    let base_skeleton = skeleton(design).without_letters();
     let base_decisions = decisions(rec);
     let base_point = rec.point();
     let mut frozen: BTreeMap<Slot, Vec<String>> = BTreeMap::new();
+    let mut text_drivers: Vec<BTreeSet<String>> =
+        rec.texts.iter().map(|t| rec.text_reads(t)).collect();
     for decl in &rec.params {
         if !matches!(decl.kind, ParamKind::Free { .. }) {
             continue;
@@ -433,12 +451,21 @@ pub fn check_compiled_bindings(
                 check.rejected_steps += 1;
                 continue;
             }
-            if skeleton(d2) != base_skeleton {
+            if skeleton(d2).without_letters() != base_skeleton {
                 observed.insert(StructuralReason::StructureChanged);
                 check.rejected_steps += 1;
                 continue;
             }
             check.step = Some(delta);
+            for ((text, drivers), moved) in rec.texts.iter().zip(&mut text_drivers).zip(&rec2.texts)
+            {
+                let mut numbers = text.numbers.iter().zip(&moved.numbers);
+                if numbers
+                    .any(|((a, sym), (b, _))| *sym == Sym::Untracked && !close(a.value, b.value))
+                {
+                    drivers.insert(decl.name.clone());
+                }
+            }
             for ((slot, q0), (_, q1)) in numbers.iter().zip(ir_numbers(d2)) {
                 match bindings.get(slot).map(|b| b.sym) {
                     Some(Sym::Tracked(e)) => {
@@ -494,6 +521,22 @@ pub fn check_compiled_bindings(
                 depends_on,
                 slot,
             }
+        })
+        .collect();
+    rep.texts = rec
+        .texts
+        .iter()
+        .zip(&text_drivers)
+        .filter(|(_, drivers)| !drivers.is_empty())
+        .map(|(text, drivers)| TextDependence {
+            profile: text.profile,
+            depends_on: rec
+                .params
+                .iter()
+                .filter(|p| drivers.contains(&p.name))
+                .map(|p| p.name.clone())
+                .collect(),
+            span: text.span,
         })
         .collect();
     let frozen: Vec<&Frozen> = rep.frozen.iter().collect();
