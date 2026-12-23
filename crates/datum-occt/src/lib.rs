@@ -91,6 +91,12 @@ pub fn common_checks_skipped() -> u64 {
     ffi::common_checks_skipped()
 }
 
+/// TESTS: how many pairs of faces, edges and corners `separation_exceeds` measured on this thread.
+#[doc(hidden)]
+pub fn separation_pairs_measured() -> u64 {
+    ffi::separation_pairs_measured()
+}
+
 /// TESTS: how many shapes the operand facts last dropped on this thread held — after a batch
 /// of pair queries, the batch's own facts (dropped last, on the calling thread), which hold
 /// only the shapes its queries share, never one per query.
@@ -225,6 +231,9 @@ mod ffi {
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
         /// operand facts.
         fn common_checks_skipped() -> u64;
+
+        /// TESTS: how many pairs of sub-shapes `separation_exceeds` measured on this thread.
+        fn separation_pairs_measured() -> u64;
 
         /// TESTS: how many shapes the operand facts last dropped on this thread held.
         fn last_facts_shapes() -> u64;

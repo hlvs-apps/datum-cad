@@ -7,6 +7,7 @@
 // can never crash the kernel.
 
 #include "src/shim.h"
+#include "src/bounds.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -8572,413 +8573,6 @@ static double distance_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 // thousands of holes, a handful instead of millions (seconds of box sorting and of extrema
 // of every curved edge against the part, once per pair of solids).
 
-// ---- sound atom boxes ------------------------------------------------------------------
-// Dropping an atom pair whose boxes are more than `eps` apart (and the free-ray certificate,
-// and the per-solid filter of `holds_inside`) needs boxes that ENCLOSE their atoms. BRepBndLib's
-// do not for every geometry: a surface of extrusion or revolution, an offset or other surface
-// is a 33x33 grid of samples; a B-spline or Bezier curve a sampled polygon grown by 1.5x a sag
-// estimate; a partial torus takes cos 45 deg as 0.71 — an extruded ellipse's wall was 0.47 mm
-// outside its box. So each atom's box is built here from geometry whose bound is PROVEN, and an
-// atom of any other geometry makes the whole index unusable (the old full distance decides):
-// - a vertex: its point;
-// - an edge: its 3D curve over the edge's range (what BRepExtrema measures of it) — a line
-//   segment, a circle or ellipse arc (BndLib: the exact extrema of each coordinate), a B-spline
-//   (the poles of the knot spans of the range: a span lies in the convex hull of its p+1 poles,
-//   positive weights included) or a Bezier curve (all its poles);
-// - a face: its surface over the face's UV bounds (BRepTools::UVBounds — the rectangle
-//   BRepExtrema's point / curve / surface extrema search, and the box of the face's pcurves) —
-//   a plane (the four corners), a cylinder or cone (BndLib: the two boundary arcs, the surface
-//   being linear in v between them), a sphere (BndLib: the axis extremes inside the patch and
-//   the boundary arcs), a torus (`torus_box`), a B-spline or Bezier surface (the poles of the
-//   spans), a surface of linear extrusion (its basis curve's box swept over the v range) or of
-//   revolution (the cylinder about the axis that holds its basis curve's box);
-// each grown by the atom's tolerance.
-
-// How much a polynomial of degree `p` bounded by M on an interval of length `span` can grow at
-// a distance `d` outside it: |q| <= M T_p(1 + 2d / span), T_p the Chebyshev polynomial
-// (cosh(p acosh x) for x >= 1) — the extremal growth of a polynomial bounded on an interval.
-// A face's UV bounds or an edge's range may overshoot the end knots by rounding (1e-13); the
-// B-spline is then evaluated on its end span's polynomial extended that far.
-static double extension_growth(int p, double d, double span) {
-  if (!(d > 0.0)) {
-    return 1.0;
-  }
-  if (!(span > 0.0) || p < 0) {
-    return HUGE_VAL;
-  }
-  const double x = 1.0 + 2.0 * d / span;
-  return std::cosh(static_cast<double>(p) * std::acosh(x)) * (1.0 + 1.0e-12);
-}
-
-// The poles `[first, last]` (1-based) of a NON-periodic B-spline of degree `p` with `n` poles
-// and flat knots `flat` (t_1..t_n+p+1) whose convex hull holds its points over the part of
-// `[u1, u2]` inside [t_p+1, t_n+1] — on the span [t_k, t_k+1] (k = p+1..n) only the basis
-// functions k-p..k are non-zero — and in `grow` (>= 1) the `extension_growth` of the part
-// outside: at most one end span beyond the end knots (else `false`).
-static bool spline_span_poles(const TColStd_Array1OfReal& flat, int p, int n, double u1,
-                              double u2, int& first, int& last, double& grow) {
-  const int lo = flat.Lower();  // t_k = flat(lo + k - 1)
-  if (p < 1 || n < p + 1 || flat.Length() != n + p + 1 || !(u1 <= u2)) {
-    return false;
-  }
-  const double t_first = flat(lo + p), t_last = flat(lo + n);
-  // The end spans whose polynomials an overshoot extends: [t_p+1, t_p+2] and [t_n, t_n+1].
-  const double head = flat(lo + p + 1) - t_first, tail = t_last - flat(lo + n - 1);
-  const double d1 = t_first - u1, d2 = u2 - t_last;
-  if (!(d1 <= head) || !(d2 <= tail)) {
-    return false;  // further out than one end span (or a degenerate one)
-  }
-  grow = std::max(extension_growth(p, d1, head), extension_growth(p, d2, tail));
-  const double a = std::min(std::max(u1, t_first), t_last);
-  const double b = std::max(std::min(u2, t_last), t_first);
-  int k1 = p + 1;  // the last span starting at or before a
-  while (k1 < n && flat(lo + k1) <= a) {
-    ++k1;
-  }
-  int k2 = n;  // the first span ending at or after b
-  while (k2 > p + 1 && flat(lo + k2 - 1) >= b) {
-    --k2;
-  }
-  first = std::max(1, std::min(k1, k2) - p);
-  last = std::min(n, std::max(k1, k2));
-  return std::isfinite(grow);
-}
-
-// The box of points with weights (all 1 when not rational), grown for an extension: a point in
-// their hull has |S - c| <= h per coordinate (c the box centre, h its half-widths); a point of
-// an extended polynomial piece whose X - c W and W - wmid were so bounded on the piece (W the
-// weight sum, between wlo and whi) has |S - c| <= h whi g / (wmid - whalf g), `g` its growth.
-struct PoleBox {
-  double lo[3] = {HUGE_VAL, HUGE_VAL, HUGE_VAL};
-  double hi[3] = {-HUGE_VAL, -HUGE_VAL, -HUGE_VAL};
-  double wlo = HUGE_VAL, whi = -HUGE_VAL;
-  void add(const gp_Pnt& p, double w) {
-    for (int k = 0; k < 3; ++k) {
-      lo[k] = std::min(lo[k], p.Coord(k + 1));
-      hi[k] = std::max(hi[k], p.Coord(k + 1));
-    }
-    wlo = std::min(wlo, w);
-    whi = std::max(whi, w);
-  }
-  // Into `out`, grown by `g`; `false` when the weights leave no positive bound.
-  bool put(double g, Bnd_Box& out) const {
-    if (!(wlo > 0.0) || !(whi >= wlo) || !(g >= 1.0) || !std::isfinite(g)) {
-      return false;
-    }
-    double factor = 1.0;
-    if (g > 1.0) {
-      const double wmid = 0.5 * (wlo + whi), whalf = 0.5 * (whi - wlo);
-      const double denominator = wmid - whalf * g;
-      if (!(denominator > 0.0)) {
-        return false;
-      }
-      factor = whi * g / denominator;
-    }
-    double b[6];
-    for (int k = 0; k < 3; ++k) {
-      const double c = 0.5 * (lo[k] + hi[k]), h = 0.5 * (hi[k] - lo[k]) * factor;
-      b[k] = c - h;
-      b[k + 3] = c + h;
-    }
-    out.Update(b[0], b[1], b[2], b[3], b[4], b[5]);
-    return true;
-  }
-};
-
-// The box of curve `c` over `[u1, u2]` added to `out` when the geometry's bound is proven
-// (see above); `false` for any other curve or range.
-static bool sound_curve_box(const Adaptor3d_Curve& c, double u1, double u2, Bnd_Box& out) {
-  if (!std::isfinite(u1) || !std::isfinite(u2) || !(u1 <= u2)) {
-    return false;
-  }
-  switch (c.GetType()) {
-    case GeomAbs_Line:
-      BndLib::Add(c.Line(), u1, u2, 0.0, out);
-      return true;
-    case GeomAbs_Circle:
-      BndLib::Add(c.Circle(), u1, u2, 0.0, out);
-      return true;
-    case GeomAbs_Ellipse:
-      BndLib::Add(c.Ellipse(), u1, u2, 0.0, out);
-      return true;
-    case GeomAbs_BSplineCurve: {
-      const Handle(Geom_BSplineCurve) bs = c.BSpline();
-      if (bs.IsNull()) {
-        return false;
-      }
-      int first = 1, last = bs->NbPoles();
-      double grow = 1.0;  // a periodic curve: all its points lie in the hull of all poles
-      if (!bs->IsPeriodic() && !spline_span_poles(bs->KnotSequence(), bs->Degree(),
-                                                   bs->NbPoles(), u1, u2, first, last, grow)) {
-        return false;
-      }
-      PoleBox pb;
-      for (int i = first; i <= last; ++i) {
-        pb.add(bs->Pole(i), bs->Weight(i));
-      }
-      return pb.put(grow, out);
-    }
-    case GeomAbs_BezierCurve: {
-      const Handle(Geom_BezierCurve) bz = c.Bezier();
-      if (bz.IsNull()) {
-        return false;
-      }
-      const double f = bz->FirstParameter(), l = bz->LastParameter();  // one span
-      if (!(f - u1 <= l - f) || !(u2 - l <= l - f)) {
-        return false;
-      }
-      PoleBox pb;
-      for (int i = 1; i <= bz->NbPoles(); ++i) {
-        pb.add(bz->Pole(i), bz->Weight(i));
-      }
-      return pb.put(std::max(extension_growth(bz->Degree(), f - u1, l - f),
-                             extension_growth(bz->Degree(), u2 - l, l - f)),
-                    out);
-    }
-    default:
-      return false;
-  }
-}
-
-// The box of a torus over `[u1, u2] x [v1, v2]`: P(u, v) = O + r(v) e(u) + z(v) Z with
-// r(v) = R + rho cos v, z(v) = rho sin v and e(u) = cos u X + sin u Y. For a fixed u the point is
-// affine in (r, z), so it lies in the hull of the four points of the exact ranges [rmin, rmax] x
-// [zmin, zmax] — on the four circles of those radii and heights over the u range (BndLib's exact
-// arc boxes). `false` for a torus whose r(v) turns negative (a self-crossing one).
-static bool torus_box(const gp_Torus& t, double u1, double u2, double v1, double v2,
-                      Bnd_Box& out) {
-  if (!(v1 <= v2)) {
-    return false;
-  }
-  double cmin = 1.0, cmax = -1.0, smin = 1.0, smax = -1.0;
-  if (v2 - v1 >= 2.0 * M_PI) {
-    cmin = smin = -1.0;
-    cmax = smax = 1.0;
-  } else {
-    auto take = [&](double c, double s) {
-      cmin = std::min(cmin, c);
-      cmax = std::max(cmax, c);
-      smin = std::min(smin, s);
-      smax = std::max(smax, s);
-    };
-    take(std::cos(v1), std::sin(v1));
-    take(std::cos(v2), std::sin(v2));
-    // The extremes of cos and sin inside the range: the multiples of pi/2.
-    const double q = 0.5 * M_PI;
-    for (double k = std::ceil(v1 / q); k * q <= v2; k += 1.0) {
-      const long m = ((static_cast<long>(k) % 4) + 4) % 4;
-      take(m == 0 ? 1.0 : (m == 2 ? -1.0 : 0.0), m == 1 ? 1.0 : (m == 3 ? -1.0 : 0.0));
-    }
-  }
-  if (std::fabs(v1) > 1.0e6 || std::fabs(v2) > 1.0e6) {
-    return false;  // no angle range
-  }
-  const double rho = t.MinorRadius();
-  const double rmin = t.MajorRadius() + rho * cmin, rmax = t.MajorRadius() + rho * cmax;
-  if (!(rmin >= 0.0) || !std::isfinite(rmax)) {
-    return false;
-  }
-  const gp_Ax3& pos = t.Position();
-  const gp_Ax2 frame = pos.Ax2();  // X and Y of the torus, a right-handed main direction
-  for (double r : {rmin, rmax}) {
-    for (double z : {rho * smin, rho * smax}) {
-      gp_Ax2 at = frame;
-      at.SetLocation(pos.Location().Translated(gp_Vec(pos.Direction()) * z));
-      BndLib::Add(gp_Circ(at, r), u1, u2, 0.0, out);
-    }
-  }
-  return true;
-}
-
-// The box of face `f` over its UV bounds added to `out` when the surface's bound is proven
-// (see above); `false` otherwise.
-static bool sound_face_box(const TopoDS_Face& f, Bnd_Box& out) {
-  double u1 = 0.0, u2 = 0.0, v1 = 0.0, v2 = 0.0;
-  BRepTools::UVBounds(f, u1, u2, v1, v2);
-  for (double x : {u1, u2, v1, v2}) {
-    if (!std::isfinite(x) || Precision::IsInfinite(x)) {
-      return false;
-    }
-  }
-  if (!(u1 <= u2) || !(v1 <= v2)) {
-    return false;
-  }
-  const BRepAdaptor_Surface su(f, Standard_False);  // the located surface, untrimmed
-  switch (su.GetType()) {
-    case GeomAbs_Plane: {
-      const gp_Pln pln = su.Plane();
-      for (double u : {u1, u2}) {
-        for (double v : {v1, v2}) {
-          out.Add(ElSLib::Value(u, v, pln));
-        }
-      }
-      return true;
-    }
-    case GeomAbs_Cylinder:
-      BndLib::Add(su.Cylinder(), u1, u2, v1, v2, 0.0, out);
-      return true;
-    case GeomAbs_Cone:
-      BndLib::Add(su.Cone(), u1, u2, v1, v2, 0.0, out);
-      return true;
-    case GeomAbs_Sphere:
-      BndLib::Add(su.Sphere(), u1, u2, v1, v2, 0.0, out);
-      return true;
-    case GeomAbs_Torus:
-      return torus_box(su.Torus(), u1, u2, v1, v2, out);
-    case GeomAbs_BSplineSurface: {
-      const Handle(Geom_BSplineSurface) bs = su.BSpline();
-      if (bs.IsNull()) {
-        return false;
-      }
-      // An extension in u (for each v inside) grows the bound by gu, then in v by gv.
-      int fu = 1, lu = bs->NbUPoles(), fv = 1, lv = bs->NbVPoles();
-      double gu = 1.0, gv = 1.0;
-      if (!bs->IsUPeriodic() && !spline_span_poles(bs->UKnotSequence(), bs->UDegree(),
-                                                    bs->NbUPoles(), u1, u2, fu, lu, gu)) {
-        return false;
-      }
-      if (!bs->IsVPeriodic() && !spline_span_poles(bs->VKnotSequence(), bs->VDegree(),
-                                                    bs->NbVPoles(), v1, v2, fv, lv, gv)) {
-        return false;
-      }
-      PoleBox pb;
-      for (int i = fu; i <= lu; ++i) {
-        for (int j = fv; j <= lv; ++j) {
-          pb.add(bs->Pole(i, j), bs->Weight(i, j));
-        }
-      }
-      return pb.put(gu * gv, out);
-    }
-    case GeomAbs_BezierSurface: {
-      const Handle(Geom_BezierSurface) bz = su.Bezier();
-      if (bz.IsNull()) {
-        return false;
-      }
-      double bu1 = 0.0, bu2 = 0.0, bv1 = 0.0, bv2 = 0.0;
-      bz->Bounds(bu1, bu2, bv1, bv2);  // one span each way
-      const double su = bu2 - bu1, sv = bv2 - bv1;
-      if (!(bu1 - u1 <= su) || !(u2 - bu2 <= su) || !(bv1 - v1 <= sv) || !(v2 - bv2 <= sv)) {
-        return false;
-      }
-      const double gu = std::max(extension_growth(bz->UDegree(), bu1 - u1, su),
-                                 extension_growth(bz->UDegree(), u2 - bu2, su));
-      const double gv = std::max(extension_growth(bz->VDegree(), bv1 - v1, sv),
-                                 extension_growth(bz->VDegree(), v2 - bv2, sv));
-      PoleBox pb;
-      for (int i = 1; i <= bz->NbUPoles(); ++i) {
-        for (int j = 1; j <= bz->NbVPoles(); ++j) {
-          pb.add(bz->Pole(i, j), bz->Weight(i, j));
-        }
-      }
-      return pb.put(gu * gv, out);
-    }
-    case GeomAbs_SurfaceOfExtrusion:
-    case GeomAbs_SurfaceOfRevolution: {
-      // The located Geom surface (BRep_Tool::Surface applies the face's location).
-      Handle(Geom_Surface) gs = BRep_Tool::Surface(f);
-      if (auto tr = Handle(Geom_RectangularTrimmedSurface)::DownCast(gs)) {
-        gs = tr->BasisSurface();
-      }
-      if (auto ex = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(gs)) {
-        // P(u, v) = C(u) + v D: the curve's box moved along the v range.
-        Bnd_Box cb;
-        if (ex->BasisCurve().IsNull() ||
-            !sound_curve_box(GeomAdaptor_Curve(ex->BasisCurve()), u1, u2, cb) || cb.IsVoid()) {
-          return false;
-        }
-        double x0, y0, z0, x1, y1, z1;
-        cb.Get(x0, y0, z0, x1, y1, z1);
-        const gp_XYZ d = ex->Direction().XYZ();
-        for (double v : {v1, v2}) {
-          out.Add(gp_Pnt(gp_XYZ(x0, y0, z0) + d * v));
-          out.Add(gp_Pnt(gp_XYZ(x1, y1, z1) + d * v));
-        }
-        return true;
-      }
-      if (auto rv = Handle(Geom_SurfaceOfRevolution)::DownCast(gs)) {
-        // P(u, v) = C(v) turned by u about the axis: every point keeps its height h along the
-        // axis and its distance r from it, so all lie in the cylinder of the curve box's h range
-        // and largest r (both taken at the box's corners: h is linear, r convex).
-        Bnd_Box cb;
-        if (rv->BasisCurve().IsNull() ||
-            !sound_curve_box(GeomAdaptor_Curve(rv->BasisCurve()), v1, v2, cb) || cb.IsVoid()) {
-          return false;
-        }
-        double c[6];
-        cb.Get(c[0], c[1], c[2], c[3], c[4], c[5]);
-        const gp_Ax1 axis = rv->Axis();
-        const gp_XYZ o = axis.Location().XYZ(), d = axis.Direction().XYZ();
-        double hmin = 0.0, hmax = 0.0, rmax = 0.0;
-        for (int m = 0; m < 8; ++m) {
-          const gp_XYZ q =
-              gp_XYZ(c[(m & 1) ? 3 : 0], c[(m & 2) ? 4 : 1], c[(m & 4) ? 5 : 2]) - o;
-          const double h = q.Dot(d);
-          hmin = m == 0 ? h : std::min(hmin, h);
-          hmax = m == 0 ? h : std::max(hmax, h);
-          rmax = std::max(rmax, (q - d * h).Modulus());
-        }
-        double lo[3], hi[3];
-        for (int k = 0; k < 3; ++k) {
-          const double dk = d.Coord(k + 1);
-          const double spread = rmax * std::sqrt(std::max(0.0, 1.0 - dk * dk));
-          const double a = o.Coord(k + 1) + hmin * dk, b = o.Coord(k + 1) + hmax * dk;
-          lo[k] = std::min(a, b) - spread;
-          hi[k] = std::max(a, b) + spread;
-        }
-        out.Update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
-        return true;
-      }
-      return false;
-    }
-    default:
-      return false;
-  }
-}
-
-// The proven box of atom `x` (`kind` 0 vertex, 1 edge, 2 face) grown by its tolerance, into `r`
-// (xmin, ymin, zmin, xmax, ymax, zmax); `false` when its geometry has no proven bound.
-bool sound_atom_box(const TopoDS_Shape& x, int kind, std::array<double, 6>& r) {
-  Bnd_Box b;
-  double tol = 0.0;
-  if (kind == 0) {
-    const TopoDS_Vertex& v = TopoDS::Vertex(x);
-    b.Add(BRep_Tool::Pnt(v));
-    tol = BRep_Tool::Tolerance(v);
-  } else if (kind == 1) {
-    const TopoDS_Edge& e = TopoDS::Edge(x);
-    TopLoc_Location loc;
-    double f = 0.0, l = 0.0;
-    if (BRep_Tool::Curve(e, loc, f, l).IsNull()) {
-      return false;  // no 3D curve: measured on a curve on a surface
-    }
-    const BRepAdaptor_Curve c(e);
-    if (!sound_curve_box(c, c.FirstParameter(), c.LastParameter(), b)) {
-      return false;
-    }
-    tol = BRep_Tool::Tolerance(e);
-  } else {
-    const TopoDS_Face& f = TopoDS::Face(x);
-    if (!sound_face_box(f, b)) {
-      return false;
-    }
-    tol = BRep_Tool::Tolerance(f);
-  }
-  if (b.IsVoid() || b.IsOpen() || !std::isfinite(tol)) {
-    return false;
-  }
-  b.Get(r[0], r[1], r[2], r[3], r[4], r[5]);  // with BndLib's gap, if any
-  for (int k = 0; k < 3; ++k) {
-    r[k] -= tol;
-    r[k + 3] += tol;
-  }
-  for (double v : r) {
-    if (!std::isfinite(v)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // Every vertex, edge and face of a shape — BRepExtrema's own sub-shape maps — with its proven
 // box (`sound_atom_box`). A degenerated edge (a point: its vertex is a sub-shape too) is no atom.
 struct BoundaryAtoms {
@@ -9019,28 +8613,6 @@ static void boundary_atoms(const TopoDS_Shape& s, BoundaryAtoms& out) {
   for (int i = 1; i <= out.faces.Extent(); ++i) {
     add(out.faces(i), 2);
   }
-}
-
-// The distance between two boxes (0 when they meet).
-double box_distance(const std::array<double, 6>& a, const std::array<double, 6>& b) {
-  double s = 0.0;
-  for (int k = 0; k < 3; ++k) {
-    const double g = std::max({0.0, a[k] - b[k + 3], b[k] - a[k + 3]});
-    s += g * g;
-  }
-  return std::sqrt(s);
-}
-
-// Whether the box `a` comes within `eps` of the box `b`, axis by axis (a necessary condition
-// of `box_distance(a, b) <= eps`).
-static bool boxes_near(const std::array<double, 6>& a, const std::array<double, 6>& b,
-                       double eps) {
-  for (int k = 0; k < 3; ++k) {
-    if (a[k] - b[k + 3] > eps || b[k] - a[k + 3] > eps) {
-      return false;
-    }
-  }
-  return true;
 }
 
 // A static tree of boxes (median splits along the longest axis, up to 8 boxes a leaf): the
@@ -9234,10 +8806,16 @@ static bool plane_face_clear(const TopoDS_Face& f, const gp_Pln& plane,
   return classifier.State() == TopAbs_OUT;
 }
 
+// How many pairs of sub-shapes `boundaries_apart_local` measured on this thread (tests: few).
+static thread_local std::uint64_t t_separation_pairs_measured = 0;
+
+std::uint64_t separation_pairs_measured() { return t_separation_pairs_measured; }
+
 // Whether the boundaries of `a` and `b` are more than `eps` apart — the decision
 // `boundary_gap(a, b) > eps` — measuring only the sub-shape pairs whose boxes come within
 // `eps` (BRepExtrema_DistanceSS, the measurement BRepExtrema_DistShapeShape makes of each
-// pair); a pair of a PLANAR face and the atoms near it is first tried by `plane_face_clear`.
+// pair); a pair of a PLANAR face and the atoms near it is first tried by `plane_face_clear`,
+// and every pair by `Pieces::apart`: a long curved edge or face has everything beside it in its box.
 // 1 = apart, 0 = not apart (some pair within `eps`), -1 = undecided (an atom without a usable
 // box, a failed measurement): the caller measures the whole distance instead.
 static int boundaries_apart_local(const BoundaryIndex& ia, const BoundaryIndex& ib, double eps) {
@@ -9286,8 +8864,24 @@ static int boundaries_apart_local(const BoundaryIndex& ia, const BoundaryIndex& 
     return x.j < y.j;
   });
   std::vector<char> done(near.size(), 0);
+  // The pieces of the atoms, cut where a pair asks (`Pieces::apart`).
+  std::map<std::pair<bool, int>, Pieces> cut;
+  const auto pieces = [&](bool of_a, int i) -> Pieces& {
+    const auto it = cut.find({of_a, i});
+    if (it != cut.end()) {
+      return it->second;
+    }
+    const std::size_t k = static_cast<std::size_t>(i);
+    return cut.emplace(std::pair{of_a, i}, Pieces((of_a ? A : B).atoms[k], (of_a ? A : B).kind[k], 0.0))
+        .first->second;
+  };
+  // 0 when pair `k` is within `eps`.
   auto measure = [&](std::size_t k) -> int {
     const Near& p = near[k];
+    if (p.order > 0 && Pieces::apart(pieces(true, p.i), pieces(false, p.j), eps)) {
+      done[k] = 1;
+      return 1;
+    }
     Bnd_Box ba, bb;
     const std::array<double, 6>& ra = A.boxes[static_cast<std::size_t>(p.i)];
     const std::array<double, 6>& rb = B.boxes[static_cast<std::size_t>(p.j)];
@@ -9300,6 +8894,7 @@ static int boundaries_apart_local(const BoundaryIndex& ia, const BoundaryIndex& 
     BRepExtrema_DistanceSS d(A.atoms[static_cast<std::size_t>(p.i)],
                              B.atoms[static_cast<std::size_t>(p.j)], ba, bb,
                              eps + 2.0 * Precision::Confusion());
+    ++t_separation_pairs_measured;
     done[k] = 1;
     return (d.IsDone() && d.DistValue() <= eps) ? 0 : 1;
   };

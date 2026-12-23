@@ -1,6 +1,6 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/shim.cpp`, `src/measure.cpp`, `src/rays.cpp`, `src/viewer_*.cpp`) together with the cxx bridges
+//! Compiles the C++ shim (`src/*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
@@ -195,6 +195,8 @@ fn fem_source_hash(manifest: &str) -> String {
 /// embedded by `src/geom_cache.rs` (whose test checks every `src/` file is covered).
 const SHIM_SOURCES: &[&str] = &[
     "build.rs",
+    "src/bounds.cpp",
+    "src/bounds.h",
     "src/fem.rs",
     "src/lib.rs",
     "src/measure.cpp",
@@ -242,6 +244,7 @@ fn main() {
 
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
+        .file("src/bounds.cpp")
         .file("src/measure.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
