@@ -1620,9 +1620,9 @@ with another option; select the bodies that can be measured with `--body`.
 `datum lookup` reports it the same way when the kernel cannot tell the distance from the point to a
 surface: nothing on stdout, exit `3`.
 `datum draw --exploded` too, when it cannot tell that the mounting order is that of the drawn parts: the
-design or an imported file changed while the sheet was drawn (draw it again), or a STEP file names the
-file of a component in a way datum cannot read for certain (rename that file with plain characters in
-the CAD system and export it again). Nothing is written.
+design or an imported file changed before the search for that order had ended (draw it again), or a STEP
+file names the file of a component in a way datum cannot read for certain (rename that file with plain
+characters in the CAD system and export it again). Nothing is written.
 
 #### W0770 — radial play below the running clearance (warning)
 A pivot's / slide's bore is larger than its pin / guide by less than twice the process
