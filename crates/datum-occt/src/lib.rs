@@ -84,6 +84,14 @@ pub fn check_boolean_volume(
     ffi::check_boolean_volume(kind, &values, &errors).map_err(err)
 }
 
+/// TESTS: whether bounds of the volumes (as [`check_boolean_volume`] takes them) are enough to
+/// say that the measured volumes would pass it.
+#[doc(hidden)]
+pub fn boolean_volume_allowed(kind: u8, operands: &[(f64, f64)], result: (f64, f64)) -> bool {
+    let (values, errors): (Vec<f64>, Vec<f64>) = operands.iter().chain([&result]).copied().unzip();
+    ffi::boolean_volume_allowed(kind, &values, &errors).unwrap_or(false)
+}
+
 /// TESTS: how many common booleans on this thread left their inverted-solid check to the
 /// operand facts (every argument solid known not to be inverted).
 #[doc(hidden)]
@@ -222,6 +230,7 @@ mod ffi {
         /// into twisted loft walls before a boolean.
         fn set_imprint_crossings(on: bool);
         fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
+        fn boolean_volume_allowed(kind: u8, values: &[f64], errors: &[f64]) -> Result<bool>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
         /// operand facts.
@@ -589,6 +598,9 @@ mod ffi {
         // threads, each result pushed into the arena in pair order once all are built. Per
         // pair `ok` gets 1 (its handle next in `handles`) or 0 (its message in `errors`).
         #[allow(clippy::too_many_arguments)]
+        // `op` as in `booleans`, the first part against the rest: the volume of the result is
+        // bounded where that is enough to check it, not measured (see shim.h).
+        fn construct(self: Pin<&mut OcctCtx>, op: u8, parts: &[usize]) -> Result<usize>;
         fn booleans(
             self: Pin<&mut OcctCtx>,
             ops: &[u8],
@@ -658,6 +670,8 @@ mod ffi {
         ) -> Result<Vec<f64>>;
         /// READS the context only (measurement batches).
         fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
+        // [low, high] of what `volume` returns, when known without measuring it; else empty.
+        fn volume_bounds(self: &OcctCtx, h: usize) -> Result<Vec<f64>>;
         fn volume_error(self: &OcctCtx, h: usize) -> Result<f64>;
         fn open_surface(self: &OcctCtx, h: usize) -> Result<bool>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
@@ -1118,6 +1132,16 @@ fn read_import(path: &Path) -> GeometryResult<Vec<u8>> {
         .map_err(|e| GeometryError::new(format!("could not open the imported file: {e}")))
 }
 
+/// A boolean's number at the bridge (`boolean_kind` in the shim).
+fn boolean_code(op: datum_core::geom::BooleanOp) -> u8 {
+    use datum_core::geom::BooleanOp;
+    match op {
+        BooleanOp::Cut => 0,
+        BooleanOp::Intersect => 1,
+        BooleanOp::Fuse => 2,
+    }
+}
+
 /// One STEP product transfer at a time in this process, from the cache lookup after a
 /// miss to the store (see `import_step_product_among`).
 static STEP_PRODUCT_IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1459,20 +1483,14 @@ impl OcctBackend {
         jobs: &[(datum_core::geom::BooleanOp, Handle, Handle)],
         threads: usize,
     ) -> Vec<GeometryResult<Handle>> {
-        use datum_core::geom::{boolean_serial, BooleanOp};
+        use datum_core::geom::boolean_serial;
         if jobs.len() < 2 || threads < 2 {
             return jobs
                 .iter()
                 .map(|&(op, a, b)| boolean_serial(self, op, a, b))
                 .collect();
         }
-        let ops: Vec<u8> = jobs
-            .iter()
-            .map(|j| match j.0 {
-                BooleanOp::Cut => 0,
-                BooleanOp::Intersect => 1,
-            })
-            .collect();
+        let ops: Vec<u8> = jobs.iter().map(|j| boolean_code(j.0)).collect();
         let a: Vec<usize> = jobs.iter().map(|j| j.1 .0).collect();
         let b: Vec<usize> = jobs.iter().map(|j| j.2 .0).collect();
         let mut ok: Vec<u8> = Vec::new();
@@ -4226,6 +4244,26 @@ impl GeometryBackend for OcctBackend {
 
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.volume(h.0).map_err(err)
+    }
+
+    fn construct(
+        &mut self,
+        op: datum_core::geom::BooleanOp,
+        parts: &[Handle],
+    ) -> GeometryResult<Handle> {
+        let parts: Vec<usize> = parts.iter().map(|h| h.0).collect();
+        self.ctx
+            .pin_mut()
+            .construct(boolean_code(op), &parts)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn volume_bounds(&mut self, h: Handle) -> Option<(f64, f64)> {
+        match self.ctx.volume_bounds(h.0).ok()?.as_slice() {
+            &[low, high] => Some((low, high)),
+            _ => None,
+        }
     }
 
     fn has_open_surface(&mut self, h: Handle) -> GeometryResult<bool> {

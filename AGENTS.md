@@ -819,7 +819,11 @@ Kernel booleans: `fuse(a, b, c, …)` is ONE n-ary General Fuse (`GeometryBacken
 not a fold of binary fuses — folding re-intersected the growing body (every thread flank of
 every earlier operand) against each later one. The faces and the volume of every result are
 compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.cpp`), none is
-re-done. The volumes are integrated from knot to knot (`src/measure.cpp`): OCCT's fixed-order rule was
+re-done. The booleans a part is BUILT with (`GeometryBackend::construct`) only bound the volumes
+(`volume_from`: the shares of the single faces, those of a face taken over from an operand reused)
+and measure them where the bounds do not settle the check; `volume` measures when it is asked and
+returns the full integral, bit for bit (`datum-occt/tests/volume_bounds.rs`). The volumes are
+integrated from knot to knot (`src/measure.cpp`): OCCT's fixed-order rule was
 up to 300 mm³ off on a banked rail, against the 1e-6 of the operands the check allows. They are
 those of a CLOSED surface: faces meet only to within their edges' tolerances, and the flux through the
 faces alone changed by twice that bound when a part beside a curved rail moved. A

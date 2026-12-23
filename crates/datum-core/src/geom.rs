@@ -919,13 +919,16 @@ pub struct ArenaMark {
     pub epoch: u64,
 }
 
-/// The boolean one job of a [`GeometryBackend::booleans`] batch builds.
+/// The boolean one job of a [`GeometryBackend::booleans`] batch, or a
+/// [`GeometryBackend::construct`], builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BooleanOp {
     /// [`GeometryBackend::cut`]: `a` with `b` removed.
     Cut,
     /// [`GeometryBackend::intersect`]: the material inside both.
     Intersect,
+    /// [`GeometryBackend::fuse`]: the two welded into one.
+    Fuse,
 }
 
 /// The REFERENCE result of one [`GeometryBackend::booleans`] job: the serial call.
@@ -938,6 +941,7 @@ pub fn boolean_serial<B: GeometryBackend + ?Sized>(
     match op {
         BooleanOp::Cut => backend.cut(a, b),
         BooleanOp::Intersect => backend.intersect(a, b),
+        BooleanOp::Fuse => backend.fuse(a, b),
     }
 }
 
@@ -1416,6 +1420,30 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not support intersect (intersect unimplemented)",
         ))
+    }
+
+    /// A boolean the LOWERING builds a part with: the first of `parts` against the rest, exactly
+    /// as [`Self::cut`] / [`Self::intersect`] (two parts) or [`Self::fuse_many`] return it, the
+    /// same shape and the same error.
+    ///
+    /// A part is often a long chain of booleans, and all that each of them needs is that its
+    /// volume is one its operands allow. A backend that can tell without measuring may leave the
+    /// volume unmeasured and give its bounds ([`Self::volume_bounds`]); [`Self::volume`] then
+    /// measures it when somebody asks.
+    fn construct(&mut self, op: BooleanOp, parts: &[Handle]) -> GeometryResult<Handle> {
+        match (op, parts) {
+            (BooleanOp::Fuse, _) => self.fuse_many(parts),
+            (_, &[a, b]) => boolean_serial(self, op, a, b),
+            _ => Err(GeometryError::new(
+                "a cut or an intersection takes two parts",
+            )),
+        }
+    }
+
+    /// Bounds `(low, high)` of what [`Self::volume`] returns for `h`, when the backend knows
+    /// some without measuring it. The default knows none.
+    fn volume_bounds(&mut self, _h: Handle) -> Option<(f64, f64)> {
+        None
     }
 
     /// MANY INDEPENDENT booleans at once (a construction batch): for each `(op, a, b)`, in
@@ -4437,6 +4465,31 @@ fn hash_guard_diag(desc_path: &str, span: Span) -> Diagnostic {
         span,
     )
     .with_code("E0457")
+}
+
+/// A finished body below this volume (mm³) is treated as null material (`E0467`, `E0490`). A tiny
+/// absolute epsilon: a real part is never a fraction of a cubic micron.
+const EMPTY_VOLUME: f64 = 1e-6;
+
+/// A cut of a base of volume `base` that shaved off no more than this effectively missed it
+/// (`E0468`, `W0491`). A fraction of the base's volume with a small absolute floor for a near-zero
+/// base, so it scales with the part without flagging a genuine tiny chamfer-sized removal.
+fn cut_noop(base: f64) -> f64 {
+    f64::max(1e-6, base.abs() * 1e-6)
+}
+
+/// Whether the bounds the backend knows of both volumes say that a cut of `base` left something
+/// and removed something, so that neither has to be measured. `false` when they do not say.
+fn removed_some(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    base: Handle,
+    result: Handle,
+) -> bool {
+    let (Some(base), Some(result)) = (backend.volume_bounds(base), backend.volume_bounds(result))
+    else {
+        return false;
+    };
+    result.0 > EMPTY_VOLUME && base.0 - result.1 > cut_noop(base.1)
 }
 
 /// The hard ceiling on how many copies a single pattern builder
@@ -7811,7 +7864,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .translate(cutter, 0.0, 0.0, z0 - margin)
             .map_err(|e| e.into_diagnostic(span))?;
         self.backend
-            .cut(blank, cutter)
+            .construct(BooleanOp::Cut, &[blank, cutter])
             .map_err(|e| e.into_diagnostic(span))
     }
 
@@ -9660,7 +9713,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .backend
             .translate(cutter, cx, cy, top_z + margin - cutter_height)
             .map_err(|e| e.into_diagnostic(span))?;
-        self.backend.cut(base, cutter).map_err(|e| {
+        let parts = [base, cutter];
+        self.backend.construct(BooleanOp::Cut, &parts).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
                 format!("could not cut the fitted pocket (kernel: {})", e.message),
@@ -10095,17 +10149,21 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0407")
         })?;
-        let carved = self.backend.cut(base, cutter).map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!(
-                    "could not carve the insertion channel (kernel: {})",
-                    e.message
-                ),
-                span,
-            )
-            .with_code("E0459")
-        })?;
+        let parts = [base, cutter];
+        let carved = self
+            .backend
+            .construct(BooleanOp::Cut, &parts)
+            .map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not carve the insertion channel (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0459")
+            })?;
 
         // The RETRACTION for the build-time check's straight-line path sweep: how far
         // back along `d` the seated insert begins FULLY CLEAR of the carved body, so the
@@ -10268,17 +10326,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ///    cut removes NOTHING, leaving the base unchanged) => E0468, a HARD error
     ///    rather than a silently-wrong result.
     fn lower_cut(&mut self, shape: &crate::ir::Shape, span: Span) -> Result<Handle, Diagnostic> {
-        // The empty-result threshold: a finished body below this volume (mm³) is
-        // treated as null material. A tiny absolute epsilon — a real part is never
-        // a fraction of a cubic micron.
-        const EMPTY_EPS: f64 = 1e-6;
-        // The no-op threshold: if the cut shaved off less than this fraction of the
-        // base's volume (with a small absolute floor for a near-zero base), the
-        // tool effectively missed the base. A relative+absolute mix so it scales
-        // with part size without flagging a genuine tiny chamfer-sized removal.
-        const NOOP_REL: f64 = 1e-6;
-        const NOOP_ABS: f64 = 1e-6;
-
         let base_id = *shape.inputs.first().ok_or_else(|| {
             Diagnostic::error("cut has no base solid to remove material from", span)
                 .with_code("E0467")
@@ -10305,13 +10352,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
 
         self.memoized_boolean_result(shape, |backend| {
             let result = backend
-                .cut(base, tool)
+                .construct(BooleanOp::Cut, &[base, tool])
                 .map_err(|e| e.into_diagnostic(span))?;
+            if removed_some(backend, base, result) {
+                return Ok(result);
+            }
 
             // No-silent-failures: measure the finished body. Only a real kernel reports
             // a volume (the stub returns Err(E0412)), so guard with `if let Ok`.
             if let Ok(vr) = backend.volume(result) {
-                if vr <= EMPTY_EPS {
+                if vr <= EMPTY_VOLUME {
                     // The tool fully contained the base: the cut removed all material,
                     // leaving a null/empty body. A hard error — never a silent empty
                     // solid (the no-silent-failures invariant).
@@ -10328,7 +10378,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 // engine silently no-ops on (a compound: a `union` of DISJOINT solids,
                 // or a pattern), so the message names it.
                 if let Ok(vb) = backend.volume(base) {
-                    let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
+                    let tol = cut_noop(vb);
                     if (vb - vr).abs() <= tol {
                         return Err(Diagnostic::error(
                             "cut removed no material: an operand is a compound (a `union` of disjoint solids, \
@@ -10359,9 +10409,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         shape: &crate::ir::Shape,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
-        const EMPTY_EPS: f64 = 1e-6;
-        const NOOP_REL: f64 = 1e-6;
-        const NOOP_ABS: f64 = 1e-6;
         let operand = |i: usize| {
             shape.inputs.get(i).copied().ok_or_else(|| {
                 Diagnostic::error("cut_opt needs a base and a tool solid", span).with_code("E0467")
@@ -10384,19 +10431,22 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })?;
         let result = self
             .backend
-            .cut(base, tool)
+            .construct(BooleanOp::Cut, &[base, tool])
             .map_err(|e| e.into_diagnostic(span))?;
+        if removed_some(self.backend, base, result) {
+            return Ok(result);
+        }
         let (Ok(vr), Ok(vb)) = (self.backend.volume(result), self.backend.volume(base)) else {
             return Ok(result);
         };
-        if vr <= EMPTY_EPS {
+        if vr <= EMPTY_VOLUME {
             return Err(Diagnostic::error(
                 "cut_opt removed all material: the tool fully contains the base (empty result)",
                 span,
             )
             .with_code("E0467"));
         }
-        let tol = NOOP_ABS.max(vb.abs() * NOOP_REL);
+        let tol = cut_noop(vb);
         let removed = vb - vr;
         if removed.abs() > tol {
             return Ok(result);
@@ -10407,10 +10457,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // block is 1 mm³ and would swallow a real Ø1 mm hole.
         let overlap = self.backend.common_volume(base, tool).unwrap_or(f64::NAN);
         // A real (small) cut: the tool overlaps and the cut removed about that much.
-        if overlap.is_finite() && overlap > EMPTY_EPS && removed >= 0.5 * overlap {
+        if overlap.is_finite() && overlap > EMPTY_VOLUME && removed >= 0.5 * overlap {
             return Ok(result);
         }
-        if overlap.is_finite() && overlap <= EMPTY_EPS {
+        if overlap.is_finite() && overlap <= EMPTY_VOLUME {
             self.warnings.push(
                 Diagnostic::warning(
                     "cut_opt removed no material: the tool does not reach the base, so the base \
@@ -10445,7 +10495,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         shape: &crate::ir::Shape,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
-        const EMPTY_EPS: f64 = 1e-6;
         let operand = |i: usize| {
             shape.inputs.get(i).copied().ok_or_else(|| {
                 Diagnostic::error("intersect needs two solids", span).with_code("E0490")
@@ -10468,10 +10517,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })?;
         self.memoized_boolean_result(shape, |backend| {
             let result = backend
-                .intersect(a, b)
+                .construct(BooleanOp::Intersect, &[a, b])
                 .map_err(|e| e.into_diagnostic(span))?;
+            if backend
+                .volume_bounds(result)
+                .is_some_and(|(low, _)| low > EMPTY_VOLUME)
+            {
+                return Ok(result);
+            }
             if let Ok(v) = backend.volume(result) {
-                if v <= EMPTY_EPS {
+                if v <= EMPTY_VOLUME {
                     return Err(Diagnostic::error(
                     "intersect is empty: the two solids do not overlap (they are disjoint or only \
                      touch), so no material is inside both. Move them so they overlap.",
@@ -10531,8 +10586,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // One welded body: a single n-ary boolean union (the stub folds binary fuses).
         self.memoized_boolean_result(shape, |backend| {
             let acc = backend
-                .fuse_many(&placed)
+                .construct(BooleanOp::Fuse, &placed)
                 .map_err(|e| e.into_diagnostic(span))?;
+            if backend.volume_bounds(acc).is_some_and(|(low, _)| low > 0.0) {
+                return Ok(acc);
+            }
             // A fuse that measures empty collapsed to nothing — a degenerate weld. On the
             // OCCT-free stub `volume` is unmeasurable (`Err`), so the guard is skipped.
             if let Ok(vol) = backend.volume(acc) {
