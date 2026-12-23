@@ -70,6 +70,8 @@ pub struct HardwareStep {
     /// Its way OUT of its place, leg by leg (unit world direction, mm); it goes in the other
     /// way round.
     pub legs: Vec<([f64; 3], f64)>,
+    /// How far (mm) it turns in its thread at the end of its way in.
+    pub engaged: f64,
     /// Where no straight leg leads out: the path with turns after the `legs`. Its offsets are
     /// measured from the seated place, the legs included.
     pub path: Option<RigidPath>,
@@ -266,6 +268,8 @@ pub(super) struct Item {
     threaded: Option<(Vec<usize>, Boxed)>,
     /// The tool's room: against other parts, and against its own parts and other hardware.
     tool: Option<[Boxed; 2]>,
+    /// [`HardwareStep::engaged`].
+    pub(super) engaged: f64,
     /// How far (mm) along its axis it comes off its thread: before that it does not go
     /// sideways while the part it is threaded onto is in.
     off_thread: f64,
@@ -308,6 +312,7 @@ pub(super) fn items(
                 solid,
                 threaded,
                 tool,
+                engaged,
                 off_thread,
                 legs,
             }) = built
@@ -333,6 +338,7 @@ pub(super) fn items(
                     legacy: !h.located,
                     threaded,
                     tool,
+                    engaged,
                     off_thread,
                     off: legs.first().map_or([0.0; 3], |l| l.0),
                 },
@@ -349,6 +355,7 @@ struct Body {
     solid: Solid,
     threaded: Option<(Vec<usize>, Boxed)>,
     tool: Option<[Boxed; 2]>,
+    engaged: f64,
     off_thread: f64,
     legs: Vec<([f64; 3], Option<f64>)>,
 }
@@ -463,12 +470,16 @@ fn bolt(
         let (x, y, z, angle) = crate::insertion::align_z_to(room.axis);
         GeometryBackend::locate(backend, solid, [x, y, z], angle, at(from)).ok()
     };
+    let under_head = dot(room.origin, room.axis);
     if !h.located {
         let solid = stand(backend, &[(head, height)], 0.0)?;
+        let base = member_box(backend, *handles.get(h.members[0])?);
+        let mating = base.map_or(under_head, |b| span(&b, room.axis)[1]);
         return Some(Body {
             solid: (solid, member_box(backend, solid)?),
             threaded: None,
             tool,
+            engaged: engaged(design, h.kind, under_head - mating),
             off_thread: 0.0,
             legs: vec![(room.axis, None)],
         });
@@ -507,9 +518,28 @@ fn bolt(
         solid: (whole, bounds),
         threaded: Some((h.members.to_vec(), boxed(backend, slim))),
         tool,
+        engaged: engaged(
+            design,
+            h.kind,
+            under_head - h.axis.map_or(under_head, |w| dot(w.trans, room.axis)),
+        ),
         off_thread: length,
         legs,
     })
+}
+
+/// How much of the bolt `kind` is in its thread: its shank past what it clamps, whose bearing
+/// face is `clamped` mm over the mating plane.
+pub(super) fn engaged(design: &Design, kind: HardwareKind, clamped: f64) -> f64 {
+    let HardwareKind::Bolt { screw, .. } = kind else {
+        return 0.0;
+    };
+    let length = design
+        .standard_parts
+        .get(screw)
+        .and_then(|p| p.dimensions.get("length"))
+        .map_or(0.0, |q| q.value);
+    (length - clamped).clamp(0.0, length)
 }
 
 fn nut(
@@ -560,6 +590,7 @@ fn nut(
         solid,
         threaded,
         tool: None,
+        engaged: off_thread,
         off_thread,
         legs,
     })

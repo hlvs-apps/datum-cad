@@ -314,7 +314,7 @@ pub(super) fn thread_out(
 }
 
 /// The solved pose with every member moved as the `maneuvers` made so far moved it.
-fn moved_aside(solved: &SolveResult, maneuvers: &[super::Maneuver]) -> SolveResult {
+pub(crate) fn moved_aside(solved: &SolveResult, maneuvers: &[super::Maneuver]) -> SolveResult {
     let mut now = solved.clone();
     for mv in maneuvers {
         let [x, y, z] = mv.axis.map(|a| a * mv.distance);
@@ -542,6 +542,62 @@ impl<'a> Run<'a> {
             }
         }
         Some(p)
+    }
+}
+
+/// The run of a [`Threading`] once more, as it was certified, for who shows it.
+pub(crate) struct Replay<'a> {
+    run: Run<'a>,
+    /// The coordinate where the part is clear of everything, and the one of its seat.
+    pub(crate) from: f64,
+    pub(crate) to: f64,
+}
+
+impl<'a> Replay<'a> {
+    /// `now`: where the members stand ([`moved_aside`]), those that are `present` with the
+    /// threaded member `m`.
+    pub(crate) fn new(
+        design: &'a Design,
+        graph: &'a AssemblyGraph,
+        now: &'a SolveResult,
+        present: &[bool],
+        (m, th): (usize, &Threading),
+    ) -> Option<Self> {
+        let edge = graph.edges.iter().find(|e| e.connector == th.connector)?;
+        let joint = design.connectors.get(th.connector)?.kind.mech_joint()?;
+        let run = Run::new(design, graph, now, present, (edge, joint), m).ok()?;
+        let end = th.entry - path_rail(design, joint)?.home;
+        Some(Replay {
+            from: end + if th.entry > 0.0 { th.clear } else { -th.clear },
+            to: run.u_b,
+            run,
+        })
+    }
+
+    /// What moves as one, each with a point it turns about: the threaded part, then each
+    /// pinion it rolls with what hangs on that.
+    pub(crate) fn movers(&self) -> Vec<(Vec<usize>, [f64; 3])> {
+        let run = &self.run;
+        let own = match run.out == run.edge.a {
+            true => run.frames.0,
+            false => run.frames.1,
+        };
+        let rolled = run.pinions.iter().map(|p| {
+            let c = run.design.connectors.get(p.pivot.connector);
+            let axis = c.and_then(|c| {
+                world_interface_frame(run.design, run.graph, run.now, c.a, p.pivot.a)
+            });
+            let members = (0..p.body.len()).filter(|&k| p.body[k]).collect();
+            (members, axis.unwrap_or(own).trans)
+        });
+        std::iter::once((vec![run.out], own.trans))
+            .chain(rolled)
+            .collect()
+    }
+
+    /// Where every member stands with the threaded part at coordinate `u`.
+    pub(crate) fn at(&self, u: f64) -> Option<Vec<Option<Transform>>> {
+        self.run.pose(u)
     }
 }
 

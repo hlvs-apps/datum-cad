@@ -12,6 +12,9 @@
 //! the geometry cache. What the build knew of the scene is compared before anything is said about
 //! it, so whatever does not fit is refused and never shown as a wrong motion.
 
+mod steps;
+
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{gear_train_diagnostics, member_display_names, solve, AssemblyGraph};
@@ -19,8 +22,7 @@ use datum_core::assembly_export::hardware;
 use datum_core::insertion::{InsertionOrder, OrderOutcome};
 use datum_core::ir::{Design, ShapeId};
 use datum_core::mounting_pose::{set_back, Deliverable};
-use datum_core::spring_pose::resolve_poses;
-use datum_view_proto::{Mounting, Mountings, NoOrder, QueryError, Scene};
+use datum_view_proto::{BBox, Group, Mounting, Mountings, NoOrder, QueryError, Scene};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +46,10 @@ pub(super) struct Members {
     pub nodes: u32,
     /// One for each of [`datum_view_proto::Scene::assemblies`], in the same order.
     pub assemblies: Vec<Assembled>,
+    /// And the groups the source makes in it.
+    pub groups: Vec<Vec<Group>>,
+    /// The box of everything that is mounted, by node, with everything below it.
+    pub boxes: BTreeMap<u32, BBox>,
 }
 
 /// One assembly of the scene as the build knew it.
@@ -62,9 +68,13 @@ pub(crate) struct Assembled {
 
 impl Members {
     pub fn of(scene: &Scene, assemblies: Vec<Assembled>) -> Self {
+        let mounted = scene.assemblies.iter().flat_map(|a| &a.ways);
+        let boxed = |node: u32| Some((node, scene.nodes.get(node as usize)?.bbox?));
         Members {
             nodes: scene.nodes.len() as u32,
             assemblies,
+            groups: scene.assemblies.iter().map(|a| a.groups.clone()).collect(),
+            boxes: mounted.filter_map(|w| boxed(w.node)).collect(),
         }
     }
 }
@@ -145,21 +155,20 @@ fn search(
         eprintln!("{}: {}", order.outcome.label(), order.detail);
         assemblies.push(if order.is_ordered() {
             let mounted = mounted_as(design, &shapes, &emitted, &order);
-            let instructions = datum_core::mounting::instructions(
-                &emitted.design,
-                &emitted.graph,
-                &emitted.solved,
-                &order,
-            );
-            steps(&Settled {
+            let mounted = mounted.as_ref();
+            steps::steps(&Settled {
                 assembled,
+                known,
                 emitted: &emitted,
-                mounted: mounted.as_ref(),
+                mounted,
                 order: &order,
-                instructions: &instructions,
-            })
+                instructions: &datum_core::mounting::every_step(&emitted, mounted, &order),
+            })?
         } else {
-            without_order(assembled, no_order(assembled, &order))
+            let mut none = no_order(assembled, &order);
+            none.stuck
+                .extend(stuck_hardware(assembled, &emitted, &order));
+            without_order(assembled, none)
         });
     }
     unchanged()?;
@@ -175,12 +184,6 @@ fn search(
 
 /// The numbers of the build must mean the same bodies here.
 fn same_bodies(assembled: &Assembled, here: &Deliverable<'_>) -> Result<(), QueryError> {
-    let sites = || {
-        let poses = resolve_poses(&here.design, &here.graph, &here.solved);
-        let coils = poses.elements.iter().map(|p| p.site.0);
-        let others = poses.general.iter().map(|p| p.site.0);
-        coils.chain(others).collect::<Vec<_>>()
-    };
     let placed = &assembled.placed;
     let edges = here.graph.edges.len();
     let same = names(&here.design, &here.graph) == assembled.names
@@ -188,8 +191,9 @@ fn same_bodies(assembled: &Assembled, here: &Deliverable<'_>) -> Result<(), Quer
         && placed.fasteners.iter().all(|f| f.edge < edges)
         && (placed.nuts.iter()).all(|n| n.connector < here.design.connectors.len())
         && (placed.springs.is_empty() || {
-            let sites = sites();
-            placed.springs.iter().all(|s| sites.contains(&s.site))
+            let sites = steps::springs(here);
+            let known = |site: usize| sites.iter().any(|s| s.0 == site);
+            placed.springs.iter().all(|s| known(s.site))
         });
     match same {
         true => Ok(()),
@@ -225,9 +229,14 @@ fn no_order(assembled: &Assembled, order: &InsertionOrder) -> NoOrder {
         }
         _ => "datum could not find out in which order the parts go in",
     };
-    let why = match order.chain_diagnostics.first() {
-        Some(d) => format!("{what}: {}", d.message),
-        None => format!("{what}. `datum assembly` says more"),
+    let hardware = &order.stuck_hardware;
+    let why = match (order.chain_diagnostics.first(), hardware.is_empty()) {
+        (Some(d), _) => format!("{what}: {}", d.message),
+        (None, false) => {
+            let why: Vec<&str> = hardware.iter().map(|h| h.why.as_str()).collect();
+            format!("{what}: {}", why.join("; "))
+        }
+        (None, true) => format!("{what}. `datum assembly` says more"),
     };
     let members = &assembled.placed.members;
     // All of them, the base too: then none was tried, and none is stuck more than another.
@@ -239,6 +248,24 @@ fn no_order(assembled: &Assembled, order: &InsertionOrder) -> NoOrder {
             .filter_map(|m| members.get(*m).copied().flatten())
             .collect(),
     }
+}
+
+/// The bolts, washers and nuts that cannot go in.
+fn stuck_hardware(
+    assembled: &Assembled,
+    here: &Deliverable<'_>,
+    order: &InsertionOrder,
+) -> Vec<u32> {
+    let placed = &assembled.placed;
+    let nodes = order.stuck_hardware.iter().flat_map(|h| {
+        let at = |edge: usize| here.graph.edges.get(edge).map(|e| e.connector);
+        let fasteners = placed.fasteners.iter();
+        let fasteners = fasteners.filter(move |f| at(f.edge) == Some(h.connector));
+        let nuts = placed.nuts.iter();
+        let nuts = nuts.filter(|n| n.connector == h.connector);
+        fasteners.map(|f| f.node).chain(nuts.map(|n| n.node))
+    });
+    nodes.collect()
 }
 
 fn without_order(assembled: &Assembled, none: NoOrder) -> Mounting {
@@ -276,31 +303,19 @@ fn mounted_as<'d>(
 }
 
 /// An assembly with a proven order: all that its steps are written from.
-#[expect(dead_code, reason = "the steps are not written from it yet")]
 pub(super) struct Settled<'a> {
     /// Which node everything is.
     pub assembled: &'a Assembled,
+    /// The assembly in its scene.
+    pub known: &'a Members,
     /// As the scene shows it.
     pub emitted: &'a Deliverable<'a>,
     /// As it is while it is mounted, when that is another pose ([`InsertionOrder::mounting_pose`]).
     pub mounted: Option<&'a Deliverable<'a>>,
     /// Its directions and paths are those of `mounted`.
     pub order: &'a InsertionOrder,
-    /// What to do, step by step.
+    /// What to do, step by step, and what moves ([`datum_core::mounting::every_step`]).
     pub instructions: &'a datum_core::mounting::Mounting,
-}
-
-/// The steps of a proven order as the viewer shows them: words, bodies and motion.
-fn steps(settled: &Settled<'_>) -> Mounting {
-    let none = NoOrder {
-        why: format!(
-            "datum has proven an order with {} steps, but this version cannot show them yet. \
-             `datum assembly` prints them",
-            settled.instructions.steps.len()
-        ),
-        stuck: Vec::new(),
-    };
-    without_order(settled.assembled, none)
 }
 
 #[cfg(test)]

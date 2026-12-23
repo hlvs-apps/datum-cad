@@ -861,6 +861,17 @@ fn thread_material(
 }
 
 impl WheelMode {
+    /// The turns of an open chain threaded from `entry`, from the `build` placement.
+    fn thread(setup: &RideSetup, build: &ride::RidePlacement, entry: f64) -> Self {
+        let route_len = setup.route.length();
+        let mu_build = setup
+            .wheels
+            .iter()
+            .map(|w| ride::material_at(&build.pose, setup.chain.pitch, route_len, w.station))
+            .collect();
+        WheelMode::Thread { entry, mu_build }
+    }
+
     /// Wheel `w`'s `(μ, θ)` with the chain at `pose`, given its previous `(μ, θ)` (the
     /// circulation accumulates from it; `None` = the build pose, θ = 0).
     fn state(
@@ -2539,6 +2550,136 @@ impl ThreadCheck {
     }
 }
 
+/// The phase that puts joint `j` of the open chain at base-route arc length `target`
+/// (bracketed bisection; `below`: the bracket end at or before the target).
+fn phase_at(ride: &Ride<'_>, pitch: f64, j: usize, target: f64, below: bool) -> Option<f64> {
+    let arc = |phi: f64| -> Option<f64> {
+        let at = ride.sample_at(phi, None).ok()?;
+        Some(at.pose().joints.get(j)?.arc)
+    };
+    let guess = target - (arc(target)? - target);
+    let (mut lo, mut hi) = (guess - pitch, guess + pitch);
+    for _ in 0..64 {
+        if arc(lo)? <= target {
+            break;
+        }
+        lo -= pitch;
+    }
+    for _ in 0..64 {
+        if arc(hi)? >= target {
+            break;
+        }
+        hi += pitch;
+    }
+    if arc(lo)? > target || arc(hi)? < target {
+        return None;
+    }
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if arc(mid)? <= target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some(if below { lo } else { hi })
+}
+
+/// The open chain pulled along its track once more, as [`check_threading`] poses it, for who
+/// shows it.
+pub(crate) struct ThreadedChain<'a> {
+    setup: &'a RideSetup,
+    ride: Ride<'a>,
+    carriers: Vec<Carrier>,
+    wheel_idler: Vec<bool>,
+    track_world: Transform,
+    build: ride::RidePlacement,
+    mode: WheelMode,
+    entry: f64,
+}
+
+impl<'a> ThreadedChain<'a> {
+    /// `travel`: where the tensioner is held.
+    pub(crate) fn new(
+        design: &Design,
+        graph: &AssemblyGraph,
+        solved: &SolveResult,
+        setup: &'a RideSetup,
+        (entry, travel): (f64, f64),
+    ) -> Option<Self> {
+        let build = setup.place_at(design.rides.get(setup.ride)?.phase).ok()?;
+        let chain = route::ChainSpec {
+            links: setup.links.len(),
+            pitch: setup.chain.pitch,
+            closed: false,
+        };
+        let pattern = LinkPattern::uniform("link");
+        let ride = Ride::threading(&setup.route, &setup.tensioner, travel, chain, pattern).ok()?;
+        Some(ThreadedChain {
+            ride,
+            carriers: carriers(design, graph, setup),
+            wheel_idler: wheel_with_idler(design, graph, setup),
+            track_world: solved.placement(setup.track_member)?,
+            mode: WheelMode::thread(setup, &build, entry),
+            build,
+            setup,
+            entry,
+        })
+    }
+
+    /// Joint 0's phase when link `k` is put in at the entry.
+    pub(crate) fn enters(&self, k: usize) -> Option<f64> {
+        phase_at(&self.ride, self.setup.chain.pitch, k, self.entry, true)
+    }
+
+    /// The motion (world) of every member from its place in the assembly to joint 0's
+    /// `phase`: the links, the wheels they turn, the idler.
+    pub(crate) fn at(&self, phase: f64) -> Option<Vec<Transform>> {
+        let sample = self.ride.sample_at(phase, None).ok()?;
+        let placed = self.setup.place(sample.pose());
+        let thetas: Vec<f64> = (0..self.setup.wheels.len())
+            .map(|w| self.mode.state(self.setup, w, sample.pose(), None).1)
+            .collect();
+        let motion = |&c: &Carrier| {
+            member_motion(
+                self.setup,
+                &self.track_world,
+                &self.build,
+                c,
+                &placed,
+                &thetas,
+                &self.wheel_idler,
+            )
+        };
+        Some(self.carriers.iter().map(motion).collect())
+    }
+
+    /// What moves as one, each with a point it turns about: link by link, then the wheels and
+    /// the idler.
+    pub(crate) fn movers(&self) -> Vec<(Carrier, Vec<usize>, [f64; 3])> {
+        let mut out: Vec<(Carrier, Vec<usize>, [f64; 3])> = Vec::new();
+        let links = (0..self.setup.links.len()).map(Carrier::Link);
+        let wheels = (0..self.setup.wheels.len()).map(Carrier::Wheel);
+        for c in links.chain(wheels).chain([Carrier::Idler]) {
+            let members: Vec<usize> = (0..self.carriers.len())
+                .filter(|&m| self.carriers[m] == c)
+                .collect();
+            let pivot = match c {
+                Carrier::Link(k) => self.track_world.compose(&self.build.links[k]).trans,
+                Carrier::Wheel(w) => {
+                    let idler = self.wheel_idler.get(w).copied().unwrap_or(false);
+                    wheel_axis_of(self.setup, &self.track_world, w, &self.build, idler).0
+                }
+                Carrier::Static | Carrier::Idler => self.track_world.trans,
+            };
+            if !members.is_empty() {
+                out.push((c, members, pivot));
+            }
+        }
+        out
+    }
+}
+
 /// Check the threading of ride `setup`'s open chain from `entry` (see [`ThreadCheck`]).
 /// `placements`: the members' placed handles at the build pose.
 #[allow(clippy::too_many_arguments)]
@@ -2611,42 +2752,7 @@ pub fn check_threading<B: GeometryBackend>(
         Err(e) => return unavailable(out, format!("the open chain cannot be threaded: {e}")),
     };
     let route_len = setup.route.length();
-    // Joint j's base-route arc length with joint 0 at phase φ, and the φ that puts it at
-    // `target` (bracketed bisection; `below`: the bracket end at or before the target).
-    let arc = |phi: f64, j: usize| -> Option<f64> {
-        ride_obj
-            .sample_at(phi, None)
-            .ok()
-            .map(|s| s.pose().joints[j].arc)
-    };
-    let solve = |j: usize, target: f64, below: bool| -> Option<f64> {
-        let guess = target - (arc(target, j)? - target);
-        let (mut lo, mut hi) = (guess - pitch, guess + pitch);
-        for _ in 0..64 {
-            if arc(lo, j)? <= target {
-                break;
-            }
-            lo -= pitch;
-        }
-        for _ in 0..64 {
-            if arc(hi, j)? >= target {
-                break;
-            }
-            hi += pitch;
-        }
-        if arc(lo, j)? > target || arc(hi, j)? < target {
-            return None;
-        }
-        for _ in 0..60 {
-            let mid = 0.5 * (lo + hi);
-            if arc(mid, j)? <= target {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        Some(if below { lo } else { hi })
-    };
+    let solve = |j: usize, target: f64, below: bool| phase_at(&ride_obj, pitch, j, target, below);
     let wheel_idler = wheel_with_idler(design, graph, setup);
     let (bodies, radius, obbs) = bodies_and_radii(
         graph,
@@ -2659,12 +2765,7 @@ pub fn check_threading<B: GeometryBackend>(
         &build,
         backend,
     );
-    let mu_build: Vec<f64> = setup
-        .wheels
-        .iter()
-        .map(|w| ride::material_at(&build.pose, pitch, route_len, w.station))
-        .collect();
-    let mode = WheelMode::Thread { entry, mu_build };
+    let mode = WheelMode::thread(setup, &build, entry);
     let parts_b: Vec<Vec<(BBox, Option<Obb>)>> = (0..nm)
         .map(|m| {
             bodies[m]

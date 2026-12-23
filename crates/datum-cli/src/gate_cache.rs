@@ -285,6 +285,9 @@ struct OrderRec {
     /// How the rides' chains go in ([`datum_core::ride_assembly::ChainWay`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chain_ways: Vec<ChainWayRec>,
+    /// What the retained joints add to the withdrawals ([`datum_core::insertion::JointWay`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    joint_ways: Vec<(usize, JointWayRec)>,
 }
 
 /// Straight legs: axis and length, `f64::to_bits`.
@@ -306,6 +309,7 @@ struct HardwareRec {
     bench: bool,
     displaced: usize,
     legs: Vec<LegRec>,
+    engaged: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     path: Option<RigidPathRec>,
 }
@@ -316,6 +320,13 @@ struct StuckHardwareRec {
     kind: HardwareKindRec,
     blocker: Option<usize>,
     why: String,
+}
+
+/// A [`datum_core::insertion::JointWay`], `f64::to_bits`.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum JointWayRec {
+    Turned([u64; 3], [u64; 3], u64),
+    Parked(u64),
 }
 
 /// A chain's way in: its links lowered (`links`: members, the way out), or `threaded` (entry,
@@ -495,6 +506,32 @@ fn leg_bits((axis, length): ([f64; 3], f64)) -> LegRec {
 
 fn leg_of_bits((axis, length): LegRec) -> ([f64; 3], f64) {
     (vec_of_bits(axis), f64::from_bits(length))
+}
+
+fn joint_way_rec(way: &datum_core::insertion::JointWay) -> JointWayRec {
+    use datum_core::insertion::JointWay;
+    match *way {
+        JointWay::Turned {
+            axis,
+            origin,
+            angle,
+        } => JointWayRec::Turned(vec_bits(axis), vec_bits(origin), angle.to_bits()),
+        JointWay::Parked { travel } => JointWayRec::Parked(travel.to_bits()),
+    }
+}
+
+fn joint_way_of(r: JointWayRec) -> datum_core::insertion::JointWay {
+    use datum_core::insertion::JointWay;
+    match r {
+        JointWayRec::Turned(axis, origin, angle) => JointWay::Turned {
+            axis: vec_of_bits(axis),
+            origin: vec_of_bits(origin),
+            angle: f64::from_bits(angle),
+        },
+        JointWayRec::Parked(travel) => JointWay::Parked {
+            travel: f64::from_bits(travel),
+        },
+    }
 }
 
 fn hardware_kind_rec(kind: datum_core::insertion::HardwareKind) -> HardwareKindRec {
@@ -830,6 +867,7 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         bench: h.bench,
                         displaced: h.displaced,
                         legs: h.legs.iter().copied().map(leg_bits).collect(),
+                        engaged: h.engaged.to_bits(),
                         path: h.path.as_ref().map(|p| rigid_path_rec(0, p)),
                     })
                     .collect(),
@@ -844,6 +882,11 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                     })
                     .collect(),
                 chain_ways: o.chain_ways.iter().map(chain_way_rec).collect(),
+                joint_ways: o
+                    .joint_ways
+                    .iter()
+                    .map(|(&m, way)| (m, joint_way_rec(way)))
+                    .collect(),
             })
             .collect(),
         motion: None,
@@ -1056,6 +1099,7 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         bench: h.bench,
                         displaced: h.displaced,
                         legs: h.legs.into_iter().map(leg_of_bits).collect(),
+                        engaged: f64::from_bits(h.engaged),
                         path: h.path.map(rigid_path_of),
                     })
                     .collect(),
@@ -1070,6 +1114,11 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                     })
                     .collect(),
                 chain_ways: o.chain_ways.into_iter().map(chain_way_of).collect(),
+                joint_ways: o
+                    .joint_ways
+                    .into_iter()
+                    .map(|(m, way)| (m, joint_way_of(way)))
+                    .collect(),
             },
         ));
     }
@@ -1541,6 +1590,7 @@ mod tests {
                             bench: true,
                             displaced: 1,
                             legs: vec![([0.0, tight, -0.0], tight), ([1.0, 0.0, 0.0], f64::NAN)],
+                            engaged: tight,
                             path: Some(datum_core::insertion::RigidPath {
                                 pivot: [tight, 0.0, 1.0],
                                 threaded_lead: true,
@@ -1560,6 +1610,7 @@ mod tests {
                             bench: false,
                             displaced: 0,
                             legs: vec![([0.0, 0.0, -1.0], 2.0)],
+                            engaged: 0.1 + 0.2,
                             path: None,
                         },
                     ],
@@ -1572,6 +1623,17 @@ mod tests {
                         blocker: Some(2),
                         why: "in the way".into(),
                     }],
+                    joint_ways: std::collections::BTreeMap::from([
+                        (
+                            1,
+                            datum_core::insertion::JointWay::Turned {
+                                axis: [0.0, -0.0, tight],
+                                origin: [tight, 1.0, 2.0],
+                                angle: -tight,
+                            },
+                        ),
+                        (3, datum_core::insertion::JointWay::Parked { travel: tight }),
+                    ]),
                     chain_ways: vec![
                         datum_core::ride_assembly::ChainWay {
                             ride: 0,

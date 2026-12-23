@@ -66,3 +66,28 @@ pub fn check_part(
         failures.join("\n")
     );
 }
+
+/// Every example and every design below `tests/fixtures`, sorted. A folder with a `main.datum`
+/// is one design.
+#[allow(dead_code)]
+pub fn designs() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir).expect("read a folder of designs");
+        let mut entries: Vec<PathBuf> = entries.map(|e| e.expect("an entry").path()).collect();
+        entries.sort();
+        for path in entries {
+            if path.join("main.datum").is_file() {
+                out.push(path);
+            } else if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|x| x == "datum") {
+                out.push(path);
+            }
+        }
+    }
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    walk(&here.join("../../examples"), &mut out);
+    walk(&here.join("tests/fixtures"), &mut out);
+    out
+}

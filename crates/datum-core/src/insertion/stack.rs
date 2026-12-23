@@ -26,6 +26,8 @@ struct Bolt {
     members: [usize; 2],
     /// Its tool room and its head; `Err`: why they are not known.
     bodies: Result<[Boxed; 2], String>,
+    /// [`HardwareStep::engaged`].
+    engaged: f64,
 }
 
 /// How the bolts fit into an order of the members.
@@ -59,15 +61,24 @@ impl Stack<'_> {
             ) else {
                 continue;
             };
+            let kind = HardwareKind::Bolt {
+                screw,
+                washer: conn.washer(),
+            };
+            let base = self.handles.get(e.a).copied().flatten();
+            let base = base.and_then(|h| member_box(backend, h));
+            let (bodies, under_head) = match self.bodies(backend, e.connector, [e.a, e.b], screw) {
+                Ok((bodies, under_head)) => (Ok(bodies), Some(under_head)),
+                Err(why) => (Err(why), None),
+            };
+            let clamped = under_head.zip(base).map(|(z, b)| z - b.max[2]);
             bolts.push(Bolt {
                 connector: e.connector,
-                kind: HardwareKind::Bolt {
-                    screw,
-                    washer: conn.washer(),
-                },
+                kind,
                 name: f.name,
                 members: [e.a, e.b],
-                bodies: self.bodies(backend, e.connector, [e.a, e.b], screw),
+                bodies,
+                engaged: super::hardware::engaged(self.design, kind, clamped.unwrap_or(0.0)),
             });
         }
         bolts
@@ -79,7 +90,7 @@ impl Stack<'_> {
         connector: usize,
         [a, b]: [usize; 2],
         screw: usize,
-    ) -> Result<[Boxed; 2], String> {
+    ) -> Result<([Boxed; 2], f64), String> {
         let clamped = self.handles.get(b).copied().flatten();
         let room = crate::accessibility::tool_room(
             self.design,
@@ -96,12 +107,16 @@ impl Stack<'_> {
             return Err("its head has no dimensions".into());
         };
         let tool = room.build(backend, room.diameter)?;
+        let under_head = room.origin[2];
         let head = crate::accessibility::ToolRoom {
             length: height,
             ..room
         }
         .build(backend, diameter)?;
-        Ok([tool, head].map(|h| (h, self.boxed(backend, h))))
+        Ok((
+            [tool, head].map(|h| (h, self.boxed(backend, h))),
+            under_head,
+        ))
     }
 
     fn boxed(&self, backend: &mut impl GeometryBackend, h: Handle) -> Option<BBox> {
@@ -275,6 +290,7 @@ impl Stack<'_> {
                         bench: false,
                         displaced: 0,
                         legs: vec![(UP, self.sweep.retraction + length + RETRACTION_MARGIN_MM)],
+                        engaged: b.engaged,
                         path: None,
                     });
                 }

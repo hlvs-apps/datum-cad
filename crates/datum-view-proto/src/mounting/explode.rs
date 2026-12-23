@@ -453,7 +453,31 @@ impl Room {
 /// How far `boxes` have to go along the unit vector `out` until they are clear of all of `taken`
 /// with `gap` between, at least `gap`. Never negative, and finite for boxes that are.
 pub fn clear_along(boxes: &[BBox], out: Vec3, taken: &[BBox], gap: f64) -> f64 {
-    // While it is between these two, one box is in another.
+    let mut blocked = blocked(boxes, out, taken, gap);
+    blocked.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let from = gap.max(0.0);
+    let far = (blocked.iter()).fold(from, |at, s| if s[0] < at { at.max(s[1]) } else { at });
+    finite(far, from)
+}
+
+/// The same until there is nothing of `taken` further on either.
+pub fn clear_beyond(boxes: &[BBox], out: Vec3, taken: &[BBox], gap: f64) -> f64 {
+    let from = gap.max(0.0);
+    let blocked = blocked(boxes, out, taken, gap);
+    finite(blocked.iter().fold(from, |at, s| at.max(s[1])), from)
+}
+
+/// A box without an end cannot be cleared.
+fn finite(far: f64, from: f64) -> f64 {
+    if far.is_finite() {
+        far
+    } else {
+        from
+    }
+}
+
+/// From where to where along `out` one of `boxes` is in one of `taken`, or nearer than `gap`.
+fn blocked(boxes: &[BBox], out: Vec3, taken: &[BBox], gap: f64) -> Vec<[f64; 2]> {
     let mut blocked: Vec<[f64; 2]> = Vec::new();
     for b in boxes {
         for t in taken {
@@ -479,15 +503,7 @@ pub fn clear_along(boxes: &[BBox], out: Vec3, taken: &[BBox], gap: f64) -> f64 {
             }
         }
     }
-    blocked.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let from = gap.max(0.0);
-    let far = (blocked.iter()).fold(from, |at, s| if s[0] < at { at.max(s[1]) } else { at });
-    // A box without an end cannot be cleared.
-    if far.is_finite() {
-        far
-    } else {
-        from
-    }
+    blocked
 }
 
 fn joined(a: BBox, b: BBox) -> BBox {

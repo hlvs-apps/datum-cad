@@ -333,6 +333,7 @@ impl<'a> Dismantling<'a> {
                 bench: false,
                 displaced,
                 legs,
+                engaged: item.engaged,
                 path,
             },
         })));

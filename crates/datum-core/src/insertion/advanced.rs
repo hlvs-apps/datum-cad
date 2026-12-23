@@ -44,7 +44,7 @@ pub(super) fn remaining<'a>(
 pub(super) fn free_to_remove(geom: &LocatedGeom<'_>, present: &[bool], moving: &[usize]) -> bool {
     moving
         .iter()
-        .all(|&m| plain(geom, m) && !super::environment(geom.design, geom.graph.parts[m].shape))
+        .all(|&m| plain(geom, m) && !geom.design.is_environment(geom.graph.parts[m].shape))
         && geom
             .graph
             .edges
@@ -466,7 +466,7 @@ impl RigidAssembly<'_, '_> {
                 moving.contains(&i)
                     || !plain(geom, i)
                     || has_missing_attachment(geom, self.present, i)
-                    || super::environment(geom.design, geom.graph.parts[i].shape)
+                    || geom.design.is_environment(geom.graph.parts[i].shape)
             }) {
                 continue;
             }

@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub use explode::{clear_along, explode, Explosion};
+pub use explode::{clear_along, clear_beyond, explode, Explosion};
 pub use pose::Pose;
 
 use crate::{NodeRole, ProtoError, Scene};

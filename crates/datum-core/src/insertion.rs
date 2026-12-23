@@ -403,10 +403,9 @@ pub struct InsertionOrder {
     /// "no order"; when a screwed part the view could not turn left it INDETERMINATE: its
     /// `W0771`. Spring mounting uses the same localized order-diagnostic channel.
     pub chain_diagnostics: Vec<crate::diag::Diagnostic>,
-    /// For an ordered result of the located search: each member's CERTIFIED withdrawal
-    /// direction (a unit world vector — it goes IN along the opposite), by member index
-    /// (`None` for the ground and for a member whose direction was not recorded). Empty
-    /// when no directions were recorded (the legacy `+Z` search, a cached order).
+    /// For an ordered result: each member's CERTIFIED withdrawal direction (a unit world
+    /// vector — it goes IN along the opposite), by member index (`None` for the ground and
+    /// for a member with a way of its own: a path, a threading, a ride's chain).
     pub withdrawals: Vec<Option<[f64; 3]>>,
     /// MANEUVERS of the located search, in DISASSEMBLY order: a free rigid cluster moved
     /// along its free joint direction (a board lifted off its rest, a yoke raised on its
@@ -449,6 +448,22 @@ pub struct InsertionOrder {
     /// How each ride's chain goes into its track ([`crate::ride_assembly`]), when the chains
     /// were proven to.
     pub chain_ways: Vec<crate::ride_assembly::ChainWay>,
+    /// What its retained joint adds to a member's way out ([`Self::withdrawals`]), by member.
+    pub joint_ways: BTreeMap<usize, JointWay>,
+}
+
+/// See [`InsertionOrder::joint_ways`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JointWay {
+    /// The partner of a keyed joint first turns by `angle` (radians, right-handed) about the
+    /// world `axis` through `origin`, then leaves straight.
+    Turned {
+        axis: [f64; 3],
+        origin: [f64; 3],
+        angle: f64,
+    },
+    /// A lock collar slides only so far (mm): to where it is parked on its socket.
+    Parked { travel: f64 },
 }
 
 /// One carry of the mounting order (see [`InsertionOrder::carries`]): `closer` goes in to
@@ -841,6 +856,7 @@ fn solve_order_legacy(
                     outcome: OrderOutcome::Ordered,
                     detail: order_detail(&order_excluding_ground(&order)),
                     order,
+                    withdrawals: (0..n).map(|m| (m > 0).then_some(WORLD[0])).collect(),
                     hardware,
                     ..Default::default()
                 },
@@ -1401,7 +1417,7 @@ fn solve_order_located_on(
         solved,
         &hardware,
         (&handles, &boxes),
-        |m| m == 0 || !environment(design, graph.parts[m].shape),
+        |m| m == 0 || !design.is_environment(graph.parts[m].shape),
         backend,
     ) {
         // (An unmeasured one keeps its index, and is never in.)
@@ -1465,7 +1481,7 @@ fn solve_order_located_on(
     // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
     // workpieces, a plug's room) is not mounted: absent from the search and the order.
     for m in 1..n {
-        if environment(design, graph.parts[m].shape) {
+        if design.is_environment(graph.parts[m].shape) {
             state.leave_out(m);
         }
     }
@@ -1625,6 +1641,7 @@ fn solve_order_located_on(
                 hardware: if ordered { hardware_steps } else { Vec::new() },
                 stuck_hardware: chain_stuck.into_iter().map(|(_, s)| s).collect(),
                 chain_ways: if ordered { chain_ways } else { Vec::new() },
+                joint_ways: geom.joint_ways(),
                 ..Default::default()
             };
         }
@@ -2156,7 +2173,7 @@ fn solve_spring_order(
         .parts
         .iter()
         .enumerate()
-        .map(|(m, part)| m == 0 || environment(geom.design, part.shape))
+        .map(|(m, part)| m == 0 || geom.design.is_environment(part.shape))
         .collect();
     if let Some(d) = scene.fixed_seats(&fixed) {
         return failure(d);
@@ -2328,7 +2345,7 @@ fn solve_spring_order(
         .enumerate()
         .map(|(m, part)| {
             m == 0
-                || !environment(geom.design, part.shape)
+                || !geom.design.is_environment(part.shape)
                 || carried[m]
                 || search.scene.is_spring_seat(m)
         })
@@ -2498,6 +2515,7 @@ fn solve_spring_order(
                 spring_steps,
                 subassemblies,
                 carries,
+                joint_ways: geom.joint_ways(),
                 ..Default::default()
             }
         }
@@ -2599,6 +2617,7 @@ impl Mounted {
                 bench,
                 displaced: 0,
                 legs: c.pre.into_iter().chain([(c.axis, c.retraction)]).collect(),
+                engaged: item.engaged,
                 path: None,
             });
         }
@@ -7559,6 +7578,29 @@ impl LocatedGeom<'_> {
         }
     }
 
+    /// What the members' retained joints add to their ways ([`InsertionOrder::joint_ways`]).
+    fn joint_ways(&self) -> BTreeMap<usize, JointWay> {
+        (0..self.graph.parts.len())
+            .filter_map(|m| match (&self.motions[m], self.cands[m].first()) {
+                (&JointMotion::Keyed { axis, loc, angle }, _) => Some((
+                    m,
+                    JointWay::Turned {
+                        axis,
+                        origin: loc,
+                        angle,
+                    },
+                )),
+                (_, Some(way)) if self.slid[m] => Some((
+                    m,
+                    JointWay::Parked {
+                        travel: way.retraction,
+                    },
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The direction member `m` leaves its seat in along candidate slot `k`: an L-shaped
     /// withdrawal's first leg, else its axis.
     fn first_leg(&self, m: usize, k: usize) -> [f64; 3] {
@@ -8329,22 +8371,6 @@ fn find_maneuver(
         Some(why) => Err(why),
         None => Ok(None),
     }
-}
-
-/// Whether member shape `id` is ENVIRONMENT geometry the located search leaves out (never
-/// mounted, never an obstacle): marked `reference(…)`, or — in a design that gets mounting
-/// instructions ([`crate::mounting::applies`]: printed screws or mechanism joints, where
-/// imports are references by default) — an imported solid. Any other design keeps its
-/// historical search: an import there (a bought bearing glued in) is a member of the order
-/// and an obstacle like any part.
-fn environment(design: &Design, id: crate::ir::ShapeId) -> bool {
-    if crate::mounting::applies(design) {
-        return design.is_reference(id);
-    }
-    design.references.contains(&id)
-        || design
-            .references
-            .contains(&crate::history::strip_rigid_transforms(design, id))
 }
 
 /// The connector kinds a member may be withdrawn along in EITHER direction: straight mates
@@ -11356,10 +11382,10 @@ mod tests {
             "an import is a reference by default"
         );
         assert!(
-            !environment(&d, g.parts[2].shape),
+            !d.is_environment(g.parts[2].shape),
             "but a legacy design keeps it in the search"
         );
-        assert!(!environment(&d, g.parts[1].shape));
+        assert!(!d.is_environment(g.parts[1].shape));
 
         let pivot = "provide(base.pin, S { d: 1mm }, move(cylinder(1mm, 2mm, datum_z()), 50mm, 30mm, 10mm));
                      let lever = box(4mm, 4mm, 2mm);
@@ -11375,7 +11401,7 @@ mod tests {
         assert!(crate::mounting::applies(&d));
         let g = build_graph(&d);
         assert!(
-            environment(&d, g.parts[2].shape),
+            d.is_environment(g.parts[2].shape),
             "a mechanism design leaves the import out"
         );
 
@@ -11387,7 +11413,7 @@ mod tests {
         let d = marked.design.unwrap();
         let g = build_graph(&d);
         assert!(
-            environment(&d, g.parts[1].shape),
+            d.is_environment(g.parts[1].shape),
             "a `reference(…)` is environment in any design"
         );
     }
