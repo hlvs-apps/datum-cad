@@ -2,6 +2,7 @@
 //! spans the face has and however narrow the opening the ray passes (issue #53), and what a proof
 //! made of it: the length a straight `rail`'s tenon is held in its groove.
 use std::f64::consts::PI;
+use std::io::Read;
 use std::path::Path;
 
 use datum_core::assembly::{build_graph, loose_parts, solve, ClaimKind};
@@ -9,6 +10,7 @@ use datum_core::discharge::Status::{self, Fail, Indeterminate, Pass};
 use datum_core::geom::{
     lower, BSplineCurve3, BSplineSurface, BrepCoedge, BrepCurve, BrepDesc, BrepEdge, BrepFace,
     BrepFrame, BrepLoop, BrepShell, BrepSolid, BrepSurface, BrepVertex, GeometryBackend, Handle,
+    PointClass,
 };
 use datum_core::ir::Design;
 use datum_core::pipeline::{compile, compile_path};
@@ -285,6 +287,43 @@ fn a_ray_along_a_long_spline_wall_crosses_every_opening() {
 }
 
 #[test]
+fn points_beside_an_opening_are_told_inside_from_outside() {
+    // Value: protects=whether a point lies in the material is right beside an opening in a long
+    // spline wall (`datum inspect --ray` reads the stretches between two crossings with it);
+    // fails_when=the kernel's own classifier is believed, which looks for the nearest face with the
+    // crossings of issue #53 (void in the opening is material, the wall behind it is void);
+    // why_new=issue #53; seam=none; no_claim=points within 1e-4 mm of the wall
+    let mut b = OcctBackend::new();
+    let (mut asked, mut void) = (0, 0);
+    for spans in [100, 200, 400] {
+        for opening in [55.0..56.2, 61.4..63.8, 72.3..73.5] {
+            let outline = Outline::new(spans, 1.7, -0.001, 0.6, opening.clone());
+            let h = built(&mut b, &jaw(&outline, 7.0, 6.0, 8.0));
+            let mut points = Vec::new();
+            for i in 0..60 {
+                let x = opening.start - 1.5 + 0.1 * f64::from(i);
+                for y in [1.57, 1.65, 1.8, 2.0, 2.15, 2.4, 4.7] {
+                    points.push([x, y, 6.313]);
+                }
+            }
+            points.retain(|[x, y, _]| (y - outline.at(*x)).abs() > 1e-4);
+            let classes = b.classify_points(h, &points, 1e-6).unwrap();
+            for (p, class) in points.iter().zip(classes) {
+                let want = if p[1] > outline.at(p[0]) {
+                    PointClass::Inside
+                } else {
+                    PointClass::Outside
+                };
+                assert_eq!(class, want, "{spans} spans, opening {opening:?}, {p:?}");
+                void += usize::from(want == PointClass::Outside && p[1] > 1.7);
+            }
+            asked += points.len();
+        }
+    }
+    assert!(void > 100, "{void} of {asked} points lie in an opening");
+}
+
+#[test]
 fn a_ray_in_a_spline_wall_or_touching_it_is_read_as_one_beside_it() {
     // Value: protects=where a ray runs in a free-form face or touches it, its crossings still pair
     // up and are those of a ray right beside it; fails_when=what the search cannot tell apart is
@@ -442,6 +481,56 @@ fn an_offset_face_shows_its_openings_too() {
         crossed += want.len();
     }
     assert!(crossed >= 24, "{crossed}");
+}
+
+#[test]
+fn an_offset_dome_is_crossed_up_to_its_tip() {
+    // Value: protects=a body with an offset face over a dome answers every ray, also the one along
+    // its axis, through the tip; fails_when=the polynomials that follow the offset are asked for its
+    // slopes at the tip, where there are none (every ray at the body is an error), or the hole of
+    // 5e-6 mm the offset leaves at the tip lets a ray out unseen; why_new=a refusal and a silent miss
+    // of the first fix of issue #53; seam=none; no_claim=rays that graze the tip
+    //
+    // The fixture, written by OCCT: the half ellipsoid x² + y² = 6² (1 - (z / 8)²), z >= 0, as a
+    // spline revolved round z, `BRepOffsetAPI_MakeOffsetShape` 0.2 mm outward. The spline is 1e-5
+    // off the level at the tip, which the offset turns into the hole.
+    let gz: &[u8] = include_bytes!("fixtures/offset_dome.step.gz");
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_end(&mut text)
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("dome.step");
+    std::fs::write(&file, text).unwrap();
+    let mut b = OcctBackend::new();
+    let (h, _) = b.import_step(&file).unwrap();
+
+    // Along the axis and beside it, both ways: in at the flat bottom, out at the dome.
+    for r in [0.0, 1e-7, 1e-6, 2.5e-6, 5e-6, 1e-5, 1e-4, 1e-3] {
+        for a in [0.0, 1.0, 2.5, 4.0] {
+            let (x, y) = (r * f64::cos(a), r * f64::sin(a));
+            let up = &b.ray_hits(h, &[[x, y, -10.0, 0.0, 0.0, 1.0]]).unwrap()[0];
+            assert!(same(up, &[9.8, 18.2], 1e-5), "up at {r}, {a}: {up:?}");
+            let down = &b.ray_hits(h, &[[x, y, 10.0, 0.0, 0.0, -1.0]]).unwrap()[0];
+            assert!(same(down, &[1.8, 10.2], 1e-5), "down at {r}, {a}: {down:?}");
+        }
+    }
+    // Square to the axis, 1 mm beside it: where the ellipse, 0.2 mm out along its normal, is.
+    for step in 1..60 {
+        let turn = 0.025 * f64::from(step);
+        let normal = [8.0 * turn.cos(), 6.0 * turn.sin()];
+        let out = 0.2 / normal[0].hypot(normal[1]);
+        let radius = 6.0 * turn.cos() + out * normal[0];
+        let z = 8.0 * turn.sin() + out * normal[1];
+        if radius > 1.0 {
+            let half = (radius * radius - 1.0).sqrt();
+            let got = &b.ray_hits(h, &[[-20.0, 1.0, z, 1.0, 0.0, 0.0]]).unwrap()[0];
+            assert!(
+                same(got, &[20.0 - half, 20.0 + half], 1e-3),
+                "at z = {z}: {got:?}, really {half} either side"
+            );
+        }
+    }
 }
 
 /// A straight groove from x = 0 to 100 mm: a channel 8 mm wide under two jaws ([`jaw`], an imported

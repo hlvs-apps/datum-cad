@@ -2770,8 +2770,10 @@ pub trait GeometryBackend {
     /// `t >= 0` (mm along the normalised direction) of every crossing with a face of `h`,
     /// exact (no mesh), however narrow the opening it leads into; a ray through an edge may
     /// report the crossing once per face. A ray that runs along a free-form face or only touches
-    /// one is answered as one right beside it (some 1e-6 mm, 1e-5 mm at an offset surface); where
-    /// that does not tell the crossings either, the whole call is an error. The default errors.
+    /// one is answered as one right beside it (some 1e-6 mm, 1e-5 mm at an offset surface); so is
+    /// one through the tip of a dome that its surface does not quite close (three times as far as
+    /// the hole reaches). Where that does not tell the crossings either, the whole call is an
+    /// error. The default errors.
     fn ray_hits(&mut self, _h: Handle, _rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {
         Err(GeometryError::new(
             "this backend does not cast rays (ray_hits unimplemented)",
@@ -2808,7 +2810,9 @@ pub trait GeometryBackend {
     /// (within `tolerance` mm of a region boundary), or `Outside` — returned in input order,
     /// one entry per point. Over a region of several solids `Inside` wins over `OnBoundary`
     /// over `Outside`. The OCCT backend reuses the `fillet_in` region classifier
-    /// (`BRepClass3d_SolidClassifier`, a bbox prefilter per region solid). Deterministic.
+    /// (`BRepClass3d_SolidClassifier`, a bbox prefilter per region solid); that one can miss an
+    /// opening in a free-form face, so in a solid with such a face [`ray_hits`](Self::ray_hits)
+    /// in several directions must agree. Deterministic.
     ///
     /// Errors (each prefixed `classify_points:`): `tolerance` not finite and `> 0`; a
     /// non-finite point; a region with no solid, or a solid without positive volume (open

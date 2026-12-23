@@ -4896,6 +4896,10 @@ rust::Vec<std::uint8_t> OcctCtx::classify_points(std::size_t region,
       throw std::runtime_error("malformed point buffer");
     }
     std::vector<RegionSolid> rsolids = load_region_solids(at(region), "", tol);
+    std::vector<bool> free_form;
+    for (const RegionSolid& rs : rsolids) {
+      free_form.push_back(has_free_form_face(rs.shape));
+    }
     rust::Vec<std::uint8_t> out;
     const std::size_t n = pts.size() / 3;
     out.reserve(n);
@@ -4907,8 +4911,12 @@ rust::Vec<std::uint8_t> OcctCtx::classify_points(std::size_t region,
       const gp_Pnt p(x, y, z);
       // Over several region solids: IN wins over ON, ON over OUT.
       std::uint8_t code = 0;
-      for (RegionSolid& rs : rsolids) {
-        const TopAbs_State st = region_state(rs, p, tol);
+      for (std::size_t k = 0; k < rsolids.size(); ++k) {
+        RegionSolid& rs = rsolids[k];
+        TopAbs_State st = region_state(rs, p, tol);
+        if (free_form[k] && (st == TopAbs_IN || st == TopAbs_OUT) && !rs.box.IsOut(p)) {
+          st = caster_of(rs.shape).side(p, tol, st);
+        }
         if (st == TopAbs_UNKNOWN) {
           throw std::runtime_error("point " + std::to_string(i) +
                                    " could not be classified against the region (the "
@@ -12889,6 +12897,20 @@ bool OcctCtx::brep_check_valid(std::size_t h) {
   }
 }
 
+RayCaster& OcctCtx::caster_of(const TopoDS_Shape& s) {
+  const auto kept = std::find_if(ray_casters.begin(), ray_casters.end(),
+                                 [&](const auto& caster) { return caster->casts_at(s); });
+  if (kept != ray_casters.end()) {
+    std::rotate(ray_casters.begin(), kept, kept + 1);
+  } else {
+    ray_casters.insert(ray_casters.begin(), std::make_shared<RayCaster>(s));
+    if (ray_casters.size() > 4) {
+      ray_casters.pop_back();
+    }
+  }
+  return *ray_casters.front();
+}
+
 rust::Vec<double> OcctCtx::ray_hits(std::size_t h, rust::Slice<const double> rays) {
   try {
     if (rays.size() % 6 != 0) {
@@ -12898,19 +12920,7 @@ rust::Vec<double> OcctCtx::ray_hits(std::size_t h, rust::Slice<const double> ray
     if (s.IsNull()) {
       throw std::runtime_error("ray_hits: the shape is null");
     }
-    // One caster per shape (it prepares every face once). A proof asks the same few bodies in
-    // turn, so the last ones are kept, the latest first.
-    const auto kept = std::find_if(ray_casters.begin(), ray_casters.end(),
-                                   [&](const auto& caster) { return caster->casts_at(s); });
-    if (kept != ray_casters.end()) {
-      std::rotate(ray_casters.begin(), kept, kept + 1);
-    } else {
-      ray_casters.insert(ray_casters.begin(), std::make_shared<RayCaster>(s));
-      if (ray_casters.size() > 4) {
-        ray_casters.pop_back();
-      }
-    }
-    RayCaster& caster = *ray_casters.front();
+    RayCaster& caster = caster_of(s);
     rust::Vec<double> out;
     for (std::size_t i = 0; i < rays.size(); i += 6) {
       const gp_Vec d(rays[i + 3], rays[i + 4], rays[i + 5]);

@@ -23,12 +23,16 @@
 //
 // An offset surface is no polynomial: it is followed by one within 1e-6 mm, and each crossing found
 // on that is then settled on the surface itself.
+//
+// Where a surface closes in a tip, the top of an offset dome, it can leave a hole there that only
+// the tolerance of the tip's vertex closes. A ray through such a hole is cast beside it too.
 
 #include "src/rays.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -55,11 +59,13 @@
 #include <Geom_TrimmedCurve.hxx>
 #include <IntCurvesFace_Intersector.hxx>
 #include <TColStd_Array1OfReal.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Lin.hxx>
@@ -77,12 +83,19 @@ constexpr double TOUCH = 1e-7;
 constexpr double ON_RAY = 1e-9;
 // How far (mm) the polynomials may be from a surface that is none (an offset surface).
 constexpr double MOST_OFF = 1e-6;
+// A side of a patch this close (mm) to the vertex of a degenerated edge is drawn together in it. (A
+// STEP reader leaves the vertex a tolerance smaller than the hole.)
+constexpr double DRAWN_TOGETHER = 1e-4;
 // The pieces of ONE patch looked at for one ray before it counts as undecided. (3 to 9 on average
 // on a thread, a helical gear, a loft, a thickened patch and a revolved spline, 2000 rays at each;
 // the most was 133.)
 constexpr int MOST_PIECES = 20000;
 // A ray that cannot be decided is moved to the side this often, a little farther each time.
 constexpr int MOST_SHIFTS = 6;
+// How far ahead inside or outside must be before `RayCaster::side` believes it, and the most
+// directions it looks in for that. (One direction can meet an edge that two faces both count.)
+constexpr int CLEAR_LEAD = 3;
+constexpr int MOST_LOOKS = 12;
 // The most poles a patch has in one direction (`Geom_BSplineSurface::MaxDegree()` + 1).
 constexpr int MOST_POLES = 26;
 
@@ -198,10 +211,13 @@ double slant(double ua, double ub, double va, double vb, double det) {
   return std::hypot(ua, ub) * std::hypot(va, vb) / std::abs(det);
 }
 
-// A crossing: where on the ray, and through which side of the surface.
+// A crossing: where on the ray, and through which side of the surface. One the ray only passes, a
+// little beside the border of the surface, is `beside` > 0: a real one of the same surface can be
+// this far from it along the ray.
 struct Crossing {
   double t;
   bool outward;
+  double beside;
 };
 
 // A face on a free-form surface.
@@ -211,13 +227,22 @@ class SplineFace {
     read_surface();
     grow_tree();
     read_tolerances();
+    read_tips();
   }
 
   // How far a ray has to move to be told from one that only touches this face.
   double shift() const { return 20.0 * off_; }
 
-  // Adds where `ray` crosses the face; false when it cannot be told.
-  bool cross(const Sight& ray, std::vector<double>& out) {
+  // Adds where `ray` crosses the face; false when it cannot be told. `aside` grows to how far it
+  // must move at least, where that is known.
+  bool cross(const Sight& ray, std::vector<double>& out, double& aside) {
+    for (const Tip& tip : tips_) {
+      const gp_XYZ to = tip.at - ray.o;
+      if (std::hypot(to * ray.a, to * ray.b) <= tip.open + off_ && to * ray.d >= -tip.open) {
+        aside = std::max(aside, 3.0 * tip.open);
+        return false;
+      }
+    }
     found_.clear();
     std::vector<int>& open = open_;
     open.assign(1, 0);
@@ -234,6 +259,17 @@ class SplineFace {
         return false;
       }
     }
+    // What passes beside a border counts, as the next face goes on there. Where the surface itself
+    // does, round a seam or a tip, it is crossed on the other side, and that is the one.
+    const auto crossed_beyond = [&](const Crossing& at) {
+      return at.beside > 0.0 && std::any_of(found_.begin(), found_.end(), [&](const Crossing& x) {
+               return x.beside == 0.0 && std::abs(x.t - at.t) <= at.beside;
+             });
+    };
+    sure_.clear();
+    std::copy_if(found_.begin(), found_.end(), std::back_inserter(sure_),
+                 [&](const Crossing& at) { return !crossed_beyond(at); });
+    found_.swap(sure_);
     std::sort(found_.begin(), found_.end(),
               [](const Crossing& x, const Crossing& y) { return x.t < y.t; });
     // Crossings at one place: the same one seen from two patches, or the two sides of a crease the
@@ -258,6 +294,11 @@ class SplineFace {
     int patch = -1;  // of a leaf
     int left = 0, right = 0;
   };
+  // A tip the surface does not quite close: how far from its vertex the hole reaches.
+  struct Tip {
+    gp_XYZ at;
+    double open;
+  };
   // How a place on the polynomials is written in the parameters of the face's surface.
   enum class Written { Same, Extruded, Revolved };
 
@@ -270,11 +311,12 @@ class SplineFace {
   std::vector<std::array<double, 4>> poles_;
   std::vector<Patch> patches_;
   std::vector<Node> tree_;
+  std::vector<Tip> tips_;
   double tight_ = TOUCH, loose_ = TOUCH, widest_edge_ = 0.0;
   std::unique_ptr<BRepTopAdaptor_FClass2d> tight_side_, loose_side_;
 
   // Kept from ray to ray so that they need not grow each time.
-  std::vector<Crossing> found_;
+  std::vector<Crossing> found_, sure_;
   std::vector<int> open_;
   std::vector<Seen> nets_;
   std::vector<std::array<double, 4>> parts_;
@@ -359,9 +401,10 @@ class SplineFace {
   }
 
   void approximate(double u0, double u1, double v0, double v1, int halvings) {
+    // (Not asked to keep the slopes too: at a tip there are none along the side drawn together.)
     const GeomConvert_ApproxSurface fit(
-        new Geom_RectangularTrimmedSurface(surface_, u0, u1, v0, v1), 0.1 * MOST_OFF, GeomAbs_C1,
-        GeomAbs_C1, 9, 9, 16, 1);
+        new Geom_RectangularTrimmedSurface(surface_, u0, u1, v0, v1), 0.1 * MOST_OFF, GeomAbs_C0,
+        GeomAbs_C0, 9, 9, 16, 1);
     if (fit.HasResult() && fit.MaxError() <= MOST_OFF) {
       off_ = std::max(off_, fit.MaxError());
       return add_patches(fit.Surface());
@@ -690,7 +733,10 @@ class SplineFace {
       return false;
     }
     if (off <= reach && on_face(p, u, v)) {
-      found_.push_back({(p.XYZ() - ray.o) * ray.d, det > 0.0});
+      // (The flatter the ray meets the surface, the farther.)
+      const double flat = du.Crossed(dv).Magnitude() / std::abs(det);
+      const double beside = off > ON_RAY ? TOUCH + 2.0 * off * flat : 0.0;
+      found_.push_back({(p.XYZ() - ray.o) * ray.d, det > 0.0, beside});
     }
     return true;
   }
@@ -710,6 +756,40 @@ class SplineFace {
     };
     tight_ = in_parameters(tightest);
     loose_ = in_parameters(widest_edge_);
+  }
+
+  // The tips of the face that are open. A degenerated edge stands for a side of the surface drawn
+  // together in its vertex: all poles of that side lie close to it.
+  void read_tips() {
+    for (TopExp_Explorer edge(face_, TopAbs_EDGE); edge.More(); edge.Next()) {
+      if (!BRep_Tool::Degenerated(TopoDS::Edge(edge.Current()))) {
+        continue;
+      }
+      const TopoDS_Vertex vertex = TopExp::FirstVertex(TopoDS::Edge(edge.Current()));
+      const double close = std::max(BRep_Tool::Tolerance(vertex), DRAWN_TOGETHER);
+      Tip tip{BRep_Tool::Pnt(vertex).XYZ(), 0.0};
+      for (const Patch& patch : patches_) {
+        for (int side = 0; side < 4; ++side) {
+          const double far = farthest(patch, side, tip.at);
+          tip.open = far <= close ? std::max(tip.open, far) : tip.open;
+        }
+      }
+      if (tip.open > off_) {
+        tips_.push_back(tip);
+      }
+    }
+  }
+
+  // How far from `at` the poles along one side of a patch reach (0: u0, 1: u1, 2: v0, 3: v1).
+  double farthest(const Patch& patch, int side, const gp_XYZ& at) const {
+    const int step = side < 2 ? 1 : patch.nv, count = side < 2 ? patch.nv : patch.nu;
+    const int from = side == 1 ? (patch.nu - 1) * patch.nv : side == 3 ? patch.nv - 1 : 0;
+    double far = 0.0;
+    for (int k = 0; k < count; ++k) {
+      const std::array<double, 4>& p = poles_[patch.poles + from + k * step];
+      far = std::max(far, (gp_XYZ(p[0], p[1], p[2]) / p[3] - at).Modulus());
+    }
+    return far;
   }
 
   // Whether the point `p` at (u, v) of `exact_` lies on the face, its edges included.
@@ -784,11 +864,11 @@ struct RayCaster::Faces {
   std::vector<std::unique_ptr<SplineFace>> splines;
   double shift = 0.0;
 
-  // False when some face cannot tell.
-  bool cross(const gp_Lin& ray, std::vector<double>& out) {
+  // False when some face cannot tell (`aside`: see `SplineFace::cross`).
+  bool cross(const gp_Lin& ray, std::vector<double>& out, double& aside) {
     const Sight sight(ray);
     for (const auto& face : splines) {
-      if (!face->cross(sight, out)) {
+      if (!face->cross(sight, out, aside)) {
         return false;
       }
     }
@@ -805,11 +885,28 @@ struct RayCaster::Faces {
   }
 };
 
+namespace {
+
+bool closed_form(const TopoDS_Face& face) {
+  return BRepAdaptor_Surface(face, Standard_False).GetType() <= GeomAbs_Torus;
+}
+
+}  // namespace
+
+bool has_free_form_face(const TopoDS_Shape& s) {
+  for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+    if (!closed_form(TopoDS::Face(ex.Current()))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 RayCaster::RayCaster(const TopoDS_Shape& s) : faces_(std::make_unique<Faces>()) {
   faces_->shape = s;
   for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
     const TopoDS_Face face = TopoDS::Face(ex.Current());
-    if (BRepAdaptor_Surface(face, Standard_False).GetType() <= GeomAbs_Torus) {
+    if (closed_form(face)) {
       faces_->closed_form.push_back(new IntCurvesFace_Intersector(face, TOUCH));
     } else {
       faces_->splines.push_back(std::make_unique<SplineFace>(face));
@@ -825,17 +922,41 @@ bool RayCaster::casts_at(const TopoDS_Shape& s) const { return faces_->shape.IsS
 std::vector<double> RayCaster::crossings(const gp_Lin& ray) {
   std::vector<double> out;
   const Sight sight(ray);
+  double shift = faces_->shift;
   for (int k = 0; k <= MOST_SHIFTS; ++k) {
     // (Turned by the golden angle each time, so that no two shifts are in line.)
-    const double far = k * faces_->shift, angle = 1.0 + 2.399963229728653 * k;
+    const double far = k * shift, angle = 1.0 + 2.399963229728653 * k;
     const gp_XYZ aside = sight.a * (far * std::cos(angle)) + sight.b * (far * std::sin(angle));
     out.clear();
-    if (faces_->cross(k == 0 ? ray : gp_Lin(ray.Location().XYZ() + aside, ray.Direction()), out)) {
+    if (faces_->cross(k == 0 ? ray : gp_Lin(ray.Location().XYZ() + aside, ray.Direction()), out,
+                      shift)) {
       std::sort(out.begin(), out.end());
       return out;
     }
   }
   refuse("a ray runs along a face, and its crossings cannot be told");
+}
+
+TopAbs_State RayCaster::side(const gp_Pnt& p, double tol, TopAbs_State guess) {
+  int lead = guess == TopAbs_IN ? 1 : guess == TopAbs_OUT ? -1 : 0;
+  for (int k = 0; k < MOST_LOOKS; ++k) {
+    // (Spread over the sphere by the golden angle, none of them along an axis or a diagonal.)
+    const double z = 1.0 - (2.0 * ((5 * k) % MOST_LOOKS) + 1.0) / MOST_LOOKS;
+    const double r = std::sqrt(1.0 - z * z), angle = 0.7390851332151607 + 2.399963229728653 * k;
+    std::vector<double> met =
+        crossings(gp_Lin(p, gp_Dir(r * std::cos(angle), r * std::sin(angle), z)));
+    if (!met.empty() && met.front() <= tol) {
+      return TopAbs_ON;
+    }
+    met.erase(std::unique(met.begin(), met.end(),
+                          [](double before, double t) { return t - before <= TOUCH; }),
+              met.end());
+    lead += met.size() % 2 == 1 ? 1 : -1;
+    if (std::abs(lead) >= CLEAR_LEAD) {
+      return lead > 0 ? TopAbs_IN : TopAbs_OUT;
+    }
+  }
+  refuse("whether a point lies inside cannot be told: what is seen from it does not agree");
 }
 
 }  // namespace datum_occt

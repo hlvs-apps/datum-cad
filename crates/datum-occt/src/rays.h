@@ -4,10 +4,17 @@
 #include <memory>
 #include <vector>
 
+#include <TopAbs_State.hxx>
+
 class TopoDS_Shape;
 class gp_Lin;
+class gp_Pnt;
 
 namespace datum_occt {
+
+// Whether `s` has a face that OCCT does not cross in closed form. What OCCT says of a point
+// (`BRepClass3d_SolidClassifier`) rests on crossings with the faces, so it can be wrong there.
+bool has_free_form_face(const TopoDS_Shape& s);
 
 // The faces of one shape, prepared once for many rays.
 class RayCaster {
@@ -26,6 +33,11 @@ class RayCaster {
   // come once per face; a free-form face that is only touched is not crossed. Throws where the
   // crossings cannot be told: it never leaves one out.
   std::vector<double> crossings(const gp_Lin& ray);
+
+  // Whether `p` lies in the material of the solid this is, `ON` a face when one is found within
+  // `tol`: seen from inside, the number of faces is odd in every direction. `guess` is what
+  // another method says of it. Throws where the directions do not agree.
+  TopAbs_State side(const gp_Pnt& p, double tol, TopAbs_State guess);
 
  private:
   struct Faces;
