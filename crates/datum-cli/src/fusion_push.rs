@@ -2325,7 +2325,7 @@ const ROW_JS: &str = "function datumRow(d: any, sig?: string): any { const g = (
      d.attributes.itemByName('datum', n) : null; return a ? a.value : null; }; const row: any = { \
      key: g('key'), fp: g('fp'), structure: g('structure'), sig: g('sig'), parts: g('parts'), \
      export: g('export'), parameters: g('parameters'), scope: g('scope'), rule: g('folder'), \
-     folders: g('folders') }; try { const marks = JSON.parse(g('marks') || 'null'); if \
+     folders: g('folders'), compared: g('compared') }; try { const marks = JSON.parse(g('marks') || 'null'); if \
      (Array.isArray(marks) && marks.length && marks.every((m: any, i: number) => Array.isArray(m) \
      && m[0] === i && typeof m[1] === 'string' && Number.isInteger(m[2]))) { row.groups = \
      marks.length; row.first = marks[0][1]; } } catch (e) { /* no usable marks */ } row.vis = d ? \
@@ -2781,6 +2781,7 @@ fn read_row(f: &mut crate::fusion_sync::Found, row: &Value) {
     f.sig = s("sig");
     f.sig_now = s("sig_now");
     f.parts = s("parts");
+    f.compared = s("compared");
     f.export = s("export");
     f.parameters = s("parameters");
     f.scope = s("scope");
@@ -3928,6 +3929,24 @@ fn tree_attrs(
     }
 }
 
+/// [`tree_attrs`] of part `w`, and the stamp that every face of it is datum's
+/// (`Found::is_compared`), which only a part that was `compared` gets.
+fn part_attrs(
+    scope: &Option<String>,
+    w: &crate::fusion_sync::Wanted,
+    compared: bool,
+) -> Vec<(&'static str, Option<String>)> {
+    let mut attrs = tree_attrs(scope, w);
+    attrs.push(("compared", compared.then(|| w.fp.clone())));
+    attrs
+}
+
+/// Whether the EDIT script `text` of an export holds every face of the part it edits against the
+/// new build. One that datum v0.36.0.0 or older exported does not.
+fn compares_faces(text: &str) -> bool {
+    text.contains("datumFaces(")
+}
+
 /// The subsequence of timeline items made one-for-one by these builders.
 /// Compare against the same kinds in datumSig, already walking the timeline.
 /// The generated readable part script puts each assignment on its own line.
@@ -4341,7 +4360,8 @@ fn incremental(
                     before: ver_of(k),
                     what: "datum: updated",
                 };
-                let v = finish(c, w, None, &tree_attrs(&scope, w), save)?;
+                let compared = st.found.is_some_and(|i| found[i].is_compared());
+                let v = finish(c, w, None, &part_attrs(&scope, w, compared), save)?;
                 println!("saved part `{}` v{v} (updated)", w.name);
                 new_versions.push(w.name.clone());
             }
@@ -4360,6 +4380,8 @@ fn incremental(
     // 3. Changed and new parts: built — a changed one in its own document (a new version, its
     // joint origins kept) — with the library and the parameters document open.
     let mut failed: Vec<String> = Vec::new();
+    // Those that were compared with their new build and were it already.
+    let mut only_stamped: Vec<String> = Vec::new();
     if !lib.is_empty()
         && rebuild
             .iter()
@@ -4418,10 +4440,12 @@ fn incremental(
             .iter()
             .find(|(n, _)| n == name)
             .filter(|_| saved.is_some_and(|f| f.may_resume(w)));
-        let edit = edits
-            .iter()
-            .find(|(n, _)| n == name)
-            .filter(|_| skip.is_none());
+        let edit = match edits.iter().find(|(n, _)| n == name) {
+            Some((_, p)) if skip.is_none() => {
+                Some(p).filter(|_| std::fs::read_to_string(p).is_ok_and(|t| compares_faces(&t)))
+            }
+            _ => None,
+        };
         if let Some(reason) = skip {
             println!("part `{name}`: skip scratch build ({reason})");
         } else if existing.is_none() || edit.is_none() {
@@ -4437,8 +4461,16 @@ fn incremental(
         let params = params_id.clone();
         // A changed part with the same timeline structure: its values set IN PLACE, so every
         // face stays the entity an outside joint holds (FUSION.md §14.3); else rebuilt.
-        if let (Some(id), Some((_, ed))) = (&existing, edit) {
-            println!("part `{name}`: edit in place");
+        if let (Some(id), Some(ed)) = (&existing, edit) {
+            let same = saved.is_some_and(|f| f.fp.as_deref() == Some(w.fp.as_str()));
+            println!(
+                "part `{name}`: {}",
+                if same {
+                    "compare face by face"
+                } else {
+                    "edit in place"
+                }
+            );
             let edited = retry(c, &format!("editing `{name}`"), |c| {
                 edit_part(c, id, &order, ed, &params)
             })?;
@@ -4453,18 +4485,28 @@ fn incremental(
                         jo.get("kept").and_then(Value::as_u64).unwrap_or(0)
                     );
                 }
+                let touched = |n: &str| r.pointer(n).and_then(Value::as_u64) != Some(0);
+                let stamped =
+                    same && !touched("/result/edit/changed") && !touched("/result/edit/points");
+                let done = if stamped {
+                    only_stamped.push(name.clone());
+                    "compared face by face"
+                } else {
+                    "edited in place"
+                };
                 let save = Save::Version {
                     id,
                     before: ver_of(k),
-                    what: "datum: edited in place",
+                    what: &format!("datum: {done}"),
                 };
-                let v = finish(c, w, None, &tree_attrs(&scope, w), save)?;
-                println!("saved part `{name}` v{v} (edited in place)");
+                let v = finish(c, w, None, &part_attrs(&scope, w, true), save)?;
+                println!("saved part `{name}` v{v} ({done})");
                 new_versions.push(name.clone());
                 continue;
             }
         }
-        let attrs = tree_attrs(&scope, w);
+        // (built whole, or from a mark on, which takes a part that was compared)
+        let attrs = part_attrs(&scope, w, true);
         let to = match &existing {
             Some(_) => String::new(),
             None => dest(c, &mut tree, &tp, k, folder)?,
@@ -4785,8 +4827,9 @@ fn incremental(
     report_failed(&failed, &new_versions)?;
     // The parameter checks, on the updated documents.
     // (only after a real change of a part or the parameters document: an assembly that only
-    // took its parts' latest versions changes no parameter's behaviour)
-    if !shared.checks.is_empty() && new_versions.iter().any(|n| n != doc) {
+    // took its parts' latest versions changes no parameter's behaviour, nor does a stamp)
+    let changed = |n: &&String| *n != doc && !only_stamped.contains(n);
+    if !shared.checks.is_empty() && new_versions.iter().any(|n| changed(&n)) {
         run_checks(
             c,
             &shared.checks,
@@ -4904,7 +4947,10 @@ fn finalize(
     for &(k, fi, tidy) in &fin.docs {
         let w = &wanted[k];
         let f = &found[fi];
-        let extra = tree_attrs(&scope, w);
+        let extra = match w.kind.as_str() {
+            "part" => part_attrs(&scope, w, f.is_compared()),
+            _ => tree_attrs(&scope, w),
+        };
         if tidy == Tidy::Update {
             let Some(script) = updates
                 .iter()

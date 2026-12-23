@@ -27,7 +27,7 @@ impl Cache {
             }
             None => None,
         };
-        Self(root.map(|p| p.join(format!("scan-v3-{:x}", Sha256::digest(url)))))
+        Self(root.map(|p| p.join(format!("scan-v4-{:x}", Sha256::digest(url)))))
     }
 
     fn path(&self, f: &Found) -> Option<PathBuf> {

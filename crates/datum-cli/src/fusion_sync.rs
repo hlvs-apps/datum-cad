@@ -140,6 +140,8 @@ pub struct Found {
     pub sig_now: Option<String>,
     /// The assembly: the hash of the part and parameter fingerprints it was saved with.
     pub parts: Option<String>,
+    /// A part: the `fp` it had when every face of it was datum's ([`Found::is_compared`]).
+    pub compared: Option<String>,
     /// `datum` / `export` (an older export's identity) and `datum` / `parameters`.
     pub export: Option<String>,
     pub parameters: Option<String>,
@@ -165,11 +167,21 @@ pub struct Found {
 }
 
 impl Found {
+    /// Whether every face of a part is known to lie where datum's build has it: datum built it
+    /// whole, or held each face against a new build. An edit in place by datum v0.36.0.0 or older
+    /// could leave a fillet at its old corner (volume, area and box stay the same) and stamped the
+    /// part as current, marks included, so nothing else tells. The stamp names the `fp` it was
+    /// made at: a datum that does not know it changes `fp` and leaves the stamp behind.
+    pub fn is_compared(&self) -> bool {
+        self.fp.is_some() && self.compared == self.fp
+    }
+
     /// A mark hashes everything before it. With a different first mark
     /// the resume search would open and close the part just to keep nothing.
     pub fn may_resume(&self, wanted: &Wanted) -> bool {
-        // With --force the stamp can predate an edit to the kept prefix. A lost link is in it.
-        if self.hand_edited() || self.lost {
+        // With --force the stamp can predate an edit to the kept prefix. A lost link is in it, and
+        // so is a face at an old place, whose marks are those of the right one.
+        if self.hand_edited() || self.lost || !self.is_compared() {
             return false;
         }
         match (&self.first_mark, &wanted.build) {
@@ -385,6 +397,11 @@ pub fn parts_hash(wanted: &[Wanted]) -> String {
 
 /// Why a part is rebuilt whole although nothing in it changed ([`Found::lost`]).
 const LOST_LINK: &str = "its link to the parameters document is lost";
+
+/// Why a part is held against a new build although nothing, or only a value, changed
+/// ([`Found::is_compared`]).
+const NOT_COMPARED: &str = "never compared face by face since an older datum saved it: compared \
+                            with a new build once, rebuilt only where a face lies elsewhere";
 
 /// Why a changed document whose structure an older datum stamped is rebuilt
 /// ([`Found::same_structure`]): its structure cannot be compared, and an update's checks
@@ -641,6 +658,12 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                     ),
                 }
             }
+        } else if w.kind != "parameters"
+            && !f.is_compared()
+            && (f.fp.as_deref() == Some(w.fp.as_str())
+                || f.same_structure(&w.structure) == Some(true))
+        {
+            (Action::Rebuild, NOT_COMPARED.to_string())
         } else if f.fp.as_deref() == Some(w.fp.as_str()) {
             (Action::Unchanged, "same scripts".to_string())
         } else if w.kind == "parameters" {
@@ -1043,6 +1066,7 @@ mod tests {
                 parts: (w.kind == "assembly").then(|| hash.clone()),
                 export: (w.kind != "parameters").then(|| w.identity.clone()),
                 parameters: (w.kind == "parameters").then(|| w.identity.clone()),
+                compared: (w.kind == "part").then(|| w.fp.clone()),
                 outdated: false,
                 ..Found::default()
             })
@@ -1234,6 +1258,38 @@ mod tests {
         // somebody's edit is still not overwritten without --force
         f[part].sig_now = Some("2:manual".into());
         assert_eq!(plan(&base(), &f, false).refusals.len(), 1);
+    }
+
+    // Value: protects=a part without the stamp that every face was compared is never `unchanged`
+    // and never only updated, and nothing of its timeline is kept unseen; the parameters document
+    // and the assembly need no stamp; fails_when=the plan trusts `fp` or `structure` of such a part,
+    // or a resumed rebuild keeps a prefix that holds the wrong face, whose marks are the right
+    // ones; why_new=the stamp; seam=none; no_claim=what the comparison does (cli_fusion_push.rs)
+    #[test]
+    fn a_part_that_was_never_compared_is_held_against_a_new_build() {
+        let w0 = base();
+        let mut f = saved(&w0);
+        f[1].compared = None;
+        let p = plan(&w0, &f, false);
+        assert_eq!(
+            actions(&p),
+            ["unchanged", "rebuild", "unchanged", "unchanged"]
+        );
+        assert_eq!(p.steps[1].why, NOT_COMPARED);
+        assert_eq!(f[1].skip_edit(&w0[1]), None, "edited in place first");
+        assert!(!f[1].may_resume(&w0[1]));
+        assert!(f[2].may_resume(&w0[2]));
+        // only a value changed: the update's checks would not see the face
+        let mut w = w0.clone();
+        w[1].fp = "fa2".into();
+        w[2].fp = "fb2".into();
+        assert_eq!(actions(&plan(&w, &f, false))[1..3], ["rebuild", "update"]);
+        // stamped at another fingerprint: a datum that does not know the stamp changed the part
+        f[1].compared = Some("older".into());
+        assert_eq!(actions(&plan(&w0, &f, false))[1], "rebuild");
+        // somebody's edit is still not overwritten without --force
+        f[1].sig_now = Some("2:manual".into());
+        assert_eq!(plan(&w0, &f, false).refusals.len(), 1);
     }
 
     #[test]
