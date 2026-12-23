@@ -211,6 +211,7 @@ pub(super) fn settle(
         };
         // (One that places nothing says nothing.)
         assemblies.push(if order.is_ordered() && !order.order.is_empty() {
+            let order = order.without_environment(&emitted.design, &emitted.graph);
             let mounted = mounted_as(design, &shapes, &emitted, &order);
             let mounted = mounted.as_ref();
             steps::steps(&Settled {

@@ -552,6 +552,22 @@ impl InsertionOrder {
     pub fn is_indeterminate(&self) -> bool {
         self.outcome == OrderOutcome::Indeterminate
     }
+
+    /// The order of what is mounted ([`Design::is_environment`]). The located searches leave out
+    /// what is not; the one along `+Z` brings it in like a part.
+    pub fn without_environment(mut self, design: &Design, graph: &AssemblyGraph) -> Self {
+        let mounted = |m: usize| {
+            let part = graph.parts.get(m);
+            m == 0 || part.is_some_and(|p| !design.is_environment(p.shape))
+        };
+        self.hardware.retain(|h| h.members.into_iter().any(mounted));
+        for h in &mut self.hardware {
+            let before = self.order.iter().take(h.after);
+            h.after = before.filter(|&&m| mounted(m)).count();
+        }
+        self.order.retain(|&m| mounted(m));
+        self
+    }
 }
 
 /// SEARCH for a collision-free insertion ORDER over the SOLVED assembly.

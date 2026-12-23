@@ -932,6 +932,96 @@ fn main() {
     assert_eq!(standing, ["table", "rail", "ISO 4762 M3x10"]);
 }
 
+/// Without located connectors the search stacks a reference like a part, and `datum assembly` says
+/// so. It is mounted no more than anywhere else: it is there with the bolts into it, or in the end.
+#[test]
+fn a_reference_in_a_stack_is_not_mounted() {
+    let design = |main: &str| {
+        source(&format!(
+            "\
+struct Hole {{ d: Length }}
+fn ring(h: Length, hole: Length) -> Solid {{
+    let body = bore_hole(cylinder(60mm, h, datum_z()), hole, datum_z());
+    provide(body.a, Hole {{ d: 8mm }});
+    provide(body.b, Hole {{ d: 8mm }});
+    return body;
+}}
+fn main() {{
+    process fdm;
+    let plate = box(20mm, 20mm, 5mm);
+    let post = move(box(5mm, 5mm, 9mm), 5mm, 5mm, 5mm);
+    let stone = reference(move(box(8mm, 8mm, 8mm), 40mm, 0mm, 0mm));
+    let mast = move(box(5mm, 5mm, 9mm), 50mm, 0mm, 0mm);
+    let foot = ring(10mm, 8mm);
+    let field = reference(ring(6mm, 8mm));
+    let wall = reference(ring(6mm, 40mm));
+    {main}
+}}
+"
+        ))
+    };
+    let bolted = "\
+    bolt(foot.a, field.a, cap_screw(M8, 40));
+    bolt(foot.b, field.b, cap_screw(M8, 40));";
+    let walled = "\
+    bolt(field.a, wall.a, cap_screw(M8, 25));
+    bolt(field.b, wall.b, cap_screw(M8, 25));";
+    let on_field = format!("{bolted}\n    emit assembly(foot, field, mast);");
+    let on_both = format!("{bolted}\n{walled}\n    emit assembly(foot, field, wall);");
+    let bolts = &["ISO 4762 M8x40", "ISO 4762 M8x40-2"][..];
+    let one = |name: &'static [&str; 1]| &name[..];
+    // What the steps bring, and whether the second one bolts something to the reference.
+    let cases = [
+        (
+            "emit union(plate, stone, post);",
+            vec![one(&["plate"]), one(&["post"])],
+            vec![("stone", false)],
+        ),
+        (
+            &on_field,
+            vec![one(&["foot"]), bolts, one(&["mast"])],
+            vec![("field", true)],
+        ),
+        // (Nobody puts in the bolts between the two.)
+        (
+            &on_both,
+            vec![one(&["foot"]), bolts],
+            vec![("field", true), ("wall", false)],
+        ),
+        // The first one is the base, whatever it is.
+        (
+            "emit union(stone, post);",
+            vec![one(&["stone"]), one(&["post"])],
+            vec![],
+        ),
+    ];
+    for (main, brings, references) in cases {
+        let (folder, design) = design(main);
+        let shown = shown(&design).unwrap();
+        assert_eq!(flaws(&shown), Vec::<String>::new(), "{main}");
+        let m = shown.mounted().next().unwrap();
+        let of = |s: &Step| s.brings.iter().map(|n| shown.name(*n)).collect::<Vec<_>>();
+        assert_eq!(m.steps.iter().map(of).collect::<Vec<_>>(), brings, "{main}");
+        for (name, bolted) in references {
+            let mut wanted = vec![[None; 2]; m.steps.len()];
+            match bolted {
+                true => wanted[1..].fill([Some(Pose::STILL); 2]),
+                false => wanted[m.steps.len() - 1][1] = Some(Pose::STILL),
+            }
+            assert_eq!(seen(&shown, m, name), wanted, "{main}: {name}");
+        }
+        let sheet = folder.path().join("sheet.svg");
+        let mut draw = datum("draw");
+        draw.arg(&design).args(["--exploded", "-o"]).arg(&sheet);
+        let drawn = draw.output().unwrap();
+        assert!(drawn.status.success(), "{main}: {}", said(&drawn.stderr));
+        let sheet = std::fs::read_to_string(sheet).unwrap();
+        assert!(sheet.contains("mounting order proven"), "{main}");
+    }
+    let (_folder, alone) = design("emit union(plate, stone);");
+    assert!(shown(&alone).is_none());
+}
+
 #[test]
 fn only_what_was_looked_at_is_called_checked() {
     let said = |design: &Path| {
