@@ -36,6 +36,11 @@
 //!
 //! Calls whose result is emitted as it is are named first, then the others. So the key of a
 //! number stays when somebody makes something from the result of one more call.
+//!
+//! A key with a number in it COUNTS the calls, and one without anything says that there is only one.
+//! Such a key may mean another call after an edit: with one more `emit bracket(…);` at the top the
+//! old `bracket@2.w` is `bracket@3.w`, and the old `bracket@1.w` is `bracket@2.w`. Whoever keeps a
+//! value over an edit has to ask [`Calls::moved`] which keys may have gone to another number.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,8 +61,9 @@ use crate::units::Quantity;
 /// One number of a design that can be tried out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TuneRow {
-    /// Names the row in the whole design, and the same number again after an edit elsewhere in
-    /// the source: `c.tb`, `lib::maschine_t.hub`. What `--set KEY=VALUE` takes.
+    /// Names the row in the whole design: `c.tb`, `lib::maschine_t.hub`. What `--set KEY=VALUE`
+    /// takes. After an edit it names the same number again, unless it counts calls and those are
+    /// others now: [`Calls::moved`].
     pub key: String,
     /// The heading it stands under: the context or the call it belongs to.
     pub group: String,
@@ -73,6 +79,7 @@ pub struct TuneRow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TuneModel {
     pub rows: Vec<TuneRow>,
+    pub calls: Calls,
 }
 
 impl TuneModel {
@@ -101,8 +108,9 @@ fn unknown(key: &str) -> String {
 /// The rows of a loaded design. Empty when it has none; never an error, because a design without
 /// parameters is as good as any other.
 pub fn discover(loaded: &LoadedModule) -> TuneModel {
-    let rows = find(loaded).into_iter().map(|found| found.row).collect();
-    TuneModel { rows }
+    let (found, calls) = find(loaded);
+    let rows = found.into_iter().map(|found| found.row).collect();
+    TuneModel { rows, calls }
 }
 
 /// Put `values` in the place of the expressions that set them now. `Err`: a key the design has
@@ -139,8 +147,7 @@ pub fn resolve(
     let mut known: BTreeMap<String, Quantity> = (model.rows.iter())
         .filter_map(|row| Some((row.key.clone(), given(row)?)))
         .collect();
-    let formulas: Vec<Found> = find(loaded)
-        .into_iter()
+    let formulas: Vec<Found> = (find(loaded).0.into_iter())
         .filter(|f| model.row(&f.row.key).is_some() && !known.contains_key(&f.row.key))
         .collect();
     let calls: CallNumbers = (formulas.iter())
@@ -224,6 +231,136 @@ fn replace(program: &mut Program, source: &str, literals: &BTreeMap<Span, Expr>)
             },
         );
     }
+}
+
+// ---- the same number after an edit ------------------------------------------------------
+
+/// Which number a key means that does not name its call, and how the calls are told apart when the
+/// source is another one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Calls {
+    /// By function, as the keys spell it: its calls in the order they are counted.
+    of: BTreeMap<String, Vec<Written>>,
+    /// By key. One that has the name of a `let` in it is not here.
+    keys: BTreeMap<String, Meant>,
+}
+
+/// What a key means.
+#[derive(Clone, Debug, PartialEq)]
+struct Meant {
+    /// The function or the context it belongs to.
+    of: String,
+    /// That function has no other call, or that context is set nowhere else: then there is only
+    /// this number, wherever it is written.
+    only: bool,
+    which: Which,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Which {
+    /// What this one of the calls passes, from 0.
+    Call(usize),
+    /// What all share that do not set it themselves, by where that is written.
+    Shared(String),
+}
+
+/// A call as the source has it, each text as [`line`] gives it.
+#[derive(Clone, Debug, PartialEq)]
+struct Written {
+    call: String,
+    /// The same with `_` for its numbers.
+    form: String,
+    /// Its numbers: the key of each and what is written there.
+    numbers: Vec<(String, String)>,
+    /// Where it stands: the statement, with `_` for the calls of this function.
+    place: String,
+}
+
+impl Calls {
+    /// The keys that do not certainly mean the same number in the source of `now` as here. One whose
+    /// number is not there any more, under no key, is not among them.
+    ///
+    /// The only call of a function is certain. One of several is when it is found again under the
+    /// same number: by its text, if no other call has that and none has taken its place, or in its
+    /// old place, if all the others are found too. `asked`: the number at this key is now what
+    /// somebody was asked to write there, so its call is not another one for that.
+    pub fn moved(&self, now: &Calls, asked: impl Fn(&str) -> bool) -> BTreeSet<String> {
+        let calls = |all: &Calls, of: &str| all.of.get(of).cloned().unwrap_or_default();
+        let named = |key: &str, other: &str| key.rsplit('.').next() == other.rsplit('.').next();
+        let same = |key: &String| {
+            let Some(was) = self.keys.get(key) else {
+                return false;
+            };
+            let (before, after) = (calls(self, &was.of), calls(now, &was.of));
+            let Some(is) = now.keys.get(key) else {
+                // Its number may be there still, under a key that says more or less about it.
+                return match &was.which {
+                    Which::Call(_) => {
+                        let mut numbers = after.iter().flat_map(|c| &c.numbers);
+                        numbers.all(|(other, _)| !named(key, other))
+                    }
+                    Which::Shared(_) => {
+                        let one = |is: &Meant| is.of == was.of && is.which == was.which;
+                        now.keys.iter().all(|(k, is)| !one(is) || !named(key, k))
+                    }
+                };
+            };
+            let stays = || match &was.which {
+                Which::Call(k) => same_call(&before, &after, *k, &asked),
+                Which::Shared(_) => true,
+            };
+            let only = was.only && is.only;
+            was.of == is.of && (only || was.which == is.which && stays())
+        };
+        let all = self.keys.keys().chain(now.keys.keys());
+        all.filter(|key| !same(key)).cloned().collect()
+    }
+}
+
+/// In one line, with no more spaces than it needs: somebody who lays out the source changes no
+/// call.
+fn line(text: &str) -> String {
+    let in_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    for part in text.split_whitespace() {
+        if out.ends_with(in_word) && part.starts_with(in_word) {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// Whether call `k` of both lists is certainly the same one.
+fn same_call(before: &[Written], now: &[Written], k: usize, asked: &dyn Fn(&str) -> bool) -> bool {
+    let found = |was: &Written, is: &Written| {
+        let alone = |calls: &[Written]| calls.iter().filter(|c| c.call == is.call).count() == 1;
+        // Whether fewer of the second list stand at this place than of the first.
+        let left = |place: &str, first: &[Written], second: &[Written]| {
+            let [a, b] = [first, second].map(|calls| {
+                let there = calls.iter().filter(|c| c.place == place);
+                there.count()
+            });
+            a > b
+        };
+        // It has gone from there, and nothing was here.
+        let went = || left(&was.place, before, now) && left(&is.place, now, before);
+        let same = was.call == is.call && alone(before) && alone(now);
+        same && (was.place == is.place || went())
+    };
+    let stayed = |was: &Written, is: &Written| {
+        let mut numbers = was.numbers.iter().zip(&is.numbers);
+        was.place == is.place
+            && was.form == is.form
+            && was.numbers.len() == is.numbers.len()
+            && numbers.all(|(a, b)| a == b || a.0 == b.0 && asked(&b.0))
+    };
+    let (Some(was), Some(is)) = (before.get(k), now.get(k)) else {
+        return false;
+    };
+    let mut others = (before.iter().zip(now).enumerate()).filter(|(j, _)| *j != k);
+    let in_place = |(_, (was, is))| found(was, is) || stayed(was, is);
+    found(was, is) || was.place == is.place && before.len() == now.len() && others.all(in_place)
 }
 
 // ---- finding ----------------------------------------------------------------------------
@@ -336,11 +473,9 @@ struct Draft<'p> {
 enum Origin {
     /// By this call of `fn main`, counted as somebody reads what is emitted.
     /// `computed`: the emitted value is made from its result and is not the result itself.
-    Call {
-        number: usize,
-        computed: bool,
-    },
-    Context,
+    Call { number: usize, computed: bool },
+    /// By a context: whether it has only this one value in the design, and whether a call sets it.
+    Context { only: bool, set: bool },
 }
 
 impl Origin {
@@ -373,6 +508,16 @@ impl Heading {
     }
 }
 
+/// What a call is called.
+struct Named<'p> {
+    call: Call<'p>,
+    name: String,
+    /// Which one of its function it is, from 1.
+    number: usize,
+    /// The name has that of its `let` in it.
+    bound: bool,
+}
+
 /// Where the numbers of one call or one struct go.
 #[derive(Clone, Copy)]
 struct Place<'p, 'n> {
@@ -401,7 +546,7 @@ struct Finder<'p> {
     seen: BTreeSet<Span>,
 }
 
-fn find(loaded: &LoadedModule) -> Vec<Found> {
+fn find(loaded: &LoadedModule) -> (Vec<Found>, Calls) {
     let functions: BTreeMap<&str, &FnDecl> = (loaded.program.iter())
         .filter_map(|item| match item {
             Item::Fn(f) => Some((f.name.node.as_str(), f)),
@@ -409,14 +554,17 @@ fn find(loaded: &LoadedModule) -> Vec<Found> {
         })
         .collect();
     let Some(main) = functions.get("main").copied() else {
-        return Vec::new();
+        return Default::default();
     };
     let mut finder = Finder {
         loaded,
         functions,
         modules: module_names(loaded),
         drafts: Vec::new(),
-        from: Origin::Context,
+        from: Origin::Call {
+            number: 0,
+            computed: false,
+        },
         taken: BTreeSet::new(),
         seen: BTreeSet::new(),
     };
@@ -431,7 +579,6 @@ fn find(loaded: &LoadedModule) -> Vec<Found> {
         };
         finder.numbers(*call);
     }
-    finder.from = Origin::Context;
     let entered = finder.contexts(main);
     let mut more = Vec::new();
     for (number, call) in read.iter().enumerate() {
@@ -728,6 +875,10 @@ impl<'p> Finder<'p> {
                     2.. if e.set => Owner::SetBy(e.by.span, &context.name.node),
                     _ => declared,
                 };
+                self.from = Origin::Context {
+                    only: sources.len() == 1,
+                    set: e.set,
+                };
                 self.context(e, passed, declared);
             }
         }
@@ -846,7 +997,12 @@ impl<'p> Finder<'p> {
 
     /// The headings, and the drafts as rows below them. `direct`: the calls whose result is
     /// emitted as it is; `more`: the others `fn main` makes for what it emits.
-    fn named(self, direct: &[Call<'p>], more: &[Call<'p>], entered: &[Entered<'p>]) -> Vec<Found> {
+    fn named(
+        self,
+        direct: &[Call<'p>],
+        more: &[Call<'p>],
+        entered: &[Entered<'p>],
+    ) -> (Vec<Found>, Calls) {
         let setting = |e: &&Entered<'p>| {
             let owner = Owner::SetBy(e.by.span, &e.context.name.node);
             self.drafts.iter().any(|d| d.owner == owner)
@@ -858,7 +1014,7 @@ impl<'p> Finder<'p> {
             }
         }
         let calls = self.call_names(&first, more);
-        let of_call = |span: &Span| calls.get(span).cloned().unwrap_or_default();
+        let of_call = |span: &Span| calls.get(span).map(|c| c.name.clone()).unwrap_or_default();
         let plain = |owner: &Owner<'p>| match owner {
             Owner::Function(symbol) => self.spelled(symbol),
             Owner::Call(span) => of_call(span),
@@ -886,6 +1042,7 @@ impl<'p> Finder<'p> {
             .map(|d| (d.owner, heading(d.owner)))
             .collect();
         let mut keys: BTreeSet<String> = BTreeSet::new();
+        let (mut meant, mut passed) = (BTreeMap::new(), BTreeMap::new());
         let mut rows: Vec<(Origin, Found)> = Vec::new();
         for computed in [false, true] {
             let plain = |d: &Draft<'p>| Heading::new(&headings[&d.owner], d.below.as_deref());
@@ -912,6 +1069,11 @@ impl<'p> Finder<'p> {
                 let mut free = std::iter::once(at.key()).chain(more);
                 let key = free.find(|key| !keys.contains(key)).unwrap_or_default();
                 keys.insert(key.clone());
+                if let Owner::Call(by) | Owner::SetBy(by, _) = d.owner {
+                    let passed: &mut Vec<_> = passed.entry(by).or_default();
+                    passed.push((key.clone(), d.at));
+                }
+                meant.extend(self.meant(d, &calls).map(|meant| (key.clone(), meant)));
                 let name = at.below.unwrap_or_else(|| d.arg.name.clone());
                 let row = TuneRow {
                     key,
@@ -932,7 +1094,7 @@ impl<'p> Finder<'p> {
         }
         rows.sort_by_key(|(from, _)| match from {
             Origin::Call { number, .. } => *number,
-            Origin::Context => usize::MAX,
+            Origin::Context { .. } => usize::MAX,
         });
         // Heading by heading, each where its first row is.
         let mut places: BTreeMap<String, usize> = BTreeMap::new();
@@ -942,12 +1104,96 @@ impl<'p> Finder<'p> {
         }
         let mut found: Vec<Found> = rows.into_iter().map(|(_, found)| found).collect();
         found.sort_by_key(|f| places[&f.row.group]);
-        found
+        let of = self.written(calls.into_values().collect(), &passed);
+        (found, Calls { of, keys: meant })
+    }
+
+    /// What the key of `d` means; `None` when it has the name of a `let` in it.
+    fn meant(&self, d: &Draft<'p>, calls: &BTreeMap<Span, Named<'p>>) -> Option<Meant> {
+        let only = |symbol: &str| {
+            let same = calls
+                .values()
+                .filter(|c| c.call.function.name.node == symbol);
+            same.count() == 1
+        };
+        let place = || format!("{}.{}", d.call.function.name.node, d.param);
+        Some(match (d.owner, d.from) {
+            (Owner::Call(by) | Owner::SetBy(by, _), _) => {
+                let by = calls.get(&by).filter(|by| !by.bound)?;
+                let symbol = &by.call.function.name.node;
+                Meant {
+                    of: self.spelled(symbol),
+                    only: only(symbol),
+                    which: Which::Call(by.number - 1),
+                }
+            }
+            (Owner::Context(module, name), Origin::Context { only, set }) => Meant {
+                of: format!("context {module}::{name}"),
+                only,
+                which: Which::Shared(match (d.default, set) {
+                    (true, _) => place(),
+                    (false, true) => "set by a call".to_string(),
+                    (false, false) => "where it is declared".to_string(),
+                }),
+            },
+            (Owner::Context(_, symbol) | Owner::Function(symbol), _) => Meant {
+                of: self.spelled(symbol),
+                only: only(symbol),
+                which: Which::Shared(place()),
+            },
+        })
+    }
+
+    /// The calls of every function as the source has them. `passed`: the numbers of each, their
+    /// keys and where they are written.
+    fn written(
+        &self,
+        mut calls: Vec<Named<'p>>,
+        passed: &BTreeMap<Span, Vec<(String, Span)>>,
+    ) -> BTreeMap<String, Vec<Written>> {
+        calls.sort_by_key(|c| c.number);
+        let text = |at: Span| self.loaded.source.get(at.start..at.end).unwrap_or_default();
+        // `_` in the place of every one of `holes`; one inside another goes with that.
+        let cut = |all: Span, mut holes: Vec<Span>| {
+            holes.sort_by_key(|at| at.start);
+            let (mut out, mut from) = (String::new(), all.start);
+            for at in holes {
+                if at.start >= from && at.end <= all.end {
+                    out.push_str(text(Span::new(from, at.start)));
+                    out.push('_');
+                    from = at.end;
+                }
+            }
+            out.push_str(text(Span::new(from, all.end)));
+            line(&out)
+        };
+        let mut out: BTreeMap<String, Vec<Written>> = BTreeMap::new();
+        for c in &calls {
+            let (symbol, span) = (&c.call.function.name.node, c.call.span);
+            let numbers = passed.get(&span).map_or(&[][..], Vec::as_slice);
+            let statement = c.call.scope.stmts.get(c.call.scope.at);
+            let of_it = calls
+                .iter()
+                .filter(|c| c.call.function.name.node == *symbol);
+            let written = numbers
+                .iter()
+                .map(|(key, at)| (key.clone(), line(text(*at))));
+            out.entry(self.spelled(symbol)).or_default().push(Written {
+                call: line(text(span)),
+                form: cut(span, numbers.iter().map(|(_, at)| *at).collect()),
+                numbers: written.collect(),
+                place: cut(
+                    statement.map_or(span, Stmt::span),
+                    of_it.map(|c| c.call.span).collect(),
+                ),
+            });
+        }
+        out
     }
 
     /// What each call is called: the function, and with several calls of it which one. The
     /// names of `first` do not depend on `more`.
-    fn call_names(&self, first: &[Call<'p>], more: &[Call<'p>]) -> BTreeMap<Span, String> {
+    fn call_names(&self, first: &[Call<'p>], more: &[Call<'p>]) -> BTreeMap<Span, Named<'p>> {
         let mut names = BTreeMap::new();
         let mut all: Vec<Call<'p>> = Vec::new();
         for calls in [first, more] {
@@ -963,12 +1209,19 @@ impl<'p> Finder<'p> {
                 let of_it = same.iter().filter(|c| c.scope.bound_to() == bound);
                 let own = of_it.count() == 1;
                 let number = same.iter().take_while(|c| c.span != call.span).count() + 1;
+                let bound = bound.filter(|_| own && same.len() > 1);
                 let name = match bound {
                     _ if same.len() == 1 => self.spelled(symbol),
-                    Some(bound) if own => format!("{}@{bound}", self.spelled(symbol)),
-                    _ => format!("{}@{number}", self.spelled(symbol)),
+                    Some(bound) => format!("{}@{bound}", self.spelled(symbol)),
+                    None => format!("{}@{number}", self.spelled(symbol)),
                 };
-                names.insert(call.span, name);
+                let named = Named {
+                    call: *call,
+                    name,
+                    number,
+                    bound: bound.is_some(),
+                };
+                names.insert(call.span, named);
             }
         }
         names
@@ -1410,6 +1663,122 @@ fn main() {
                 "part.h = 4mm",
             ]
         );
+    }
+
+    /// The calls of a design whose `fn main` has this body.
+    fn calls_of(body: &str) -> Calls {
+        let tree = TempTree::new();
+        let source = format!(
+            "fn plate(w: Length = 20mm, h: Length = 3mm) -> Solid {{ return box(w, 9mm, h); }}\n\
+             fn other() -> Solid {{ return box(1mm, 1mm, 1mm); }}\n\
+             fn main() {{ process fdm; {body}\n}}\n"
+        );
+        discover(&load(&tree.write("part.datum", &source))).calls
+    }
+
+    // Value: protects=a value somebody holds never goes to another number: a key that counts the
+    // calls is given up as soon as an edit leaves a doubt which call it is, and is kept when the
+    // calls are the same or say themselves which is which; fails_when=only the number of calls is
+    // compared, or only the key.
+    #[test]
+    fn a_key_that_counts_calls_is_kept_only_for_the_same_call() {
+        let two = "emit plate(30mm); emit plate(40mm);";
+        let moved = "emit plate(30mm); emit move(plate(30mm), 90mm, 0mm, 0mm);";
+        let in_one = "emit union(plate(30mm), move(plate(40mm), 90mm, 0mm, 0mm));";
+        // Before, after, and which of the keys of both do not mean what they meant.
+        for (before, after, lost) in [
+            (two, two, &[][..]),
+            // The numbers themselves, and what has nothing to do with these calls.
+            (two, "emit plate(30mm); emit plate(45mm);", &[]),
+            (two, "emit other(); emit plate(30mm);\n emit plate( 40mm ); // two", &[]),
+            (two, "emit plate(30mm); emit plate(40mm, h: 5mm);", &["plate@2.h"]),
+            // One more or less.
+            (two, "emit plate(20mm); emit plate(30mm); emit plate(40mm);", &["plate@1.w", "plate@2.w", "plate@3.w"]),
+            (two, "emit plate(30mm); emit plate(40mm); emit plate(50mm);", &["plate@3.w"]),
+            (two, "emit plate(30mm); emit plate(40mm); emit plate(40mm);", &["plate@2.w", "plate@3.w"]),
+            (two, "emit plate(40mm);", &["plate.w", "plate@1.w", "plate@2.w"]),
+            // Nothing else has its value now.
+            ("emit plate(30mm);", "emit other();", &[]),
+            ("emit plate(30mm, h: 5mm);", "emit plate(30mm);", &[]),
+            // It may be, under another key.
+            (
+                two,
+                "emit plate(30mm); emit plate(h: 5mm);",
+                &["plate.w", "plate@2.h", "plate@2.w"],
+            ),
+            (
+                two,
+                "let a = plate(30mm); let b = plate(40mm); emit a; emit b;",
+                &["plate@1.w", "plate@2.w"],
+            ),
+            // As many as before, but they can be others.
+            (two, "emit plate(20mm); emit plate(30mm);", &["plate@1.w", "plate@2.w"]),
+            (two, "emit plate(40mm); emit plate(30mm);", &["plate@1.w", "plate@2.w"]),
+            // Equal ones are told apart by where they stand.
+            (moved, moved, &[]),
+            // Its text is found, but its place has another one now.
+            (
+                "emit plate(31mm); emit move(plate(30mm), 90mm, 0mm, 0mm);",
+                "emit move(plate(31mm), 90mm, 0mm, 0mm); emit plate(30mm);",
+                &["plate.w", "plate@2.w"],
+            ),
+            (two, "emit plate(30mm); emit move(plate(40mm), 1mm, 0mm, 0mm);", &["plate.w", "plate@1.w"]),
+            (moved, "emit move(plate(30mm), 90mm, 0mm, 0mm); emit move(plate(30mm), 95mm, 0mm, 0mm);", &["plate.w", "plate@1.w", "plate@2.w"]),
+            (in_one, "emit union(plate(30mm), move(plate(45mm), 90mm, 0mm, 0mm));", &[]),
+            (in_one, "emit union(plate(20mm), move(plate(30mm), 90mm, 0mm, 0mm));", &["plate@1.w", "plate@2.w"]),
+            // The only call, however it is written; and then the plain name is the default's.
+            ("emit plate(30mm);", "emit move(plate(35mm), 1mm, 0mm, 0mm);", &[]),
+            ("emit plate(30mm);", "emit plate();", &[]),
+            ("emit plate(30mm);", "emit plate(); emit plate(30mm);", &["plate.w", "plate@2.w"]),
+            ("emit plate(); emit plate(30mm);", "emit plate(30mm);", &["plate.w", "plate@2.w"]),
+            // Named by what they are bound to: no matter how many there are.
+            (
+                "let a = plate(30mm); let b = plate(40mm); emit a; emit b;",
+                "let c = plate(20mm); let b = plate(41mm); let a = plate(31mm); emit c; emit b; emit a;",
+                &[],
+            ),
+        ] {
+            let found = calls_of(before).moved(&calls_of(after), |_| false);
+            assert!(found.iter().eq(lost), "{before} -> {after}: {found:?}");
+        }
+        // Both numbers are others now, and the calls the same if that is what was asked for.
+        let (before, after) = (
+            calls_of(two),
+            calls_of("emit plate(31mm); emit plate(45mm);"),
+        );
+        assert_eq!(before.moved(&after, |_| false).len(), 2);
+        assert!(before.moved(&after, |_| true).is_empty());
+        let only_first = |key: &str| key == "plate@1.w";
+        assert!(before.moved(&after, only_first).iter().eq(["plate@1.w"]));
+    }
+
+    // Value: protects=the plain name of a context for the number it means: when one more call sets
+    // the context, or a context of that name comes first, it is another one; fails_when=only calls
+    // are looked at.
+    #[test]
+    fn a_context_that_is_set_in_more_places_has_other_numbers() {
+        let calls = |context: &str, body: &str| {
+            let head = format!("import \"a/util\";\n{context}fn main() {{ process fdm;");
+            discover(&plates(&format!("{head} {body} }}\n")).1).calls
+        };
+        let one = calls("", "emit util::plate(5mm, c: util::cfg(t: 4mm));");
+        let same = calls(
+            "",
+            "emit move(util::plate(6mm, c: util::cfg(t: 5mm)), 1mm, 0mm, 0mm);",
+        );
+        assert_eq!(one.moved(&same, |_| false), BTreeSet::new());
+        let two = "emit util::plate(5mm, c: util::cfg(t: 4mm)); emit util::plate(7mm);";
+        let moved = one.moved(&calls("", two), |_| false);
+        assert!(moved.contains("c.t"), "4mm was meant, not 3mm: {moved:?}");
+        assert!(!moved.contains("c.w"), "that is the 16mm still");
+        let own =
+            "struct Own { t: Length }\nfn own(t: Length = 1mm) -> Own { return Own { t: t }; }\n\
+                   context c: Own = own();\nfn mine() -> Solid { return box(c.t, c.t, c.t); }\n";
+        let both = calls(
+            own,
+            "emit util::plate(5mm, c: util::cfg(t: 4mm)); emit mine();",
+        );
+        assert!(one.moved(&both, |_| false).contains("c.t"));
     }
 
     // Value: protects=the walk looks into each statement once; fails_when=a value that is used

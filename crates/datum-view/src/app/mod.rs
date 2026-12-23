@@ -86,6 +86,9 @@ const CLICK: f64 = 0.8;
 /// How the note begins that says why a message stays here.
 const TOO_LARGE: &str = "The message is too large";
 
+/// How the note begins that says that a frame made no sense.
+const UNREADABLE: &str = "The server sent something this page could not read";
+
 /// How the note begins that says why a click picked nothing.
 const NOT_YET: &str = "Not yet:";
 
@@ -277,6 +280,7 @@ enum Action {
     SetParams {
         pins: BTreeMap<String, String>,
         live: bool,
+        edited: BTreeMap<String, u64>,
     },
     /// "Send to agent" in the panel.
     SendParams(Vec<ParamChange>),
@@ -436,11 +440,12 @@ impl ViewerApp {
                     shape,
                 } => self.early_body(generation, body, *shape),
                 LinkEvent::Lost => self.measure.forget_asked(),
-                LinkEvent::Garbage(why) => self.toasts.add(
-                    self.now,
-                    Tone::Bad,
-                    format!("The server sent something this page could not read: {why}"),
-                ),
+                LinkEvent::Garbage(why) => {
+                    // One of them is enough to see.
+                    self.toasts.forget(UNREADABLE);
+                    let text = format!("{UNREADABLE}: {why}");
+                    self.toasts.add(self.now, Tone::Bad, text);
+                }
             }
         }
         let shown = self.scene.as_ref().filter(|_| !self.outlived);
@@ -720,7 +725,6 @@ impl ViewerApp {
     }
 
     fn drop_scene(&mut self) {
-        self.link.forget_scene();
         if self.scene.is_some() {
             self.date_back();
             self.outlived = false;
@@ -1844,8 +1848,9 @@ impl ViewerApp {
             Action::Reload => {
                 self.link.send(&ClientMsg::Reload);
             }
-            Action::SetParams { pins, live } => {
-                self.link.send(&ClientMsg::SetParams { pins, live });
+            Action::SetParams { pins, live, edited } => {
+                let edited = Some(edited);
+                self.link.send(&ClientMsg::SetParams { pins, live, edited });
             }
             Action::SendParams(values) => {
                 let note = self.sent_note();

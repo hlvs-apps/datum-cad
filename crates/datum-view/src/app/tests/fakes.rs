@@ -31,6 +31,8 @@ pub struct FakeServer {
     pub mute: bool,
     /// Nobody answers the door.
     pub down: bool,
+    /// So many of the next chunks lose their end on the way.
+    pub cut: usize,
     pub heard: Vec<ClientMsg>,
     pub dials: u32,
     wire: Option<VecDeque<WireEvent>>,
@@ -53,6 +55,13 @@ pub fn done(generation: u64) -> BuildStatus {
     }
 }
 
+/// The word that it comes, its table and its bodies.
+pub fn scene_frames(scene: &Scene) -> Vec<Vec<u8>> {
+    let file = encode_scene(scene).unwrap();
+    let frames = frames(&file).unwrap();
+    frames.into_iter().map(<[u8]>::to_vec).collect()
+}
+
 impl FakeServer {
     pub fn idle() -> Self {
         FakeServer {
@@ -73,6 +82,7 @@ impl FakeServer {
             changes: 0,
             mute: false,
             down: false,
+            cut: 0,
             heard: vec![],
             dials: 0,
             wire: None,
@@ -157,10 +167,17 @@ impl FakeServer {
 
     /// All of it, as to a page that holds nothing.
     fn send_scene(&mut self, scene: &Scene) {
-        let file = encode_scene(scene).unwrap();
-        for frame in frames(&file).unwrap() {
-            self.push(WireEvent::Binary(frame.to_vec()));
+        for frame in scene_frames(scene) {
+            self.frame(frame);
         }
+    }
+
+    pub fn frame(&mut self, mut frame: Vec<u8>) {
+        if self.cut > 0 && matches!(Frame::read(&frame), Ok(Frame::Chunk(..))) {
+            self.cut -= 1;
+            frame.truncate(frame.len() / 2);
+        }
+        self.push(WireEvent::Binary(frame));
     }
 
     /// A finished body of the build that runs.
@@ -175,7 +192,7 @@ impl FakeServer {
             },
         };
         for frame in [Frame::Chunk(id, &bytes), Frame::Word(word)] {
-            self.push(WireEvent::Binary(frame.bytes().unwrap()));
+            self.frame(frame.bytes().unwrap());
         }
     }
 
@@ -254,6 +271,11 @@ impl FakeServer {
                 self.changes = 0;
                 self.everything();
             }
+            ClientMsg::Unusable { again: true, .. } => {
+                if let Some(s) = self.scene.clone() {
+                    self.send_scene(&s);
+                }
+            }
             ClientMsg::SetParams { .. } | ClientMsg::ResetParams => self.changes += 1,
             ClientMsg::Send(message) if !self.mute => {
                 let known = |r: &MessageRecord| r.message.client_id == message.client_id;
@@ -286,6 +308,15 @@ impl FakeServer {
         })
     }
 
+    /// Of what it sent these were of no use, and whether the page asked for it once more.
+    pub fn unusable(&self) -> Vec<(usize, bool)> {
+        let of = |m: &ClientMsg| match m {
+            ClientMsg::Unusable { chunks, again } => Some((chunks.len(), *again)),
+            _ => None,
+        };
+        self.heard.iter().filter_map(of).collect()
+    }
+
     pub fn sent(&self) -> Vec<&ViewerMessage> {
         let mut out = Vec::new();
         for m in &self.heard {
@@ -307,7 +338,7 @@ impl FakeServer {
 
     fn changes_of_pins(&self) -> impl Iterator<Item = (BTreeMap<String, String>, bool)> + '_ {
         self.heard.iter().filter_map(|m| match m {
-            ClientMsg::SetParams { pins, live } => Some((pins.clone(), *live)),
+            ClientMsg::SetParams { pins, live, .. } => Some((pins.clone(), *live)),
             _ => None,
         })
     }

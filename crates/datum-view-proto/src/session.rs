@@ -22,6 +22,11 @@ pub enum ClientMsg {
         #[serde(default)]
         holds: Vec<ChunkId>,
     },
+    /// Something of a scene that was sent is of no use. The viewer does not hold `chunks`, whatever
+    /// the server believes. `again`: send the scene and the bodies of the running build once more.
+    /// The viewer asks for that at most once in a build and for a chunk, or the two could go on for
+    /// ever.
+    Unusable { chunks: Vec<ChunkId>, again: bool },
     /// The Reload button: build the opened design again.
     Reload,
     /// The user pressed Send.
@@ -38,9 +43,16 @@ pub enum ClientMsg {
     },
     /// Parameter panel: these pins replace all earlier ones; the server rebuilds. `live`: the
     /// user is still dragging, so this waits for the build that runs instead of ending it.
+    ///
+    /// `edited`: what the user has set or taken back since the last change, each with the
+    /// [`ParamRow::since`] of the row it was done in. All the others the viewer only repeats from
+    /// its rows, which can be older than those the server has: there it counts whether the server
+    /// still holds them. Without it all are new.
     SetParams {
         pins: BTreeMap<String, String>,
         live: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edited: Option<BTreeMap<String, u64>>,
     },
     /// Parameter panel: drop every pin and rebuild.
     ResetParams,
@@ -683,6 +695,9 @@ pub struct ParamRow {
     pub range: Option<[f64; 2]>,
     /// Why the pin was refused.
     pub error: Option<String>,
+    /// The build since which `name` means this number. After an edit of the source the same name
+    /// can be that of another call; then nothing set in the row before is meant for this one.
+    pub since: u64,
 }
 
 impl Surface {

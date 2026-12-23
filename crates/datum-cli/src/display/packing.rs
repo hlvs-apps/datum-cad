@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use datum_view_proto::{ChunkId, Early, Packed, Placement, Shape};
 
@@ -27,7 +27,13 @@ struct Done {
 struct Telling {
     dir: PathBuf,
     to: Mutex<File>,
+    /// Two bodies finished at the same moment can be one chunk: the first writes its file, and the
+    /// other one waits for that.
+    files: Mutex<BTreeMap<ChunkId, Arc<Written>>>,
 }
+
+/// Set as soon as the file of a chunk is there, or why it is not.
+type Written = OnceLock<Result<(), String>>;
 
 impl Packing {
     /// `early`: the folder for finished bodies and the stdout to announce them on.
@@ -37,6 +43,7 @@ impl Packing {
             early: early.map(|(dir, to)| Telling {
                 dir,
                 to: Mutex::new(to),
+                files: Mutex::default(),
             }),
         }
     }
@@ -82,28 +89,89 @@ impl Packing {
 }
 
 impl Telling {
-    /// `bytes`: the chunk, if its file is not there yet. Whatever goes wrong here is only noted: the
-    /// scene has the body too, a little later.
+    /// `bytes`: the chunk, unless an earlier body was the same. Whatever goes wrong here is only
+    /// noted: the scene has the body too, a little later.
     fn tell(&self, body: &Early, bytes: Option<&[u8]>) {
-        let file = self.dir.join(chunk_file(body.chunk));
-        let written = bytes.map_or(Ok(()), |bytes| std::fs::write(file, bytes));
-        let told = written.and_then(|()| {
-            let mut line = serde_json::to_vec(body)?;
+        let file = {
+            let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+            files.entry(body.chunk).or_default().clone()
+        };
+        let write = || match bytes {
+            Some(bytes) => self.write(body.chunk, bytes).map_err(|e| e.to_string()),
+            None => Err("its file was never written".to_string()),
+        };
+        let told = file.get_or_init(write).clone().and_then(|()| {
+            let mut line = serde_json::to_vec(body).map_err(|e| e.to_string())?;
             line.push(b'\n');
             let mut to = self.to.lock().unwrap_or_else(PoisonError::into_inner);
-            to.write_all(&line)
+            to.write_all(&line).map_err(|e| e.to_string())
         });
         if let Err(e) = told {
             let part = &body.part;
             eprintln!("note: `{part}` is not shown before the build is done: {e}");
         }
     }
+
+    /// Under the name of the chunk there is nothing or all of it.
+    fn write(&self, chunk: ChunkId, bytes: &[u8]) -> io::Result<()> {
+        let half = self.dir.join(format!("{chunk}.part"));
+        std::fs::write(&half, bytes)?;
+        std::fs::rename(half, self.dir.join(chunk_file(chunk)))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::sync::Barrier;
+
     use datum_core::assembly::Transform;
-    use datum_view_proto::Placement;
+    use datum_view_proto::{ChunkId, Early, Placement};
+
+    use super::super::protocol::chunk_file;
+    use super::Packing;
+
+    // Value: protects=what the server is told is finished it can read, all of it, also when equal
+    // bodies are finished at the same moment; fails_when=two of them write one file, or a line goes
+    // out before the file is whole.
+    #[test]
+    fn a_body_that_is_told_of_has_all_of_its_file() {
+        const TWINS: usize = 6;
+        const ROUNDS: u8 = 40;
+        // Not written in one go.
+        let bytes = vec![7; 1 << 20];
+        let dir = tempfile::tempdir().unwrap();
+        let (told, tell) = std::io::pipe().unwrap();
+        let out = std::fs::File::from(std::os::fd::OwnedFd::from(tell));
+        let telling = Packing::new(Some((dir.path().to_path_buf(), out))).early;
+        let telling = &telling.unwrap();
+        let together = &Barrier::new(TWINS);
+        std::thread::scope(|scope| {
+            for twin in 0..TWINS {
+                let bytes = &bytes;
+                scope.spawn(move || {
+                    for round in 0..ROUNDS {
+                        let body = Early {
+                            part: format!("part {twin}"),
+                            chunk: ChunkId([round; 16]),
+                            placement: Placement::HERE,
+                        };
+                        together.wait();
+                        telling.tell(&body, Some(bytes));
+                    }
+                });
+            }
+            let lines = BufReader::new(told).lines();
+            let whole = lines.take(TWINS * usize::from(ROUNDS)).map(|line| {
+                let body: Early = serde_json::from_str(&line.unwrap()).unwrap();
+                std::fs::read(dir.path().join(chunk_file(body.chunk))).unwrap() == bytes
+            });
+            let broken = whole.filter(|whole| !whole).count();
+            assert_eq!(broken, 0);
+        });
+        let mut files = std::fs::read_dir(dir.path()).unwrap().flatten();
+        assert!(files.all(|f| f.path().extension().is_some_and(|e| e == "chunk")));
+    }
 
     // Value: protects=a body the browser moves is, to the bit, where the kernel's facts put it;
     // fails_when=one side sums a transform in another order than the other.

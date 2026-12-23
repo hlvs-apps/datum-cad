@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf};
+use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf, MAX_PARAMETERS};
 use egui::{RichText, Ui};
 
 use super::icons::{self, Icon};
@@ -44,6 +44,8 @@ struct Edit {
     pin: Option<String>,
     /// The number of the change it went out with.
     sent: Option<u64>,
+    /// [`ParamRow::since`] of the row it was done in.
+    since: u64,
 }
 
 /// Values whose picture is still to come.
@@ -94,9 +96,10 @@ impl ParamsPanel {
         };
         self.heard = p.heard;
         let to_come = |e: &Edit| e.sent.is_none_or(|n| n > p.heard);
-        // A parameter the source no longer has cannot be held.
-        let exists = |name: &String| p.rows.iter().any(|r| r.name == *name);
-        self.edits.retain(|name, e| to_come(e) && exists(name));
+        // A parameter the source no longer has cannot be held, nor one that has the name of it now.
+        let row =
+            |name: &str, e: &Edit| p.rows.iter().any(|r| r.name == name && r.since == e.since);
+        self.edits.retain(|name, e| to_come(e) && row(name, e));
         if self.edits.values().all(|e| e.sent.is_some()) {
             self.unsent = None;
         }
@@ -207,9 +210,13 @@ impl ParamsPanel {
         changed.filter_map(change).collect()
     }
 
-    fn edit(&mut self, name: &str, pin: Option<String>, now: f64) {
-        let edit = Edit { pin, sent: None };
-        self.edits.insert(name.to_owned(), edit);
+    fn edit(&mut self, row: &ParamRow, pin: Option<String>, now: f64) {
+        let edit = Edit {
+            pin,
+            sent: None,
+            since: row.since,
+        };
+        self.edits.insert(row.name.clone(), edit);
         self.unsent = Some(now);
     }
 
@@ -230,8 +237,10 @@ impl ParamsPanel {
             Some(_) => self.dragging(),
         };
         let pins = self.pins(p);
+        let new = self.edits.iter().filter(|(_, e)| e.sent.is_none());
+        let edited = new.map(|(name, e)| (name.clone(), e.since)).collect();
         self.went_out(now, live);
-        Some(Action::SetParams { pins, live })
+        Some(Action::SetParams { pins, live, edited })
     }
 
     fn went_out(&mut self, now: f64, live: bool) {
@@ -251,7 +260,7 @@ impl ParamsPanel {
     /// Drop every pin.
     fn reset_all(&mut self, p: &Params, now: f64) -> Action {
         for r in &p.rows {
-            self.edit(&r.name, None, now);
+            self.edit(r, None, now);
         }
         self.went_out(now, false);
         Action::ResetParams
@@ -537,7 +546,9 @@ fn rows(
         };
         for r in rows.into_iter().filter(|_| open) {
             ui.separator();
-            ui.push_id(&r.name, |ui| draw(ui, panel, r));
+            // When another number has the name now, a finger or the cursor that was on the old one
+            // is on nothing any more.
+            ui.push_id((&r.name, r.since), |ui| draw(ui, panel, r));
         }
     }
 }
@@ -660,7 +671,7 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, r: &ParamRow, now: f64, reveal: boo
             used.held |= dragged;
             used.done |= resp.drag_stopped() || resp.lost_focus();
             if reset.clicked() {
-                panel.edit(&r.name, None, now);
+                panel.edit(r, None, now);
                 used.done = true;
             }
         });
@@ -692,12 +703,12 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, r: &ParamRow, now: f64, reveal: boo
         };
         // Held at that already.
         if pin.as_ref() != Some(&text) {
-            panel.edit(&r.name, Some(text), now);
+            panel.edit(r, Some(text), now);
             used.done = true;
         }
     } else if v != before {
         let v = if dragged { snapped(v, &r.dimension) } else { v };
-        panel.edit(&r.name, Some(with_unit(v, r)), now);
+        panel.edit(r, Some(with_unit(v, r)), now);
     }
     if let Some(doc) = &r.doc {
         ui.label(RichText::new(doc.trim()).small().color(t.weak));
@@ -747,6 +758,8 @@ fn unsendable(p: &Params, around: &Around, changes: &[ParamChange]) -> Option<&'
         Some("First correct the value marked red")
     } else if changes.is_empty() {
         Some("Change a value first")
+    } else if changes.len() > MAX_PARAMETERS {
+        Some("These are too many values for one message")
     } else if sent(around, changes).is_some_and(|a| !a.answered) {
         Some(SENT)
     } else {
@@ -894,14 +907,14 @@ mod tests {
     fn a_change_waits_for_its_own_answer_after_another_design_was_open() {
         let mut p = crate::app::tests::parameters::params();
         let mut panel = ParamsPanel::default();
-        panel.edit("width", Some("130mm".into()), 0.0);
+        panel.edit(&p.rows[0], Some("130mm".into()), 0.0);
         assert!(panel.due(&p, 0.0, true).is_some());
         p.heard = 1;
         panel.received(Some(&p));
         assert_eq!(panel.pin(&p.rows[0]), Some("120mm"));
         panel.received(None);
         panel.received(Some(&p));
-        panel.edit("width", Some("140mm".into()), 1.0);
+        panel.edit(&p.rows[0], Some("140mm".into()), 1.0);
         assert!(panel.due(&p, 1.0, true).is_some());
         panel.received(Some(&p));
         assert_eq!(panel.pin(&p.rows[0]), Some("140mm"));

@@ -370,9 +370,12 @@ impl ViewerApp {
                     ui.weak(words::seconds(*seconds));
                 }
                 let here = |s: &Arc<Scene>| Some(s.generation) == build.shown && !self.outlived;
+                let missing = !calm && !self.scene.as_ref().is_some_and(here);
                 // One for a slider comes at once, and then the next.
-                let soon = self.tuned && self.now - self.build_since < super::params::CALM;
-                if !calm && !soon && !self.scene.as_ref().is_some_and(here) {
+                let left = self.build_since + super::params::CALM - self.now;
+                if missing && self.tuned && left > 0.0 {
+                    ui.ctx().request_repaint_after_secs(left as f32);
+                } else if missing {
                     ui.add(egui::Spinner::new().size(13.0));
                     ui.weak(if brief {
                         "receiving"

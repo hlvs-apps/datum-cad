@@ -1,7 +1,8 @@
 //! The parameter panel: pins reach the build, and Save writes what `--headless` writes.
 
+use super::tabs::Browser;
 use super::*;
-use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf, Trigger};
+use datum_view_proto::{ClientMsg, ParamChange, ParamRow, Params, ParamsOf, ServerMsg, Trigger};
 
 impl Bench {
     pub(super) async fn open_panel(
@@ -825,4 +826,186 @@ async fn the_build_does_not_wait_for_the_rows() {
         "{}",
         bench.last_call()
     );
+}
+
+/// What a page sends: every pin it shows, and of these the ones the user has just set, in the rows
+/// of build `since`.
+fn change(all: &[(&str, &str)], edited: &[&str], since: u64) -> ClientMsg {
+    let edited = edited.iter().map(|name| (name.to_string(), since));
+    ClientMsg::SetParams {
+        pins: pins(all),
+        live: false,
+        edited: Some(edited.collect()),
+    }
+}
+
+/// The pins the next rows of this tab show, and the reasons of those that are refused. `heard`: the
+/// first rows that have so many changes of it.
+async fn shown(tab: &mut Browser, heard: u64) -> (BTreeMap<String, String>, Vec<String>) {
+    let rows = |msg| match msg {
+        ServerMsg::Params { params: Some(p) } if p.heard >= heard => Some(p.rows),
+        _ => None,
+    };
+    let rows = tab.until(rows).await;
+    let refused = rows.iter().filter(|r| r.error.is_some());
+    let refused = refused.map(|r| r.name.clone()).collect();
+    let pin = |r: ParamRow| Some((r.name, r.pin?));
+    (rows.into_iter().filter_map(pin).collect(), refused)
+}
+
+// Value: protects=after the agent's `show` a value it had got is over in every tab: beside one that
+// was refused, from a page that has not heard of the `show`, and in the next build; and a value
+// that is set anew stays, whatever it is; fails_when=what was typed and refused, or what a page
+// repeats, brings it back, or a value is known by its number alone; why_new=seen in a review;
+// seam=real sockets, fake child; no_claim=what the page sends (datum-view, parameters.rs)
+#[tokio::test]
+async fn a_value_the_agent_has_got_is_over_with_its_show_in_every_tab() {
+    let bench = Bench::new().await;
+    bench.put("design.datum", MACHINE.as_bytes());
+    bench.show().await;
+    let mut tab = Browser::connect(&bench).await;
+    let mut late = Browser::connect(&bench).await;
+    let tb = ("c.tb", "5mm");
+    tab.say(&change(&[tb], &["c.tb"], 1)).await;
+    shown(&mut tab, 1).await;
+    bench.at_rest().await;
+    bench.ask_for("a", &[tb]).await;
+    // Something else is typed, and wrong.
+    tab.say(&change(&[tb, ("plate.w", "abc")], &["plate.w"], 1))
+        .await;
+    let (pins_shown, refused) = shown(&mut tab, 2).await;
+    assert_eq!(pins_shown, pins(&[tb, ("plate.w", "abc")]));
+    assert_eq!(refused, ["plate.w"]);
+
+    let shown_then = bench.show().await;
+    assert_eq!(shown_then.not_taken[0].name, "c.tb");
+    assert_eq!(
+        bench.row("c.tb").await.pin,
+        None,
+        "it stands beside the refused one no more"
+    );
+    assert_eq!(bench.row("plate.w").await.pin.as_deref(), Some("abc"));
+    // The page corrects that before it hears of the `show`, and another one changes something.
+    tab.say(&change(&[tb, ("plate.w", "31mm")], &["plate.w"], 1))
+        .await;
+    assert_eq!(shown(&mut tab, 3).await.0, pins(&[("plate.w", "31mm")]));
+    late.say(&change(&[tb, ("plate.h", "9mm")], &["plate.h"], 1))
+        .await;
+    let both = pins(&[("plate.h", "9mm"), ("plate.w", "31mm")]);
+    assert_eq!(shown(&mut late, 1).await.0, both);
+    bench.at_rest().await;
+    let calls = bench.read("calls");
+    let last = calls.lines().last().unwrap();
+    assert!(
+        last.ends_with("--set plate.h=9mm --set plate.w=31mm"),
+        "{last}"
+    );
+
+    // The same number, but set after it: that is a new one, and the agent has not got it.
+    tab.say(&change(&[tb], &["c.tb"], 1)).await;
+    let all = pins(&[tb, ("plate.h", "9mm"), ("plate.w", "31mm")]);
+    assert_eq!(shown(&mut tab, 4).await.0, all);
+    bench.at_rest().await;
+    assert!(bench.show().await.not_taken.is_empty());
+    assert_eq!(bench.row("c.tb").await.pin.as_deref(), Some("5mm"));
+    // Taken back.
+    tab.say(&change(&[], &["c.tb", "plate.h"], 1)).await;
+    assert_eq!(shown(&mut tab, 5).await.0, pins(&[("plate.w", "31mm")]));
+}
+
+/// A design of these calls in `fn main`.
+fn plates(calls: &str) -> String {
+    let plate = "fn plate(w: Length) -> Solid { return box(w, 10mm, 5mm); }\n";
+    format!("fn main() {{ process fdm; {calls} }}\n{plate}")
+}
+
+// Value: protects=a held value never goes to another number: when `fn main` gets one more call the
+// pin on a counted key goes from the panel, from the build and from what the page sends later, the
+// user is told, and the agent hears nothing of a guess; and it stays where the call is certain;
+// fails_when=a key alone says which number is meant; why_new=seen in a review; seam=real reading of
+// the source, fake child; no_claim=which calls are certain (datum-core, tune.rs)
+#[tokio::test]
+async fn a_held_value_does_not_go_to_another_call() {
+    let bench = Bench::new().await;
+    let write = |calls: &str| bench.put("design.datum", plates(calls).as_bytes());
+    write("emit plate(30mm); emit plate(40mm);");
+    bench.show().await;
+    let mut tab = Browser::connect(&bench).await;
+    let two = ("plate@2.w", "45mm");
+    tab.say(&change(&[two], &["plate@2.w"], 1)).await;
+    bench.at_rest().await;
+    shown(&mut tab, 1).await;
+
+    // An edit that leaves the calls as they are, and one behind them.
+    write("emit plate(31mm); emit plate(40mm); emit plate(50mm);");
+    bench.show().await;
+    let tried = |to: &str| vec![("plate@2.w".to_string(), Some("40mm".to_string()), to.into())];
+    assert_eq!(bench.tried().await, tried("45mm"));
+
+    // The agent writes the value there, and one more call before all of them.
+    bench.ask_for("a", &[two]).await;
+    write("emit plate(20mm); emit plate(31mm); emit plate(45mm); emit plate(50mm);");
+    let shown_then = bench.show().await;
+    assert_eq!(shown_then.not_taken, [], "nobody can tell");
+    assert!(bench.tried().await.is_empty());
+    // It changes only the numbers it was asked for: then it can be told.
+    let since = shown_then.status.generation;
+    tab.say(&change(
+        &[("plate@1.w", "21mm"), ("plate@2.w", "32mm")],
+        &["plate@1.w", "plate@2.w"],
+        since,
+    ))
+    .await;
+    shown(&mut tab, 2).await;
+    bench.at_rest().await;
+    bench
+        .ask_for("b", &[("plate@1.w", "21mm"), ("plate@2.w", "32mm")])
+        .await;
+    write("emit plate(21mm); emit plate(33mm); emit plate(45mm); emit plate(50mm);");
+    let not_taken = bench.show().await.not_taken;
+    let [missing] = &not_taken[..] else {
+        panic!("{not_taken:?}")
+    };
+    assert_eq!(
+        (&*missing.name, missing.has.as_deref()),
+        ("plate@2.w", Some("33mm"))
+    );
+
+    // One the user still holds.
+    tab.say(&change(&[("plate@2.w", "46mm")], &["plate@2.w"], since))
+        .await;
+    shown(&mut tab, 3).await;
+    bench.at_rest().await;
+    write("emit plate(10mm); emit plate(21mm); emit plate(33mm); emit plate(45mm);");
+    let now = bench.show().await;
+    assert!(
+        now.made_with.is_empty() && now.not_taken.is_empty(),
+        "{now:?}"
+    );
+    assert!(
+        !bench.last_call().contains("--set"),
+        "{}",
+        bench.last_call()
+    );
+    let dropped = |msg| match msg {
+        ServerMsg::Failed { what, why } => Some((what, why)),
+        _ => None,
+    };
+    let (what, why) = tab.until(dropped).await;
+    assert_eq!(what, "parameter");
+    assert!(why.contains("`plate@2.w` may mean another one"), "{why}");
+    assert_eq!(bench.row("plate@2.w").await.pin, None);
+
+    // What was set in the rows before that is on its way still.
+    tab.say(&change(&[("plate@2.w", "47mm")], &["plate@2.w"], since))
+        .await;
+    let (_, why) = tab.until(dropped).await;
+    assert!(why.contains("`plate@2.w` may mean another one"), "{why}");
+    assert_eq!(bench.row("plate@2.w").await.pin, None);
+    let since = bench.row("plate@2.w").await.since;
+    assert_eq!(since, now.status.generation);
+    tab.say(&change(&[("plate@2.w", "47mm")], &["plate@2.w"], since))
+        .await;
+    shown(&mut tab, 5).await;
+    assert_eq!(bench.row("plate@2.w").await.pin.as_deref(), Some("47mm"));
 }

@@ -35,5 +35,8 @@ pub const MAX_PICKS: usize = 100;
 /// The most measurements a [`session::ViewerMessage`] may have; the server rejects more.
 pub const MAX_MEASUREMENTS: usize = 100;
 
+/// The most parameters a [`session::ViewerMessage`] may have; the server rejects more.
+pub const MAX_PARAMETERS: usize = 100;
+
 /// The largest JSON frame (bytes) the server accepts from a viewer.
 pub const MAX_CLIENT_FRAME: usize = 4 * 1024 * 1024;

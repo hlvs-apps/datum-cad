@@ -215,7 +215,12 @@ async fn a_part_is_tuned_in_the_viewer() {
     assert_eq!(tab.bore(&scene).await, (5.0, 5.0));
 
     let pins = [("w".to_string(), "30mm".to_string())].into();
-    tab.say(ClientMsg::SetParams { pins, live: false }).await;
+    tab.say(ClientMsg::SetParams {
+        pins,
+        live: false,
+        edited: None,
+    })
+    .await;
     let tuned = tab.scene().await;
     assert!(tuned.generation > scene.generation);
     assert_eq!(tab.bore(&tuned).await, (7.5, 7.5));
@@ -252,7 +257,12 @@ async fn a_drag_ends_at_the_last_value() {
     for w in widths {
         let pins = [("w".to_string(), format!("{w}mm"))].into();
         let live = w != 36;
-        tab.say(ClientMsg::SetParams { pins, live }).await;
+        tab.say(ClientMsg::SetParams {
+            pins,
+            live,
+            edited: None,
+        })
+        .await;
     }
     loop {
         let scene = tab.scene().await;

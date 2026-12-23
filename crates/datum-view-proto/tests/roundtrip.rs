@@ -176,6 +176,7 @@ fn session_messages_are_json_both_ways() {
                     formula: None,
                     range: Some([0.0, 6.0]),
                     error: None,
+                    since: 2,
                 }],
                 heard: 3,
             }),
@@ -230,6 +231,22 @@ fn session_messages_are_json_both_ways() {
             generation: 2,
             query,
         };
+        let text = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<ClientMsg>(&text).unwrap(), c);
+    }
+    let set = |edited| ClientMsg::SetParams {
+        pins: [("c.tb".to_string(), "4mm".to_string())].into(),
+        live: true,
+        edited,
+    };
+    for c in [
+        set(None),
+        set(Some([("c.tb".to_string(), 2)].into())),
+        ClientMsg::Unusable {
+            chunks: vec![ChunkId([171; 16])],
+            again: true,
+        },
+    ] {
         let text = serde_json::to_string(&c).unwrap();
         assert_eq!(serde_json::from_str::<ClientMsg>(&text).unwrap(), c);
     }

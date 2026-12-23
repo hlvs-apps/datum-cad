@@ -7,7 +7,8 @@ repository.workspace = true
 description = "The wire contract between the datum viewer (wasm) and the datum viewer server."
 
 [features]
-# Making scenes, which a browser only reads: zstd (C) packs, SHA-256 names the chunks.
+# Making scenes and checking them, where a browser only puts them together: zstd (C) packs,
+# SHA-256 names the chunks.
 pack = ["dep:sha2", "dep:zstd"]
 
 [dependencies]

@@ -42,6 +42,27 @@ use crate::{BBox, Curve, Edge, Mesh, ProtoError, Surface};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct ChunkId(pub [u8; 16]);
 
+#[cfg(feature = "pack")]
+impl ChunkId {
+    /// The name of a chunk with this in it.
+    fn of(raw: &[u8]) -> ChunkId {
+        use sha2::Digest;
+        let mut id = ChunkId::default();
+        id.0.copy_from_slice(&sha2::Sha256::digest(raw)[..16]);
+        id
+    }
+
+    /// What is in the chunk of this name; refused when that has another one. A browser cannot tell,
+    /// so nothing may be sent to one that was not looked at like this.
+    pub fn open(self, chunk: &[u8]) -> Result<Vec<u8>, ProtoError> {
+        let raw = unpacked(chunk)?;
+        let is = ChunkId::of(&raw);
+        (is == self)
+            .then_some(raw)
+            .ok_or_else(|| wrong(format!("the chunk {self} holds what is {is}")))
+    }
+}
+
 impl fmt::Display for ChunkId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
@@ -319,11 +340,9 @@ pub struct Packed {
 impl Packed {
     /// Equal content gives an equal chunk.
     pub fn new(raw: &[u8]) -> Result<Packed, ProtoError> {
-        use sha2::Digest;
         /// zstd's own choice. The next ones up to 9 take 7 times as long for 8 % less.
         const LEVEL: i32 = 3;
-        let mut id = ChunkId::default();
-        id.0.copy_from_slice(&sha2::Sha256::digest(raw)[..16]);
+        let id = ChunkId::of(raw);
         let length = u32::try_from(raw.len())
             .ok()
             .filter(|n| *n as usize <= LARGEST);
@@ -548,10 +567,15 @@ pub(crate) fn unpacked(chunk: &[u8]) -> Result<Vec<u8>, ProtoError> {
 }
 
 impl Shape {
-    /// The body in a chunk. Every index in it is checked, so nobody has to do it again.
+    /// The body in a chunk.
     pub fn unpack(chunk: &[u8]) -> Result<Shape, ProtoError> {
-        let raw = unpacked(chunk)?;
-        let mut r = Reader(&raw);
+        Shape::read(&unpacked(chunk)?)
+    }
+
+    /// The table at the top of this file, before zstd. Every index in it is checked, so nobody has
+    /// to do it again.
+    pub(crate) fn read(raw: &[u8]) -> Result<Shape, ProtoError> {
+        let mut r = Reader(raw);
         let mut count = || {
             r.take(4)
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)

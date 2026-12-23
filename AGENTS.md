@@ -282,7 +282,8 @@ level with. `user_view` draws the line black with a white rim.
 
 An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
 file and `datum.toml` count too) is not the one the last build read, also when an older version was
-put back, a `.datum` file was added to a module folder, or the last build failed. A file that was only
+put back, a `.datum` file was added to a module folder, or the last build failed and it is not
+certain that only [values the user tries](#values-the-user-tries) are why. A file that was only
 touched or saved again as it was is no change, nor is a new design with a `fn main` of its own beside a
 design that is one file. Call `show` first if that matters.
 
@@ -299,15 +300,28 @@ changes by that, and there is no button for it: you write the values they want t
   are `parameters`. Write them into the source, call `show`, then `reply`.
 - **`TRIED VALUES: build 7 was made with …`** at the start of an answer (`tried` in the data): the
   build has values the source does not have. The numbers are right for what the user sees, and not
-  for the source. `show`, `lookup`, `measure`, `section`, `render` and `user_view` say it. Do not
+  for the source. `show`, `lookup`, `measure`, `section`, `render` and `user_view` say it, and a
+  message says it of the builds it is about: what the user selected, and what they looked at when
+  they sent it. "This plate is too thick" may be about a thickness the source does not have. Do not
   write such values into the source unasked. To see the source alone, ask the user to press
   "Reset all".
+- **`TRIED VALUES FAIL: build 8 failed with …`** at the start of an answer
+  (`tried_and_failed` in the data): the last good build was made from the source as it is now, and
+  only the values the user tries break it. There is nothing for you to fix. The answer names them,
+  and the build it is about.
 - **`NOT IN THE SOURCE: the user sent you …`** at the start of an answer to `show`
   (`not_in_the_source` in the data). Values you have got are over with your next `show`: from then
   on the viewer has the source's. This names those the source does not have. Put them in, or tell
   the user why not. Values the user has not sent you stay on their screen.
-- **`REJECTED` with `TRIED VALUES` before it**: perhaps these values fail and not your source.
-  `datum check` looks at the source alone.
+- **`REJECTED` with `TRIED VALUES` before it**, or `STALE` with them: the source is another one too
+  since the last good build, so it may be that or these values. `datum check` looks at the source
+  alone.
+
+With several calls of a function in `fn main`, a parameter has the number of its call in its name
+(`plate@2.w`), or the name of the `let` it is bound to (`plate@left.w`). A number means another call
+as soon as one is added before it. So when you change those calls and it is not certain that the name
+still means the same one, a value the user holds there is dropped, their page tells them, and
+`NOT IN THE SOURCE` does not mention it. With a `let` for each call that does not happen.
 
 `open(design, function)` shows one part function alone, with a panel for its parameters. The user
 can send you the values there too, or save them. Save writes `<function>.gen.datum` next to the
@@ -347,6 +361,7 @@ arrive, and from then on every message comes in full by itself.
 | `CRASHED` | A bug in datum or the kernel, not in your source. The answer and the log have the last lines it wrote. Run `datum build <PATH>`: if that fails too, undo or simplify the last change. |
 | `TIMED OUT` | The build took longer than 300 s. Show one part with `open(design, function)`, or register the server with `--build-timeout 900`. |
 | The user wrote, the agent got nothing | The page says "Agent is not listening": the message waits, tell the agent to call `inbox`. `claude mcp list` must say `Connected`. For push, the session must have been started with the flag above. |
+| "The server sent something this page could not read" | The page has asked for it once more already, in vain. The next build brings what is missing. If the note comes again, the log says what was wrong. |
 | "This page is out of date" | The page is from another version of datum than the server. Reload it. |
 | "Connection lost", "datum does not answer" | The agent's session has ended and the server with it. `open` in a new session gives a new link. |
 | "cannot listen on …" | Another viewer has that `--bind` port. Take another one, or leave `--bind` out: it then takes a free port. |

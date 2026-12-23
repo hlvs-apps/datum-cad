@@ -16,6 +16,7 @@ pub fn params() -> Params {
         formula: None,
         range: None,
         error: None,
+        since: 1,
     };
     Params {
         heard: 0,
@@ -603,6 +604,108 @@ fn what_another_tab_changes_stays() {
     let last = rig.server.get().pins().last().cloned().unwrap();
     assert_eq!(last["bore_d"], "7mm");
     assert!((139.0..141.0).contains(&width(&last)), "{last:?}");
+}
+
+// Value: protects=what the page only repeats from its rows is told apart from what the user has
+// done since the last change, so that a value which has ended on the server does not come back with
+// it; fails_when=all pins count as set, an edit is told twice, or taking one back is not told;
+// why_new=seen in a review; seam=FakeServer; no_claim=what the server does with it
+// (serve/tests/params.rs)
+#[test]
+fn a_change_says_which_of_the_values_are_new() {
+    let mut rig = rig();
+    let last = |rig: &Rig| {
+        let server = rig.server.get();
+        let Some(ClientMsg::SetParams { pins, edited, .. }) = server.heard.last().cloned() else {
+            panic!("{:?}", server.heard.last())
+        };
+        (pins.len(), edited.unwrap().into_iter().collect::<Vec<_>>())
+    };
+    let new = |name: &str| vec![(name.to_string(), 1)];
+    set(&mut rig, "bore_d", 6.4);
+    assert_eq!(last(&rig), (2, new("bore_d")));
+    // The server has not said yet that it has it. It was told all the same.
+    set(&mut rig, "bores", 5.0);
+    assert_eq!(last(&rig), (3, new("bores")));
+    confirm(&mut rig);
+    rig.click("Reset bore_d");
+    assert_eq!(last(&rig), (2, new("bore_d")));
+}
+
+// Value: protects=another number that has got the name of the one under the finger, or of one that
+// was just set: neither goes to it; fails_when=rows are told apart by their names alone;
+// why_new=seen in a review; seam=FakeServer; no_claim=when a name means another number
+// (datum-core tune)
+#[test]
+fn what_was_set_before_a_name_changed_hands_is_not_for_the_new_one() {
+    let mut rig = rig_of(0.4);
+    let finger = Finger::down(&mut rig, 0.3);
+    finger.to(&mut rig, 0.6);
+    assert_eq!(rig.server.get().pins().len(), 1);
+    // The source has another call now. The page had not sent its last step.
+    let mut p = params();
+    p.rows[0].since = 14;
+    p.rows[0].pin = None;
+    p.rows[0].value = Some(100.0);
+    rig.server.get().set_params_after(p, 0);
+    rig.server.get().tuned();
+    frames(&mut rig, 2);
+    assert_eq!(field(&rig, "width"), "100.0 mm");
+    assert!(!rig.app().params_panel.dragging());
+    finger.to(&mut rig, 0.7);
+    finger.up(&mut rig, 0.7);
+    assert_eq!(field(&rig, "width"), "100.0 mm");
+    let told = rig.server.get().pins().split_off(1);
+    assert!(
+        told.iter().all(|pins| !pins.contains_key("width")),
+        "{told:?}"
+    );
+    // Taken hold of anew, it is this one that is meant.
+    set(&mut rig, "width", 110.0);
+    let heard = rig.server.get().heard.last().cloned();
+    let Some(ClientMsg::SetParams { edited, .. }) = heard else {
+        panic!("{heard:?}")
+    };
+    assert_eq!(edited, Some([("width".to_string(), 14)].into()));
+}
+
+// Value: protects=the bar never says for longer than a moment that a build is on screen whose model
+// is still on its way; fails_when=nothing asks for the frame in which that is said; why_new=seen in
+// a review; seam=FakeServer; no_claim=that the browser keeps to the time
+#[test]
+fn a_model_that_is_late_after_a_quick_build_is_said_to_be_missing() {
+    let mut rig = rig_of(0.1);
+    rig.server.get().tuning();
+    rig.server.get().status(fakes::done(13));
+    frames(&mut rig, 1);
+    rig.must_say("Build 13");
+    assert!(!rig.says("receiving the model"));
+    let output = &rig.h.output().viewport_output;
+    let next = output[&egui::ViewportId::ROOT].repaint_delay.as_secs_f64();
+    assert!(next <= crate::app::params::CALM, "in {next} s");
+    frames(&mut rig, 3);
+    rig.must_say("receiving the model");
+    rig.server.get().tuned();
+    frames(&mut rig, 1);
+    assert!(!rig.says("receiving the model"));
+}
+
+// Value: protects=what the server would refuse is not sent; fails_when=the button does not count;
+// why_new=new limit; seam=FakeServer; no_claim=the limit on the server (serve/tests/messages.rs)
+#[test]
+fn more_values_than_a_message_takes_cannot_be_sent() {
+    for (rows, can) in [(MAX_PARAMETERS, true), (MAX_PARAMETERS + 1, false)] {
+        let mut p = grouped(rows);
+        for r in &mut p.rows {
+            r.pin = Some("7mm".into());
+        }
+        let mut server = FakeServer::with(demo::scene(12));
+        server.params = Some(p);
+        let mut rig = Rig::new(server);
+        rig.click(&format!("Parameters ({rows} set)"));
+        let send = rig.h.get_by_label("Send to agent");
+        assert_eq!(send.accesskit_node().is_disabled(), !can, "{rows}");
+    }
 }
 
 /// The parameters of a small machine, the way a real one has them. Two are changed.

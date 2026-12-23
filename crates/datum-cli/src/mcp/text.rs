@@ -596,8 +596,8 @@ fn at(source: Option<&SourceRef>) -> String {
     source.map_or(String::new(), |s| format!(", {}", place(s)))
 }
 
-/// What an answer about build `build` begins with when that has other values than the source.
-pub fn tried(build: u64, values: &[ParamChange]) -> Option<String> {
+/// Values the user tries, each with what the source has.
+fn beside_the_source(values: &[ParamChange]) -> String {
     let one = |c: &ParamChange| {
         let has = match (&c.from, &c.formula) {
             (Some(from), None) => format!("{from} in the source"),
@@ -607,13 +607,51 @@ pub fn tried(build: u64, values: &[ParamChange]) -> Option<String> {
         };
         format!("{} = {} ({has}{})", c.name, c.to, at(c.source.as_ref()))
     };
+    named(values.iter().map(one).collect())
+}
+
+/// What an answer about build `build` begins with when that has other values than the source.
+pub fn tried(build: u64, values: &[ParamChange]) -> Option<String> {
     (!values.is_empty()).then(|| {
         format!(
             "TRIED VALUES: build {build} was made with values the user is trying in the parameter \
              panel, not with the source's: {}.",
-            named(values.iter().map(one).collect())
+            beside_the_source(values)
         )
     })
+}
+
+/// Build `build` failed with these values, and only with them: `shown`, which is on screen, was made
+/// from the same source, and the values it has are `shown_with`.
+pub fn values_fail(
+    build: u64,
+    values: &[ParamChange],
+    shown: u64,
+    shown_with: &[ParamChange],
+) -> String {
+    let with: Vec<String> = (shown_with.iter())
+        .map(|c| format!("{} = {}", c.name, c.to))
+        .collect();
+    let with = match with.is_empty() {
+        true => "and without any such value".to_string(),
+        false => format!("with {}", named(with)),
+    };
+    format!(
+        "TRIED VALUES FAIL: build {build} failed with values the user is trying in the parameter \
+         panel: {}. Build {shown}, which is still on screen, was made from the source as \
+         it is now, {with}. So there is nothing to fix in the source.",
+        beside_the_source(values)
+    )
+}
+
+/// Build `build` failed with these values, and that may be their fault or the source's: it is
+/// another one too since the build on screen, or there is none to compare it with.
+pub fn values_may_fail(build: u64, values: &[ParamChange]) -> Option<String> {
+    let tried = tried(build, values)?;
+    Some(format!(
+        "{tried} So it may be these values that fail and not your source: `datum check` looks at \
+         the source alone."
+    ))
 }
 
 /// What `show` says about values the user had sent and the source does not have.

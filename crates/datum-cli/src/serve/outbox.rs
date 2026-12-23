@@ -5,9 +5,9 @@
 //! instead of falling behind; messages, answers and failures are all kept.
 //!
 //! Of a scene a tab gets only the chunks it does not hold. What it holds is known here: what it
-//! said when it connected and what was sent since, less what it was told to forget. It is told so
-//! as soon as neither the scene it shows nor a body of the running build needs a chunk any more,
-//! so it never holds more than that.
+//! said when it connected and what was sent since, less what it was told to forget and what it
+//! could not use. It is told to forget a chunk as soon as neither the scene it shows nor a body of
+//! the running build needs it any more, so it never holds more than that.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -96,6 +96,20 @@ impl Holdings {
 }
 
 impl Waiting {
+    /// The build that ran has this scene. Its bodies are needed for that, so there may be no moment
+    /// in which neither they nor the scene are here: the tab would be told to forget them.
+    pub fn finished(&mut self, scene: Arc<Parcel>) {
+        self.end_early();
+        self.scene = Some(scene);
+    }
+
+    /// The tab does not hold these, whatever was sent.
+    pub fn unusable(&mut self, chunks: &[ChunkId]) {
+        for id in chunks {
+            self.tab.chunks.remove(id);
+        }
+    }
+
     /// The build that ran is over, or another one runs. What the tab shows of it, it takes away
     /// itself: the status says it is over, or the scene comes.
     pub fn end_early(&mut self) {

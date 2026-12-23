@@ -44,7 +44,8 @@ The viewer does not notice edits by itself.
 The user can also try other values for the design's parameters in a panel, and sees the model with \
 them. That changes no source. Values they want to keep arrive as a message that names for each the \
 source line, the old and the new value: write them there. An answer that starts with TRIED VALUES is \
-about a build with values the user is trying, so its numbers are not those of the source.
+about a build with values the user is trying, so its numbers are not those of the source. TRIED \
+VALUES FAIL means that only such values break the last build: then there is nothing for you to fix.
 
 When it is not clear what a message means, user_view(message_id) gives you pictures of what the \
 user saw when they clicked, with the selected things in red, blue and so on.
@@ -101,7 +102,8 @@ fn tool_list() -> Vec<Tool> {
              the last good build, marked as out of date. Values the user has sent you are over \
              with this call: from here on the viewer has the source's, and the answer names those \
              the source does not have (NOT IN THE SOURCE). Values they are still trying stay on \
-             their screen (TRIED VALUES). Does not check clearances or strength: `datum build` \
+             their screen (TRIED VALUES); if the build fails for them alone, there is nothing for \
+             you to fix (TRIED VALUES FAIL). Does not check clearances or strength: `datum build` \
              and `datum assembly` do.",
             false,
         ),
