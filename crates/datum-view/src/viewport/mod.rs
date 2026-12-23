@@ -449,6 +449,14 @@ impl Viewport {
         });
     }
 
+    /// Stub until the branch that draws displaced bodies is merged.
+    pub fn set_arrangement(&mut self, _arrangement: &datum_view_proto::Arrangement) {}
+
+    /// Stub, as above.
+    pub fn displaced(&self) -> bool {
+        false
+    }
+
     /// Show another scene. The camera stays where it is, except for the first scene, which
     /// is framed.
     pub fn set_scene(&mut self, scene: Arc<Scene>) {

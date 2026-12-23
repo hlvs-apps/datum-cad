@@ -9,6 +9,7 @@ mod full_screen;
 mod measuring;
 mod messaging;
 mod model_only;
+mod mounting;
 mod panels;
 mod parameters;
 mod picking;

@@ -2,14 +2,17 @@
 
 use std::sync::Arc;
 
-use datum_view_proto::{BBox, Camera, NamedView, Scene};
+use datum_view_proto::{Arrangement, BBox, Camera, NamedView, Scene};
 
 use crate::scroll::Scrolling;
 use crate::viewport::{Look, Viewport, ViewportOutput};
 
 /// What the app needs from the 3D view. Tests put one in that says what the pointer hit.
 pub trait View3d {
+    /// Another scene, everything in it in its place.
     fn set_scene(&mut self, scene: Arc<Scene>);
+    /// From now on the bodies stand like this. An empty one puts everything back.
+    fn set_arrangement(&mut self, arrangement: &Arrangement);
     fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput;
     fn camera(&self) -> Option<Camera>;
     fn set_camera(&mut self, camera: Camera);
@@ -22,6 +25,9 @@ pub trait View3d {
 impl View3d for Viewport {
     fn set_scene(&mut self, scene: Arc<Scene>) {
         Viewport::set_scene(self, scene);
+    }
+    fn set_arrangement(&mut self, arrangement: &Arrangement) {
+        Viewport::set_arrangement(self, arrangement);
     }
     fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput {
         Viewport::ui(self, ui, look)

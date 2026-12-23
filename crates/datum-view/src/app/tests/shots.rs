@@ -7,7 +7,7 @@
 use super::fakes::done;
 use super::*;
 
-fn shoot(rig: &mut Rig, name: &str) {
+pub fn shoot(rig: &mut Rig, name: &str) {
     let dir = std::env::var_os("DATUM_VIEW_SHOTS").expect("the folder to write to");
     let image = rig.h.render().expect("a renderer");
     std::fs::create_dir_all(&dir).unwrap();

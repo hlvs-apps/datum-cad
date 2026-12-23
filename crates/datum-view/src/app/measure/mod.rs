@@ -515,6 +515,12 @@ impl Measure {
         out
     }
 
+    /// The number of another question to the server: of those that are not about measuring too.
+    pub fn next_request(&mut self) -> u64 {
+        self.requests += 1;
+        self.requests
+    }
+
     /// The connection was lost: what was not answered is asked again.
     pub fn forget_asked(&mut self) {
         for e in &mut self.entries {
