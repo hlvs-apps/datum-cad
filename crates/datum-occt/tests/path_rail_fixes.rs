@@ -1029,8 +1029,9 @@ fn a_bolt_beside_the_track_waits_for_the_carriage_threaded_past_it() {
                 "let demo = assembly(track, carriage);",
                 &format!(
                     "let hole = move(cylinder(1.6mm, 6mm, datum_z()), {at}, 6mm, 1mm);
-                     let base = cut(track, hole);
-                     let strip = cut(move(box(60mm, 7mm, 0.8mm), -25mm, 2mm, 4mm),
+                     let rim = move(box(60mm, 4mm, 8.7mm), -25mm, 7mm, -4mm);
+                     let base = cut(fuse(track, rim), hole);
+                     let strip = cut(move(box(60mm, 5mm, 0.8mm), -25mm, 2mm, 4mm),
                                      move(cylinder(2.4mm, 6mm, datum_z()), {at}, 6mm, 1mm));
                      let spot = move(cylinder(2mm, 1mm, datum_z()), {at}, 6mm, 4mm);
                      bolt(provide(base.h, Seat {{ d: 2mm }}, spot), provide(strip.h, Seat {{ d: 2mm }}, spot),

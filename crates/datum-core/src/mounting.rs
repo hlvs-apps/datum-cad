@@ -605,7 +605,7 @@ pub fn instructions(
                     _ => action(c, m, o),
                 };
                 parts.push(format!("{text}{moving}."));
-            } else if (dovetail_onto == Some(o) && is_dovetail(c)) || fastened(c).is_some() {
+            } else if dovetail_onto == Some(o) && is_dovetail(c) {
                 continue;
             } else if dovetail_onto.is_some()
                 && design.connectors.get(c).is_some_and(|k| {
@@ -630,7 +630,7 @@ pub fn instructions(
                     name(m),
                     name(o)
                 ));
-            } else {
+            } else if fastened(c).is_none() {
                 parts.push(format!("{}.", also(design, graph, c, m, o, &name)));
             }
         }
@@ -1232,16 +1232,6 @@ fn fastenings(
                         }
                     }
                     text.push('.');
-                    let slid = graph.edges.iter().any(|e| {
-                        [e.a, e.b].iter().all(|m| step.members.contains(m))
-                            && matches!(
-                                design.connectors.get(e.connector).map(|c| c.kind),
-                                Some(ConnectorKind::Dovetail { .. })
-                            )
-                    });
-                    if slid {
-                        text.push_str(" That holds the tail in its socket.");
-                    }
                     text
                 }
                 HardwareKind::PanelNut => {
