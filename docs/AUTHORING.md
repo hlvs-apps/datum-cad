@@ -507,6 +507,7 @@ All three accept the `..list` spread in their variadic slot (§7).
 | `clearance(a: Solid, b: Solid)` | `Length` | **only inside `obligation(...)`** — `obligation(clearance(a,b) >= 0.2mm, fdm)`. Direct use is `E0313` |
 | `interference(a: Solid, b: Solid)` | `Count` | **only inside `obligation(...)`** — `obligation(interference(g1,g2) <= 0.0, fdm)`. Direct use is `E0313` |
 | `interference(x: Solid)` | `Count` | **only inside `obligation(...)`** — the solids of `x` against EACH OTHER, every pair: `obligation(interference(layout) <= 0.0, fdm)` (§6.13). Direct use is `E0313` |
+| `volume(part: Part)` / `mass(part: Part)` / `weight(part: Part)` | `Volume` / `Mass` / `Force` | **only inside `obligation(...)`** — `obligation(weight(link) <= 0.2N, fdm)`. What overlapping solids of one part (a `union`, a pattern, an import) share counts once; the parts of an `assembly` are added up (LANGUAGE.md §8.2). Direct use is `E0313` |
 
 **Math functions** (pure numbers; usable in `let`, parameter defaults, `require`/`ensure`):
 
@@ -1377,8 +1378,10 @@ real teeth are checked against the rack's in the sweep. Put the home at a tooth 
 `r + offset` from the pitch point along the teeth's direction (`offset` ≤ half a module: the
 backlash). Capture the carriage in the groove (a round tenon on a narrower neck in a keyhole
 groove) and close the ends: an end wall fused to the track at one end, a stop glued on at the
-other AFTER the carriage is threaded in from it. The full program is
-`examples/path_rail_drive.datum`:
+other AFTER the carriage is threaded in from it. What cannot be put on the carriage inside the track
+(a pinion and its cap under a roof) is put on it on the bench, and the lot threaded in as one unit;
+leave that unit room along the whole way in, its bolt heads, nuts and bought parts (imports,
+`reference(…)`) included. The full program is `examples/path_rail_drive.datum`:
 
 ```datum
 // (excerpt) the carriage at its home, a tooth station of the rack

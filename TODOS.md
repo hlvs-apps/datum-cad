@@ -746,45 +746,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P1
 **Depends on:** None
 
-### `volume`, `mass` and `weight` count overlapping solids of a union twice
-
-**What:** Do not decide a `volume`, `mass` or `weight` obligation on a part whose solids overlap by adding their volumes.
-
-**Why:** A false pass on a lower bound. A `union` of two 10 mm boxes that overlap by half holds 1500 mm³ and reads 2000 mm³, so `volume(u) >= 1900 mm³` passes. `fuse` of the same boxes fails, as it should. An imported STEP with two interpenetrating solids does the same.
-
-**Context:** `VolumeMemo::volume` in `crates/datum-core/src/discharge.rs` asks for an open surface and for the measuring error, but not whether the solids of one part share material. The kernel's boolean check knows the case (`bounds_nothing` in `shim.cpp`), by boxes only. Report INDETERMINATE (or the volume of the union) when solids of one part really share volume; boxes that merely meet must not be enough. Older than v0.32.0.0; found by its last review (2026-12-22).
-
-**Effort:** S
-**Issue:** #49
-**Priority:** P1
-**Depends on:** None
-
-### Thread a carriage together with what it still carries
-
-**What:** Thread a `rail_along` carriage (or track) together with what it still carries, as one group: in the insertion search, the order and the mounting instructions.
-
-**Why:** A part is only threaded once everything it carries is out. If a roof on the track keeps the carriage's pinion and cap in, `datum assembly` reports a definite `NO-ORDER` (`E0737`) although the machine can be mounted: a false failure, never a false pass.
-
-**Context:** `insertion/threading.rs` (`thread_out`: nothing but `rail_along`s may still hold the leaving part). The mirrored design (the track over the fixed carriage) already passes with the pinion and cap in. The motion bound (`motion_check/along.rs`) and the run (`threading::Run`) already pose one leaving part and the pinions it rolls; a group needs the same for several members rigid or jointed to it. Found while building #42 (2026-12-22).
-
-**Effort:** M
-**Issue:** #47
-**Priority:** P2
-**Depends on:** None
-
-### FEM region areas, centroids and inertia on faces with many spline spans
-
-**What:** Move the last measures that still use OCCT's fixed-order rule to the knot-to-knot integration (`crates/datum-occt/src/measure.cpp`): the areas of FEM regions (`faces_in_region` and the region overlap in `shim.cpp`), centroids and moments of inertia.
-
-**Why:** The fixed rule takes at most 61 points per boundary edge, however many spline spans a face has. Volumes and surface areas were off by up to 5.5 % on imported threads and by up to 300 mm³ on a banked rail before #44. A FEM region on such a face can carry a wrong area, and so a wrong pressure or traction.
-
-**Context:** #44 moved volumes, surface areas, common volumes and the boolean check. Not measured yet: whether any real FEM region lies on a face with several spline spans. Start with that. Found in the review of #44 (2026-12-22).
-
-**Effort:** S
-**Issue:** #48
-**Priority:** P3
-**Depends on:** None
-
 ## Deferred from the local Fusion push (2026-12-22)
 
 ### Cloud push: check that a part edited in place keeps its link to the parameters
@@ -801,7 +762,76 @@ longer reached it, and a push rebuilt it only after waiting two minutes (FUSION.
 runs the same Fusion and still uses the old order. It could not be measured on 2026-12-22, because
 the cloud refused every call (HTTP 429).
 
+## Deferred from #47, #48 and #49 (2026-12-23)
+
+### Kernel booleans silently lose what curved solids share
+
+**What:** Hold `interference`, `clearance`, the collision, insertion and motion checks, and `fuse` / `cut` / `intersect`, against the measurement without a boolean (`crates/datum-occt/src/overlap.cpp`), as `volume`, `mass` and `weight` are.
+
+**Why:** Two rings that share 311 mm³ read "no collision" in `datum assembly`; a `fuse` of a hollow ball and a post keeps their overlap twice.
+
+**Context:** Asking it in every collision check cost 30 to 96 % more CPU time on the spring examples: it needs a cheap first test. At a small gap between a round and a flat face it says too much (a pin 0.2 mm from a wall read as touching), so `interference` and `clearance` need a second direction first.
+
+**Effort:** M
+**Issue:** #66
+**Priority:** P1
+**Depends on:** None
+
+### The insertion order ignores bought parts on straight steps
+
+**What:** Treat reference geometry that is rigidly fixed to a part as part of it in every step of the insertion search.
+
+**Why:** A false ORDERED: a sled with a bought servo on top is pushed under a portal too low for it. Runs along a path, and the steps that put a threaded unit together, do look at it.
+
+**Context:** Case by case it opened a new gap in each of three review rounds, so it should be one rule. The spring search has it (`reference_specs`).
+
+**Effort:** M
+**Issue:** #67
+**Priority:** P1
+**Depends on:** None
+
+### Other places add up the volumes of overlapping solids
+
+**What:** `datum optimize` (mass budget and objective), the viewer's size of a node, `probe_spin` (`retention.rs`) and the reseat check (`motion_infer.rs`). Also: `weight <= x` on a part with sparse infill is a hard FAIL although the printed part is lighter.
+
+**Effort:** S
+**Issue:** #69
+**Priority:** P2
+**Depends on:** None
+
+### `move` does nothing to a STEP import that has only triangles
+
+**What:** Move it, or refuse it with an error.
+
+**Effort:** S
+**Issue:** #70
+**Priority:** P2
+**Depends on:** None
+
+### A part supplied as STL under a bolt
+
+**What:** Read the height under a screw head or a washer off the triangles of an STL, without a boolean (`annulus_seat` in `assembly_export.rs`).
+
+**Why:** A washer on an STL part is refused (E0504, no assembled STEP), and a bare head sits on the part's highest point, also over a counterbore. (And `volume` is INDETERMINATE where a round STL of many thousand long triangles meets a curved face.)
+
+**Effort:** S
+**Issue:** #71
+**Priority:** P2
+**Depends on:** None
+
+### Smaller limits found on the way
+
+**What:** (1) A carriage on a `rest` is run out from under a rider that then has to be held by hand; try the parts that leave nothing without a hold first (`threading.rs`, `thread_out`). (2) The pruned and the exhaustive search give different steps for a key under a roof: an L-shaped way against a path with turns. (3) `region_overlap` can lose a piece of a FEM region in the kernel's common (7 of 9802 mm² on the printed coil spring). (4) The order of `import_assembly`'s members hangs on the last digits where their centres stand level (`solid_before` in `shim.cpp`). (5) A loading pocket or an open top of a guide is not searched as a way in. (6) The step of a part that turns on the shaft of a bought part of its unit does not name that part (`mounting.rs`).
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
 ## Completed
+
+- **[P1] `volume`, `mass` and `weight` count overlapping solids of a union twice (#49)** — **Completed:** v0.37.0.0 (2026-12-23). What the solids of one part share counts once; it is held against a second measurement that needs no boolean (`overlap.cpp`), and decided only where the range decides.
+- **[P2] Thread a carriage together with what it still carries (#47)** — **Completed:** v0.37.0.0 (2026-12-23). A loaded carriage, or a track with its load, goes together on the bench and is threaded in as one unit (`insertion/threading.rs`), every part, bolt and bought part of it swept along the path. A blocked run is INDETERMINATE.
+- **[P3] FEM region areas, centroids and inertia on faces with many spline spans (#48)** — **Completed:** v0.37.0.0 (2026-12-23). One integration from knot to knot for all of them (`measure.cpp`), each with its error. No example had a region on such a face, and the load was right: it comes from the mesh.
 
 - **Backlog triage (2026-12-23), checked against v0.36.0.0:** done in earlier releases, and removed
   from the open sections:

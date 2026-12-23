@@ -1,6 +1,8 @@
 //! Connect the rigid path search to assembly states and their existing mates.
 
+use super::bench::{Piece, Workbench};
 use super::rigid_path::{self, JointTrial, Solid};
+use super::threading::Threading;
 use super::{BBox, GeometryBackend, Judge, LocatedGeom, PathJoint, RigidPath, RigidWaypoint};
 use crate::assembly::SolveResult;
 use crate::discharge::Status;
@@ -109,19 +111,19 @@ pub(super) fn components(geom: &LocatedGeom<'_>, present: &[bool]) -> Vec<Vec<us
     groups.into_values().collect()
 }
 
+/// One step out of the machine: a part, or a group that is put together on the bench first.
 pub(super) struct Removal {
     /// The hardware that holds it to what stays, which leaves first: `(item, way)`.
     pub first: Vec<(usize, usize)>,
     pub base: usize,
     /// From the last mounted bench piece to the first, followed by the base separately.
-    pub bench: Vec<Bench>,
-    pub path: RigidPath,
-}
-
-/// A piece taken off a group on the bench, along one of its candidate ways.
-pub(super) enum Bench {
-    Member(usize, usize),
-    Hardware(usize, usize),
+    pub bench: Vec<Piece>,
+    /// The base's way out: along this path, or along a `rail_along`'s ([`Removal::threadings`]).
+    pub path: Option<RigidPath>,
+    /// Of the base, and of the bench pieces that were threaded onto the others.
+    pub threadings: Vec<(usize, Threading)>,
+    /// The parts a threading leaves behind with nothing that holds them.
+    pub left: Vec<usize>,
 }
 
 /// How the search for a path with turns ended without one.
@@ -290,12 +292,15 @@ impl RigidAssembly<'_, '_> {
                         continue;
                     };
                     let base = super::group_base(geom, group);
-                    if let Some(bench) = self.bench_order(backend, group, base, &unit) {
+                    let mut bench = Workbench::new(geom, base, &unit, Vec::new());
+                    if bench.take_apart(backend) {
                         return Ok(Removal {
                             first: first.clone(),
                             base,
-                            bench,
-                            path,
+                            bench: bench.off,
+                            path: Some(path),
+                            threadings: Vec::new(),
+                            left: Vec::new(),
                         });
                     }
                     not_on_the_bench = true;
@@ -325,129 +330,10 @@ impl RigidAssembly<'_, '_> {
     ) -> Option<super::hardware::Unfastened> {
         let geom = self.geom;
         let inside = geom.with_hardware(group, self.present);
-        let mut present = self.present.to_vec();
-        let mut first = Vec::new();
-        let mut held: Vec<usize> = group
-            .iter()
-            .flat_map(|&m| geom.fittings(m, &present))
-            .filter(|h| !inside.contains(h))
-            .collect();
-        while !held.is_empty() {
-            let (at, way) = held
-                .iter()
-                .enumerate()
-                .find_map(|(at, &h)| Some((at, judge.first_clear(geom, backend, h, &present)?)))?;
-            let h = held.remove(at);
-            present[h] = false;
-            first.push((h, way));
-        }
-        Some((first, present))
-    }
-
-    /// How the group (`unit`: its members and the hardware between them) comes apart on the
-    /// bench, its `base` last.
-    fn bench_order(
-        &self,
-        backend: &mut impl GeometryBackend,
-        group: &[usize],
-        base: usize,
-        unit: &[usize],
-    ) -> Option<Vec<Bench>> {
-        let geom = self.geom;
-        let mut present: Vec<_> = (0..self.present.len()).map(|m| unit.contains(&m)).collect();
-        let mut bench = Vec::new();
-        while group.iter().any(|&m| present[m] && m != base) {
-            if let Some((first, m)) = self.bench_member(backend, group, base, &present) {
-                for x in first.into_iter().chain([m]) {
-                    let way = self.bench_withdrawal(backend, x, &present)?;
-                    present[x] = false;
-                    bench.push(if x == m {
-                        Bench::Member(x, way)
-                    } else {
-                        Bench::Hardware(x, way)
-                    });
-                }
-                continue;
-            }
-            // Hardware in the way of a part comes off before it: the piece that lets one
-            // leave, else any that can.
-            let mut free = Vec::new();
-            for h in geom.hardware().filter(|&h| present[h]) {
-                if let Some(way) = self.bench_withdrawal(backend, h, &present) {
-                    free.push((h, way));
-                }
-            }
-            let helps = free.iter().copied().find(|&(h, _)| {
-                let mut without = present.clone();
-                without[h] = false;
-                self.bench_member(backend, group, base, &without).is_some()
-            });
-            let (h, way) = helps.or(free.first().copied())?;
-            present[h] = false;
-            bench.push(Bench::Hardware(h, way));
-        }
-        // (A nut whose part came off before it.)
-        while let Some(h) = geom.hardware().find(|&h| present[h]) {
-            let way = self.bench_withdrawal(backend, h, &present)?;
-            present[h] = false;
-            bench.push(Bench::Hardware(h, way));
-        }
-        Some(bench)
-    }
-
-    /// The first member that can leave the bench, and its hardware, which leaves before it.
-    fn bench_member(
-        &self,
-        backend: &mut impl GeometryBackend,
-        group: &[usize],
-        base: usize,
-        present: &[bool],
-    ) -> Option<(Vec<usize>, usize)> {
-        let mut leaving = group.iter().copied().filter(|&m| present[m] && m != base);
-        leaving.find_map(|m| {
-            let out = self.geom.leave(m, present, &mut |x, state| match self
-                .bench_withdrawal(backend, x, state)
-            {
-                Some(_) => Status::Pass,
-                None => Status::Fail,
-            });
-            (out.status == Status::Pass).then_some((out.first, m))
-        })
-    }
-
-    /// The first straight way `m` leaves the others of its group on the bench: clear on the
-    /// samples and, like a group's own way in, continuously between them. The hardware there
-    /// is in the way like a part, and takes any of its own ways out.
-    fn bench_withdrawal(
-        &self,
-        backend: &mut impl GeometryBackend,
-        m: usize,
-        present: &[bool],
-    ) -> Option<usize> {
-        let geom = self.geom;
-        let body = geom.sboxes[m]?;
-        let item = geom.item(m).is_some();
-        let others: Vec<(Solid, bool)> = remaining(present, &[m])
-            .map(|o| Some(((geom.handles[o], geom.sboxes[o]?), geom.coax.contains(m, o))))
-            .collect::<Option<_>>()?;
-        (0..geom.cands[m].len()).find(|&k| {
-            let way = geom.cands[m][k];
-            (item || way.pre.is_none())
-                && geom.status_exhaustive_along(backend, m, k, present) == Status::Pass
-                && (item
-                    || others.iter().all(|&((other, bounds), coaxial)| {
-                        super::continuous_slide_status(
-                            backend,
-                            geom.handles[m],
-                            &body,
-                            other,
-                            &bounds,
-                            way.axis,
-                            way.retraction,
-                            super::PRESS_FIT_ALLOWANCE,
-                            coaxial,
-                        ) == Status::Pass
-                    }))
+        let held = group.iter().flat_map(|&m| geom.fittings(m, self.present));
+        let held = held.filter(|h| !inside.contains(h)).collect();
+        super::hardware::take_off(held, self.present, &mut |h, state| {
+            judge.first_clear(geom, backend, h, state)
         })
     }
 

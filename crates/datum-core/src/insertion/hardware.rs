@@ -151,6 +151,16 @@ pub struct StuckHardware {
     pub why: String,
 }
 
+/// A piece of hardware in its place that goes where one member goes.
+pub(crate) struct Fitting {
+    pub name: String,
+    /// The member it moves with.
+    pub owner: usize,
+    pub members: [usize; 2],
+    /// Where the assembly was solved.
+    pub solid: Solid,
+}
+
 /// One solid of a piece of hardware.
 pub(crate) struct Piece {
     /// Its name in the assembled STEP.
@@ -250,6 +260,25 @@ type Boxed = (Handle, Option<BBox>);
 /// Hardware taken out, in that order, each along its candidate way: `(item, way)`; and what is
 /// in then.
 pub(super) type Unfastened = (Vec<(usize, usize)>, Vec<bool>);
+
+/// Take the hardware `held` out of the state `present`, in whatever order it leaves: `way` is the
+/// first way a piece has out of a state. `None`: some of it stays.
+pub(super) fn take_off(
+    mut held: Vec<usize>,
+    present: &[bool],
+    way: &mut dyn FnMut(usize, &[bool]) -> Option<usize>,
+) -> Option<Unfastened> {
+    let mut left = present.to_vec();
+    let mut first = Vec::new();
+    while !held.is_empty() {
+        let mut next = held.iter().enumerate();
+        let (at, k) = next.find_map(|(at, &h)| Some((at, way(h, &left)?)))?;
+        let h = held.remove(at);
+        left[h] = false;
+        first.push((h, k));
+    }
+    Some((first, left))
+}
 
 /// What the located search needs of an item besides a member's tables.
 #[derive(Clone)]
@@ -664,15 +693,6 @@ impl LocatedGeom<'_> {
         };
         let hardware = self.hardware().filter(|&h| present[h]).filter(inside);
         members.iter().copied().chain(hardware).collect()
-    }
-
-    /// The hardware in, as solids where the assembly was solved, each with the members it is
-    /// fixed to.
-    pub(super) fn standing_fittings(&self, present: &[bool]) -> Vec<(Vec<usize>, Handle)> {
-        self.hardware()
-            .filter(|&h| present[h])
-            .filter_map(|h| self.item(h).map(|i| (i.mounted.clone(), i.home)))
-            .collect()
     }
 
     /// `placements` with the hardware on them, but for the items `without`: each member that

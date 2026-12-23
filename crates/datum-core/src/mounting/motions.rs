@@ -8,7 +8,7 @@ use super::moves::{
     turn_between, turned, Item, Move, Samples, Vec3, SAME_TURN,
 };
 use crate::assembly::{world_interface_frame, AssemblyGraph, SolveResult, Transform};
-use crate::insertion::threading::{moved_aside, Replay};
+use crate::insertion::threading::{moved_aside, Mover, Replay};
 use crate::insertion::{HardwareKind, HardwareStep, InsertionOrder, JointWay, RigidPath};
 use crate::ir::{ConnectorKind, Design, NutRef};
 use crate::ride_assembly::{ChainInto, ChainWay};
@@ -245,7 +245,7 @@ impl Motions<'_> {
     /// Member `m` goes in, onto the `placed` ones.
     pub fn member(&self, m: usize, placed: impl Fn(usize) -> bool) -> Vec<Vec<Move>> {
         let stands = self.standing_member(m, self.order.maneuvers.len());
-        if let Some(threading) = self.threading(m) {
+        if let Some(threading) = self.threading(m, None) {
             return threading;
         }
         let out = self.order.withdrawals.get(m).copied().flatten();
@@ -520,47 +520,75 @@ impl Motions<'_> {
         })
     }
 
-    /// Member `m` run along its path from an open end, and the pinions it rolls.
-    fn threading(&self, m: usize) -> Option<Vec<Vec<Move>>> {
+    /// The pre-assembled `members` threaded in as one, led by the first.
+    pub fn unit_threading(&self, members: &[usize]) -> Vec<Vec<Move>> {
+        let lead = members.first();
+        let found = lead.and_then(|&m| self.threading(m, Some(members)));
+        found.unwrap_or_default()
+    }
+
+    /// Member `m` run along its path from an open end with what goes along, and the pinions that
+    /// rolls. `unit`: the group it leads there from the bench.
+    fn threading(&self, m: usize, unit: Option<&[usize]>) -> Option<Vec<Vec<Move>>> {
         let th = self.order.threadings.get(&m)?;
-        let at = self.at(m)?;
+        let at = self.at(unit.and_then(|u| u.last()).copied().unwrap_or(m))?;
         let removed = self.mounted().saturating_sub(at);
         let standing = self.order.maneuvers.iter();
         let standing = standing
             .take_while(|mv| mv.after_removed <= removed)
             .count();
         let now = moved_aside(self.solved, &self.order.maneuvers[..standing]);
+        // (On the bench only its own group is there.)
+        let mut groups = self.order.subassemblies.iter();
+        let bench = groups.find(|s| unit.is_none() && s.members.contains(&m));
         let present: Vec<bool> = (0..self.graph.parts.len())
-            .map(|k| self.at(k).is_some_and(|p| p <= at))
+            .map(|k| {
+                self.at(k).is_some_and(|p| p <= at) && bench.is_none_or(|s| s.members.contains(&k))
+            })
             .collect();
         let run = Replay::new(self.design, self.graph, &now, &present, (m, th))?;
-        let movers = run.movers();
+        // (Environment geometry is swept along, but it is no part of the steps.)
+        let mut movers = run.movers();
+        movers
+            .iter_mut()
+            .for_each(|x| x.members.retain(|&k| self.at(k).is_some()));
+        movers.retain(|x| !x.members.is_empty());
         let poses = |u: f64| -> Option<Vec<Transform>> {
             let all = run.at(u)?;
-            let of = |(members, _): &(Vec<usize>, Vec3)| {
-                let k = *members.first()?;
+            let of = |mover: &Mover| {
+                let k = *mover.members.first()?;
                 let there = all.get(k).copied().flatten()?;
                 Some(there.compose(&self.solved.placement(k)?.inverse()))
             };
             movers.iter().map(of).collect()
         };
-        let pivots: Vec<Vec3> = movers.iter().map(|x| x.1).collect();
+        let pivots: Vec<Vec3> = movers.iter().map(|x| x.pivot).collect();
         let mut samples = sampled(&pivots, (run.from, run.to), &poses)?;
-        let is_in = |h: &HardwareStep| h.after <= at;
+        let is_in = |h: &HardwareStep| h.after <= at || (unit.is_some() && h.bench);
         let items: Vec<Vec<Item>> = movers
             .iter()
-            .map(|(members, _)| self.with_hardware(members, is_in))
-            .collect();
-        let stands: Vec<Transform> = movers
-            .iter()
-            .map(|(members, _)| {
-                let k = members.first().copied().unwrap_or(m);
-                shift(self.standing_member(k, self.order.maneuvers.len()))
-            })
+            .map(|x| self.with_hardware(&x.members, is_in))
             .collect();
         // (Home to the last digit.)
-        samples.last_mut()?.1 = stands.clone();
-        Some(rolled_in(&items, &pivots, &stands, samples, 1))
+        let home = movers.iter().map(|x| {
+            let k = x.members.first().copied().unwrap_or(m);
+            shift(self.standing_member(k, self.order.maneuvers.len()))
+        });
+        samples.last_mut()?.1 = home.collect();
+        // A pinion first turns to where it is when the run begins: the way it turns on the run, back
+        // again. One that comes along does so on the threaded part, which waits outside.
+        let before = |k: usize| -> Vec<Transform> {
+            let Some((_, first)) = samples.first() else {
+                return Vec::new();
+            };
+            let back = samples.iter().rev().map(|(_, now)| match movers[k].comes {
+                true => first[0].compose(&now[0].inverse()).compose(&now[k]),
+                false => now[k],
+            });
+            back.collect()
+        };
+        let before = (1..movers.len()).map(before).collect();
+        Some(rolled_in(&items, &pivots, before, samples))
     }
 
     /// The open chain of ride `way.ride` into its track.
@@ -641,7 +669,14 @@ impl Motions<'_> {
         let links = movers.iter().filter(|x| matches!(x.0, Carrier::Link(_)));
         let home = vec![Transform::IDENTITY; movers.len()];
         let slack = samples.last()?.1.clone();
-        let into = rolled_in(&items, &pivots, &home, samples, links.count());
+        // (The wheels turn the shorter way round to where it begins.)
+        let turned = |stands: &[Transform], samples: &Samples, coming: usize| {
+            let begins = samples.first().map(|x| x.1.clone()).unwrap_or_default();
+            let both = stands.iter().zip(begins).skip(coming);
+            both.map(|(a, b)| vec![*a, b]).collect::<Vec<_>>()
+        };
+        let before = turned(&home, &samples, links.count());
+        let into = rolled_in(&items, &pivots, before, samples);
         // Closed and tensioned it is certified all the way round.
         let run = chain.on();
         let closed = |phase: f64| {
@@ -651,7 +686,8 @@ impl Motions<'_> {
         };
         let mut samples = sampled(&pivots, run, &closed)?;
         samples.last_mut()?.1 = home;
-        let on = rolled_in(&items, &pivots, &slack, samples, 0);
+        let before = turned(&slack, &samples, 0);
+        let on = rolled_in(&items, &pivots, before, samples);
         let far = (run.1 - run.0).abs();
         Some(ChainMoves {
             into,
@@ -669,14 +705,13 @@ pub(super) struct ChainMoves {
     pub on: Option<(f64, Vec<Vec<Move>>)>,
 }
 
-/// The stages of bodies that move together over `samples`; the first `coming` of them come with
-/// the step. The others stand as `stands` says, and first go to where the run begins.
+/// The stages of bodies that move together over `samples`. The last ones first go to where the run
+/// begins: `before`, the poses of each on the way there.
 fn rolled_in(
     items: &[Vec<Item>],
     pivots: &[Vec3],
-    stands: &[Transform],
+    before: Vec<Vec<Transform>>,
     samples: Samples,
-    coming: usize,
 ) -> Vec<Vec<Move>> {
     let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
         return Vec::new();
@@ -688,15 +723,21 @@ fn rolled_in(
             false => (u - first.0) / (last.0 - first.0),
         })
         .collect();
+    let coming = items.len().saturating_sub(before.len());
     let begin: Vec<Move> = (coming..items.len())
-        .filter(|&k| {
-            let (stands, begins) = (&stands[k], &first.1[k]);
-            let off = norm(sub(stands.apply(pivots[k]), begins.apply(pivots[k])));
-            off > 1e-9 || turn_between(stands, begins) > SAME_TURN
+        .zip(before)
+        .filter(|(k, way)| match way.as_slice() {
+            [stands, .., begins] => {
+                let off = norm(sub(stands.apply(pivots[*k]), begins.apply(pivots[*k])));
+                off > 1e-9 || turn_between(stands, begins) > SAME_TURN
+            }
+            _ => false,
         })
-        .map(|k| {
-            let turn = one_in_quarters(pivots[k], vec![stands[k], first.1[k]]);
-            Move::along(items[k].clone(), None, pivots[k], turn)
+        .map(|(k, way)| {
+            let turn = one_in_quarters(pivots[k], way);
+            let mut turn = Move::along(items[k].clone(), None, pivots[k], turn);
+            turn.way = thinned(turn.pivot, turn.way);
+            turn
         })
         .collect();
     let run = (0..items.len()).map(|k| {

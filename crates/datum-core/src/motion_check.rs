@@ -95,6 +95,7 @@ use crate::discharge::Status;
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle,
 };
+use crate::insertion::hardware::Fitting;
 use crate::ir::{Design, MechKind};
 
 /// The largest displacement (mm) of any part between two neighbouring samples.
@@ -108,7 +109,7 @@ mod along;
 mod springs;
 mod statics;
 #[cfg(test)]
-pub(crate) use along::tests::MACHINE;
+pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
 pub use springs::SpringRange;
@@ -401,7 +402,8 @@ pub(crate) struct TravelClearance {
     pub status: Status,
     /// The first pair that is not clear, if any.
     pub worst: Option<PairMotion>,
-    /// Every measured pair (its `at`: the driver value of its first collision, shown).
+    /// Every measured pair (its `at`: the driver value of its first collision, shown). A member
+    /// past the last one is a piece of the view's hardware.
     pub pairs: Vec<PairMotion>,
     /// The samples taken.
     pub samples: usize,
@@ -421,8 +423,8 @@ pub(crate) enum RunView<'a> {
     Leaving(&'a Leaving<'a>),
 }
 
-/// The run of one part along its `rail_along`'s path past everything else still in
-/// ([`crate::insertion::threading`]).
+/// The run of one part, with what goes with it, along its `rail_along`'s path past everything
+/// else still in ([`crate::insertion::threading`]).
 pub(crate) struct Leaving<'a> {
     /// Every member at its place in the solved pose, where its geometry is built.
     pub(crate) base: &'a [Option<Transform>],
@@ -435,6 +437,10 @@ pub(crate) struct Leaving<'a> {
     pub(crate) frames: (Transform, Transform),
     /// How each member moves on the run.
     pub(crate) sides: &'a [Side],
+    /// The point (world, where `now` has it) a member turns about on the run, if it does.
+    pub(crate) turning: &'a [Option<[f64; 3]>],
+    /// The bolts, washers and nuts that are in, each on a member it moves with.
+    pub(crate) hardware: &'a [Fitting],
 }
 
 impl RunView<'_> {
@@ -472,6 +478,25 @@ impl RunView<'_> {
             RunView::Leaving(run) => (run.pose)(u),
         }
     }
+
+    /// The hardware that rides along ([`Leaving::hardware`]).
+    pub(crate) fn hardware(&self) -> &[Fitting] {
+        match self {
+            RunView::Mechanism(_) => &[],
+            RunView::Leaving(run) => run.hardware,
+        }
+    }
+
+    /// The point of its own frame member `k` turns about on the run ([`Leaving::turning`]).
+    pub(crate) fn turns_about(&self, k: usize) -> Option<[f64; 3]> {
+        match self {
+            RunView::Mechanism(_) => None,
+            RunView::Leaving(run) => {
+                let about = run.turning.get(k).copied().flatten()?;
+                Some(run.now.get(k).copied().flatten()?.inverse().apply(about))
+            }
+        }
+    }
 }
 
 /// The solved pose of a run ([`RunView::base`]).
@@ -503,9 +528,6 @@ pub(crate) fn seen_from(
     Some(p)
 }
 
-/// Hardware in place that a member carries: `(the member, the solid at the solved pose)`.
-pub(crate) type Fitting = (usize, Handle);
-
 /// Drive joint `j` from coordinate `u0` to `u1` (the other joints at their pose) and
 /// certify every pair of `present` members whose relative pose changes, exactly as the
 /// motion check certifies a sweep ([`check_pairs`]: samples refined until no present part
@@ -513,7 +535,8 @@ pub(crate) type Fitting = (usize, Handle);
 /// midpoint, contacts split at their plane). What the insertion search uses to thread a
 /// `rail_along` carriage in along its path from an end (a coordinate past the range, past
 /// the path's end even, where the frame runs straight on), or its track over it. The poses are
-/// read as `view` sees them.
+/// read as `view` sees them; its hardware is swept as bodies of its own, numbered on after the
+/// members.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn travel_clearance(
     design: &Design,
@@ -522,7 +545,7 @@ pub(crate) fn travel_clearance(
     j: usize,
     (u0, u1): (f64, f64),
     view: RunView,
-    (present, fittings): (&[bool], &[Fitting]),
+    present: &[bool],
     include: &dyn Fn(usize, usize) -> bool,
 ) -> TravelClearance {
     let indeterminate = |why: String| TravelClearance {
@@ -539,8 +562,20 @@ pub(crate) fn travel_clearance(
         pairs: Vec::new(),
         samples: 0,
     };
-    let n = graph.parts.len();
-    let on = |m: usize| present.get(m).copied().unwrap_or(false);
+    // The members, then the hardware, each piece where its owner is.
+    let hardware = view.hardware();
+    let owner = |k: usize| {
+        k.checked_sub(graph.parts.len())
+            .and_then(|i| hardware.get(i))
+            .map_or(k, |h| h.owner)
+    };
+    let n = graph.parts.len() + hardware.len();
+    let with_hardware = |mut p: Vec<Option<Transform>>| {
+        let own: Vec<_> = (p.len()..n).map(|k| p.get(owner(k)).copied()?).collect();
+        p.extend(own);
+        p
+    };
+    let on = |k: usize| present.get(owner(k)).copied().unwrap_or(false);
     let (lowered, untraced) = match lower_with_placements_with_warnings(design, backend) {
         Ok(l) => (l.placements, l.untraced),
         Err(d) => {
@@ -551,18 +586,14 @@ pub(crate) fn travel_clearance(
             )
         }
     };
-    let mut handles: Vec<Option<Handle>> = graph
+    let handles: Vec<Option<Handle>> = graph
         .parts
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
+        .chain(hardware.iter().map(|h| Some(h.solid.0)))
         .collect();
-    for (owner, fitting) in fittings {
-        if let Some(body) = handles.get_mut(*owner) {
-            *body = body.and_then(|b| backend.compound(&[b, *fitting]).ok());
-        }
-    }
     let base = view.base(design, graph);
-    let base_pl = base.placements;
+    let base_pl = with_hardware(base.placements);
     let world_boxes: Vec<Option<BBox>> = handles
         .iter()
         .enumerate()
@@ -578,13 +609,16 @@ pub(crate) fn travel_clearance(
         })
         .collect();
     // A pose the mechanism does not close in is `None`.
-    let at = |v: f64| view.pose(design, graph, &base_pl, (j, v));
+    let at = |v: f64| {
+        view.pose(design, graph, &base_pl, (j, v))
+            .map(with_hardware)
+    };
     // What the path says of the motion between the samples.
     let path = match view {
         RunView::Leaving(run) => match along::path_rail(design, j) {
             Some(rail) => {
                 let aside = |m: usize| {
-                    let (now, home) = (run.now.get(m)?.as_ref()?, base_pl.get(m)?.as_ref()?);
+                    let (now, home) = (run.now.get(owner(m))?.as_ref()?, base_pl.get(m)?.as_ref()?);
                     Some(now.compose(&home.inverse()))
                 };
                 let boxes: Vec<Option<BBox>> = world_boxes
@@ -592,7 +626,10 @@ pub(crate) fn travel_clearance(
                     .enumerate()
                     .map(|(m, b)| Some(moved_box(b.as_ref()?, &aside(m)?)))
                     .collect();
-                PathSweep::of_run(design, rail, run.frames, &boxes, run.sides)
+                let sides: Vec<Side> = (0..n)
+                    .map(|k| run.sides.get(owner(k)).copied().unwrap_or(Side::Loose))
+                    .collect();
+                PathSweep::of_run(design, rail, run.frames, &boxes, &sides)
             }
             None => return indeterminate("the joint is no `rail_along`".into()),
         },
@@ -643,8 +680,8 @@ pub(crate) fn travel_clearance(
         ));
     }
     // (A pair whose motion the path does not bound is read off the poses alone.)
-    let by_poses =
-        (0..n).any(|a| (a + 1..n).any(|b| on(a) && on(b) && include(a, b) && !path.bounds(a, b)));
+    let include = |a: usize, b: usize| on(a) && on(b) && include(owner(a), owner(b));
+    let by_poses = (0..n).any(|a| (a + 1..n).any(|b| include(a, b) && !path.bounds(a, b)));
     if by_poses {
         let seen: Vec<_> = poses.iter().map(Option::as_ref).collect();
         if let Some(why) = path.unresolved(&qs, &seen, &local_boxes) {
@@ -675,6 +712,8 @@ pub(crate) fn travel_clearance(
         trouble: vec![None; n],
         carried: vec![false; n],
     };
+    let mut names = crate::assembly::member_display_names(design, graph);
+    names.extend(hardware.iter().map(|h| h.name.clone()));
     let pairs = check_pairs(
         backend,
         &handles,
@@ -683,14 +722,13 @@ pub(crate) fn travel_clearance(
         &base_pl,
         &pls,
         &qs,
-        design,
-        graph,
+        &names,
         &nuts,
         &untraced,
         &mut pose_at,
         &path,
         crate::mechanism::shown_value(design, j, 0.0),
-        &|a, b| on(a) && on(b) && include(a, b),
+        &include,
     );
     let status = pairs
         .iter()
@@ -972,6 +1010,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
         // as the collision check places them — so every moving pair of the panel measures its
         // nuts too. A nut that cannot be placed leaves its panel unmeasured (its moving pairs
         // INDETERMINATE), never swept without it.
+        let names = crate::assembly::member_display_names(design, graph);
         let mut nuts = PanelNuts {
             trouble: vec![None; n],
             carried: vec![false; n],
@@ -1319,8 +1358,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     &base_pl,
                     &pls,
                     &qv,
-                    design,
-                    graph,
+                    &names,
                     &nuts,
                     &untraced,
                     &mut pose_at,
@@ -2005,8 +2043,7 @@ fn check_pairs(
     base: &[Option<Transform>],
     poses: &[&Vec<Option<Transform>>],
     qs: &[f64],
-    design: &Design,
-    graph: &AssemblyGraph,
+    names: &[String],
     nuts: &PanelNuts,
     untraced: &[crate::mechanism::UntracedTurn],
     pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
@@ -2029,7 +2066,6 @@ fn check_pairs(
     // Each pair's slot in `out`: a task (resolved below, in pair order) or a verdict fixed
     // here (a member that could not be measured).
     let mut slots: Vec<Result<usize, PairMotion>> = Vec::new();
-    let names = crate::assembly::member_display_names(design, graph);
     let name = |m: usize| {
         names
             .get(m)
@@ -2237,7 +2273,7 @@ fn check_pairs(
         poses,
         local_boxes,
         base,
-        names: &names,
+        names,
         carried: &nuts.carried,
         path,
         shown,

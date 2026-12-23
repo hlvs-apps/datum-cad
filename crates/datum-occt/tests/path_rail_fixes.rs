@@ -72,14 +72,22 @@ fn a_carriage_threaded_past_its_path_end_must_have_left_its_guide() {
     );
 }
 
+/// The machine is undecided, for its guide (or the carriage in it) closes the path at both ends.
+fn walled_in(order: &datum_core::insertion::InsertionOrder) -> bool {
+    order.is_indeterminate()
+        && order
+            .detail
+            .contains("itself closes both ends; whether it goes in")
+}
+
 #[test]
-fn only_a_collision_on_the_path_blocks_its_end_for_good() {
-    // Value: protects=a guide that ends in a loading pocket past the path's end (the slot wide
-    // enough there to lift the carriage out) is never called impossible to mount: past the end
-    // only the straight run on is blocked, which decides nothing; fails_when=a collision on
-    // that extra stretch reads as a blocked end and the order as impossible (E0737);
-    // why_new=the run past the path's end goes on until it is clear of every part, so it meets
-    // walls far from the path; seam=none; no_claim=finding the way out of the pocket
+fn a_guide_closed_at_both_ends_does_not_prove_that_there_is_no_order() {
+    // Value: protects=a guide with a loading pocket (the slot wide enough there to lift the
+    // carriage out), past the path's end or between two walls, is never called impossible to mount:
+    // the walls block the run along the path, which decides nothing; fails_when=a collision on the
+    // way out reads as a closed end and the order as impossible (E0737); why_new=the run past the
+    // path's end goes on until it is clear of every part, so it meets walls far from the path;
+    // seam=none; no_claim=finding the way out of the pocket
     let pocket = LONG_GUIDE
         .replace(
             "let walls =",
@@ -95,9 +103,9 @@ fn only_a_collision_on_the_path_blocks_its_end_for_good() {
         order.detail
     );
     // Walls the carriage meets while its frame is still on the path (x 2 .. 4 and 56 .. 58 of
-    // 0 .. 60) do block both ends.
+    // 0 .. 60): it is not looked for a pocket between them.
     let order = mounted(&LONG_GUIDE.replace("LEFT", "52mm").replace("RIGHT", "106mm"));
-    assert!(order.has_no_order(), "{order:#?}");
+    assert!(walled_in(&order), "{order:#?}");
 }
 
 /// [`LONG_GUIDE`] with a T-bolt turned into the groove at x = -30, in the carriage's way out on
@@ -723,14 +731,12 @@ fn a_track_threads_over_its_fixed_carriage() {
         let t = order.threadings.get(&1);
         assert!(
             order.is_ordered()
-                && t.is_some_and(|t| t.track == 1
-                    && t.entry == entry
-                    && (t.seat - seat).abs() < 1e-9),
+                && t.is_some_and(|t| t.entry == entry && (t.seat - seat).abs() < 1e-9),
             "{order:#?}"
         );
     }
     let order = track("52mm", "106mm");
-    assert!(order.has_no_order(), "{order:#?}");
+    assert!(walled_in(&order), "{order:#?}");
     let order = track("0mm", "158mm");
     assert!(order.is_indeterminate(), "{order:#?}");
     assert!(order.detail.contains("the track #1"), "{}", order.detail);
@@ -937,9 +943,9 @@ fn only_the_part_that_leaves_moves_even_where_a_part_already_out_closed_a_loop()
         [1],
         "{order:#?}"
     );
-    // The first one walled at both ends on the path: neither comes out, for certain.
+    // The first one walled at both ends on the path: neither comes out along it.
     let order = mounted(&under_a_bracket("52mm"));
-    assert!(order.has_no_order(), "{order:#?}");
+    assert!(walled_in(&order), "{order:#?}");
 }
 
 // A guide bent on one arc (r 40 mm, a quarter turn), a wall across its start, over ONE part
@@ -977,10 +983,7 @@ fn a_track_threads_over_two_shoes_at_once() {
     let order = mounted(&over_two_shoes(("115mm", "117mm"), false));
     assert!(order.is_ordered(), "{order:#?}");
     assert!(
-        order
-            .threadings
-            .get(&1)
-            .is_some_and(|t| t.track == 1 && t.entry == 0.0),
+        order.threadings.get(&1).is_some_and(|t| t.entry == 0.0),
         "{order:#?}"
     );
     // Round a bend the pin that leaves its guide last leads: past the path's end, the frame of
@@ -991,10 +994,7 @@ fn a_track_threads_over_two_shoes_at_once() {
     let order = datum_core::insertion::solve_order(&d, &graph, &solved, &mut OcctBackend::new());
     assert!(order.is_ordered(), "{order:#?}");
     let t = &order.threadings[&1];
-    assert!(
-        t.track == 1 && t.entry > 62.0 && (t.seat - 26.0).abs() < 1e-3,
-        "{t:?}"
-    );
+    assert!(t.entry > 62.0 && (t.seat - 26.0).abs() < 1e-3, "{t:?}");
     // The step is that one's, the other named after it.
     let text = datum_core::mounting::instructions(&d, &graph, &solved, &order).render();
     let (step, other) = (
@@ -1008,9 +1008,9 @@ fn a_track_threads_over_two_shoes_at_once() {
             .unwrap_or_else(|| panic!("no {t:?} in\n{text}"))
     };
     assert!(at(step) < at(other), "{text}");
-    // Walls across both ends, each met on the path: that is no order, for certain.
+    // Walls across both ends, each met on the path.
     let order = mounted(&over_two_shoes(("63mm", "115mm"), false));
-    assert!(order.has_no_order(), "{order:#?}");
+    assert!(walled_in(&order), "{order:#?}");
 }
 
 #[test]

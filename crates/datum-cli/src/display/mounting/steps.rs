@@ -302,6 +302,11 @@ impl Stage<'_> {
                 self.waiting.insert(come.item);
             }
         }
+        // A unit from the bench goes to the machine with all that is on it.
+        let from_bench = match on_bench {
+            true => BTreeSet::new(),
+            false => self.waiting.clone(),
+        };
         let mut runs: BTreeMap<Item, Runs> = BTreeMap::new();
         let mut time = 0.0;
         for (k, moves) in told.stages.iter().enumerate() {
@@ -344,7 +349,11 @@ impl Stage<'_> {
                         let stands = self.stands.get(item).copied().unwrap_or(frame);
                         way.push((time, stands));
                     } else if let Some(out) = &out {
-                        self.comes_by(*item, m, out, on_bench);
+                        // What it goes onto takes it along without changing how it leaves that.
+                        let along = self.onto.get(item).is_some_and(|o| {
+                            m.items.contains(o) || [item, o].iter().all(|x| from_bench.contains(x))
+                        });
+                        self.comes_by(*item, out, on_bench || along);
                     }
                     if let Some((_, end)) = way.last() {
                         self.stands.insert(*item, *end);
@@ -352,7 +361,9 @@ impl Stage<'_> {
                             self.home.insert(*item);
                         }
                     }
-                    if !on_bench && !m.way.is_empty() {
+                    // (What only turns in its place there still waits on the bench.)
+                    let leaves = out.is_some() || !self.waiting.contains(item);
+                    if !on_bench && !m.way.is_empty() && leaves {
                         self.arrives.entry(*item).or_insert((i, k));
                         self.waiting.remove(item);
                     }
@@ -396,15 +407,15 @@ impl Stage<'_> {
     }
 
     /// `item` has moved in, `out` the other way round: that is its way, or the end of it when it
-    /// had not come all the way before (it was put in lifted, and is lowered now). What it goes
-    /// onto takes it along without changing how it leaves that.
-    fn comes_by(&mut self, item: Item, by: &Move, out: &Out, on_bench: bool) {
-        let along = self.onto.get(&item).is_some_and(|o| by.items.contains(o));
+    /// had not come all the way before (it was put in lifted, and is lowered now), unless it is
+    /// `known` already.
+    fn comes_by(&mut self, item: Item, out: &Out, known: bool) {
+        let settled = known || self.home.contains(&item);
         match self.comes.get_mut(&item) {
             None => {
                 self.comes.insert(item, out.clone());
             }
-            Some(known) if !on_bench && !along && !self.home.contains(&item) => {
+            Some(known) if !settled => {
                 *known = out.then(known);
             }
             Some(_) => {}
@@ -469,11 +480,18 @@ impl Stage<'_> {
             room.iter().map(|b| pose.boxed(b)).collect()
         })?;
         self.far.insert((j, k), far);
-        for m in moves {
-            let Some(first) = m.way.first() else { continue };
-            let out = m.from.unwrap_or_default().map(|v| v * far);
-            let frame = pose(&first.pose)?.then(&Pose::shifted(out));
-            self.bench.extend(m.items.iter().map(|x| (*x, frame)));
+        // Each where its first move of that step begins: what turns on the unit before it goes was
+        // put on it unturned.
+        for (s, moves) in self.told[j].stages[..=k].iter().enumerate() {
+            for m in moves {
+                let Some(first) = m.way.first() else { continue };
+                let out = if s == k { far } else { 0.0 };
+                let out = m.from.unwrap_or_default().map(|v| v * out);
+                let frame = pose(&first.pose)?.then(&Pose::shifted(out));
+                for x in m.items.iter().filter(|x| group.contains(x)) {
+                    self.bench.entry(*x).or_insert(frame);
+                }
+            }
         }
         Some(())
     }

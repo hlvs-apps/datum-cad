@@ -93,6 +93,13 @@
 //! A retained joint's partner (its snap carve / keyed turn has one sense), a lock collar,
 //! a ride link and a bayonet keep their parent connector's single motion, unchanged.
 //!
+//! ## Along a path: a `rail_along` carriage threaded out
+//!
+//! When no part leaves along a mate axis, a carriage captured in its guide is run out along its
+//! path ([`threading`]), alone or, where what it carries cannot come off it first, together with
+//! that: a group put together on the bench ([`InsertionOrder::subassemblies`]) and threaded in as
+//! one unit, its [`InsertionOrder::threadings`] entry kept under its base.
+//!
 //! ## A path with turns, when every straight way is blocked
 //!
 //! Only when no part leaves along a mate axis (and no maneuver frees one) does the search
@@ -191,12 +198,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 mod advanced;
+mod bench;
 mod dismantle;
 mod fastener_path;
 pub(crate) mod hardware;
 mod rigid_path;
 mod stack;
 pub mod threading;
+use bench::Piece;
 use dismantle::{hardware_status, stuck_hardware, Dismantling, Judge, Pruned};
 pub use fastener_path::{FastenerPath, FastenerPose};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
@@ -422,9 +431,10 @@ pub struct InsertionOrder {
     pub rigid_paths: BTreeMap<usize, RigidPath>,
     /// Spring seating and preload actions, in mounting order.
     pub spring_steps: Vec<crate::spring_mount::SpringStep>,
-    /// SUBASSEMBLIES of the spring-mounting search, in mounting order: parts joined by
-    /// fasteners or dovetails that are put together on their own first and then go in as
-    /// ONE unit. Their members stand together in [`Self::order`], in their pre-assembly
+    /// SUBASSEMBLIES, in mounting order: parts that are put together on their own first and
+    /// then go in as ONE unit — joined by fasteners or dovetails (the spring-mounting search, a
+    /// path with turns), or by whatever hangs them on a part threaded in along its path
+    /// ([`Self::threadings`]). Their members stand together in [`Self::order`], in their pre-assembly
     /// order (the first is the group's base). Empty when none was needed.
     pub subassemblies: Vec<Subassembly>,
     /// CARRIES of the spring-mounting search, in mounting order: a closing member brought
@@ -437,7 +447,8 @@ pub struct InsertionOrder {
     pub mounting_pose: Option<crate::mounting_pose::MountingPose>,
     /// THREADINGS of the located search, by member: a `rail_along` carriage that leaves
     /// (goes in) only along its path, from an open end, or the track over a carriage that holds
-    /// without it ([`threading::Threading`]). Empty when none was needed.
+    /// without it ([`threading::Threading`]). The base of a pre-assembled group
+    /// ([`Self::subassemblies`]) goes in with the whole group. Empty when none was needed.
     pub threadings: BTreeMap<usize, threading::Threading>,
     /// Every bolt (with its washer) and panel nut going in, in mounting order ([`hardware`]):
     /// as soon as the parts it holds together are in, and later only where it would be in the
@@ -498,7 +509,8 @@ pub struct Subassembly {
     /// the ones before it along its own [`InsertionOrder::withdrawals`] direction (reversed).
     pub members: Vec<usize>,
     /// The unit world direction the whole group was withdrawn along: it goes in along the
-    /// opposite, every member moving together.
+    /// opposite, every member moving together. Zero where its base has a path of its own
+    /// ([`InsertionOrder::rigid_paths`], [`InsertionOrder::threadings`]).
     pub axis: [f64; 3],
 }
 
@@ -1478,6 +1490,8 @@ fn solve_order_located_on(
     let mut rigid_paths = BTreeMap::new();
     let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
     let mut subassemblies = Vec::new();
+    // The parts that lost their hold when another one was threaded out, each with that one.
+    let mut left_behind: Vec<(usize, usize)> = Vec::new();
     let clusters = crate::retention::rigid_clusters(design, graph);
     // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
     // workpieces, a plug's room) is not mounted: absent from the search and the order.
@@ -1690,39 +1704,32 @@ fn solve_order_located_on(
             }
         }
         // Stuck along every straight way: a `rail_along` carriage threaded out along its
-        // path, from an open end (it goes in there when mounting), or a track off its carriage.
-        // A threading that cannot be
+        // path, from an open end (it goes in there when mounting), or a track off its carriage,
+        // alone or together with what it still carries. A threading that cannot be
         // decided belongs to THIS state: every later one asks again with the parts still in
         // then, so whatever is still undecided at the end is found there, and nothing older
         // (a carriage out by now, a part gone from its way) explains the parts left.
         let mut thread_unsure: Option<String> = None;
+        let mut removal: Option<advanced::Removal> = None;
         if chain.is_empty() && !design.path_rails.is_empty() {
             let t_th = std::time::Instant::now();
             let found = threading::thread_out(
-                design,
-                graph,
+                &geom,
                 solved,
+                &mut judge,
                 backend,
-                &state.present[..n],
-                &geom.standing_fittings(&state.present),
+                &state.present,
                 &maneuvers,
             );
             crate::ride_assembly::note("  structure: threading along a path", t_th);
             match found {
-                threading::Thread::Out(m, th) => {
-                    take_off_hardware(&geom, &mut judge, backend, &mut state, m, maneuvers.len());
-                    threadings.insert(m, th);
-                    state.take(m, None);
-                    continue;
-                }
-                threading::Thread::Unsure(why) => {
-                    thread_unsure = Some(why);
-                }
+                threading::Thread::Out(r) => removal = Some(r),
+                threading::Thread::Unsure(why) => thread_unsure = Some(why),
                 threading::Thread::No => {}
             }
         }
         // (Debug) why is each remaining member stuck: its blocking parts per candidate.
-        if insertion_debug() {
+        if removal.is_none() && insertion_debug() {
             for x in (1..state.present.len()).filter(|&x| state.present[x]) {
                 eprintln!(
                     "[insertion-debug] #{x}: {}",
@@ -1739,7 +1746,11 @@ fn solve_order_located_on(
         // straight withdrawals it always was (a part trapped without a hand move stays
         // trapped, never "ordered" by a move the report does not mention).
         let mut unapplied: Option<String> = None;
-        if chain.is_empty() && maneuvers.len() < 4 * n && crate::mounting::applies(design) {
+        if removal.is_none()
+            && chain.is_empty()
+            && maneuvers.len() < 4 * n
+            && crate::mounting::applies(design)
+        {
             let t_mv = std::time::Instant::now();
             let hint = maneuvers.last().map(|m: &Maneuver| (m.axis, m.distance));
             let known = judge
@@ -1832,7 +1843,7 @@ fn solve_order_located_on(
             }
         }
         let mut no_path = advanced::NoPath::NotSearched;
-        if chain.is_empty() && unapplied.is_none() {
+        if removal.is_none() && chain.is_empty() && unapplied.is_none() {
             let mark = backend.arena_mark();
             let moved: Vec<bool> = (0..n)
                 .map(|m| maneuvers.iter().any(|mv| mv.members.contains(&m)))
@@ -1847,44 +1858,43 @@ fn solve_order_located_on(
             .map_err(|why| no_path = why);
             if let Err(e) = backend.arena_truncate(mark) {
                 unapplied = Some(e.message);
-            } else if let Ok(advanced::Removal {
-                first,
-                base,
-                bench,
-                path,
-            }) = found
-            {
-                for (h, way) in first {
-                    state.take_hardware(&geom, h, way, maneuvers.len());
-                }
-                if !bench.is_empty() {
-                    let members = std::iter::once(base)
-                        .chain(bench.iter().rev().filter_map(|b| match b {
-                            advanced::Bench::Member(m, _) => Some(*m),
-                            advanced::Bench::Hardware(..) => None,
-                        }))
-                        .collect();
-                    subassemblies.push(Subassembly {
-                        members,
-                        axis: [0.0; 3],
-                    });
-                }
-                rigid_paths.insert(base, path);
-                for piece in bench {
-                    match piece {
-                        advanced::Bench::Member(m, way) => {
-                            chosen[m] = Some(geom.cands[m][way].axis);
-                            chosen_pre[m] = geom.cands[m][way].pre;
-                            state.take(m, None);
-                        }
-                        advanced::Bench::Hardware(h, way) => {
-                            state.take_bench_hardware(&geom, h, way, maneuvers.len());
-                        }
+            } else {
+                removal = found.ok();
+            }
+        }
+        if let Some(out) = removal {
+            let base = out.base;
+            for (h, way) in out.first {
+                state.take_hardware(&geom, h, way, maneuvers.len());
+            }
+            if !out.bench.is_empty() {
+                let members = out.bench.iter().rev().filter_map(|p| match p {
+                    Piece::Member(m, _) => Some(*m),
+                    Piece::Hardware(..) => None,
+                });
+                subassemblies.push(Subassembly {
+                    members: std::iter::once(base).chain(members).collect(),
+                    axis: [0.0; 3],
+                });
+            }
+            rigid_paths.extend(out.path.map(|path| (base, path)));
+            threadings.extend(out.threadings);
+            left_behind.extend(out.left.into_iter().map(|k| (k, base)));
+            for piece in out.bench {
+                match piece {
+                    Piece::Member(m, way) => {
+                        let way = way.map(|k| geom.cands[m][k]);
+                        chosen[m] = way.map(|c| c.axis);
+                        chosen_pre[m] = way.and_then(|c| c.pre);
+                        state.take(m, None);
+                    }
+                    Piece::Hardware(h, way) => {
+                        state.take_bench_hardware(&geom, h, way, maneuvers.len());
                     }
                 }
-                state.take(base, None);
-                continue;
             }
+            state.take(base, None);
+            continue;
         }
         // Nothing more leaves with this hardware in: what can come out of it does, and
         // everything is tried again.
@@ -1925,6 +1935,15 @@ fn solve_order_located_on(
         if crate::ride_assembly::profiling() {
             eprintln!("[assembly-profile] {}", crate::collide::stats::summary());
         }
+        // Bare parts are threaded before units: what is stuck without the carriage that held it might
+        // have come out with it.
+        let bereft = left_behind.iter().find(|(k, _)| state.present[*k]);
+        let thread_unsure = thread_unsure.or(bereft.map(|(k, base)| {
+            format!(
+                "#{k} was held by #{base}, which was threaded out without it; whether the two go in \
+                 together, as one unit, is not searched"
+            )
+        }));
         // Only the ground is a confirmed prefix: the removed parts go in LAST.
         let order = vec![0usize];
         let (outcome, detail) = if let Some(why) = unapplied {
@@ -2014,7 +2033,7 @@ fn solve_order_located_on(
     }
 }
 
-/// Take member `m` out, the hardware it waits for first: its way.
+/// Take member `m` out, the hardware it waits for first ([`Judge::leave`]): its way.
 fn take_out(
     geom: &LocatedGeom<'_>,
     judge: &mut Judge,
@@ -2023,26 +2042,14 @@ fn take_out(
     m: usize,
     displaced: usize,
 ) -> Option<Candidate> {
-    take_off_hardware(geom, judge, backend, state, m, displaced);
-    let way = judge.first_clear(geom, backend, m, &state.present);
-    state.take(m, way);
-    way.map(|k| geom.cands[m][k])
-}
-
-/// Take out the hardware member `m` waits for ([`Judge::leave`]).
-fn take_off_hardware(
-    geom: &LocatedGeom<'_>,
-    judge: &mut Judge,
-    backend: &mut impl GeometryBackend,
-    state: &mut Dismantling<'_>,
-    m: usize,
-    displaced: usize,
-) {
     for h in judge.leave(geom, backend, m, &state.present).first {
         if let Some(way) = judge.first_clear(geom, backend, h, &state.present) {
             state.take_hardware(geom, h, way, displaced);
         }
     }
+    let way = judge.first_clear(geom, backend, m, &state.present);
+    state.take(m, way);
+    way.map(|k| geom.cands[m][k])
 }
 
 /// The chains' assemblies, and the hardware `(item, way)` that goes in after them.
@@ -12153,8 +12160,11 @@ mod tests {
                 max: [1.0; 3],
             })
         }
-        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
-            self.inner.volume(h)
+        fn intersect(&mut self, a: Handle, _b: Handle) -> GeometryResult<Handle> {
+            Ok(a)
+        }
+        fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
+            Ok(1.0)
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
             self.inner.bounding_extent(h, dx, dy, dz)
@@ -13676,7 +13686,7 @@ mod tests {
 
     /// A [`LocatedGeom`] over `design` with the given handles and boxes: one straight `+Z`
     /// candidate per member, no joint motions, no screws.
-    fn bare_geom<'a>(
+    pub(super) fn bare_geom<'a>(
         design: &'a Design,
         graph: &'a AssemblyGraph,
         handles: Vec<Handle>,
@@ -13710,6 +13720,37 @@ mod tests {
             resolves: ResolveMemo::default(),
             corner_meshes: CornerMeshes::default(),
         }
+    }
+
+    // Value: protects=a part that is not simply drawn off (a snap that has to be pressed, a part a
+    // lock collar holds) is not put onto a unit on the bench by a straight step; fails_when=its
+    // drawn solid is clear on the way and the step is ordered without the press or the lock; why_new=no
+    // unit held such a joint; seam=Workbench::way, on boxes; no_claim=ordering such a unit
+    #[test]
+    fn a_part_with_a_motion_of_its_own_has_no_plain_way_out() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let mut backend = crate::spring_mount::Boxes::default();
+        let a = backend.box3(10.0, 10.0, 10.0).expect("a box");
+        let b = backend.translate(a, 0.0, 0.0, 11.0).expect("a box");
+        let boxes = [a, b].map(|h| backend.measure_bbox(h).expect("its box"));
+        let geom = bare_geom(&d, &g, vec![a, b], boxes.to_vec());
+        let mut out = |geom: &LocatedGeom| {
+            let bench = bench::Workbench::new(geom, 0, &[0, 1], Vec::new());
+            let way = bench.way(&mut backend, 1, &bench.present)?;
+            Some((geom.cands[1][way].axis, geom.cands[1][way].pre))
+        };
+        assert_eq!(out(&geom), Some(([0.0, 0.0, 1.0], None)));
+        let mut snap = geom.clone();
+        snap.motions[1] = JointMotion::Snap {
+            partner: 0,
+            carved_partner: Some(a),
+            carved_self: None,
+        };
+        assert_eq!(out(&snap), None);
+        let mut locked = geom.clone();
+        locked.extra[1].locked_by.push(0);
+        assert_eq!(out(&locked), None);
     }
 
     // Value: protects=a maneuver the backend cannot apply never moves a box without its solid; fails_when=apply_move shifts the member's box after a failed locate (the box gate and the kernel then judge different poses) or reports no error; why_new=no test applied a maneuver on a failing backend; seam=none; no_claim=does not drive the search loop to its indeterminate verdict

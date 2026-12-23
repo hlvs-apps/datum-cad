@@ -169,9 +169,8 @@ mod ffi {
     /// The MEASURED volumetric CENTROID (center of mass) of a solid, `(x, y, z)` mm. A cxx
     /// SHARED struct so both sides see the same definition; the wrapper packs it into an
     /// `[f64; 3]`. (Three scalars rather than a `[f64; 3]` because cxx shared structs do not
-    /// carry fixed-size arrays.) Computed from `BRepGProp::VolumeProperties` +
-    /// `GProp_GProps::CentreOfMass` — the SAME machinery `volume` and the assembly-member
-    /// canonical sort use — so it is the true centroid, NOT the AABB midpoint.
+    /// carry fixed-size arrays.) Measured over the same closed surface as `volume`, so it is
+    /// the true centroid, NOT the AABB midpoint.
     struct CentroidResult {
         x: f64,
         y: f64,
@@ -476,7 +475,7 @@ mod ffi {
             check_intersections: bool,
         ) -> Result<usize>;
         // FEM region queries: 0 = OUT, 1 = ON, 2 = IN per point; and the faces of `h`
-        // inside `region` as flat [index, cx, cy, cz, area] records.
+        // inside `region` as flat [index, cx, cy, cz, area, area error] records.
         fn classify_points(
             self: Pin<&mut OcctCtx>,
             region: usize,
@@ -542,6 +541,8 @@ mod ffi {
         ) -> Result<Vec<usize>>;
         fn compound(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
         fn interference_within(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<f64>>;
+        fn volume_overlaps(self: &OcctCtx, h: usize, unknown: &mut Vec<String>)
+            -> Result<Vec<f64>>;
         fn compound_children(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<usize>>;
         fn write_step_named(
             self: Pin<&mut OcctCtx>,
@@ -563,6 +564,8 @@ mod ffi {
         /// READS the context only (a measurement batch calls it on several threads at once
         /// while nothing mutates it; see `shim.h` and `measure_batch.rs`).
         fn common_volume(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
+        /// TESTS: what the shim's `Overlap` measures of `a` and `b`.
+        fn overlap(self: &OcctCtx, a: usize, b: usize, error: &mut f64) -> Result<f64>;
         /// One independent pair query of a batch, READING the context only (safe to call
         /// on several threads at once while nothing mutates it; see `shim.h`).
         /// `inner_parallel`: whether its distances may also use OCCT's thread pool.
@@ -1191,6 +1194,15 @@ pub struct OcctBackend {
 }
 
 impl OcctBackend {
+    /// TESTS: the volume (mm³) that `a` and `b` share as the shim's `Overlap`, which uses no
+    /// boolean, measures it, and how far that may be off (infinite: it cannot tell).
+    #[doc(hidden)]
+    pub fn overlap(&self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
+        let mut error = 0.0;
+        let volume = self.ctx.overlap(a.0, b.0, &mut error).map_err(err)?;
+        Ok((volume, error))
+    }
+
     /// Per face of `h` meshed for collision at `deflection`: `[kind (0 no proven bound, 1
     /// planar, 2 curved), BRepMesh's figure, the own sampled measure (surface against the
     /// triangle's plane), the proven bound (-1: none), the dense-sampled same-parameter
@@ -2511,6 +2523,47 @@ fn decode_cones(spans: &[f64]) -> GeometryResult<Vec<datum_core::geom::ConicalSp
         .collect()
 }
 
+/// The shim's flat `interference_within` / `volume_overlaps` list as pairs. `unknown`: per pair
+/// why it could not be measured (else empty).
+fn decode_overlaps(flat: &[f64], unknown: Vec<String>) -> GeometryResult<Vec<SolidOverlap>> {
+    let bad = || GeometryError::new("interference: malformed pair list from the kernel");
+    let mut out = Vec::new();
+    let mut unknown = unknown.into_iter();
+    let mut i = 0;
+    let next = |i: &mut usize| -> GeometryResult<f64> {
+        let v = *flat.get(*i).ok_or_else(bad)?;
+        *i += 1;
+        Ok(v)
+    };
+    while i < flat.len() {
+        let volume = next(&mut i)?;
+        let error = next(&mut i)?;
+        let mut three =
+            || -> GeometryResult<[f64; 3]> { Ok([next(&mut i)?, next(&mut i)?, next(&mut i)?]) };
+        let (at, within) = (three()?, [three()?, three()?]);
+        let of = [next(&mut i)?, next(&mut i)?];
+        let mut paths: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        for p in &mut paths {
+            let n = next(&mut i)? as usize;
+            for _ in 0..n {
+                p.push(next(&mut i)? as u32);
+            }
+        }
+        let [a, b] = paths;
+        out.push(SolidOverlap {
+            volume,
+            error,
+            at,
+            within,
+            of,
+            unknown: unknown.next().filter(|why| !why.is_empty()),
+            a,
+            b,
+        });
+    }
+    Ok(out)
+}
+
 /// Map a `measure_mate` shim exception to a [`GeometryError`], extracting the E-code the
 /// shim encoded as a leading `E0450:` / `E0451:` / `E0448:` tag (zero-match / ambiguous /
 /// STL-no-analytic-feature). The lowerer surfaces the carried code as the localized
@@ -3797,19 +3850,20 @@ impl GeometryBackend for OcctBackend {
             .pin_mut()
             .faces_in_region(h.0, region.0, &mut flat)
             .map_err(err)?;
-        if !flat.len().is_multiple_of(5) {
+        if !flat.len().is_multiple_of(6) {
             return Err(GeometryError::new("faces_in_region: malformed face buffer"));
         }
-        Ok(flat
-            .as_chunks::<5>()
+        flat.as_chunks::<6>()
             .0
             .iter()
-            .map(|c| RegionFace {
-                index: c[0] as usize,
-                centroid: [c[1], c[2], c[3]],
-                area: c[4],
+            .map(|&[index, x, y, z, area, error]| {
+                Ok(RegionFace {
+                    index: index as usize,
+                    centroid: [x, y, z],
+                    area: fem::known_area("faces_in_region", area, error)?,
+                })
             })
-            .collect())
+            .collect()
     }
 
     fn structural(&mut self, case: &FemCase) -> GeometryResult<FemOutcome> {
@@ -4108,28 +4162,13 @@ impl GeometryBackend for OcctBackend {
 
     fn interference_within(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
         let flat = self.ctx.pin_mut().interference_within(h.0).map_err(err)?;
-        let bad = || GeometryError::new("interference: malformed pair list from the kernel");
-        let mut out = Vec::new();
-        let mut i = 0;
-        let next = |i: &mut usize| -> GeometryResult<f64> {
-            let v = *flat.get(*i).ok_or_else(bad)?;
-            *i += 1;
-            Ok(v)
-        };
-        while i < flat.len() {
-            let volume = next(&mut i)?;
-            let at = [next(&mut i)?, next(&mut i)?, next(&mut i)?];
-            let mut paths: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
-            for p in &mut paths {
-                let n = next(&mut i)? as usize;
-                for _ in 0..n {
-                    p.push(next(&mut i)? as u32);
-                }
-            }
-            let [a, b] = paths;
-            out.push(SolidOverlap { volume, at, a, b });
-        }
-        Ok(out)
+        decode_overlaps(&flat, Vec::new())
+    }
+
+    fn volume_overlaps(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        let mut unknown = Vec::new();
+        let flat = self.ctx.volume_overlaps(h.0, &mut unknown).map_err(err)?;
+        decode_overlaps(&flat, unknown)
     }
 
     fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
@@ -4478,7 +4517,7 @@ impl GeometryBackend for OcctBackend {
 
     fn survey(&mut self, h: Handle) -> GeometryResult<datum_core::inspect::Survey> {
         let v = self.ctx.pin_mut().survey(h.0).map_err(err)?;
-        if v.len() != 42 {
+        if v.len() != 46 {
             return Err(GeometryError::new(
                 "survey: the kernel answered a malformed record",
             ));
@@ -4507,6 +4546,10 @@ impl GeometryBackend for OcctBackend {
                 free_edges: v[40] as usize,
                 unbalanced_edges: v[41] as usize,
             },
+            volume_error: v[42],
+            area_error: v[43],
+            centroid_error: v[44],
+            inertia_error: v[45],
         })
     }
 
@@ -5371,7 +5414,7 @@ mod tests {
     #[test]
     fn single_solid_volume_matches_the_analytic_value() {
         // A diameter-10, height-5 cylinder has volume pi*r^2*h = pi*25*5 ~= 392.7.
-        // The new `volume` shim measures it (BRepGProp::VolumeProperties + Mass).
+        // The new `volume` shim measures it (measure.cpp).
         // Determinism caveat: a tolerance band, never bit-exact equality.
         let mut b = OcctBackend::new();
         let c = b.cylinder(10.0, 5.0).expect("cylinder");

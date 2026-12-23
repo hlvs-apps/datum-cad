@@ -51,6 +51,11 @@ impl NamedNode {
     /// names of the groups it lies in and of its leaf, `/`-joined, without the root's.
     /// Indices below a leaf (the solids of one fused part) are ignored.
     pub fn path_name(&self, path: &[u32]) -> String {
+        self.path_split(path).0
+    }
+
+    /// [`Self::path_name`], and the indices below the leaf that it ignores.
+    pub fn path_split<'a>(&self, path: &'a [u32]) -> (String, &'a [u32]) {
         let mut node = self;
         let mut parts: Vec<&str> = Vec::new();
         for &i in path {
@@ -60,11 +65,12 @@ impl NamedNode {
             node = child;
             parts.push(&node.name);
         }
-        if parts.is_empty() {
+        let name = if parts.is_empty() {
             self.name.clone()
         } else {
             parts.join("/")
-        }
+        };
+        (name, &path[parts.len()..])
     }
 }
 
@@ -218,6 +224,8 @@ mod tests {
         assert_eq!(counts, [2, 0, 2, 0, 0]);
         assert_eq!(t.path_name(&[1, 1]), "bretter/brett 2");
         assert_eq!(t.path_name(&[0, 3]), "kopf");
+        assert_eq!(t.path_split(&[0, 3]), ("kopf".to_string(), &[3][..]));
+        assert_eq!(t.path_split(&[1, 1]).1, &[] as &[u32]);
         assert_eq!(t.path_name(&[]), "machine");
     }
 

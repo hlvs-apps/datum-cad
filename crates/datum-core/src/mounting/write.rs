@@ -4,16 +4,15 @@
 mod chain;
 mod hardware;
 mod springs;
+mod threading;
 
 use hardware::Fastening;
 use springs::carrier_groups;
+use threading::put_on_first;
 
 use super::motions::Motions;
 use super::moves::{scale, Come, Item, Move, Place, Step};
-use super::{
-    action, also, direction_words, fmt, group_name, offset_words, range_words, rank,
-    rigid_path_line,
-};
+use super::{action, also, direction_words, fmt, group_name, offset_words, rank, rigid_path_line};
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::insertion::{Carry, InsertionOrder, Subassembly};
 use crate::ir::{ConnectorKind, Design};
@@ -287,14 +286,22 @@ impl<'a> Writer<'a> {
             self.group(o) != self.group(m) && self.place(o).zip(last).is_some_and(|(p, at)| p < at)
         });
         let onto = onto.map(|(_, o)| o);
-        Step {
-            place: Place::Bench,
-            brings: vec![Come::onto(Item::Member(m), onto)],
-            ..Step::said(format!(
+        let begin = match who.as_slice() {
+            [one] => format!(
+                "Take {one} on its own: it goes in later, with what is fastened to it before."
+            ),
+            _ => format!(
                 "Pre-assemble {} on their own (they go in together later): start with `{}`.",
                 who.join(", "),
                 self.name(m)
-            ))
+            ),
+        };
+        let bought = |k: usize| self.bought_on(k, m, &sub.members);
+        let first = put_on_first(self.order.threadings.get(&m), &bought);
+        Step {
+            place: Place::Bench,
+            brings: vec![Come::onto(Item::Member(m), onto)],
+            ..Step::said(begin + &first)
         }
     }
 
@@ -322,7 +329,11 @@ impl<'a> Writer<'a> {
         let order = self.order;
         let name = |x: usize| self.name(x);
         let d = direction_words(sub.axis.map(|x| -x));
-        let joins = self.unit_joins(at, sub);
+        // Threaded onto its path as one (or its track over the carriage), led by its base.
+        let threaded = sub.members.first().and_then(|b| order.threadings.get(b));
+        let mut joins = self.unit_joins(at, sub);
+        joins.retain(|j| threaded.is_none_or(|th| th.connector != j.0));
+        let threading = threaded.and_then(|th| self.threading_line(th, &sub.members));
         let what = group_name(&sub.members, &name);
         let items = self.motions.group(&sub.members);
         // A CARRIER GROUP goes in as one through the closing member; what it is fastened
@@ -346,12 +357,16 @@ impl<'a> Writer<'a> {
                 stages: vec![vec![Move::coming(items, sub.axis, held(c))]],
                 ..Step::said(self.carry_guide_line(c, &what, &d, &sub.members))
             },
-            (None, None) => match path {
-                None => Step {
+            (None, None) => match (threading, path) {
+                (Some(line), _) => Step {
+                    stages: self.motions.unit_threading(&sub.members),
+                    ..Step::said(line)
+                },
+                (None, None) => Step {
                     stages: vec![vec![Move::coming(items, sub.axis, [0.0; 3])]],
                     ..Step::said(format!("Insert {what} as one unit, moving {d}."))
                 },
-                Some(path) => Step {
+                (None, Some(path)) => Step {
                     stages: self.motions.group_path(&sub.members, path),
                     ..Step::said(rigid_path_line(&format!("{what} as one unit"), path, &name))
                 },
@@ -360,12 +375,12 @@ impl<'a> Writer<'a> {
         if let Some(c) = closer {
             self.with_relaxed_springs(&mut step, c);
         }
+        let with = threaded.map_or(&[][..], |th| &th.with);
+        let on_it = |k: usize| sub.members.contains(&k) || with.contains(&k);
         let glued = |e: &crate::assembly::AssemblyEdge| {
-            sub.members.contains(&e.a)
-                && sub.members.contains(&e.b)
-                && self.kind(e.connector) == Some(ConnectorKind::Glued)
+            on_it(e.a) && on_it(e.b) && self.kind(e.connector) == Some(ConnectorKind::Glued)
         };
-        if carrier.is_some() && self.graph.edges.iter().any(glued) {
+        if (carrier.is_some() || threaded.is_some()) && self.graph.edges.iter().any(glued) {
             step.text
                 .insert_str(0, "Allow the group's adhesive joints to cure. ");
         }
@@ -416,7 +431,20 @@ impl<'a> Writer<'a> {
         // pre-assembled group only to its own members (it joins the rest as one unit).
         let mut now: Vec<(usize, usize)> = Vec::new(); // (connector, other member)
         let mut later: Vec<(usize, usize)> = Vec::new(); // (when the later partner comes in, the step reference for it)
+                                                         // The bought parts that are on a threaded unit before its own parts go on.
+        let base = group.and_then(|g| order.subassemblies.get(g)?.members.first());
+        let bought = base.and_then(|b| order.threadings.get(b));
+        let bought = bought.map_or(&[][..], |th| &th.with);
         for (c, other) in self.joins(m) {
+            if bought.contains(&other) {
+                // (`attach` is no step: it only says where a bought part is. One that does not fix
+                // the two to each other may lead to a bought part on what stands.)
+                let rigid = |k| k != ConnectorKind::Attach && crate::retention::is_rigid(k);
+                if self.kind(c).is_some_and(rigid) {
+                    now.push((c, other));
+                }
+                continue;
+            }
             if group.is_some() && self.group(other) != group {
                 continue;
             }
@@ -479,39 +507,19 @@ impl<'a> Writer<'a> {
             (Some(d), None, _) => format!(", moving {d}"),
             _ => String::new(),
         };
-        // A carriage threaded in along its path from an open end, or its track over it (`th`'s
-        // arc lengths are the carriage's in it).
+        // A carriage threaded in along its path from an open end, or its track over it.
         let threaded = order.threadings.get(&m);
-        let over = threaded.filter(|th| th.track == m).and_then(|th| {
-            let e = graph.edges.iter().find(|e| e.connector == th.connector)?;
-            let ConnectorKind::PathRail { joint } = self.kind(th.connector)? else {
-                return None;
-            };
-            Some((th.connector, name(e.b), joint))
-        });
-        let moving = match (threaded, &over) {
-            (Some(th), Some((_, carriage, _))) => format!(
-                ", the {} of its path (s = {}mm) first, until `{carriage}` is at its seat at s = {}mm",
-                if th.entry <= 0.0 { "start" } else { "end" },
-                fmt(th.entry),
-                fmt(th.seat)
-            ),
-            (Some(th), None) => format!(
-                ", in at the {} of its path (s = {}mm) and along the path to its seat at s = {}mm",
-                if th.entry <= 0.0 { "start" } else { "end" },
-                fmt(th.entry),
-                fmt(th.seat)
-            ),
-            (None, _) => moving,
-        };
         // The primary action: the strongest connector to a placed part (the one a threaded part
         // is led by, of several paths it rides).
         let led = |c: usize| threaded.is_some_and(|th| th.connector == c);
         now.sort_by_key(|&(c, o)| (rank(design, c), !led(c), c, o));
-        let onto = now.first().map(|&(_, o)| o);
+        let onto = now.iter().map(|&(_, o)| o);
+        let onto = onto.chain(placed.iter().copied());
         // (On the bench it goes along with the base when nothing there holds it yet.)
-        let base = || order.subassemblies.get(group?)?.members.first().copied();
-        let onto = onto.or(placed.first().copied()).or_else(base);
+        let onto = onto
+            .filter(|&o| self.place(o).is_some())
+            .chain(base.copied())
+            .next();
         let is_dovetail = |c: usize| matches!(self.kind(c), Some(ConnectorKind::Dovetail { .. }));
         // A part slid into dovetail sockets: one sentence for all its tails into one part, then
         // the screws / bolts that hold the slide.
@@ -521,15 +529,13 @@ impl<'a> Writer<'a> {
             .map(|&(_, o)| o);
         for (i, &(c, o)) in now.iter().enumerate() {
             if i == 0 {
-                let text = match &over {
-                    Some((rail, carriage, joint)) if *rail == c => format!(
-                        "Thread `{}` over `{carriage}` as its track (`{carriage}` {})",
-                        name(m),
-                        range_words(design, *joint).trim_start_matches("it ")
-                    ),
-                    _ => self.action(c, m, o),
-                };
-                parts.push(format!("{text}{moving}."));
+                let threading = threaded.filter(|th| th.connector == c);
+                let line = threading.and_then(|th| self.threading_line(th, &[m]));
+                let first = || put_on_first(threading, &|k| format!("`{}`", name(k)));
+                parts.push(match line {
+                    Some(line) => line + &first(),
+                    None => format!("{}{moving}.", self.action(c, m, o)),
+                });
             } else if dovetail_onto == Some(o) && is_dovetail(c) {
                 continue;
             } else if dovetail_onto.is_some()

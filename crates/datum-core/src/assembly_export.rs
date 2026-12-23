@@ -14,9 +14,8 @@
 //!   drawings use); fasteners steel grey.
 //! - **Fastener pose** — a LOCATED bolt's screw lies on its mate axis (the base
 //!   side's frame `+Z` points toward the head), its head bearing on the second
-//!   operand's outer face. A washer measures the bearing height within its annular
-//!   footprint. A bare screw uses the full extent along the axis (a raised boss can
-//!   make the head float — documented approximation). A legacy (un-located) bolt sits on
+//!   operand's outer face: the highest material within the annular footprint of its
+//!   washer, or of the head itself. A legacy (un-located) bolt sits on
 //!   the `+Z` stack axis with its head on top of the stack — the same head seat the
 //!   accessibility check assumes.
 //! - **Determinism** — fixed member/connector order, a fixed palette, and the
@@ -676,10 +675,12 @@ fn plan_placed(
 /// the envelope's local frame (shank along `+Z` from 0 to its length, head above) to the
 /// assembly's. A LOCATED bolt lies on its mate axis (the base side's frame `+Z` toward the
 /// head) with its head bearing on the clamped part or the washer. The bearing height is
-/// measured in the mate frame on `clamped` (member `e.b`'s placed solid), within an
-/// installed washer's footprint. A legacy (un-located) bolt sits on the `+Z` stack axis with
-/// its head on top of the stack. The one pose both assembled STEPs and the parametric export
-/// place a fastener at. `Err` carries the reason (the caller localizes it, `E0504`).
+/// measured in the mate frame on `clamped` (member `e.b`'s placed solid), within the footprint
+/// of the washer or of the head itself: a head in a counterbore, or on a low foot beside a
+/// wall, sits where the material under it ends, not on the part's highest point. (On a part
+/// with an STL in it a head without a washer sits on the highest point.) A legacy (un-located) bolt sits on the `+Z`
+/// stack axis with its head on top of the stack. The one pose both assembled STEPs and the
+/// parametric export place a fastener at. `Err` carries the reason (the caller localizes it, `E0504`).
 pub fn fastener_pose(
     design: &Design,
     graph: &AssemblyGraph,
@@ -746,7 +747,8 @@ pub fn fastener_pose(
 /// How far out along the `+Z` of its mate frame `w` a LOCATED bolt's head — or the washer
 /// under it — bears on the clamped part, whose placed solid is `clamped` (mm): the outermost
 /// material under its bearing annulus, so a head in a counterbore sits in it. A head with no
-/// material under it (a hole wider than the head) keeps the part's outermost face.
+/// material under it (a hole wider than the head) keeps the part's outermost face, and so does
+/// one on a part with a mesh (an STL) in it.
 pub(crate) fn bearing_face(
     design: &Design,
     conn: &crate::ir::Connector,
@@ -761,22 +763,28 @@ pub(crate) fn bearing_face(
             .standard_parts
             .get(washer)
             .ok_or("its washer is missing")?;
-        annulus_seat(backend, local, &bounds, &ring.envelope).map_err(|e| e.message)?
+        annulus_seat(backend, local, &bounds, &ring.envelope)
+            .map_err(|e| e.message)?
+            .ok_or("no clamped material under the washer's bearing annulus")?
     } else {
         let top = bounds.max[2];
-        let under_head = conn
+        let ring = conn
             .fastener()
             .and_then(|i| design.standard_parts.get(i))
             .and_then(|p| {
-                let [head, shank] =
-                    ["head_diameter", "nominal"].map(|k| p.dimensions.get(k).map(|q| q.value));
+                let dimension = |k: &str| p.dimensions.get(k).copied();
+                let outer_diameter = dimension("head_diameter")?;
                 Some(Envelope::AnnularRing {
-                    outer_diameter: Quantity::mm(head?),
-                    bore: Quantity::mm(shank?),
-                    width: Quantity::mm(1.0),
+                    outer_diameter,
+                    bore: dimension("nominal")?,
+                    width: outer_diameter,
                 })
-            })
-            .and_then(|ring| annulus_seat(backend, local, &bounds, &ring).ok());
+            });
+        let under_head = match ring.map(|r| annulus_seat(backend, local, &bounds, &r)) {
+            // (A mesh is no solid the kernel could cut.)
+            Some(Err(_)) if has_mesh(backend, local) => None,
+            seat => seat.transpose().map_err(|e| e.message)?.flatten(),
+        };
         // (The two measures of a plain outer face agree to the kernel's tolerance.)
         under_head.filter(|&z| z < top - 1e-6).unwrap_or(top)
     };
@@ -787,19 +795,32 @@ pub(crate) fn bearing_face(
     }
 }
 
+/// Whether faces of `h` belong to no solid, as those of an STL. (`false` where that is not known.)
+fn has_mesh(backend: &mut impl GeometryBackend, h: Handle) -> bool {
+    let mut count = || -> GeometryResult<bool> {
+        let all = backend.survey(h)?;
+        let mut of_solids = 0;
+        for solid in backend.solids_of(h)? {
+            of_solids += backend.face_count(solid)?;
+        }
+        Ok(all.solids == 0 || all.faces > of_solids)
+    };
+    count().unwrap_or(false)
+}
+
 /// Height of the clamped material under a bearing annulus (a washer's, a screw head's) in the
-/// mate frame.
+/// mate frame; `None` where there is none.
 fn annulus_seat(
     backend: &mut impl GeometryBackend,
     clamped: Handle,
     bounds: &BBox,
-    washer: &Envelope,
-) -> GeometryResult<f64> {
+    bearing: &Envelope,
+) -> GeometryResult<Option<f64>> {
     let Envelope::AnnularRing {
         outer_diameter,
         bore,
         ..
-    } = washer
+    } = bearing
     else {
         return Err(GeometryError::new(
             "the head washer has no annular envelope",
@@ -817,11 +838,9 @@ fn annulus_seat(
     let support = backend.intersect(clamped, column)?;
     let volume = backend.volume(support)?;
     if !volume.is_finite() || volume <= 0. {
-        return Err(GeometryError::new(
-            "no clamped material under the washer's bearing annulus",
-        ));
+        return Ok(None);
     }
-    Ok(backend.measure_bbox_tight(support)?.max[2])
+    Ok(Some(backend.measure_bbox_tight(support)?.max[2]))
 }
 
 /// Build a bolt's standard part (screw or head washer) at its seated pose.

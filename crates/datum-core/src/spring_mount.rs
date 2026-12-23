@@ -56,6 +56,8 @@ mod carry;
 mod general;
 mod hold;
 pub(crate) use carry::{CarryPlan, CarryRefusal, CARRY_CENTERING_MM};
+#[cfg(test)]
+pub(crate) use general::tests::Boxes;
 use general::GeneralInstalled;
 
 #[derive(Clone, Copy)]
