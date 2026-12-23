@@ -73,6 +73,9 @@ args of `link`: Ok(
                 declared_at: Some(
                     635..654,
                 ),
+                set_at: Some(
+                    649..654,
+                ),
             },
         ],
         structs: [],

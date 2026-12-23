@@ -64,6 +64,9 @@ args of `spring_fixture`: Ok(
                 declared_at: Some(
                     45..67,
                 ),
+                set_at: Some(
+                    64..67,
+                ),
             },
         ],
         structs: [],

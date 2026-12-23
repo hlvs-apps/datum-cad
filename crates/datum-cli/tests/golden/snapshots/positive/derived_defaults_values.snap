@@ -52,6 +52,9 @@ args of `clip_body`: Ok(
                 declared_at: Some(
                     395..413,
                 ),
+                set_at: Some(
+                    407..413,
+                ),
             },
             ArgRow {
                 name: "draft",
@@ -68,6 +71,9 @@ args of `clip_body`: Ok(
                 group: None,
                 declared_at: Some(
                     415..436,
+                ),
+                set_at: Some(
+                    430..436,
                 ),
             },
             ArgRow {
@@ -88,6 +94,9 @@ args of `clip_body`: Ok(
                 declared_at: Some(
                     455..485,
                 ),
+                set_at: Some(
+                    471..485,
+                ),
             },
             ArgRow {
                 name: "wall",
@@ -107,6 +116,9 @@ args of `clip_body`: Ok(
                 declared_at: Some(
                     487..515,
                 ),
+                set_at: Some(
+                    502..515,
+                ),
             },
             ArgRow {
                 name: "teeth",
@@ -123,6 +135,9 @@ args of `clip_body`: Ok(
                 group: None,
                 declared_at: Some(
                     534..550,
+                ),
+                set_at: Some(
+                    549..550,
                 ),
             },
         ],

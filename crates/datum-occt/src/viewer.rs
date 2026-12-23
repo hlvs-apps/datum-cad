@@ -401,7 +401,7 @@ impl Model {
 struct Shared<'a, T>(&'a T);
 
 // SAFETY: the threads call only `bridge::own_frame`, `bridge::new_display_model`,
-// `bridge::turned_face_boxes`, `bridge::picture_mesh` and `OcctCtx::brep_bytes` through it. These
+// `bridge::turned_face_boxes`, `bridge::picture_mesh` and `OcctCtx::brep_write` through it. These
 // read the arena and its shapes and mesh a private copy, as `MeshCtx` does for the collision
 // meshes, or write a shape to bytes, as `mesh_keys` does; `PictureMeshes` is locked inside. The batch borrows both for its whole run, so nothing else changes them
 // meanwhile.
@@ -466,10 +466,11 @@ pub(crate) fn side_by_side<T: Send>(
     on_all_cores(ctx, &costs, mesh)
 }
 
-/// `GeometryBackend::save_shape`: the exact bytes of the geometry cache (they read back to a shape
-/// with the same bytes, or are refused), sealed with a checksum.
+/// `GeometryBackend::save_shape`: the exact bytes of the geometry cache, sealed with a checksum. A
+/// build writes every body, and few are ever asked about: whoever reads one looks whether it is
+/// the shape that was meant (`display/query.rs`).
 pub(crate) fn save_shape(ctx: &OcctCtx, h: Handle, path: &Path) -> GeometryResult<()> {
-    let bytes = crate::geom_cache::seal(&ctx.brep_bytes(h.0).map_err(err)?);
+    let bytes = crate::geom_cache::seal(&ctx.brep_write(h.0).map_err(err)?);
     crate::write_atomically(path, |staged| {
         std::fs::write(staged, &bytes)
             .map_err(|e| GeometryError::new(format!("write {}: {e}", path.display())))

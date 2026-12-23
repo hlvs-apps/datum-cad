@@ -52,6 +52,9 @@ args of `bevelled_block`: Ok(
                 declared_at: Some(
                     1145..1167,
                 ),
+                set_at: Some(
+                    1161..1167,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -68,6 +71,9 @@ args of `bevelled_block`: Ok(
                 group: None,
                 declared_at: Some(
                     1173..1195,
+                ),
+                set_at: Some(
+                    1189..1195,
                 ),
             },
             ArgRow {
@@ -86,6 +92,9 @@ args of `bevelled_block`: Ok(
                 declared_at: Some(
                     1201..1224,
                 ),
+                set_at: Some(
+                    1218..1224,
+                ),
             },
             ArgRow {
                 name: "distance",
@@ -102,6 +111,9 @@ args of `bevelled_block`: Ok(
                 group: None,
                 declared_at: Some(
                     1230..1254,
+                ),
+                set_at: Some(
+                    1249..1254,
                 ),
             },
         ],

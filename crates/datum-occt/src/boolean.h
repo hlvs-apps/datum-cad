@@ -6,6 +6,7 @@
 #include <functional>
 
 #include <BRepAlgoAPI_BooleanOperation.hxx>
+#include <Standard_Version.hxx>
 
 class TopoDS_Shape;
 
@@ -14,6 +15,10 @@ namespace datum_occt {
 // Whether the faces of a closed shell are known to bound a positive volume, their normals outward.
 // `false` when they bound a negative one, or nobody can say.
 using OutwardShell = std::function<bool(const TopoDS_Shape& shell)>;
+
+// `SolidBoolean` repeats steps from inside OCCT 7.9. Another version may do them differently, so
+// there every boolean goes the kernel's own way, which is only slower.
+constexpr bool SOLID_BOOLEAN_KNOWS_KERNEL = OCC_VERSION_MAJOR == 7 && OCC_VERSION_MINOR == 9;
 
 // `BRepAlgoAPI_BooleanOperation` with the same result.
 class SolidBoolean : public BRepAlgoAPI_BooleanOperation {

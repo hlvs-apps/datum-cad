@@ -52,6 +52,9 @@ args of `rounded_block`: Ok(
                 declared_at: Some(
                     1111..1133,
                 ),
+                set_at: Some(
+                    1127..1133,
+                ),
             },
             ArgRow {
                 name: "depth",
@@ -68,6 +71,9 @@ args of `rounded_block`: Ok(
                 group: None,
                 declared_at: Some(
                     1139..1161,
+                ),
+                set_at: Some(
+                    1155..1161,
                 ),
             },
             ArgRow {
@@ -86,6 +92,9 @@ args of `rounded_block`: Ok(
                 declared_at: Some(
                     1167..1190,
                 ),
+                set_at: Some(
+                    1184..1190,
+                ),
             },
             ArgRow {
                 name: "radius",
@@ -102,6 +111,9 @@ args of `rounded_block`: Ok(
                 group: None,
                 declared_at: Some(
                     1196..1218,
+                ),
+                set_at: Some(
+                    1213..1218,
                 ),
             },
         ],

@@ -2660,7 +2660,7 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
   std::unique_ptr<BRepAlgoAPI_BooleanOperation> made;
-  if (shares != nullptr) {
+  if (SOLID_BOOLEAN_KNOWS_KERNEL && shares != nullptr) {
     made = std::make_unique<SolidBoolean>([&](const TopoDS_Shape& shell) {
       try {
         const Integral volume = shares->volume(shell);
