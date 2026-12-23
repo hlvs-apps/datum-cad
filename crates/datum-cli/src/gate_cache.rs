@@ -24,7 +24,10 @@
 //!   order detail and the chain diagnostics name members by them, so a same-length rename
 //!   must miss). The IR includes spring specifications, sites, stops and loads when present,
 //!   so changing them invalidates spring mounting steps cached with a jointed order;
-//! - the CONTENT (SHA-256) of every imported asset file the IR references;
+//! - the CONTENT (SHA-256) of every imported asset file the IR references. With a file that
+//!   cannot be fingerprinted whole (a STEP that names other files, which the kernel reads too)
+//!   nothing is stored or reused, nor is a verdict stored when a file changed during the run
+//!   ([`crate::imported_files`]);
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
 //!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`,
@@ -63,6 +66,8 @@ use datum_core::discharge::Status;
 use datum_core::ir::{Design, ShapeId};
 use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
+
+use crate::imported_files::{changed_asset, fingerprints, FileStamp};
 
 /// Bump when the stored format changes (the source hash covers every code change).
 pub const CACHE_FORMAT_VERSION: u32 = 8;
@@ -127,6 +132,9 @@ pub struct CacheKey {
     /// Lower-case hex SHA-256 of `material`.
     pub hex: String,
     material: String,
+    /// The imported files as `material` has them ([`fingerprints`]); `Err`: why it cannot have
+    /// them, and then the cache is not used.
+    imported: Result<Vec<(String, FileStamp)>, String>,
 }
 
 /// The cache directory and its size cap.
@@ -175,17 +183,10 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
         roots: Vec<usize>,
         switches: Vec<(&'a str, Option<String>)>,
     }
-    let assets = design
-        .imported_assets
-        .iter()
-        .map(|a| {
-            let path = a.path.clone();
-            let content = std::fs::read(&path)
-                .map(|b| sha_hex(&b))
-                .unwrap_or_else(|e| format!("unreadable: {e}"));
-            (path, content)
-        })
-        .collect();
+    let (assets, imported) = match fingerprints(design) {
+        Ok(files) => (files.contents, Ok(files.stamps)),
+        Err(why) => (Vec::new(), Err(why)),
+    };
     let m = Material {
         format: CACHE_FORMAT_VERSION,
         verdict,
@@ -209,6 +210,7 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
     CacheKey {
         hex: sha_hex(material.as_bytes()),
         material,
+        imported,
     }
 }
 
@@ -1197,6 +1199,7 @@ impl GateCache {
     }
 
     fn load_entry(&self, key: &CacheKey) -> Option<Entry> {
+        key.imported.as_ref().ok()?;
         let path = self.path(key);
         let bytes = std::fs::read(&path).ok()?;
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
@@ -1222,6 +1225,9 @@ impl GateCache {
     }
 
     fn store_entry(&self, key: &CacheKey, entry: &Entry) -> Result<(), String> {
+        if let Some(path) = changed_asset(key.imported.as_ref()?) {
+            return Err(format!("the imported `{path}` changed during the run"));
+        }
         let bytes = serde_json::to_vec(entry).map_err(|e| format!("encode the entry: {e}"))?;
         self.store_bytes(&self.path(key), &bytes)
     }
@@ -1827,6 +1833,47 @@ mod tests {
             kernel: Vec::new(),
             orders: Vec::new(),
         }
+    }
+
+    // Value: protects=the proofs and the mounting order of a design hold for every byte the kernel
+    // has read: a STEP that names other files, which are not in the key, is never cached, and a
+    // file replaced during the run is not stored under its old content; fails_when=only the bytes
+    // of the imported file are looked at (the order found for a shorter component is reported for
+    // the longer one it collides with, and the viewer shows it as proven); why_new=the verdict
+    // cache stood down for such a file and this one did not; seam=none; no_claim=what is read
+    // through such a reference (cli_verdict_cache_external_refs.rs).
+    #[test]
+    fn a_verdict_about_more_than_the_key_holds_is_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = GateCache {
+            dir: dir.path().join("gate"),
+            max_bytes: DEFAULT_CACHE_MAX_BYTES,
+        };
+        let step = dir.path().join("main.step");
+        let mut d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        d.add_imported_asset(datum_core::ir::ImportedAsset {
+            path: step.display().to_string(),
+            format: datum_core::ir::AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: datum_core::Span::new(0, 1),
+        });
+        std::fs::write(&step, "#1=PRODUCT('a','a','',());").unwrap();
+        let alone = cache_key(&d, &[], "7.9.1");
+        cache.store(&alone, &empty_verdict()).unwrap();
+        assert_eq!(cache.load(&alone), Some(empty_verdict()));
+
+        std::fs::write(&step, "#1=DOCUMENT_FILE('part.stp','',$,#2,'',$);").unwrap();
+        let why = cache.store(&alone, &empty_verdict()).unwrap_err();
+        assert!(why.contains("changed during the run"), "{why}");
+        let names_another = cache_key(&d, &[], "7.9.1");
+        let why = cache.store(&names_another, &empty_verdict()).unwrap_err();
+        assert!(why.contains("references other files"), "{why}");
+        assert!(!cache.path(&names_another).exists());
+        // Nor is one reused that somehow got there.
+        let entry = serde_json::to_vec(&entry_of(&names_another, &empty_verdict())).unwrap();
+        std::fs::write(cache.path(&names_another), entry).unwrap();
+        assert!(cache.load(&names_another).is_none());
     }
 
     // Value: protects=an on-disk entry is a hit only under its own key; a file copied under

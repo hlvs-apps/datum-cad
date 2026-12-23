@@ -556,7 +556,8 @@ deliverable roots, the imported assets' contents, every proof switch (`DATUM_JOI
 `DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`, `DATUM_PARALLEL_LOWERING`, `DATUM_SHARED_MESHES`), a build-time SHA-256
 of the compiler sources (`datum-core/src`, the `datum-occt` shim, `datum-cli/src`, plus the
 workspace `Cargo.lock` and the crates' manifests — `crates/datum-cli/build.rs`), the OpenCascade version and the datum version; anything else
-is a miss. FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
+is a miss. For a design that imports a STEP which names other files it is off, as the verdict
+cache below is (`crates/datum-cli/src/imported_files.rs`). FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
 changes the write decision). A threaded ride also uses this cache for the circulation verdict
 of the emitted assembly, including its certified link-to-structure clearance, motion report
 and diagnostics. The same verdict is required when `verify` uses the ride's insertion order

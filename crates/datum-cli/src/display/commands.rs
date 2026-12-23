@@ -117,9 +117,14 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
     };
     let compiled = compile(&a.design, &args);
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
-    let sources = compiled.sources(&a.design, a.wrapper.as_deref());
-    write(&a.out.join(SOURCES_FILE), &json(&sources)?)?;
-    match construct(&a.design, &args, &compiled) {
+    let mut sources = compiled.sources(&a.design, a.wrapper.as_deref());
+    let list = a.out.join(SOURCES_FILE);
+    write(&list, &json(&sources)?)?;
+    let outcome = construct(&a.design, &args, &compiled);
+    if sources.written_meanwhile() {
+        write(&list, &json(&sources)?)?;
+    }
+    match outcome {
         Outcome::Rejected(diagnostics) => {
             write(&a.out.join(DIAGNOSTICS_FILE), &json(&diagnostics)?)?;
             Ok(ExitCode::FAILURE)

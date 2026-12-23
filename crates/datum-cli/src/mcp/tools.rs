@@ -1261,10 +1261,12 @@ async fn apply_layout(
         section,
         apart: apart.clone(),
     };
-    let result = handle
-        .set_layout(request)
-        .await
-        .map_err(|e| refused(&e, "The layout was not applied"))?;
+    // The step is one of this build. The next one may have replaced it since the search ended.
+    let set = match (&step, &scene) {
+        (Some(_), Some(scene)) => handle.set_layout_of(scene.generation, request).await,
+        _ => handle.set_layout(request).await,
+    };
+    let result = set.map_err(|e| refused(&e, "The layout was not applied"))?;
     for name in result.unknown {
         if !unknown.contains(&name) {
             unknown.push(name);

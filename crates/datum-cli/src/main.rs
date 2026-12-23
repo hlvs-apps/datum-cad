@@ -59,6 +59,7 @@ mod display;
 mod fusion_push;
 mod fusion_sync;
 mod gate_cache;
+mod imported_files;
 mod inspect;
 mod laser;
 mod mcp;

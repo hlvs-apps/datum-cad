@@ -265,7 +265,7 @@ impl Compiled {
     }
 
     /// Every file the build depends on, absolute: what the loader read, and the STEP and STL
-    /// files the kernel will. Ask before the kernel runs.
+    /// files the kernel will, with those that a STEP file names. Ask before the kernel runs.
     pub(crate) fn sources(&self, design: &Path, wrapper: Option<&Path>) -> Sources {
         let absolute = |path: &Path| std::path::absolute(path).ok().map(|p| clean(&p));
         let mut files = Vec::new();
@@ -307,9 +307,10 @@ impl Compiled {
             _ => None,
         });
         let imported = imported.filter_map(|path| absolute(Path::new(path)));
-        files.extend(imported.map(|path| Source::now(&path)));
         // A missing one is an error of this build, not a file that could change.
         files.retain(|file| file.path.is_file());
+        let imported = imported.filter(|path| path.is_file());
+        files.extend(Source::imported(imported.collect()));
         files.sort_by(|a, b| a.path.cmp(&b.path));
         files.dedup_by(|a, b| a.path == b.path);
 

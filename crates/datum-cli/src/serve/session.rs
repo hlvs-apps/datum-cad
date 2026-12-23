@@ -60,8 +60,10 @@ pub(super) enum Cmd {
         reply: Reply<Result<u64, SessionError>>,
     },
     SetLayout {
+        /// The build it was worked out for, when it is good for no other.
+        of: Option<u64>,
         request: LayoutRequest,
-        reply: Reply<LayoutResult>,
+        reply: Reply<Result<LayoutResult, SessionError>>,
     },
     /// Claim every queued message; with none there and `wait`, the next one.
     Inbox {
@@ -387,17 +389,8 @@ impl Session {
             Cmd::Reload { reply } => {
                 let _ = reply.send(self.build(Trigger::Reload));
             }
-            Cmd::SetLayout { request, reply } => {
-                let shown = self.shows.as_ref().map(|s| &*s.scene);
-                self.layouts += 1;
-                self.layout = Some(Wanted {
-                    number: self.layouts,
-                    ids: shown.map_or_else(Default::default, |s| layout::ids(&request, s)),
-                    request,
-                    camera_due: true,
-                });
-                let (layout, unknown) = self.send_layout();
-                let _ = reply.send(LayoutResult { layout, unknown });
+            Cmd::SetLayout { of, request, reply } => {
+                let _ = reply.send(self.set_layout(of, request));
             }
             Cmd::Inbox { wait, reply } => {
                 self.inbox.push(reply);
@@ -879,6 +872,26 @@ impl Session {
         let (cancel, cancelled) = oneshot::channel();
         let task = tokio::spawn(render::run(self.spawner.clone(), job, cancelled, reply));
         self.drawing.push(Running { cancel, task });
+    }
+
+    fn set_layout(
+        &mut self,
+        of: Option<u64>,
+        request: LayoutRequest,
+    ) -> Result<LayoutResult, SessionError> {
+        let shown = self.shows.as_ref().map(|s| &*s.scene);
+        if of.is_some() && of != shown.map(|s| s.generation) {
+            return Err(SessionError::Rebuilt);
+        }
+        self.layouts += 1;
+        self.layout = Some(Wanted {
+            number: self.layouts,
+            ids: shown.map_or_else(Default::default, |s| layout::ids(&request, s)),
+            request,
+            camera_due: true,
+        });
+        let (layout, unknown) = self.send_layout();
+        Ok(LayoutResult { layout, unknown })
     }
 
     /// The remembered layout for the scene on screen, sent to the tabs. Its camera goes out
