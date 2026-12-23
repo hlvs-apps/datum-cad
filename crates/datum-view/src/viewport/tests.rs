@@ -473,3 +473,129 @@ fn broken_meshes_are_survived() {
     assert_eq!(b.name(&b.at([1.0, 2.0, 15.0], [0.0; 2]).unwrap()), "high");
     assert!(b.model.bounds.diagonal().is_finite());
 }
+
+// ---------------------------------------------------------------------------
+// Bodies that are not in their places
+// ---------------------------------------------------------------------------
+
+use datum_view_proto::{Arrangement, Moved, Pose};
+
+use super::model::Apart;
+
+/// The plate stays, the pin is pulled out and turned, the block lies on its side beside them.
+fn poses() -> [Pose; 3] {
+    let turned = |v: Vec3| Pose::turned(v).turn;
+    [
+        Pose::STILL,
+        Pose::about([0.0, 0.0, 5.0], turned([0.3, -0.5, 1.1]), [-6.0, 3.0, 21.0]),
+        Pose::about(
+            [12.0, 6.0, 8.0],
+            turned([0.0, 1.4, 0.0]),
+            [22.0, -9.0, -4.0],
+        ),
+    ]
+}
+
+/// The nodes of the three are the first of the scene.
+fn arrangement(poses: [Pose; 3]) -> Arrangement {
+    let moved = (0u32..).zip(poses).filter(|(_, p)| !p.is_still());
+    Arrangement {
+        moved: moved.map(|(node, pose)| Moved { node, pose }).collect(),
+        ..Arrangement::default()
+    }
+}
+
+fn round_trip(pose: &Pose, p: Vec3) -> Vec3 {
+    pose.inverse().point(p)
+}
+
+/// The same bodies, built where the poses put them, are found under every pixel, and each point
+/// is said where it is in the design.
+#[test]
+fn a_displaced_part_is_found_where_it_stands_and_told_where_it_belongs() {
+    let poses = poses();
+    for (from, perspective) in [
+        ([1.0, -1.0, 1.0], false),
+        ([1.0, -1.0, 1.0], true),
+        ([-0.4, -1.0, 0.3], true),
+        ([0.0, 0.0, 1.0], false),
+    ] {
+        let mut built = Bench::new(demo::stood(poses), from);
+        built.view.perspective = perspective;
+        built.view.height = 90.0;
+        let mut moved = Bench::new(demo::stood([Pose::STILL; 3]), from);
+        moved.view = built.view;
+        moved.shown.apart = Apart::new(&moved.model, &arrangement(poses));
+        let (mut hits, mut snaps, mut parts) = (0, 0, BTreeSet::new());
+        for i in 0..90 * 90 {
+            let pos = [i % 90, i / 90].map(|k| 4.4 * f64::from(k) + 1.3);
+            let (Some(a), Some(b)) = (built.picker().pick(pos), moved.picker().pick(pos)) else {
+                let [a, b] = [&built, &moved].map(|x| x.picker().pick(pos).is_some());
+                assert_eq!(a, b, "{pos:?}");
+                continue;
+            };
+            assert_eq!((a.face, a.node), (b.face, b.node), "{pos:?}");
+            let pose = &poses[built.model.face_slot[a.face as usize] as usize];
+            let far = |p: Vec3, q: Vec3| length(sub(round_trip(pose, p), q));
+            assert!(far(a.point, b.point) < 1e-4, "{pos:?}: {a:?} {b:?}");
+            match (a.snap, b.snap) {
+                (Snap::Corner(p), Snap::Corner(q)) => {
+                    assert!(far(p, q) < 1e-4, "{pos:?}: {p:?} {q:?}");
+                    snaps += 1;
+                }
+                (p, q) => assert_eq!(p, q, "{pos:?}"),
+            }
+            hits += 1;
+            parts.insert(moved.model.face_body[b.face as usize]);
+        }
+        assert!(hits > 800 && snaps > 5, "{hits} {snaps}");
+        assert_eq!(parts.len(), 3, "all of them are seen");
+    }
+}
+
+/// Where a part was there is nothing now, and one in its place is found as if nothing had moved.
+#[test]
+fn what_is_in_its_place_is_found_as_before() {
+    let from = [1.0, -1.0, 1.0];
+    let plain = Bench::new(demo::machine(), from);
+    let mut moved = Bench::new(demo::machine(), from);
+    let last = *moved.model.bodies.last().unwrap();
+    let away = Arrangement {
+        moved: vec![Moved {
+            node: last,
+            pose: Pose::shifted([0.0, 0.0, 1e4]),
+        }],
+        ..Arrangement::default()
+    };
+    moved.shown.apart = Apart::new(&moved.model, &away);
+    let without = Bench::new(demo::machine(), from).look(&[last], None);
+    let mut found = 0;
+    for i in 0..60 * 60 {
+        let pos = [i % 60, i / 60].map(|k| 6.6 * f64::from(k) + 0.7);
+        let (a, b) = (without.picker().pick(pos), moved.picker().pick(pos));
+        assert_eq!(a, b, "{pos:?}");
+        let before = plain.picker().pick(pos);
+        found += usize::from(b.is_some() && before == b);
+    }
+    assert!(found > 500, "{found}");
+    // Nothing moved at all: there is nothing to know.
+    assert!(Apart::new(&moved.model, &Arrangement::default()).is_none());
+}
+
+/// A group that is moved takes along what is below it.
+#[test]
+fn a_moved_group_takes_its_parts_along() {
+    let mut b = Builder::default();
+    let group = b.node(None, NodeRole::Group, "group", "assembly");
+    let part = b.node(Some(group), NodeRole::Part, "part", "box");
+    b.block_in(part, [0.0; 3], [10.0; 3]);
+    let model = Model::new(Arc::new(b.finish("")));
+    let pose = Pose::shifted([0.0, 0.0, 30.0]);
+    let moved = Arrangement {
+        moved: vec![Moved { node: group, pose }],
+        ..Arrangement::default()
+    };
+    let apart = Apart::new(&model, &moved).unwrap();
+    assert_eq!(apart.bodies[0].pose.unwrap().0, pose);
+    assert_eq!(apart.bounds.min[2], 30.0);
+}
