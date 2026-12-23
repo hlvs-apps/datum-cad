@@ -166,6 +166,7 @@ fn the_agents_layout_is_applied_once_its_build_is_here() {
             normal: [0.0, 0.0, 1.0],
             offset: 66.0,
         }),
+        apart: None,
     };
     rig.server.get().say(ServerMsg::Layout(layout.clone()));
     rig.settle();

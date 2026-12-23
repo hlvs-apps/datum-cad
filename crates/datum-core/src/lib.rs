@@ -298,11 +298,18 @@ pub mod optimize;
 // standard part is a norm reference, not a fabrication model.
 pub mod bom;
 
+// The part list of one assembly by the rules of the BOM and the print plan: what each body is
+// called and which are the same.
+pub mod part_list;
+
 // Pillar 1 Phase 1: deterministic 2D engineering DRAWINGS. `draw` projects a lowered
 // solid's four standard views via the backend's `project_hlr` and renders a stable,
 // byte-identical SVG sheet (canonical segment order, every float via `format_value`).
 // Pure (no OCCT, no I/O): the projection runs in the backend; the writer is `datum-core`.
 pub mod draw;
+
+// The deterministic SVG serializer of `draw::SheetLayout`, the one shared placement.
+pub mod draw_svg;
 
 // Pillar 1 Phase 2a: the deterministic, dependency-free VECTOR PDF serializer. Consumes
 // `draw::SheetLayout` (the one shared placement) and hand-rolls a minimal PDF 1.4 — fixed

@@ -3854,6 +3854,114 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
   }
 }
 
+// The projector of a drawing view along `d` with the page-UP `u`: the page-X axis is
+// Vx = up × dir, so gp_Ax2(origin, dir, Vx) lays out page-X = Vx and page-up =
+// dir × Vx = up (when up ⊥ dir). This makes every view's 2D orientation consistent
+// (third-angle alignment). If up is ~parallel to dir (Vx ~zero), the default single-arg
+// frame, so gp_Ax2 never throws.
+static HLRAlgo_Projector page_projector(double dx, double dy, double dz, double ux,
+                                        double uy, double uz) {
+  if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+    throw std::runtime_error("project_hlr: the view direction must be finite");
+  }
+  const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (dlen < 1e-9) {
+    throw std::runtime_error(
+        "project_hlr: the view direction is degenerate (zero length)");
+  }
+  const double nx = dx / dlen, ny = dy / dlen, nz = dz / dlen;
+  const double vx = uy * nz - uz * ny;
+  const double vy = uz * nx - ux * nz;
+  const double vz = ux * ny - uy * nx;
+  const double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
+  const gp_Ax2 view_ax2 =
+      vlen < 1e-9
+          ? gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz))
+          : gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz), gp_Dir(vx, vy, vz));
+  return HLRAlgo_Projector(view_ax2);
+}
+
+// Walk one projected compound, emitting every drawing edge as flat segments
+// [x1,y1,x2,y2,kind] into `out`. CRITICAL: HLRBRep_HLRToShape lays the projected edges
+// out in the global XY plane with Z≈0 — visible AND hidden alike — so each vertex's
+// (X, Y) IS the 2D drawing coordinate; read X(),Y() DIRECTLY, do NOT transform (see the
+// swept_outline note ~880-886). A null/empty compound contributes nothing.
+static void emit_projected(const TopoDS_Shape& comp, double kind,
+                           rust::Vec<double>& out) {
+  // The FIXED tessellation point count for a curved projected edge. A guaranteed
+  // count (NOT a deflection) makes the segment count reproducible across parts /
+  // OCCT versions — the determinism constant for curved drawing edges. A line is
+  // emitted as its exact two endpoints (no tessellation), so this only governs arcs.
+  static const Standard_Integer DRAW_ARC_POINTS = 32;
+  if (comp.IsNull()) {
+    return;
+  }
+  for (TopExp_Explorer ex(comp, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+    if (edge.IsNull()) {
+      continue;
+    }
+    // A defensive curve adaptor: a degenerate/null projected edge is SKIPPED
+    // (mirrors swept_outline's skip-on-bad-candidate), never fatal.
+    BRepAdaptor_Curve ac;
+    try {
+      ac = BRepAdaptor_Curve(edge);
+    } catch (const Standard_Failure&) {
+      continue;  // an unbuildable curve adaptor is not a drawable edge; skip it.
+    }
+    if (ac.GetType() == GeomAbs_Line) {
+      // A straight edge → ONE exact segment from its two endpoints (the projected
+      // Z≈0, so X,Y are the page coords).
+      TopoDS_Vertex v1, v2;
+      TopExp::Vertices(edge, v1, v2);
+      if (v1.IsNull() || v2.IsNull()) {
+        continue;
+      }
+      const gp_Pnt p1 = BRep_Tool::Pnt(v1);
+      const gp_Pnt p2 = BRep_Tool::Pnt(v2);
+      out.push_back(p1.X());
+      out.push_back(p1.Y());
+      out.push_back(p2.X());
+      out.push_back(p2.Y());
+      out.push_back(kind);
+    } else {
+      // A curved edge → tessellate into a FIXED point count and emit a segment
+      // between each consecutive sampled point. GCPnts_UniformAbscissa gives a
+      // guaranteed point count independent of parameterization (cross-kernel
+      // stable). A degenerate sample (< 2 points) is skipped.
+      GCPnts_UniformAbscissa ua(ac, DRAW_ARC_POINTS);
+      if (!ua.IsDone() || ua.NbPoints() < 2) {
+        continue;
+      }
+      for (Standard_Integer i = 1; i < ua.NbPoints(); ++i) {
+        const gp_Pnt a = ac.Value(ua.Parameter(i));
+        const gp_Pnt b = ac.Value(ua.Parameter(i + 1));
+        out.push_back(a.X());
+        out.push_back(a.Y());
+        out.push_back(b.X());
+        out.push_back(b.Y());
+        out.push_back(kind);
+      }
+    }
+  }
+}
+
+// The drawing edges of `of`, one of the shapes `algo` was given; a null `of`: of all.
+static void emit_hlr(const Handle(HLRBRep_Algo) & algo, const TopoDS_Shape& of,
+                     rust::Vec<double>& out) {
+  HLRBRep_HLRToShape toShape(algo);
+  // The VISIBLE drawing edges are the UNION of the sharp-edge contour (VCompound)
+  // AND the smooth silhouette (OutLineVCompound); tagged 0.0 (Visible).
+  emit_projected(toShape.VCompound(of), /*kind=*/0.0, out);
+  emit_projected(toShape.OutLineVCompound(of), /*kind=*/0.0, out);
+  // The HIDDEN drawing edges are the matching occluded pair (HCompound /
+  // OutLineHCompound); tagged 1.0 (Hidden). These are empty for a face-on view of
+  // a box but non-empty for an oblique/iso view (the back corner's hidden edges)
+  // or any edge-on view of a bored part — either way, the same walk handles them.
+  emit_projected(toShape.HCompound(of), /*kind=*/1.0, out);
+  emit_projected(toShape.OutLineHCompound(of), /*kind=*/1.0, out);
+}
+
 rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
                                        double dz, double ux, double uy,
                                        double uz) {
@@ -3865,15 +3973,7 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
     // machinery MIRRORS `swept_outline` (same guards, same HLR setup, same mutex);
     // only the read-back diverges — here we walk the projected edges directly into
     // segments instead of assembling a wire/prism.
-    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
-      throw std::runtime_error("project_hlr: the view direction must be finite");
-    }
-    const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (dlen < 1e-9) {
-      throw std::runtime_error(
-          "project_hlr: the view direction is degenerate (zero length)");
-    }
-    const double nx = dx / dlen, ny = dy / dlen, nz = dz / dlen;
+    const HLRAlgo_Projector projector = page_projector(dx, dy, dz, ux, uy, uz);
     const TopoDS_Shape& solid = at(h);
     if (solid.IsNull()) {
       throw std::runtime_error("project_hlr: base solid is null");
@@ -3888,108 +3988,15 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
     // projects to a true circular arc (which we then tessellate deterministically).
     Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
     algo->Add(solid);
-    // Orient the projector with the per-view page-UP `(ux,uy,uz)`: the page-X axis is
-    // Vx = up × dir, so gp_Ax2(origin, dir, Vx) lays out page-X = Vx and page-up =
-    // dir × Vx = up (when up ⊥ dir). This makes every view's 2D orientation consistent
-    // (third-angle alignment). Guard: if up is ~parallel to dir (Vx ~zero), fall back to
-    // the default single-arg frame so gp_Ax2 never throws.
-    const double vx = uy * nz - uz * ny;
-    const double vy = uz * nx - ux * nz;
-    const double vz = ux * ny - uy * nx;
-    const double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
-    const gp_Ax2 view_ax2 =
-        vlen < 1e-9
-            ? gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz))
-            : gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz), gp_Dir(vx, vy, vz));
-    HLRAlgo_Projector projector(view_ax2);
     algo->Projector(projector);
     algo->Update();
     algo->Hide();
-    HLRBRep_HLRToShape toShape(algo);
-
-    // The FIXED tessellation point count for a curved projected edge. A guaranteed
-    // count (NOT a deflection) makes the segment count reproducible across parts /
-    // OCCT versions — the determinism constant for curved drawing edges. A line is
-    // emitted as its exact two endpoints (no tessellation), so this only governs arcs.
-    static const Standard_Integer DRAW_ARC_POINTS = 32;
-
-    rust::Vec<double> out;
-
-    // Walk one projected compound, emitting every drawing edge as flat segments
-    // [x1,y1,x2,y2,kind] into `out`. Shared by the VISIBLE and HIDDEN read-backs so
-    // both follow the SAME straight-vs-curved tessellation (DRY). CRITICAL:
-    // HLRBRep_HLRToShape lays the projected edges out in the global XY plane with
-    // Z≈0 — visible AND hidden alike — so each vertex's (X, Y) IS the 2D drawing
-    // coordinate; read X(),Y() DIRECTLY, do NOT transform (see the swept_outline
-    // note ~880-886). A null/empty compound contributes nothing.
-    auto emit_compound = [&](const TopoDS_Shape& comp, double kind) {
-      if (comp.IsNull()) {
-        return;
-      }
-      for (TopExp_Explorer ex(comp, TopAbs_EDGE); ex.More(); ex.Next()) {
-        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
-        if (edge.IsNull()) {
-          continue;
-        }
-        // A defensive curve adaptor: a degenerate/null projected edge is SKIPPED
-        // (mirrors swept_outline's skip-on-bad-candidate), never fatal.
-        BRepAdaptor_Curve ac;
-        try {
-          ac = BRepAdaptor_Curve(edge);
-        } catch (const Standard_Failure&) {
-          continue;  // an unbuildable curve adaptor is not a drawable edge; skip it.
-        }
-        if (ac.GetType() == GeomAbs_Line) {
-          // A straight edge → ONE exact segment from its two endpoints (the projected
-          // Z≈0, so X,Y are the page coords).
-          TopoDS_Vertex v1, v2;
-          TopExp::Vertices(edge, v1, v2);
-          if (v1.IsNull() || v2.IsNull()) {
-            continue;
-          }
-          const gp_Pnt p1 = BRep_Tool::Pnt(v1);
-          const gp_Pnt p2 = BRep_Tool::Pnt(v2);
-          out.push_back(p1.X());
-          out.push_back(p1.Y());
-          out.push_back(p2.X());
-          out.push_back(p2.Y());
-          out.push_back(kind);
-        } else {
-          // A curved edge → tessellate into a FIXED point count and emit a segment
-          // between each consecutive sampled point. GCPnts_UniformAbscissa gives a
-          // guaranteed point count independent of parameterization (cross-kernel
-          // stable). A degenerate sample (< 2 points) is skipped.
-          GCPnts_UniformAbscissa ua(ac, DRAW_ARC_POINTS);
-          if (!ua.IsDone() || ua.NbPoints() < 2) {
-            continue;
-          }
-          for (Standard_Integer i = 1; i < ua.NbPoints(); ++i) {
-            const gp_Pnt a = ac.Value(ua.Parameter(i));
-            const gp_Pnt b = ac.Value(ua.Parameter(i + 1));
-            out.push_back(a.X());
-            out.push_back(a.Y());
-            out.push_back(b.X());
-            out.push_back(b.Y());
-            out.push_back(kind);
-          }
-        }
-      }
-    };
-
-    // The VISIBLE drawing edges are the UNION of the sharp-edge contour (VCompound)
-    // AND the smooth silhouette (OutLineVCompound); tagged 0.0 (Visible).
-    emit_compound(toShape.VCompound(), /*kind=*/0.0);
-    emit_compound(toShape.OutLineVCompound(), /*kind=*/0.0);
-    // The HIDDEN drawing edges are the matching occluded pair (HCompound /
-    // OutLineHCompound); tagged 1.0 (Hidden). These are empty for a face-on view of
-    // a box but non-empty for an oblique/iso view (the back corner's hidden edges)
-    // or any edge-on view of a bored part — either way, the same walk handles them.
-    emit_compound(toShape.HCompound(), /*kind=*/1.0);
-    emit_compound(toShape.OutLineHCompound(), /*kind=*/1.0);
 
     // An edge-free projection returns an EMPTY Vec (NOT a throw) — the all-views-empty
     // case is handled upstream as E0470. The segments are in raw TopExp order; the
     // Rust wrapper (canonicalize_segments) is the single ordering authority.
+    rust::Vec<double> out;
+    emit_hlr(algo, TopoDS_Shape(), out);
     return out;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT project_hlr: ") +
@@ -3998,6 +4005,64 @@ rust::Vec<double> OcctCtx::project_hlr(std::size_t h, double dx, double dy,
     throw std::runtime_error(std::string("project_hlr: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT project_hlr: unknown C++ exception");
+  }
+}
+
+rust::Vec<double> OcctCtx::project_hlr_bodies(rust::Slice<const std::size_t> bodies,
+                                              rust::Slice<const double> lines,
+                                              double dx, double dy, double dz,
+                                              double ux, double uy, double uz) {
+  try {
+    const HLRAlgo_Projector projector = page_projector(dx, dy, dz, ux, uy, uz);
+    // One shape of the algorithm for each: that is how it tells their edges apart.
+    std::vector<TopoDS_Shape> shapes;
+    for (std::size_t h : bodies) {
+      if (at(h).IsNull()) {
+        throw std::runtime_error("a body is null");
+      }
+      shapes.push_back(at(h));
+    }
+    BRep_Builder builder;
+    TopoDS_Compound wires;
+    builder.MakeCompound(wires);
+    for (std::size_t i = 0; i + 6 <= lines.size(); i += 6) {
+      BRepBuilderAPI_MakeEdge edge(gp_Pnt(lines[i], lines[i + 1], lines[i + 2]),
+                                   gp_Pnt(lines[i + 3], lines[i + 4], lines[i + 5]));
+      if (!edge.IsDone()) {
+        throw std::runtime_error("a line has no length");
+      }
+      builder.Add(wires, edge.Edge());
+    }
+    if (lines.size() >= 6) {
+      shapes.push_back(wires);
+    }
+
+    std::lock_guard<std::mutex> hlr_guard(hlr_mutex());
+    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+    for (const TopoDS_Shape& shape : shapes) {
+      algo->Add(shape);
+    }
+    algo->Projector(projector);
+    algo->Update();
+    algo->Hide();
+
+    rust::Vec<double> out;
+    for (const TopoDS_Shape& shape : shapes) {
+      rust::Vec<double> own;
+      emit_hlr(algo, shape, own);
+      out.push_back(static_cast<double>(own.size()));
+      for (double v : own) {
+        out.push_back(v);
+      }
+    }
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT project_hlr_bodies: ") +
+                             e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("project_hlr_bodies: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT project_hlr_bodies: unknown C++ exception");
   }
 }
 

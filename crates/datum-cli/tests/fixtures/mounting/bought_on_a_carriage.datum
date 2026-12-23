@@ -1,0 +1,31 @@
+// The channel of bolted_load.datum. On the carriage is a servo, a bought part that is not mounted, and
+// glued to that a horn that the roof keeps on it. The servo's bolt goes in when the carriage is in its
+// place, through a hole in the roof.
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let l = 44mm;
+    let path = point_path([(0mm, 0mm, 0mm), (l / 2.0, 0mm, 0mm), (l, 0mm, 0mm)], (0, 0, 1));
+    let hx = rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 2.0mm, l - 2.0mm)[6];
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let body = fuse(move(box(l, 28mm, 8mm), 0mm, -14mm, -8mm),
+                    move(box(l, 4mm, 28mm), 0mm, 14mm, -8mm), move(box(l, 4mm, 28mm), 0mm, -18mm, -8mm));
+    let groove = fuse(move(box(l + 10mm, 4.5mm, 4.5mm), -5mm, -2.25mm, -6.25mm),
+                      move(box(l + 10mm, 3.4mm, 5mm), -5mm, -1.7mm, -4mm));
+    let track = fuse(cut(body, groove), move(box(4mm, 28.4mm, 20mm), l - 3mm, -14.2mm, -0.2mm), cut(move(box(l - 20mm, 36mm, 3mm), 15mm, -18mm, 19.5mm), move(cylinder(10mm, 5mm, z), hx - 6mm, 4mm, 18.5mm)), move(box(6mm, 10mm, 4.2mm), 4mm, -1mm, 15.6mm));
+    let block = fuse(move(box(20mm, 21mm, 9mm), -10mm, -12mm, 1mm),
+                     move(box(6mm, 4mm, 4mm), -3mm, -2mm, -6mm),
+                     move(box(6mm, 2.4mm, 5.5mm), -3mm, -1.2mm, -4mm));
+    let holes = fuse(move(box(2.4mm, 2.4mm, 9mm), -1.2mm, 1.8mm, 4mm), move(cylinder(2.5mm, 20mm, z), -6mm, 4mm, 4mm));
+    let carriage = move(cut(block, holes), hx, 0mm, 0mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, on_path(m, path, hx)), path, 18mm, 30mm);
+    let bore = move(box(2.4mm, 2.4mm, 9mm), hx - 1.2mm, 1.8mm, 4mm);
+    let servo = reference(cut(move(box(11mm, 6mm, 2mm), hx - 8mm, 0mm, 10mm), fuse(bore, move(cylinder(3.4mm, 9mm, z), hx - 6mm, 4mm, 4mm))));
+    let foot = move(cylinder(3mm, 1mm, z), hx - 6mm, 4mm, 10mm);
+    bolt(provide(carriage.servo, Seat { d: 3mm }, foot), provide(servo.foot, Seat { d: 3mm }, foot), cap_screw(M3, 6));
+    let horn = fuse(move(box(2mm, 2mm, 8mm), hx - 1mm, 2mm, 4.2mm), move(box(4mm, 1mm, 0.3mm), hx - 2mm, 2.5mm, 12mm));
+    let on = move(m, hx, 3mm, 12mm);
+    glue(provide(servo.horn, Seat { d: 1mm }, on), provide(horn.foot, Seat { d: 1mm }, on));
+    emit assembly(track, carriage, servo, horn);
+}

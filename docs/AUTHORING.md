@@ -904,7 +904,7 @@ The connector then makes the two **mate frames** coincide. Rules of thumb:
   clamped through a panel hole by its own nut — pass the nut as a 3rd argument
   (`panel_mount(hole, part, hex_nut(M8))` or a nut solid standing on `+Z`) and give the hole's
   signature the panel thickness `t` to have `datum assembly` place, export and collision-check it
-  (it never blocks the insertion order: it is threaded on from behind). See
+  and find its way in (from behind, or through a side window of the nut room before the part). See
   `examples/panel_mount_nut.datum`.
 
 ```datum
@@ -1818,7 +1818,9 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    cut-plane views that show **internal** features (slots, pockets, channels, wall
    thickness) the outside views hide. Read the PNG back — don't design blind. A plane
    exactly on a face (a slot floor) is cut 0.01 mm past it, and the label says so; a
-   plane outside the part or through empty space is `E0484`: move it.
+   plane outside the part or through empty space is `E0484`: move it. An assembly:
+   `datum draw <path> -o x.pdf --exploded` pulls it apart on one sheet, with numbered balloons and a
+   part list, for whoever puts it together.
 7. **Measure it — or a part you were given.** `datum inspect <path>` reports, for a design's
    built deliverables or any `.step` / `.stp` / `.stl` file, each body's volume, box and
    topology; `--section y=0` lists the exact curves a plane cuts (lines with their angle, arcs
@@ -1919,7 +1921,8 @@ Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/p
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame
 not carried into its member, `E0365` a redundant located connector that does not line up (a
 mis-drilled hole pattern), `E0368` a connector to a shape in no emitted deliverable (a second
-builder call fused into nothing, or a whole part left out of the `emit`), `E0366` (`datum assembly`) a nested part not retained, `E0367`
+builder call fused into nothing, or a whole part left out of the `emit`), `E0366` (`datum assembly`) a nested part not retained,
+`W0369` (`datum assembly`, a warning) a bolt that a later part covers, `E0367`
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,

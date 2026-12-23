@@ -36,24 +36,18 @@
 //!
 //! ## Modelled assumptions and known blind spots
 //!
-//!  - AXIS / SWEEP DIRECTION. The tool cylinder is built on the GLOBAL `+Z` axis
-//!    (`X = Y = 0`) and the head face is read as the `+Z` top of the clamped stack.
-//!    This is exact only while every fastener sits on the global `+Z` axis and the
-//!    clamped members are placed by a PURE `+Z` TRANSLATION — which the connector
-//!    solver always does today (all bolt holes lower COAXIALLY, and bolted/face-mate
-//!    placements are pure `+Z` stacks). The precondition is ENFORCED, not merely
+//!  - AXIS / SWEEP DIRECTION. A LOCATED bolt's tool cylinder stands on its mate frame's
+//!    axis, from the face its head bears on. For a bolt without a position it is built on
+//!    the GLOBAL `+Z` axis (`X = Y = 0`) and the head face is read as the `+Z` top of the
+//!    clamped stack: exact only while the fastener sits on that axis and the clamped members
+//!    are placed by a PURE `+Z` TRANSLATION. The precondition is ENFORCED, not merely
 //!    assumed: a clamped member with a rotated or non-finite solved placement degrades
-//!    that fastener to [`Status::Indeterminate`] (never a silent `+Z`-only pass). When
-//!    LATERAL interface positions or rotated mates are added, the `(x, y)` of the tool
-//!    cylinder must be derived from the fastener's seat (an axis-centred cylinder is
-//!    NOT conservative for an OFF-AXIS fastener — it is simply pointed at the wrong
-//!    place) and the sweep direction taken from the connector axis.
-//!  - SEAT SELF-OBSTRUCTION. Both clamped members are wholly excluded from the scan
-//!    (the head bears on one and the screw passes through both by design), so an
-//!    integral feature of the SEAT part itself — a tall flange or boss that wraps over
-//!    its own screw head — is NOT modelled as an obstruction. The seat part is exactly
-//!    the part most likely to carry such a feature; this is a deliberate, documented
-//!    limitation of the two-member exclusion.
+//!    that fastener to [`Status::Indeterminate`] (never a silent `+Z`-only pass).
+//!  - SEAT SELF-OBSTRUCTION. Both clamped members are wholly excluded from this scan
+//!    (the head bears on one and the screw passes through both by design). A feature of
+//!    theirs over the screw head (a roof, a flange) is found by the mounting order, which
+//!    sweeps a located bolt past its own parts too; for a bolt without a position it is not
+//!    modelled.
 //!
 //! ## The Pass / Fail / Indeterminate lattice (no false pass without a kernel)
 //!
@@ -68,6 +62,14 @@
 //!    [`Status::Indeterminate`] — a soft fail, NEVER a silent pass. So `datum-core`
 //!    exercises the logic with no OCCT (every fastener Indeterminate), and the
 //!    real-kernel REACHABLE/OBSTRUCTED tests live in `datum-occt`.
+//!
+//! ## The finished machine, and the moment a bolt goes in
+//!
+//! The scan sees the FINISHED machine. A bolt is put in before that, so its verdict is read by
+//! the mounting order ([`AccessibilityReport::judge_in_order`]): the insertion search
+//! ([`crate::insertion`]) takes every bolt out with the parts there are then, its tool room
+//! ([`ToolRoom`]) and its own two parts included. A part that covers a bolt later is a warning
+//! (`W0369`), a bolt that can never go in an obstruction.
 //!
 //! ## Determinism
 //!
@@ -136,6 +138,20 @@ impl Reach {
             Reach::Obstructed { .. } => "OBSTRUCTED",
         }
     }
+}
+
+/// How the part over a bolt's head in the finished machine came to be there
+/// ([`AccessibilityReport::judge_in_order`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cover {
+    /// It goes in after the bolt.
+    Later,
+    /// It was in: the bolt's parts were joined on the bench, and went in with it.
+    Joined,
+    /// It was in: the bolt's parts stood aside, or the parts are put together in another pose.
+    Moved,
+    /// It is never mounted: geometry the machine stands in.
+    Around,
 }
 
 /// The accessibility result for ONE fastener (one bolted connector).
@@ -214,6 +230,150 @@ impl AccessibilityReport {
             .iter()
             .filter(|f| f.status == Status::Fail)
             .count()
+    }
+
+    /// Read the report of the FINISHED machine by the mounting `order`: what counts is whether
+    /// a bolt goes in when it is its turn. One the order puts in is reachable, whatever comes
+    /// later; one that is why there is no order is obstructed, by its own two parts too. An
+    /// order that says nothing of a bolt leaves its verdict as it was. Returns a `W0369` for
+    /// the bolts a later part covers: it can be put in, but not loosened with that part on.
+    pub fn judge_in_order(
+        &mut self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        order: &crate::insertion::InsertionOrder,
+    ) -> Vec<crate::diag::Diagnostic> {
+        let names = crate::assembly::member_display_names(design, graph);
+        let part = |m: usize| match names.get(m) {
+            Some(name) => format!("`{name}` (part #{m})"),
+            None => format!("part #{m}"),
+        };
+        // (bolt, the part over it, how that part came to be there, where)
+        let mut covered: Vec<(String, usize, Cover, Vec<crate::span::Span>)> = Vec::new();
+        for f in &mut self.fasteners {
+            let screw = design
+                .standard_parts
+                .get(f.fastener)
+                .map_or_else(|| "bolt".to_string(), |p| p.designation.clone());
+            if let Some(stuck) = order
+                .stuck_hardware
+                .iter()
+                .find(|s| s.connector == f.connector)
+            {
+                let known = matches!(f.reach, Reach::Obstructed { .. }) && f.status == Status::Fail;
+                if order.has_no_order() && !known {
+                    f.status = Status::Fail;
+                    if let Some(blocker) = stuck.blocker {
+                        f.reach = Reach::Obstructed { blocker };
+                    }
+                    f.detail = format!("{}: OBSTRUCTED", stuck.why);
+                } else if !known {
+                    f.status = Status::Indeterminate;
+                    f.detail = stuck.why.clone();
+                }
+                continue;
+            }
+            // (Put together as another emitted pose, the bolts are steps of that one's order.)
+            let elsewhere = order
+                .mounting_pose
+                .as_ref()
+                .is_some_and(|p| p.emitted.is_some());
+            // (One into a reference goes in where the machine stands in the end.)
+            let (a, b) = f.joined;
+            let referenced = [a, b].iter().any(|&m| {
+                let part = graph.parts.get(m);
+                m != 0 && part.is_some_and(|p| design.is_environment(p.shape))
+            });
+            if referenced && order.mounting_pose.is_some() {
+                continue;
+            }
+            let step = order.hardware.iter().find(|s| s.connector == f.connector);
+            let goes_in = elsewhere || step.is_some();
+            if !order.is_ordered() || !goes_in || f.status == Status::Pass {
+                continue;
+            }
+            let later = match (f.status, f.reach) {
+                (Status::Fail, Reach::Obstructed { blocker }) => Some(blocker),
+                _ => None,
+            };
+            f.status = Status::Pass;
+            f.reach = Reach::Reachable;
+            f.detail = match later {
+                Some(blocker) => {
+                    let span = design
+                        .connectors
+                        .get(f.connector)
+                        .map_or(crate::span::Span::new(0, 0), |c| c.span);
+                    // (A bolt of another pose's order went in once its two parts were.)
+                    let place = |m| order.order.iter().position(|&x| x == m);
+                    let after = step.map_or_else(
+                        || 1 + place(f.joined.0).max(place(f.joined.1)).unwrap_or(0),
+                        |s| s.after,
+                    );
+                    let cover = match place(blocker) {
+                        None => Cover::Around,
+                        Some(at) if at >= after => Cover::Later,
+                        Some(_) if step.is_some_and(|s| s.bench) => Cover::Joined,
+                        Some(_) => Cover::Moved,
+                    };
+                    match covered.iter_mut().find(|(s, b, c, _)| {
+                        (s.as_str(), *b, *c) == (screw.as_str(), blocker, cover)
+                    }) {
+                        Some((.., spans)) => spans.push(span),
+                        None => covered.push((screw.clone(), blocker, cover, vec![span])),
+                    }
+                    let then = match cover {
+                        Cover::Later => "later",
+                        Cover::Joined | Cover::Moved | Cover::Around => "in its final place",
+                    };
+                    format!(
+                        "a tool reaches the `{screw}` fastener head when it goes in; {} covers it \
+                         {then}: REACHABLE",
+                        part(blocker)
+                    )
+                }
+                None => format!(
+                    "a tool reaches the `{screw}` fastener head when it goes in (whether a later \
+                     part covers it could not be measured): REACHABLE"
+                ),
+            };
+        }
+        covered
+            .into_iter()
+            .map(|(screw, blocker, cover, spans)| {
+                let (bolts, them) = match spans.len() {
+                    1 => (format!("bolt `{screw}` is"), "it"),
+                    n => (format!("{n} bolts `{screw}` are"), "them"),
+                };
+                let by = part(blocker);
+                let why = match cover {
+                    Cover::Later => format!(
+                        "the {bolts} covered by {by}, which goes in later: you can put {them} \
+                         in, but to loosen {them} you have to take {by} off first"
+                    ),
+                    Cover::Joined => format!(
+                        "the {bolts} covered by {by} in the finished machine: you can put {them} \
+                         in while the parts are put together on their own, but to loosen {them} \
+                         you have to take those parts out again first"
+                    ),
+                    Cover::Moved => format!(
+                        "the {bolts} covered by {by} in the finished machine: you can put \
+                         {them} in before the parts are moved to their final place, but to loosen \
+                         {them} you have to move them back first"
+                    ),
+                    Cover::Around => format!(
+                        "the {bolts} covered by {by}, which stands around the machine and is not \
+                         mounted: you can put {them} in before the machine is set up there, but \
+                         not loosen {them} there"
+                    ),
+                };
+                let warning = crate::diag::Diagnostic::warning(why, spans[0]).with_code("W0369");
+                spans.iter().skip(1).fold(warning, |w, &span| {
+                    let same = format!("covered by {by} too");
+                    w.with_label(crate::diag::Label::new(span, same))
+                })
+            })
+            .collect()
     }
 }
 
@@ -394,28 +554,98 @@ fn check_one_fastener(
             "the bolted connector's fastener is not a resolvable standard part",
         );
     };
+    let clamped = graph
+        .parts
+        .get(f.b)
+        .and_then(|p| member_handle(placements, p.shape));
+    let tool = tool_room(
+        design,
+        graph,
+        solved,
+        f.connector,
+        (f.a, f.b),
+        clamped,
+        backend,
+    )
+    .and_then(|room| room.build(backend, room.diameter));
+    match tool {
+        Ok(tool) => scan_tool_volume(graph, placements, boxes, f, joined, part, tool, backend),
+        Err(why) => indeterminate_fastener(f, joined, &why),
+    }
+}
 
-    // A LOCATED bolt carries its own axis: the tool comes in along the mate frame's
-    // `+Z` (the screw head bears on the second operand, which lies on the `+Z` side
-    // of the mating plane), with the clearance volume based on the mating plane at the
-    // frame origin. Decided BEFORE the legacy guard below, so a located bolt on a
-    // merely-translated member never falls into the global `+Z`-axis cylinder.
-    let located_frame = design
+/// The room a tool needs over a bolt's head: a cylinder on the bolt's axis, from the plane
+/// the head bears on OUTWARD.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ToolRoom {
+    /// The centre of the bearing plane, and the unit direction the tool comes from.
+    pub origin: [f64; 3],
+    pub axis: [f64; 3],
+    pub length: f64,
+    /// The conservative diameter against other parts ([`tool_clearance_dims`]).
+    pub diameter: f64,
+}
+
+impl ToolRoom {
+    /// The cylinder of `diameter` over the room's length.
+    pub(crate) fn build(
+        &self,
+        backend: &mut impl GeometryBackend,
+        diameter: f64,
+    ) -> Result<Handle, String> {
+        build_tool_volume(backend, diameter, self.length, self.origin, self.axis)
+    }
+}
+
+/// The [`ToolRoom`] of the bolt of connector `connector` between members `a` and `b`
+/// (`clamped`: `b`'s placed solid). `Err`: why it is not known (an indeterminate verdict).
+///
+/// A LOCATED bolt carries its own axis: the tool comes in along the mate frame's `+Z` (the
+/// screw head bears on the second operand, which lies on the `+Z` side of the mating plane).
+/// Its room starts under the head, or at the mating plane when the bearing face cannot be
+/// measured, and ends the screw's length, the washer and the stick-out beyond the mating
+/// plane. Any other bolt sits on the `+Z` stack axis with its head on top of the stack.
+pub(crate) fn tool_room(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    connector: usize,
+    (a, b): (usize, usize),
+    clamped: Option<Handle>,
+    backend: &mut impl GeometryBackend,
+) -> Result<ToolRoom, String> {
+    let conn = design
         .connectors
-        .get(f.connector)
-        .filter(|c| crate::assembly::connector_is_located(design, c))
-        .map(|c| crate::assembly::world_interface_frame(design, graph, solved, c.a, f.a));
-    let located_axis: Option<([f64; 3], [f64; 3])> = match located_frame {
-        None => None,
-        Some(Some(w)) => Some((w.trans, w.z_axis())),
-        Some(None) => {
-            return indeterminate_fastener(
-                f,
-                joined,
-                "the located bolt's mate frame could not be derived; left indeterminate",
-            )
-        }
+        .get(connector)
+        .ok_or("the bolt's connector is missing")?;
+    let part = conn
+        .fastener()
+        .and_then(|i| design.standard_parts.get(i))
+        .ok_or("the bolted connector's fastener is not a resolvable standard part")?;
+    // The tool-clearance cylinder geometry (diameter + working length), all read
+    // from the M3 norm screw data. A missing/degenerate dimension leaves the
+    // fastener indeterminate rather than building a bad solid.
+    let dims = || {
+        tool_clearance_dims(part)
+            .ok_or("the fastener carries no usable head/length dimensions; cannot model a tool")
     };
+    // A washer raises the head along its seat axis.
+    let washer = conn.washer_thickness(design);
+    if crate::assembly::connector_is_located(design, conn) {
+        let w = crate::assembly::world_interface_frame(design, graph, solved, conn.a, a)
+            .ok_or("the located bolt's mate frame could not be derived; left indeterminate")?;
+        let (diameter, length) = dims()?;
+        let under_head = clamped
+            .and_then(|h| crate::assembly_export::bearing_face(design, conn, &w, h, backend).ok())
+            .map_or(0.0, |z| z + washer);
+        let axis = w.z_axis();
+        return Ok(ToolRoom {
+            origin: std::array::from_fn(|k| w.trans[k] + axis[k] * under_head),
+            axis,
+            length: (length + washer - under_head).max(TOOL_STICKOUT_MM),
+            diameter,
+        });
+    }
 
     // SOUNDNESS GUARD: the tool-clearance cylinder is built on the global `+Z` axis
     // and the head face is read as the `+Z` top of the clamped stack. This is only
@@ -423,83 +653,32 @@ fn check_one_fastener(
     // connector solver always does today). If a future solver ever rotated a clamped
     // member, the `+Z` tool axis would point the wrong way and could FALSE-PASS a
     // genuinely covered head; degrade to `Indeterminate` (a soft fail) instead.
-    for member in [f.a, f.b] {
-        if located_axis.is_some() {
-            break;
-        }
-        if let Some(tf) = solved.placement(member) {
-            if !(tf.is_finite() && tf.rotation_is_identity()) {
-                return indeterminate_fastener(
-                    f,
-                    joined,
-                    "a clamped member has a non-pure-translation solved placement (a rotation \
-                     or a non-finite transform); the +Z tool axis is not sound — left \
-                     indeterminate, not silently passed",
-                );
-            }
-        }
+    let turned = [a, b]
+        .into_iter()
+        .filter_map(|m| solved.placement(m))
+        .any(|tf| !(tf.is_finite() && tf.rotation_is_identity()));
+    if turned {
+        return Err(
+            "a clamped member has a non-pure-translation solved placement (a rotation or a \
+             non-finite transform); the +Z tool axis is not sound — left indeterminate, not \
+             silently passed"
+                .into(),
+        );
     }
-
-    // The tool-clearance cylinder geometry (diameter + working length), all read
-    // from the M3 norm screw data. A missing/degenerate dimension leaves the
-    // fastener indeterminate rather than building a bad solid.
-    let (tool_diameter, tool_length) = match tool_clearance_dims(part) {
-        Some(dims) => dims,
-        None => {
-            return indeterminate_fastener(
-                f,
-                joined,
-                "the fastener carries no usable head/length dimensions; cannot model a tool",
-            );
-        }
-    };
-
-    // A washer raises the head along its seat axis. Keep the existing conservative
-    // located sweep (starting at the mating plane) and extend its outer end.
-    let washer_height = design.connectors[f.connector].washer_thickness(design);
-    if let Some((origin, axis)) = located_axis {
-        let tool_length = tool_length + washer_height;
-        let tool =
-            match build_located_tool_volume(backend, tool_diameter, tool_length, origin, axis) {
-                Ok(h) => h,
-                Err(detail) => return indeterminate_fastener(f, joined, &detail),
-            };
-        return scan_tool_volume(graph, placements, boxes, f, joined, part, tool, backend);
-    }
-
+    let (diameter, length) = dims()?;
     // Where the head FACE sits along +Z: the topmost extent of the two clamped
     // members in their solved positions. The screw passes up through the stack and
     // its head bears on the top face, so the tool reaches DOWN onto that face from
     // above; we sweep the clearance cylinder from the head face OUTWARD (+Z).
-    let head_z = match head_face_z(design, graph, solved, f.a, f.b) {
-        Some(z) => z + washer_height,
-        None => {
-            return indeterminate_fastener(
-                f,
-                joined,
-                "could not derive the fastener head position from the solved assembly",
-            );
-        }
-    };
-
-    // Finiteness before the kernel (a NaN/Inf can FAULT OCCT). All inputs come from
-    // finite IR quantities + a finite solve, so this is defense in depth.
-    if !(tool_diameter.is_finite() && tool_length.is_finite() && head_z.is_finite()) {
-        return indeterminate_fastener(
-            f,
-            joined,
-            "a non-finite tool-clearance dimension; cannot build the clearance volume",
-        );
-    }
-
-    // Build the tool-clearance cylinder (axis +Z, base on Z=0) and lift its BASE to
-    // the head face, so it occupies [head_z, head_z + tool_length] — the space a
-    // tool needs above the head.
-    let tool = match build_tool_volume(backend, tool_diameter, tool_length, head_z) {
-        Ok(h) => h,
-        Err(detail) => return indeterminate_fastener(f, joined, &detail),
-    };
-    scan_tool_volume(graph, placements, boxes, f, joined, part, tool, backend)
+    let head_z = head_face_z(design, graph, solved, a, b)
+        .ok_or("could not derive the fastener head position from the solved assembly")?
+        + washer;
+    Ok(ToolRoom {
+        origin: [0.0, 0.0, head_z],
+        axis: [0.0, 0.0, 1.0],
+        length,
+        diameter,
+    })
 }
 
 /// Scan every member except the two the joint clamps for an overlap with the tool
@@ -718,44 +897,26 @@ fn member_top_z(
     Some(base_z + height)
 }
 
-/// Build the tool-clearance cylinder solid: a `+Z` cylinder of `diameter` × `length`
-/// with its BASE lifted to `base_z`, so it occupies `[base_z, base_z + length]`
-/// along the fastener axis — the working volume above the head. Returns the placed
-/// handle, or a human-readable error string (mapped to an indeterminate verdict)
-/// on a backend failure — never a panic.
+/// Build a tool-clearance cylinder: `diameter` × `length`, its base at `origin`, its axis
+/// along the unit `axis` — the working volume over the head. Built on `+Z`, turned onto
+/// `axis`, then moved to the origin. An error string (→ indeterminate) on a non-finite input
+/// (a NaN/Inf can FAULT OCCT) or a kernel failure — never a panic.
 fn build_tool_volume(
-    backend: &mut impl GeometryBackend,
-    diameter: f64,
-    length: f64,
-    base_z: f64,
-) -> Result<Handle, String> {
-    let cyl = backend
-        .cylinder(diameter, length)
-        .map_err(|e| format!("could not build the tool-clearance cylinder: {}", e.message))?;
-    if base_z == 0.0 {
-        return Ok(cyl);
-    }
-    backend.translate(cyl, 0.0, 0.0, base_z).map_err(|e| {
-        format!(
-            "could not position the tool-clearance cylinder: {}",
-            e.message
-        )
-    })
-}
-
-/// The tool-clearance cylinder for a LOCATED bolt: `diameter × length`, its base on
-/// the mating plane at `origin`, its axis along the unit `axis` (the mate frame's
-/// `+Z`, toward the screw head). Built on `+Z`, turned onto `axis`, then moved to the
-/// origin. An error string (→ indeterminate) on a non-finite input or kernel failure.
-fn build_located_tool_volume(
     backend: &mut impl GeometryBackend,
     diameter: f64,
     length: f64,
     origin: [f64; 3],
     axis: [f64; 3],
 ) -> Result<Handle, String> {
-    if !(origin.iter().chain(axis.iter()).all(|v| v.is_finite())) {
-        return Err("a non-finite located bolt frame; cannot build the clearance volume".into());
+    if ![diameter, length]
+        .iter()
+        .chain(&origin)
+        .chain(&axis)
+        .all(|v| v.is_finite())
+    {
+        return Err(
+            "a non-finite tool-clearance dimension; cannot build the clearance volume".into(),
+        );
     }
     let cyl = backend
         .cylinder(diameter, length)
@@ -771,6 +932,9 @@ fn build_located_tool_volume(
     } else {
         cyl
     };
+    if origin == [0.0; 3] {
+        return Ok(turned);
+    }
     backend
         .translate(turned, origin[0], origin[1], origin[2])
         .map_err(|e| {
@@ -1070,6 +1234,76 @@ mod tests {
             }
         }
         assert_eq!(report.obstructed(), 2);
+    }
+
+    // Value: protects=the warning about a covered bolt says how the covering part came to be there,
+    // and so how to get at the bolt again; fails_when=every part that is not in before the bolt
+    // counts as one that "goes in later" (a `reference` the machine stands in is told to be taken
+    // off), or a group's bolts are said to be moved; why_new=both were; seam=orders written by hand;
+    // no_claim=that the search finds them.
+    #[test]
+    fn the_warning_for_a_covered_bolt_says_what_covers_it_and_when() {
+        let d = design_of(BOLTED_3);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let finished = check_accessibility(&d, &g, &s, &mut FakeBackend::with_common_volume(500.0));
+        for (members, after, bench, said) in [
+            (vec![0, 1, 2], 2, false, "which goes in later"),
+            (vec![0, 1], 2, false, "stands around the machine"),
+            (vec![0, 2, 1], 3, false, "moved to their final place"),
+            (vec![2, 0, 1], 3, true, "put together on their own"),
+        ] {
+            let hardware = finished
+                .fasteners
+                .iter()
+                .map(|f| crate::insertion::HardwareStep {
+                    connector: f.connector,
+                    kind: crate::insertion::HardwareKind::Bolt {
+                        screw: f.fastener,
+                        washer: None,
+                    },
+                    members: [f.joined.0, f.joined.1],
+                    after,
+                    bench,
+                    displaced: 0,
+                    legs: vec![([0.0, 0.0, 1.0], 100.0)],
+                    engaged: 0.0,
+                    path: None,
+                })
+                .collect();
+            let order = crate::insertion::InsertionOrder {
+                outcome: crate::insertion::OrderOutcome::Ordered,
+                order: members,
+                hardware,
+                ..Default::default()
+            };
+            let mut report = finished.clone();
+            let warnings = report.judge_in_order(&d, &g, &order);
+            assert_eq!(report.reachable(), 2, "{report:#?}");
+            assert_eq!(warnings.len(), 1, "{warnings:#?}");
+            assert!(warnings[0].message.contains(said), "{warnings:#?}");
+        }
+        // One an order nobody could settle has not brought in: neither reachable nor obstructed.
+        let stuck = &finished.fasteners[0];
+        let order = crate::insertion::InsertionOrder {
+            outcome: crate::insertion::OrderOutcome::Indeterminate,
+            stuck_hardware: vec![crate::insertion::StuckHardware {
+                connector: stuck.connector,
+                kind: crate::insertion::HardwareKind::Bolt {
+                    screw: stuck.fastener,
+                    washer: None,
+                },
+                blocker: None,
+                why: "its way could not be measured".into(),
+            }],
+            ..Default::default()
+        };
+        let mut open = check_accessibility(&d, &g, &s, &mut FakeBackend::with_common_volume(0.0));
+        assert_eq!(open.reachable(), 2, "{open:#?}");
+        open.judge_in_order(&d, &g, &order);
+        assert_eq!(open.fasteners[0].status, Status::Indeterminate, "{open:#?}");
+        assert_eq!(open.fasteners[0].detail, "its way could not be measured");
+        assert_eq!((open.reachable(), open.obstructed()), (1, 0));
     }
 
     #[test]

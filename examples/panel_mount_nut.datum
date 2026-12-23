@@ -8,8 +8,8 @@
 // argument. `datum assembly` places the nut coaxially UNDER the panel (its top on the plate's
 // underside, `t` = the panel thickness from the hole's `Panel { d, t }` signature), exports it
 // as its own solid `socket nut`, checks it against the block (the nut room must clear it), and
-// keeps it out of the straight-line insertion sweep (it is threaded on from behind). The nut is
-// not checked against the socket itself — that overlap is the intended thread engagement.
+// finds its way in: through the window, up against the panel, then the socket in it. The nut
+// is not checked against the socket itself — that overlap is the intended thread engagement.
 //
 //   datum assembly examples/panel_mount_nut.datum -o panel_mount_nut.step
 

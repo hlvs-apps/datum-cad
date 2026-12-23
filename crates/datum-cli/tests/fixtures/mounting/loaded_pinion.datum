@@ -1,0 +1,29 @@
+// The channel of bolted_load.datum, open at both ends, with a rack on its wall. The pinion on the
+// carriage rolls on it; a rib at the near end only lets the carriage in without the pinion's teeth.
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let l = 32mm;
+    let path = point_path([(0mm, 0mm, 0mm), (l / 2.0, 0mm, 0mm), (l, 0mm, 0mm)], (0, 0, 1));
+    let hx = rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 2.0mm, l - 2.0mm)[4];
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let body = fuse(move(box(l, 28mm, 8mm), 0mm, -14mm, -8mm),
+                    move(box(l, 4mm, 28mm), 0mm, 14mm, -8mm), move(box(l, 4mm, 28mm), 0mm, -18mm, -8mm));
+    let groove = fuse(move(box(l + 10mm, 4.5mm, 4.5mm), -5mm, -2.25mm, -6.25mm),
+                      move(box(l + 10mm, 3.4mm, 5mm), -5mm, -1.7mm, -4mm));
+    let rack = rack_along(path, 1.0mm, 20deg, 6.0mm, (11.75mm, 14.0mm), (-1, 0), 2.0mm, l - 2.0mm);
+    let track = fuse(rack, cut(body, groove), move(box(4mm, 4mm, 4mm), 10mm, -18mm, -8mm), move(box(l - 20mm, 36mm, 3mm), 15mm, -18mm, 19.5mm), move(box(3mm, 3mm, 8mm), 2mm, -1.5mm, 12mm));
+    let block = fuse(move(box(20mm, 21mm, 9mm), -10mm, -12mm, 1mm),
+                     move(box(6mm, 4mm, 4mm), -3mm, -2mm, -6mm),
+                     move(box(6mm, 2.4mm, 5.5mm), -3mm, -1.2mm, -4mm), move(cylinder(3mm, 8mm, z), 0mm, 5.25mm, 9.5mm));
+    let holes = fuse(move(box(3.4mm, 3.4mm, 9mm), -1.7mm, -9.7mm, 3mm), move(box(2.4mm, 2.4mm, 10mm), 4.8mm, -9.2mm, 1.8mm));
+    let carriage = move(cut(block, holes), hx, 0mm, 0mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 4mm }, on_path(m, path, hx)), path, 13mm, 17mm);
+    let gear = move(rotate(spur_gear(1.0mm, 12, 20deg, 4.0mm), 0, 0, 1, 15deg), 0mm, 5.25mm, 12mm);
+    let pinion = move(cut(gear, move(cylinder(3.6mm, 8mm, z), 0mm, 5.25mm, 11mm)), hx, 0mm, 0mm);
+    pivot(provide(carriage.post, Seat { d: 3mm }, move(cylinder(3mm, 5.5mm, z), hx, 5.25mm, 12mm)),
+          provide(pinion.bore, Seat { d: 3.6mm }, move(cylinder(3.6mm, 4mm, z), hx, 5.25mm, 12mm)));
+    rack_drive(rack, pinion);
+    emit assembly(track, carriage, pinion);
+}

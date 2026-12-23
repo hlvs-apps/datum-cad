@@ -463,20 +463,21 @@ impl Measure {
 
     // ---- things --------------------------------------------------------------------------
 
-    /// The next thing picked: the second end of the open measurement, or a new one.
-    pub fn pick(&mut self, scene: &Scene, target: Target) {
+    /// The next thing picked: the second end of the open measurement, or a new one. `node`: what
+    /// it belongs to.
+    pub fn pick(&mut self, scene: &Scene, target: Target, node: u32) {
         self.made += 1;
         let id = self.made;
         match self.entries.last_mut() {
             Some(Entry::Things(e)) if self.half => {
                 // The same thing twice is still one thing.
                 if e.a != target {
-                    e.to(scene, id, target);
+                    e.to(scene, id, target, node);
                     self.half = false;
                 }
             }
             _ => {
-                let things = Things::new(scene, id, target);
+                let things = Things::new(scene, id, target, node);
                 self.entries.push(Entry::Things(Box::new(things)));
                 self.half = true;
             }
@@ -515,6 +516,12 @@ impl Measure {
         out
     }
 
+    /// The number of another question to the server: of those that are not about measuring too.
+    pub fn next_request(&mut self) -> u64 {
+        self.requests += 1;
+        self.requests
+    }
+
     /// The connection was lost: what was not answered is asked again.
     pub fn forget_asked(&mut self) {
         for e in &mut self.entries {
@@ -533,7 +540,7 @@ impl Measure {
             QueryError::StaleRef { built, current } => format!(
                 "this was picked in build {built}, the model is now build {current}; pick again"
             ),
-            QueryError::Kernel { why } => why,
+            other => other.to_string(),
         });
         const OTHER: &str = "the server answered something else";
         // An answer to something removed or replaced meanwhile has no taker.

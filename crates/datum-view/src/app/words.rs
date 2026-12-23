@@ -91,6 +91,11 @@ pub fn seconds(s: f64) -> String {
     }
 }
 
+/// How long something has been going on, for a line that counts: whole seconds.
+pub fn so_far(s: f64) -> String {
+    seconds(s.floor()).replace(".0", "")
+}
+
 /// `build 12`, if it is one of this server's.
 pub fn build(generation: u64) -> String {
     match generation {

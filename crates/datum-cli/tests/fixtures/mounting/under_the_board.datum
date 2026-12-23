@@ -1,0 +1,19 @@
+// A block that only goes in while the board over it is held up.
+struct S { d: Length }
+fn main() {
+    process fdm;
+    let floor = box(60mm, 50mm, 4mm);
+    let wl = move(box(5mm, 50mm, 30mm), 0mm, 0mm, 4mm);
+    let wr = move(box(5mm, 50mm, 30mm), 55mm, 0mm, 4mm);
+    let wb = move(box(60mm, 5mm, 30mm), 0mm, 0mm, 4mm);
+    let lip = move(box(60mm, 5mm, 18.5mm), 0mm, 45mm, 15.5mm);
+    let roof = move(box(60mm, 50mm, 4mm), 0mm, 0mm, 34mm);
+    let frame = fuse(floor, wl, wr, wb, lip, roof);
+    let pin = move(cylinder(4mm, 3mm, datum_z()), 0mm, 0mm, 8mm);
+    let block = fuse(move(box(20mm, 25mm, 8mm), -10mm, -12.5mm, 0mm), pin);
+    let board = cut(move(box(40mm, 30mm, 4mm), -20mm, -15mm, 0mm), move(cylinder(5mm, 6mm, datum_z()), 0mm, 0mm, -1mm));
+    rest(provide(frame.seat, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 30mm, 22.5mm, 4mm)), provide(block.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));
+    rest(provide(block.top, S { d: 1mm }, move(cylinder(1mm, 0.2mm, datum_z()), 0mm, 0mm, 8mm)), provide(board.foot, S { d: 1mm }, cylinder(1mm, 0.2mm, datum_z())));
+    let demo = assembly(frame, block, board);
+    emit demo;
+}

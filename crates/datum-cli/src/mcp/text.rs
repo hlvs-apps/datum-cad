@@ -8,6 +8,7 @@ use datum_view_proto::{
 };
 use serde_json::{json, Value};
 
+use super::apart;
 use super::names::{edge_id, face_id, node_id};
 
 /// A number as people write it: at most four decimals, no trailing zeros, never `-0`.
@@ -276,9 +277,17 @@ pub fn pick(p: &PickContext, now: Option<u64>) -> String {
     if let Some(at) = p.point {
         lines.push(format!("clicked at: {}", vec3(at)));
     }
+    if let Some(a) = p.view.as_ref().and_then(|v| v.apart.as_deref()) {
+        lines.push(format!("the user's view then: {}", apart::text(a)));
+        lines.push(ASSEMBLED.to_string());
+    }
     lines.push(format!("build: {}", build_age(p.generation, now)));
     lines.join("\n")
 }
+
+/// Of a click into a view with the parts apart.
+const ASSEMBLED: &str = "\
+    all positions here are those in the assembled design, not where the user saw them";
 
 /// What lies at a point that was asked for.
 pub fn found(p: &PickContext) -> String {
@@ -428,6 +437,7 @@ pub fn view(v: &ViewState) -> String {
     if let Some(s) = &v.section {
         said.push(format!("cut open at {}", cut(s)));
     }
+    said.extend(v.apart.as_deref().map(apart::text));
     match v.color_by {
         ColorBy::Part => {}
         ColorBy::Feature => said.push("coloured by construction step".to_string()),
@@ -447,6 +457,7 @@ pub fn view_json(v: &ViewState) -> Value {
         "hidden": v.hidden,
         "section": v.section,
         "color_by": v.color_by,
+        "apart": v.apart.as_deref().map(|a| apart::json(a, v.generation)),
     })
 }
 
@@ -627,6 +638,8 @@ pub fn pick_json(p: &PickContext, now: Option<u64>) -> Value {
         "bbox": selected.and_then(|n| n.bbox),
         "face": p.face.as_ref().map(face_json),
         "clicked_at": p.point,
+        "apart": (p.view.as_ref())
+            .and_then(|v| Some(apart::json(v.apart.as_deref()?, v.generation))),
         "build": p.generation,
         "stale": now != Some(p.generation),
     })

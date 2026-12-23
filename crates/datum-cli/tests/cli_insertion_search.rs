@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 mod designs;
 
-use designs::{glue_order_fixtures, link_fixture, shim_fixtures, workspace};
+use designs::{fixture, glue_order_fixtures, link_fixture, shim_fixtures, workspace};
 
 /// One `datum assembly` run: (exit code, stdout, stderr, wall time).
 fn assemble(path: &Path) -> (Option<i32>, String, String, Duration) {
@@ -117,4 +117,306 @@ fn a_64_link_chain_and_stair_assemble_within_a_generous_bound() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `datum assembly` on a hardware fixture, `edits` applied to its text: `(exit code, stdout,
+/// stderr)`.
+fn hardware(name: &str, edits: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    edited(&fixture(&format!("hardware/{name}")), edits)
+}
+
+/// `datum assembly` on the design at `path`, `edits` applied to its text.
+fn edited(path: &Path, edits: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let mut src = std::fs::read_to_string(path).expect("read the design");
+    for (from, to) in edits {
+        assert!(src.contains(from), "the design changed: `{from}`");
+        src = src.replace(from, to);
+    }
+    let path = dir.path().join(path.file_name().expect("a file name"));
+    std::fs::write(&path, src).expect("write the design");
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .env("DATUM_GATE_CACHE", "off")
+        .arg("assembly")
+        .arg(&path)
+        .output()
+        .expect("run datum");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The steps of the mounting instructions, each from its number on.
+fn steps(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .skip_while(|l| !l.starts_with("Mounting instructions"))
+        .skip(1)
+        .take_while(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+        .collect()
+}
+
+// Value: protects=bolts whose heads a later part covers go in before it: accepted, with one
+// warning that names bolt and cover; the head sits in its counterbore, so the cover lies flat;
+// fails_when=tool access is judged on the finished machine (exit 1), nobody is told that the
+// cover has to come off, or the head is stood on the plate's top face; why_new=the finished
+// machine decided; seam=none; no_claim=how the bolts are loosened.
+#[test]
+fn bolts_go_in_before_the_part_that_covers_them() {
+    let (code, out, err) = hardware("recessed_bolt_under_cover.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let steps = steps(&out);
+    assert_eq!(steps.len(), 4, "{steps:#?}");
+    assert!(
+        steps[2].starts_with("3. Put in 2 x ISO 4762 M4x12 and tighten"),
+        "{steps:#?}"
+    );
+    assert!(steps[3].contains("`cover`"), "{steps:#?}");
+    assert_eq!(err.matches("[W0369]").count(), 1, "{err}");
+    assert!(
+        err.contains("2 bolts `M4x12` are covered by `cover` (part #2)"),
+        "{err}"
+    );
+    assert!(
+        out.contains("2 fastener(s) reachable, 0 obstructed"),
+        "{out}"
+    );
+}
+
+// Value: protects=a bolt that can never be put in is rejected, naming what is in the way, also
+// when that is one of its own two parts; fails_when=the bolt's own parts are left out of its
+// way or its tool's (REACHABLE, exit 0); why_new=they were; seam=none; no_claim=a tool that
+// turns a corner.
+#[test]
+fn a_bolt_its_own_parts_keep_out_is_rejected() {
+    let cases = [
+        // The base's roof over the head; the clamped part's own flange, which has no hole.
+        (
+            "bolt_under_roof.datum",
+            "`a` (part #0) is in the way of its tool",
+        ),
+        (
+            "roof_of_the_clamped.datum",
+            "`bracket` (part #1) has no hole for its shank there",
+        ),
+    ];
+    for (fixture, blocker) in cases {
+        let (code, out, err) = hardware(fixture, &[]);
+        assert_eq!(code, Some(1), "{fixture}: {out}\n{err}");
+        let said = format!("`ISO 4762 M3x12` cannot be put in: {blocker}");
+        assert!(
+            out.contains(&format!("OBSTRUCTED: fastener at connector #0 — {said}")),
+            "{out}"
+        );
+        assert!(
+            out.contains("NO-ORDER: ") && !out.contains("ORDERED: a coll"),
+            "{out}"
+        );
+    }
+    // Room enough over the head, for bolt and tool: the same bolt goes in.
+    let roof = "move(box(20mm, 20mm, 3mm), -10mm, -10mm, 21mm)";
+    let high = "move(box(20mm, 20mm, 3mm), -10mm, -10mm, 61mm)";
+    let wall = "move(box(3mm, 20mm, 14mm), -10mm, -10mm, 9mm)";
+    let tall = "move(box(3mm, 20mm, 54mm), -10mm, -10mm, 9mm)";
+    let (code, out, err) = hardware("bolt_under_roof.datum", &[(roof, high), (wall, tall)]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    // It passes under the roof sideways, then goes down its hole.
+    assert!(
+        steps(&out)
+            .iter()
+            .any(|s| s.contains("Put in 1 x ISO 4762 M3x12 and tighten")
+                && s.contains(", then 13 mm down (−Z)")),
+        "{out}"
+    );
+}
+
+// Value: protects=a hole has to be there, and deep enough, for the bolt's shank;
+// fails_when=everything inside the shank's cylinder counts as its thread (a bolt run through
+// solid material passes); why_new=only the threads may overlap; seam=none; no_claim=a wrong
+// thread size.
+#[test]
+fn a_bolt_needs_its_hole() {
+    let core = "move(cylinder(3.3mm, 13mm, z), 20mm, 0mm, 2mm)";
+    for (what, hole) in [
+        (
+            "too short",
+            "move(cylinder(3.3mm, 5mm, z), 20mm, 0mm, 10mm)",
+        ),
+        (
+            "beside the bolt",
+            "move(cylinder(3.3mm, 13mm, z), 14mm, 0mm, 2mm)",
+        ),
+    ] {
+        let (code, out, err) = hardware("recessed_bolt_under_cover.datum", &[(core, hole)]);
+        assert_eq!(code, Some(1), "{what}: {out}\n{err}");
+        assert!(
+            out.contains(
+                "`ISO 4762 M4x12-2` cannot be put in: `base` (part #0) has no hole for its shank"
+            ),
+            "{what}: {out}"
+        );
+    }
+}
+
+// Value: protects=the part under a bolt's head lets the whole shank through: a hole as wide as the
+// thread's core there is no order, and the message names the part and both diameters; one exactly
+// as wide as the shank is enough; fails_when=both parts may overlap the thread (ORDERED, exit 0);
+// why_new=they might; seam=none; no_claim=a clamped part with a thread of its own (rejected too).
+#[test]
+fn the_part_under_the_head_lets_the_shank_through() {
+    let with = |hole: &str| {
+        let clearance = "cylinder(4.5mm, 10mm, z)";
+        hardware("recessed_bolt_under_cover.datum", &[(clearance, hole)])
+    };
+    let (code, out, err) = with("cylinder(3.3mm, 10mm, z)");
+    assert_eq!(code, Some(1), "{out}\n{err}");
+    assert!(
+        out.contains(
+            "`ISO 4762 M4x12` cannot be put in: its shank is 4 mm thick, and `plate` (part #1) \
+             leaves it a hole of only 3.3 mm"
+        ),
+        "{out}"
+    );
+    let (code, out, err) = with("cylinder(4mm, 10mm, z)");
+    assert_eq!(code, Some(0), "{out}\n{err}");
+}
+
+// Value: protects=a bolt already in is in the way of the part that comes after it: here the part
+// goes in first and the bolt through its hole, and with that hole too narrow there is no order;
+// fails_when=a straight way in is swept past the parts alone (the slide goes through the bolt's
+// head, ORDERED); why_new=it was; seam=none; no_claim=which of two possible orders is chosen.
+#[test]
+fn a_part_does_not_slide_through_a_bolt_that_is_in() {
+    let (code, out, err) = hardware("bolt_in_the_way.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let at = |what: &str| {
+        steps(&out)
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    assert!(at("Place `plate`") < at("Bond `slide`"), "{out}");
+    assert!(at("Bond `slide`") < at("Put in 1 x ISO 4762 M3x8"), "{out}");
+    let narrow = ("emit clamp(access: 9.4mm);", "emit clamp(access: 4.0mm);");
+    let (code, out, err) = hardware("bolt_in_the_way.datum", &[narrow]);
+    assert_eq!(code, Some(1), "{out}\n{err}");
+    assert!(
+        out.contains("NO-ORDER: ") && out.contains("`slide` (part #2) is in the way of its tool"),
+        "{out}"
+    );
+}
+
+// Value: protects=a gland in the lid of a closed box is mounted the way it is done by hand: into
+// the lid with its nut on the bench, then the lid goes on and is bolted down; fails_when=the
+// search turns the gland out first and finds the nut shut in the box, so that nothing holds or
+// frees the lid (NO-ORDER for a box anybody can close); why_new=it did; seam=none; no_claim=a
+// nut that has to wait shut in for its part.
+#[test]
+fn a_gland_goes_into_the_lid_with_its_nut_before_the_lid_goes_on() {
+    let (code, out, err) = hardware("gland_in_a_lid.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let steps = steps(&out);
+    let at = |what: &str| {
+        steps
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    let sequence = [
+        "Pre-assemble `lid`, `gland` on their own",
+        "Turn the nut `gland nut` onto `gland`",
+        "Guide the pre-assembled group",
+        "Put in 4 x ISO 4762 M3x10 and tighten",
+    ];
+    for pair in sequence.windows(2) {
+        assert!(at(pair[0]) < at(pair[1]), "{pair:?}: {out}");
+    }
+}
+
+// Value: protects=a nut that comes off its group after its part does is a step of that group: it
+// goes in once the panel is there; fails_when=the group is taken apart until its parts are off and
+// the nut is forgotten (it is then "put in its place" before the block it hangs in, exit 0);
+// why_new=it did; seam=none; no_claim=a nut that no way leads to on the bench.
+#[test]
+fn a_nut_of_a_group_goes_in_after_its_panel() {
+    // The block of the example on a shelf: a roof over the socket, so both slide in together.
+    let shelf = "let shelf = fuse(bx(-30.0mm, 60.0mm, -36.0mm, 36.0mm, -5.0mm, 0.0mm),
+                         bx(-30.0mm, 60.0mm, 30.0mm, 36.0mm, -5.0mm, 42.0mm),
+                         bx(-30.0mm, 60.0mm, -36.0mm, 36.0mm, 37.5mm, 42.0mm));
+        let spot = move(cylinder(1mm, 1mm, z), 40mm, 25mm, 0mm);
+        glue(provide(shelf.s, Seat { d: 1mm }, spot), provide(block.s, Seat { d: 1mm }, spot));
+        return assembly(shelf, block, socket);";
+    let (code, out, err) = edited(
+        &workspace().join("examples/panel_mount_nut.datum"),
+        &[
+            ("return assembly(block, socket);", shelf),
+            ("struct Panel", "struct Seat { d: Length }\nstruct Panel"),
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let steps = steps(&out);
+    let at = |what: &str| {
+        steps
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    assert!(
+        at("start with `block`") < at("Put the nut `socket nut`"),
+        "{out}"
+    );
+    assert!(
+        at("Put the nut `socket nut`") < at("Mount `socket`"),
+        "{out}"
+    );
+}
+
+// Value: protects=a nut that no straight way brings behind its panel is turned on the way: here it
+// goes in on edge through a slot and is laid flat inside, and its step lists those poses and the
+// last leg; fails_when=the search for a path with turns leaves hardware out (NO-ORDER for a machine
+// somebody can build), or its step says only that the nut is put in its place; why_new=no design
+// had such a nut; seam=none; no_claim=how it is held there.
+#[test]
+fn a_nut_that_only_goes_in_on_edge_is_guided_through_its_poses() {
+    let (code, out, err) = hardware("nut_through_a_slot.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let steps = steps(&out);
+    assert_eq!(steps.len(), 3, "{steps:#?}");
+    let nut = steps[1];
+    assert!(
+        nut.starts_with("2. Put the nut `socket nut` in its place behind `block`"),
+        "{nut}"
+    );
+    let poses = [
+        "through these poses in order",
+        "-10.000000) mm at 90.000000° about (1.000000, 0.000000, 0.000000) → ",
+        "-10.000000) mm at seated orientation. From the last pose it goes up (+Z) into its place.",
+    ];
+    for part in poses {
+        assert!(nut.contains(part), "no `{part}`: {nut}");
+    }
+    assert!(steps[2].contains("Mount `socket`"), "{steps:#?}");
+}
+
+// Value: protects=a panel nut that slides along its panel is swept past the springs that stand:
+// here its corner would go through a coil, so it goes in before the coil does; fails_when=only a
+// way with a first leg counts as sideways, and the slide is taken for the way along the nut's
+// axis (the nut goes in after the coil, through it); why_new=it did; seam=none; no_claim=a way in
+// beside a spring that is clear of it.
+#[test]
+fn a_nut_goes_in_before_the_spring_beside_its_way() {
+    let (code, out, err) = hardware("nut_beside_a_spring.datum", &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let at = |what: &str| {
+        steps(&out)
+            .iter()
+            .position(|s| s.contains(what))
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    assert!(
+        at("Put the nut `socket nut`") < at("Seat the relaxed spring #0"),
+        "{out}"
+    );
 }

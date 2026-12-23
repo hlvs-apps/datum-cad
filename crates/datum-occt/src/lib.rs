@@ -15,9 +15,9 @@ use datum_core::geom::memo::GeomDigest;
 use datum_core::geom::origin::{FaceHistory, OriginStore, OriginTable};
 use datum_core::geom::{
     canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox,
-    BrepDesc, EdgeKey, EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo, GeometryBackend,
-    GeometryError, GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats, PathSpec,
-    PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut,
+    BodyDrawing, BrepDesc, EdgeKey, EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo,
+    GeometryBackend, GeometryError, GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats,
+    PathSpec, PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut,
     Segment2D, SegmentSweepSpec, SolidOverlap, SpineSample, SweepPiece, TriMesh,
 };
 use shared_meshes::MeshOf;
@@ -338,6 +338,18 @@ mod ffi {
         fn project_hlr(
             self: Pin<&mut OcctCtx>,
             h: usize,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+            ux: f64,
+            uy: f64,
+            uz: f64,
+        ) -> Result<Vec<f64>>;
+        // The same for several solids that hide each other and lines between them.
+        fn project_hlr_bodies(
+            self: Pin<&mut OcctCtx>,
+            bodies: &[usize],
+            lines: &[f64],
             dx: f64,
             dy: f64,
             dz: f64,
@@ -2444,6 +2456,24 @@ fn batch_volume_area(codes: &[f64], errors: &[String]) -> Option<datum_core::geo
     }
 }
 
+/// The segments of a flat [x1,y1,x2,y2,kind, …] buffer (kind 0.0 = Visible, else Hidden), in
+/// raw kernel order, as `canonicalize_segments` orders them.
+fn drawing_segments(flat: &[f64]) -> GeometryResult<Vec<Segment2D>> {
+    let (segments, []) = flat.as_chunks::<5>() else {
+        return Err(GeometryError::new("project_hlr: malformed segment buffer"));
+    };
+    let segments = segments.iter().map(|c| Segment2D {
+        a: (c[0], c[1]),
+        b: (c[2], c[3]),
+        kind: if c[4] == 0.0 {
+            EdgeKind::Visible
+        } else {
+            EdgeKind::Hidden
+        },
+    });
+    Ok(canonicalize_segments(segments.collect()))
+}
+
 fn err(e: cxx::Exception) -> GeometryError {
     message_err(e.what())
 }
@@ -3388,24 +3418,40 @@ impl GeometryBackend for OcctBackend {
             .pin_mut()
             .project_hlr(h.0, dx, dy, dz, ux, uy, uz)
             .map_err(err)?;
-        if flat.len() % 5 != 0 {
-            return Err(GeometryError::new("project_hlr: malformed segment buffer"));
+        drawing_segments(&flat)
+    }
+
+    fn project_hlr_bodies(
+        &mut self,
+        bodies: &[Handle],
+        lines: &[[[f64; 3]; 2]],
+        [dx, dy, dz]: [f64; 3],
+        [ux, uy, uz]: [f64; 3],
+    ) -> GeometryResult<BodyDrawing> {
+        let handles: Vec<usize> = bodies.iter().map(|h| h.0).collect();
+        let ends: Vec<f64> = lines.iter().flatten().flatten().copied().collect();
+        let flat = self
+            .ctx
+            .pin_mut()
+            .project_hlr_bodies(&handles, &ends, dx, dy, dz, ux, uy, uz)
+            .map_err(err)?;
+        let mut rest = flat.as_slice();
+        let mut next = || {
+            let (count, tail) = rest.split_first()?;
+            let (own, tail) = tail.split_at_checked(*count as usize)?;
+            rest = tail;
+            Some(own)
+        };
+        let malformed = || GeometryError::new("project_hlr_bodies: malformed segment buffer");
+        let mut out = BodyDrawing::default();
+        for _ in bodies {
+            let own = next().ok_or_else(malformed)?;
+            out.bodies.push(drawing_segments(own)?);
         }
-        let segs: Vec<Segment2D> = flat
-            .as_chunks::<5>()
-            .0
-            .iter()
-            .map(|c| Segment2D {
-                a: (c[0], c[1]),
-                b: (c[2], c[3]),
-                kind: if c[4] == 0.0 {
-                    EdgeKind::Visible
-                } else {
-                    EdgeKind::Hidden
-                },
-            })
-            .collect();
-        Ok(canonicalize_segments(segs))
+        if !lines.is_empty() {
+            out.lines = drawing_segments(next().ok_or_else(malformed)?)?;
+        }
+        Ok(out)
     }
 
     /// Offscreen SHADED RENDER of solid `h` along the view direction `(dx, dy, dz)`

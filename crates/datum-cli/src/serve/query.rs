@@ -1,6 +1,8 @@
-//! The exact queries about one scene: one long-lived child that has its shapes loaded,
+//! The questions about one scene, each kind at a desk of its own ([`Work`]): a child that is
 //! started by the first question and again after it died.
 
+use std::collections::VecDeque;
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -18,12 +20,78 @@ use super::handle::Answered;
 use super::workdir::GenDir;
 use crate::display::protocol::{Ask, Missing, Reply};
 
+type Asker = oneshot::Sender<Result<Answered, QueryError>>;
+
 pub(super) struct Question {
     pub query: Query,
-    pub reply: oneshot::Sender<Result<Answered, QueryError>>,
+    pub reply: Asker,
+}
+
+/// The search for the mounting order may take so many times as long as a build. It keeps nobody
+/// waiting who does not want its answer, and one that is stopped has to begin again from nothing.
+pub(crate) const SEARCH_TIMES: u32 = 6;
+
+/// What the child of a desk does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Work {
+    /// It has the exact shapes loaded and stays for the next question.
+    Measure,
+    /// It looks for the mounting order, which can take minutes: nobody who measures waits for
+    /// that. There is one answer about a scene, so it is kept and the child goes.
+    Mounting,
+}
+
+impl Work {
+    pub fn on(query: &Query) -> Self {
+        match query {
+            Query::Mounting => Work::Mounting,
+            _ => Work::Measure,
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Work::Measure => "__display-query",
+            Work::Mounting => "__display-mounting",
+        }
+    }
+
+    /// The child, in a sentence for people.
+    fn child(self) -> &'static str {
+        match self {
+            Work::Measure => "the query process",
+            Work::Mounting => "the search for the mounting order",
+        }
+    }
+
+    fn log(self, dir: &GenDir) -> PathBuf {
+        match self {
+            Work::Measure => dir.query_log(),
+            Work::Mounting => dir.mounting_log(),
+        }
+    }
+
+    /// How long an answer may take where a build may take `build`.
+    pub fn limit(self, build: Duration) -> Duration {
+        match self {
+            Work::Measure => build,
+            Work::Mounting => build.saturating_mul(SEARCH_TIMES),
+        }
+    }
+
+    fn too_long(self, limit: Duration) -> QueryError {
+        let seconds = limit.as_secs_f64();
+        match self {
+            Work::Measure => QueryError::Kernel {
+                why: format!("no answer within {seconds} s, {} was stopped", self.child()),
+            },
+            Work::Mounting => QueryError::TimeLimit { seconds },
+        }
+    }
 }
 
 pub(super) struct Setup {
+    pub work: Work,
     pub exe: PathBuf,
     pub generation: u64,
     pub dir: Arc<GenDir>,
@@ -31,7 +99,8 @@ pub(super) struct Setup {
     pub timeout: Duration,
 }
 
-/// Answers the questions about one generation, one after another.
+/// Answers the questions about one generation, one after another. Who asks what is being worked on
+/// already gets that answer too.
 pub(super) struct Desk {
     questions: mpsc::UnboundedSender<Question>,
     retire: oneshot::Sender<QueryError>,
@@ -73,13 +142,21 @@ async fn serve(
     mut retired: oneshot::Receiver<QueryError>,
 ) {
     let mut line: Option<Line> = None;
+    // What came while another question was worked on.
+    let mut waiting: VecDeque<Question> = VecDeque::new();
+    let mut kept: Option<Answered> = None;
     let why = loop {
         let question = tokio::select! {
             biased;
             why = &mut retired => break why,
-            question = queue.recv() => question,
+            question = async {
+                match waiting.pop_front() {
+                    Some(question) => Some(question),
+                    None => queue.recv().await,
+                }
+            } => question,
         };
-        let Some(Question { query, mut reply }) = question else {
+        let Some(Question { query, reply }) = question else {
             // The session is gone without retiring this: nobody is left to answer.
             return;
         };
@@ -87,32 +164,46 @@ async fn serve(
         if reply.is_closed() {
             continue;
         }
+        if let Some(known) = &kept {
+            let _ = reply.send(Ok(known.clone()));
+            continue;
+        }
+        let mut asking = vec![reply];
+        let work = work_on(
+            &query,
+            answer(&spawner, &setup, &mut line, query.clone()),
+            &mut asking,
+            &mut queue,
+            &mut waiting,
+        );
         let result = tokio::select! {
             biased;
             why = &mut retired => {
                 if let Ok(why) = &why {
-                    let _ = reply.send(Err(why.clone()));
+                    tell(asking, &Err(why.clone()));
                 }
                 break why;
             }
-            () = reply.closed() => None,
-            result = answer(&spawner, &setup, &mut line, query) => Some(result),
+            result = work => result,
         };
-        let Some(result) = result else {
-            tracing::info!(
-                generation = setup.generation,
-                "query given up by whoever asked"
-            );
+        if result.is_none() || setup.work == Work::Mounting {
             // Nothing interrupts the kernel, and the next question must not wait for this one:
             // it gets a new child.
             if let Some(mut line) = line.take() {
                 let _ = line.child.kill().await;
             }
+        }
+        let Some(result) = result else {
+            tracing::info!(
+                generation = setup.generation,
+                work = ?setup.work,
+                "query given up by whoever asked"
+            );
             continue;
         };
-        tracing::info!(generation = setup.generation, ok = result.is_ok(),
+        tracing::info!(generation = setup.generation, work = ?setup.work, ok = result.is_ok(),
             error = ?result.as_ref().err(), "query");
-        let _ = reply.send(result.map(|(mut answer, missing)| {
+        let result = result.map(|(mut answer, missing)| {
             // The child does not know which build it answers for.
             if let Answer::Lookup(found) = &mut answer {
                 found.pick.generation = setup.generation;
@@ -122,7 +213,11 @@ async fn serve(
                 answer,
                 missing,
             }
-        }));
+        });
+        if setup.work == Work::Mounting {
+            kept = result.as_ref().ok().cloned();
+        }
+        tell(asking, &result);
     };
     if let Some(mut line) = line {
         let _ = line.child.kill().await;
@@ -130,8 +225,47 @@ async fn serve(
     queue.close();
     if let Ok(why) = why {
         while let Ok(question) = queue.try_recv() {
-            let _ = question.reply.send(Err(why.clone()));
+            waiting.push_back(question);
         }
+        tell(waiting.into_iter().map(|q| q.reply), &Err(why));
+    }
+}
+
+fn tell<T: Clone>(asking: impl IntoIterator<Item = oneshot::Sender<T>>, result: &T) {
+    for reply in asking.into_iter().filter(|r| !r.is_closed()) {
+        let _ = reply.send(result.clone());
+    }
+}
+
+/// Wait for `answer` as long as anybody does, `None` when nobody is left. Who asks the same
+/// meanwhile joins `asking`.
+async fn work_on<T>(
+    query: &Query,
+    answer: impl Future<Output = T>,
+    asking: &mut Vec<Asker>,
+    queue: &mut mpsc::UnboundedReceiver<Question>,
+    waiting: &mut VecDeque<Question>,
+) -> Option<T> {
+    let mut answer = std::pin::pin!(answer);
+    loop {
+        let another = tokio::select! {
+            biased;
+            // First: who gave up and asks again wants it done anew.
+            () = async {
+                for reply in asking.iter_mut() {
+                    reply.closed().await;
+                }
+            } => return None,
+            Some(another) = queue.recv() => another,
+            result = &mut answer => return Some(result),
+        };
+        match another.query == *query {
+            true => asking.push(another.reply),
+            false => waiting.push_back(another),
+        }
+        // A page may ask and cancel again and again meanwhile.
+        asking.retain(|reply| !reply.is_closed());
+        waiting.retain(|q| !q.reply.is_closed());
     }
 }
 
@@ -164,7 +298,7 @@ async fn answer(
             start(spawner, setup)
                 .await
                 .map_err(|e| QueryError::Kernel {
-                    why: format!("the query process could not be started: {e}"),
+                    why: format!("{} could not be started: {e}", setup.work.child()),
                 })?,
         ),
     };
@@ -174,30 +308,32 @@ async fn answer(
         Ok(Err(e)) => {
             let status = line.child.kill().await;
             let status = status.map_or_else(|e| e.to_string(), child::describe);
-            let said = child::stderr_tail(&setup.dir.query_log());
+            let said = child::stderr_tail(&setup.work.log(&setup.dir));
             let said = said.lines().last().unwrap_or("nothing");
-            format!("the query process died ({e}; {status}); it said: {said}")
+            QueryError::Kernel {
+                why: format!(
+                    "{} died ({e}; {status}); it said: {said}",
+                    setup.work.child()
+                ),
+            }
         }
         Err(_) => {
             let _ = line.child.kill().await;
-            format!(
-                "no answer within {} s, the query process was stopped",
-                setup.timeout.as_secs_f64()
-            )
+            setup.work.too_long(setup.timeout)
         }
     };
     *slot = None;
-    Err(QueryError::Kernel { why })
+    Err(why)
 }
 
 async fn start(spawner: &Spawner, setup: &Setup) -> io::Result<Line> {
     let mut command = Command::new(&setup.exe);
     command
-        .arg("__display-query")
+        .arg(setup.work.command())
         .arg(setup.dir.out())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(std::fs::File::create(setup.dir.query_log())?);
+        .stderr(std::fs::File::create(setup.work.log(&setup.dir))?);
     let mut child = spawner.spawn(command).await?;
     let (to, from) = child
         .take_pipes()
@@ -233,4 +369,50 @@ async fn exchange(
         return Err(io::Error::other("it answered another question"));
     }
     Ok(reply.result.map(|answer| (answer, reply.missing)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// A page can ask and cancel again and again while somebody else waits for a long answer.
+    #[tokio::test]
+    async fn who_gave_up_is_not_kept_until_the_answer() {
+        let (stays, _somebody_else) = oneshot::channel();
+        let mut asking = vec![stays];
+        let mut waiting = VecDeque::new();
+        let (questions, mut queue) = mpsc::unbounded_channel();
+        for _ in 0..10 {
+            for query in [Query::Mounting, Query::Lookup { point: [0.0; 3] }] {
+                let (reply, _) = oneshot::channel();
+                questions.send(Question { query, reply }).ok().unwrap();
+            }
+        }
+        // (What was asked comes before the answer.)
+        let found = std::future::ready(());
+        let mounting = Query::Mounting;
+        let work = work_on(&mounting, found, &mut asking, &mut queue, &mut waiting);
+        assert!(work.await.is_some());
+        assert_eq!((asking.len(), waiting.len()), (1, 0));
+    }
+
+    /// The answer about a large assembly has megabytes.
+    #[test]
+    fn who_gave_up_costs_no_copy_of_the_answer() {
+        struct Large<'a>(&'a Cell<u32>);
+        impl Clone for Large<'_> {
+            fn clone(&self) -> Self {
+                self.0.set(self.0.get() + 1);
+                Large(self.0)
+            }
+        }
+        let copies = Cell::new(0);
+        let (stays, mut somebody) = oneshot::channel();
+        let (gone, _) = oneshot::channel();
+        tell([gone, stays], &Large(&copies));
+        assert!(somebody.try_recv().is_ok());
+        assert_eq!(copies.get(), 1);
+    }
 }

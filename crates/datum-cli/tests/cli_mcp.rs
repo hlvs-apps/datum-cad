@@ -3,6 +3,8 @@
 //! viewer server (`fixtures/fake_datum.sh`), so they need no kernel; one uses the real one.
 #![cfg(unix)]
 
+#[path = "cli_mcp/apart.rs"]
+mod apart;
 #[path = "../src/mcp/sample.rs"]
 mod sample;
 // The viewer's own camera, to say where a point of the model is in the user's view.
@@ -1628,6 +1630,7 @@ async fn an_answer_about_source_edited_since_says_so() {
 /// Not only builds the agent asked for, and not only files that a shape names.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
+    use std::os::unix::fs::MetadataExt as _;
     let agent = Agent::new().await;
     agent.put("query.sh", "answer");
     agent.put("numbers.datum", "pub fn t() -> Length { return 5mm; }\n");
@@ -1637,9 +1640,13 @@ async fn an_answer_is_old_after_any_edit_whoever_started_the_build() {
             let on_disk = std::fs::metadata(&path).unwrap();
             let modified = on_disk.modified().unwrap();
             let modified = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
-            let number = std::os::unix::fs::MetadataExt::ino(&on_disk);
             let modified = modified.as_nanos() as u64;
-            let stamp = json!({"size": on_disk.len(), "modified": modified, "number": number});
+            let stamp = json!({
+                "size": on_disk.len(),
+                "modified": modified,
+                "number": on_disk.ino(),
+                "noted": [on_disk.ctime(), on_disk.ctime_nsec()],
+            });
             json!({"path": path, "stamp": stamp})
         };
         let numbers = agent.dir.path().join("numbers.datum");
