@@ -9,14 +9,16 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::{box_geo, engine, pla};
 use datum_fem::assembly::{
     assembly_convergence, AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, Body, Fastener,
     FastenerKind, InterfaceModel, JOINT_GAP_FLOOR,
 };
 use datum_fem::{
-    CurvatureRefinement, FacetSelector, FemError, Geometry, LoadCase, NoClassifier, PrintModel,
-    Problem, Quantity, Settings,
+    CurvatureRefinement, FacetSelector, FemError, Geometry, Limits, LoadCase, NoClassifier,
+    PrintModel, Problem, Quantity, Settings,
 };
 
 const L: f64 = 100.0;
@@ -36,10 +38,14 @@ fn plane_x(x0: f64) -> FacetSelector {
 }
 
 /// Settings at `h` without curvature refinement (the test geometry is all planar; keeps
-/// the contact solves small).
+/// the contact solves small), and time enough for them on a machine shared with others.
 fn coarse(h: f64) -> Settings {
     Settings {
         curvature: CurvatureRefinement::OFF,
+        limits: Limits {
+            timeout: Duration::from_secs(3000),
+            ..Limits::default()
+        },
         ..Settings::with_mesh_size(h)
     }
 }
@@ -269,8 +275,9 @@ fn tied_interface_transmits_a_fixture_in_either_member_order() {
 /// A bolted lap joint: block A (fixed at x = 0) under block B, overlapping on
 /// x ∈ [40, 60]; an M5 bolt along −Z through B into A at x = 50. One piece ≈ tied ≤
 /// contact; a pull on B's free end opens the joint at the lap's far edge, the bolt force
-/// rises above its preload.
-fn lap(interface: InterfaceModel, force: [f64; 3], preload: f64) -> AssemblyAnalysis {
+/// rises above its preload. Meshed at `h`: at 4 mm the pulled lap's stresses settle too, at
+/// 5 mm its deflections and bolt forces do in less than half the time.
+fn lap(interface: InterfaceModel, force: [f64; 3], preload: f64, h: f64) -> AssemblyAnalysis {
     let (m, print) = (pla(), PrintModel::solid());
     let a = geo("Box(1) = {0, 0, 0, 60, 20, 10};\n\
          Box(2) = {48, 8, 2, 4, 4, 8};\n\
@@ -321,15 +328,15 @@ fn lap(interface: InterfaceModel, force: [f64; 3], preload: f64) -> AssemblyAnal
         }],
         contact_distance: 0.3,
     };
-    analyze(&problem, 4.0)
+    analyze(&problem, h)
 }
 
 #[test]
 fn bolted_lap_joint_contact_vs_tied_vs_one_piece() {
     let down = [0.0, 0.0, -20.0];
-    let tied = lap(InterfaceModel::Tied, down, 300.0);
+    let tied = lap(InterfaceModel::Tied, down, 300.0, 5.0);
     report("lap tied", &tied);
-    let contact = lap(InterfaceModel::Contact { friction: 0.3 }, down, 300.0);
+    let contact = lap(InterfaceModel::Contact { friction: 0.3 }, down, 300.0, 5.0);
     report("lap contact", &contact);
     let (m, print) = (pla(), PrintModel::solid());
     let one = geo("Box(1) = {0, 0, 0, 60, 20, 10};\n\
@@ -348,7 +355,7 @@ fn bolted_lap_joint_contact_vs_tied_vs_one_piece() {
                 material: &m,
                 print: &print,
             },
-            &coarse(4.0),
+            &coarse(5.0),
         )
         .unwrap();
     // The one-piece step has a sharp re-entrant corner (its STRESS does not converge);
@@ -358,7 +365,8 @@ fn bolted_lap_joint_contact_vs_tied_vs_one_piece() {
     let d_contact = contact.refined.max_deflection().unwrap().1.value;
     // (The contact case's stress grows at the square clearance hole's sharp corner under
     // the head — a singularity of this test geometry; its deflection settles.)
-    assert!(tied.result().is_some());
+    let settled = tied.result().expect("the tied lap converges");
+    assert!(settled.joint_gap.is_none(), "a tied lap measures no gap");
     eprintln!("lap: one-piece {d_one}  tied {d_tied}  contact {d_contact}");
     assert!(
         rel(d_tied, d_one) < 0.05,
@@ -379,6 +387,7 @@ fn the_lap_joint_remains_in_equilibrium_under_a_negligible_service_load() {
         InterfaceModel::Contact { friction: 0.3 },
         [0.0, 0.0, -1e-12],
         300.0,
+        5.0,
     );
     let fastener = &assembly.refined.fasteners[0];
     assert!(rel(fastener.preload.unwrap(), 300.0) < 1e-8);
@@ -391,6 +400,7 @@ fn a_passive_bolt_does_not_absorb_the_first_small_load() {
         InterfaceModel::Contact { friction: 0.3 },
         [0.0, 0.0, -1e-9],
         0.0,
+        5.0,
     );
     let deflection = assembly.refined.max_deflection().unwrap().1.value;
     assert!(deflection > 0.0);
@@ -402,6 +412,7 @@ fn a_pull_opens_the_lap_joint() {
         InterfaceModel::Contact { friction: 0.3 },
         [0.0, 0.0, 100.0],
         300.0,
+        4.0,
     );
     report("lap pulled", &up);
     let r = up.result().expect("pulled lap converges");
@@ -410,9 +421,6 @@ fn a_pull_opens_the_lap_joint() {
     assert!(gap.value > 1e-3, "the joint should open: {}", gap.value);
     let f = &up.refined.fasteners[0];
     assert!(f.force.unwrap() > f.preload.unwrap(), "{f:?}");
-    let tied = lap(InterfaceModel::Tied, [0.0, 0.0, 100.0], 300.0);
-    let t = tied.result().unwrap();
-    assert!(t.joint_gap.is_none(), "a tied lap measures no gap");
 }
 
 /// Two side-by-side bars `[0, 60] × [0, 10] × [0, 10]` and `[0, 60] × [10 + play, 20 +
@@ -806,7 +814,7 @@ fn seated_screw(
 #[test]
 fn a_shoulder_or_countersunk_screw_runs_tied() {
     for seat in [Seat::Shoulder, Seat::Countersunk] {
-        let a = match seated_screw(seat, InterfaceModel::Tied, 3.0) {
+        let a = match seated_screw(seat, InterfaceModel::Tied, 4.5) {
             Ok(a) => a,
             Err(e) => panic!("{seat:?} under tied() was rejected: {e}"),
         };

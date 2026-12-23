@@ -46,8 +46,6 @@ fn examples(root: &Path) -> Vec<String> {
         .map(|e| e.expect("read an entry of examples/"))
         .filter(|e| e.path().is_dir() || e.path().extension().is_some_and(|x| x == "datum"))
         .map(|e| e.file_name().into_string().expect("UTF-8 example name"))
-        // Another test binary (datum-core's integration tests) writes these for a moment.
-        .filter(|n| !n.starts_with("_p5p3_probe_"))
         .collect();
     names.sort();
     names

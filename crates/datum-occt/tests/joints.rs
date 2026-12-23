@@ -212,6 +212,11 @@ fn a_socket_cut_open_later_is_caught_by_the_kernel_cross_check() {
         row.kernel
     );
     assert_eq!(row.kernel.cross_check.code, "E0735");
+    let detail = &row.kernel.cross_check.detail;
+    assert!(
+        detail.contains("at the neutral pose the real ball pulls straight out"),
+        "along the opening axis: {detail}"
+    );
 }
 
 #[test]
@@ -272,7 +277,99 @@ fn a_socket_wall_cut_away_later_is_caught_on_every_side() {
         "{:#?}",
         row.kernel.cross_check
     );
+    assert_eq!(row.kernel.cross_check.code, "E0735");
+    // (The half of the hooks that is left still holds it along the opening axis.)
+    let detail = &row.kernel.cross_check.detail;
+    assert!(
+        detail.contains("at the neutral pose, pulled toward (1, "),
+        "sideways: {detail}"
+    );
     assert_eq!(row.status(), Status::Fail);
+}
+
+// Value: protects=the cross-check's PASS never rests on an overlap that is there before the pull; fails_when=a probe the meshes prove blocked at its lift skips the look at the pose itself, or an overlap thinner than the meshes' deviation is read as apart; why_new=the collision meshes now answer the cross-check's probes; seam=none; no_claim=overlaps away from the neutral pose (free_bodies: E0734)
+#[test]
+fn parts_that_overlap_at_the_neutral_pose_are_no_block() {
+    let lip_top = design(&pair("process fdm;", SNAP, "", "")).joints[0]
+        .dims
+        .lip_top;
+    // The hanger's bar sunk into the socket's rim, by 1 mm and by 5 µm.
+    for sunk in [1.0, 0.005] {
+        let hanger = format!(
+            "fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + {}mm), ball)",
+            lip_top - sunk
+        );
+        let r = report(&design(&pair("process fdm;", SNAP, "", &hanger)));
+        let line = &r.rows[0].kernel.cross_check;
+        assert_eq!(line.status, Status::Indeterminate, "{sunk}: {line:#?}");
+        assert!(
+            line.detail
+                .contains("the parts already overlap at the neutral pose"),
+            "{sunk}: {line:#?}"
+        );
+    }
+}
+
+// Value: protects=joints whose probes the meshes prove blocked are decided although the kernel's boolean fails on them; fails_when=the cross-check asks the kernel again for a probe that is proven; why_new=four joints of this chain (cli_ride.rs's chain with a bump in its track) read INDETERMINATE, "cross-check unmeasured: common_volume: the boolean intersection is inconsistent with the point classifier", before the meshes answered the probes: OCCT fails on one of the lifted balls; seam=none; no_claim=other booleans the kernel may fail on
+#[test]
+fn a_probe_the_kernel_cannot_measure_is_decided_by_the_meshes() {
+    let src = include_str!("../../../examples/stand_in_chain.datum").replace(
+        "closed_point_path(concat(right, left), (0, 0, 1))",
+        "closed_point_path(concat(concat(right, [(5mm, r, 0mm), (0mm, r, 5mm), (-5mm, r, 0mm)]), left), (0, 0, 1))",
+    );
+    assert!(src.contains("(0mm, r, 5mm)"));
+    let r = report(&design(&src));
+    assert_eq!(r.rows.len(), 8);
+    for row in &r.rows {
+        let line = &row.kernel.cross_check;
+        assert_eq!(line.status, Status::Pass, "{line:#?}");
+        assert!(line.detail.contains("at all 13 probed"), "{line:#?}");
+    }
+}
+
+// Value: protects=each joint of a chain gets its OWN verdict when another one is broken; fails_when=the overlaps of all joints, measured in one batch, are handed out to the wrong joint, or equal joints share the broken one's proof; why_new=the kernel proofs of all distinct joints now run as one batch; seam=none; no_claim=a mover's mesh turned about its ball's axis (a ball looks the same)
+#[test]
+fn a_broken_joint_of_a_chain_fails_alone() {
+    // Half of the front socket of the third link is cut away: joint 2 (a2 to b3).
+    let src = include_str!("../../../examples/stand_in_chain.datum");
+    let whole = "let (a2, a2r, a2f) = cup_link(j, pitch);";
+    assert!(src.contains(whole));
+    let src = src.replace(
+        whole,
+        "let (a2w, a2r, a2f) = cup_link(j, pitch);
+    let a2 = cut(a2w, move(box(20mm, 30mm, 60mm), pitch, -15mm, 4mm));",
+    );
+    let r = report(&design(&src));
+    assert_eq!(r.rows.len(), 8);
+    for (k, row) in r.rows.iter().enumerate() {
+        let kernel = &row.kernel;
+        let found = (kernel.intact.code, kernel.cross_check.code);
+        if k == 2 {
+            assert_eq!(found, ("E0736", "E0735"), "joint {k}: {kernel:#?}");
+        } else {
+            for line in [&kernel.intact, &kernel.attached, &kernel.cross_check] {
+                assert_eq!(line.status, Status::Pass, "joint {k}: {kernel:#?}");
+            }
+        }
+    }
+}
+
+// Value: protects=the joints of a design with an imported file, whose placed solids are meshed themselves, are proven as those of the same design without one; fails_when=such a mesh is moved by its part's pose a second time, or the links of a ride are not meshed where their neutral pose puts them; why_new=an imported file is read once for the proofs and their meshes; seam=none; no_claim=a file that changes while datum reads it
+#[test]
+fn an_imported_file_in_the_design_changes_no_joint_proof() {
+    let src = include_str!("../../../examples/stand_in_chain.datum");
+    let import = concat!(
+        "import_geometry plug \"",
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/vendor/plug.step\";\n"
+    );
+    let with = design(&format!("{import}{src}"));
+    assert!(!with.imported_assets.is_empty());
+    let (with, without) = (report(&with), report(&design(src)));
+    assert_eq!(with.rows.len(), 8);
+    for (a, b) in with.rows.iter().zip(&without.rows) {
+        assert_eq!(a.kernel, b.kernel);
+    }
 }
 
 #[test]

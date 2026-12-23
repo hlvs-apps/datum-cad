@@ -83,7 +83,7 @@
 //!   from the environment itself ([`Program::switches`]).
 //!
 //! NOT part of the key, because they provably change no printed byte and no verdict:
-//! `DATUM_CONCURRENT_PHASES` and `DATUM_ASSEMBLY_LANES` (scheduling: `cli_concurrent_phases.rs`
+//! `DATUM_CONCURRENT_PHASES` and `DATUM_ASSEMBLY_LANES` (scheduling: `cli_every_design.rs`
 //! compares the modes),
 //! `DATUM_SPRING_ROOT_THREADS` and `RAYON_NUM_THREADS` (scheduling, deterministic results),
 //! `DATUM_ASSEMBLY_PROFILE` / `DATUM_EXPORT_PROFILE` (only profile lines, never stored),

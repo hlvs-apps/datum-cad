@@ -398,7 +398,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion/rigid_path.rs  the last resort of a stalled order: a bounded search for a path with turns, certified over every interval (work counted in mesh judgements)
     insertion/advanced.rs    that search on an assembly state: single parts, pre-assembled groups, and up to two ranged joints opened and closed again within the step
     insertion/fastener_path.rs  a printed screw tilted out after its threads are clear
-    collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates
+    collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates; two certificates for the joint proofs (`proves_overlap`, `clear_of_region`)
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check, attachment
     joint_lock.rs            W5c locked snaps (snap_locked) + rigid snap pegs (peg_joint): collar/pawl sizing, strength + lock proofs
     joint_tongue.rs          W5d tongue snaps (tongue_joint): a rigid attachment locked by its own geometry — sizing, seat/tongue geometry, strength + play proofs, kernel keep-out
@@ -620,7 +620,9 @@ writing each STEP / STL. For a Fusion export it reports compilation, geometry va
 the gate, obligation discharge, model lowering, each parameter check and script generation.
 `datum export` lowers each structurally IDENTICAL construction once
 (`joint::Canon`) and writes every copy from that solid — the files are byte-identical to
-separate builds. (`DATUM_JOINT_PROFILE=1` times the joint proofs' phases.) The spring checks
+separate builds. (`DATUM_ASSEMBLY_PROFILE=1` lists the joint proofs on a line of their own — how
+many joints, how many of them proven in the kernel, how many equal ones reused, and their time;
+`DATUM_JOINT_PROFILE=1` times their phases.) The spring checks
 of several emitted roots (`spring_report::check_roots`: spring poses, motion, mounting order,
 settled retention — per emitted root, e.g. each pose of a machine; `build`, `verify`,
 `simulate` and the export gate) are MEASURED by a bounded pool, a thread and kernel backend
@@ -676,6 +678,10 @@ or left to the kernel boolean exactly as before. Disagreement with the boolean i
 within the deviation band — below any printable clearance. The insertion search judges a
 member's pairs in parallel (rayon) and replays the reference search's decisions in its order;
 an undecided sample is measured by the kernel only when no proven collision decides its sweep.
+The joint proofs take two certificates from the same meshes, never an estimate: a lifted ball or pin
+that provably overlaps its receiver (`collide::proves_overlap`: a blocked probe of the cross-check) and a
+part provably clear of a swept envelope (`collide::clear_of_region`); that a joint opens (`E0735`)
+or that bodies collide (`E0734`) is only ever the kernel's finding.
 `DATUM_MESH_COLLISION=off` (or `0` / `false` / `no`) measures every sample with the kernel as
 before; `DATUM_MESH_DEBUG=1` prints rejected meshes and every sample left to the kernel;
 `DATUM_ASSEMBLY_PROFILE=1` adds the judge counts; `DATUM_INSERTION_DEBUG=1` prints, per stalled
@@ -687,7 +693,7 @@ so a view lowered once (the lowering memo, `geom::LoweringMemo`) and its meshes 
 The checks that read no other check's result — the collision check, the insertion-order search
 and the dovetail proofs — run side by side with them, each on its own thread with its OWN
 backend (`crates/datum-cli/src/phases.rs`); the report waits for each where it prints it, so
-stdout, stderr and the exit code are those of the sequential run (`cli_concurrent_phases.rs`
+stdout, stderr and the exit code are those of the sequential run (`cli_every_design.rs`
 compares both on every example and the spring fixtures). The motion check itself runs in two
 halves (`motion_check::check_motion_on_lanes`): its RIGID half (samples, midpoints, pairs) on
 the main thread, its SPRING half (the spring scene, each sweep's spring checks and statics
@@ -764,8 +770,9 @@ instance a private deep copy kept OUTSIDE the truncatable shape arena. The IR, s
 ids, assembly membership, connectors and placements are untouched — 128 identical links
 stay 128 members. On by default for the OCCT backend; `DATUM_GEOM_MEMO=off` (or `0` /
 `false` / `no`) turns it off. Results are identical either way (the
-`datum-occt/tests/geom_memo.rs` + `datum-cli/tests/cli_geom_memo.rs` gates compare
-both modes on every example, byte for byte), only the kernel time differs. The same switch
+`datum-occt/tests/build_ways.rs` gate compares both modes on every example, byte for byte;
+`geom_memo.rs` and `datum-cli/tests/cli_geom_memo.rs` on many identical parts), only the kernel
+time differs. The same switch
 covers the spring checks' reuse: a lowered spring body's single-solid check by content digest,
 a printed coil's fit (end planes, radial envelope) by content digest plus every bit of its
 placement and envelope (`GeomMemo::measured`; the key must carry every input of the kernel
@@ -802,7 +809,7 @@ operands (`SetNonDestructive`). Entries are EXACT: the shim writes the binary BR
 exact location transforms, analytic frames and pcurve end points the BRep reader would
 re-derive (`brep_bytes`), and stores a shape only when its bytes read back to a shape that
 writes the same bytes — so outputs are byte-identical hit or miss
-(`datum-occt/tests/geom_cache.rs` compares off / cold / warm on every example).
+(`datum-occt/tests/build_ways.rs` compares off / cold / warm on every example).
 
 A named product imported from a self-contained STEP can also use this cache. On each
 lookup datum reads the file again and keys the product by its name and the file bytes.
@@ -821,8 +828,8 @@ each job where it reaches it — the worker's shapes move into its arena (`arena
 `arena_import`) and its placements, warnings and marks land where the walk would have recorded
 them. Jobs with the same content go to one worker in walk order (its memo serves the repeats).
 Workers of all lowerings together stay within rayon's thread count. Results are identical to
-the serial walk (`datum-occt/tests/parallel_lowering.rs`: every example, worker counts, cache
-cold / warm); `DATUM_PARALLEL_LOWERING=off` (or `0` / `false` / `no`) lowers serially. With
+the serial walk (`datum-occt/tests/build_ways.rs`: every example; `parallel_lowering.rs`:
+worker counts, cache cold / warm); `DATUM_PARALLEL_LOWERING=off` (or `0` / `false` / `no`) lowers serially. With
 concurrent checks and the cache on, `datum assembly` lowers the check view once on the main
 thread BEFORE the lanes start (`phases::lower_check_view_ahead`), so each lane lowers it from
 the cache instead of three lanes building it side by side.
@@ -865,11 +872,12 @@ straight way is blocked"; `datum-cli/tests/cli_rigid_paths.rs`): its limit count
 time, and finding none leaves the verdict as it was. `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
 / `yes`) runs the original exhaustive search instead (`OrderSearch::Exhaustive`). The
 only allowed difference: an unmeasurable sample on provably separated geometry is a
-proven clear sample (the collision prefilter's rule). `datum-cli/tests/cli_insertion_search.rs`
-compares both modes' `datum assembly` output and exit code on every example, the W5
+proven clear sample (the collision prefilter's rule). `datum-cli/tests/cli_every_design.rs`
+compares both modes' `datum assembly` output and exit code on every example (but `path_rail_drive`,
+too long for it: two short path rails with the same joints stand in), the W5
 goldens, the link chain/stair fixtures and the glue frame/corner/shim fixtures (every operand and
-declaration order; `crates/datum-occt/tests/fixtures/glue_*.datum`), checks those orders agree, and
-bounds a 64-link assembly at 60 s. The
+declaration order; `crates/datum-occt/tests/fixtures/glue_*.datum`); `cli_insertion_search.rs`
+checks those orders agree, and bounds a 64-link assembly at 60 s. The
 accessibility fastener scan has the same bounding-box prefilter
 (`check_accessibility_with(.., PairFilter::Exhaustive)` is its reference).
 
@@ -881,13 +889,23 @@ cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings   # sr
 ```
 
 The test run and both clippy runs are gates — they must pass before you land a change.
-**CI runs all of them on every pull request** (`.github/workflows/ci.yml`, about 50 min; the
+**CI runs all of them on every pull request** (`.github/workflows/ci.yml`, about 20 min; the
 check `passed` is green only if every gate is). Do not run the full suite locally: run the tests
 of what you changed (`cargo test -p datum-cli --test cli_ride`), push, and let CI run the rest.
+A test that spends its time in datum-core runs 4 to 8 times faster locally with CI's switch
+`cargo --config 'profile.dev.package.datum-core.opt-level=2' test …` (the first build is slower).
 CI spreads the tests over its machines by `.github/test-times.json`; when they get uneven, rewrite
-that file from a run's job logs (`.github/scripts/shard_tests.py times LOG...`). A check that loops
+that file from one run: `gh run view RUN --log > run.log`, then
+`python3 .github/scripts/shard_tests.py times run.log`. A test with a tight time limit belongs in
+`ALONE` of that script. No gate may read the root documents `ci.yml` lists as `UNREAD` (this file,
+the changelog, …): CI deletes them first. A push to main whose files a green run has tested runs
+no test again (lint and build run only when main has no cache of theirs yet). A check that loops
 over every example belongs in parts (`check_in_parts!`, `crates/datum-cli/tests/in_parts/mod.rs`),
-so that it can be spread too.
+so that it can be spread too; `DATUM_TEST_ONLY=<part of a path>` runs only those designs of it.
+Before adding such a loop, see whether an existing one already computes what it needs:
+`datum-cli/tests/cli_every_design.rs` holds the report of every design against ONE reference run
+with every shortcut off (a new switch of `datum assembly` that must not change the report is one
+more entry of its `SHORTCUTS`), `datum-occt/tests/build_ways.rs` does the same for the geometry.
 
 Use the default `./target` dir. The gate-verdict and FEM
 caches (`~/.cache/datum/{gate,fem}`) persist between runs on the host, so a test
