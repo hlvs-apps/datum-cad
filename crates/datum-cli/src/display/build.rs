@@ -317,14 +317,22 @@ impl Compiled {
                 files.push(Source::read_as(&path, text));
             }
         }
-        let imported = self.program.iter().filter_map(|item| match item {
-            Item::ImportGeometry(d) => Some(&d.path.node),
-            Item::ImportAssembly(d) => Some(&d.path.node),
-            _ => None,
-        });
-        let imported = imported.filter_map(|path| absolute(Path::new(path)));
-        let imported = imported.filter(|path| path.is_file());
-        files.extend(Source::imported(imported.collect()));
+        // Whether the kernel follows what it names: only the reader that knows products does.
+        let mut imported: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        for item in &self.program {
+            let (path, follows) = match item {
+                Item::ImportGeometry(d) => (&d.path.node, d.product.is_some()),
+                Item::ImportAssembly(d) => (&d.path.node, false),
+                _ => continue,
+            };
+            if let Some(path) = absolute(Path::new(path)).filter(|path| path.is_file()) {
+                *imported.entry(path).or_default() |= follows;
+            }
+        }
+        let (followed, alone): (Vec<_>, Vec<_>) = imported.into_iter().partition(|i| i.1);
+        files.extend(alone.iter().map(|(path, _)| Source::by_kernel(path)));
+        let followed = followed.into_iter().map(|(path, _)| path);
+        files.extend(Source::imported(followed.collect()));
         files.sort_by(|a, b| a.path.cmp(&b.path));
         // Read twice, with an edit in between: both stay, and one of them shows it.
         files.dedup();

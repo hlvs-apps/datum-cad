@@ -6,7 +6,7 @@
 //! |------|--------------------|
 //! | the `.datum` files of the design and of its imports, the project file and its name registry as the naming checks read them | [`Sources::files`] |
 //! | a file that is new in a folder of the design | [`Sources::folders`] |
-//! | STEP and STL files, and what a STEP file loads | [`Sources::files`], [`Source::by_kernel`] |
+//! | STEP and STL files, and what a STEP file loads | [`Sources::files`], [`Source::by_kernel`]; when nobody can say what it loads: [`Source::unfollowed`] |
 //! | the printer calibration, the default printer of the project, and that there is none of them, or no name registry, yet | [`Sources::looked_for`] |
 //! | the default printer of the command line (`--printer`) | [`Sources::printer`] |
 //! | datum itself, how it was built, the kernel, the environment variables that switch something | [`Sources::made_by`] |
@@ -29,6 +29,7 @@ use datum_core::naming::find_up;
 use serde::{Deserialize, Serialize};
 
 use crate::gate_cache::{sha_hex, DATUM_VERSION, SOURCE_HASH, SWITCHES};
+use crate::imported_files::Contents;
 
 /// What one build was made from, each file as the build read it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -57,6 +58,10 @@ pub struct Source {
     /// The kernel reads it itself, later than it was listed here.
     #[serde(default)]
     pub by_kernel: bool,
+    /// Why nobody knows all that the kernel reads along with it, as the rest of a sentence about
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfollowed: Option<String>,
 }
 
 /// Says without reading a file that it is still the same one, also after a backup with an older
@@ -193,6 +198,13 @@ impl Sources {
                 .all(|(a, b)| a.name == b.name && found(a, b))
     }
 
+    /// A file that the kernel read more with than anybody can say, and why; so nobody can say either
+    /// whether that is still the same.
+    pub fn unfollowed(&self) -> Option<(&Path, &str)> {
+        let mut files = self.files.iter();
+        files.find_map(|f| Some((f.path.as_path(), f.unfollowed.as_deref()?)))
+    }
+
     /// Whether this run makes the same of the same files.
     pub fn same_program(&self) -> bool {
         self.made_by == Program::current() && self.printer.as_deref() == crate::printer_flag()
@@ -238,6 +250,16 @@ impl Source {
             stamp: Stamp::of(path).ok(),
             content: content(path),
             by_kernel: false,
+            unfollowed: None,
+        }
+    }
+
+    /// A file that the kernel will read, alone.
+    #[cfg(feature = "occt")]
+    pub fn by_kernel(path: &Path) -> Self {
+        Source {
+            by_kernel: true,
+            ..Source::now(path)
         }
     }
 
@@ -251,15 +273,19 @@ impl Source {
                 continue;
             }
             let stamp = Stamp::of(&path).ok();
-            let bytes = read(&path);
-            if let Some(bytes) = &bytes {
-                open.extend(crate::imported_files::other_files(&path, bytes));
+            let contents = Contents::of(&path).ok();
+            let mut unfollowed = None;
+            if contents.as_ref().is_some_and(|c| c.names_others) {
+                let named = crate::imported_files::other_files(&path);
+                open.extend(named.files);
+                unfollowed = named.unsure;
             }
             listed.push(Source {
-                content: bytes.map(|b| sha_hex(&b)),
+                content: contents.map(|c| c.sha),
                 path,
                 stamp,
                 by_kernel: true,
+                unfollowed,
             });
         }
         listed
@@ -304,12 +330,7 @@ impl Stamp {
 }
 
 fn content(path: &Path) -> Option<String> {
-    read(path).map(|bytes| sha_hex(&bytes))
-}
-
-fn read(path: &Path) -> Option<Vec<u8>> {
-    // A pipe would wait for somebody to write into it.
-    path.is_file().then(|| std::fs::read(path).ok())?
+    Contents::of(path).ok().map(|contents| contents.sha)
 }
 
 /// The files the module loader takes from a folder, in its order.

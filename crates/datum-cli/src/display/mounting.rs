@@ -151,6 +151,15 @@ fn unchanged(sources: &Sources) -> Result<(), QueryError> {
                    (`DATUM_…`, `CSF_…`). Show the design again";
         return Err(QueryError::Kernel { why: why.into() });
     }
+    if let Some((file, why)) = sources.unfollowed() {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        return Err(QueryError::Kernel {
+            why: format!(
+                "`{name}` {why}, so nobody can say whether the model is still made of the same \
+                 files"
+            ),
+        });
+    }
     match sources.changed() {
         Some(_) => Err(QueryError::SourceChanged),
         None => Ok(()),

@@ -314,6 +314,116 @@ fn main() { process fdm; emit union(g, move(box(5mm, 5mm, 5mm), 20mm, 0mm, 0mm))
     }
 }
 
+/// However a STEP file writes the name of a component, the kernel and the list of sources mean the
+/// same file: without it the design would not build.
+#[test]
+fn the_component_the_kernel_loads_is_listed() {
+    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let outside = outside.path().canonicalize().unwrap().join("part.stp");
+    let absolute = outside.to_str().unwrap();
+    for (written, file) in [
+        (
+            "./teile/Geh\\X2\\00E4\\X0\\use.stp",
+            "asm/teile/Gehäuse.stp",
+        ),
+        ("teile\\Geh\\X\\E4use.stp", "asm/teile/Gehäuse.stp"),
+        (
+            "teile\\\\Geh\\X4\\000000E4\\X0\\use.stp",
+            "asm/teile/Gehäuse.stp",
+        ),
+        ("teile//Geh\\S\\duse.stp", "asm/teile/Gehäuse.stp"),
+        ("teile/Gehäuse.stp", "asm/teile/Gehäuse.stp"),
+        ("teile/../it''s.stp", "asm/it's.stp"),
+        ("../pa\nrt", "part"),
+        (absolute, absolute),
+    ] {
+        let assembly = external_step::assembly_step("document_file");
+        let files = |folder: &Path| {
+            std::fs::create_dir_all(folder.join("asm/teile")).unwrap();
+            let assembly = assembly.replace("extpart.stp", written);
+            std::fs::write(folder.join("asm/main.stp"), assembly).unwrap();
+            external_step::write_part(folder, 10);
+            std::fs::rename(folder.join("extpart.stp"), folder.join(file)).unwrap();
+        };
+        let source =
+            "import_geometry g \"asm/main.stp#asm\";\nfn main() { process fdm; emit g; }\n";
+        let built = Built::beside(files, source, &[]);
+        let listed = std::fs::read(built.out().join(SOURCES_FILE)).unwrap();
+        let listed: serde_json::Value = serde_json::from_slice(&listed).unwrap();
+        let file = built.folder.path().canonicalize().unwrap().join(file);
+        let listed = listed["files"].as_array().unwrap().iter();
+        let component = listed.clone().find(|f| f["path"] == file.to_str().unwrap());
+        let component = component.unwrap_or_else(|| panic!("{written}: {listed:?}"));
+        assert!(component["content"].is_string(), "{written}: {component}");
+        assert!(
+            listed.clone().all(|f| f["unfollowed"].is_null()),
+            "{written}"
+        );
+    }
+}
+
+/// The kernel knows a code page that datum does not, and loads the component: which file that is,
+/// and whether it is still the same one, nobody can say.
+#[test]
+fn a_component_whose_name_cannot_be_read_is_not_searched() {
+    let source = "\
+import_geometry g \"main.stp#asm\";
+fn main() { process fdm; emit union(g, move(box(5mm, 5mm, 5mm), 20mm, 0mm, 0mm)); }
+";
+    // `ă.stp` in ISO 8859-2.
+    let assembly =
+        external_step::assembly_step("document_file").replace("extpart.stp", r"\PB\\S\c.stp");
+    let part = |folder: &Path, length: u32| {
+        external_step::write_part(folder, length);
+        std::fs::rename(folder.join("extpart.stp"), folder.join("ă.stp")).unwrap();
+    };
+    let files = |folder: &Path| {
+        std::fs::write(folder.join("main.stp"), assembly).unwrap();
+        part(folder, 10);
+    };
+    let built = Built::beside(files, source, &[]);
+    // As long as the part, so the kernel has found it.
+    let size = built.scene.nodes[built.scene.assemblies[0].node as usize].bbox;
+    assert!(size.unwrap().max[0] > 24.9, "{size:?}");
+    part(built.folder.path(), 30);
+    match built.ask(Query::Mounting) {
+        Err(QueryError::Kernel { why }) => {
+            assert!(why.contains("main.stp") && why.contains("name"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The reader of a whole file follows none of the names in it, whatever they are.
+#[test]
+fn a_name_that_the_kernel_does_not_follow_is_no_reason() {
+    let ask = |product: &str| {
+        let files = |folder: &Path| {
+            external_step::write_part(folder, 10);
+            let part = folder.join("extpart.stp");
+            let step = std::fs::read_to_string(&part).unwrap();
+            let step = step.replacen(
+                "DATA;",
+                "DATA;\n#9001=DOCUMENT_TYPE('');\n\
+                 #9002=DOCUMENT_FILE('\\PB\\\\S\\c.stp','',$,#9001,'',$);",
+                1,
+            );
+            std::fs::write(part, step).unwrap();
+        };
+        let source = format!(
+            "import_geometry g \"extpart.stp{product}\";\n\
+             fn main() {{ process fdm; emit union(g, move(box(5mm, 5mm, 5mm), 20mm, 0mm, 0mm)); }}\n"
+        );
+        Built::beside(files, &source, &[]).ask(Query::Mounting)
+    };
+    assert!(ask("").is_ok());
+    let by_product = ask("#extpart");
+    assert!(
+        matches!(by_product, Err(QueryError::Kernel { .. })),
+        "{by_product:?}"
+    );
+}
+
 /// The build lists what a file holds, and only then the kernel reads it.
 #[cfg(unix)]
 #[test]

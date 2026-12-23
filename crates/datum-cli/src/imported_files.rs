@@ -3,14 +3,65 @@
 //! What was proven with such a file holds for its bytes. A STEP file may name other files, and
 //! then the kernel reads those too ([`names_other_files`]): the bytes of the file alone do not say
 //! what was proven, so a cache stands down for the run ([`fingerprints`]). The viewer, which has
-//! to say whether anything has changed since a build, watches them all ([`other_files`]).
+//! to say whether anything has changed since a build, watches them all ([`other_files`]); where
+//! nobody can say for certain which they are, nothing is proven about the scene either
+//! ([`Named::unsure`]).
 
 #[cfg(feature = "occt")]
-use std::{collections::BTreeSet, path::Path, path::PathBuf};
+mod references;
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+#[cfg(feature = "occt")]
+use std::{collections::BTreeSet, io::BufReader, path::PathBuf};
 
 use datum_core::ir::Design;
+use sha2::{Digest, Sha256};
 
-use crate::gate_cache::sha_hex;
+use crate::gate_cache::hex;
+
+/// What is in a file, read in pieces: it may be larger than the memory.
+pub(crate) struct Contents {
+    /// The SHA-256, in hex.
+    pub sha: String,
+    /// Whether it may load another file when it is read as STEP ([`names_other_files`]).
+    pub names_others: bool,
+}
+
+impl Contents {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        // A pipe would wait for somebody to write into it.
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(io::Error::other("it is no regular file"));
+        }
+        let mut file = File::open(path)?;
+        let mut sha = Sha256::new();
+        let mut names_others = false;
+        // A keyword may begin in one piece and end in the next.
+        let overlap = FILE_REFERENCE_KEYWORDS.map(<[u8]>::len).into_iter().max();
+        let overlap = overlap.unwrap_or_default() - 1;
+        let mut piece = vec![0; 1 << 20];
+        let mut kept = 0;
+        loop {
+            let new = match file.read(&mut piece[kept..]) {
+                Ok(0) => break,
+                Ok(new) => new,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            let end = kept + new;
+            sha.update(&piece[kept..end]);
+            names_others = names_others || names_other_files(&piece[..end]);
+            kept = overlap.min(end);
+            piece.copy_within(end - kept..end, 0);
+        }
+        Ok(Contents {
+            sha: hex(&sha.finalize()),
+            names_others,
+        })
+    }
+}
 
 /// The imported files of a design: what the key of a cached verdict holds of them.
 #[derive(Clone, Debug, Default)]
@@ -43,7 +94,7 @@ pub(crate) fn fingerprints(design: &Design) -> Result<Fingerprints, String> {
 /// that names other files ([`names_other_files`]: the kernel's import reads those too, and no
 /// key holds their bytes). With the digest, the file's [`FileStamp`] from before the read.
 fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<(String, FileStamp), String> {
-    let path = std::path::Path::new(&asset.path);
+    let path = Path::new(&asset.path);
     let meta = std::fs::metadata(path).map_err(|e| format!("cannot be read: {e}"))?;
     if !meta.is_file() {
         return Err("is not a regular file".into());
@@ -51,18 +102,18 @@ fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<(String, FileSt
     let stamp = FileStamp::of(&meta);
     if let Some(root) = &asset.root {
         let real = std::fs::canonicalize(path).map_err(|e| format!("cannot be resolved: {e}"))?;
-        if datum_core::module::asset_escapes_root(std::path::Path::new(root), &real) {
+        if datum_core::module::asset_escapes_root(Path::new(root), &real) {
             return Err("resolves outside the project root".into());
         }
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot be read: {e}"))?;
+    let contents = Contents::of(path).map_err(|e| format!("cannot be read: {e}"))?;
     if FileStamp::now(path).as_ref() != Some(&stamp) {
         return Err("changed while it was read".into());
     }
-    if asset.format == datum_core::ir::AssetFormat::Step && names_other_files(&bytes) {
+    if asset.format == datum_core::ir::AssetFormat::Step && contents.names_others {
         return Err("references other files (STEP external references)".into());
     }
-    Ok((sha_hex(&bytes), stamp))
+    Ok((contents.sha, stamp))
 }
 
 /// What an imported asset's file looked like: its size, its modification time and (unix)
@@ -89,7 +140,7 @@ impl FileStamp {
     }
 
     /// The stamp of `path` now; `None` when it cannot be read.
-    fn now(path: &std::path::Path) -> Option<FileStamp> {
+    fn now(path: &Path) -> Option<FileStamp> {
         std::fs::metadata(path).ok().map(|m| FileStamp::of(&m))
     }
 }
@@ -98,7 +149,7 @@ impl FileStamp {
 pub(crate) fn changed_asset(stamps: &[(String, FileStamp)]) -> Option<&str> {
     stamps
         .iter()
-        .find(|(path, stamp)| FileStamp::now(std::path::Path::new(path)).as_ref() != Some(stamp))
+        .find(|(path, stamp)| FileStamp::now(Path::new(path)).as_ref() != Some(stamp))
         .map(|(path, _)| path.as_str())
 }
 
@@ -143,113 +194,105 @@ fn names_other_files(bytes: &[u8]) -> bool {
     })
 }
 
-/// The files the kernel may read along with the STEP file `path`, which holds `bytes`; not what
-/// those name in turn. OpenCASCADE takes the name out of one of several entities, whichever leads
-/// to a file (`STEPConstruct_ExternRefs::FileName`), so this is every string that does. A file
-/// that is not there is listed when it is called like a STEP file: the kernel leaves that
-/// component out for as long.
+/// The files that a STEP file names for the kernel to read along with it.
 #[cfg(feature = "occt")]
-pub(crate) fn other_files(path: &Path, bytes: &[u8]) -> BTreeSet<PathBuf> {
+#[derive(Debug, Default)]
+pub(crate) struct Named {
+    /// One that is not there only when it is called like a STEP file: the kernel leaves that
+    /// component out for as long.
+    pub files: BTreeSet<PathBuf>,
+    /// Why these may not be all of them, as the rest of a sentence about the file.
+    pub unsure: Option<String>,
+}
+
+/// The files the kernel may read along with the STEP file `path`, absolute as it gets it; not what
+/// those name in turn. Only what the entities say that refer to files ([`references`]), wherever
+/// that lies: the kernel follows an absolute path and one out of the project like any other.
+#[cfg(feature = "occt")]
+pub(crate) fn other_files(path: &Path) -> Named {
     use datum_core::ir::AssetFormat;
-    let Some(folder) = path.parent().filter(|_| names_other_files(bytes)) else {
-        return BTreeSet::new();
+    let read = File::open(path).and_then(|f| references::References::read(BufReader::new(f)));
+    let references = match read {
+        Ok(references) => references,
+        Err(e) => {
+            return Named {
+                unsure: Some(format!("cannot be read: {e}")),
+                ..Named::default()
+            }
+        }
     };
-    let named: BTreeSet<&[u8]> = strings(bytes).into_iter().collect();
-    let there = |raw: &[u8]| {
-        let name = decoded(&String::from_utf8_lossy(raw)).replace('\\', "/");
-        let file = crate::display::source::clean(&folder.join(name));
+    let mut named = Named {
+        unsure: references.unsure,
+        ..Named::default()
+    };
+    for name in &references.names {
+        let Some(place) = Place::of(path, name) else {
+            let why = format!("names a component in a place datum cannot follow (`{name}`)");
+            named.unsure.get_or_insert(why);
+            continue;
+        };
+        let file = place.file();
+        if place.is_roundabout(&file) {
+            let why = format!("names a component by a roundabout path (`{name}`)");
+            named.unsure.get_or_insert(why);
+        }
         let step = || AssetFormat::from_path(&file.to_string_lossy()) == Some(AssetFormat::Step);
-        (file != path && (file.is_file() || !file.exists() && step())).then_some(file)
-    };
-    named.into_iter().filter_map(there).collect()
+        if file != path && !file.is_dir() && (file.exists() || step()) {
+            named.files.insert(file);
+        }
+    }
+    named
 }
 
-/// The strings of a STEP file, as they are written, by the rules of OpenCASCADE's scanner
-/// (`StepFile/step.lex`): one ends at the first apostrophe before a comma or a closing bracket.
+/// Where the kernel looks for a component, as it writes that down (`OSD_Path::AbsolutePath`).
 #[cfg(feature = "occt")]
-fn strings(bytes: &[u8]) -> Vec<&[u8]> {
-    let mut found = Vec::new();
-    let mut rest = bytes;
-    while let Some(at) = rest.iter().position(|b| matches!(b, b'\'' | b'/')) {
-        let (what, after) = (rest[at], &rest[at + 1..]);
-        let ends = |i: &usize| {
-            let mut next = after[i + 1..].iter();
-            after[*i] == b'\''
-                && (next.find(|b| !b" \"\r\n".contains(b))).is_some_and(|b| b",)".contains(b))
-        };
-        rest = match what {
-            b'\'' => {
-                let Some(end) = (0..after.len()).find(ends) else {
-                    break;
-                };
-                found.push(&after[..end]);
-                &after[end + 1..]
-            }
-            _ if after.starts_with(b"*") => {
-                let comment = after[1..].windows(2).position(|w| w == b"*/");
-                comment.map_or(&[], |end| &after[end + 3..])
-            }
-            _ => after,
-        };
-    }
-    found
-}
+struct Place(PathBuf);
 
-/// What a string of a STEP file says (ISO 10303-21, 6.4.3): `Geh\X2\00E4\X0\use.stp` is
-/// `Gehäuse.stp`. Of the code pages that `\S\` can mean only the first one, Latin-1.
 #[cfg(feature = "occt")]
-fn decoded(raw: &str) -> String {
-    let code = |digits: &[u8]| {
-        let digits = std::str::from_utf8(digits).ok();
-        let code = digits.and_then(|d| u32::from_str_radix(d, 16).ok());
-        code.unwrap_or(u32::from(char::REPLACEMENT_CHARACTER))
-    };
-    let mut said: Vec<u16> = Vec::new();
-    let mut say = |code: u32| match u16::try_from(code) {
-        // Also half of a pair, whose other half is the next one.
-        Ok(unit) => said.push(unit),
-        Err(_) => {
-            let c = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
-            said.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+impl Place {
+    /// `None`: it would not look where the name says.
+    fn of(main: &Path, name: &str) -> Option<Self> {
+        // It takes these as they are, a drive of Windows from the working folder of the process.
+        if name.starts_with('/') || name.as_bytes().get(1) == Some(&b':') {
+            return std::path::absolute(name).ok().map(Place);
         }
-    };
-    let mut rest = raw;
-    while let Some(c) = rest.chars().next() {
-        let bytes = rest.as_bytes();
-        let mut length = match bytes {
-            [b'\\', b'X', width @ (b'2' | b'4'), b'\\', ..] => {
-                let end = rest[4..].find(r"\X0\").map_or(rest.len(), |at| 4 + at);
-                let digits = bytes[4..end].chunks(if *width == b'2' { 4 } else { 8 });
-                digits.map(code).for_each(&mut say);
-                end + 4
-            }
-            [b'\\', b'X', b'\\', digits @ ..] if digits.len() >= 2 => {
-                say(code(&digits[..2]));
-                5
-            }
-            [b'\\', b'S', b'\\', low, ..] => {
-                say(u32::from(low | 0x80));
-                4
-            }
-            [b'\\', b'P', _, b'\\', ..] => 4,
-            _ => {
-                say(u32::from(c));
-                // Either is written twice.
-                let twice = matches!(bytes, [b'\'', b'\'', ..] | [b'\\', b'\\', ..]);
-                c.len_utf8() * (1 + usize::from(twice))
-            }
-        };
-        while !rest.is_char_boundary(length.min(rest.len())) {
-            length += 1;
+        let mut folder = main.parent()?;
+        // Its own notation for paths, which it turns the folder into and back again.
+        let written = folder.to_str()?;
+        if written.contains(['|', '^']) || written.contains(":/") {
+            return None;
         }
-        rest = &rest[length.min(rest.len())..];
+        let name = name.replace('\\', "/");
+        let mut parts = name.split('/').filter(|part| !part.is_empty()).peekable();
+        while parts.next_if_eq(&"..").is_some() {
+            folder = folder.parent()?;
+        }
+        let mut place = folder.as_os_str().to_owned();
+        for part in parts {
+            place.push("/");
+            place.push(part);
+        }
+        Some(Place(place.into()))
     }
-    String::from_utf16_lossy(&said)
+
+    fn file(&self) -> PathBuf {
+        crate::display::source::clean(&self.0)
+    }
+
+    /// Whether the path goes back or stays on its way to `file`, and that may lead elsewhere: over
+    /// a link, or for the components of the component. The kernel takes one part of the path away
+    /// for each `../` in their names, whatever that part is.
+    fn is_roundabout(&self, file: &Path) -> bool {
+        let real = |path: &Path| std::fs::canonicalize(path).ok();
+        self.0.as_os_str() != file.as_os_str()
+            && (real(&self.0) != real(file) || Contents::of(file).is_ok_and(|c| c.names_others))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gate_cache::sha_hex;
 
     /// An imported asset at `path` (a descriptor as the rooted loader leaves it).
     fn asset(path: &std::path::Path, root: &std::path::Path) -> datum_core::ir::ImportedAsset {
@@ -427,7 +470,8 @@ mod tests {
             std::fs::write(dir.path().join(file), "").unwrap();
         }
         let of = |records: &str| -> Vec<String> {
-            let found = other_files(&main, &step_with(records)).into_iter();
+            std::fs::write(&main, step_with(records)).unwrap();
+            let found = other_files(&main).files.into_iter();
             let name = |f: PathBuf| f.strip_prefix(&dir).unwrap().display().to_string();
             found.map(name).collect()
         };
@@ -466,26 +510,64 @@ mod tests {
         }
     }
 
+    /// Any string of the file could be the path of something large.
     #[cfg(feature = "occt")]
     #[test]
-    fn a_string_that_breaks_off_is_no_panic() {
-        assert_eq!(decoded(r"\X2\D83DDE00\X0\"), "\u{1F600}");
-        let whole = r"ä\X2\00E4\X0\\X4\0001F600\X0\\X\E4\S\d\PA\''\\ä";
-        assert_eq!(decoded(whole), "ää\u{1F600}ää'\\ä");
-        for (at, _) in whole.char_indices() {
-            decoded(&whole[..at]);
-            decoded(&whole[at..]);
+    fn a_file_that_is_only_mentioned_is_not_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, outside) = (dir.path().join("main.step"), dir.path().join("outside"));
+        std::fs::write(&outside, "").unwrap();
+        let outside = outside.display();
+        let step = step_with(&format!(
+            "#1=PRODUCT('{outside}','','',(#2));\n#3=DOCUMENT_FILE('part.stp','',$,#4,'',$);"
+        ));
+        std::fs::write(&main, step).unwrap();
+        let named = other_files(&main);
+        assert_eq!(named.files, [dir.path().join("part.stp")].into());
+        assert_eq!(named.unsure, None);
+    }
+
+    /// The kernel takes away one part of the path for each `../` of the next name, also a `.`.
+    #[cfg(all(feature = "occt", unix))]
+    #[test]
+    fn a_path_that_may_lead_elsewhere_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir_all(at("a/b")).unwrap();
+        std::os::unix::fs::symlink(at("a/b"), at("link")).unwrap();
+        let reference = |name: &str| step_with(&format!("#3=DOCUMENT_FILE('{name}','',$,$,'',$);"));
+        std::fs::write(at("plain.stp"), "").unwrap();
+        std::fs::write(at("arm.stp"), reference("../hand.stp")).unwrap();
+        let unsure = |main: &str, name: &str| {
+            std::fs::write(at(main), reference(name)).unwrap();
+            other_files(&at(main)).unsure.is_some()
+        };
+        assert!(!unsure("main.stp", "./plain.stp"));
+        assert!(!unsure("main.stp", "a/../plain.stp"));
+        assert!(!unsure("main.stp", "arm.stp"));
+        assert!(!unsure("a/b/main.stp", "..\\..//plain.stp"));
+        assert!(unsure("main.stp", "./arm.stp"));
+        assert!(unsure("main.stp", "link/../plain.stp"));
+        assert!(unsure("main.stp", &"../".repeat(99)));
+        std::fs::create_dir(at("a|b")).unwrap();
+        assert!(unsure("a|b/main.stp", "part.stp"));
+    }
+
+    #[test]
+    fn a_file_is_read_in_pieces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.stp");
+        for before in [0, (1 << 20) - 3, 3 << 20] {
+            let mut bytes = vec![b' '; before];
+            bytes.extend(b"DCMFL");
+            bytes.resize(before + (2 << 20), b' ');
+            std::fs::write(&path, &bytes).unwrap();
+            let contents = Contents::of(&path).unwrap();
+            assert_eq!(contents.sha, sha_hex(&bytes));
+            assert!(contents.names_others, "{before}");
         }
-        for odd in [
-            r"\X2\X0\",
-            r"\X\ä",
-            r"\X\aä",
-            r"\S\ä",
-            r"\Pä\",
-            r"\X2\00Ä4\X0\",
-        ] {
-            decoded(odd);
-        }
+        std::fs::write(&path, vec![b'D'; 3 << 20]).unwrap();
+        assert!(!Contents::of(&path).unwrap().names_others);
     }
 
     // Value: protects=a self-contained STEP keeps its verdicts cached (documents, document
