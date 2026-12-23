@@ -32,7 +32,9 @@
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
 //!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`,
 //!   `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`, `DATUM_PARALLEL_LOWERING` (a memo, cache or
-//!   parallel path switched off must not be defeated by a warm entry stored with it on). (`--allow-indeterminate` does not
+//!   parallel path switched off must not be defeated by a warm entry stored with it on), and
+//!   what OpenCascade reads from the environment itself (`CSF_…`; both are
+//!   [`Program::switches`]). (`--allow-indeterminate` does not
 //!   change a verdict — only whether an INDETERMINATE one may be written — so it is not
 //!   part of the key.)
 //!
@@ -68,6 +70,7 @@ use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
 use crate::imported_files::{changed_asset, fingerprints, FileStamp};
+use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).
 pub const CACHE_FORMAT_VERSION: u32 = 8;
@@ -87,9 +90,9 @@ pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
 pub(crate) const DATUM_VERSION: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
 
-/// The proof switches read from the environment (part of the key) — every memo and cache
-/// switch included: a run with one switched off must compute, never reuse an entry stored
-/// with it on.
+/// The proof switches read from the environment (part of the key, [`Program::switches`]) — every
+/// memo and cache switch included: a run with one switched off must compute, never reuse an
+/// entry stored with it on.
 pub(crate) const SWITCHES: [&str; 9] = [
     "DATUM_JOINT_KERNEL",
     "DATUM_JOINT_MEMO",
@@ -170,9 +173,7 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
     struct Material<'a> {
         format: u32,
         verdict: &'a str,
-        datum_version: &'a str,
-        source_hash: &'a str,
-        kernel_version: &'a str,
+        program: Program,
         ir_sha256: String,
         manufacturing_sha256: String,
         /// The member-name tables the IR's `Debug` omits (presentation only — but the
@@ -181,7 +182,6 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
         spread_names_sha256: String,
         assets: Vec<(String, String)>,
         roots: Vec<usize>,
-        switches: Vec<(&'a str, Option<String>)>,
     }
     let (assets, imported) = match fingerprints(design) {
         Ok(files) => (files.contents, Ok(files.stamps)),
@@ -190,19 +190,16 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
     let m = Material {
         format: CACHE_FORMAT_VERSION,
         verdict,
-        datum_version: DATUM_VERSION.trim(),
-        source_hash: SOURCE_HASH,
-        kernel_version,
+        program: Program {
+            kernel_version: kernel_version.to_string(),
+            ..Program::current()
+        },
         ir_sha256: sha_hex(format!("{design:?}").as_bytes()),
         manufacturing_sha256: sha_hex(format!("{:?}", design.manufacturing).as_bytes()),
         union_names_sha256: sha_hex(format!("{:?}", design.union_names).as_bytes()),
         spread_names_sha256: sha_hex(format!("{:?}", design.spread_names).as_bytes()),
         assets,
         roots: roots.iter().map(|r| r.0).collect(),
-        switches: SWITCHES
-            .iter()
-            .map(|v| (*v, std::env::var(v).ok()))
-            .collect(),
     };
     // Plain strings and numbers: serializing cannot fail; an empty material would only be
     // a guaranteed miss.

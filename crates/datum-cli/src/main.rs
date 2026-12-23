@@ -74,6 +74,7 @@ mod phases;
 mod plan_view;
 mod serve;
 mod simulate;
+mod sources;
 mod spring_report;
 mod threemf;
 mod verdict_cache;
@@ -1168,7 +1169,14 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// §11.4); a broken one rejects the compile with its own diagnostics (the result's source is
 /// then the calibration's files).
 fn compile_input(file: &Path) -> CompileResult {
-    let loaded = load_calibration(file);
+    compile_calibrated(file, load_calibration(file))
+}
+
+/// [`compile_input`] with the calibration `loaded` of `file`.
+fn compile_calibrated(
+    file: &Path,
+    loaded: datum_core::calibration::discover::Loaded,
+) -> CompileResult {
     if loaded.has_errors() {
         return CompileResult {
             diagnostics: loaded.diagnostics,

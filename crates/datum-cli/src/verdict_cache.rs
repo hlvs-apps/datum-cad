@@ -64,7 +64,8 @@
 //! - the cache format, the datum version and [`crate::gate_cache::SOURCE_HASH`] (every
 //!   compiler source, the kernel shim, the CLI, the dependency lock and manifests: any code or
 //!   dependency change misses), the build (debug / release, architecture, OS, the `occt`
-//!   feature), the OpenCascade version and how the output is recorded ([`Streams`]);
+//!   feature), the OpenCascade version ([`Program`]) and how the output is recorded
+//!   ([`Streams`]);
 //! - the exact IR: SHA-256 of the design's `Debug` rendering plus every field it omits
 //!   (the manufacturing record, the member-name tables, the view flags), and the content of
 //!   every imported asset ([`fingerprints`]: read through the import's guard; nothing is
@@ -78,7 +79,8 @@
 //!   `DATUM_JOINT_MEMO`, `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`,
 //!   `DATUM_MESH_COLLISION`, `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`,
 //!   `DATUM_PARALLEL_LOWERING`, `DATUM_SHARED_MESHES`): a memo, cache or parallel path
-//!   switched off is never defeated by an entry stored with it on.
+//!   switched off is never defeated by an entry stored with it on; and what OpenCascade reads
+//!   from the environment itself ([`Program::switches`]).
 //!
 //! NOT part of the key, because they provably change no printed byte and no verdict:
 //! `DATUM_CONCURRENT_PHASES` and `DATUM_ASSEMBLY_LANES` (scheduling: `cli_concurrent_phases.rs`
@@ -112,6 +114,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::gate_cache::{hex, sha_hex, GateCache};
 use crate::imported_files::{changed_asset, fingerprints, FileStamp, Fingerprints};
+use crate::sources::Program;
 
 /// Bump when the stored form changes (the source hash covers every code change).
 pub(crate) const FORMAT: u32 = 2;
@@ -309,36 +312,17 @@ fn material(kind: &str, digest: &Digest, inputs: &dyn std::fmt::Debug) -> Option
     struct Material<'a> {
         format: u32,
         kind: &'a str,
-        datum_version: &'a str,
-        source_hash: &'a str,
-        build: String,
-        kernel_version: String,
+        program: Program,
         streams: &'a str,
         design_sha256: &'a str,
         assets: &'a [(String, String)],
         source_sha256: &'a str,
         inputs_sha256: String,
-        switches: Vec<(&'a str, Option<String>)>,
     }
     let m = Material {
         format: FORMAT,
         kind,
-        datum_version: crate::gate_cache::DATUM_VERSION.trim(),
-        source_hash: crate::gate_cache::SOURCE_HASH,
-        // The build, its features included: a build without OpenCascade and one with the
-        // kernel switched off (`DATUM_JOINT_KERNEL=off`) both report the kernel `stub`.
-        build: format!(
-            "{} {} {} occt={}",
-            if cfg!(debug_assertions) {
-                "debug"
-            } else {
-                "release"
-            },
-            std::env::consts::ARCH,
-            std::env::consts::OS,
-            cfg!(feature = "occt")
-        ),
-        kernel_version: crate::kernel_version(),
+        program: Program::current(),
         // How the output was recorded: an entry is replayed only to the same kind of
         // destination ([`Streams`]).
         streams: streams().map_or("unknown", Streams::name),
@@ -346,10 +330,6 @@ fn material(kind: &str, digest: &Digest, inputs: &dyn std::fmt::Debug) -> Option
         assets: &digest.assets,
         source_sha256: &digest.source,
         inputs_sha256: debug_sha(inputs),
-        switches: crate::gate_cache::SWITCHES
-            .iter()
-            .map(|v| (*v, std::env::var(v).ok()))
-            .collect(),
     };
     serde_json::to_string(&m).ok()
 }

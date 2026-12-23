@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{layout_warnings, leaf_members, member_display_names};
 use datum_core::assembly_export::{hardware, plan_deliverable, DeliverablePlan};
-use datum_core::ast::{Item, Program};
+use datum_core::ast::{self, Item};
+use datum_core::calibration::discover::{Loaded, Sought};
 use datum_core::configure::ConfigureError;
 use datum_core::diag::SourceMap;
 use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface};
@@ -35,7 +36,7 @@ use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, Tree};
 use super::ways::{self, Placed, PlacedFastener, PlacedNut, PlacedSpring};
-use crate::serve::sources::{name, Folder, Source, Sources};
+use crate::sources::{name, Folder, LookedFor, Program, Source, Sources};
 
 /// What to build.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -96,9 +97,13 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
 pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
     let started = Stamp::now();
     let name = design.display().to_string();
-    let compiled = match &args.function {
+    // Its printed threads are built with the printer calibration (LANGUAGE.md §11.4).
+    let mut printers = crate::load_calibration(design);
+    let sought = std::mem::take(&mut printers.sought);
+    let mut compiled = match &args.function {
         None => {
-            let r = crate::compile_input(design);
+            let r = crate::compile_calibrated(design, printers);
+            let project = r.project.as_ref();
             Compiled {
                 source: r.source_map(&name),
                 emits: r
@@ -111,13 +116,17 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
                         standard_part: e.standard_part,
                     })
                     .collect(),
+                no_registry: (project.filter(|p| !p.registry_exists))
+                    .map(|p| p.registry_path.clone()),
                 program: r.program,
                 diagnostics: r.diagnostics,
                 design: r.design,
+                sought: Vec::new(),
             }
         }
-        Some(function) => compile_function(design, &name, function, args),
+        Some(function) => compile_function(design, &name, function, args, printers),
     };
+    compiled.sought = sought;
     note("display: compile", started);
     compiled
 }
@@ -236,10 +245,14 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: &Compiled) ->
 
 pub(crate) struct Compiled {
     source: SourceMap,
-    program: Program,
+    program: ast::Program,
     diagnostics: Vec<datum_core::Diagnostic>,
     design: Option<Design>,
     emits: Vec<Emit>,
+    /// What decided about the printer calibration.
+    sought: Vec<Sought>,
+    /// Where the project would have its name registry.
+    no_registry: Option<PathBuf>,
 }
 
 impl Compiled {
@@ -264,8 +277,8 @@ impl Compiled {
         Places::new(&self.source, design).diagnostics(found)
     }
 
-    /// Every file the build depends on, absolute: what the loader read, and the STEP and STL
-    /// files the kernel will, with those that a STEP file names. Ask before the kernel runs.
+    /// Everything the build depends on, its files absolute: what the loader read, and the STEP and
+    /// STL files the kernel will, with those that a STEP file names. Ask before the kernel runs.
     pub(crate) fn sources(&self, design: &Path, wrapper: Option<&Path>) -> Sources {
         let absolute = |path: &Path| std::path::absolute(path).ok().map(|p| clean(&p));
         let mut files = Vec::new();
@@ -299,7 +312,10 @@ impl Compiled {
                     }
                 }
             }
-            files.push(Source::read_as(&path, text));
+            // A missing one is an error of this build, not a file that could change.
+            if !text.is_empty() || path.is_file() {
+                files.push(Source::read_as(&path, text));
+            }
         }
         let imported = self.program.iter().filter_map(|item| match item {
             Item::ImportGeometry(d) => Some(&d.path.node),
@@ -307,12 +323,13 @@ impl Compiled {
             _ => None,
         });
         let imported = imported.filter_map(|path| absolute(Path::new(path)));
-        // A missing one is an error of this build, not a file that could change.
-        files.retain(|file| file.path.is_file());
         let imported = imported.filter(|path| path.is_file());
         files.extend(Source::imported(imported.collect()));
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        files.dedup_by(|a, b| a.path == b.path);
+        // Read twice, with an edit in between: both stay, and one of them shows it.
+        files.dedup();
+
+        let looked_for = self.looked_for(design);
 
         // The loader took the files beside a design that is one file, or it did not.
         let design = absolute(design).filter(|design| !design.is_dir());
@@ -342,8 +359,39 @@ impl Compiled {
         };
         Sources {
             files,
+            looked_for,
             folders: read.into_iter().map(folder).collect(),
+            printer: crate::printer_flag().map(str::to_string),
+            made_by: Program::current(),
         }
+    }
+
+    /// What lies above the design, or would.
+    fn looked_for(&self, design: &Path) -> Vec<LookedFor> {
+        // As it is written: the way up from it is the loader's.
+        let mut folder = std::path::absolute(design).unwrap_or_default();
+        if !folder.is_dir() {
+            folder.pop();
+        }
+        let above = self.sought.iter().map(|sought| LookedFor {
+            name: sought.name.to_string(),
+            folder: folder.clone(),
+            upwards: true,
+            found: sought.path.as_deref().map(|path| match &sought.text {
+                Some(text) => Source::read_as(path, text),
+                None => Source::now(path),
+            }),
+        });
+        let registry = self.no_registry.iter().filter_map(|path| {
+            let path = std::path::absolute(path).ok()?;
+            Some(LookedFor {
+                name: name(&path),
+                folder: path.parent()?.to_path_buf(),
+                upwards: false,
+                found: None,
+            })
+        });
+        above.chain(registry).collect()
     }
 }
 
@@ -359,7 +407,13 @@ pub(crate) struct Emit {
 /// The parameter panel's build: one part function run with the pinned arguments, as `datum
 /// configure` runs it. The panel checked the function and the pins when the user opened it, so
 /// what does not fit any more is an edit of the source, and an error like any other there.
-fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs) -> Compiled {
+fn compile_function(
+    design: &Path,
+    name: &str,
+    function: &str,
+    args: &BuildArgs,
+    printers: Loaded,
+) -> Compiled {
     let loaded = match &args.wrapper {
         Some(wrapper) => crate::configure::load_without(design, wrapper),
         None => datum_core::module::load(design),
@@ -371,6 +425,8 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
         program: loaded.program.clone(),
         design: None,
         emits: Vec::new(),
+        sought: Vec::new(),
+        no_registry: None,
     };
     if loaded.has_errors() {
         return out;
@@ -382,9 +438,7 @@ fn compile_function(design: &Path, name: &str, function: &str, args: &BuildArgs)
             return out;
         }
     };
-    // Its printed threads are built with the printer calibration, as `datum configure` builds
-    // them (LANGUAGE.md §11.4); a broken one is the error, with its own source.
-    let printers = crate::load_calibration(design);
+    // As for `datum configure`, a broken calibration is the error, with its own source.
     if printers.has_errors() {
         out.source = printers.source_map();
         out.diagnostics = printers.diagnostics;

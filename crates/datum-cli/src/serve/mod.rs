@@ -33,7 +33,6 @@ mod panel;
 mod query;
 mod render;
 mod session;
-pub(crate) mod sources;
 #[cfg(all(test, unix))]
 mod tests;
 mod workdir;
@@ -47,6 +46,7 @@ pub use handle::{
 };
 pub use session::Claim;
 
+pub(crate) use crate::sources;
 pub use host::asked_to_end;
 #[cfg_attr(not(feature = "occt"), allow(unused_imports))]
 pub use host::host_configure;

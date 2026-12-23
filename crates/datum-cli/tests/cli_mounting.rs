@@ -75,7 +75,12 @@ impl Built {
     }
 
     fn ask(&self, query: Query) -> Result<Answer, QueryError> {
+        self.ask_with(query, &[])
+    }
+
+    fn ask_with(&self, query: Query, env: &[(&str, &str)]) -> Result<Answer, QueryError> {
         let mut child = datum(&["__display-mounting", self.out().to_str().unwrap()])
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -220,6 +225,71 @@ fn an_edited_source_is_not_searched() {
         example("infer_bayonet_assembly.datum").replace("24.0mm, 26.0mm", "22.0mm, 26.0mm");
     std::fs::write(built.design(), edited).unwrap();
     assert_eq!(built.ask(Query::Mounting), Err(QueryError::SourceChanged));
+}
+
+/// A calibration opens or closes the printed threads, and nothing in the source tells.
+#[test]
+fn another_printer_calibration_is_not_searched() {
+    let source = "\
+fn nut(w: Length = 20mm) -> Solid {
+    let hole = move(printed_thread_hole(8mm, 1.25mm, 14mm), w / 2, w / 2, -1mm);
+    return union(cut(box(w, w, 12mm), hole), move(box(9mm, 9mm, 9mm), 0mm, 0mm, 30mm));
+}
+fn main() { process fdm; emit nut(); }
+";
+    let printer = |id: &str, play: &str| {
+        format!("[[printer.{id}.thread]]\nsize = \"M8\"\nhole = {{ standing = \"{play}\" }}\n")
+    };
+    let printers = |play: &str| printer("alt", play) + &printer("neu", "0mm");
+    let default = |id: &str| format!("[printer]\ndefault = \"{id}\"\n");
+    // The parameter panel builds a part function without looking at the names of the project.
+    for more in [&[][..], &["--fn", "nut"]] {
+        let files = |folder: &Path| {
+            std::fs::write(folder.join("datum-printer.toml"), printers("0.05mm")).unwrap();
+            std::fs::write(folder.join("datum.toml"), default("alt")).unwrap();
+        };
+        let built = Built::beside(files, source, more);
+        let put = |name: &str, text: String| {
+            std::fs::write(built.folder.path().join(name), text).unwrap();
+        };
+        put("datum-printer.toml", printers("-0.05mm"));
+        let found = built.ask(Query::Mounting);
+        assert_eq!(found, Err(QueryError::SourceChanged), "{more:?}");
+        put("datum-printer.toml", printers("0.05mm"));
+        put("datum.toml", default("neu"));
+        let found = built.ask(Query::Mounting);
+        assert_eq!(found, Err(QueryError::SourceChanged), "{more:?}");
+        put("datum.toml", default("alt"));
+        assert_eq!(built.mountings().assemblies.len(), 1, "{more:?}");
+
+        // There was none on the whole way up.
+        let built = Built::new(source, more);
+        let file = built.folder.path().join("datum-printer.toml");
+        std::fs::write(file, printer("alt", "0.05mm")).unwrap();
+        let found = built.ask(Query::Mounting);
+        assert_eq!(found, Err(QueryError::SourceChanged), "{more:?}");
+    }
+}
+
+/// The same files make another model there: datum was updated under a running server, a switch
+/// changes how something is computed, or the kernel takes another mesher.
+#[test]
+fn another_program_than_the_builds_is_not_searched() {
+    let built = Built::new(&example("infer_bayonet_assembly.datum"), &[]);
+    let refused = |env: &[(&str, &str)]| match built.ask_with(Query::Mounting, env) {
+        Err(QueryError::Kernel { why }) => assert!(why.contains("datum was updated"), "{why}"),
+        other => panic!("{env:?}: {other:?}"),
+    };
+    refused(&[("DATUM_MESH_COLLISION", "off")]);
+    refused(&[("CSF_MeshAlgo", "delabella")]);
+    let list = built.out().join(SOURCES_FILE);
+    let text = std::fs::read_to_string(&list).unwrap();
+    let mut sources: serde_json::Value = serde_json::from_str(&text).unwrap();
+    sources["made_by"]["source_hash"] = "0".into();
+    std::fs::write(&list, sources.to_string()).unwrap();
+    refused(&[]);
+    std::fs::write(&list, text).unwrap();
+    assert_eq!(built.mountings().assemblies.len(), 1);
 }
 
 /// The source and the file it imports are what they were; the kernel reads a third one with it.

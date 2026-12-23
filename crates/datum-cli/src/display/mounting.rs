@@ -30,7 +30,7 @@ use super::build::{compile, BuildArgs, Compiled};
 use super::protocol::{DESIGN_FILE, MEMBERS_FILE, SOURCES_FILE};
 use super::ways::Placed;
 use crate::mounting_pose::Orders;
-use crate::serve::Sources;
+use crate::sources::Sources;
 
 /// In [`Mounting::not_checked`] of an order with such bolts: each is shown on the axis of its
 /// stack, wherever its hole is.
@@ -129,27 +129,32 @@ fn search(
     if known.assemblies.is_empty() {
         return Err(QueryError::OnePart);
     }
-    let unchanged = || match sources.changed() {
-        Some(_) => Err(QueryError::SourceChanged),
-        None => Ok(()),
-    };
-    unchanged()?;
+    unchanged(sources)?;
     let compiled = compile(&made.design, &made.args);
     // An edit that was undone again leaves no trace on the disk, only in what was read.
     let mut read = compiled.sources(&made.design, made.args.wrapper.as_deref());
-    let what = |s: &Sources| -> Vec<_> {
-        let files = s.files.iter();
-        files.map(|f| (f.path.clone(), f.content.clone())).collect()
-    };
-    if what(&read) != what(sources) {
+    if !read.same_as(sources) {
         return Err(QueryError::SourceChanged);
     }
     let out = settle(&compiled, known, &settled)?;
-    unchanged()?;
+    unchanged(sources)?;
     if read.written_meanwhile() {
         return Err(QueryError::SourceChanged);
     }
     Ok(out)
+}
+
+/// Whether what is proven here and now holds for the model that was built from `sources`.
+fn unchanged(sources: &Sources) -> Result<(), QueryError> {
+    if !sources.same_program() {
+        let why = "datum was updated since this build, or runs with other switches \
+                   (`DATUM_…`, `CSF_…`). Show the design again";
+        return Err(QueryError::Kernel { why: why.into() });
+    }
+    match sources.changed() {
+        Some(_) => Err(QueryError::SourceChanged),
+        None => Ok(()),
+    }
 }
 
 /// How the assemblies of `known`, which were built from `compiled`, are mounted.
@@ -361,6 +366,12 @@ fn post() -> Solid { return move(box(5mm, 5mm, 9mm), 5mm, 5mm, 5mm); }
 fn main() { process fdm; emit union(plate(), post()); }
 ";
 
+    const PRINTER: &str = "\
+[[printer.neu.thread]]
+size = \"M8\"
+hole = { standing = \"0mm\" }
+";
+
     /// What a build has left for the search.
     struct Left {
         dir: tempfile::TempDir,
@@ -468,6 +479,54 @@ fn main() { process fdm; emit union(plate(), post()); }
         // Saved again as it was: the same source.
         std::fs::write(left.dir.path().join("pair.datum"), PAIR).unwrap();
         assert!(edit(PAIR).is_ok());
+    }
+
+    /// None of these is a file of the design, and each changes its threads or whether it is accepted.
+    #[test]
+    fn what_lies_above_the_design_belongs_to_the_source() {
+        let up = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(up.path().join("repo/parts")).unwrap();
+        let file = |name: &str| up.path().join("repo").join(name);
+        std::fs::write(file("../datum-printer.toml"), PRINTER).unwrap();
+        std::fs::write(file("datum.toml"), "").unwrap();
+        let design = file("parts/pair.datum");
+        std::fs::write(&design, PAIR).unwrap();
+        let args = BuildArgs::default();
+        let read = || compile(&design, &args).sources(&design, None);
+        let built = read();
+        assert_eq!(built.changed(), None);
+        assert!(read().same_as(&built));
+
+        let new = |name: &str| {
+            std::fs::write(file(name), "").unwrap();
+            let (changed, now) = (built.changed().expect(name), read());
+            assert_eq!(changed.file_name(), file(name).file_name());
+            std::fs::remove_file(file(name)).unwrap();
+            assert_eq!(built.changed(), None, "{name}");
+            now
+        };
+        for nearer in ["parts/datum-printer.toml", "parts/datum.toml"] {
+            assert!(!new(nearer).same_as(&built), "{nearer}");
+        }
+        new(datum_core::naming::DEFAULT_REGISTRY);
+        // The way up ends at the root of a repository.
+        std::fs::create_dir(file(".git")).unwrap();
+        assert!(built.changed().unwrap().ends_with("datum-printer.toml"));
+        assert!(!read().same_as(&built));
+        std::fs::remove_dir(file(".git")).unwrap();
+        std::fs::remove_file(file("../datum-printer.toml")).unwrap();
+        assert!(built.changed().unwrap().ends_with("datum-printer.toml"));
+        assert!(!read().same_as(&built));
+    }
+
+    #[test]
+    fn a_calibration_edited_during_the_search_is_noticed() {
+        let left = built(PAIR);
+        let found = left.search(|design| {
+            let printers = design.with_file_name("datum-printer.toml");
+            std::fs::write(printers, PRINTER).unwrap();
+        });
+        assert_eq!(found, Err(QueryError::SourceChanged));
     }
 
     /// The kernel reads such a file itself, in the middle of the search.

@@ -207,7 +207,7 @@ async fn the_scene_stays_old_while_the_build_after_a_failed_one_runs() {
     let list = |files: &[&Path]| {
         let sources = Sources {
             files: files.iter().map(|f| Source::now(f)).collect(),
-            folders: Vec::new(),
+            ..Sources::default()
         };
         let sources = serde_json::to_string(&sources).unwrap();
         format!("echo '{sources}' > \"$out/sources.json\"; ")
@@ -275,6 +275,7 @@ fn a_change_of_a_source_is_seen_whatever_its_time_says() {
             known: vec!["a.datum".into(), "tuned.gen.datum".into()],
             alone: None,
         }],
+        ..Sources::default()
     };
     let built = read();
     assert_eq!(built.changed(), None);
@@ -315,7 +316,7 @@ fn what_an_imported_file_loads_is_a_source_too() {
     put("hand.stp", "main.step");
     let read = || Sources {
         files: Source::imported(vec![file("main.step")]),
-        folders: Vec::new(),
+        ..Sources::default()
     };
     let built = read();
     assert_eq!((built.files.len(), built.changed()), (3, None));
