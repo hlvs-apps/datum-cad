@@ -234,8 +234,8 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    /// Every file the build depends on, absolute: what the loader read, and the STEP and STL
-    /// files the kernel will. Ask before the kernel runs.
+    /// Every file the build depends on, absolute: what the loader read, sources and fonts, and the
+    /// STEP and STL files the kernel will. Ask before the kernel runs.
     pub(crate) fn sources(&self, design: &Path, wrapper: Option<&Path>) -> Sources {
         let absolute = |path: &Path| std::path::absolute(path).ok().map(|p| clean(&p));
         let mut files = Vec::new();
@@ -271,13 +271,21 @@ impl Compiled {
             }
             files.push(Source::read_as(&path, text));
         }
-        let imported = self.program.iter().filter_map(|item| match item {
-            Item::ImportGeometry(d) => Some(&d.path.node),
-            Item::ImportAssembly(d) => Some(&d.path.node),
-            _ => None,
+        let imported = self.program.iter().filter_map(|item| {
+            // The font as the loader read it, where it could be used.
+            let (path, font) = match item {
+                Item::ImportGeometry(d) => (&d.path.node, None),
+                Item::ImportAssembly(d) => (&d.path.node, None),
+                Item::ImportFont(d) => (&d.path.node, d.font.as_ref()),
+                _ => return None,
+            };
+            let path = absolute(Path::new(path))?;
+            Some(match font {
+                Some(font) => Source::hashed_as(&path, font.sha256()),
+                None => Source::now(&path),
+            })
         });
-        let imported = imported.filter_map(|path| absolute(Path::new(path)));
-        files.extend(imported.map(|path| Source::now(&path)));
+        files.extend(imported);
         // A missing one is an error of this build, not a file that could change.
         files.retain(|file| file.path.is_file());
         files.sort_by(|a, b| a.path.cmp(&b.path));

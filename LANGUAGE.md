@@ -76,7 +76,7 @@ top-level header and no top-level statements or `let`.
 
 ```ebnf
 program := item*
-item    := import | import_geometry | import_assembly | struct | fn | context
+item    := import | import_geometry | import_assembly | import_font | struct | fn | context
 ```
 
 ### 1.1 Whitespace and comments
@@ -268,6 +268,7 @@ type := Ident                              ; a named type
 | Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
 | SpringStrip | `SpringStrip` | stock properties for formed disc and wave springs ([§9.6](#96-springs)) |
 | StopSite | `StopSite` | unilateral contact created by `spring_stop` ([§9.6](#96-springs)) |
+| Font | `Font` | a font file bound by `import_font` ([§3.8](#38-import_font)) |
 | Dovetail | `Dovetail` | `dovetail_joint(…)` / `lap_dovetail(…)` — a dovetail spec; fields `tail`/`socket` (`Solid`), its sizes (`Length`) and `angle` (§9.3) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
@@ -277,7 +278,7 @@ type := Ident                              ; a named type
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
 `Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
-`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, any declared struct name, plus
+`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, `Font`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
 `struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
@@ -700,6 +701,31 @@ cannot flatten is a usage error: `E0474` (the default is no constructor call, th
 non-constant, the constructor lives in another module or is private, or the exported call passes
 the context something other than a constructor call), `E0491` (a constructor parameter that is not
 a number of a named dimension).
+
+### 3.8 `import_font`
+
+```ebnf
+import_font := 'import_font' Ident Str ';'
+```
+
+```datum
+import_font brand "fonts/Brand.ttf";     // a TrueType or OpenType font file, project-relative
+```
+
+Bind a **font file of the project** as a module-scoped **`Font`**, for texts in its letters:
+`text_profile("M6", 5mm, font: brand)`. The path passes the same project-root sandbox (`E0389`) as
+`import`. datum never takes a font of the system, and never another font for a letter this one lacks.
+
+- **`.ttf` and `.otf`, up to 16 MiB.** The outlines are the font's own Bézier curves, exact and
+  without hinting; pieces that overlap are one letter. A variable font is used at its default. The
+  text gets the font's kerning, ligatures and marks.
+- **The file is read when the design is loaded**, like the sources, at `check` too. `E0544` says why
+  a file cannot be used: it is missing, larger than 16 MiB, cut off, no TrueType or OpenType font, a
+  web font (`.woff`), a collection of fonts (`.ttc`), or it has no outlines (bitmap and colour fonts).
+- **The height of a text is the height of the capitals**, as the font states it, else as high as its
+  `H`. The distance between lines is the font's own, scaled with the letters.
+- A `Font` can be passed, returned and held in lists and structs like any opaque value (annotation
+  `Font`). The binding is private to its module; two modules may use the same name.
 
 ---
 
@@ -4588,7 +4614,7 @@ frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/
 deliverable, `E0366`
 nested part not retained (`datum assembly`), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,
-`E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no
+`E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0544` a font file that cannot be used, `E0390` no
 `fn main`, `E0391` `main` emits nothing, `E0392`/`E0393`/`E0394` `if`/`for` eval,
 `E0395` bad spread, `E0396`–`E0398` index/list eval, `E0399` empty tuple.
 

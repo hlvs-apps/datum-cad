@@ -50,6 +50,7 @@ use crate::spring::{
 use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
+mod font;
 mod outline;
 mod segments;
 
@@ -1052,6 +1053,9 @@ enum Value {
     /// `turning(part [, part])`: the `screw` operand(s) whose part turns (each with its
     /// argument's span), and the call site. Consumed by `screw(...)`; never reaches the IR.
     Turning(Vec<(ShapeId, Span)>, Span),
+    /// A font file of the project (`import_font`).
+    #[allow(dead_code)] // read by the builtins that set a text
+    Font(crate::text::Font),
     /// A homogeneous, eval-time-only collection. NEVER reaches the IR.
     List(Vec<Value>),
     /// A fixed-arity heterogeneous tuple (multi-value return / destructuring).
@@ -1097,6 +1101,7 @@ impl Value {
             Value::Wheel(_) => "wheel",
             Value::RideAssembly(_) => "ride assembly",
             Value::Turning(..) => "turning",
+            Value::Font(_) => "font",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
             Value::Unit => "()",
@@ -1144,6 +1149,8 @@ struct Evaluator<'a> {
     /// determinism. A free identifier matching one resolves to that solid — the
     /// imported binding is module-global, like a fn name.
     imports: BTreeMap<String, ShapeId>,
+    /// The fonts bound by `import_font`, by name.
+    fonts: BTreeMap<String, crate::text::Font>,
     /// The design graph being built.
     design: Design,
     /// Accumulated diagnostics.
@@ -1336,6 +1343,7 @@ impl<'a> Evaluator<'a> {
             overrides: BTreeMap::new(),
             fns,
             imports: BTreeMap::new(),
+            fonts: BTreeMap::new(),
             design,
             diagnostics: Vec::new(),
             emits: Vec::new(),
@@ -1432,6 +1440,10 @@ impl<'a> Evaluator<'a> {
                     "import_assembly",
                     true,
                 ),
+                Item::ImportFont(d) => {
+                    self.seed_font(d);
+                    continue;
+                }
                 _ => continue,
             };
             // `"file.stp#product"`: the asset is the file; the product (a STEP product or
@@ -4300,6 +4312,9 @@ impl<'a> Evaluator<'a> {
         // when not in the local `scope`.
         if let Some(&shape) = self.imports.get(name) {
             return Ok(Value::Shape(shape));
+        }
+        if let Some(font) = self.fonts.get(name) {
+            return Ok(Value::Font(font.clone()));
         }
         // A built-in process ident is a process target (the v1 `target` repl.).
         if is_process(name) {

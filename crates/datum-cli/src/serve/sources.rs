@@ -98,8 +98,14 @@ impl Source {
     /// undone.
     #[cfg_attr(not(feature = "occt"), allow(dead_code))]
     pub fn read_as(path: &Path, text: &str) -> Self {
+        Source::hashed_as(path, sha_hex(text.as_bytes()))
+    }
+
+    /// [`Source::read_as`] of a file whose content had this SHA-256.
+    #[cfg_attr(not(feature = "occt"), allow(dead_code))]
+    pub fn hashed_as(path: &Path, sha256: String) -> Self {
         let mut source = Source::now(path);
-        let read = Some(sha_hex(text.as_bytes()));
+        let read = Some(sha256);
         if source.content != read {
             source.stamp = None;
             source.content = read;

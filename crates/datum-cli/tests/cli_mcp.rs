@@ -2484,6 +2484,31 @@ async fn an_imported_body_is_said_to_come_from_a_file() {
     agent.close().await;
 }
 
+/// The letters of a font are read when the design is loaded: another file under the same name
+/// makes the picture old, the same file written again does not.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_font_makes_the_picture_old() {
+    let agent = Agent::with(false, false).await;
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
+    let font = |name: &str| agent.put("brand.ttf", std::fs::read(fonts.join(name)).unwrap());
+    font("NotoSans-subset.ttf");
+    agent.put(
+        "plate.datum",
+        "import_font brand \"brand.ttf\";\n\
+         fn main() { process fdm; emit box(20mm, 20mm, 20mm); }\n",
+    );
+    agent.ok("open", json!({"design": agent.design()})).await;
+    let at = json!({"point": [10, 10, 20]});
+    font("NotoSans-subset.ttf");
+    let (_, data) = agent.ok("lookup", at.clone()).await;
+    assert_eq!(data["stale"], false);
+    font("NotoSans-subset.otf");
+    let (said, _) = agent.ok("lookup", at).await;
+    assert!(said.starts_with("STALE: brand.ttf was changed"), "{said}");
+    agent.close().await;
+}
+
 /// What could not be meshed may lie right where the question points, so the answer says that it
 /// was not looked at.
 #[cfg(feature = "occt")]
