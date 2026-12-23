@@ -103,6 +103,8 @@ pub struct Stage {
     roomy: bool,
     /// Where the camera was before it made room for them, as long as the user has not moved it.
     camera: Option<Camera>,
+    /// Values were tried since then, and the model may be larger now.
+    pub tuned: bool,
     /// egui's time in the last frame, and for how much later the next one was ordered.
     time: f64,
     ordered: f64,
@@ -396,6 +398,7 @@ impl ViewerApp {
         if !self.view.shows_clear(&self.look) {
             if self.stage.camera.is_none() {
                 self.stage.camera = self.view.heads_for();
+                self.stage.tuned = false;
             }
             self.view.fit(&[], &self.look);
         }
@@ -450,8 +453,9 @@ impl ViewerApp {
         }
         // As it is with the room that was made for the other card, which goes with that one.
         self.before_they_go();
-        if let Some(camera) = self.stage.camera {
-            self.view.set_camera(camera);
+        if self.stage.camera.is_some() {
+            self.camera_back();
+            self.stage.camera = self.view.heads_for();
         }
         self.measure.leave();
         self.section.close();
@@ -476,8 +480,21 @@ impl ViewerApp {
         stage.whole = None;
         stage.explosion = None;
         stage.send();
-        if let Some(camera) = stage.camera.take() {
-            self.view.set_camera(camera);
+        self.camera_back();
+    }
+
+    /// The camera goes back to where it was before it made room for the parts. What has outgrown
+    /// that since is fitted, as it is without a card.
+    fn camera_back(&mut self) {
+        let Some(camera) = self.stage.camera.take() else {
+            return;
+        };
+        self.view.set_camera(camera);
+        if std::mem::take(&mut self.stage.tuned) {
+            self.outgrown = true;
+            self.view.set_arrangement(&Arrangement::default());
+            self.fit_outgrown();
+            self.view.set_arrangement(&self.stage.now);
         }
     }
 

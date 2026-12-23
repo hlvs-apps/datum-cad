@@ -464,6 +464,79 @@ fn the_picture_holds_what_was_in_it() {
     assert!(rig.view.get().fits.is_empty());
 }
 
+/// The same scene, so many times as large.
+fn larger(mut scene: Scene, by: f64) -> Scene {
+    let grown = |b: &mut BBox| {
+        for end in [&mut b.min, &mut b.max] {
+            *end = end.map(|x| x * by);
+        }
+    };
+    let mesh = &mut scene.mesh;
+    for p in mesh.positions.iter_mut().chain(&mut mesh.edge_points) {
+        *p = p.map(|x| x * by as f32);
+    }
+    for ends in &mut mesh.edge_ends {
+        *ends = ends.map(|p| p.map(|x| x * by));
+    }
+    scene.faces.iter_mut().for_each(|f| grown(&mut f.bbox));
+    let boxes = scene.nodes.iter_mut().filter_map(|n| n.bbox.as_mut());
+    boxes.for_each(grown);
+    scene
+}
+
+// Value: protects=who makes a part longer while the parts are apart sees all of it afterwards, with
+// each card and without one; fails_when=the camera goes back to where the smaller model filled the
+// picture; why_new=seen in a review; seam=none, the real viewport; no_claim=a build of the agent,
+// which never moves the camera
+#[test]
+fn a_model_that_grew_while_it_was_apart_is_in_the_picture_afterwards() {
+    for (tuned, next) in [
+        (true, "Close Explode"),
+        (true, "Mounting"),
+        (false, "Close Explode"),
+    ] {
+        let size = [1280.0, 800.0];
+        let mut rig = real(
+            FakeServer::with(machine(12)),
+            size,
+            false,
+            Theme::Dark,
+            false,
+        );
+        let ctx = rig.h.ctx.clone();
+        rig.app_mut().act(&ctx, Action::Fit);
+        rig.settle();
+        let height = |rig: &Rig| rig.app().view.camera().unwrap().height;
+        let before = height(&rig);
+        rig.open("Explode");
+        rig.settle();
+        if tuned {
+            tries(&rig, 13);
+        }
+        rig.server.get().rebuilt(larger(machine(13), 2.0));
+        rig.settle();
+        rig.open(next);
+        rig.settle();
+        let all = rig.app().view.shows_all(&rig.app().look);
+        assert_eq!(all, tuned, "{next}");
+        if tuned {
+            assert!(height(&rig) > 1.5 * before);
+        } else {
+            assert!(
+                (height(&rig) - before).abs() < 1e-6,
+                "where the user looked"
+            );
+        }
+        if next == "Mounting" {
+            // And that is where it goes back to.
+            let now = height(&rig);
+            rig.click("Close Mounting");
+            rig.settle();
+            assert!((height(&rig) - now).abs() < 1e-6);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // What the search says
 // ---------------------------------------------------------------------------

@@ -838,6 +838,7 @@ impl ViewerApp {
         self.put_in_place();
         // The camera is the user's. But who makes a part longer wants to see its end.
         self.outgrown |= self.tuned && whole;
+        self.stage.tuned |= self.tuned;
         self.fit_outgrown();
         if std::mem::take(&mut self.reframe) {
             self.view.look_from(NamedView::Iso, &[], &self.look);
