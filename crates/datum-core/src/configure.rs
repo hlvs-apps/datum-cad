@@ -55,6 +55,9 @@ pub struct ArgRow {
     /// Where it is declared (the parameter, or the constructor parameter of a flattened
     /// struct row) — where a missing description is reported.
     pub declared_at: Option<crate::span::Span>,
+    /// The expression that sets it now: its default, or of a flattened struct row the
+    /// default call's own argument. `None` for a REQUIRED parameter.
+    pub set_at: Option<crate::span::Span>,
 }
 
 impl ArgRow {
@@ -68,7 +71,7 @@ impl ArgRow {
 
 /// The tunable-argument model of one part function: its name, written return type,
 /// and ordered rows. Drives the configure table and the generated wrapper.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ArgModel {
     /// The function's name as written in its own module (`holder`) — the
     /// wrapper is `fn <fn_name>_configured()`.
@@ -86,6 +89,34 @@ pub struct ArgModel {
     /// ([`StructParam`]): each contributes one row per constructor parameter, named
     /// `<param>.<ctor param>` (`c.tb`).
     pub structs: Vec<StructParam>,
+    /// The `Text` arguments: no rows, each keeps its value.
+    pub texts: Vec<TextArg>,
+}
+
+/// The dump names the texts only where there are some.
+impl std::fmt::Debug for ArgModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("ArgModel");
+        s.field("fn_name", &self.fn_name)
+            .field("callee", &self.callee)
+            .field("import", &self.import)
+            .field("ret", &self.ret)
+            .field("rows", &self.rows)
+            .field("structs", &self.structs);
+        if !self.texts.is_empty() {
+            s.field("texts", &self.texts);
+        }
+        s.finish()
+    }
+}
+
+/// A `Text` argument of a part function, or of the constructor of a struct one (`c.name`).
+/// Nothing sets it from outside: it keeps its default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextArg {
+    pub name: String,
+    /// Whether it has no default.
+    pub required: bool,
 }
 
 impl ArgModel {
@@ -108,6 +139,32 @@ impl ArgModel {
         self
     }
 
+    /// Why the argument `name` cannot be set (the `E0477` message).
+    pub fn not_settable(&self, name: &str) -> String {
+        if self.texts.iter().any(|t| t.name == name) {
+            format!(
+                "`{name}` of `{}` is a Text: a text is written in the source, only a number can be \
+                 set from outside",
+                self.fn_name
+            )
+        } else {
+            format!("`{name}` is not a tunable argument of `{}`", self.fn_name)
+        }
+    }
+
+    /// The `E0478` message of a `Text` argument without a default, if there is one: nothing can
+    /// give it a value.
+    pub fn missing_text(&self) -> Option<String> {
+        let t = self.texts.iter().find(|t| t.required)?;
+        Some(format!(
+            "required parameter `{}` of `{}` is a Text and has no value: a text cannot be set from \
+             outside, give it a default in the source (`{}: Text = \"…\"`)",
+            t.name,
+            self.fn_name,
+            t.name.rsplit('.').next().unwrap_or(&t.name)
+        ))
+    }
+
     /// The flattened struct parameter a row belongs to (`c.tb` → `c`), if any.
     pub fn struct_of(&self, row: &str) -> Option<&StructParam> {
         let (p, _) = row.split_once('.')?;
@@ -117,8 +174,8 @@ impl ArgModel {
 
 /// A STRUCT parameter (a module `context`, or an ordinary argument) that is tunable
 /// through its CONSTRUCTOR: its default is a call `cfg(…)` of a user function whose
-/// parameters are all numbers of a named dimension. It flattens into one row per
-/// constructor parameter, `<param>.<q>` — FREE when its value is a constant (an
+/// parameters are all numbers of a named dimension or texts. It flattens into one row per
+/// number parameter of the constructor, `<param>.<q>` — FREE when its value is a constant (an
 /// argument of the default call, or the constructor's own constant default), DERIVED
 /// when it is the constructor's default formula over its earlier parameters. Pinning
 /// `c.tb = 4mm` means `c: cfg(tb: 4mm, …the default call's own arguments…)`.
@@ -210,7 +267,7 @@ pub fn struct_param(
         )));
     }
     for q in &ctor.params {
-        if q.context || tunable_dim(&q.ty).is_none() {
+        if q.context || (tunable_dim(&q.ty).is_none() && !is_text(&q.ty)) {
             return Err(ConfigureError::NonTunableField {
                 param: p.name.node.clone(),
                 field: q.name.node.clone(),
@@ -233,7 +290,7 @@ pub fn struct_param(
                 }
             }
         };
-        if !is_constant(&a.value) {
+        if !is_constant(&a.value) && !matches!(a.value, Expr::Str { .. }) {
             return Err(no(format!(
                 "its default call passes `{q}: {}`, which is not a constant — only a call with \
                  constant arguments flattens",
@@ -328,8 +385,8 @@ impl ConfigureError {
                 ctor,
             } => format!(
                 "`{param}.{field}` cannot be a parameter: the constructor `{ctor}` of \
-                 `{param}` takes `{field}: {ty}`, not a number of a named dimension ({}) — \
-                 compute it inside `{ctor}` from number parameters",
+                 `{param}` takes `{field}: {ty}`, neither a Text nor a number of a named dimension \
+                 ({}) — compute it inside `{ctor}` from number parameters",
                 Dimension::named_type_names().collect::<Vec<_>>().join("/")
             ),
         }
@@ -341,11 +398,16 @@ impl ConfigureError {
 /// `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`,
 /// `Stiffness`, `Density`, `RotationalStiffness`). Anything else (geometry, lists, tuples, structs) is not
 /// a single number the wrapper can pin.
-fn tunable_dim(ty: &TypeExpr) -> Option<Dimension> {
+pub(crate) fn tunable_dim(ty: &TypeExpr) -> Option<Dimension> {
     match ty {
         TypeExpr::Named { name, .. } => Dimension::from_type_name(name),
         _ => None,
     }
+}
+
+/// Whether a parameter type is `Text`.
+pub(crate) fn is_text(ty: &TypeExpr) -> bool {
+    matches!(ty, TypeExpr::Named { name, .. } if name == "Text")
 }
 
 /// Whether a default expression is a CONSTANT — a literal (`60.0mm`, `20N`, `4`) or a
@@ -428,7 +490,7 @@ fn format_expr(expr: &Expr) -> String {
 }
 
 /// Find a top-level function declaration by name.
-fn find_fn<'a>(program: &'a Program, name: &str) -> Option<&'a FnDecl> {
+pub(crate) fn find_fn<'a>(program: &'a Program, name: &str) -> Option<&'a FnDecl> {
     program.iter().find_map(|item| match item {
         Item::Fn(f) if f.name.node == name => Some(f),
         _ => None,
@@ -453,6 +515,11 @@ pub fn default_emit_target(program: &Program) -> Option<String> {
 /// the way (the emitted value is then a part of the call's result, not the result itself).
 /// `None` when `stmts[at]` is no `emit`, or the value is anything else (a computed one).
 pub fn emit_source_call(stmts: &[Stmt], at: usize) -> Option<(&Expr, bool)> {
+    emit_source(stmts, at).map(|(call, _, field)| (call, field))
+}
+
+/// [`emit_source_call`], with the statement the call is written in (between the two).
+pub(crate) fn emit_source(stmts: &[Stmt], at: usize) -> Option<(&Expr, usize, bool)> {
     let Some(Stmt::Emit { value, .. }) = stmts.get(at) else {
         return None;
     };
@@ -461,34 +528,38 @@ pub fn emit_source_call(stmts: &[Stmt], at: usize) -> Option<(&Expr, bool)> {
     // bounded by the expression depth plus the statement count.
     loop {
         match expr {
-            Expr::Call { .. } => return Some((expr, field)),
+            Expr::Call { .. } => return Some((expr, before, field)),
             Expr::Field { base, .. } => {
                 field = true;
                 expr = base;
             }
-            Expr::Ident { name, .. } => {
-                let (i, value) =
-                    stmts[..before]
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find_map(|(i, s)| match s {
-                            Stmt::Let { name: n, value, .. } if n.node == *name => {
-                                Some((i, Some(value)))
-                            }
-                            Stmt::LetTuple { names, .. }
-                                if names.iter().any(|n| n.node == *name) =>
-                            {
-                                Some((i, None))
-                            }
-                            _ => None,
-                        })?;
-                expr = value?;
-                before = i;
-            }
+            Expr::Ident { name, .. } => (expr, before) = last_let(stmts, before, name)?,
             _ => return None,
         }
     }
+}
+
+/// What `name` is bound to for the statement `stmts[before]`, and which statement binds it.
+/// `None`: nothing there does ([`last_binding`]), or a `let (…) = …`.
+pub(crate) fn last_let<'p>(
+    stmts: &'p [Stmt],
+    before: usize,
+    name: &str,
+) -> Option<(&'p Expr, usize)> {
+    let at = last_binding(stmts, before, name)?;
+    match &stmts[at] {
+        Stmt::Let { value, .. } => Some((value, at)),
+        _ => None,
+    }
+}
+
+/// The LAST statement before `stmts[before]` in the same block that binds `name`.
+pub(crate) fn last_binding(stmts: &[Stmt], before: usize, name: &str) -> Option<usize> {
+    stmts.get(..before)?.iter().rposition(|s| match s {
+        Stmt::Let { name: n, .. } => n.node == name,
+        Stmt::LetTuple { names, .. } => names.iter().any(|n| n.node == name),
+        _ => false,
+    })
 }
 
 /// Resolve the function to configure against a LOADED module (its flattened
@@ -576,11 +647,19 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
 
     let mut rows = Vec::with_capacity(f.params.len());
     let mut structs = Vec::new();
+    let mut texts = Vec::new();
     // The progressively-resolved default values, in declaration order, so a DERIVED
     // default (`cav_w + 2 * side_wall`) can const-evaluate against its earlier
     // params exactly as the fueled evaluator binds them left-to-right.
     let mut resolved: BTreeMap<String, Quantity> = BTreeMap::new();
     for p in &f.params {
+        if is_text(&p.ty) {
+            texts.push(TextArg {
+                name: p.name.node.clone(),
+                required: p.default.is_none(),
+            });
+            continue;
+        }
         let Some(dim) = tunable_dim(&p.ty) else {
             // A struct argument / context: flattened through its constructor call.
             let sp = match struct_param(program, f, p) {
@@ -595,42 +674,18 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
                 }
             };
             rows.extend(struct_rows(program, &sp, p.doc.as_deref()));
+            texts.extend(struct_texts(program, &sp));
             structs.push(sp);
             continue;
         };
-        let default_expr = effective_default(program, p);
-        let (derived, default, formula) = match default_expr {
-            // No default expression at all: a REQUIRED parameter.
-            None => (false, None, None),
-            Some(expr) if is_constant(expr) => {
-                // A constant default (the free-driver common case: a literal, or a
-                // name-free constant expression for a dimension with no literal).
-                let lit = const_eval_default(expr, &resolved);
-                if let Some(q) = lit {
-                    resolved.insert(p.name.node.clone(), q);
-                }
-                (false, lit, None)
-            }
-            Some(expr) => {
-                // A computed (derived) default: const-eval it against the earlier
-                // resolved params; keep a pretty formula for the tooltip either way.
-                let val = const_eval_default(expr, &resolved);
-                if let Some(q) = val {
-                    resolved.insert(p.name.node.clone(), q);
-                }
-                (true, val, Some(format_expr(expr)))
-            }
-        };
-        rows.push(ArgRow {
-            name: p.name.node.clone(),
+        let value = effective_default(program, p);
+        rows.push(number_row(
+            p.name.node.clone(),
+            p,
             dim,
-            default,
-            derived,
-            formula,
-            description: p.doc.clone(),
-            group: None,
-            declared_at: Some(p.span),
-        });
+            value,
+            &mut resolved,
+        ));
     }
 
     let ret = match &f.ret {
@@ -646,17 +701,41 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
         ret,
         rows,
         structs,
+        texts,
     })
+}
+
+/// The `Text` parameters of a flattened struct parameter's constructor.
+fn struct_texts(program: &Program, sp: &StructParam) -> Vec<TextArg> {
+    let params = find_fn(program, &sp.ctor).map_or(&[][..], |ctor| &ctor.params);
+    params
+        .iter()
+        .filter(|q| is_text(&q.ty))
+        .map(|q| TextArg {
+            name: format!("{}.{}", sp.param, q.name.node),
+            required: q.default.is_none()
+                && !sp.default_args.iter().any(|(n, _)| *n == q.name.node),
+        })
+        .collect()
 }
 
 /// Whether a type annotation names a user struct.
 fn is_struct_type(program: &Program, ty: &TypeExpr) -> bool {
-    match ty {
-        TypeExpr::Named { name, .. } => program
-            .iter()
-            .any(|i| matches!(i, Item::Struct(s) if &s.name.node == name)),
-        _ => false,
-    }
+    find_struct(program, ty).is_some()
+}
+
+/// The user struct a type annotation names.
+pub(crate) fn find_struct<'p>(
+    program: &'p Program,
+    ty: &TypeExpr,
+) -> Option<&'p crate::ast::StructDecl> {
+    let TypeExpr::Named { name, .. } = ty else {
+        return None;
+    };
+    program.iter().find_map(|i| match i {
+        Item::Struct(s) if &s.name.node == name => Some(s),
+        _ => None,
+    })
 }
 
 /// The rows of a flattened struct parameter: one per constructor parameter
@@ -666,18 +745,6 @@ fn is_struct_type(program: &Program, ty: &TypeExpr) -> bool {
 fn struct_rows(program: &Program, sp: &StructParam, group: Option<&str>) -> Vec<ArgRow> {
     let Some(ctor) = find_fn(program, &sp.ctor) else {
         return Vec::new();
-    };
-    // The struct the constructor returns: its fields' descriptions describe the
-    // constructor parameters of the same name.
-    let fields: Vec<&crate::ast::StructField> = match &ctor.ret {
-        Some(TypeExpr::Named { name, .. }) => program
-            .iter()
-            .find_map(|i| match i {
-                Item::Struct(s) if &s.name.node == name => Some(s.fields.iter().collect()),
-                _ => None,
-            })
-            .unwrap_or_default(),
-        _ => Vec::new(),
     };
     let mut resolved: BTreeMap<String, Quantity> = BTreeMap::new();
     let mut rows = Vec::new();
@@ -691,38 +758,51 @@ fn struct_rows(program: &Program, sp: &StructParam, group: Option<&str>) -> Vec<
             .iter()
             .find(|(n, _)| n == &q.name.node)
             .map(|(_, e)| e);
-        let (derived, default, formula) = match given.or(q.default.as_ref()) {
-            None => (false, None, None),
-            Some(expr) if is_constant(expr) => {
-                let v = const_eval_default(expr, &resolved);
-                (false, v, None)
-            }
-            Some(expr) => {
-                let v = const_eval_default(expr, &resolved);
-                (true, v, Some(format_expr(expr)))
-            }
-        };
-        if let Some(v) = default {
-            resolved.insert(q.name.node.clone(), v);
-        }
-        let description = q.doc.clone().or_else(|| {
-            fields
-                .iter()
-                .find(|f| f.name.node == q.name.node)
-                .and_then(|f| f.doc.clone())
-        });
-        rows.push(ArgRow {
-            name,
-            dim,
-            default,
-            derived,
-            formula,
-            description,
-            group: group.map(str::to_string),
-            declared_at: Some(q.span),
-        });
+        let mut row = number_row(name, q, dim, given.or(q.default.as_ref()), &mut resolved);
+        row.description = row.description.or_else(|| field_doc(program, ctor, q));
+        row.group = group.map(str::to_string);
+        rows.push(row);
     }
     rows
+}
+
+/// The row `name` of the number parameter `p`, set by `value`: a constant, or a formula over
+/// the parameters before it, whose values are `resolved`. Its own value joins them.
+pub(crate) fn number_row(
+    name: String,
+    p: &crate::ast::FnParam,
+    dim: Dimension,
+    value: Option<&Expr>,
+    resolved: &mut BTreeMap<String, Quantity>,
+) -> ArgRow {
+    let default = value.and_then(|e| const_eval_default(e, resolved));
+    if let Some(q) = default {
+        resolved.insert(p.name.node.clone(), q);
+    }
+    let formula = value.filter(|e| !is_constant(e)).map(format_expr);
+    ArgRow {
+        name,
+        dim,
+        default,
+        derived: formula.is_some(),
+        formula,
+        description: p.doc.clone(),
+        group: None,
+        declared_at: Some(p.span),
+        set_at: value.map(Expr::span),
+    }
+}
+
+/// The description of the field a constructor's parameter fills: the one of the same name in
+/// the struct it returns.
+pub(crate) fn field_doc(
+    program: &Program,
+    ctor: &FnDecl,
+    p: &crate::ast::FnParam,
+) -> Option<String> {
+    let fields = &find_struct(program, ctor.ret.as_ref()?)?.fields;
+    let field = fields.iter().find(|f| f.name.node == p.name.node)?;
+    field.doc.clone()
 }
 
 /// Render the Go-style private-sibling wrapper `.datum` text for `model`, pinning
@@ -767,10 +847,14 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
                 .rows
                 .iter()
                 .any(|r| r.name.starts_with(&prefix) && pinned.contains_key(&r.name));
+            // The texts of the default call go last: they have no row.
+            let texts = sp.default_args.iter().filter_map(|(q, given)| {
+                let given = matches!(given, Expr::Str { .. }).then(|| format_expr(given))?;
+                Some(format!("{q}: {given}"))
+            });
             let fields: Vec<String> = model
                 .rows
                 .iter()
-                .filter(|_| any_pinned)
                 .filter_map(|r| {
                     let q = r.name.strip_prefix(&prefix)?;
                     if let Some(v) = pinned.get(&r.name) {
@@ -779,8 +863,9 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
                     let (_, given) = sp.default_args.iter().find(|(n, _)| n == q)?;
                     Some(format!("{q}: {}", format_expr(given)))
                 })
+                .chain(texts)
                 .collect();
-            if !fields.is_empty() {
+            if any_pinned {
                 args.push_str(&format!(
                     "        {}: {}({}),\n",
                     sp.param,
@@ -800,7 +885,7 @@ pub fn render_wrapper(model: &ArgModel, pinned: &BTreeMap<String, Quantity>) -> 
     s.push_str(&format!("// Source fn: {}\n", model.callee));
     // A part in an imported module: the ONE import naming `alias::part` resolves.
     if let Some(path) = &model.import {
-        s.push_str(&format!("import \"{path}\";\n"));
+        s.push_str(&format!("import {};\n", crate::string_lit::quote(path)));
     }
     match &model.ret {
         Some(ret) => {
@@ -1210,7 +1295,16 @@ pub fn parse_generated_wrapper(text: &str, model: &ArgModel) -> Option<BTreeMap<
                 return None;
             }
             for fa in fields {
-                let key = format!("{}.{}", sp.param, fa.name.as_ref()?.node);
+                let field = &fa.name.as_ref()?.node;
+                // A text is no pin: it is the default call's, or the call was changed by hand.
+                if matches!(fa.value, Expr::Str { .. }) {
+                    let (_, given) = sp.default_args.iter().find(|(n, _)| n == field)?;
+                    if format_expr(given) != format_expr(&fa.value) {
+                        return None;
+                    }
+                    continue;
+                }
+                let key = format!("{}.{field}", sp.param);
                 let row = model.rows.iter().find(|r| r.name == key)?;
                 pinned.insert(key, const_value(&fa.value, row.dim)?);
             }
@@ -2056,6 +2150,70 @@ mod struct_param_tests {
         let text = render_wrapper(&m, &pinned);
         assert!(text.contains("        c: cfg(tb: 4mm, n: 4),\n"), "{text}");
         assert_eq!(parse_generated_wrapper(&text, &m), Some(pinned));
+    }
+
+    #[test]
+    fn a_text_keeps_its_value_and_is_no_row() {
+        let src = "struct Cfg { tb: Length, name: Text, more: Text }\n\
+            fn cfg(tb: Length = 3mm, name: Text = \"A\", more: Text = label(name, tb)) -> Cfg {\n\
+                return Cfg { tb: tb, name: name, more: more };\n\
+            }\n\
+            context c: Cfg = cfg(name: \"2\\\" // \\\\\");\n\
+            fn part(w: Length = 10mm, t: Text = label(\"w\", w)) -> Solid { return box(w, w, c.tb); }\n\
+            fn main() { process fdm; emit part(); }\n";
+        let m = discover_args(&lowered(src), "part").expect("model");
+        let rows: Vec<&str> = m.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(rows, ["c.tb", "w"]);
+        let texts: Vec<(&str, bool)> = m
+            .texts
+            .iter()
+            .map(|t| (t.name.as_str(), t.required))
+            .collect();
+        assert_eq!(texts, [("c.name", false), ("c.more", false), ("t", false)]);
+        assert_eq!(m.missing_text(), None);
+        assert!(m.not_settable("t").contains("`t` of `part` is a Text"));
+        assert!(m.not_settable("c.name").contains("is a Text"));
+        assert!(m.not_settable("x").contains("not a tunable argument"));
+
+        // The one constructor call of the wrapper keeps the text of the default call.
+        let pinned = BTreeMap::from([("c.tb".to_string(), Quantity::mm(4.0))]);
+        let text = render_wrapper(&m, &pinned);
+        assert!(
+            text.contains(r#"        c: cfg(tb: 4mm, name: "2\" // \\"),"#),
+            "{text}"
+        );
+        assert_eq!(parse_generated_wrapper(&text, &m), Some(pinned));
+        // Another text there is not ours to drop silently.
+        let edited = text.replace("name: \"2", "name: \"3");
+        assert_eq!(parse_generated_wrapper(&edited, &m), None);
+        // Without a pin of the struct there is no call to keep it in.
+        assert!(!render_wrapper(&m, &BTreeMap::new()).contains("cfg("));
+
+        for (from, to, missing) in [
+            ("t: Text = label(\"w\", w)", "t: Text", "`t` of `part`"),
+            ("name: Text = \"A\"", "name: Text", ""),
+            (
+                "more: Text = label(name, tb)",
+                "more: Text",
+                "`c.more` of `part`",
+            ),
+        ] {
+            let required = src.replace(from, to);
+            assert_ne!(required, src);
+            let m = discover_args(&lowered(&required), "part").expect("model");
+            let message = m.missing_text().unwrap_or_default();
+            assert_eq!(message.is_empty(), missing.is_empty(), "{to}: {message}");
+            assert!(message.contains(missing), "{to}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_wrapper_writes_its_import_path_escaped() {
+        let mut m = discover_args(&lowered(SRC), "part").expect("model");
+        m.import = Some("a \"b\"".to_string());
+        let text = render_wrapper(&m, &BTreeMap::new());
+        assert!(text.contains(r#"import "a \"b\"";"#), "{text}");
+        assert_eq!(parse_generated_wrapper(&text, &m), Some(BTreeMap::new()));
     }
 
     #[test]

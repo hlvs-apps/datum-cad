@@ -12,6 +12,11 @@ fn fixture(filename: &str) -> PathBuf {
 }
 
 fn assemble(source: &Path, expected: i32) -> String {
+    assemble_and_warn(source, expected).0
+}
+
+/// The report, and what `datum` warned of.
+fn assemble_and_warn(source: &Path, expected: i32) -> (String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_datum"))
         .env("DATUM_GATE_CACHE", "off")
         .arg("assembly")
@@ -19,12 +24,9 @@ fn assemble(source: &Path, expected: i32) -> String {
         .output()
         .unwrap();
     let out = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.code() == Some(expected),
-        "{out}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    out.into_owned()
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.code() == Some(expected), "{out}\n{err}");
+    (out.into_owned(), err.into_owned())
 }
 
 #[test]
@@ -200,19 +202,183 @@ fn a_hook_keeper_does_not_slide_in_without_its_spring() {
 }
 
 // Value: protects=the bench steps of a group meet the bolts already put in there: a cover that
-// would slide into a bolt's head is no order; fails_when=only the group's parts are checked
-// ("Bolt `b` to `a`", then "Bond `c` to `a`" through the head, exit 0); why_new=it did;
-// seam=none; no_claim=putting the bolt in last.
+// would slide into a bolt's head goes on before the bolt, which comes down through the cover's
+// hole; where that hole is too narrow for the head and its tool there is no order;
+// fails_when=only the group's parts are checked (the bolt first, then "Bond `c` to `a`" through
+// its head, exit 0); why_new=it did; seam=none; no_claim=a bolt that needs a path with turns.
 #[test]
 fn a_cover_does_not_slide_into_a_bolt_on_the_bench() {
-    let out = assemble(&fixture("bench_bolt.datum"), 1);
+    let dir = tempfile::tempdir().unwrap();
+    // With a spring the group is put together by the spring mounting search.
+    for name in ["bench_bolt.datum", "bench_bolt_spring.datum"] {
+        let out = assemble(&fixture(name), 0);
+        let at = |what: &str| {
+            out.find(what)
+                .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+        };
+        assert!(
+            at("Bond `c` to `a`") < at("Put in 1 x ISO 4762 M3x6"),
+            "{out}"
+        );
+        assert!(
+            at("Put in 1 x ISO 4762 M3x6") < at("Guide the pre-assembled group"),
+            "{out}"
+        );
+        let source = std::fs::read_to_string(fixture(name)).unwrap();
+        let narrow = source.replace(
+            "move(cylinder(9.4mm, 20mm, z), 0mm, 0mm, 0mm)",
+            "move(cylinder(4.0mm, 20mm, z), 0mm, 0mm, 0mm)",
+        );
+        assert_ne!(source, narrow, "{name}");
+        let path = dir.path().join(name);
+        std::fs::write(&path, narrow).unwrap();
+        let out = assemble(&path, 1);
+        assert!(!out.contains("ORDERED: a collision-free"), "{out}");
+    }
+}
+
+// Value: protects=a bolt between two parts of a group that only the bench gives access to: it goes
+// in there, before the group goes into a frame whose roof covers its head, with a warning that
+// names the frame; fails_when=the bolt is judged in the finished machine (OBSTRUCTED, NO-ORDER,
+// exit 1), or nobody is told that the frame has to come off to loosen it; why_new=it was;
+// seam=none; no_claim=how the bolt is loosened.
+#[test]
+fn a_bolt_under_the_frames_roof_goes_in_on_the_bench() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(fixture("bench_bolt.datum")).unwrap();
+    let closed = source.replace(
+        "cut(frame0, move(cylinder(9.6mm, 20mm, z), 0mm, 0mm, 5mm))",
+        "frame0",
+    );
+    assert_ne!(source, closed);
+    let path = dir.path().join("closed.datum");
+    std::fs::write(&path, closed).unwrap();
+    let (out, err) = assemble_and_warn(&path, 0);
+    let at = |what: &str| {
+        out.find(what)
+            .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+    };
+    at("ORDERED: a collision-free");
+    at("`frame` (part #0) covers it in its final place: REACHABLE");
     assert!(
-        out.contains("NO-ORDER: ") && out.contains("cannot be put together on its own"),
+        at("Put in 1 x ISO 4762 M3x6") < at("Guide the pre-assembled group"),
         "{out}"
     );
-    // With a spring the group is put together by the spring mounting search.
-    let out = assemble(&fixture("bench_bolt_spring.datum"), 3);
-    assert!(!out.contains("ORDERED: a collision-free"), "{out}");
+    assert_eq!(err.matches("[W0369]").count(), 1, "{err}");
+    assert!(
+        err.contains("the bolt `M3x6` is covered by `frame` (part #0)"),
+        "{err}"
+    );
+}
+
+// Value: protects=bolts that hold a part to a `reference(…)`, which is not mounted: they go in where
+// the part stands in the end, past what is in by then and into the reference, so a roof over their
+// heads is no order (exit 1), and with holes in that roof they come after the part that is guided in;
+// fails_when=they are put in on the bench, where the reference is not (ORDERED, exit 0, for bolts that
+// nobody can drive), or the order says no word of them; why_new=it was so; seam=none; no_claim=a bolt
+// between two parts that are mounted (it may go in on the bench, the test above).
+#[test]
+fn a_bolt_into_a_reference_goes_in_where_its_part_stays() {
+    let source = std::fs::read_to_string(fixture("bolted_key.datum")).unwrap();
+    let with = |changes: &[(&str, &str)], code: i32| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.datum");
+        let changed = changes.iter().fold(source.clone(), |s, (from, to)| {
+            assert_eq!(s.matches(from).count(), 1, "{from}");
+            s.replace(from, to)
+        });
+        std::fs::write(&path, changed).unwrap();
+        assemble(&path, code)
+    };
+    let roof = "move(box(60mm, 60mm, 5mm), -60mm, 10mm, 12.5mm)";
+    let above = "cylinder(10mm, 9mm, datum_z())";
+    let open = format!(
+        "cut({roof}, fuse(move({above}, -36mm, 40mm, 10mm), move({above}, -24mm, 40mm, 10mm)))"
+    );
+    let closed = with(&[], 1);
+    assert_eq!(
+        closed.matches("OBSTRUCTED: fastener").count(),
+        2,
+        "{closed}"
+    );
+    assert!(!closed.contains("ORDERED: a collision-free"), "{closed}");
+    let after_the_key = |out: &str| {
+        let at = |what: &str| {
+            out.find(what)
+                .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+        };
+        at("ORDERED: a collision-free");
+        assert!(
+            at("Guide `key` through") < at("Put in 2 x ISO 4762 M3x8"),
+            "{out}"
+        );
+    };
+    after_the_key(&with(&[(roof, &open)], 0));
+    // The same without the spring, which has a search of its own.
+    let spring = "    spring(a, b, coil, spring_rod(rod, 0.7mm));\n";
+    let closed = with(&[(spring, "")], 1);
+    assert_eq!(
+        closed.matches("OBSTRUCTED: fastener").count(),
+        2,
+        "{closed}"
+    );
+    assert!(closed.contains("NO-ORDER"), "{closed}");
+    after_the_key(&with(&[(spring, ""), (roof, &open)], 0));
+    // The reference itself has to have the hole, whatever else is in.
+    let tapped = "reference(cut(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm), taps))";
+    let solid = "reference(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm))";
+    for spring in [(spring, ""), (spring, spring)] {
+        let out = with(&[(roof, &open), (tapped, solid), spring], 1);
+        assert!(
+            out.contains("NO-ORDER")
+                && out.contains("`field` (part #3) has no hole for its shank there"),
+            "{out}"
+        );
+    }
+}
+
+// Value: protects=what stops the search with springs is said once, with the spring it is at;
+// fails_when=the message of the deepest stall is wrapped into the same words again ("spring #0 at …:
+// mounting search: spring #0 at …: mounting search: …"); why_new=it was; seam=none; no_claim=which
+// stall it is.
+#[test]
+fn a_stall_of_the_search_with_springs_names_its_spring_once() {
+    let said = assemble(&fixture("bolted_key.datum"), 1);
+    let what = "spring #0 at 32.000000 mm: mounting search: ";
+    let named = said.lines().filter(|l| l.contains(what));
+    let named: Vec<&str> = named.collect();
+    assert!(!named.is_empty(), "{said}");
+    for line in named {
+        assert_eq!(line.matches("spring #0 at").count(), 1, "{line}");
+    }
+}
+
+// Value: protects=the nut of a bought part (a lamp, `reference(…)`) on a single part that comes in
+// turned: it goes on before that is guided in, in both searches; fails_when=a part on its own is taken
+// for one without hardware (ORDERED, and no word of the nut); why_new=the bolts above wait for their
+// part; seam=none; no_claim=the way in of the lamp.
+#[test]
+fn a_part_comes_in_turned_with_the_nut_of_a_bought_part() {
+    let source = std::fs::read_to_string(fixture("nut_key.datum")).unwrap();
+    let spring = "    spring(a, b, coil, spring_rod(rod, 0.7mm));\n";
+    assert_eq!(source.matches(spring).count(), 1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("key.datum");
+    for source in [source.replace(spring, ""), source] {
+        std::fs::write(&path, source).unwrap();
+        let out = assemble(&path, 0);
+        let at = |what: &str| {
+            out.find(what)
+                .unwrap_or_else(|| panic!("no `{what}`: {out}"))
+        };
+        at("ORDERED: a collision-free");
+        let steps = [
+            "Take `key` on its own",
+            "Turn the nut `lamp nut` onto `lamp`",
+            "Guide `key`",
+        ];
+        assert!(steps.map(at).is_sorted(), "{out}");
+    }
 }
 
 // Value: protects=two parts stuck at once: the order they are listed in does not decide whether

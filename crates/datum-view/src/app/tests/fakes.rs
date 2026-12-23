@@ -9,7 +9,9 @@ use crate::app::link::{Dial, Wire, WireEvent};
 use crate::app::view::View3d;
 use crate::scroll::Scrolling;
 use crate::viewport::palette;
-use crate::viewport::{Click, Hit, Look, Marked, Pull, PullStep, Snap, ViewportOutput};
+use crate::viewport::{
+    Click, EarlyBodies, Hit, Look, Marked, Pull, PullStep, Snap, ViewportOutput,
+};
 
 // ---- the server ------------------------------------------------------------------------
 
@@ -23,10 +25,14 @@ pub struct FakeServer {
     pub messages: Vec<MessageRecord>,
     pub agent: AgentLink,
     pub params: Option<Params>,
+    /// So many changes of them came over this connection.
+    pub changes: u64,
     /// Messages arrive but are never confirmed.
     pub mute: bool,
     /// Nobody answers the door.
     pub down: bool,
+    /// So many of the next chunks lose their end on the way.
+    pub cut: usize,
     pub heard: Vec<ClientMsg>,
     pub dials: u32,
     wire: Option<VecDeque<WireEvent>>,
@@ -45,7 +51,15 @@ pub fn done(generation: u64) -> BuildStatus {
         },
         shown: Some(generation),
         finished: Some(generation),
+        tried: vec![],
     }
+}
+
+/// The word that it comes, its table and its bodies.
+pub fn scene_frames(scene: &Scene) -> Vec<Vec<u8>> {
+    let file = encode_scene(scene).unwrap();
+    let frames = frames(&file).unwrap();
+    frames.into_iter().map(<[u8]>::to_vec).collect()
 }
 
 impl FakeServer {
@@ -58,14 +72,17 @@ impl FakeServer {
                 state: BuildState::Idle,
                 shown: None,
                 finished: None,
+                tried: vec![],
             },
             scene: None,
             layout: None,
             messages: vec![],
             agent: AgentLink::Polling,
             params: None,
+            changes: 0,
             mute: false,
             down: false,
+            cut: 0,
             heard: vec![],
             dials: 0,
             wire: None,
@@ -93,6 +110,7 @@ impl FakeServer {
                 state,
                 shown,
                 finished,
+                tried: vec![],
             },
             scene,
             ..Self::idle()
@@ -115,10 +133,76 @@ impl FakeServer {
 
     /// A finished build, as a server announces it.
     pub fn rebuilt(&mut self, scene: Scene) {
-        self.build = done(scene.generation);
-        self.say(ServerMsg::Build(self.build.clone()));
-        self.push(WireEvent::Binary(encode_scene(&scene).unwrap()));
+        self.status(done(scene.generation));
+        self.send_scene(&scene);
         self.scene = Some(scene);
+    }
+
+    /// The same with a value that somebody tries.
+    pub fn rebuilt_with(&mut self, scene: Scene, tried: ParamChange) {
+        self.status(BuildStatus {
+            tried: vec![tried],
+            ..done(scene.generation)
+        });
+        self.send_scene(&scene);
+        self.scene = Some(scene);
+    }
+
+    /// A build for changed parameters has started.
+    pub fn tuning(&mut self) {
+        let old = self.build.clone();
+        self.status(BuildStatus {
+            generation: old.generation + 1,
+            state: BuildState::Running {
+                trigger: Trigger::Params,
+            },
+            ..old
+        });
+    }
+
+    /// It has come to its end, so well.
+    pub fn tuned(&mut self) {
+        self.rebuilt(super::demo::scene(self.build.generation));
+    }
+
+    /// It has failed.
+    pub fn failed(&mut self) {
+        self.status(BuildStatus {
+            state: super::states::rejected(),
+            finished: Some(self.build.generation),
+            ..self.build.clone()
+        });
+    }
+
+    /// All of it, as to a page that holds nothing.
+    fn send_scene(&mut self, scene: &Scene) {
+        for frame in scene_frames(scene) {
+            self.frame(frame);
+        }
+    }
+
+    pub fn frame(&mut self, mut frame: Vec<u8>) {
+        if self.cut > 0 && matches!(Frame::read(&frame), Ok(Frame::Chunk(..))) {
+            self.cut -= 1;
+            frame.truncate(frame.len() / 2);
+        }
+        self.push(WireEvent::Binary(frame));
+    }
+
+    /// A finished body of the build that runs.
+    pub fn early(&mut self, part: &str, shape: &Shape) {
+        let Packed { id, bytes } = shape.pack().unwrap();
+        let word = SceneWord::Early {
+            generation: self.build.generation,
+            body: Early {
+                part: part.into(),
+                chunk: id,
+                placement: Placement::HERE,
+            },
+        };
+        for frame in [Frame::Chunk(id, &bytes), Frame::Word(word)] {
+            self.frame(frame.bytes().unwrap());
+        }
     }
 
     /// The agent opens another design in the running session.
@@ -140,7 +224,15 @@ impl FakeServer {
         self.build = build;
     }
 
+    /// The rows as they are after all it has heard.
     pub fn set_params(&mut self, p: Params) {
+        let heard = self.changes;
+        self.set_params_after(p, heard);
+    }
+
+    /// The rows after so many changes.
+    pub fn set_params_after(&mut self, p: Params, heard: u64) {
+        let p = Params { heard, ..p };
         self.say(ServerMsg::Params {
             params: Some(p.clone()),
         });
@@ -167,8 +259,7 @@ impl FakeServer {
         });
         self.say(ServerMsg::Build(self.build.clone()));
         if let Some(s) = &self.scene {
-            let frame = encode_scene(s).unwrap();
-            self.push(WireEvent::Binary(frame));
+            self.send_scene(&s.clone());
         }
         if let Some(l) = self.layout.clone() {
             self.say(ServerMsg::Layout(l));
@@ -185,7 +276,16 @@ impl FakeServer {
     fn hear(&mut self, m: ClientMsg) {
         self.heard.push(m.clone());
         match m {
-            ClientMsg::Hello { .. } => self.everything(),
+            ClientMsg::Hello { .. } => {
+                self.changes = 0;
+                self.everything();
+            }
+            ClientMsg::Unusable { again: true, .. } => {
+                if let Some(s) = self.scene.clone() {
+                    self.send_scene(&s);
+                }
+            }
+            ClientMsg::SetParams { .. } | ClientMsg::ResetParams => self.changes += 1,
             ClientMsg::Send(message) if !self.mute => {
                 let known = |r: &MessageRecord| r.message.client_id == message.client_id;
                 if self.messages.iter().any(known) {
@@ -217,6 +317,15 @@ impl FakeServer {
         })
     }
 
+    /// Of what it sent these were of no use, and whether the page asked for it once more.
+    pub fn unusable(&self) -> Vec<(usize, bool)> {
+        let of = |m: &ClientMsg| match m {
+            ClientMsg::Unusable { chunks, again } => Some((chunks.len(), *again)),
+            _ => None,
+        };
+        self.heard.iter().filter_map(of).collect()
+    }
+
     pub fn sent(&self) -> Vec<&ViewerMessage> {
         let mut out = Vec::new();
         for m in &self.heard {
@@ -228,13 +337,19 @@ impl FakeServer {
     }
 
     pub fn pins(&self) -> Vec<BTreeMap<String, String>> {
-        let mut out = Vec::new();
-        for m in &self.heard {
-            if let ClientMsg::SetParams { pins } = m {
-                out.push(pins.clone());
-            }
-        }
-        out
+        self.changes_of_pins().map(|(pins, _)| pins).collect()
+    }
+
+    /// Which of them came while the user was dragging.
+    pub fn live(&self) -> Vec<bool> {
+        self.changes_of_pins().map(|(_, live)| live).collect()
+    }
+
+    fn changes_of_pins(&self) -> impl Iterator<Item = (BTreeMap<String, String>, bool)> + '_ {
+        self.heard.iter().filter_map(|m| match m {
+            ClientMsg::SetParams { pins, live, .. } => Some((pins.clone(), *live)),
+            _ => None,
+        })
     }
 }
 
@@ -291,7 +406,8 @@ impl Drop for FakeWire {
 
 #[derive(Default)]
 pub struct Seen {
-    scene: Option<Arc<Scene>>,
+    pub scene: Option<Arc<Scene>>,
+    pub early: Option<EarlyBodies>,
     /// What the pointer does in the next frame.
     next: Option<ViewportOutput>,
     /// What they do with the arrow of the cut, until they let go.
@@ -300,8 +416,12 @@ pub struct Seen {
     pub camera: Option<Camera>,
     pub views: Vec<(NamedView, Vec<u32>)>,
     pub fits: Vec<Vec<u32>>,
+    /// How the bodies were told to stand, one after the other.
+    pub stands: Vec<Arrangement>,
     /// The build from which on the model is too large for the picture.
     pub outgrown: Option<u64>,
+    /// Parts that are moved apart do not all fit into the picture.
+    pub cramped: bool,
     /// Real pointer clicks that reached the view.
     pub clicks: u32,
     /// Where the picture was that the last one met.
@@ -354,6 +474,14 @@ impl View {
 }
 
 impl View {
+    /// The pointer is on this one of the early bodies, or clicks it.
+    pub fn on_early(&self, node: u32, clicked: bool) {
+        self.get().next = Some(ViewportOutput {
+            early: Some((node, clicked)),
+            ..Default::default()
+        });
+    }
+
     /// The user does this with the arrow of the cut.
     pub fn pull(&self, pull: Pull) {
         self.get().pull = Some(pull);
@@ -378,6 +506,15 @@ impl View3d for FakeView {
             });
         }
         v.scene = Some(scene);
+        v.early = None;
+    }
+
+    fn set_early(&mut self, bodies: Option<EarlyBodies>) {
+        self.0.get().early = bodies;
+    }
+
+    fn set_arrangement(&mut self, arrangement: &Arrangement) {
+        self.0.get().stands.push(arrangement.clone());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput {
@@ -389,7 +526,8 @@ impl View3d for FakeView {
         v.lowest = Some(rect.height().min(v.lowest.unwrap_or(f32::INFINITY)));
         v.escapes += usize::from(ui.input(|i| i.key_pressed(egui::Key::Escape)));
         if let (Some(s), Some(c)) = (&v.scene, &v.camera) {
-            picture(ui, rect, s, c, look);
+            let stands = v.stands.last().cloned().unwrap_or_default();
+            picture(ui, rect, s, c, look, &stands);
         }
         let pull = v.pull;
         v.pull = pull.filter(|p| p.step == PullStep::Held);
@@ -401,6 +539,10 @@ impl View3d for FakeView {
 
     fn camera(&self) -> Option<Camera> {
         self.0.get().camera
+    }
+
+    fn heads_for(&self) -> Option<Camera> {
+        self.camera()
     }
 
     fn set_camera(&mut self, camera: Camera) {
@@ -418,7 +560,12 @@ impl View3d for FakeView {
     fn shows_all(&self, _look: &Look) -> bool {
         let v = self.0.get();
         let now = v.scene.as_ref().map_or(0, |s| s.generation);
-        v.outgrown.is_none_or(|from| now < from)
+        let apart = v.cramped && v.stands.last().is_some_and(Arrangement::displaces);
+        v.outgrown.is_none_or(|from| now < from) && !apart
+    }
+
+    fn shows_clear(&self, look: &Look) -> bool {
+        self.shows_all(look)
     }
 
     fn set_scrolling(&mut self, scrolling: Scrolling) {
@@ -427,7 +574,15 @@ impl View3d for FakeView {
 }
 
 /// Flat shaded triangles, far ones first.
-fn picture(ui: &egui::Ui, rect: egui::Rect, s: &Scene, c: &Camera, look: &Look) {
+fn picture(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    s: &Scene,
+    c: &Camera,
+    look: &Look,
+    stands: &Arrangement,
+) {
+    let poses = stands.by_node(s);
     use crate::app::geo::{cross, dot, sub, unit};
     let back = unit(sub(c.eye, c.target)).unwrap();
     let right = unit(cross(c.up, back)).unwrap();
@@ -439,7 +594,10 @@ fn picture(ui: &egui::Ui, rect: egui::Rect, s: &Scene, c: &Camera, look: &Look) 
     };
     let colors = palette::node_colors(s, look.color_by);
     let wide = |p: [f32; 3]| p.map(f64::from);
-    let gone = |n: u32| s.path(n).iter().any(|i| look.hidden.contains(i));
+    let gone = |n: u32| {
+        let hides = |i: &u32| look.hidden.contains(i) || stands.hidden.contains(i);
+        s.path(n).iter().any(hides)
+    };
     let marked = |list: &[Marked], f: u32| {
         list.iter().any(|m| match m {
             Marked::Node(n) => s.is_below(s.faces[f as usize].node, *n),
@@ -450,8 +608,9 @@ fn picture(ui: &egui::Ui, rect: egui::Rect, s: &Scene, c: &Camera, look: &Look) 
     let mut tris: Vec<(f64, [egui::Pos2; 3], egui::Color32)> = Vec::new();
     for (t, f) in s.mesh.triangles.iter().zip(&s.mesh.triangle_face) {
         let node = s.faces[*f as usize].node;
-        let p = t.map(|v| wide(s.mesh.positions[v as usize]));
-        let n = wide(s.mesh.normals[t[0] as usize]);
+        let pose = poses[node as usize].unwrap_or(Pose::STILL);
+        let p = t.map(|v| pose.point(wide(s.mesh.positions[v as usize])));
+        let n = pose.direction(wide(s.mesh.normals[t[0] as usize]));
         let mid: [f64; 3] = std::array::from_fn(|i| (p[0][i] + p[1][i] + p[2][i]) / 3.0);
         if gone(node) || dot(n, back) < 0.0 {
             continue;
@@ -464,6 +623,8 @@ fn picture(ui: &egui::Ui, rect: egui::Rect, s: &Scene, c: &Camera, look: &Look) 
             [130, 132, 136]
         } else if marked(&look.selected, *f) {
             [90, 162, 255]
+        } else if s.path(node).iter().any(|i| stands.marked.contains(i)) {
+            [232, 176, 75]
         } else {
             colors[node as usize]
         };

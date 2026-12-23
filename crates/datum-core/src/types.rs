@@ -27,6 +27,9 @@ pub enum Type {
     Part,
     /// A datum axis (`datum_z()`).
     Axis,
+    /// A text (`"M6"`, `label("M", 6)`). It is bound, passed on and put on a part; it is never
+    /// compared, taken apart or calculated with.
+    Text,
     /// An opaque, inherently-closed 2D section in its own local `Z = 0` plane,
     /// produced ONLY by a profile-builder builtin (`rect_profile`,
     /// `circle_profile`, `regular_profile`, `rounded_rect_profile`). Follows the
@@ -194,6 +197,7 @@ impl Type {
             "Solid" => Some(Type::Solid),
             "Part" => Some(Type::Part),
             "Axis" => Some(Type::Axis),
+            "Text" => Some(Type::Text),
             // A 2D section, annotatable like `Solid` (a helper may return one).
             "Profile" => Some(Type::Profile),
             // A sweep path, annotatable like `Solid`/`Profile`.
@@ -283,6 +287,7 @@ impl Type {
             Type::Solid => "Solid".to_string(),
             Type::Part => "Part".to_string(),
             Type::Axis => "Axis".to_string(),
+            Type::Text => "Text".to_string(),
             Type::Profile => "Profile".to_string(),
             Type::Path => "Path".to_string(),
             Type::Surface => "Surface".to_string(),

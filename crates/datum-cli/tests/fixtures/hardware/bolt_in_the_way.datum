@@ -1,0 +1,35 @@
+// The plate drops into its bay between the base's lips, then the slide goes in over it along Y,
+// under the lips. The bolt's head would stand in the slide's way there: the bolt goes in last,
+// down through the slide's hole.
+struct Seat { d: Length }
+struct Hole { d: Length }
+
+fn main() {
+    process fdm;
+    emit clamp(access: 9.4mm);
+}
+
+pub fn clamp(access: Length = 9.4mm) -> Part {
+    let z: Axis = datum_z();
+    let body = fuse(
+        move(box(30mm, 30mm, 6mm), -15mm, -15mm, -3mm),
+        move(box(3mm, 30mm, 12mm), -15mm, -15mm, 2mm),
+        move(box(3mm, 30mm, 12mm), 12mm, -15mm, 2mm),
+        move(box(6mm, 30mm, 2mm), -15mm, -15mm, 12mm),
+        move(box(6mm, 30mm, 2mm), 9mm, -15mm, 12mm),
+        move(box(30mm, 3mm, 4mm), -15mm, -15mm, 2mm),
+        move(box(30mm, 3mm, 4mm), -15mm, 12mm, 2mm));
+    let base = cut(body, move(cylinder(2.5mm, 20mm, z), 0mm, 0mm, -5mm));
+    let plate = cut(move(box(16mm, 20mm, 3mm), -8mm, -10mm, 3mm), move(cylinder(3.4mm, 20mm, z), 0mm, 0mm, -5mm));
+    let bar = move(box(22mm, 30mm, 4mm), -11mm, -15mm, 7mm);
+    let slide = cut(bar, move(cylinder(access, 6mm, z), 0mm, 0mm, 6mm));
+    let marker = cylinder(1mm, 1mm, z);
+    bolt(provide(base.h1, Hole { d: 3mm }, move(marker, 0mm, 0mm, 3mm)),
+         provide(plate.h1, Hole { d: 3mm }, move(marker, 0mm, 0mm, 3mm)), cap_screw(M3, 8));
+    glue(provide(base.spot, Seat { d: 1mm }, move(marker, 6mm, 6mm, 3mm)),
+         provide(plate.spot, Seat { d: 1mm }, move(marker, 6mm, 6mm, 3mm)));
+    let along = rotate(marker, 1, 0, 0, 90deg);
+    glue(provide(base.side, Seat { d: 1mm }, move(along, 11mm, 0mm, 9mm)),
+         provide(slide.side, Seat { d: 1mm }, move(along, 11mm, 0mm, 9mm)));
+    return assembly(base, plate, slide);
+}

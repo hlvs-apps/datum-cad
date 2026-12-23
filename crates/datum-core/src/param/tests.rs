@@ -546,6 +546,75 @@ fn usage_errors_are_the_configure_codes() {
 }
 
 #[test]
+fn a_text_argument_keeps_its_value() {
+    let src = r#"
+        struct Cfg { d: Length, name: Text }
+        fn cfg(d: Length = 3mm, name: Text) -> Cfg { return Cfg { d: d, name: name }; }
+        fn lines(s: Text) -> Count { if 1 > 2 { return 0; } return 2; }
+        fn post(w: Length = 10mm, name: Text = "A", size: Text = label(w), c: Cfg = cfg(name: "B"))
+            -> (Length, Text) {
+            return (w * lines(name), label(name, size, c.name, c.d));
+        }
+    "#;
+    let r = run(src, "post", &[("w", Quantity::mm(12.5))]);
+    // The numbers of the returned text follow: `w` through a default, `d` through a struct.
+    assert_eq!(tracked(&r), ["w * 2", "w", "c.d"]);
+    let names: Vec<&str> = r
+        .record()
+        .unwrap()
+        .params
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["w", "c.d"]);
+
+    let refused = |target: &str, src: &str, p: &[(&str, Quantity)], only: Option<&str>| {
+        let only = only.map(|n| BTreeSet::from([n.to_string()]));
+        let input = CompileInput::Source(src);
+        let r = compile_parametric_only(input, Some(target), &pins(p), only.as_ref());
+        let d = r.diagnostics.into_iter().next().expect("an error");
+        format!("{} {}", d.code.unwrap_or_default(), d.message)
+    };
+    for message in [
+        refused("post", src, &[("name", Quantity::count(1.0))], None),
+        refused("post", src, &[], Some("name")),
+    ] {
+        assert!(
+            message.starts_with("E0477 `name` of `post` is a Text"),
+            "{message}"
+        );
+    }
+    let required = src.replace("name: Text = \"A\"", "name: Text");
+    let message = refused("post", &required, &[], None);
+    assert!(
+        message.starts_with("E0478 required parameter `name` of `post`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_text_of_the_exported_call_is_held() {
+    // `name` has no default: the call passes it, as it passes `w`.
+    let src = r#"
+        fn post(name: Text, w: Length = 10mm, note: Text = label("w", w)) -> Solid {
+            return box(w, 1mm, 1mm);
+        }
+        fn main() { process fdm; let n = 7; emit post(label("P", n), w: 20mm); }
+    "#;
+    let r = compile_parametric(CompileInput::Source(src), None, &BTreeMap::new());
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    assert!(r.entry.is_some());
+    assert_eq!(r.pinned, pins(&[("w", Quantity::mm(20.0))]));
+    let (design, root) = reference_build(&r).expect("the reference builds");
+    let mut ours = r.design.clone().unwrap();
+    ours.param = None;
+    assert!(
+        (ours, r.root) == (design, root),
+        "the shadow changed the design"
+    );
+}
+
+#[test]
 fn the_record_is_deterministic() {
     let a = run(GUARDS, "probe", &[]);
     let b = run(GUARDS, "probe", &[]);

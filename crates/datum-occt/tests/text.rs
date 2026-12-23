@@ -10,7 +10,7 @@ use datum_core::diag::Diagnostic;
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower, lower_shape_to, GeometryBackend, Handle};
 use datum_core::ir::{Design, Profile, Quantity, ShapeId};
-use datum_core::text::{Area, Edge, TextProfile};
+use datum_core::text::{Area, Edge, LetterSource, Technical, TextProfile};
 use datum_core::{geom_stub, Span};
 use datum_occt::{OcctBackend, SurfaceType};
 use std::f64::consts::PI;
@@ -217,6 +217,40 @@ fn an_eight_and_an_umlaut_are_exact() {
     let a = 4.0 * 5.0 - 2.0 * 0.5 * 1.6 * 5.0 - 0.5 * (2.4 + 1.6) * 1.2 - 0.5 * 1.2 * 2.2;
     same_volume(&mut b, h, 0.6 * (a + 2.0 * PI * 0.16), 0.0, "Ä");
     assert_eq!(b.connected_pieces(h).expect("pieces"), 3);
+}
+
+/// `content` in the technical lettering.
+fn technical(content: &str, height: f64, stroke: f64) -> TextProfile {
+    let source = Technical { height, stroke };
+    let run = source.run(content).expect("letters for all");
+    let letters: Vec<_> = run
+        .letters
+        .iter()
+        .map(|l| (l.ch, source.shape(l.key).areas, l.at))
+        .filter(|l| !l.1.is_empty())
+        .collect();
+    text(&letters)
+}
+
+// Value: protects=every letter of the technical lettering is a valid solid of the exact volume, thin,
+// usual and as wide as it may be, and a word can be engraved, raised and cut through; fails_when=the
+// kernel cannot use an outline, e.g. for an edge too short or a bend in a smooth wall; why_new=no
+// other test has these outlines; no_claim=their looks
+#[test]
+fn the_technical_lettering_is_exact() {
+    let all = (' '..='~')
+        .chain("ÄÖÜäöüß×±°Øµ".chars())
+        .collect::<String>();
+    let mut b = fresh();
+    for stroke in [5.0 / 20.0, 5.0 / 7.0, Technical::max_stroke(&all, 5.0)] {
+        let t = technical(&all, 5.0, stroke);
+        let h = built(&mut b, &t, 0.6, |_, text| text).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(b.brep_check_valid(h).expect("checked"), "{stroke}");
+        // The letters stand apart.
+        let area: f64 = placed_areas(&t).iter().map(Area::area).sum();
+        same_volume(&mut b, h, 0.6 * area, 0.0, "all letters");
+    }
+    used(&mut b, &technical("Ø8 ß", 5.0, 5.0 / 7.0), 0.0);
 }
 
 // Value: protects=pieces that overlap, in one letter or between two, become one solid with one top

@@ -52,6 +52,9 @@ args of `hex_post`: Ok(
                 declared_at: Some(
                     1467..1496,
                 ),
+                set_at: Some(
+                    1490..1496,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -68,6 +71,9 @@ args of `hex_post`: Ok(
                 group: None,
                 declared_at: Some(
                     1502..1525,
+                ),
+                set_at: Some(
+                    1519..1525,
                 ),
             },
         ],

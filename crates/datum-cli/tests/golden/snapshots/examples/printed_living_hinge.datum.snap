@@ -64,6 +64,9 @@ args of `clip`: Ok(
                 declared_at: Some(
                     182..202,
                 ),
+                set_at: Some(
+                    197..202,
+                ),
             },
         ],
         structs: [],

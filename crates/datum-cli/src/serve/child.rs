@@ -66,6 +66,10 @@ impl Child {
         Some((self.0.stdin.take()?, self.0.stdout.take()?))
     }
 
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.0.stdout.take()
+    }
+
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         self.0.wait().await
     }

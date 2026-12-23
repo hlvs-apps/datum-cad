@@ -1,0 +1,40 @@
+// A text is bound, annotated, passed, returned, defaulted and held in lists, tuples, structs and a
+// context. Nothing here is warned about.
+struct Tag { text: Text, size: Length, lines: [Text] }
+
+/// What stands on every plate.
+context maker: Text = "Säge \"Nr. 7\" \\ A";
+
+fn tag(text: Text = "M6", size: Length = 5mm) -> Tag {
+    return Tag { text: text, size: size, lines: [text, "\tb\n"] };
+}
+
+fn sized(d: Length, w: Angle, name: Text = label("Ø", d / 1mm)) -> (Text, Text) {
+    return (name, label(d, " ", w, ", ", 3, " x ", 1 / 3, " ", -d, " ", 0mm));
+}
+
+fn pick(big: Bool) -> Text {
+    if big { return "big"; }
+    return "small";
+}
+
+fn plate(names: [Text], t: Tag = tag()) -> Solid {
+    require(len(names) == len(t.lines) + 1);
+    return box(t.size, 1mm * len(names), 1mm);
+}
+
+fn labelled(w: Length = 20mm, title: Text = label("w ", w), t: Tag = tag(text: "M8", size: 6mm)) -> Solid {
+    let inches: Text = label(w / 25.4mm, "\"");
+    let words = concat([label(title, " ", s) for s in ["a", inches]], [pick(w > 10mm)]);
+    let all = [label(words[i], " ", i, " ", maker) for i in 0..len(words)];
+    return plate(all, t);
+}
+
+fn main() {
+    process fdm;
+    let (a, b): (Text, Text) = sized(8mm, 20deg);
+    let p = plate(["x", b, "z"]);
+    p.name = "Kopf";
+    emit p;
+    emit labelled(title: a);
+}

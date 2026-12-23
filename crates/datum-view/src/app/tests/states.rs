@@ -73,6 +73,7 @@ fn a_build_that_replaces_a_running_one_counts_from_zero() {
         state: running(),
         shown: None,
         finished: None,
+        tried: vec![],
     };
     wait(&mut rig);
     // The same build told again goes on counting.
@@ -130,6 +131,7 @@ fn errors_are_listed_with_their_place_and_the_old_model_turns_grey() {
         state: running(),
         shown: Some(12),
         finished: Some(13),
+        tried: vec![],
     });
     rig.settle();
     assert!(rig.view.get().look.stale);

@@ -1,0 +1,30 @@
+// The heads of the two bolts sit in counterbores under the cover's flat underside: the bolts go
+// in before the cover, and to loosen them later the cover has to come off first.
+struct Hole { d: Length }
+struct Seat { d: Length }
+
+fn at(x: Length, y: Length, h: Length) -> Solid {
+    return move(cylinder(4.0mm, 1.0mm, datum_z()), x, y, h);
+}
+
+fn main() {
+    process fdm;
+    let z: Axis = datum_z();
+    // M4 core holes in the base, 12 mm deep.
+    let block = move(box(60mm, 30mm, 14mm), -30mm, -15mm, 0mm);
+    let base = cut(block, fuse(move(cylinder(3.3mm, 13mm, z), -20mm, 0mm, 2mm),
+                               move(cylinder(3.3mm, 13mm, z), 20mm, 0mm, 2mm)));
+    // The plate: clearance holes with counterbores deep enough for the heads.
+    let slab = move(box(60mm, 30mm, 8mm), -30mm, -15mm, 14mm);
+    let plate = cut(slab, fuse(
+        move(cylinder(4.5mm, 10mm, z), -20mm, 0mm, 13mm), move(cylinder(8mm, 10mm, z), -20mm, 0mm, 17.5mm),
+        move(cylinder(4.5mm, 10mm, z), 20mm, 0mm, 13mm), move(cylinder(8mm, 10mm, z), 20mm, 0mm, 17.5mm)));
+    let cover = move(box(60mm, 30mm, 4mm), -30mm, -15mm, 22mm);
+    bolt(provide(base.h1, Hole { d: 4mm }, at(-20mm, 0mm, 14mm)),
+         provide(plate.h1, Hole { d: 4mm }, at(-20mm, 0mm, 14mm)), cap_screw(M4, 12));
+    bolt(provide(base.h2, Hole { d: 4mm }, at(20mm, 0mm, 14mm)),
+         provide(plate.h2, Hole { d: 4mm }, at(20mm, 0mm, 14mm)), cap_screw(M4, 12));
+    glue(provide(plate.top, Seat { d: 4mm }, at(0mm, 0mm, 22mm)),
+         provide(cover.under, Seat { d: 4mm }, at(0mm, 0mm, 22mm)));
+    emit assembly(base, plate, cover);
+}

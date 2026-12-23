@@ -42,6 +42,16 @@ pub(crate) struct LineKey {
     kind_name: &'static str,
 }
 
+impl LineKey {
+    /// All of it in one line: `cap screw ISO 4762 M8x20`.
+    pub(crate) fn label(&self) -> String {
+        match self.norm.as_str() {
+            "—" => format!("{} {}", self.kind_name, self.designation),
+            norm => format!("{} {norm} {}", self.kind_name, self.designation),
+        }
+    }
+}
+
 /// One BOM line item: a counted group of identical purchasable standard parts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BomLine {

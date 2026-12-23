@@ -65,6 +65,9 @@ args of `gear_pair`: Ok(
                 declared_at: Some(
                     855..872,
                 ),
+                set_at: Some(
+                    867..872,
+                ),
             },
         ],
         structs: [],

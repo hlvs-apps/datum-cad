@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0201_name_with_a_new_line.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1341 bytes, sha256 f7aca053437676aff935ad4c57dfca245aabe1e4e39c2d80399832896b640a07
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0201] Error: a part name may hold only letters A-Z / a-z, digits, `_` and `-` (it is a file name, a STEP product and a Fusion document name), found `\n`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0201_name_with_a_new_line.datum:5:14 ]
+   │
+ 5 │     p.name = "Kopf\nUnten";
+   │              ──────┬──────  
+   │                    ╰──────── a part name may hold only letters A-Z / a-z, digits, `_` and `-` (it is a file name, a STEP product and a Fusion document name), found `\n`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0201_name_with_a_new_line.datum` rejected with 1 error
+----- end -----

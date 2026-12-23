@@ -16,7 +16,6 @@ use datum_view_proto::{
 use super::build::{Body, Built};
 use super::math::{cross, dot, norm, sub};
 use super::protocol::{Missing, SavedBody, BODIES_FILE, MISSING_FILE, SCENE_FILE};
-use super::tree::joined;
 use crate::inspect::MAX_COORDINATE_MM;
 
 /// Two directions closer than this (rad) are parallel. Placements are products of rotation
@@ -106,6 +105,12 @@ impl Exact {
             let handle = backend
                 .load_shape(&path)
                 .map_err(|e| format!("cannot read `{}`: {}", path.display(), e.message))?;
+            // A face is asked for by its number.
+            let faces = backend.face_count(handle).map_err(|e| e.message)?;
+            if faces != (b.faces[1] - b.faces[0]) as usize {
+                let path = path.display();
+                return Err(format!("`{path}` has not the faces the build drew"));
+            }
             bodies.push(Body {
                 node: b.node,
                 handle,
@@ -125,6 +130,10 @@ impl Exact {
             }),
             Query::Section { plane } => self.section(*plane).map(Answer::Section),
             Query::Point(p) => self.point(p).map(|at| Answer::Point { at }),
+            Query::Mounting => {
+                let why = "the exact shapes do not say how they are mounted".to_string();
+                return Err(QueryError::Kernel { why });
+            }
         }
         .map_err(|e| QueryError::Kernel { why: e.message })
     }
@@ -705,7 +714,7 @@ impl Exact {
         self.scene.faces[faces.start as usize..faces.end as usize]
             .iter()
             .map(|f| f.bbox)
-            .reduce(joined)
+            .reduce(BBox::joined)
     }
 
     fn check_node(&self, node: u32) -> GeometryResult<()> {

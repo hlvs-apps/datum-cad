@@ -1,0 +1,180 @@
+// threaded_chain.datum with bolts. `b5` and `b7` each carry a tag held by a bolt, that of `b5`
+// under a cap; `b1` carries an arm with a pad bolted to its end. These go in on the bench. The
+// head of the guard's bolt hangs over the place where the chain is put in: it goes in after it.
+struct Seat { d: Length }
+struct Hole { d: Length }
+
+/// A cup link: a bar with a snap socket at each end, one pitch apart on its X axis.
+fn cup_link(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let zc = 4mm + j.receiver_bottom;
+    let rear = move(j.socket, 0mm, 0mm, zc);
+    let front = move(j.socket, pitch, 0mm, zc);
+    let bar = move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, 0mm);
+    return (fuse(fuse(bar, rear), front), rear, front);
+}
+
+/// A ball link: a bar on top, a ball below each end. Its hole takes a tag's bolt.
+fn ball_link(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let rear = move(j.ball, 0mm, 0mm, 0mm);
+    let front = move(j.ball, pitch, 0mm, 0mm);
+    let bar = move(box(pitch + 12mm, 8mm, 4mm), -6mm, -4mm, j.mover_top);
+    let top = j.mover_top + 4mm;
+    let hole = move(cylinder(2.5mm, 4mm, datum_z()), 13mm, 0mm, top - 4mm);
+    let link = cut(fuse(fuse(bar, rear), front), hole);
+    provide(link.hole, Hole { d: 3mm }, move(cylinder(3mm, 1mm, datum_z()), 13mm, 0mm, top));
+    provide(link.pin, Hole { d: 1mm }, move(pin(), 10mm, 0mm, top));
+    return (link, rear, front);
+}
+
+/// Keeps what a bolt holds from turning.
+fn pin() -> Solid {
+    return rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg);
+}
+
+/// On a ball link's bar, whose top is at `top`.
+fn tag(top: Length) -> Solid {
+    let hole = move(cylinder(3.4mm, 5mm, datum_z()), 13mm, 0mm, top - 1mm);
+    let body = cut(move(box(10mm, 8mm, 3mm), 8mm, -4mm, top), hole);
+    provide(body.hole, Hole { d: 3mm }, move(cylinder(3mm, 1mm, datum_z()), 13mm, 0mm, top));
+    provide(body.pin, Hole { d: 1mm }, move(pin(), 10mm, 0mm, top));
+    provide(body.rim, Hole { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 17.5mm, 2mm, top + 3mm));
+    return body;
+}
+
+/// Over a tag's bolt.
+fn cap(top: Length) -> Solid {
+    let hood = move(box(10mm, 8mm, 5mm), 8mm, -4mm, top + 3mm);
+    let body = cut(hood, move(box(8mm, 8mm, 4mm), 9mm, -4mm, top + 3mm));
+    provide(body.rim, Hole { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 17.5mm, 2mm, top + 3mm));
+    return body;
+}
+
+/// It reaches over the inside of the bend, above the bars of the links there.
+fn arm(top: Length) -> Solid {
+    let beam = move(rotate(move(box(38mm, 8mm, 3mm), 0mm, -4mm, 0mm), 0, 0, 1, 38.66deg), 13mm, 0mm, top + 1mm);
+    let foot = move(box(8mm, 8mm, 2mm), 9mm, -4mm, top);
+    let body = cut(fuse(foot, beam), move(cylinder(2.5mm, 9mm, datum_z()), 38mm, 20mm, top));
+    provide(body.pin, Hole { d: 1mm }, move(pin(), 10mm, 0mm, top));
+    provide(body.hole, Hole { d: 3mm }, move(cylinder(3mm, 1mm, datum_z()), 38mm, 20mm, top + 4mm));
+    provide(body.end, Hole { d: 1mm }, move(pin(), 38mm, 22.5mm, top + 4mm));
+    return body;
+}
+
+/// On the end of the arm.
+fn pad(top: Length) -> Solid {
+    let hole = move(cylinder(3.4mm, 5mm, datum_z()), 38mm, 20mm, top + 3mm);
+    let body = cut(move(box(8mm, 8mm, 3mm), 34mm, 16mm, top + 4mm), hole);
+    provide(body.hole, Hole { d: 3mm }, move(cylinder(3mm, 1mm, datum_z()), 38mm, 20mm, top + 4mm));
+    provide(body.end, Hole { d: 1mm }, move(pin(), 38mm, 22.5mm, top + 4mm));
+    return body;
+}
+
+/// The joint-centre line: a stadium, counter-clockwise from the bottom of its right-hand end;
+/// points 0..8 are that end (the tensioner's).
+fn track_path(l: Length, r: Length) -> Path {
+    let right = [(l / 2 + r * sin(i * 22.5deg), -r * cos(i * 22.5deg), 0mm) for i in 0..9];
+    let left = [(-l / 2 - r * sin(i * 22.5deg), r * cos(i * 22.5deg), 0mm) for i in 0..9];
+    return closed_point_path(concat(right, left), (0, 0, 1));
+}
+
+/// Along the bolt of the guard, `up` over the plate.
+fn across(d: Length, l: Length) -> Solid {
+    return rotate(cylinder(d, l, datum_z()), 1, 0, 0, -90deg);
+}
+
+/// A plate with the left-hand post, and a column for the guard beside the place where the chain
+/// is put in.
+fn base(l: Length, r: Length, floor: Length, up: Length) -> Solid {
+    let plate = move(box(l + 2 * r + 50mm, 2 * r + 50mm, 3mm), -l / 2 - r - 25mm, -r - 25mm, floor - 3mm);
+    let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);
+    let column = move(box(12mm, 8mm, up + 6mm), 3mm, -r - 21mm, floor);
+    let body = cut(fuse(fuse(plate, post), column), move(across(4.2mm, 20mm), 9mm, -r - 25mm, floor + up));
+    provide(body.idler_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), l / 2, 0mm, floor));
+    provide(body.roof_seat, Seat { d: 14mm }, move(rotate(box(1mm, 1mm, 1mm), 0, 0, 1, 90deg), -l / 2 - r, 0mm, floor));
+    provide(body.guard, Hole { d: 5mm }, move(across(5mm, 1mm), 9mm, -r - 13mm, floor + up));
+    provide(body.pin, Hole { d: 1mm }, move(pin(), 9mm, -r - 13mm, floor + up + 4.5mm));
+    return body;
+}
+
+fn guard(r: Length, floor: Length, up: Length) -> Solid {
+    let plate = move(box(12mm, 3mm, 12mm), 3mm, -r - 13mm, floor + up - 6mm);
+    let body = cut(plate, move(across(5.5mm, 20mm), 9mm, -r - 25mm, floor + up));
+    provide(body.guard, Hole { d: 5mm }, move(across(5mm, 1mm), 9mm, -r - 13mm, floor + up));
+    provide(body.pin, Hole { d: 1mm }, move(pin(), 9mm, -r - 13mm, floor + up + 4.5mm));
+    return body;
+}
+
+/// The post at the right-hand end; it slides along +X with the tensioner.
+fn idler() -> Solid {
+    let body = cylinder(14mm, 25mm, datum_z());
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+/// A slab `h` over the plate across the left-hand end of the chain, held by an outer wall.
+fn roof(h: Length) -> Solid {
+    let slab = move(box(16mm, 32mm, 3mm), -8mm, -12mm, h);
+    let wall = move(box(16mm, 4mm, h), -8mm, 16mm, 0mm);
+    let body = fuse(slab, wall);
+    provide(body.seat, Seat { d: 14mm }, box(1mm, 1mm, 1mm));
+    return body;
+}
+
+fn main() {
+    process fdm;
+    let l = 29mm;
+    let r = 25mm;
+    let pitch = 26mm;
+    let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
+
+    let (a0, a0r, a0f) = cup_link(j, pitch);
+    let (b1, b1r, b1f) = ball_link(j, pitch);
+    let (a2, a2r, a2f) = cup_link(j, pitch);
+    let (b3, b3r, b3f) = ball_link(j, pitch);
+    let (a4, a4r, a4f) = cup_link(j, pitch);
+    let (b5, b5r, b5f) = ball_link(j, pitch);
+    let (a6, a6r, a6f) = cup_link(j, pitch);
+    let (b7, b7r, b7f) = ball_link(j, pitch);
+    joint(a0f, b1r);
+    joint(a2r, b1f);
+    joint(a2f, b3r);
+    joint(a4r, b3f);
+    joint(a4f, b5r);
+    joint(a6r, b5f);
+    joint(a6f, b7r);
+    joint(a0r, b7f);
+
+    // The top of the ball links' bars.
+    let top = j.mover_top + 4mm;
+    let arm1 = arm(top);
+    let pad1 = pad(top);
+    glue(b1.pin, arm1.pin);
+    glue(arm1.end, pad1.end);
+    bolt(arm1.hole, pad1.hole, cap_screw(M3, 6));
+    let tag5 = tag(top);
+    let cap5 = cap(top);
+    glue(b5.pin, tag5.pin);
+    glue(tag5.rim, cap5.rim);
+    bolt(b5.hole, tag5.hole, cap_screw(M3, 8));
+    let tag7 = tag(top);
+    glue(b7.pin, tag7.pin);
+    bolt(b7.hole, tag7.hole, cap_screw(M3, 8));
+
+    let floor = -(4mm + j.receiver_bottom) - 4.5mm;
+    let up = top + 17mm - floor;
+    let track = base(l, r, floor, up);
+    let guard1 = guard(r, floor, up);
+    glue(track.pin, guard1.pin);
+    bolt(track.guard, guard1.guard, cap_screw(M5, 10));
+    let cover = roof(top + 11mm - floor);
+    glue(track.roof_seat, cover.seat);
+    let post = idler();
+    glue(track.idler_seat, post.seat);
+    let path = track_path(l, r);
+    let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -6mm, 4mm, post);
+    ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide, thread_from(209mm));
+
+    let chain = assembly(track, post, cover, guard1, a0, b1, arm1, pad1, a2, b3, a4, b5, tag5, cap5, a6, b7, tag7);
+    chain.material = pla;
+    emit chain;
+}

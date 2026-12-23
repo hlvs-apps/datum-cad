@@ -56,6 +56,9 @@ args of `bolt_circle`: Ok(
                 declared_at: Some(
                     1108..1124,
                 ),
+                set_at: Some(
+                    1123..1124,
+                ),
             },
             ArgRow {
                 name: "flange_d",
@@ -72,6 +75,9 @@ args of `bolt_circle`: Ok(
                 group: None,
                 declared_at: Some(
                     1126..1151,
+                ),
+                set_at: Some(
+                    1145..1151,
                 ),
             },
         ],

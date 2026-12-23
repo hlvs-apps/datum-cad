@@ -96,18 +96,18 @@ impl Area {
 
     /// The area moved by `d`.
     pub fn moved(&self, d: (f64, f64)) -> Area {
-        self.map(|l| l.moved(d))
+        self.mapped(|p| (p.0 + d.0, p.1 + d.1))
     }
 
-    /// The area `k` times as large, about the origin.
-    pub fn scaled(&self, k: f64) -> Area {
-        self.map(|l| l.scaled(k))
+    /// The area `f` times as large, seen from the origin.
+    pub fn scaled(&self, f: f64) -> Area {
+        self.mapped(|p| (f * p.0, f * p.1))
     }
 
-    fn map(&self, f: impl Fn(&Loop) -> Loop) -> Area {
+    pub(super) fn mapped(&self, to: impl Fn((f64, f64)) -> (f64, f64) + Copy) -> Area {
         Area {
-            outer: f(&self.outer),
-            holes: self.holes.iter().map(f).collect(),
+            outer: self.outer.mapped(to),
+            holes: self.holes.iter().map(|h| h.mapped(to)).collect(),
         }
     }
 }
@@ -124,22 +124,20 @@ impl Loop {
 
     /// The loop moved by `d`.
     pub fn moved(&self, d: (f64, f64)) -> Loop {
-        self.map(|p| (p.0 + d.0, p.1 + d.1))
+        self.mapped(|p| (p.0 + d.0, p.1 + d.1))
     }
 
-    /// The loop `k` times as large, about the origin.
-    pub fn scaled(&self, k: f64) -> Loop {
-        self.map(|p| (p.0 * k, p.1 * k))
-    }
-
-    /// The loop with every point put through `f`.
-    fn map(&self, f: impl Fn((f64, f64)) -> (f64, f64)) -> Loop {
-        let moved = |v: &LoopVertex| LoopVertex {
-            at: f(v.at),
-            edge: v.edge.map(&f),
-        };
+    /// The loop with every point put through `to`, which moves or scales.
+    fn mapped(&self, to: impl Fn((f64, f64)) -> (f64, f64) + Copy) -> Loop {
         Loop {
-            vertices: self.vertices.iter().map(moved).collect(),
+            vertices: self
+                .vertices
+                .iter()
+                .map(|v| LoopVertex {
+                    at: to(v.at),
+                    edge: v.edge.map(to),
+                })
+                .collect(),
         }
     }
 

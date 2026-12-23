@@ -49,6 +49,7 @@ fn fmt_prec(expr: &Expr, parent: u8) -> String {
     let (text, own) = match expr {
         Expr::Number { value, unit, .. } => (number(*value, unit), PREC_POSTFIX),
         Expr::Int { value, .. } => (value.to_string(), PREC_POSTFIX),
+        Expr::Str { value, .. } => (crate::string_lit::quote(value), PREC_POSTFIX),
         Expr::Ident { name, .. } => (crate::eval::unmangle_name(name).to_string(), PREC_POSTFIX),
         Expr::Path { module, name, .. } => {
             (format!("{}::{}", module.node, name.node), PREC_POSTFIX)

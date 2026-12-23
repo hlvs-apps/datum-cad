@@ -3539,6 +3539,49 @@ fn configure_never_overwrites_what_somebody_wrote_into_a_wrapper() {
     assert_eq!((code, case.out()), (Some(0), ours), "{stderr}");
 }
 
+#[test]
+fn configure_leaves_a_text_argument_at_its_default() {
+    let part = "fn main() { process fdm; emit post(name: \"B\"); }\n\
+                struct Cfg { tb: Length, mark: Text }\n\
+                fn cfg(tb: Length = 3mm, mark: Text = \"-\") -> Cfg {\n\
+                    return Cfg { tb: tb, mark: mark };\n}\n\
+                fn post(w: Length = 5mm, name: Text = \"A\", c: Cfg = cfg(mark: \"a // \\\"b\\\"\")) -> Solid {\n\
+                    return box(w, w, c.tb);\n}\n";
+    let case = Configured::new("datum_cli_cfg_text", &[("part.datum", part)]);
+    let sets = ["--set", "w=6mm", "--set", "c.tb=4mm"];
+    let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!(code, Some(0), "{stderr}");
+    let ours = case.out();
+    assert!(
+        ours.contains("w: 6mm,") && ours.contains(r#"c: cfg(tb: 4mm, mark: "a // \"b\""),"#),
+        "{ours}"
+    );
+    assert!(!ours.contains("name"), "{ours}");
+    // Its own file is still its own: the `//` in the text is no comment.
+    let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!((code, case.out()), (Some(0), ours), "{stderr}");
+
+    for set in ["name=B", "c.mark=B"] {
+        let (code, stderr) = case.run("part.datum", &["--set", set]);
+        let name = set.split_once('=').unwrap().0;
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(
+            stderr.contains(&format!("[E0477] `{name}` of `post` is a Text")),
+            "{stderr}"
+        );
+    }
+    case.put(
+        "part.datum",
+        &part.replace("name: Text = \"A\"", "name: Text"),
+    );
+    let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("[E0478] required parameter `name` of `post` is a Text"),
+        "{stderr}"
+    );
+}
+
 /// The wrapper is the only record of a part's values, so a mistyped `-o` must not destroy it.
 #[test]
 fn configure_replaces_the_wrapper_of_another_function_only_when_that_is_gone() {
@@ -3669,12 +3712,16 @@ fn emitted_vs_built(main_body: &str) -> std::path::PathBuf {
         "struct Hole {{ d: Length }}
         fn plates() -> Part {{
             let axis: Axis = datum_z();
-            let base = box(60.0mm, 30.0mm, 6.0mm);
+            let holes = fuse(move(cylinder(2.5mm, 40.0mm, axis), 10.0mm, 15.0mm, -20.0mm),
+                             move(cylinder(2.5mm, 40.0mm, axis), 50.0mm, 15.0mm, -20.0mm));
+            let base = cut(box(60.0mm, 30.0mm, 6.0mm), holes);
             let h1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 6.0mm);
             let h2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 6.0mm);
             provide(base.h1, Hole {{ d: 3.0mm }}, h1);
             provide(base.h2, Hole {{ d: 3.0mm }}, h2);
-            let lid = box(60.0mm, 30.0mm, 2.0mm);
+            let wide = fuse(move(cylinder(3.4mm, 40.0mm, axis), 10.0mm, 15.0mm, -20.0mm),
+                            move(cylinder(3.4mm, 40.0mm, axis), 50.0mm, 15.0mm, -20.0mm));
+            let lid = cut(box(60.0mm, 30.0mm, 2.0mm), wide);
             let k1 = move(cylinder(3.0mm, 1.0mm, axis), 10.0mm, 15.0mm, 0.0mm);
             let k2 = move(cylinder(3.0mm, 1.0mm, axis), 50.0mm, 15.0mm, 0.0mm);
             provide(lid.h1, Hole {{ d: 3.0mm }}, k1);

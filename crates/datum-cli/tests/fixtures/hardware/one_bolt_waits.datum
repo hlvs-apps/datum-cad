@@ -1,0 +1,37 @@
+// Two equal bolts hold the plate. The slide goes in along Y over one of them, under the base's
+// lips: that bolt goes in after the slide, down through its hole, the other one right away.
+struct Seat { d: Length }
+struct Hole { d: Length }
+
+fn main() {
+    process fdm;
+    emit clamp();
+}
+
+pub fn clamp() -> Part {
+    let z: Axis = datum_z();
+    let holes = fuse(move(cylinder(3.3mm, 20mm, z), -15mm, 0mm, -10mm), move(cylinder(3.3mm, 20mm, z), 15mm, 0mm, -10mm));
+    let clearance = fuse(move(cylinder(4.5mm, 20mm, z), -15mm, 0mm, -5mm), move(cylinder(4.5mm, 20mm, z), 15mm, 0mm, -5mm));
+    let body = fuse(
+        move(box(60mm, 30mm, 10mm), -30mm, -15mm, -10mm),
+        move(box(3mm, 30mm, 12mm), 27mm, -15mm, -1mm),
+        move(box(6mm, 30mm, 2mm), 24mm, -15mm, 10mm),
+        move(box(3mm, 30mm, 12mm), 0mm, -15mm, -1mm),
+        move(box(6mm, 30mm, 2mm), 0mm, -15mm, 10mm),
+        move(box(60mm, 2mm, 3mm), -30mm, -15mm, -1mm),
+        move(box(60mm, 2mm, 3mm), -30mm, 13mm, -1mm));
+    // The plate bridges the inner wall through a slot in it.
+    let slot = move(box(10mm, 22mm, 20mm), -2mm, -11mm, 0mm);
+    let base = cut(cut(body, slot), holes);
+    let plate = cut(move(box(52mm, 20mm, 3mm), -28mm, -10mm, 0mm), clearance);
+    let slide = cut(move(box(19mm, 30mm, 4mm), 7.5mm, -15mm, 4mm), move(cylinder(11mm, 20mm, z), 15mm, 0mm, 0mm));
+    let marker = cylinder(1mm, 1mm, z);
+    bolt(provide(base.h1, Hole { d: 4mm }, move(marker, -15mm, 0mm, 0mm)),
+         provide(plate.h1, Hole { d: 4mm }, move(marker, -15mm, 0mm, 0mm)), cap_screw(M4, 10));
+    bolt(provide(base.h2, Hole { d: 4mm }, move(marker, 15mm, 0mm, 0mm)),
+         provide(plate.h2, Hole { d: 4mm }, move(marker, 15mm, 0mm, 0mm)), cap_screw(M4, 10));
+    let along = rotate(marker, 1, 0, 0, 90deg);
+    glue(provide(base.side, Seat { d: 1mm }, move(along, 26mm, 0mm, 5mm)),
+         provide(slide.side, Seat { d: 1mm }, move(along, 26mm, 0mm, 5mm)));
+    return assembly(base, plate, slide);
+}

@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use datum_view_proto::{
-    decode_scene, Answer, ChainStep, ColorBy, Curve, Diagnostic, Found, Measurement, NodeRole,
-    Query, QueryError, Scene, SectionPlane, Surface, Target,
+    decode_scene, Answer, Body, ChainStep, ChunkId, ColorBy, Curve, Diagnostic, Early, Explosion,
+    Found, Measurement, NodeRole, Pieces, Placement, Query, QueryError, Scene, SectionPlane,
+    Surface, Target, Units,
 };
 
 // The files the child processes exchange with their parent, as the server compiles them.
@@ -16,6 +17,8 @@ use datum_view_proto::{
 #[path = "../src/display/protocol.rs"]
 mod protocol;
 use protocol::{Ask, Legend, RenderSpec, Reply, Summary};
+#[cfg(unix)]
+mod external_step;
 
 // The points the viewer finds in the browser, to hold against the kernel's.
 #[allow(dead_code)]
@@ -697,6 +700,126 @@ fn main() { process fdm; emit bar(length: 99mm); }
     assert_eq!(d.source.expect("the parameter").excerpt, "solid: Solid");
 }
 
+/// The diagnostics of a display build that is rejected.
+fn refused(design: &str, more: &[&str]) -> Vec<Diagnostic> {
+    let dir = Dir::new("refused");
+    let out = dir.0.to_string_lossy().into_owned();
+    let r = run(&[&["__display-build", design, "--out", &out], more].concat());
+    assert_eq!(r.status.code(), Some(1), "{more:?}: {}", text(&r.stderr));
+    let file = std::fs::read(dir.join("diagnostics.json")).expect("the file");
+    let mut all: Vec<Diagnostic> = serde_json::from_slice(&file).expect("diagnostics");
+    all.retain(|d| d.error);
+    all
+}
+
+/// A design in two folders: `fn main` passes one number, the module's context holds others.
+fn shelf(dir: &Dir) -> String {
+    for folder in ["lib", "main"] {
+        std::fs::create_dir_all(dir.join(folder)).expect("a folder");
+    }
+    dir.write(
+        "lib/shelf.datum",
+        "\
+pub struct Cfg { t: Length, bore: Length }
+pub fn cfg(t: Length = 3.0mm, bore: Length = t + 2mm) -> Cfg {
+    require(t > 1mm);
+    return Cfg { t: t, bore: bore };
+}
+context c: Cfg = cfg();
+pub fn shelf(w: Length) -> Solid {
+    let board = fillet(box(w, 30mm, c.t), 0.5mm);
+    return cut(board, move(cylinder(c.bore, 20mm, datum_z()), 15mm, 15mm, -5mm));
+}
+",
+    );
+    dir.write(
+        "main/main.datum",
+        "import \"../lib\";\nfn main() { process fdm; emit lib::shelf(40.0mm); }\n",
+    );
+    dir.join("main").to_string_lossy().into_owned()
+}
+
+// Value: protects=what the viewer shows for a tried value is what the edited source gives, to
+// the byte, and the files it depends on are those on disk; fails_when=a value reaches the build
+// another way than the source does, or the build of tried values lists other files.
+#[test]
+fn a_tried_value_builds_what_the_edited_source_builds() {
+    let dir = Dir::new("tried");
+    let design = shelf(&dir);
+    let build = |more: &[&str]| {
+        let shown = show(&design, more);
+        let sources = std::fs::read(shown.dir.join("sources.json")).expect("sources.json");
+        (shown.scene.clone(), sources)
+    };
+    let names = ["lib/shelf.datum", "main/main.datum"];
+    let written = names.map(|name| std::fs::read_to_string(dir.join(name)).expect(name));
+    let (plain, on_disk) = build(&[]);
+    let set = ["--set", "c.t=4.5mm", "--set", "lib::shelf.w=52.5mm"];
+    let (mut tried, read) = build(&set);
+    assert!(tried != plain);
+    assert_eq!(text(&read), text(&on_disk));
+    for (name, before) in names.iter().zip(&written) {
+        let now = std::fs::read_to_string(dir.join(name)).expect(name);
+        assert_eq!(now, *before, "{name} is not touched");
+    }
+
+    // The edit is as long as what it replaces, so every place in the scene is the same too.
+    // Only the lines it quotes are those on disk.
+    dir.write(names[0], &written[0].replace("3.0mm", "4.5mm"));
+    dir.write(names[1], &written[1].replace("40.0mm", "52.5mm"));
+    let (edited, _) = build(&[]);
+    let nodes = |scene: &Scene| serde_json::to_string(&scene.nodes).expect("the nodes");
+    let (old, new) = ("lib::shelf(40.0mm)", "lib::shelf(52.5mm)");
+    let quoted = nodes(&tried);
+    assert!(quoted.contains(old) && !quoted.contains(new));
+    assert_eq!(quoted.replace(old, new), nodes(&edited));
+    // The rest, the names of the bodies' geometry included, which are made of its bytes.
+    tried.nodes = edited.nodes.clone();
+    assert!(tried == edited);
+}
+
+// Value: protects=a value the design forbids is the design's own error at its own line, and one
+// that fits nothing is E0477 at the number it was meant for; fails_when=a bad value is dropped
+// without a word, hides the next one, or points at a place that is not on disk.
+#[test]
+fn a_tried_value_that_does_not_fit_is_an_error_in_the_source() {
+    let dir = Dir::new("misfit");
+    let design = shelf(&dir);
+    let place = |d: &Diagnostic| {
+        let s = d.source.as_ref().expect("a place");
+        (s.file.clone(), s.line, s.excerpt.clone())
+    };
+
+    let all = refused(&design, &["--set", "c.t=0.5mm"]);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].code.as_deref(), Some("E0402"));
+    let (file, line, _) = place(&all[0]);
+    assert_eq!((file.as_str(), line), ("../lib/shelf.datum", 3));
+
+    let sets = ["c.t=3kg", "c.gone=1mm", "lib::shelf.w", "lib::shelf.w=x"];
+    let sets: Vec<&str> = sets.iter().flat_map(|set| ["--set", set]).collect();
+    let all = refused(&design, &sets);
+    assert!(
+        all.iter().all(|d| d.code.as_deref() == Some("E0477")),
+        "{all:?}"
+    );
+    let about = |what: &str| {
+        let found = all.iter().find(|d| d.message.contains(what));
+        found.unwrap_or_else(|| panic!("`{what}` in {all:?}"))
+    };
+    let shelf = |line, text: &str| ("../lib/shelf.datum".to_string(), line, text.to_string());
+    assert_eq!(place(about("`c.t` is a Length")), shelf(2, "3.0mm"));
+    assert_eq!(place(about("`x` is not a number")).2, "40.0mm");
+    assert!(about("no parameter `c.gone`").source.is_none());
+    assert!(about("must be `name=value`").source.is_none());
+    assert_eq!(all.len(), 4);
+
+    // A design that does not load says why, not that it has no such parameter.
+    dir.write("main/main.datum", "import \"../gone\";\nfn main() {}\n");
+    let all = refused(&design, &["--set", "c.t=4mm"]);
+    assert_eq!(all[0].code.as_deref(), Some("E0381"), "{all:?}");
+}
+
 /// Which files make an answer old when they change: also an import that only holds numbers, a
 /// font, and a STEP file the compiler itself never opens. Listed however the build ends.
 #[test]
@@ -798,6 +921,169 @@ fn two_processes_write_the_same_scene() {
             std::fs::read(s.dir.join("scene.bin")).expect("scene.bin")
         };
         assert!(bytes() == bytes(), "{design}");
+    }
+}
+
+// Value: protects=a display build that finds its meshes in the cache writes the scene it wrote
+// without them, and after an edit meshes only what the edit changed; fails_when=a kept mesh differs
+// from a new one in the scene, or a part that was only moved is meshed again;
+// why_new=every display build meshed everything; seam=display/build.rs add_bodies,
+// OcctBackend::display_meshes; no_claim=how long a build takes
+#[test]
+fn a_build_meshes_only_what_an_edit_changed() {
+    let dir = Dir::new("kept");
+    let source = |base: &str| {
+        format!(
+            "struct Bore {{ d: Length, fit: FitClass }}
+             fn plate(h: Length) -> Solid {{
+                 let body = bore_hole(cylinder(40mm, h, datum_z()), 8mm, datum_z());
+                 provide(body.inner, Bore {{ d: 8mm, fit: H12 }});
+                 provide(body.left, Bore {{ d: 8mm, fit: H12 }});
+                 return body;
+             }}
+             fn stack(base: Length) -> Part {{
+                 let a = plate(base);
+                 let b = plate(6mm);
+                 bolt(a.inner, b.inner, cap_screw(M8, 40));
+                 bolt(a.left, b.left, cap_screw(M8, 40));
+                 return assembly(a, b);
+             }}
+             fn main() {{ process fdm; emit stack({base}); }}"
+        )
+    };
+    let build = |base: &str, cache: &Path| {
+        let design = dir.write("design.datum", &source(base));
+        let out = dir.join("out");
+        let args = ["__display-build", &design.to_string_lossy(), "--out"];
+        let done = datum(&args)
+            .arg(&out)
+            .env("DATUM_GEOM_CACHE", cache)
+            .env("DATUM_ASSEMBLY_PROFILE", "1")
+            .output()
+            .expect("run datum");
+        let said = text(&done.stderr);
+        assert_eq!(done.status.code(), Some(0), "{said}");
+        let counts = numbers(&said, "mesh every body (");
+        let scene = std::fs::read(out.join("scene.bin")).expect("scene.bin");
+        (scene, counts[0], counts[1])
+    };
+    let kept = dir.join("cache");
+    // Two plates and a screw that is there twice.
+    let (first, made, found) = build("5mm", &kept);
+    assert_eq!((made, found), (3.0, 0.0));
+    assert_eq!(build("5mm", &kept), (first.clone(), 0.0, 3.0));
+    // A thicker base lifts the other plate and the screws.
+    let (thicker, made, found) = build("5.3mm", &kept);
+    assert_eq!((made, found), (1.0, 2.0));
+    let (anew, made, _) = build("5.3mm", &dir.join("other"));
+    assert!(thicker == anew && made == 3.0, "{made} meshes made");
+    assert!(thicker != first);
+    assert!(build("5mm", &kept).0 == first);
+}
+
+// Value: protects=a part that an edit only moves or turns is sent as a new place and nothing else,
+// and stands there with the right boxes; fails_when=the shape is taken where the body stands (each
+// of the three is then a chunk of its own, and every edit makes new ones), a box is left in the
+// part's own frame or turned with it, or a quarter turn is not told as one;
+// why_new=bodies were meshed where they stood; seam=display/build.rs Meshed, Packing::add;
+// no_claim=what the server does with it (serve/tests), points and distances on such bodies
+// (the_viewers_points_are_the_kernels, what_random_views_catch_is_where_the_kernel_says)
+#[test]
+fn a_part_that_only_moved_is_the_same_chunk_in_another_place() {
+    let build = |h: f64, tilt: f64| {
+        let shown = show_source(&stand(h, tilt));
+        let file = std::fs::read(shown.dir.join("scene.bin")).expect("scene.bin");
+        let chunks = Pieces::of_file(&file).expect("a scene file").chunks.len();
+        let body = |name: &str| {
+            let node = shown.node(name);
+            let found = shown.scene.bodies.iter().find(|b| b.node == node);
+            found.expect("a body").clone()
+        };
+        let bodies = ["foot", "upright", "sideways", "odd"].map(body);
+        (shown, chunks, bodies)
+    };
+    let (shown, chunks, [foot, upright, sideways, odd]) = build(6.0, 25.0);
+    // The table, the foot, and one arm for all three.
+    assert_eq!(chunks, 3);
+    assert_eq!((upright.chunk, sideways.chunk), (odd.chunk, odd.chunk));
+    let straight = [&foot, &upright, &sideways, &odd].map(|b| b.placement.keeps_boxes());
+    assert_eq!(straight, [true, true, true, false]);
+
+    // The box of a face is as tight around its triangles as those are fine.
+    let scene = &shown.scene;
+    let mut around = vec![[[f64::MAX; 3], [f64::MIN; 3]]; scene.faces.len()];
+    for (t, f) in scene.mesh.triangles.iter().zip(&scene.mesh.triangle_face) {
+        let [min, max] = &mut around[*f as usize];
+        for p in t.map(|v| scene.mesh.positions[v as usize].map(f64::from)) {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+    }
+    for (f, [min, max]) in scene.faces.iter().zip(&around) {
+        for k in 0..3 {
+            let beside = [min[k] - f.bbox.min[k], f.bbox.max[k] - max[k]];
+            assert!(
+                beside.iter().all(|d| (-1e-4..0.06).contains(d)),
+                "{f:?}: {min:?} {max:?}"
+            );
+        }
+    }
+    // The kernel measures the shapes where the assembly put them.
+    for name in ["upright", "sideways", "odd"] {
+        let m = shown.measure(
+            Target::Node {
+                node: shown.node(name),
+            },
+            Some(Target::Node {
+                node: shown.node("foot"),
+            }),
+        );
+        assert!(m.distance.is_some_and(|d| near(d, 0.0)), "{name}: {m:?}");
+    }
+
+    let (_, chunks, after) = build(6.5, 31.0);
+    assert_eq!(chunks, 3);
+    assert_ne!(after[0].chunk, foot.chunk);
+    for (now, before) in after[1..].iter().zip([&upright, &sideways, &odd]) {
+        assert_eq!(now.chunk, before.chunk);
+        assert_ne!(now.placement, before.placement);
+    }
+}
+
+/// With `--early` every body is there on its own as soon as it is finished, and the scene is the
+/// same to the last byte.
+// Value: protects=a changed part can be shown while the rest is built; fails_when=a body is not
+// told of, is another one than in the scene, or telling changes what is built.
+#[test]
+fn finished_bodies_are_told_of_before_the_scene() {
+    let design = example("gearbox");
+    let plain = show(&design, &[]);
+    let dir = Dir::new("early");
+    let out = dir.0.to_string_lossy().into_owned();
+    let said = ok(&["__display-build", &design, "--out", &out, "--early"]);
+    let file = std::fs::read(dir.join("scene.bin")).expect("scene.bin");
+    assert!(file == std::fs::read(plain.dir.join("scene.bin")).expect("scene.bin"));
+
+    let mut told: Vec<(String, ChunkId, Placement)> = (said.lines())
+        .map(|line| serde_json::from_str::<Early>(line).expect("an early body"))
+        .map(|body| (body.part, body.chunk, body.placement))
+        .collect();
+    let part = |b: &Body| {
+        let name = plain.scene.nodes[b.node as usize].name.clone();
+        (name, b.chunk, b.placement)
+    };
+    let mut bodies: Vec<_> = plain.scene.bodies.iter().map(part).collect();
+    for list in [&mut told, &mut bodies] {
+        list.sort_by_key(|(name, chunk, at)| (name.clone(), *chunk, at.shift.map(f64::to_bits)));
+    }
+    assert!(bodies.len() > 1);
+    assert_eq!(told, bodies);
+    let pieces = Pieces::of_file(&file).expect("a scene file");
+    for (_, chunk, _) in told {
+        let alone = std::fs::read(dir.join(&format!("{chunk}.chunk"))).expect("its chunk");
+        assert_eq!(alone, pieces.chunks[&chunk]);
     }
 }
 
@@ -1217,6 +1503,221 @@ fn the_legend_says_what_every_colour_is() {
     assert!(first_row("b") < first_row("a"));
 }
 
+/// The same bytes from two processes, in every format, and what they say.
+#[test]
+fn an_exploded_sheet_is_the_same_twice() {
+    let dir = Dir::new("sheet");
+    let of = |by: &'static str, name: String| {
+        let path = dir.join(&name);
+        let said = run(&[
+            "draw",
+            &example("sub_assembly.datum"),
+            by,
+            "-o",
+            &path.to_string_lossy(),
+        ]);
+        assert_eq!(said.status.code(), Some(0), "{}", text(&said.stderr));
+        let said = text(&said.stdout);
+        assert!(said.starts_with("OK: wrote"), "{said}");
+        (said, std::fs::read(path).expect("the sheet"))
+    };
+    std::thread::scope(|s| {
+        for ext in ["svg", "pdf", "png"] {
+            let twice = [0, 1].map(|i| s.spawn(move || of("--exploded", format!("{i}.{ext}"))));
+            let [a, b] = twice.map(|t| t.join().expect("a sheet"));
+            assert!(a.1 == b.1, "{ext}");
+            assert!(a.0.contains("7 bodies, 2 different parts"), "{}", a.0);
+            if ext == "svg" {
+                let svg = text(&a.1);
+                for part in ["data-view=\"EXPLODED\"", "data-balloon=\"2\"", "<circle"] {
+                    assert!(svg.contains(part), "{part}");
+                }
+                assert!(svg.contains(">cap screw ISO 4762 M8x40<"), "{svg}");
+                let (_, parts) = of("--exploded=parts", "parts.svg".to_string());
+                assert!(parts == a.1);
+                let (said, groups) = of("--exploded=groups", "groups.svg".to_string());
+                assert!(groups != a.1);
+                assert!(said.contains("3 different parts"), "{said}");
+            }
+        }
+    });
+}
+
+/// The kernel takes minutes for the lines of a large machine: they are not drawn again for every
+/// gap that is tried.
+#[test]
+fn an_exploded_sheet_is_projected_once() {
+    let dir = Dir::new("sheet-once");
+    // Its nut is hidden behind the tub with the first gap.
+    let gland = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/hardware/gland_in_a_lid.datum"
+    );
+    let sheet = dir.join("sheet.svg");
+    let said = datum(&["draw", gland, "--exploded", "-o", &sheet.to_string_lossy()])
+        .env("DATUM_ASSEMBLY_PROFILE", "1")
+        .output()
+        .expect("run datum");
+    assert_eq!(said.status.code(), Some(0), "{}", text(&said.stderr));
+    let times = text(&said.stderr);
+    assert_eq!(times.matches("hidden lines").count(), 1, "{times}");
+}
+
+// Value: protects=a design without a mounting order still gets its sheet, which says in its title
+// that it is not proven; stderr says why; fails_when=the command stops at the missing order, or
+// its sheet looks like one that was proven; why_new=no test drew such a design with the command;
+// seam=none; no_claim=how its parts are laid out.
+#[test]
+fn a_design_without_an_order_has_a_sheet_that_says_so() {
+    let dir = Dir::new("sheet-unproven");
+    let sheet = dir.join("sheet.svg");
+    let said = run(&[
+        "draw",
+        &example("infer_bayonet_assembly.datum"),
+        "--exploded",
+        "-o",
+        &sheet.to_string_lossy(),
+    ]);
+    let why = text(&said.stderr);
+    assert_eq!(said.status.code(), Some(0), "{why}");
+    assert!(
+        why.contains("note: the ways out are not proven: datum found no order"),
+        "{why}"
+    );
+    let svg = std::fs::read_to_string(sheet).expect("the sheet");
+    assert!(svg.contains("not proven: no mounting order found"), "{svg}");
+}
+
+/// The kernel reads an imported file for the picture, and minutes later once more for the order.
+#[cfg(unix)]
+#[test]
+fn a_sheet_of_a_file_that_changed_meanwhile_is_not_written() {
+    let dir = Dir::new("sheet-changed");
+    let (main, part) = (dir.join("main.stp"), dir.join("extpart.stp"));
+    let assembly = external_step::assembly_step("document_file");
+    std::fs::write(&main, &assembly).expect("the assembly");
+    let design = dir.write(
+        "design.datum",
+        "import_geometry g \"main.stp#asm\";\n\
+         fn main() { process fdm; emit union(g, move(box(5mm, 5mm, 5mm), 40mm, 0mm, 0mm)); }\n",
+    );
+    let design = design.to_string_lossy();
+    let sheet = dir.join("sheet.svg");
+    let draw = || {
+        run(&[
+            "draw",
+            &design,
+            "--exploded",
+            "-o",
+            &sheet.to_string_lossy(),
+        ])
+    };
+    external_step::write_part(&dir.join(""), 10);
+    let small = std::fs::read(&part).expect("the part");
+    let said = draw();
+    assert_eq!(said.status.code(), Some(0), "{}", text(&said.stderr));
+    std::fs::remove_file(&sheet).expect("the sheet");
+
+    external_step::write_part(&dir.join(""), 30);
+    let real = dir.join("real.stp");
+    std::fs::rename(&part, &real).expect("the longer part");
+    // The kernel waits at the component until somebody writes it: the picture gets the short one.
+    let pipe = Command::new("mkfifo").arg(&part).status().expect("mkfifo");
+    assert!(pipe.success());
+    let swap = std::thread::spawn(move || {
+        let mut pipe = std::fs::File::options()
+            .write(true)
+            .open(&part)
+            .expect("a reader");
+        std::fs::rename(&real, &part).expect("the longer part");
+        pipe.write_all(&small).expect("the short part");
+    });
+    let said = draw();
+    swap.join().expect("the kernel has read the pipe");
+    let why = text(&said.stderr);
+    assert_eq!(said.status.code(), Some(3), "{why}");
+    assert!(why.contains("changed while"), "{why}");
+    assert!(!sheet.exists());
+
+    // `ă.stp` in ISO 8859-2, which datum cannot read: it cannot watch that file either.
+    std::fs::rename(dir.join("extpart.stp"), dir.join("ă.stp")).expect("the part");
+    let assembly = assembly.replace("extpart.stp", r"\PB\\S\c.stp");
+    std::fs::write(&main, assembly).expect("the assembly");
+    let said = draw();
+    let why = text(&said.stderr);
+    assert_eq!(said.status.code(), Some(3), "{why}");
+    assert!(why.contains("`main.stp` names"), "{why}");
+    assert!(!sheet.exists());
+}
+
+#[test]
+fn what_cannot_be_pulled_apart_writes_nothing() {
+    let dir = Dir::new("no-sheet");
+    let write = |name: &str, text: &str| dir.write(name, text).to_string_lossy().into_owned();
+    let two = write(
+        "two.datum",
+        "\
+fn main() {
+    process fdm;
+    emit box(10mm, 10mm, 5mm);
+    emit box(10mm, 10mm, 6mm);
+}
+",
+    );
+    let screw = write(
+        "screw.datum",
+        "\
+fn screw() -> StandardPart { return cap_screw(M8, 20); }
+fn main() { process fdm; emit screw(); }
+",
+    );
+    let broken = write("broken.datum", "fn main() { process fdm; emit nothing; }\n");
+    let out = dir.join("out.svg").to_string_lossy().into_owned();
+    let stack = example("bolted_assembly");
+    let single = example("bushing.datum");
+    let cases: &[(&[&str], i32, &str)] = &[
+        (&[&stack, "--exploded", "--section", "x=0"], 2, "--section"),
+        (&[&stack, "--exploded", "--color"], 2, "--color"),
+        (
+            &[&stack, "--exploded", "--color-by", "part"],
+            2,
+            "--color-by",
+        ),
+        (&[&stack, "--exploded=halves"], 2, "halves"),
+        (
+            &[&stack, "--exploded=groups"],
+            2,
+            "has no groups to move apart",
+        ),
+        (&[&stack, "--exploded", "--legend", "x.json"], 2, "--legend"),
+        (&[&two, "--exploded"], 2, "2 `emit`s"),
+        (&["missing.datum", "--exploded"], 2, "cannot read"),
+        (&[&single, "--exploded"], 1, "E0785"),
+        (&[&screw, "--exploded"], 1, "E0785"),
+        (&[&broken, "--exploded"], 1, "rejected"),
+    ];
+    for (args, code, why) in cases {
+        let args = [&["draw", "-o", &out], *args].concat();
+        let r = run(&args);
+        let said = text(&r.stderr);
+        assert_eq!(r.status.code(), Some(*code), "{args:?}: {said}");
+        assert!(said.contains(why), "{args:?}: {said}");
+        assert!(!Path::new(&out).exists(), "{args:?}");
+    }
+    // The place in the source that emits the one part.
+    let said = text(&run(&["draw", "-o", &out, &single, "--exploded"]).stderr);
+    assert!(said.contains("bushing.datum:"), "{said}");
+    let r = run(&[
+        "draw",
+        "-o",
+        &dir.join("x.jpg").to_string_lossy(),
+        &stack,
+        "--exploded",
+    ]);
+    assert_eq!(r.status.code(), Some(2));
+    assert!(text(&r.stderr).contains(".svg, .pdf, or .png"));
+}
+
 #[test]
 fn colours_used_twice_are_said_to_be() {
     let dir = Dir::new("many");
@@ -1287,7 +1788,11 @@ fn the_viewers_points_are_the_kernels() {
 
     let dir = Dir::new("bought");
     let bought = bought(&dir);
-    for shown in [show_source(TURNED), show(&bought.to_string_lossy(), &[])] {
+    for shown in [
+        show_source(TURNED),
+        show_source(&stand(6.0, 25.0)),
+        show(&bought.to_string_lossy(), &[]),
+    ] {
         let scene = &shown.scene;
         let mut asked: Vec<PointOn> = Vec::new();
         let normal = unit([0.35, -0.8, 0.48]).expect("a direction");
@@ -1561,6 +2066,45 @@ const TURNED: &str = "fn main() {\n    process fdm;\n    \
     let part = cut(cut(cut(base, hole), ball), move(rod, -5.0mm, 6.0mm, 5.0mm));\n    \
     emit move(rotate(part, 3, -5, 8, 25deg), 2000.0mm, -700.0mm, 350.0mm);\n}\n";
 
+/// One part three times on a base of `h` mm, by its mates: upside down, on its side, and at `tilt`
+/// degrees.
+fn stand(h: f64, tilt: f64) -> String {
+    format!(
+        "struct Seat {{ d: Length }}
+fn mark(tilt: Angle, x: Length, y: Length, z: Length) -> Solid {{
+    return move(rotate(cylinder(4mm, 0.2mm, datum_z()), 0, 1, 0, tilt), x, y, z);
+}}
+fn base(h: Length, tilt: Angle) -> Solid {{
+    let bore = move(cylinder(6mm, 30mm, datum_z()), 30mm, 15mm, -5mm);
+    let body = cut(box(60mm, 30mm, h), bore);
+    provide(body.low, Seat {{ d: 4mm }}, mark(0deg, 10mm, 15mm, h));
+    provide(body.side, Seat {{ d: 4mm }}, mark(90deg, 60mm, 15mm, h / 2));
+    provide(body.odd, Seat {{ d: 4mm }}, mark(tilt, 45mm, 15mm, h));
+    return body;
+}}
+fn arm() -> Solid {{
+    let tip = move(cone(8mm, 3mm, 9mm, datum_z()), 6mm, 4mm, 20mm);
+    let across = move(rotate(cylinder(5mm, 20mm, datum_z()), 1, 0, 0, 90deg), 6mm, 14mm, 9mm);
+    let body = cut(fuse(box(12mm, 8mm, 20mm), tip), across);
+    let under = rotate(cylinder(4mm, 0.2mm, datum_z()), 1, 0, 0, 180deg);
+    provide(body.foot, Seat {{ d: 4mm }}, move(under, 6mm, 4mm, 0mm));
+    return body;
+}}
+fn stand(h: Length, tilt: Angle) -> Part {{
+    let foot = base(h, tilt);
+    let upright = arm();
+    let sideways = arm();
+    let odd = arm();
+    glue(foot.low, upright.foot);
+    glue(foot.side, sideways.foot);
+    glue(foot.odd, odd.foot);
+    return assembly(foot, upright, sideways, odd);
+}}
+fn main() {{ process fdm; emit stand({h}mm, {tilt}deg); }}
+"
+    )
+}
+
 /// A bought part with a bore through it.
 fn bought(dir: &Dir) -> PathBuf {
     let cube = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/vendor/widget.step");
@@ -1592,6 +2136,9 @@ fn what_random_views_catch_is_where_the_kernel_says() {
             example("gearbox/main.datum"),
             example("bayonet_mount.datum"),
             dir.write("turned.datum", TURNED)
+                .to_string_lossy()
+                .into_owned(),
+            dir.write("stand.datum", &stand(6.0, 25.0))
                 .to_string_lossy()
                 .into_owned(),
             bought(&dir).to_string_lossy().into_owned(),
@@ -1695,4 +2242,158 @@ fn what_random_views_catch_is_where_the_kernel_says() {
         println!("{w}");
     }
     assert!(wrong.is_empty(), "{} points are not there", wrong.len());
+}
+
+/// The ways of an assembly in words: body, what it goes onto, and which way it comes off.
+fn ways(shown: &Shown, assembly: usize) -> Vec<String> {
+    let name = |n: u32| shown.scene.nodes[n as usize].name.as_str();
+    let direction = |out: [f64; 3]| {
+        let k = (0..3).find(|k| out[*k].abs() > 1.0 - 1e-9);
+        let sign = |k: usize| if out[k] > 0.0 { "+" } else { "-" };
+        k.map_or(format!("{out:.2?}"), |k| {
+            sign(k).to_string() + ["x", "y", "z"][k]
+        })
+    };
+    let ways = shown.scene.assemblies[assembly].ways.iter();
+    ways.map(|w| {
+        assert!(
+            !w.checked && w.first == [0.0; 3],
+            "read off the connectors only"
+        );
+        let onto = w.onto.map_or("-", name);
+        let out = w.out.map_or("-".into(), direction);
+        format!("{} | {onto} | {out}", name(w.node))
+    })
+    .collect()
+}
+
+#[test]
+fn the_scene_says_which_way_every_body_comes_off() {
+    // The bolts of the bracket belong to it, and are in before the cover goes over them.
+    let nested = show(&example("sub_assembly.datum"), &[]);
+    assert_eq!(
+        ways(&nested, 0),
+        [
+            "br/a | - | -",
+            "br/b | br/a | +z",
+            "ISO 4762 M8x40 | br/b | +z",
+            "ISO 4762 M8x40-2 | br/b | +z",
+            "cover | br/b | +z",
+            "ISO 4762 M8x40-3 | cover | +z",
+            "ISO 4762 M8x40-4 | cover | +z",
+        ]
+    );
+    let name = |n: u32| nested.scene.nodes[n as usize].name.as_str();
+    let [group] = &nested.scene.assemblies[0].groups[..] else {
+        panic!("{:?}", nested.scene.assemblies[0].groups);
+    };
+    let bodies: Vec<&str> = group.bodies.iter().map(|b| name(*b)).collect();
+    let own = ["br/a", "br/b", "ISO 4762 M8x40", "ISO 4762 M8x40-2"];
+    assert_eq!((name(group.node), &bodies[..]), ("br", &own[..]));
+
+    let nut = show(&example("panel_mount_nut.datum"), &[]);
+    let wanted = [
+        "block | - | -",
+        "socket | block | +z",
+        "socket nut | block | -z",
+    ];
+    assert_eq!(ways(&nut, 0), wanted);
+    assert_eq!(nut.scene.assemblies[0].groups, []);
+
+    // A spring goes onto its seat before the part that closes it. Each emit is an assembly.
+    let two = show(&example("compression_spring_travel.datum"), &[]);
+    assert_eq!(two.scene.assemblies.len(), 2);
+    let wanted = [
+        "base | - | -",
+        "spring-1 | base | +z",
+        "plunger | base | +z",
+    ];
+    assert_eq!(ways(&two, 0)[..3], wanted);
+
+    // The halves of a living hinge and the web between them are one print.
+    let hinge = show(&example("printed_living_hinge.datum"), &[]);
+    let wanted = [
+        "base | - | -",
+        "living-hinge-web-1 | base | -",
+        "lid | base | -",
+    ];
+    assert_eq!(ways(&hinge, 0), wanted);
+    let whole = Explosion::new(&hinge.scene, None, Units::Parts, 1.0, &|_| true);
+    assert!(!whole.at(1.0).displaces());
+
+    // One part alone cannot be taken apart.
+    let single = show(&example("bushing.datum"), &[]);
+    assert_eq!(single.scene.assemblies, []);
+}
+
+#[test]
+fn a_washer_is_under_its_bolt_and_a_reference_stays() {
+    let s = show_source(
+        "struct Hole { d: Length }
+        fn plate(w: Length) -> Solid {
+            let body = bore_hole(cylinder(w, 6mm, datum_z()), 9mm, datum_z());
+            provide(body.inner, Hole { d: 9mm });
+            return body;
+        }
+        fn stack() -> Part {
+            let base = plate(60mm);
+            let cover = plate(40mm);
+            let table = reference(move(box(400mm, 400mm, 20mm), -200mm, -200mm, -20mm));
+            bolt(base.inner, cover.inner, cap_screw(M8, 20), plain_washer(M8));
+            return assembly(base, cover, table);
+        }
+        fn main() { process fdm; emit stack(); }",
+    );
+    let wanted = [
+        "base | - | -",
+        "cover | base | +z",
+        "ISO 7089 M8 | cover | +z",
+        "ISO 4762 M8x20 | ISO 7089 M8 | +z",
+    ];
+    assert_eq!(ways(&s, 0), wanted);
+    let references = s.scene.assemblies[0].references.iter();
+    let names: Vec<&str> = references
+        .map(|n| s.scene.nodes[*n as usize].name.as_str())
+        .collect();
+    assert_eq!(names, ["table"]);
+}
+
+/// Nothing is left within something else.
+#[test]
+fn a_design_comes_all_apart_along_its_connectors() {
+    let check = |design: &str| {
+        let scene = show(&example(design), &[]).scene;
+        for by in [Units::Parts, Units::Groups] {
+            let apart = Explosion::new(&scene, None, by, 1.0, &|_| true).at(1.0);
+            assert!(apart.displaces(), "{design}");
+            let bodies = scene.assemblies.iter().flat_map(|a| &a.ways);
+            let place = |w: &datum_view_proto::Way| {
+                let b = scene.nodes[w.node as usize].bbox.expect("a box");
+                (w.node, apart.pose(w.node).map_or(b, |p| p.boxed(&b)))
+            };
+            let boxes: Vec<_> = bodies.map(place).collect();
+            for (i, (a, p)) in boxes.iter().enumerate() {
+                for (b, q) in &boxes[i + 1..] {
+                    let into = |k: usize| p.max[k].min(q.max[k]) - p.min[k].max(q.min[k]);
+                    let deep = (0..3).map(into).fold(f64::INFINITY, f64::min);
+                    assert!(deep < 2e-3, "{design} {by:?}: {a} is {deep} mm in {b}");
+                }
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for design in [
+            "sub_assembly.datum",
+            "blocked_screw.datum",
+            "glued_assembly.datum",
+            "panel_mount_nut.datum",
+            "path_rail_drive.datum",
+            "spring_plunger.datum",
+            "torsion_spring.datum",
+            // Without a connector between them.
+            "import_move_rotate.datum",
+        ] {
+            s.spawn(move || check(design));
+        }
+    });
 }

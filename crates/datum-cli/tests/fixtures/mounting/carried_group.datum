@@ -1,0 +1,43 @@
+// A lid with a part under it, put together on its own, then carried home over its springs
+// by the two rods that go in through it.
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    // the base: a socket for each rod's tip
+    let sock1 = move(cylinder(16.4mm, 4mm, datum_z()), 15mm, 15mm, -0.5mm);
+    let sock2 = move(cylinder(16.4mm, 4mm, datum_z()), 45mm, 15mm, -0.5mm);
+    let pocket = move(box(6mm, 9mm, 3mm), 27mm, 10.5mm, 0.5mm);
+    let base = cut(cut(cut(box(60mm, 30mm, 3mm), sock1), sock2), pocket);
+    // the lid over the two coils, a hole for each rod
+    let hole1 = move(cylinder(17mm, 5mm, datum_z()), 15mm, 15mm, 14mm);
+    let hole2 = move(cylinder(17mm, 5mm, datum_z()), 45mm, 15mm, 14mm);
+    let lid = cut(cut(move(box(60mm, 30mm, 3mm), 0mm, 0mm, 15mm), hole1), hole2);
+    // each rod: its shank down through the lid and its coil into the base, its head on the lid
+    let shank1 = move(cylinder(16.3mm, 17.5mm, datum_z()), 15mm, 15mm, 0.5mm);
+    let shank2 = move(cylinder(16.3mm, 17.5mm, datum_z()), 45mm, 15mm, 0.5mm);
+    let rod1 = fuse(shank1, move(cylinder(24mm, 2mm, datum_z()), 15mm, 15mm, 18mm));
+    let rod2 = fuse(shank2, move(cylinder(24mm, 2mm, datum_z()), 45mm, 15mm, 18mm));
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    let seat1 = move(cylinder(16.3mm, 1mm, datum_z()), 15mm, 15mm, 3mm);
+    let seat2 = move(cylinder(16.3mm, 1mm, datum_z()), 45mm, 15mm, 3mm);
+    let top1 = move(cylinder(17mm, 1mm, datum_z()), 15mm, 15mm, 15mm);
+    let top2 = move(cylinder(17mm, 1mm, datum_z()), 45mm, 15mm, 15mm);
+    spring(provide(base.seat1, Seat { d: 20mm }, seat1), provide(lid.seat1, Seat { d: 20mm }, top1), coil,
+           spring_rod(provide(rod1.guide, Seat { d: 16.3mm }, shank1), 0.6mm));
+    spring(provide(base.seat2, Seat { d: 20mm }, seat2), provide(lid.seat2, Seat { d: 20mm }, top2), coil,
+           spring_rod(provide(rod2.guide, Seat { d: 16.3mm }, shank2), 0.6mm));
+    // each rod bonded into the base
+    let foot1 = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 3mm);
+    let foot2 = move(cylinder(1mm, 1mm, datum_z()), 45mm, 15mm, 3mm);
+    glue(provide(base.rod1, Seat { d: 1mm }, foot1), provide(rod1.base, Seat { d: 1mm }, foot1));
+    glue(provide(base.rod2, Seat { d: 1mm }, foot2), provide(rod2.base, Seat { d: 1mm }, foot2));
+    // the lid slides on the rods, up to their heads
+    let s1 = move(cylinder(17mm, 18mm, datum_z()), 15mm, 15mm, 0.5mm);
+    let s2 = move(cylinder(17mm, 18mm, datum_z()), 45mm, 15mm, 0.5mm);
+    slide(provide(rod1.slide, Seat { d: 16.3mm }, shank1), provide(lid.bush1, Seat { d: 17mm }, s1), -2mm, 0mm, 0mm);
+    slide(provide(rod2.slide, Seat { d: 16.3mm }, shank2), provide(lid.bush2, Seat { d: 17mm }, s2), -2mm, 0mm);
+    let hanger = move(box(5mm, 8mm, 12.4mm), 27.5mm, 11mm, 2.6mm);
+    let dot = move(cylinder(1mm, 1mm, datum_z()), 30mm, 15mm, 14mm);
+    glue(provide(lid.hanger, Seat { d: 1mm }, dot), provide(hanger.lid, Seat { d: 1mm }, dot));
+    emit assembly(base, lid, rod1, rod2, hanger);
+}

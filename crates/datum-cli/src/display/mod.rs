@@ -4,8 +4,8 @@
 //! What the user saw at a click (`user_view.rs`) needs no kernel: it is drawn from the scene's
 //! own triangles (`raster.rs`), in the server itself.
 //!
-//! `datum lookup` and `datum draw --color-by` are the same code for one question on the
-//! command line.
+//! `datum lookup`, `datum draw --color-by` and `datum draw --exploded` are the same code for one
+//! question on the command line.
 
 // Without the kernel the commands still parse, and then only say what is missing.
 #![cfg_attr(not(feature = "occt"), allow(dead_code))]
@@ -17,6 +17,10 @@ mod commands;
 #[cfg(feature = "occt")]
 mod lookup;
 mod math;
+#[cfg(feature = "occt")]
+mod mounting;
+#[cfg(feature = "occt")]
+mod packing;
 mod paint;
 #[cfg(feature = "occt")]
 mod picture;
@@ -26,12 +30,16 @@ mod query;
 mod raster;
 mod same;
 #[cfg(feature = "occt")]
-mod source;
+mod sheet;
+#[cfg(feature = "occt")]
+pub(crate) mod source;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "occt")]
 mod tree;
 pub(crate) mod user_view;
+#[cfg(feature = "occt")]
+mod ways;
 
 #[cfg(feature = "occt")]
 pub(crate) use commands::run;
@@ -58,12 +66,33 @@ impl From<ColorByArg> for datum_view_proto::ColorBy {
     }
 }
 
+/// What an exploded sheet pulls apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ExplodedArg {
+    /// Every part and bolt on its own.
+    Parts,
+    /// The groups of the source, the parts in each together.
+    Groups,
+}
+
+impl From<ExplodedArg> for datum_view_proto::Units {
+    fn from(by: ExplodedArg) -> Self {
+        match by {
+            ExplodedArg::Parts => datum_view_proto::Units::Parts,
+            ExplodedArg::Groups => datum_view_proto::Units::Groups,
+        }
+    }
+}
+
 #[derive(Args, Debug)]
 pub(crate) struct DisplayBuildArgs {
     design: PathBuf,
     /// The folder to write into (created if missing).
     #[arg(long)]
     out: PathBuf,
+    /// Write each body as soon as it is finished too, and say so on stdout.
+    #[arg(long)]
+    early: bool,
     /// One chord tolerance (mm) for every part, instead of one by the size of each.
     #[arg(long, value_parser = crate::parse_deflection)]
     deflection: Option<f64>,
@@ -73,8 +102,9 @@ pub(crate) struct DisplayBuildArgs {
     /// Build this part function alone, as the parameter panel does.
     #[arg(long = "fn")]
     function: Option<String>,
-    /// One of its arguments, `name=value`. Repeatable.
-    #[arg(long = "set", requires = "function")]
+    /// Build with another value, `name=value`: of one of its arguments, or without `--fn` of
+    /// a parameter of the design (`c.tb=4mm`). Repeatable.
+    #[arg(long = "set")]
     set: Vec<String>,
 }
 
@@ -113,13 +143,23 @@ pub(crate) struct ColorDrawArgs {
     pub sections: Vec<String>,
 }
 
+/// `datum draw --exploded`.
+#[derive(Debug)]
+pub(crate) struct SheetArgs {
+    pub file: PathBuf,
+    pub output: PathBuf,
+    pub by: ExplodedArg,
+}
+
 #[derive(Debug)]
 pub(crate) enum DisplayCommand {
     Build(DisplayBuildArgs),
     Query { dir: PathBuf },
+    Mounting { dir: PathBuf },
     Render(DisplayRenderArgs),
     Lookup(LookupArgs),
     Draw(ColorDrawArgs),
+    Sheet(SheetArgs),
 }
 
 fn parse_point(s: &str) -> Result<[f64; 3], String> {

@@ -681,22 +681,20 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
         // `part.process = cnc_mill;` becomes a Stmt::Assign; `require(...);` (no
         // `=`) stays a Stmt::Expr. This keeps `=` out of the expression grammar
         // (assignment is a statement, not an expression).
-        // `part.name = "…";` (LANGUAGE.md §7.5): the right-hand side may be a STRING
-        // LITERAL — the only place outside an `import` path; typeck / eval accept it on
-        // `.name` alone.
-        let rhs = expr_parser().map(Ok).or(string_lit().map(Err));
+        // `part.name = "…";` (LANGUAGE.md §7.5): a string LITERAL on the right is a
+        // Stmt::Name; typeck / eval accept it on `.name` alone.
         let expr_or_assign = expr_parser()
-            .then(just(Token::Eq).ignore_then(rhs).or_not())
+            .then(just(Token::Eq).ignore_then(expr_parser()).or_not())
             .then_ignore(just(Token::Semi))
             .map_with_span(|(lhs, rhs), span: std::ops::Range<usize>| match rhs {
-                Some(Ok(value)) => Stmt::Assign {
+                Some(Expr::Str { value, span: at }) => Stmt::Name {
                     target: lhs,
-                    value,
+                    name: Spanned::new(value, at),
                     span: span.into(),
                 },
-                Some(Err(name)) => Stmt::Name {
+                Some(value) => Stmt::Assign {
                     target: lhs,
-                    name,
+                    value,
                     span: span.into(),
                 },
                 None => Stmt::Expr {
@@ -805,7 +803,7 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
         } else {
             expr_parser().boxed()
         };
-        // atom: number | int | struct-literal | path | ident | ( expr )
+        // atom: number | int | text | struct-literal | path | ident | ( expr )
         let number = filter_map(|span: std::ops::Range<usize>, tok| match tok {
             Token::Number(text) => {
                 let (num, unit) = crate::units::split_unit(&text);
@@ -847,6 +845,11 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                 std::iter::empty(),
                 Some(other),
             )),
+        });
+
+        let text = string_lit().map(|s| Expr::Str {
+            value: s.node,
+            span: s.span,
         });
 
         // struct literal: Name { field: expr, ... }
@@ -1017,6 +1020,7 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
         let atom = choice((
             number,
             int,
+            text,
             list_lit,
             paren_or_tuple,
             qualified_struct_lit_atom,

@@ -1,0 +1,422 @@
+//! `Text` values: literals, `label`, and the numbers a text was made from.
+
+use super::{unmangle_name, Abort, EvalOut, Evaluator, Scope, Value};
+use crate::ast::{Arg, Expr, FnDecl, FnParam};
+use crate::diag::Diagnostic;
+use crate::ir::ProfileId;
+use crate::param::{ExprId, Sym};
+use crate::span::Span;
+use crate::text::label::{in_full, in_smaller_unit, print};
+use crate::text::MAX_TEXT_CHARS;
+use crate::units::Quantity;
+
+/// A number and how the parametric shadow tracks it.
+type Number = (Quantity, Sym<ExprId>);
+
+/// A text of at most [`MAX_TEXT_CHARS`] characters.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Text {
+    content: String,
+    /// The numbers printed in it that a parameter may move, in reading order; filled in a parametric
+    /// evaluation only. Each prints at least one character, so there are never more of them.
+    numbers: Vec<Number>,
+}
+
+impl Text {
+    pub(super) fn numbers(&self) -> &[Number] {
+        &self.numbers
+    }
+
+    /// How many characters it has.
+    pub(super) fn chars(&self) -> u64 {
+        self.content.chars().count() as u64
+    }
+}
+
+impl Evaluator<'_> {
+    /// A text literal.
+    pub(super) fn eval_str(&mut self, value: &str, span: Span) -> EvalOut<Value> {
+        let mut text = Text::default();
+        self.append(&mut text, value, &[], span)?;
+        Ok(Value::Text(text))
+    }
+
+    /// `label(a, b, …)`: the values as one text, one after the other.
+    pub(super) fn eval_label(
+        &mut self,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
+        let mut text = Text::default();
+        for (value, at) in self.eval_positional_args("label", args, scope)? {
+            let kind = value.kind_name();
+            let piece = match value {
+                Value::Text(t) => Some(t),
+                Value::Number(q, sym) => print(q).map(|printed| {
+                    if printed.vanished && self.label_warned.insert(at) {
+                        let arg = args.iter().map(|a| &a.value).find(|a| a.span() == at);
+                        let arg = arg.filter(|a| !matches!(a, Expr::Spread { .. }));
+                        self.diagnostics.push(vanished(q, &printed.text, arg, at));
+                    }
+                    let moves = self.param.is_some() && sym != Sym::Const;
+                    Text {
+                        content: printed.text,
+                        numbers: moves.then_some((q, sym)).into_iter().collect(),
+                    }
+                }),
+                _ => None,
+            };
+            let Some(piece) = piece else {
+                self.fatal(
+                    format!(
+                        "`label` prints a text, a number, a length or an angle, not this {kind}"
+                    ),
+                    at,
+                    "E0329",
+                );
+                return Err(Abort);
+            };
+            self.append(&mut text, &piece.content, &piece.numbers, span)?;
+        }
+        Ok(Value::Text(text))
+    }
+
+    /// Put `piece` and the `numbers` in it at the end of `text`, one step of fuel per character.
+    fn append(
+        &mut self,
+        text: &mut Text,
+        piece: &str,
+        numbers: &[Number],
+        span: Span,
+    ) -> EvalOut<()> {
+        let length = text.content.chars().count() + piece.chars().count();
+        if length > MAX_TEXT_CHARS {
+            self.fatal(
+                format!("a text has at most {MAX_TEXT_CHARS} characters, this one has {length}"),
+                span,
+                "E0540",
+            );
+            return Err(Abort);
+        }
+        self.spend_n(piece.chars().count() as u64, span)?;
+        text.content.push_str(piece);
+        text.numbers.extend_from_slice(numbers);
+        Ok(())
+    }
+
+    /// Bind the `Text` parameter `p` of `f`, which runs on its own, to its default.
+    pub(super) fn bind_text_default(
+        &mut self,
+        f: &FnDecl,
+        p: &FnParam,
+        scope: &mut Scope,
+    ) -> EvalOut<()> {
+        let name = &p.name.node;
+        let Some(default) = &p.default else {
+            let function = unmangle_name(&f.name.node);
+            self.fatal(
+                format!("`{function}` is missing argument `{name}`"),
+                p.name.span,
+                "E0314",
+            );
+            return Err(Abort);
+        };
+        let value = self.eval_expr(default, scope)?;
+        scope.bind(name.clone(), value);
+        Ok(())
+    }
+
+    /// Record what the text profile `profile` was made from: the numbers printed in its `text` and
+    /// the `sizes` (height, stroke) of its letters ([`crate::param::ParamRecord::texts`]).
+    #[allow(dead_code)]
+    pub(super) fn record_text(
+        &mut self,
+        profile: ProfileId,
+        text: &Text,
+        sizes: &[Number],
+        span: Span,
+    ) {
+        if let Some(st) = self.param.as_mut() {
+            let numbers = text.numbers.iter().chain(sizes).copied();
+            st.text(profile, numbers.collect(), span);
+        }
+    }
+}
+
+/// The `W0542` of a value `q` that is not zero and prints as `shown`.
+fn vanished(q: Quantity, shown: &str, arg: Option<&Expr>, at: Span) -> Diagnostic {
+    let x = Expr::Ident {
+        name: "x".to_string(),
+        span: at,
+    };
+    let fix = match in_smaller_unit(arg.unwrap_or(&x), q) {
+        Some(call) => format!("print it in a smaller unit, `{call}`"),
+        None => "no unit is small enough for it (a sum that should be zero leaves such a rest)"
+            .to_string(),
+    };
+    Diagnostic::warning(
+        format!(
+            "{} is not zero, but a label shows it as `{shown}` (three decimals): {fix}",
+            in_full(q)
+        ),
+        at,
+    )
+    .with_code("W0542")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use super::Text;
+    use crate::param::ParamState;
+
+    /// `fn probe() -> …` of `source`, run on its own with the free parameters `pins`.
+    fn probe(
+        source: &str,
+        pins: &[(&str, Quantity)],
+        fuel: u64,
+    ) -> (Option<Value>, Vec<Diagnostic>) {
+        let parsed = crate::parser::parse_source(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let checked = crate::typeck::check_program(&parsed.program);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let mut ev = Evaluator::new(&parsed.program, fuel);
+        ev.param = Some(ParamState::new("probe"));
+        ev.param_live = true;
+        let pins = pins.iter().map(|(n, q)| (n.to_string(), *q)).collect();
+        let value = ev.run_parametric("probe", &pins, &BTreeMap::new());
+        (value, ev.diagnostics)
+    }
+
+    fn text(source: &str) -> (Text, Vec<Diagnostic>) {
+        match probe(source, &[], DEFAULT_FUEL) {
+            (Some(Value::Text(t)), diagnostics) => (t, diagnostics),
+            other => panic!("no text: {other:?}"),
+        }
+    }
+
+    /// The text of the expression `e`, which gives no warning.
+    fn content(e: &str) -> String {
+        let (t, diagnostics) = text(&format!("fn probe() -> Text {{ return {e}; }}"));
+        assert!(diagnostics.is_empty(), "{e}: {diagnostics:?}");
+        t.content
+    }
+
+    #[test]
+    fn label_joins_and_prints() {
+        for (e, want) in [
+            (r#""M6""#, "M6"),
+            (r#"label("a", "", "b\n\"")"#, "ab\n\""),
+            (r#"label("M", 6, " x ", 20mm)"#, "M6 x 20mm"),
+            ("label(8mm)", "8mm"),
+            ("label(20deg)", "20°"),
+            ("label(1.5rad)", "85.944°"),
+            ("label(3, 1 / 4, 10 / 4)", "30.252.5"),
+            ("label(0.1 + 0.2)", "0.3"),
+            ("label(0.1mm + 0.2mm)", "0.3mm"),
+            ("label(100.0005mm - 100mm)", "0.001mm"),
+            ("label(2 / 3)", "0.667"),
+            (r#"label(-2.5mm, " ", -0mm, " ", 0deg)"#, "-2.5mm 0mm 0°"),
+            (r#"label("Ø", 8mm / 1mm)"#, "Ø8"),
+            (r#"label(50.8mm / 25.4mm, "\"")"#, "2\""),
+            (r#"label(1500mm / 1000mm, "m")"#, "1.5m"),
+            (r#"label(..["a", "b"], ..[1mm, 2mm])"#, "ab1mm2mm"),
+            (r#"label(label("a", 1), label(2, "b"))"#, "a12b"),
+        ] {
+            assert_eq!(content(e), want, "{e}");
+        }
+    }
+
+    #[test]
+    fn a_text_goes_wherever_a_value_goes() {
+        let source = r#"
+            struct Tag { text: Text, all: [(Text, Count)] }
+            context maker: Text = "HS";
+            fn tag(text: Text = "A", more: Text = label(text, "!")) -> Tag {
+                return Tag { text: more, all: [(text, 1), (maker, 2)] };
+            }
+            fn pick(n: Count) -> Text {
+                if n == 0 { return "zero"; }
+                return label(n);
+            }
+            fn probe() -> Text {
+                let t = tag(text: "B");
+                let (first, n) = t.all[0];
+                let (second, m) = t.all[1];
+                let names = [pick(i) for i in 0..3];
+                for name in names {
+                    if n == 1 { return label(t.text, tag().text, first, second, name, ..names); }
+                }
+                return "none";
+            }
+        "#;
+        let mut parsed = crate::parser::parse_source(source);
+        crate::context::lower(&mut parsed.program);
+        let checked = crate::typeck::check_program(&parsed.program);
+        assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+        let mut ev = Evaluator::new(&parsed.program, DEFAULT_FUEL);
+        match ev.run_parametric("probe", &BTreeMap::new(), &BTreeMap::new()) {
+            Some(Value::Text(t)) => assert_eq!(t.content, "B!A!BHSzerozero12"),
+            other => panic!("{other:?} {:?}", ev.diagnostics),
+        }
+    }
+
+    #[test]
+    fn a_vanished_value_warns_once_and_the_advice_shows_it() {
+        for (body, arg_scope, shown) in [
+            ("label(a)", "let a = 0.0002mm;", "0.2µm"),
+            (
+                "label(a - b)",
+                "let a = 0.0002mm; let b = 0.0001mm;",
+                "0.1µm",
+            ),
+            ("label(-a)", "let a = 0.0000003mm;", "-0.3nm"),
+            ("label(a)", "let a = 0.0001deg;", "0.36arcsec"),
+            ("label(a / 1mm)", "let a = 0.0004mm;", "0.4µm"),
+            ("label(a / 1deg)", "let a = 0.0004deg;", "1.44arcsec"),
+            ("label(1 / 4000)", "", "250ppm"),
+        ] {
+            let source = |e: &str| format!("fn probe() -> Text {{ {arg_scope} return {e}; }}");
+            let (t, diagnostics) = text(&source(body));
+            assert!(t.content.starts_with('0'), "{body}: {}", t.content);
+            let [d] = &diagnostics[..] else {
+                panic!("{body}: {diagnostics:?}")
+            };
+            assert_eq!(d.code.as_deref(), Some("W0542"));
+            assert_eq!(d.severity, crate::diag::Severity::Warning);
+            let advice = d
+                .message
+                .split('`')
+                .rev()
+                .nth(1)
+                .expect("a call in the message");
+            let (t, diagnostics) = text(&source(advice));
+            assert_eq!(
+                (t.content.as_str(), diagnostics.len()),
+                (shown, 0),
+                "{advice}"
+            );
+        }
+        let looped =
+            "fn probe() -> Text { let all = [label(0.0001mm * i) for i in 0..5]; return all[3]; }";
+        let (t, diagnostics) = text(looped);
+        assert_eq!((t.content.as_str(), diagnostics.len()), ("0mm", 1));
+    }
+
+    #[test]
+    fn a_users_own_label_wins_in_its_module() {
+        let source = "fn label(d: Length) -> Text { return \"mine\"; }
+                      fn probe() -> Text { return label(d: 8mm); }";
+        assert_eq!(text(source).0.content, "mine");
+    }
+
+    #[test]
+    fn an_override_is_never_a_text() {
+        let source = "fn post(w: Length, name: Text = \"A\") -> Solid { return box(w, w, w); }
+                      fn main() { process fdm; emit post(1mm); }";
+        let program = crate::parser::parse_source(source).program;
+        let over = BTreeMap::from([("name".to_string(), Quantity::count(5.0))]);
+        let run = evaluate_with_overrides(&program, &over);
+        let codes: Vec<_> = run
+            .diagnostics
+            .iter()
+            .filter_map(|d| d.code.as_deref())
+            .collect();
+        assert_eq!(codes, ["E0360"]);
+    }
+
+    #[test]
+    fn a_text_is_capped_and_its_copies_are_paid_for() {
+        let doubled = |times: usize| {
+            format!(
+                "fn twice(t: Text) -> Text {{ return label(t, t); }}
+                 fn probe() -> Text {{ return {}\"0123456789abcdef\"{}; }}",
+                "twice(".repeat(times),
+                ")".repeat(times)
+            )
+        };
+        assert_eq!(text(&doubled(4)).0.content.len(), 256);
+        let code = |source: &str, fuel: u64| {
+            let (value, diagnostics) = probe(source, &[], fuel);
+            assert!(value.is_none(), "{value:?}");
+            diagnostics.last().and_then(|d| d.code.clone())
+        };
+        assert_eq!(code(&doubled(5), DEFAULT_FUEL).as_deref(), Some("E0540"));
+        // Characters count, not bytes.
+        assert_eq!(
+            content(&format!("\"{}\"", "ß".repeat(256))).chars().count(),
+            256
+        );
+        let long = format!("fn probe() -> Text {{ return \"{}\"; }}", "a".repeat(257));
+        assert_eq!(code(&long, DEFAULT_FUEL).as_deref(), Some("E0540"));
+
+        // 100 copies of 250 characters cost 25000 steps, far more than the 100 of the loop.
+        let copies = format!(
+            "fn probe() -> Text {{ let t = \"{}\"; let all = [t for i in 0..100]; return \"\"; }}",
+            "a".repeat(250)
+        );
+        assert_eq!(code(&copies, 25_000).as_deref(), Some("E0300"));
+        assert!(probe(&copies, &[], 26_000).0.is_some());
+    }
+
+    #[test]
+    fn a_text_remembers_the_parameters_of_its_numbers() {
+        // Through a derived default, two functions, a struct, a list and a spread; `h` reaches the
+        // text only as a constant it is not printed in, `n` not at all.
+        let source = r#"
+            struct Tag { text: Text, h: Length }
+            fn tag(d: Length, h: Length) -> Tag { return Tag { text: label("Ø", d / 1mm), h: h }; }
+            fn side(t: Tag, a: Angle) -> [Text] { return [t.text, "/", label(a)]; }
+            fn probe(d: Length = 8mm, h: Length = 3mm, n: Count = 2, a: Angle = 20deg,
+                     inner: Length = d - 2mm, top: Text = label(inner)) -> Text {
+                let all = side(tag(d, h), a);
+                return label(top, " ", ..all, " ", 7, atan2(h, d));
+            }
+        "#;
+        let pins = [
+            ("d", Quantity::mm(8.0)),
+            ("h", Quantity::mm(3.0)),
+            ("n", Quantity::count(2.0)),
+            (
+                "a",
+                Quantity::new(20f64.to_radians(), crate::units::Dimension::Angle),
+            ),
+        ];
+        let parsed = crate::parser::parse_source(source);
+        let mut ev = Evaluator::new(&parsed.program, DEFAULT_FUEL);
+        ev.param = Some(ParamState::new("probe"));
+        ev.param_live = true;
+        let pinned = pins.iter().map(|(n, q)| (n.to_string(), *q)).collect();
+        let Some(Value::Text(t)) = ev.run_parametric("probe", &pinned, &BTreeMap::new()) else {
+            panic!("{:?}", ev.diagnostics)
+        };
+        assert_eq!(t.content, "6mm Ø8/20° 720.556°");
+        assert_eq!(
+            t.numbers.len(),
+            4,
+            "the constant 7 is no number of a parameter"
+        );
+
+        let height = (Quantity::mm(3.0), Sym::Untracked);
+        let span = Span::new(1, 2);
+        ev.record_text(crate::ir::ProfileId(0), &t, &[height], span);
+        let record = ev.param.take().expect("a record").finish();
+        let [made] = &record.texts[..] else {
+            panic!("{:?}", record.texts)
+        };
+        assert_eq!((made.profile, made.span), (crate::ir::ProfileId(0), span));
+        assert_eq!(
+            record.text_reads(made).into_iter().collect::<Vec<_>>(),
+            ["a", "d"]
+        );
+        // `atan2` has no expression: its number is kept, exact, for a comparison of two runs.
+        let untracked: Vec<_> = made
+            .numbers
+            .iter()
+            .filter(|(_, s)| *s == Sym::Untracked)
+            .collect();
+        assert_eq!(untracked.len(), 2);
+        assert_eq!(untracked[0].0.value, 3f64.atan2(8.0));
+    }
+}

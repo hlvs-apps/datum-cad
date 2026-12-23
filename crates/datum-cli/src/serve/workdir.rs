@@ -118,4 +118,8 @@ impl GenDir {
     pub fn query_log(&self) -> PathBuf {
         self.0.path().join("query.log")
     }
+
+    pub fn mounting_log(&self) -> PathBuf {
+        self.0.path().join("mounting.log")
+    }
 }

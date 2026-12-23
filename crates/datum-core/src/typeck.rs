@@ -39,6 +39,8 @@ use crate::span::{Span, Spanned};
 use crate::types::Type;
 use crate::units::{dimension_of_suffix, Dimension};
 
+mod text;
+
 /// The result of type checking: any diagnostics produced. An empty (error-free)
 /// vector means the program is well-typed.
 #[derive(Debug, Default)]
@@ -962,7 +964,7 @@ impl Checker {
                 let _ = self.infer_expr(base, scope);
                 self.error_code(
                     format!(
-                        "a string literal is only a part's name (`part.name = \"…\";`): \
+                        "a string is assigned only to a part's name (`part.name = \"…\";`): \
                          `part.{}` does not take a string",
                         field.node
                     ),
@@ -973,7 +975,7 @@ impl Checker {
             other => {
                 let _ = self.infer_expr(other, scope);
                 self.error_code(
-                    "a string literal is only a part's name (`part.name = \"…\";`)",
+                    "a string is assigned only to a part's name (`part.name = \"…\";`)",
                     name.span,
                     "E0200",
                 );
@@ -1030,6 +1032,7 @@ impl Checker {
                 }
             },
             Expr::Int { .. } => Type::count(),
+            Expr::Str { .. } => Type::Text,
             Expr::Ident { name, span } => self.infer_ident(name, *span, scope),
             Expr::Path {
                 module, name, span, ..
@@ -1347,6 +1350,10 @@ impl Checker {
             UnOp::Neg => match &t {
                 Type::Error => Type::Error,
                 Type::Scalar(d) => Type::Scalar(*d),
+                Type::Text => {
+                    self.text_operand(BinOp::Sub, span);
+                    Type::Error
+                }
                 other => {
                     self.error(
                         format!("cannot negate a value of type `{}`", other.display()),
@@ -1380,6 +1387,14 @@ impl Checker {
 
         let (ld, rd) = match (lt.as_dimension(), rt.as_dimension()) {
             (Some(a), Some(b)) => (a, b),
+            _ if matches!(lt, Type::Text) || matches!(rt, Type::Text) => {
+                self.text_operand(op, span);
+                return if op.is_comparison() {
+                    Type::Bool
+                } else {
+                    Type::Error
+                };
+            }
             _ => {
                 // A non-scalar operand to an arithmetic/comparison op.
                 self.error(
@@ -1954,6 +1969,9 @@ impl Checker {
             let inferred = self.infer_builtin_arg_types(args, scope);
             let b = resolve_overload(&name, &inferred, b);
             let arg_types = self.check_builtin_args(&name, &b, args, inferred, span, scope);
+            if name == "label" {
+                self.check_label_args(args, &arg_types, scope);
+            }
             // `sqrt` is dimension-polymorphic (`sqrt(Area) -> Length`): its result
             // halves the argument's exponents. Any other arity/argument shape keeps
             // the table's `Dimensionless` (the argument error already fired).
@@ -3679,7 +3697,8 @@ impl Scope {
 pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
-        "line_to"
+        "label"
+            | "line_to"
             | "path_line"
             | "path_turn"
             | "path_bend"
@@ -3862,6 +3881,7 @@ fn describe_arg_shape(expr: &Expr) -> &'static str {
         Expr::ListComp { .. } => "a list comprehension",
         Expr::Index { .. } => "an index expression",
         Expr::Tuple { .. } => "a tuple",
+        Expr::Str { .. } => "a text",
         Expr::Spread { .. } => "a spread",
         Expr::Ident { .. } | Expr::Int { .. } => "a designation token",
     }
@@ -4492,6 +4512,12 @@ fn builtin(name: &str) -> Option<Builtin> {
         // fallback type. A pole of `tan`, `sqrt` of a negative and `atan2(0, 0)`
         // are the evaluator's E0485.
         "sin" | "cos" | "tan" => b(vec![Type::angle()], Type::dimensionless()),
+        // `label(a, b, …) -> Text` prints values of several types; which ones is checked by
+        // `Checker::check_label_args`, so this row takes any.
+        "label" => Builtin {
+            variadic_min: Some(1),
+            ..b(vec![Type::Error], Type::Text)
+        },
         // `asin`/`acos(ratio) -> Angle`; an argument outside [-1, 1] is E0485.
         "asin" | "acos" => b(vec![Type::dimensionless()], Type::angle()),
         "atan2" => b(vec![Type::length(), Type::length()], Type::angle()),

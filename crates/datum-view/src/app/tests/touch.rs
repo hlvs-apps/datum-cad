@@ -190,7 +190,7 @@ fn a_bar_without_room_keeps_the_rest_in_its_menu() {
     }
     rig.click("More");
     rig.must_say("Agent is waiting for messages");
-    rig.must_say("parameters overridden");
+    rig.must_say("values not in the source");
     rig.must_say("Full screen");
     rig.click("Reload");
     assert!(rig.server.get().heard.contains(&ClientMsg::Reload));

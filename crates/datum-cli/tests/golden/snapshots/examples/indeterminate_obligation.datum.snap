@@ -64,6 +64,9 @@ args of `spaced`: Ok(
                 declared_at: Some(
                     1447..1469,
                 ),
+                set_at: Some(
+                    1464..1469,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -80,6 +83,9 @@ args of `spaced`: Ok(
                 group: None,
                 declared_at: Some(
                     1471..1485,
+                ),
+                set_at: Some(
+                    1483..1485,
                 ),
             },
             ArgRow {
@@ -98,6 +104,9 @@ args of `spaced`: Ok(
                 declared_at: Some(
                     1487..1501,
                 ),
+                set_at: Some(
+                    1499..1501,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -114,6 +123,9 @@ args of `spaced`: Ok(
                 group: None,
                 declared_at: Some(
                     1503..1520,
+                ),
+                set_at: Some(
+                    1515..1520,
                 ),
             },
         ],

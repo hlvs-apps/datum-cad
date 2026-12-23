@@ -7,8 +7,8 @@
 //! - REMOVED: `param`, `target` keyword tokens (the v1 header is gone).
 //! - ADDED: `pub` (visibility), `import` (module declarations), `process` and
 //!   `emit` (entry-point statements), `::` ([`Token::ColonColon`], qualified
-//!   path access), and a double-quoted string literal ([`Token::Str`], used by
-//!   `import "path"`).
+//!   path access), and a double-quoted string literal ([`Token::Str`]: a text, a
+//!   part name, or the path of an `import`).
 //!
 //! Design notes on literals (these decisions are load-bearing for the parser):
 //! - A *unit-suffixed* numeric literal like `2.0mm`, `20deg`, `20N`, `30MPa` is a
@@ -91,10 +91,10 @@ pub enum Token {
     Ident(String),
 
     // ---- string literals ----
-    // A double-quoted string. Used by `import "relative/path"`. No escapes are
-    // needed for module paths, so the body is any run of non-`"`, non-newline
-    // bytes; the captured String EXCLUDES the surrounding quotes.
-    #[regex(r#""[^"\n]*""#, |lex| {
+    // A double-quoted string on one line: a text, a part name or an import path. A
+    // backslash keeps the next character inside (`\"`). The captured String EXCLUDES the
+    // surrounding quotes; `lexer.rs` resolves its escapes (crate::string_lit).
+    #[regex(r#""([^"\\\n]|\\[^\n])*""#, |lex| {
         let s = lex.slice();
         // Strip the surrounding quotes. The regex guarantees both are present.
         s[1..s.len() - 1].to_owned()

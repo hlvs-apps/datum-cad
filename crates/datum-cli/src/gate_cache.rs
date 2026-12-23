@@ -24,12 +24,17 @@
 //!   order detail and the chain diagnostics name members by them, so a same-length rename
 //!   must miss). The IR includes spring specifications, sites, stops and loads when present,
 //!   so changing them invalidates spring mounting steps cached with a jointed order;
-//! - the CONTENT (SHA-256) of every imported asset file the IR references;
+//! - the CONTENT (SHA-256) of every imported asset file the IR references. With a file that
+//!   cannot be fingerprinted whole (a STEP that names other files, which the kernel reads too)
+//!   nothing is stored or reused, nor is a verdict stored when a file changed during the run
+//!   ([`crate::imported_files`]);
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
 //!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`,
 //!   `DATUM_LOWERING_MEMO`, `DATUM_GEOM_CACHE`, `DATUM_PARALLEL_LOWERING` (a memo, cache or
-//!   parallel path switched off must not be defeated by a warm entry stored with it on). (`--allow-indeterminate` does not
+//!   parallel path switched off must not be defeated by a warm entry stored with it on), and
+//!   what OpenCascade reads from the environment itself (`CSF_…`; both are
+//!   [`Program::switches`]). (`--allow-indeterminate` does not
 //!   change a verdict — only whether an INDETERMINATE one may be written — so it is not
 //!   part of the key.)
 //!
@@ -60,12 +65,16 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use datum_core::discharge::Status;
+use datum_core::geom::asset::FileStamp;
 use datum_core::ir::{Design, ShapeId};
 use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
+use crate::imported_files::{changed_asset, fingerprints};
+use crate::sources::Program;
+
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 7;
+pub const CACHE_FORMAT_VERSION: u32 = 8;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -82,9 +91,9 @@ pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
 pub(crate) const DATUM_VERSION: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
 
-/// The proof switches read from the environment (part of the key) — every memo and cache
-/// switch included: a run with one switched off must compute, never reuse an entry stored
-/// with it on.
+/// The proof switches read from the environment (part of the key, [`Program::switches`]) — every
+/// memo and cache switch included: a run with one switched off must compute, never reuse an
+/// entry stored with it on.
 pub(crate) const SWITCHES: [&str; 9] = [
     "DATUM_JOINT_KERNEL",
     "DATUM_JOINT_MEMO",
@@ -127,6 +136,9 @@ pub struct CacheKey {
     /// Lower-case hex SHA-256 of `material`.
     pub hex: String,
     material: String,
+    /// The imported files as `material` has them ([`fingerprints`]); `Err`: why it cannot have
+    /// them, and then the cache is not used.
+    imported: Result<Vec<(String, FileStamp)>, String>,
 }
 
 /// The cache directory and its size cap.
@@ -162,9 +174,7 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
     struct Material<'a> {
         format: u32,
         verdict: &'a str,
-        datum_version: &'a str,
-        source_hash: &'a str,
-        kernel_version: &'a str,
+        program: Program,
         ir_sha256: String,
         manufacturing_sha256: String,
         /// The member-name tables the IR's `Debug` omits (presentation only — but the
@@ -173,35 +183,24 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
         spread_names_sha256: String,
         assets: Vec<(String, String)>,
         roots: Vec<usize>,
-        switches: Vec<(&'a str, Option<String>)>,
     }
-    let assets = design
-        .imported_assets
-        .iter()
-        .map(|a| {
-            let path = a.path.clone();
-            let content = std::fs::read(&path)
-                .map(|b| sha_hex(&b))
-                .unwrap_or_else(|e| format!("unreadable: {e}"));
-            (path, content)
-        })
-        .collect();
+    let (assets, imported) = match fingerprints(design) {
+        Ok(files) => (files.contents, Ok(files.stamps)),
+        Err(why) => (Vec::new(), Err(why)),
+    };
     let m = Material {
         format: CACHE_FORMAT_VERSION,
         verdict,
-        datum_version: DATUM_VERSION.trim(),
-        source_hash: SOURCE_HASH,
-        kernel_version,
+        program: Program {
+            kernel_version: kernel_version.to_string(),
+            ..Program::current()
+        },
         ir_sha256: sha_hex(format!("{design:?}").as_bytes()),
         manufacturing_sha256: sha_hex(format!("{:?}", design.manufacturing).as_bytes()),
         union_names_sha256: sha_hex(format!("{:?}", design.union_names).as_bytes()),
         spread_names_sha256: sha_hex(format!("{:?}", design.spread_names).as_bytes()),
         assets,
         roots: roots.iter().map(|r| r.0).collect(),
-        switches: SWITCHES
-            .iter()
-            .map(|v| (*v, std::env::var(v).ok()))
-            .collect(),
     };
     // Plain strings and numbers: serializing cannot fail; an empty material would only be
     // a guaranteed miss.
@@ -209,6 +208,7 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
     CacheKey {
         hex: sha_hex(material.as_bytes()),
         material,
+        imported,
     }
 }
 
@@ -276,6 +276,76 @@ struct OrderRec {
     /// ([`datum_core::insertion::threading::Threading`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     threadings: Vec<ThreadingRec>,
+    /// The bolts and panel nuts ([`datum_core::insertion::HardwareStep`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hardware: Vec<HardwareRec>,
+    /// Those that cannot go in ([`datum_core::insertion::StuckHardware`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stuck_hardware: Vec<StuckHardwareRec>,
+    /// How the rides' chains go in ([`datum_core::ride_assembly::ChainWay`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chain_ways: Vec<ChainWayRec>,
+    /// What the retained joints add to the withdrawals ([`datum_core::insertion::JointWay`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    joint_ways: Vec<(usize, JointWayRec)>,
+}
+
+/// Straight legs: axis and length, `f64::to_bits`.
+type LegRec = ([u64; 3], u64);
+
+/// A bolt's screw and washer (standard parts); a panel nut has no screw.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HardwareKindRec {
+    screw: Option<usize>,
+    washer: Option<usize>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HardwareRec {
+    connector: usize,
+    kind: HardwareKindRec,
+    members: [usize; 2],
+    after: usize,
+    bench: bool,
+    displaced: usize,
+    legs: Vec<LegRec>,
+    engaged: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<RigidPathRec>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StuckHardwareRec {
+    connector: usize,
+    kind: HardwareKindRec,
+    blocker: Option<usize>,
+    why: String,
+}
+
+/// A [`datum_core::insertion::JointWay`], `f64::to_bits`.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum JointWayRec {
+    Turned([u64; 3], [u64; 3], u64),
+    Parked(u64),
+}
+
+/// A chain's way in: its links lowered (`links`: members, the way out), or `threaded`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ChainWayRec {
+    ride: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    links: Vec<(Vec<usize>, LegRec)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    threaded: Option<ThreadedChainRec>,
+}
+
+/// [`datum_core::ride_assembly::ChainInto::Threaded`], every number `f64::to_bits`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ThreadedChainRec {
+    entry: u64,
+    out: Option<[u64; 3]>,
+    travel: u64,
+    window: [u64; 2],
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -284,8 +354,10 @@ struct ThreadingRec {
     connector: usize,
     entry: u64,
     seat: u64,
+    clear: u64,
     samples: usize,
     with: Vec<usize>,
+    along: Vec<usize>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -435,6 +507,176 @@ fn vec_bits(v: [f64; 3]) -> [u64; 3] {
 /// A vector stored by [`vec_bits`] back.
 fn vec_of_bits(b: [u64; 3]) -> [f64; 3] {
     b.map(f64::from_bits)
+}
+
+fn leg_bits((axis, length): ([f64; 3], f64)) -> LegRec {
+    (vec_bits(axis), length.to_bits())
+}
+
+fn leg_of_bits((axis, length): LegRec) -> ([f64; 3], f64) {
+    (vec_of_bits(axis), f64::from_bits(length))
+}
+
+fn joint_way_rec(way: &datum_core::insertion::JointWay) -> JointWayRec {
+    use datum_core::insertion::JointWay;
+    match *way {
+        JointWay::Turned {
+            axis,
+            origin,
+            angle,
+        } => JointWayRec::Turned(vec_bits(axis), vec_bits(origin), angle.to_bits()),
+        JointWay::Parked { travel } => JointWayRec::Parked(travel.to_bits()),
+    }
+}
+
+fn joint_way_of(r: JointWayRec) -> datum_core::insertion::JointWay {
+    use datum_core::insertion::JointWay;
+    match r {
+        JointWayRec::Turned(axis, origin, angle) => JointWay::Turned {
+            axis: vec_of_bits(axis),
+            origin: vec_of_bits(origin),
+            angle: f64::from_bits(angle),
+        },
+        JointWayRec::Parked(travel) => JointWay::Parked {
+            travel: f64::from_bits(travel),
+        },
+    }
+}
+
+fn hardware_kind_rec(kind: datum_core::insertion::HardwareKind) -> HardwareKindRec {
+    use datum_core::insertion::HardwareKind;
+    let (screw, washer) = match kind {
+        HardwareKind::Bolt { screw, washer } => (Some(screw), washer),
+        HardwareKind::PanelNut => (None, None),
+    };
+    HardwareKindRec { screw, washer }
+}
+
+fn hardware_kind_of(r: HardwareKindRec) -> datum_core::insertion::HardwareKind {
+    use datum_core::insertion::HardwareKind;
+    match r.screw {
+        Some(screw) => HardwareKind::Bolt {
+            screw,
+            washer: r.washer,
+        },
+        None => HardwareKind::PanelNut,
+    }
+}
+
+fn chain_way_rec(way: &datum_core::ride_assembly::ChainWay) -> ChainWayRec {
+    use datum_core::ride_assembly::ChainInto;
+    let (links, threaded) = match &way.into {
+        ChainInto::Lowered(links) => {
+            let links = links
+                .iter()
+                .map(|l| (l.members.clone(), leg_bits((l.out, l.travel))));
+            (links.collect(), None)
+        }
+        ChainInto::Threaded {
+            entry,
+            out,
+            travel,
+            window: (from, to),
+        } => {
+            let threaded = ThreadedChainRec {
+                entry: entry.to_bits(),
+                out: out.map(vec_bits),
+                travel: travel.to_bits(),
+                window: [from, to].map(|x| x.to_bits()),
+            };
+            (Vec::new(), Some(threaded))
+        }
+    };
+    ChainWayRec {
+        ride: way.ride,
+        links,
+        threaded,
+    }
+}
+
+fn chain_way_of(r: ChainWayRec) -> datum_core::ride_assembly::ChainWay {
+    use datum_core::ride_assembly::{ChainInto, ChainWay, LinkWay};
+    let into = match r.threaded {
+        Some(t) => ChainInto::Threaded {
+            entry: f64::from_bits(t.entry),
+            out: t.out.map(vec_of_bits),
+            travel: f64::from_bits(t.travel),
+            window: (f64::from_bits(t.window[0]), f64::from_bits(t.window[1])),
+        },
+        None => ChainInto::Lowered(
+            r.links
+                .into_iter()
+                .map(|(members, leg)| {
+                    let (out, travel) = leg_of_bits(leg);
+                    LinkWay {
+                        members,
+                        out,
+                        travel,
+                    }
+                })
+                .collect(),
+        ),
+    };
+    ChainWay { ride: r.ride, into }
+}
+
+fn rigid_path_rec(member: usize, path: &datum_core::insertion::RigidPath) -> RigidPathRec {
+    RigidPathRec {
+        member,
+        pivot: vec_bits(path.pivot),
+        threaded_lead: path.threaded_lead,
+        joints: path
+            .joints
+            .iter()
+            .map(|j| PathJointRec {
+                members: j.members.clone(),
+                connector: j.connector,
+                angular: j.angular,
+                axis: vec_bits(j.axis),
+                origin: vec_bits(j.origin),
+            })
+            .collect(),
+        poses: path
+            .poses
+            .iter()
+            .map(|p| {
+                (
+                    vec_bits(p.offset),
+                    vec_bits(p.rotation),
+                    p.joints.map(f64::to_bits),
+                )
+            })
+            .collect(),
+    }
+}
+
+fn rigid_path_of(path: RigidPathRec) -> datum_core::insertion::RigidPath {
+    datum_core::insertion::RigidPath {
+        pivot: vec_of_bits(path.pivot),
+        threaded_lead: path.threaded_lead,
+        joints: path
+            .joints
+            .into_iter()
+            .map(|j| datum_core::insertion::PathJoint {
+                members: j.members,
+                connector: j.connector,
+                angular: j.angular,
+                axis: vec_of_bits(j.axis),
+                origin: vec_of_bits(j.origin),
+            })
+            .collect(),
+        poses: path
+            .poses
+            .into_iter()
+            .map(
+                |(offset, rotation, joint)| datum_core::insertion::RigidWaypoint {
+                    offset: vec_of_bits(offset),
+                    rotation: vec_of_bits(rotation),
+                    joints: joint.map(f64::from_bits),
+                },
+            )
+            .collect(),
+    }
 }
 
 fn line_rec(l: &ProofLine) -> LineRec {
@@ -593,8 +835,10 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         connector: t.connector,
                         entry: t.entry.to_bits(),
                         seat: t.seat.to_bits(),
+                        clear: t.clear.to_bits(),
                         samples: t.samples,
                         with: t.with.clone(),
+                        along: t.along.clone(),
                     })
                     .collect(),
                 mounting_pose: o.mounting_pose.as_ref().map(|p| MountingPoseRec {
@@ -609,33 +853,7 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                 rigid_paths: o
                     .rigid_paths
                     .iter()
-                    .map(|(&member, path)| RigidPathRec {
-                        member,
-                        pivot: vec_bits(path.pivot),
-                        threaded_lead: path.threaded_lead,
-                        joints: path
-                            .joints
-                            .iter()
-                            .map(|j| PathJointRec {
-                                members: j.members.clone(),
-                                connector: j.connector,
-                                angular: j.angular,
-                                axis: vec_bits(j.axis),
-                                origin: vec_bits(j.origin),
-                            })
-                            .collect(),
-                        poses: path
-                            .poses
-                            .iter()
-                            .map(|p| {
-                                (
-                                    vec_bits(p.offset),
-                                    vec_bits(p.rotation),
-                                    p.joints.map(f64::to_bits),
-                                )
-                            })
-                            .collect(),
-                    })
+                    .map(|(&member, path)| rigid_path_rec(member, path))
                     .collect(),
                 fastener_paths: o
                     .fastener_paths
@@ -651,10 +869,37 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                             .collect(),
                     })
                     .collect(),
-                withdrawal_pre: o
-                    .withdrawal_pre
+                withdrawal_pre: o.withdrawal_pre.iter().map(|w| w.map(leg_bits)).collect(),
+                hardware: o
+                    .hardware
                     .iter()
-                    .map(|w| w.map(|(axis, len)| (vec_bits(axis), len.to_bits())))
+                    .map(|h| HardwareRec {
+                        connector: h.connector,
+                        kind: hardware_kind_rec(h.kind),
+                        members: h.members,
+                        after: h.after,
+                        bench: h.bench,
+                        displaced: h.displaced,
+                        legs: h.legs.iter().copied().map(leg_bits).collect(),
+                        engaged: h.engaged.to_bits(),
+                        path: h.path.as_ref().map(|p| rigid_path_rec(0, p)),
+                    })
+                    .collect(),
+                stuck_hardware: o
+                    .stuck_hardware
+                    .iter()
+                    .map(|h| StuckHardwareRec {
+                        connector: h.connector,
+                        kind: hardware_kind_rec(h.kind),
+                        blocker: h.blocker,
+                        why: h.why.clone(),
+                    })
+                    .collect(),
+                chain_ways: o.chain_ways.iter().map(chain_way_rec).collect(),
+                joint_ways: o
+                    .joint_ways
+                    .iter()
+                    .map(|(&m, way)| (m, joint_way_rec(way)))
                     .collect(),
             })
             .collect(),
@@ -708,6 +953,7 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
         // A path's poses carry a coordinate for each of its joints.
         if o.rigid_paths
             .iter()
+            .chain(o.hardware.iter().filter_map(|h| h.path.as_ref()))
             .any(|p| p.joints.len() > datum_core::insertion::MAX_PATH_JOINTS)
         {
             return None;
@@ -807,8 +1053,10 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                                 connector: t.connector,
                                 entry: f64::from_bits(t.entry),
                                 seat: f64::from_bits(t.seat),
+                                clear: f64::from_bits(t.clear),
                                 samples: t.samples,
                                 with: t.with,
+                                along: t.along,
                             },
                         )
                     })
@@ -827,37 +1075,7 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 rigid_paths: o
                     .rigid_paths
                     .into_iter()
-                    .map(|path| {
-                        (
-                            path.member,
-                            datum_core::insertion::RigidPath {
-                                pivot: vec_of_bits(path.pivot),
-                                threaded_lead: path.threaded_lead,
-                                joints: path
-                                    .joints
-                                    .into_iter()
-                                    .map(|j| datum_core::insertion::PathJoint {
-                                        members: j.members,
-                                        connector: j.connector,
-                                        angular: j.angular,
-                                        axis: vec_of_bits(j.axis),
-                                        origin: vec_of_bits(j.origin),
-                                    })
-                                    .collect(),
-                                poses: path
-                                    .poses
-                                    .into_iter()
-                                    .map(|(offset, rotation, joint)| {
-                                        datum_core::insertion::RigidWaypoint {
-                                            offset: vec_of_bits(offset),
-                                            rotation: vec_of_bits(rotation),
-                                            joints: joint.map(f64::from_bits),
-                                        }
-                                    })
-                                    .collect(),
-                            },
-                        )
-                    })
+                    .map(|path| (path.member, rigid_path_of(path)))
                     .collect(),
                 fastener_paths: o
                     .fastener_paths
@@ -883,7 +1101,38 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 withdrawal_pre: o
                     .withdrawal_pre
                     .into_iter()
-                    .map(|w| w.map(|(axis, len)| (vec_of_bits(axis), f64::from_bits(len))))
+                    .map(|w| w.map(leg_of_bits))
+                    .collect(),
+                hardware: o
+                    .hardware
+                    .into_iter()
+                    .map(|h| datum_core::insertion::HardwareStep {
+                        connector: h.connector,
+                        kind: hardware_kind_of(h.kind),
+                        members: h.members,
+                        after: h.after,
+                        bench: h.bench,
+                        displaced: h.displaced,
+                        legs: h.legs.into_iter().map(leg_of_bits).collect(),
+                        engaged: f64::from_bits(h.engaged),
+                        path: h.path.map(rigid_path_of),
+                    })
+                    .collect(),
+                stuck_hardware: o
+                    .stuck_hardware
+                    .into_iter()
+                    .map(|h| datum_core::insertion::StuckHardware {
+                        connector: h.connector,
+                        kind: hardware_kind_of(h.kind),
+                        blocker: h.blocker,
+                        why: h.why,
+                    })
+                    .collect(),
+                chain_ways: o.chain_ways.into_iter().map(chain_way_of).collect(),
+                joint_ways: o
+                    .joint_ways
+                    .into_iter()
+                    .map(|(m, way)| (m, joint_way_of(way)))
                     .collect(),
             },
         ));
@@ -948,6 +1197,7 @@ impl GateCache {
     }
 
     fn load_entry(&self, key: &CacheKey) -> Option<Entry> {
+        key.imported.as_ref().ok()?;
         let path = self.path(key);
         let bytes = std::fs::read(&path).ok()?;
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
@@ -973,6 +1223,9 @@ impl GateCache {
     }
 
     fn store_entry(&self, key: &CacheKey, entry: &Entry) -> Result<(), String> {
+        if let Some(path) = changed_asset(key.imported.as_ref()?) {
+            return Err(format!("the imported `{path}` changed during the run"));
+        }
         let bytes = serde_json::to_vec(entry).map_err(|e| format!("encode the entry: {e}"))?;
         self.store_bytes(&self.path(key), &bytes)
     }
@@ -1339,10 +1592,89 @@ mod tests {
                             connector: 2,
                             entry: 0.0,
                             seat: tight,
+                            clear: tight,
                             samples: 400,
                             with: vec![5],
+                            along: vec![2, 5],
                         },
                     )]),
+                    hardware: vec![
+                        datum_core::insertion::HardwareStep {
+                            connector: 5,
+                            kind: datum_core::insertion::HardwareKind::Bolt {
+                                screw: 3,
+                                washer: Some(4),
+                            },
+                            members: [0, 2],
+                            after: 2,
+                            bench: true,
+                            displaced: 1,
+                            legs: vec![([0.0, tight, -0.0], tight), ([1.0, 0.0, 0.0], f64::NAN)],
+                            engaged: tight,
+                            path: Some(datum_core::insertion::RigidPath {
+                                pivot: [tight, 0.0, 1.0],
+                                threaded_lead: true,
+                                joints: Vec::new(),
+                                poses: vec![datum_core::insertion::RigidWaypoint {
+                                    offset: [0.0, tight, 0.0],
+                                    rotation: [-0.0, 0.0, tight],
+                                    joints: [0.0, 0.0],
+                                }],
+                            }),
+                        },
+                        datum_core::insertion::HardwareStep {
+                            connector: 6,
+                            kind: datum_core::insertion::HardwareKind::PanelNut,
+                            members: [2, 1],
+                            after: 3,
+                            bench: false,
+                            displaced: 0,
+                            legs: vec![([0.0, 0.0, -1.0], 2.0)],
+                            engaged: 0.1 + 0.2,
+                            path: None,
+                        },
+                    ],
+                    stuck_hardware: vec![datum_core::insertion::StuckHardware {
+                        connector: 7,
+                        kind: datum_core::insertion::HardwareKind::Bolt {
+                            screw: 1,
+                            washer: None,
+                        },
+                        blocker: Some(2),
+                        why: "in the way".into(),
+                    }],
+                    joint_ways: std::collections::BTreeMap::from([
+                        (
+                            1,
+                            datum_core::insertion::JointWay::Turned {
+                                axis: [0.0, -0.0, tight],
+                                origin: [tight, 1.0, 2.0],
+                                angle: -tight,
+                            },
+                        ),
+                        (3, datum_core::insertion::JointWay::Parked { travel: tight }),
+                    ]),
+                    chain_ways: vec![
+                        datum_core::ride_assembly::ChainWay {
+                            ride: 0,
+                            into: datum_core::ride_assembly::ChainInto::Lowered(vec![
+                                datum_core::ride_assembly::LinkWay {
+                                    members: vec![1, 4],
+                                    out: [0.0, tight, 1.0],
+                                    travel: tight,
+                                },
+                            ]),
+                        },
+                        datum_core::ride_assembly::ChainWay {
+                            ride: 1,
+                            into: datum_core::ride_assembly::ChainInto::Threaded {
+                                entry: tight,
+                                out: Some([-0.0, 1.0, tight]),
+                                travel: 0.1 + 0.2,
+                                window: (tight, -tight),
+                            },
+                        },
+                    ],
                     rigid_paths: std::collections::BTreeMap::from([(
                         1,
                         datum_core::insertion::RigidPath {
@@ -1434,6 +1766,37 @@ mod tests {
         );
     }
 
+    // Value: protects=an entry written before the order knew its hardware is not read as an
+    // order without hardware; fails_when=the format number stays or is not looked at;
+    // why_new=the stored order has new fields, and an old entry has none of them; seam=the
+    // entry's own `format` field rewritten; no_claim=a migration of old entries.
+    #[test]
+    fn an_entry_of_the_format_before_the_hardware_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = GateCache {
+            dir: dir.path().to_path_buf(),
+            max_bytes: DEFAULT_CACHE_MAX_BYTES,
+        };
+        let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        let key = cache_key(&d, &[], "7.9.1");
+        let verdict = Verdict {
+            kernel: Vec::new(),
+            orders: vec![(0, datum_core::insertion::InsertionOrder::default())],
+        };
+        cache.store(&key, &verdict).unwrap();
+        assert!(cache.load(&key).is_some());
+        let path = cache.path(&key);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let old = text.replacen(
+            &format!("\"format\":{CACHE_FORMAT_VERSION}"),
+            "\"format\":6",
+            1,
+        );
+        assert_ne!(text, old, "the entry names its format");
+        std::fs::write(&path, old).unwrap();
+        assert!(cache.load(&key).is_none());
+    }
+
     /// A ride's motion verdict has its own key (never a joint verdict's) and round-trips
     /// bit-exactly — the margin, the report and the diagnostics.
     #[test]
@@ -1468,6 +1831,47 @@ mod tests {
             kernel: Vec::new(),
             orders: Vec::new(),
         }
+    }
+
+    // Value: protects=the proofs and the mounting order of a design hold for every byte the kernel
+    // has read: a STEP that names other files, which are not in the key, is never cached, and a
+    // file replaced during the run is not stored under its old content; fails_when=only the bytes
+    // of the imported file are looked at (the order found for a shorter component is reported for
+    // the longer one it collides with, and the viewer shows it as proven); why_new=the verdict
+    // cache stood down for such a file and this one did not; seam=none; no_claim=what is read
+    // through such a reference (cli_verdict_cache_external_refs.rs).
+    #[test]
+    fn a_verdict_about_more_than_the_key_holds_is_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = GateCache {
+            dir: dir.path().join("gate"),
+            max_bytes: DEFAULT_CACHE_MAX_BYTES,
+        };
+        let step = dir.path().join("main.step");
+        let mut d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");
+        d.add_imported_asset(datum_core::ir::ImportedAsset {
+            path: step.display().to_string(),
+            format: datum_core::ir::AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span: datum_core::Span::new(0, 1),
+        });
+        std::fs::write(&step, "#1=PRODUCT('a','a','',());").unwrap();
+        let alone = cache_key(&d, &[], "7.9.1");
+        cache.store(&alone, &empty_verdict()).unwrap();
+        assert_eq!(cache.load(&alone), Some(empty_verdict()));
+
+        std::fs::write(&step, "#1=DOCUMENT_FILE('part.stp','',$,#2,'',$);").unwrap();
+        let why = cache.store(&alone, &empty_verdict()).unwrap_err();
+        assert!(why.contains("changed during the run"), "{why}");
+        let names_another = cache_key(&d, &[], "7.9.1");
+        let why = cache.store(&names_another, &empty_verdict()).unwrap_err();
+        assert!(why.contains("references other files"), "{why}");
+        assert!(!cache.path(&names_another).exists());
+        // Nor is one reused that somehow got there.
+        let entry = serde_json::to_vec(&entry_of(&names_another, &empty_verdict())).unwrap();
+        std::fs::write(cache.path(&names_another), entry).unwrap();
+        assert!(cache.load(&names_another).is_none());
     }
 
     // Value: protects=an on-disk entry is a hit only under its own key; a file copied under

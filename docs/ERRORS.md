@@ -45,7 +45,8 @@ Severity legend: **E** error (rejects the program), **W** warning (non-fatal), *
 ### E0001 — unexpected character
 A byte/slice matches no lexer rule. The operator set is exactly `+ - * / >= > <= < == =` plus
 `( ) { } [ ] , : ; . ..` — anything else (`! % & | ^ ~ @ # ? $ \`) is illegal.
-Message: `` unexpected character `X` ``.
+Message: `` unexpected character `X` ``. A string without its closing quote on the same line is this
+code too: `` the string is not closed: … ``, marked at its opening quote.
 
 Fires:
 ```
@@ -54,6 +55,20 @@ fn main() { let x = 1 != 2; emit x; }   // the `!` is not a token → [E0001]
 **Fix:** there is no `!=`, `&&`, `||`, `!`, `%`. The only equality is `==` (a tolerance band, never
 exact). Booleans come only from comparisons. Rewrite the predicate using `== > >= < <=`. For "not
 equal" you must restructure the logic (e.g. assert the equality you want with `ensure(a == b)`).
+
+### E0541 — a wrong escape in a string
+In a string a backslash starts one of four escapes: `\"` (a quote), `\\` (a backslash), `\n` (a new
+line), `\t` (a tab). The caret is on the backslash of
+- any other pair: `` `\q` is no escape: in a string only … ``;
+- a `\n` or `\t` in the path of an `import`, `import_geometry`, `import_assembly` or `import_font`:
+  `` `\t` is a tab here, and a path has none: write paths with `/` ``;
+- a quote that was meant to close the string: `"a\"` reads as an open string that holds `a"`.
+```
+import "lib\teil";                // [E0541] — write "lib/teil"
+fn main() { let s = "it\'s"; }    // [E0541] — write "it's"
+fn main() { let s = "a\"; }       // [E0541] — a backslash at the end is written "a\\"
+```
+**Fix:** write a backslash as `\\` and a path with `/`.
 
 ### E0004 — numeric literal out of range
 A `Number` magnitude overflows `f64` — or its conversion to the canonical unit does (`kN` and
@@ -90,7 +105,8 @@ fn main() { let (a) = foo(); emit a; }
 - No `while`, `loop`, `match`. The only loop is the bounded `for` (§5).
 - No maps/dicts/sets. Collections are homogeneous lists `[T]` and fixed tuples `(T, U, …)`.
 - No user types beyond `struct`. No enums, type aliases, or generics.
-- No general strings. The only string literal is an `import "…";` path.
+- No comparing, adding, indexing or measuring of a `Text`; join texts with `label(a, b)`.
+  A part name and an `import "…";` path are string literals, never a text that is computed.
 - No `true`/`false` literals (they lex as identifiers → "unknown name"). Booleans come from `==
   > >= < <=` only.
 - `let (a) = …` needs ≥ 2 names; for one binding write `let a = …`.
@@ -152,14 +168,26 @@ dimension (`*` and `/` derive a new one: `Force / Area` is a `Stress`); `Length`
 `Solid`→`Part` and `StandardPart`→`Part` auto-cast but **not** the reverse (so an `assembly(...)`
 `Part` cannot be returned from a `-> Solid` fn).
 
-### E0110 — `if` condition is not `Bool`
-The condition of an `if` statement must type as `Bool` (i.e. be a comparison).
+### E0110 — a value that is no `Bool`, or a `Text` that is no number
+**An `if` condition** must type as `Bool` (i.e. be a comparison).
 Message: `` `if` condition must be a Bool, found `T` ``.
 ```
 fn main() { if 1mm { } emit datum_z(); }   // [E0110]
 ```
 **Fix:** make the condition a comparison: `if 1mm > 0mm { }`. There are no boolean literals or
 boolean variables other than comparison results.
+
+**A `Text` is neither compared nor calculated with** (LANGUAGE.md §6.4). Messages: `` `+` does not join
+texts: write `label(a, b)` ``, `a Text cannot be compared: …`, `a Text is not a number: …`.
+```
+fn f(t: Text) -> Text { return t + "!"; }                       // [E0110]
+fn g(t: Text) -> Text { if t == "A" { return "B"; } return t; } // [E0110]
+```
+**Fix:** join with `label(t, "!")`. To decide, pass a `Count` or a `Bool` and choose the text by it.
+
+**`label` prints** a `Text`, a number (`Count`, `Dimensionless`), a `Length` and an `Angle`. Message:
+`` `label` cannot print `Force`: divide it by its unit and name the unit, `label(x / 1N, "N")` ``.
+**Fix:** divide by the unit; spread a list, `label(..xs)`.
 
 ### E0111 — `for` range bound is not an integer `Count`
 A `for` range `lo..hi` requires both bounds to be `Count` (a bare integer).
@@ -366,14 +394,14 @@ project files (`E0204`, `E0205`, `E0207` — their caret points INTO `datum.toml
 
 ### E0200 — a string literal where only a part name takes one
 A string literal assigned to anything but `x.name` (`part.process = "fdm";`), or `x.name`
-assigned a non-literal (`part.name = other;`). Messages: `` a string literal is only a part's
-name (`part.name = "…";`): `part.process` does not take a string ``, `` `part.name` must be a
-string literal ``. **Fix:** a part name is a literal written at the assignment; every other field
-takes its own kind of value. (`let s = "x";` anywhere else is the parse error `E0002`.)
+assigned a non-literal (`part.name = other;`, `part.name = label("Kopf_", 1);`). Messages: `` a
+string is assigned only to a part's name (`part.name = "…";`): `part.process` does not take a
+string ``, `` `part.name` must be a string literal ``. **Fix:** a part name is a literal written at
+the assignment, not a `Text` that is bound or computed; every other field takes its own kind of value.
 
 ### E0201 — not a plain part name
 The literal is empty, longer than 96 characters, holds a character outside `[A-Za-z0-9_-]`
-(a space, an umlaut, `/`, `.`), starts with `-`, or is a Windows device name (`con`, `nul`, …).
+(a space, an umlaut, `/`, `.`, a `\n`), starts with `-`, or is a Windows device name (`con`, `nul`, …).
 The name is used unchanged as a file name, a STEP product and a Fusion document name. Message:
 `` a part name may hold only letters A-Z / a-z, digits, `_` and `-` (…), found `ü` (write umlauts
 as ae, oe, ue, ss) ``. **Fix:** `Fadenfuehrung`, words joined by `_`.
@@ -899,6 +927,34 @@ Exit `1`. (Without OCCT the proof is `INDETERMINATE` — exit `3`, never a pass.
 bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
 the pin / guide, or a member held independently of it (a cap fixed to the frame).
 
+#### W0369 — a bolt is covered by a part that goes in later (warning; `datum assembly`)
+`datum assembly` puts every bolt (with its washer) and every panel nut into the mounting order: it
+goes in as soon as the parts it holds together are in, and later only where it would be in the way
+of another part. Tool access counts at that moment. So a bolt under a cover is fine as long as it
+goes in before the cover: the design is accepted, exit `0`, and this warning names the bolts and the
+part that covers them in the finished machine. To loosen those bolts later, that part has to come
+off first. The warning says so, too, when the bolts go in on the bench, before their parts are moved
+to their final place, or under a `reference(…)` the machine is set up in.
+```
+warning[W0369]: the 2 bolts `M4x12` are covered by `cover` (part #2), which goes in later: you can
+put them in, but to loosen them you have to take `cover` (part #2) off first
+```
+**Fix:** nothing, when that is meant. To reach the bolts at any time, give the cover holes over
+their heads (at least as wide as the head + 2 mm for the tool), or move them out from under it.
+
+A bolt that can never go in is no warning: it is `OBSTRUCTED`, the order is `NO-ORDER`, and the
+command exits `1`. The report names the part in the way of the bolt or of its tool. That can be one
+of the two parts it holds: a roof over its head, a hole that is missing or too short for the shank,
+or one in the part under the head that is narrower than the bolt (only the part it is screwed into
+may have a core hole).
+
+A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
+that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
+nor while the part is moved aside, and its way and its tool have to pass the reference too. With no
+room there it is `OBSTRUCTED`, however well one could reach it before.
+**Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
+straight way for the tool), widen the hole, or use a shorter bolt.
+
 #### E0367 — `robot-plan` on located connectors (genuinely fires)
 The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
 its part along its own mate axis, which the planner does not model yet. **Fix:** use
@@ -1401,7 +1457,8 @@ body (or its joint feature) overlaps the other part at some pose of the operatin
 (certified over the WHOLE set: a swept-envelope test, else Lipschitz-bounded kernel
 distances — one certification per piece of the body, searched best-first so a collision is
 found within the pose budget rather than after everything before it). The parts' collision
-meshes can prove an envelope clear; a collision is only ever the kernel's finding. The builder's own
+meshes can prove an envelope clear, and so most of the body without cutting it into pieces; a
+collision is only ever the kernel's finding. The builder's own
 mating pair is decided analytically: the moving part's material above the receiver feature's
 clear height (`j.mover_top` sits `2 × running_clearance` above it — the designed clearance
 between the mover's body and the socket rim / barrel) cannot meet the receiver feature at any
@@ -1592,6 +1649,10 @@ stdout marks the place `not measured (E0792)` and goes on; the exit is `3`. **No
 with another option; select the bodies that can be measured with `--body`.
 `datum lookup` reports it the same way when the kernel cannot tell the distance from the point to a
 surface: nothing on stdout, exit `3`.
+`datum draw --exploded` too, when it cannot tell that the mounting order is that of the drawn parts: the
+design or an imported file changed before the search for that order had ended (draw it again), or a STEP
+file names the file of a component in a way datum cannot read for certain (rename that file with plain
+characters in the CAD system and export it again). Nothing is written.
 
 #### W0770 — radial play below the running clearance (warning)
 A pivot's / slide's bore is larger than its pin / guide by less than twice the process
@@ -3358,8 +3419,8 @@ For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
 (`reference(…)`, imports) is not mounted, so the search neither orders nor avoids it,
-as the rigid order search does — unless a moving part carries it (`attach`) or a spring
-bears on it.
+as the rigid order search does — unless a moving part carries it (`attach`), a spring
+bears on it, or it is the one a bolt or panel nut goes into (that has to pass it).
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and
@@ -3610,6 +3671,7 @@ disambiguation.
 | E0468 | — | `cut removed no material` — the tool **misses** the base, or the kernel handed the base back unchanged (measured with the real kernel); also a cut whose effect cannot be measured |
 | E0483 | — | a `fillet_in`/`chamfer_in` **region is unusable**: it selects **no** edge of the solid (no sharp edge lies entirely inside-or-on one region solid), or the round would **propagate** along a tangent chain to edges outside it, or the region is not a valid closed solid |
 | E0484 | — | (draw) a `datum draw --section <axis>=<offset>` plane is **unusable**: it lies **outside** (or on the boundary of) the part's extent along its axis, **cuts no material** (passes through a gap between bodies), or lies **on a planar face** and neither 0.01 mm nudge sections it — never a blank section view |
+| E0785 | — | (draw) `datum draw --exploded` has **nothing to pull apart**: the emitted deliverable is one part (or one print, or one part beside `reference(…)` geometry) |
 | E0485 | — | (eval) a **math-function domain error**: `tan(θ)` at a pole (`θ = 90° + k·180°`), `sqrt(x)` of a negative `x`, `atan2(0mm, 0mm)` (a zero vector has no direction), or `asin(x)`/`acos(x)` with `x` outside `[-1, 1]` — never a silent `inf`/`NaN` |
 | E0486 | — | Invalid polygon, spline landmark loop, line/arc outline or annular sector. Check for duplicate points, crossed edges, zero area, degenerate arcs and invalid sector bounds. |
 | W0486 | — | A `polygon_profile` traces a circular arc with chords. Use `circle_profile` or `outline_profile` for exact curves. |
@@ -3955,6 +4017,8 @@ disambiguation.
   with ≥1 non-empty view is written normally; a single dropped view is surfaced as a `note:` line, not an
   error.) **Fix:** this is not a normal source bug for a real part — emit a non-degenerate solid (the same
   deliverable `build -o part.step` would export). It can only fire on a solid that projects nothing at all.
+  `datum draw --exploded` has one view, so there it also fires when the kernel cannot project it, with the
+  kernel's reason.
 - **`E0471` (draw): `--color` shaded render failed for every view.** Fired by `datum draw --color`
   (`project_drawing_with`, shaded mode) when not **one** of the four views produced a shaded raster —
   typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
@@ -3982,6 +4046,10 @@ disambiguation.
   error, exit `2`, like a malformed spec such as `q=1`, `x=inf` or `x=3cm`). **Fix:** pick an offset strictly
   inside the extent and clearly inside the material, or move it onto a body. `datum draw --color-by` gives
   `E0484` too, exit `1` and without a source line, when its one `--section` plane misses the whole design.
+- **`E0785` (draw): there is nothing to pull apart.** Fired by `datum draw --exploded` (localized at the
+  `emit`) when the emitted deliverable is a single part. `reference(…)` geometry is not mounted, so one part
+  beside it is still one part; a living hinge is one print, its two halves are no two parts. Nothing is
+  written. **Fix:** draw it without `--exploded`, or emit the assembly it belongs to.
 - **`E0472` (geom): a mounted part pair interpenetrates — an impossible start (assembly-motion inference M1).**
   Before inferring an assembly motion (`robot-plan --infer`), the two solids' as-imported "mounted" poses are
   checked for interference: a `common_volume` **above the tolerance budget** means the parts already overlap in
@@ -3997,19 +4065,21 @@ disambiguation.
   `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
   `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the parameter panel
   cannot tune. `configure` pins **every** argument to a value, so such a parameter makes the function
-  non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
+  non-configurable. (A `Text` argument does not: it keeps its default and is not offered.) **`E0476`**: the generated wrapper does not compile against the original — the
   Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
   visibility resolves it; move the part into its own folder. **`E0477`**: a malformed `--set name=value`
-  override (unknown argument, a value whose unit does not match the argument's dimension, or a
+  override (unknown argument, a `Text` argument, which is written in the source, a value whose unit does not match the argument's dimension, or a
   **non-finite** value such as `inf`/`nan`). The units of each dimension: `mm` (or a bare number) for a
   `Length`, `deg`/`rad`, a bare number for a `Count`/ratio, `N`/`kN`, `MPa`/`GPa`, `mm²`, `mm³`,
   `N·mm`/`N·m`, `N/mm`, `kg`/`g`/`t`, `s`/`ms`, `g/cm³`/`kg/m³`/`t/mm³` (`²`/`³`/`·` also as `2`/`3`/`*`);
-  e.g. `--set f=20mm` for a `Force` reports ``error: [E0477] `f` is a Force — use N or kN (got `mm`)``. **`E0478`**: a
+  e.g. `--set f=20mm` for a `Force` reports ``error: [E0477] `f` is a Force — use N or kN (got `mm`)``. The viewer reports it
+  too, for a value tried on a whole design (`c.tb`), at the number in the source the value was meant for. **`E0478`**: a
   **required** parameter (one with **no default** at all — not a derived default, which computes itself) has no
   value at generate time, so the wrapper would have nothing to write for it (the old silent-`0mm` hole).
   **Fix:** pass `--set <name>=<value>` or set it in the parameter panel. For example, a part `fn tiny(w: Length) -> Solid`
   with no default for `w`, run headless with no `--set`, reports
   `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the parameter panel`.
+  A `Text` parameter without a default is `E0478` too, and only the source can give it one.
   **`E0474`**: a STRUCT parameter or module `context` (LANGUAGE.md §3.7) is tunable only through
   its default CONSTRUCTOR call — `c: Cfg = cfg()` with `pub fn cfg(tb: Length = 3mm, …) -> Cfg` —
   flattened into one row per constructor parameter (`c.tb`); `E0474` names why this one cannot:
@@ -4018,8 +4088,8 @@ disambiguation.
   the function (or is private to an imported one), or — at export — the emitted call passes it a
   value that is not a call of its constructor. **Fix:** give the struct a constructor with number
   parameters and default arguments and use `cfg(…)` as the default (and as the value passed).
-  **`E0491`**: the constructor of such a parameter takes a parameter that is not a number of a
-  named dimension (`b: Solid`, a list, a struct) — message `` `c.b` cannot be a parameter: the
+  **`E0491`**: the constructor of such a parameter takes a parameter that is neither a `Text` nor a
+  number of a named dimension (`b: Solid`, a list, a struct) — message `` `c.b` cannot be a parameter: the
   constructor `mk` of `c` takes `b: Solid` … ``. **Fix:** build that value INSIDE the constructor
   from number parameters. (Both are configure / export usage errors, exit `2`.)
   **`E0479`**: the file at `-o` already exists and holds what a Save in the panel (or `--headless`) would
@@ -4378,6 +4448,19 @@ transitions leave a shorter arc between them, make them take up the whole curve.
 
 ### Text on parts (`text_profile`, `label`, `import_font`)
 
+### E0540 — a text that is too long
+
+A `Text` has at most **256** characters. Message: `a text has at most 256 characters, this one has N`.
+**Fix:** a part takes several short texts; shorten this one or split it.
+
+### W0542 — a value that is not zero prints as `0` (warning, non-fatal)
+
+`label` shows three decimals, so `0.0002mm` prints as `0mm`. The text is made, the exit code stays the
+same. Message: `` 0.0002mm is not zero, but a label shows it as `0mm` (three decimals): print it in a
+smaller unit, `label(a / 1mm * 1000, "µm")` ``. It comes once for each argument, also in a loop. An
+exact zero gives no warning. **Fix:** take the call from the message. A value like `5.55112e-17mm` is
+what floating-point arithmetic leaves of a sum that should be zero: print the zero itself.
+
 ### E0544 — a font file that cannot be used
 
 The file of an `import_font` was read and refused. Message: `` cannot use the font `X`: … ``, then the
@@ -4658,7 +4741,7 @@ measured failure — not a false alarm.
   rejected or a name the registry refuses, **2** a usage error (`E0210`: no project file, an
   unknown name, `csv -o` onto its own sources).
 - **`datum assembly FILE`** — solve the assembly. **1** if rejected, or any loose part / collision /
-  obstructed fastener / no insertion order; **3** if none hard-fail but collision/accessibility/order
+  a bolt that can never go in / no insertion order; **3** if none hard-fail but collision/accessibility/order
   is indeterminate; **0** only when fully measured and all-clear.
 - **`datum lookup FILE --at x,y,z`** — **0** something was found, **1** a rejected design or one that
   emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).
@@ -4742,7 +4825,9 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | `xs[1mm]` | E0116 | index with a bare integer |
 | `tuple[0]` | E0117 | destructure: `let (a,b) = tuple;` |
 | `len(5)` | E0118 | `len` takes a list |
-| `cylinder(..xs, …)` | E0119 | spread only into `union`/`assembly` |
+| `cylinder(..xs, …)` | E0119 | spread only into `union`/`assembly`/`label` |
+| `"M" + "6"`, `t == "A"` | E0110 | join with `label("M", 6)`; decide by a `Count` or a `Bool` |
+| `import "lib\teil";`, `"it\'s"` | E0541 | paths with `/`; only `\"` `\\` `\n` `\t` follow a backslash |
 | `mesh(g)` with no provided GearMesh | E0311 | `provide(g.axis, GearMesh{…})` first |
 | `clearance(a,b)` bound to a `let` | E0313 | use it only inside `obligation(pred, proc)` |
 | `assembly(a, screw)` | E0314 | join purchased parts via `bolt(…)`, not directly |

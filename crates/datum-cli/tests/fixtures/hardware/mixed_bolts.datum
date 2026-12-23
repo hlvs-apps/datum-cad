@@ -1,0 +1,31 @@
+// Four M4 and one M3 hold the lid; the M3 stands between them in the source.
+struct Hole { d: Length }
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    emit box_with_lid();
+}
+
+fn at(x: Length, y: Length) -> Solid {
+    return move(cylinder(2mm, 1mm, datum_z()), x, y, 20mm);
+}
+
+fn through(d: Length, x: Length, y: Length) -> Solid {
+    return move(cylinder(d, 40mm, datum_z()), x, y, 0mm);
+}
+
+pub fn box_with_lid() -> Part {
+    let frame = cut(move(box(60mm, 60mm, 20mm), -30mm, -30mm, 0mm),
+        fuse(through(3.3mm, -20mm, -20mm), through(3.3mm, 20mm, -20mm), through(3.3mm, -20mm, 20mm),
+             through(3.3mm, 20mm, 20mm), through(2.5mm, 0mm, 0mm)));
+    let lid = cut(move(box(60mm, 60mm, 4mm), -30mm, -30mm, 20mm),
+        fuse(through(4.5mm, -20mm, -20mm), through(4.5mm, 20mm, -20mm), through(4.5mm, -20mm, 20mm),
+             through(4.5mm, 20mm, 20mm), through(3.4mm, 0mm, 0mm)));
+    bolt(provide(frame.a, Hole { d: 4mm }, at(-20mm, -20mm)), provide(lid.a, Hole { d: 4mm }, at(-20mm, -20mm)), cap_screw(M4, 12));
+    bolt(provide(frame.b, Hole { d: 4mm }, at(20mm, -20mm)), provide(lid.b, Hole { d: 4mm }, at(20mm, -20mm)), cap_screw(M4, 12));
+    bolt(provide(frame.m, Hole { d: 3mm }, at(0mm, 0mm)), provide(lid.m, Hole { d: 3mm }, at(0mm, 0mm)), cap_screw(M3, 10));
+    bolt(provide(frame.c, Hole { d: 4mm }, at(-20mm, 20mm)), provide(lid.c, Hole { d: 4mm }, at(-20mm, 20mm)), cap_screw(M4, 12));
+    bolt(provide(frame.d, Hole { d: 4mm }, at(20mm, 20mm)), provide(lid.d, Hole { d: 4mm }, at(20mm, 20mm)), cap_screw(M4, 12));
+    return assembly(frame, lid);
+}

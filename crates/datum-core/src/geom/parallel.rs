@@ -195,8 +195,14 @@ pub(crate) fn sub_shape_targets(kind: &ShapeKind) -> Vec<ShapeId> {
 
 /// Plan the jobs of the `union` shape `top` (see the module docs): its members' sub-trees,
 /// looked into through nested unions and through nodes that cannot be a job themselves;
-/// `lowered(id)` says whether the walk already holds shape `id`.
-pub(crate) fn plan(design: &Design, top: ShapeId, lowered: &dyn Fn(ShapeId) -> bool) -> JobPlan {
+/// `lowered(id)` says whether the walk already holds shape `id`; `assets` are the contents of
+/// the imported files, which tell equal parts with an import from different ones.
+pub(crate) fn plan(
+    design: &Design,
+    top: ShapeId,
+    assets: &super::asset::AssetContents,
+    lowered: &dyn Fn(ShapeId) -> bool,
+) -> JobPlan {
     let n = design.shapes.len();
     // Every reader of each shape: its parents through inputs and sub-shape references.
     let mut parents: Vec<Vec<ShapeId>> = vec![Vec::new(); n];
@@ -287,7 +293,7 @@ pub(crate) fn plan(design: &Design, top: ShapeId, lowered: &dyn Fn(ShapeId) -> b
     }
     // One group per content — of the part itself, whatever moves place it — in the order
     // of its first member.
-    let keys = memo::shape_digests(design);
+    let keys = memo::content_digests(design, Some(assets), &|_| true);
     let placed_from = |mut id: ShapeId| {
         while let Some(shape) = design.shapes.get(id.0) {
             match (&shape.kind, shape.inputs.as_slice()) {
@@ -347,6 +353,7 @@ struct JobCtx {
     fuse_members: Option<BTreeSet<ShapeId>>,
     digests: Option<Arc<Vec<Option<memo::GeomDigest>>>>,
     boolean_digests: Option<Arc<Vec<Option<memo::GeomDigest>>>>,
+    assets: Arc<super::asset::AssetContents>,
 }
 
 /// What a worker's walk of one job recorded, its handles those of the worker's arena.
@@ -356,6 +363,7 @@ struct JobOut {
     placements: Placements,
     warnings: Vec<Diagnostic>,
     transformed: Vec<ShapeId>,
+    unpinned: Vec<ShapeId>,
 }
 
 /// A finished job: its record and its shapes, moved out of the worker's arena together with
@@ -413,6 +421,8 @@ fn lower_job<B: GeometryBackend>(
         memo: memo_plan,
         digests: ctx.digests.clone(),
         boolean_digests: ctx.boolean_digests.clone(),
+        assets: ctx.assets.clone(),
+        unpinned: BTreeSet::new(),
         root: ctx.root,
         union_poses: ctx.union_poses.clone(),
         union_uses_fuse_graph: ctx.union_uses_fuse_graph,
@@ -435,6 +445,7 @@ fn lower_job<B: GeometryBackend>(
         placements: walker.placements,
         warnings: walker.warnings,
         transformed: walker.transformed_compounds.into_iter().collect(),
+        unpinned: walker.unpinned.into_iter().collect(),
     })
 }
 
@@ -508,7 +519,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             return walk(self);
         };
         let cache = &self.cache;
-        let plan = plan(self.design, top, &|id| {
+        let plan = plan(self.design, top, &self.assets, &|id| {
             cache.get(id.0).is_some_and(Option::is_some)
         });
         if plan.groups.len() < 2 {
@@ -539,6 +550,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             fuse_members: self.fuse_members.clone(),
             digests: self.digests.clone(),
             boolean_digests: self.boolean_digests.clone(),
+            assets: self.assets.clone(),
         };
         let groups = balanced(plan.groups, workers);
         let pending: BTreeSet<ShapeId> = groups.iter().flatten().copied().collect();
@@ -617,6 +629,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.placements.extend(placements);
         self.warnings.extend(out.warnings);
         self.transformed_compounds.extend(out.transformed);
+        self.unpinned.extend(out.unpinned);
         JOBS_ADOPTED.with(|n| n.set(n.get() + 1));
         Some(handle)
     }
@@ -650,7 +663,7 @@ mod tests {
              let plain = box(1mm, 1mm, 1mm); \
              emit union(a, b, c, d, e, plain); }",
         );
-        let p = plan(&d, root, &|_| false);
+        let p = plan(&d, root, &Default::default(), &|_| false);
         let members = d.shapes[root.0].inputs.clone();
         // a, b, c are closed and heavy, and the same part placed three times (one group, in
         // walk order); d and e share `shared` (not closed: their cuts, looked into, are not
@@ -666,7 +679,7 @@ mod tests {
         );
         assert!(!p.fuses);
         // Nothing already lowered is planned.
-        let none = plan(&d, root, &|id| id == members[2]);
+        let none = plan(&d, root, &Default::default(), &|id| id == members[2]);
         assert!(!none.groups.iter().flatten().any(|&r| r == members[2]));
     }
 }
