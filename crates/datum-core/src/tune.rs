@@ -634,10 +634,12 @@ impl<'p> Finder<'p> {
     /// Every call of a user function in the body and the parameter defaults of `f`.
     fn calls_of(&self, f: &'p FnDecl) -> Vec<Call<'p>> {
         let mut out = Vec::new();
-        for p in f.params.iter().filter(|p| !p.context) {
-            if let Some(default) = &p.default {
-                self.calls_in(NOWHERE, &mut |found| shared::expr(default, found), &mut out);
-            }
+        let written = f.params.iter().filter(|p| !p.context);
+        for default in written.filter_map(|p| p.default.as_ref()) {
+            shared::expr(default, &mut |e| {
+                out.extend(self.called(e, NOWHERE));
+                true
+            });
         }
         self.calls_in_block(&f.body, &mut out);
         out
@@ -646,30 +648,17 @@ impl<'p> Finder<'p> {
     fn calls_in_block(&self, block: &'p Block, out: &mut Vec<Call<'p>>) {
         let stmts = &block.stmts;
         for (at, stmt) in stmts.iter().enumerate() {
-            let scope = Scope { stmts, at };
+            let mut note = |e: &'p Expr| {
+                out.extend(self.called(e, Scope { stmts, at }));
+                true
+            };
             match stmt {
-                Stmt::If { cond, .. } => {
-                    self.calls_in(scope, &mut |found| shared::expr(cond, found), out)
-                }
-                Stmt::For { iter, .. } => {
-                    self.calls_in(scope, &mut |found| shared::for_iter(iter, found), out)
-                }
-                _ => self.calls_in(scope, &mut |found| shared::stmt(stmt, found), out),
+                Stmt::If { cond, .. } => shared::expr(cond, &mut note),
+                Stmt::For { iter, .. } => shared::for_iter(iter, &mut note),
+                _ => shared::stmt(stmt, &mut note),
             }
             each_block(stmt, &mut |inner| self.calls_in_block(inner, out));
         }
-    }
-
-    fn calls_in(
-        &self,
-        scope: Scope<'p>,
-        walk: &mut dyn FnMut(&mut dyn FnMut(&'p Expr) -> bool),
-        out: &mut Vec<Call<'p>>,
-    ) {
-        walk(&mut |e| {
-            out.extend(self.called(e, scope));
-            true
-        });
     }
 
     /// The headings, and the drafts as rows below them.
@@ -1511,6 +1500,35 @@ fn main() {
         let why = apply(&mut loaded, &model, &values).unwrap_err();
         assert_eq!(why, "the design has no parameter `c.gone`");
         assert_eq!(loaded.program, before);
+    }
+
+    // Value: protects=values can go into a design that has some already, also one that is spelled
+    // as a call (`Time` has no literal); fails_when=the second round takes the first for
+    // something the context lowering put in.
+    #[test]
+    fn values_go_in_one_after_the_other() {
+        let source = "context k: Length = 2mm;\n\
+            fn part(t: Time = 1.0 * sqrt(9806.65mm / standard_gravity()), w: Length = k) -> Solid {\n\
+                return box(w, w, t * 1mm / sqrt(9806.65mm / standard_gravity())); }\n\
+            fn main() { process fdm; emit part(); }\n";
+        let tree = TempTree::new();
+        let entry = tree.write("part.datum", source);
+        let tried = |rounds: &[&[(&str, &str)]]| {
+            let mut loaded = load(&entry);
+            for round in rounds {
+                let model = discover(&loaded);
+                let value = |(key, text): &(&str, &str)| {
+                    (key.to_string(), model.parse(key, text).expect(key))
+                };
+                let values = round.iter().map(value).collect();
+                apply(&mut loaded, &model, &values).expect("applied");
+            }
+            let r = compile(loaded, &entry);
+            assert!(r.accepted(), "{:?}", r.diagnostics);
+            format!("{:?}", r.design)
+        };
+        let (t, k) = (("part.t", "2500ms"), ("k", "3mm"));
+        assert_eq!(tried(&[&[t], &[k]]), tried(&[&[t, k]]));
     }
 
     // Value: protects=a context the function no longer reads is not run any more either, as in
