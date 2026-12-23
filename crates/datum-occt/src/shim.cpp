@@ -7,6 +7,8 @@
 // can never crash the kernel.
 
 #include "src/shim.h"
+
+#include "src/boolean.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -938,9 +940,10 @@ std::size_t OcctCtx::memo_instance(std::size_t slot) {
 // from its exact datums the way TopLoc composes it and must reproduce the recorded
 // cumulative transform bit for bit.
 //
-// `brep_bytes` only returns bytes that read back to a shape writing the SAME bytes again
-// (else it throws and nothing is stored), so a shape served by the cache is the shape that
-// was built: the same downstream booleans, the same STEP / STL bytes.
+// Only a shape whose bytes read back to one that writes the SAME bytes again counts, so a shape
+// served by the cache is the shape that was built: the same downstream booleans, the same STEP /
+// STL bytes. `brep_bytes` finds that out before it returns them, `brep_load` with `check` when it
+// reads them.
 namespace {
 
 struct TrsfFields {  // the layout of gp_Trsf's (private) members
@@ -1355,25 +1358,51 @@ bool exact_brep_read(const std::string& bytes, TopoDS_Shape& shape) {
   return patch.ok && patch.consumed();
 }
 
+// Reads `bytes` to a shape that writes the same bytes again; throws when there is none.
+TopoDS_Shape exact_shape(const std::string& bytes) {
+  TopoDS_Shape s;
+  if (!exact_brep_read(bytes, s)) {
+    throw std::runtime_error("the shape does not read back");
+  }
+  if (exact_brep_write(s) != bytes) {
+    throw std::runtime_error("the shape does not read back exactly");
+  }
+  return s;
+}
+
+// The exact bytes of `s` when they read back EXACTLY; throws otherwise.
+std::string read_back_bytes(const TopoDS_Shape& s) {
+  const std::string bytes = exact_brep_write(s);
+  exact_shape(bytes);
+  return bytes;
+}
+
+// `bytes` onto a vector of the bridge, at once.
+void append(rust::Vec<std::uint8_t>& to, const std::string& bytes) {
+  append_bytes(to, rust::Slice<const std::uint8_t>(
+                       reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+}
+
 }  // namespace
+
+rust::Vec<std::uint8_t> OcctCtx::brep_write(std::size_t h) const {
+  try {
+    rust::Vec<std::uint8_t> out;
+    append(out, exact_brep_write(at(h)));
+    return out;
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT brep_write: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT brep_write: unknown C++ exception");
+  }
+}
 
 rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) const {
   try {
-    const std::string bytes = exact_brep_write(at(h));
-    // Only an EXACT round trip is ever stored: the bytes must read back to a shape that
-    // writes the same bytes again.
-    TopoDS_Shape back;
-    if (!exact_brep_read(bytes, back)) {
-      throw std::runtime_error("the shape does not read back");
-    }
-    if (exact_brep_write(back) != bytes) {
-      throw std::runtime_error("the shape does not read back exactly");
-    }
     rust::Vec<std::uint8_t> out;
-    out.reserve(bytes.size());
-    for (const char c : bytes) {
-      out.push_back(static_cast<std::uint8_t>(c));
-    }
+    append(out, read_back_bytes(at(h)));
     return out;
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT brep_bytes: ") + e.GetMessageString());
@@ -1386,9 +1415,12 @@ rust::Vec<std::uint8_t> OcctCtx::brep_bytes(std::size_t h) const {
 
 bool OcctCtx::has_mesh(std::size_t h) const { return carries_mesh(at(h)); }
 
-std::size_t OcctCtx::brep_load(rust::Slice<const std::uint8_t> bytes) {
+std::size_t OcctCtx::brep_load(rust::Slice<const std::uint8_t> bytes, bool check) {
   try {
     const std::string data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (check) {
+      return push(exact_shape(data));
+    }
     TopoDS_Shape s;
     if (!exact_brep_read(data, s)) {
       throw std::runtime_error("brep_load: the bytes are not a shape written by brep_bytes");
@@ -2044,6 +2076,12 @@ static std::vector<TopoDS_Shape> imprint_crossings(const std::vector<TopoDS_Shap
   return out;
 }
 
+// How often a boolean on this thread asked the kernel's classifier for the side of a point
+// (`BooleanOperand::certain`; tests).
+static thread_local std::uint64_t t_boolean_witnesses = 0;
+
+std::uint64_t boolean_witnesses() { return t_boolean_witnesses; }
+
 // One operand of a checked boolean: its solids, and on which side of them a point lies.
 //
 // The check asks this for a point of every face, so `side` has to cost little beside the
@@ -2215,6 +2253,24 @@ struct BooleanOperand {
     return on ? TopAbs_ON : TopAbs_OUT;
   }
 
+  // Whether the surface of a solid is too close to `p` for `certain` to hold, whatever the state.
+  bool touches(const gp_Pnt& p) const {
+    try {
+      const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(p).Vertex();
+      for (const Solid& s : solids) {
+        for (TopExp_Explorer ex(s.shape, TopAbs_SHELL); ex.More(); ex.Next()) {
+          const BRepExtrema_DistShapeShape distance(v, ex.Current());
+          if (distance.IsDone() && distance.Value() <= BOOLEAN_SIDE_TOL) {
+            return true;
+          }
+        }
+      }
+    } catch (const Standard_Failure&) {
+      // `certain` meets it again, if it comes to that
+    }
+    return false;
+  }
+
   // Whether `side(p) == state` holds beyond doubt. The surface of every solid has to be further
   // from `p` than BOOLEAN_SIDE_TOL, and two witnesses have to agree about each:
   //
@@ -2253,6 +2309,7 @@ struct BooleanOperand {
         return false;
       }
       int in = 0;
+      ++t_boolean_witnesses;
       for (int k = 0; k < 8; ++k) {
         const gp_Vec d((k & 1) ? 0.53 : -0.47, (k & 2) ? 0.31 : -0.37, (k & 4) ? 0.71 : -0.67);
         in += classified(s, p.Translated(d.Normalized() * (0.9 * room))) == TopAbs_IN ? 1 : 0;
@@ -2337,6 +2394,13 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
     }
     if (kept == wanted(inside_any, inside_all)) {
       return;
+    }
+    // One operand in doubt is enough. The usual doubt is a face that lies on another one, and it is
+    // found in no time; the witnesses for a body with threads take a second.
+    for (std::size_t j = 0; j < operands.size(); ++j) {
+      if (j != k && operands[j].touches(p)) {
+        return;
+      }
     }
     for (std::size_t j = 0; j < operands.size(); ++j) {
       const auto at = std::find(near.begin(), near.end(), j);
@@ -2544,6 +2608,39 @@ bool boolean_volume_allowed(std::uint8_t kind, rust::Slice<const double> values,
   return volume_allowed(given.kind, given.operands, given.result);
 }
 
+// The shares of faces (`FaceShare`), to begin with those of a boolean's operands. Any other is
+// computed when it is asked for, once.
+class FaceShares {
+ public:
+  FaceShares(const std::vector<TopoDS_Shape>& operands,
+             const std::vector<std::shared_ptr<const ShapeShares>>& known) {
+    for (std::size_t k = 0; k < operands.size(); ++k) {
+      upright_ = upright_ && known[k]->upright;
+      const FaceIndex index(operands[k]);
+      for (Standard_Integer i = 1; i <= index.faces.Extent(); ++i) {
+        shares_.Bind(index.faces(i), known[k]->faces[static_cast<std::size_t>(i - 1)]);
+      }
+    }
+  }
+
+  // Whether every solid of the operands has a positive volume, beyond doubt.
+  bool upright() const { return upright_; }
+
+  const FaceShare& of(const TopoDS_Face& face) {
+    const FaceShare* share = shares_.Seek(face);
+    return share != nullptr ? *share : *shares_.Bound(face, face_share(face));
+  }
+
+  // The volume the faces of `s` bound.
+  Integral volume(const TopoDS_Shape& s) {
+    return volume_from(s, [&](const TopoDS_Face& face) -> const FaceShare& { return of(face); });
+  }
+
+ private:
+  NCollection_DataMap<TopoDS_Shape, FaceShare, TopTools_ShapeMapHasher> shares_;
+  bool upright_ = true;
+};
+
 // One boolean of solids: the first operand against the rest. Non-destructive (no tolerance of
 // an operand bumped in place): a shape's later uses — another boolean on a shared tool, a memo
 // copy, the geometry cache — see it exactly as built. Throws when the kernel reports a
@@ -2552,12 +2649,30 @@ bool boolean_volume_allowed(std::uint8_t kind, rust::Slice<const double> values,
 // `booleans` and `cut_measures` run it on many pairs at once. With `hist`, records where the
 // result's faces come from, `handles` naming the operands in the arena; that history is
 // unknown when `imprint_crossings` had to split an operand's walls first.
+//
+// `shares`: of the operands' faces, and room for those of the result. With them the kernel is not
+// asked what they answer (`SolidBoolean`), nor, when every solid of the operands has a positive
+// volume, whether one is inside out: that takes a point classifier, which meshes all curved faces
+// of the solid first, and is the only thing `CheckInverted` switches (see `SolidFacts`).
 static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                const std::vector<TopoDS_Shape>& operands,
                                const std::vector<std::size_t>* handles = nullptr,
-                               FaceHist* hist = nullptr) {
+                               FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
-  BRepAlgoAPI_BooleanOperation op;
+  std::unique_ptr<BRepAlgoAPI_BooleanOperation> made;
+  if (shares != nullptr) {
+    made = std::make_unique<SolidBoolean>([&](const TopoDS_Shape& shell) {
+      try {
+        const Integral volume = shares->volume(shell);
+        return volume.value > 2.0 * volume.error;
+      } catch (...) {
+        return false;  // a face there is no share of
+      }
+    });
+  } else {
+    made = std::make_unique<BRepAlgoAPI_BooleanOperation>();
+  }
+  BRepAlgoAPI_BooleanOperation& op = *made;
   op.SetOperation(kind == BooleanKind::Cut    ? BOPAlgo_CUT
                   : kind == BooleanKind::Fuse ? BOPAlgo_FUSE
                                               : BOPAlgo_COMMON);
@@ -2569,6 +2684,11 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
   op.SetArguments(objects);
   op.SetTools(tools);
   op.SetNonDestructive(Standard_True);
+  op.SetCheckInverted(shares == nullptr || !shares->upright() ||
+                      !std::equal(shapes.begin(), shapes.end(), operands.begin(),
+                                              [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+                                                return a.IsEqual(b);
+                                              }));
   op.Build();
   if (!op.IsDone()) {
     throw std::runtime_error(std::string(name) +
@@ -2603,9 +2723,15 @@ static std::shared_ptr<const ShapeShares> shares_with(const TopoDS_Shape& shape,
   for (Standard_Integer i = 1; i <= index.faces.Extent(); ++i) {
     out->faces.push_back(of(TopoDS::Face(index.faces(i))));
   }
-  out->volume = volume_from(shape, [&](const TopoDS_Face& face) -> const FaceShare& {
+  const auto known = [&](const TopoDS_Face& face) -> const FaceShare& {
     return out->faces.at(static_cast<std::size_t>(index.faces.FindIndex(face)) - 1);
-  });
+  };
+  out->volume = volume_from(shape, known);
+  out->upright = true;
+  for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More() && out->upright; ex.Next()) {
+    const Integral solid = volume_from(ex.Current(), known);
+    out->upright = solid.value > 2.0 * solid.error;
+  }
   return out;
 }
 
@@ -2614,24 +2740,6 @@ enum class VolumeOf {
   Result,  // measures it
   Check,   // only bounds it, where that is enough to check it
 };
-
-// The shares of the faces of `result`, a boolean of `operands`: those of the faces it took over,
-// from the operands' `known` shares, and the new faces' own.
-static std::shared_ptr<const ShapeShares> shares_after(
-    const TopoDS_Shape& result, const std::vector<TopoDS_Shape>& operands,
-    const std::vector<std::shared_ptr<const ShapeShares>>& known) {
-  NCollection_DataMap<TopoDS_Shape, const FaceShare*, TopTools_ShapeMapHasher> taken;
-  for (std::size_t k = 0; k < operands.size(); ++k) {
-    const FaceIndex index(operands[k]);
-    for (Standard_Integer i = 1; i <= index.faces.Extent(); ++i) {
-      taken.Bind(index.faces(i), &known[k]->faces[static_cast<std::size_t>(i - 1)]);
-    }
-  }
-  return shares_with(result, [&](const TopoDS_Face& face) {
-    const FaceShare* const* share = taken.Seek(face);
-    return share != nullptr ? **share : face_share(face);
-  });
-}
 
 // The boolean of the shapes `handles` of `ctx`, its faces and its volume checked. Keeps
 // nothing: the batches run it on many pairs at once. Throws on any failure.
@@ -2643,8 +2751,23 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
   for (const std::size_t h : handles) {
     operands.push_back(ctx.at(h));  // in order: the first stale handle is the one reported
   }
+  const bool bounded = std::none_of(operands.begin(), operands.end(), bounds_nothing);
+  std::vector<std::shared_ptr<const ShapeShares>> known;
+  std::unique_ptr<FaceShares> shares;
+  if (bounded) {
+    try {
+      for (const std::size_t h : handles) {
+        known.push_back(wanted == VolumeOf::Check ? ctx.shares_of(h) : ctx.known_shares(h));
+      }
+      if (std::all_of(known.begin(), known.end(), [](const auto& s) { return s != nullptr; })) {
+        shares = std::make_unique<FaceShares>(operands, known);
+      }
+    } catch (...) {
+      // A face there is no share of: the kernel answers everything, and the volume is measured.
+    }
+  }
   CheckedBoolean out;
-  out.shape = boolean_of(kind, name, operands, &handles, &out.hist);
+  out.shape = boolean_of(kind, name, operands, &handles, &out.hist, shares.get());
   const auto measured = [](auto&& volume) {
     try {
       return volume();
@@ -2663,24 +2786,21 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
                                "the kernel cuts and does not close: import that part as STEP"
                              : ""));
   }
-  const bool bounded = std::none_of(operands.begin(), operands.end(), bounds_nothing);
   if (wanted == VolumeOf::Check && !bounded) {
     return out;
   }
-  if (wanted == VolumeOf::Check) {
+  if (shares) {
     try {
-      std::vector<std::shared_ptr<const ShapeShares>> known;
+      out.shares = shares_with(out.shape, [&](const TopoDS_Face& face) { return shares->of(face); });
       std::vector<Integral> volumes;
-      for (const std::size_t h : handles) {
-        known.push_back(ctx.shares_of(h));
-        volumes.push_back(known.back()->volume);
+      for (const std::shared_ptr<const ShapeShares>& operand : known) {
+        volumes.push_back(operand->volume);
       }
-      out.shares = shares_after(out.shape, operands, known);
-      if (volume_allowed(kind, volumes, out.shares->volume)) {
+      if (wanted == VolumeOf::Check && volume_allowed(kind, volumes, out.shares->volume)) {
         return out;
       }
     } catch (...) {
-      out.shares = nullptr;  // a face there are no shares of: the volume is measured
+      out.shares = nullptr;
     }
   }
   out.volume = measured([&] { return volume_of(out.shape); });
@@ -11299,6 +11419,12 @@ Integral OcctCtx::bound_volume(std::size_t h) const {
   }
 }
 
+std::shared_ptr<const ShapeShares> OcctCtx::known_shares(std::size_t h) const {
+  at(h);
+  std::lock_guard<std::mutex> g(volumes_lock);
+  return shares[h & HANDLE_SLOT_MASK];
+}
+
 std::shared_ptr<const ShapeShares> OcctCtx::shares_of(std::size_t h) const {
   const TopoDS_Shape& shape = at(h);
   const auto known = [&](std::size_t slot) {
@@ -13371,9 +13497,7 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
             const std::string bytes = exact_brep_write(o);
             TopoDS_Shape back;
             if (exact_brep_read(bytes, back) && exact_brep_write(back) == bytes) {
-              for (const char c : bytes) {
-                other_bytes->push_back(static_cast<std::uint8_t>(c));
-              }
+              append(*other_bytes, bytes);
               len = bytes.size();
             }
           }
@@ -16765,19 +16889,6 @@ double OcctCtx::collision_mesh(std::size_t h, double deflection,
   }
 }
 
-// The exact bytes of `s` when they read back EXACTLY (`brep_bytes`' check); throws otherwise.
-static std::string read_back_bytes(const TopoDS_Shape& s) {
-  std::string bytes = exact_brep_write(s);
-  TopoDS_Shape back;
-  if (!exact_brep_read(bytes, back)) {
-    throw std::runtime_error("the shape does not read back");
-  }
-  if (exact_brep_write(back) != bytes) {
-    throw std::runtime_error("the shape does not read back exactly");
-  }
-  return bytes;
-}
-
 // The faces of every handle of `hs` (0 for a stale one): the cost a meshing batch
 // (`OcctBackend::build_collision_meshes`) starts its dearest work by.
 rust::Vec<std::size_t> OcctCtx::face_counts(rust::Slice<const std::size_t> hs) const {
@@ -16921,9 +17032,7 @@ void OcctCtx::shape_contents(rust::Slice<const std::size_t> hs, bool checked,
   }
   bytes.reserve(total);
   for (std::string& o : out) {
-    for (const char c : o) {
-      bytes.push_back(static_cast<std::uint8_t>(c));
-    }
+    append(bytes, o);
     lens.push_back(static_cast<std::uint64_t>(o.size()));
     std::string().swap(o);  // each copy freed once it is in `bytes`
   }

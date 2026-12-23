@@ -130,6 +130,7 @@ struct CheckedBoolean;
 struct ShapeShares {
   std::vector<FaceShare> faces;
   Integral volume;
+  bool upright = false;  // each solid of the shape has a positive one, beyond doubt
 };
 
 struct OcctCtx {
@@ -160,7 +161,9 @@ struct OcctCtx {
   bool origin_lives(std::size_t slot) const;
   Integral bound_volume(std::size_t h) const;
   Integral measured_volume(std::size_t h) const;
+  // The shares of `h`, computed if need be, or as they are known (null when they are not).
   std::shared_ptr<const ShapeShares> shares_of(std::size_t h) const;
+  std::shared_ptr<const ShapeShares> known_shares(std::size_t h) const;
   // Per-slot face history, released with the slot.
   std::vector<FaceHist> hists;
   // Advances once per (non-empty) `arena_truncate`; new slots are stamped with it.
@@ -206,7 +209,10 @@ struct OcctCtx {
   std::size_t memo_instance(std::size_t slot);
   // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
   rust::Vec<std::uint8_t> brep_bytes(std::size_t h) const;
-  std::size_t brep_load(rust::Slice<const std::uint8_t> bytes);
+  // With `check`, only a shape that writes these very bytes again (else it throws): what
+  // `brep_bytes` makes sure of before it returns any, and `brep_write` leaves to the reader.
+  std::size_t brep_load(rust::Slice<const std::uint8_t> bytes, bool check);
+  rust::Vec<std::uint8_t> brep_write(std::size_t h) const;
   // Whether shape `h` holds triangles or polygons, which `brep_bytes` leaves out.
   bool has_mesh(std::size_t h) const;
   // Parallel lowering: MOVE every shape created since the mark (len, epoch) out of the
@@ -879,6 +885,8 @@ void set_gap_reference(bool on);
 // TESTS: how many queries the gap engine has measured on this thread (0 where OCCT's version
 // has no engine).
 std::uint64_t gap_engine_queries();
+// TESTS: how many times the check of a boolean on this thread asked the kernel's point classifier.
+std::uint64_t boolean_witnesses();
 // TESTS: `true` measures this thread's commons without operand facts (`SolidFacts`): every
 // boolean checks its solids for inversion itself, every operand volume is measured anew (the
 // same values, bit for bit).
