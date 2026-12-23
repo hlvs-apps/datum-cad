@@ -213,6 +213,20 @@ struct Targets {
     bind: wgpu::BindGroup,
 }
 
+/// Which of the two things that are drawn together, each with faces, edges and caps of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Scene,
+    /// The bodies of a build that still runs.
+    Early,
+}
+
+struct LayerBuffers {
+    mesh: Option<MeshBuffers>,
+    states: StateTextures,
+    caps: Option<CapBuffers>,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -220,9 +234,8 @@ pub struct Renderer {
     scene_layout: wgpu::BindGroupLayout,
     compose_layout: wgpu::BindGroupLayout,
     pipelines: Pipelines,
-    mesh: Option<MeshBuffers>,
-    states: StateTextures,
-    caps: Option<CapBuffers>,
+    /// By [`Layer`].
+    layers: [LayerBuffers; 2],
     targets: Option<Targets>,
 }
 
@@ -274,7 +287,11 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let pipelines = pipelines(device, &shader, &scene_layout, &compose_layout);
-        let states = state_textures(device, &scene_layout, &frame, [1, 1]);
+        let layers = [(); 2].map(|()| LayerBuffers {
+            mesh: None,
+            states: state_textures(device, &scene_layout, &frame, [1, 1]),
+            caps: None,
+        });
         Renderer {
             device: device.clone(),
             queue: queue.clone(),
@@ -282,17 +299,26 @@ impl Renderer {
             scene_layout,
             compose_layout,
             pipelines,
-            mesh: None,
-            states,
-            caps: None,
+            layers,
             targets: None,
         }
     }
 
-    /// Upload a scene's geometry. An error (for the user) leaves the view empty.
-    pub fn set_model(&mut self, model: &Model) -> Result<(), String> {
-        self.mesh = None;
-        self.caps = None;
+    fn layer(&mut self, layer: Layer) -> &mut LayerBuffers {
+        &mut self.layers[layer as usize]
+    }
+
+    /// Draw nothing in this layer any more.
+    pub fn clear(&mut self, layer: Layer) {
+        let layer = self.layer(layer);
+        layer.mesh = None;
+        layer.caps = None;
+        layer.states.runs.clear();
+    }
+
+    /// Upload a scene's geometry. An error (for the user) leaves the layer empty.
+    pub fn set_model(&mut self, layer: Layer, model: &Model) -> Result<(), String> {
+        self.clear(layer);
         let m = &model.scene.mesh;
 
         let mut face_of = vec![0u32; m.positions.len()];
@@ -373,7 +399,7 @@ impl Renderer {
             .then(|| self.buffer("curved triangles", bytemuck::cast_slice(&curved), vertex));
         let pieces =
             (!lines.is_empty()).then(|| self.buffer("edges", bytemuck::cast_slice(&lines), vertex));
-        self.mesh = Some(MeshBuffers {
+        self.layer(layer).mesh = Some(MeshBuffers {
             positions: self.buffer("positions", bytemuck::cast_slice(&m.positions), vertex),
             normals: self.buffer("normals", bytemuck::cast_slice(&normals), vertex),
             faces: self.buffer("face ids", bytemuck::cast_slice(&face_of), vertex),
@@ -408,13 +434,14 @@ impl Renderer {
     }
 
     /// Colours and marks of all faces and edges.
-    pub fn set_states(&mut self, model: &Model, states: &States) {
+    pub fn set_states(&mut self, layer: Layer, model: &Model, states: &States) {
         let sizes = [states.faces.len() as u32, states.edges.len() as u32];
-        if self.states.sizes != sizes {
-            self.states = state_textures(&self.device, &self.scene_layout, &self.frame, sizes);
+        let textures = &mut self.layers[layer as usize].states;
+        if textures.sizes != sizes {
+            *textures = state_textures(&self.device, &self.scene_layout, &self.frame, sizes);
         }
-        write_states(&self.queue, &self.states.faces, &states.faces);
-        write_states(&self.queue, &self.states.edges, &states.edges);
+        write_states(&self.queue, &textures.faces, &states.faces);
+        write_states(&self.queue, &textures.edges, &states.edges);
 
         const ANY: u8 = flag::SELECTED | flag::HOVERED | flag::MARKED;
         let mut runs: Vec<Range<u32>> = Vec::new();
@@ -434,13 +461,13 @@ impl Renderer {
             runs.clear();
             runs.push(0..3 * model.triangles.len() as u32);
         }
-        self.states.runs = runs;
-        self.states.marked_edges = states.marked_edges.clone();
+        textures.runs = runs;
+        textures.marked_edges = states.marked_edges.clone();
     }
 
     /// The filled caps of the cut view, one colour per body of `section`.
-    pub fn set_caps(&mut self, section: Option<&Section>, colors: &[CapColor]) {
-        self.caps = None;
+    pub fn set_caps(&mut self, layer: Layer, section: Option<&Section>, colors: &[CapColor]) {
+        self.layer(layer).caps = None;
         let Some(s) = section.filter(|s| !s.lines.is_empty()) else {
             return;
         };
@@ -494,7 +521,7 @@ impl Renderer {
             })
             .collect();
         let usage = wgpu::BufferUsages::VERTEX;
-        self.caps = Some(CapBuffers {
+        self.layer(layer).caps = Some(CapBuffers {
             vertices: self.buffer("caps", bytemuck::cast_slice(&vertices), usage),
             flush,
             bodies,
@@ -528,12 +555,16 @@ impl Renderer {
         let Some(targets) = self.targets.as_ref().filter(|t| t.size == shot.size) else {
             return;
         };
-        let any_marks = !self.states.runs.is_empty();
-        let bounds = self.mesh.as_ref().map(|m| m.bounds);
+        // Nothing early is ever marked.
+        let scene = &self.layers[Layer::Scene as usize];
+        let any_marks = !scene.states.runs.is_empty();
+        let mut bounds = Aabb::EMPTY;
+        let meshes = self.layers.iter().filter_map(|l| l.mesh.as_ref());
+        meshes.for_each(|m| bounds.merge(&m.bounds));
         self.queue.write_buffer(
             &self.frame,
             0,
-            bytemuck::bytes_of(&frame(shot, bounds, any_marks)),
+            bytemuck::bytes_of(&frame(shot, Some(bounds), any_marks)),
         );
 
         let mut encoder = self
@@ -558,10 +589,8 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.states.bind, &[]);
-            if let Some(mesh) = &self.mesh {
-                self.draw_scene(&mut pass, mesh, shot);
-            }
+            pass.set_bind_group(0, &scene.states.bind, &[]);
+            self.draw_layers(&mut pass, shot);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -569,11 +598,11 @@ impl Renderer {
                 color_attachments: &[attachment(&targets.mask_msaa, Some(&targets.mask))],
                 ..Default::default()
             });
-            if let Some(mesh) = self.mesh.as_ref().filter(|_| any_marks) {
-                pass.set_bind_group(0, &self.states.bind, &[]);
+            if let Some(mesh) = scene.mesh.as_ref().filter(|_| any_marks) {
+                pass.set_bind_group(0, &scene.states.bind, &[]);
                 pass.set_pipeline(&self.pipelines.mask);
                 mesh.bind(&mut pass);
-                for run in &self.states.runs {
+                for run in &scene.states.runs {
                     pass.draw_indexed(run.clone(), 0, 0..1);
                 }
             }
@@ -584,7 +613,7 @@ impl Renderer {
                 color_attachments: &[attachment(&targets.picture_view, None)],
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.states.bind, &[]);
+            pass.set_bind_group(0, &scene.states.bind, &[]);
             pass.set_bind_group(1, &targets.bind, &[]);
             pass.set_pipeline(&self.pipelines.compose);
             pass.draw(0..3, 0..1);
@@ -592,37 +621,53 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
     }
 
-    fn draw_scene(&self, pass: &mut wgpu::RenderPass<'_>, mesh: &MeshBuffers, shot: &Shot) {
-        if mesh.count > 0 {
+    fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>, shot: &Shot) {
+        let shown = || {
+            let shown = self.layers.iter();
+            shown.filter_map(|l| Some((l.mesh.as_ref()?, &l.states, l.caps.as_ref())))
+        };
+        for (mesh, states, _) in shown().filter(|(mesh, ..)| mesh.count > 0) {
             pass.set_pipeline(&self.pipelines.faces);
+            pass.set_bind_group(0, &states.bind, &[]);
             mesh.bind(pass);
             pass.draw_indexed(0..mesh.count, 0, 0..1);
         }
-        if let Some(caps) = &self.caps {
-            // Seen from the kept side the caps are behind the material.
-            let in_front = shot.cut.is_some_and(|c| {
-                if shot.view.perspective {
-                    c.height(shot.view.eye()) > 0.0
-                } else {
-                    dot(shot.view.back, c.normal) > 1e-9
-                }
-            });
-            if in_front {
-                pass.set_stencil_reference(FREE);
+        // Seen from the kept side the caps are behind the material.
+        let in_front = shot.cut.is_some_and(|c| {
+            if shot.view.perspective {
+                c.height(shot.view.eye()) > 0.0
+            } else {
+                dot(shot.view.back, c.normal) > 1e-9
+            }
+        });
+        // The caps of all layers lie in one plane and share the stencil buffer, so each step is
+        // for all of them.
+        let caps = || shown().filter_map(|(_, _, caps)| caps);
+        if in_front {
+            pass.set_stencil_reference(FREE);
+            // Whatever hides the face hides the cap in the same place too, so this needs no
+            // look at the depth.
+            for caps in caps() {
                 pass.set_vertex_buffer(0, caps.vertices.slice(..));
-                // Whatever hides the face hides the cap in the same place too, so this needs no
-                // look at the depth.
                 pass.set_pipeline(&self.pipelines.cap_flush);
                 pass.draw(caps.flush.clone(), 0..1);
+            }
+            for caps in caps() {
+                pass.set_vertex_buffer(0, caps.vertices.slice(..));
                 for (count, fill) in &caps.bodies {
                     pass.set_pipeline(&self.pipelines.cap_count);
                     pass.draw(count.clone(), 0..1);
                     pass.set_pipeline(&self.pipelines.cap_fill);
                     pass.draw(fill.clone(), 0..1);
                 }
+            }
+            for caps in caps() {
+                pass.set_vertex_buffer(0, caps.vertices.slice(..));
                 pass.set_pipeline(&self.pipelines.cap_depth);
                 pass.draw(caps.all.clone(), 0..1);
             }
+        }
+        for caps in caps() {
             pass.set_pipeline(&self.pipelines.outline);
             pass.set_vertex_buffer(0, caps.outline.slice(..));
             pass.draw(0..4, 0..caps.outline_count);
@@ -631,34 +676,49 @@ impl Renderer {
             pass.set_pipeline(&self.pipelines.grid);
             pass.draw(0..3, 0..1);
         }
-        if let Some(curved) = &mesh.curved {
-            pass.set_pipeline(&self.pipelines.silhouettes);
-            pass.set_vertex_buffer(0, curved.slice(..));
-            pass.draw(0..4, 0..mesh.curved_count);
+        for (mesh, states, _) in shown() {
+            if let Some(curved) = &mesh.curved {
+                pass.set_bind_group(0, &states.bind, &[]);
+                pass.set_pipeline(&self.pipelines.silhouettes);
+                pass.set_vertex_buffer(0, curved.slice(..));
+                pass.draw(0..4, 0..mesh.curved_count);
+            }
         }
-        if let Some(pieces) = &mesh.pieces {
-            pass.set_pipeline(&self.pipelines.edges);
-            pass.set_vertex_buffer(0, pieces.slice(..));
-            pass.draw(0..4, 0..mesh.piece_count);
+        for (mesh, states, _) in shown() {
+            if let Some(pieces) = &mesh.pieces {
+                pass.set_bind_group(0, &states.bind, &[]);
+                self.draw_edges(pass, mesh, pieces, states);
+            }
+        }
+    }
 
-            for pipeline in [&self.pipelines.marked_behind, &self.pipelines.marked] {
-                pass.set_pipeline(pipeline);
-                for e in &self.states.marked_edges {
-                    let e = *e as usize;
-                    let (Some(from), Some(to)) =
-                        (mesh.piece_start.get(e), mesh.piece_start.get(e + 1))
-                    else {
-                        continue;
-                    };
-                    if from == to {
-                        continue;
-                    }
-                    // A shifted buffer instead of a first instance, which WebGL2 lacks.
-                    let stride = std::mem::size_of::<LineVertex>() as u64;
-                    let bytes = u64::from(*from) * stride..u64::from(*to) * stride;
-                    pass.set_vertex_buffer(0, pieces.slice(bytes));
-                    pass.draw(0..4, 0..to - from);
+    fn draw_edges(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        mesh: &MeshBuffers,
+        pieces: &wgpu::Buffer,
+        states: &StateTextures,
+    ) {
+        pass.set_pipeline(&self.pipelines.edges);
+        pass.set_vertex_buffer(0, pieces.slice(..));
+        pass.draw(0..4, 0..mesh.piece_count);
+
+        for pipeline in [&self.pipelines.marked_behind, &self.pipelines.marked] {
+            pass.set_pipeline(pipeline);
+            for e in &states.marked_edges {
+                let e = *e as usize;
+                let (Some(from), Some(to)) = (mesh.piece_start.get(e), mesh.piece_start.get(e + 1))
+                else {
+                    continue;
+                };
+                if from == to {
+                    continue;
                 }
+                // A shifted buffer instead of a first instance, which WebGL2 lacks.
+                let stride = std::mem::size_of::<LineVertex>() as u64;
+                let bytes = u64::from(*from) * stride..u64::from(*to) * stride;
+                pass.set_vertex_buffer(0, pieces.slice(bytes));
+                pass.draw(0..4, 0..to - from);
             }
         }
     }

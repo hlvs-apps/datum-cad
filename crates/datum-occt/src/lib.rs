@@ -4714,12 +4714,13 @@ impl GeometryBackend for OcctBackend {
         })
     }
 
-    fn display_meshes(
+    fn display_meshes_as_made(
         &mut self,
         bodies: &[Handle],
         deflection: &dyn Fn(f64) -> f64,
-    ) -> Vec<GeometryResult<datum_core::geom::display::PlacedMesh>> {
-        self.kept_display_meshes(bodies, deflection)
+        made: &(dyn Fn(usize, GeometryResult<datum_core::geom::display::PlacedMesh>) + Sync),
+    ) {
+        self.make_display_meshes(bodies, deflection, made);
     }
 
     fn closest_points(

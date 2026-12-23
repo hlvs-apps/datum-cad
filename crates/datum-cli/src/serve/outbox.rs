@@ -3,13 +3,20 @@
 //! The session only drops things in here and never waits for a tab. What a newer one makes
 //! worthless (the scene above all) replaces what is still waiting, so a slow tab skips builds
 //! instead of falling behind; messages, answers and failures are all kept.
+//!
+//! Of a scene a tab gets only the chunks it does not hold. What it holds is known here: what it
+//! said when it connected and what was sent since, less what it was told to forget. It is told so
+//! as soon as neither the scene it shows nor a body of the running build needs a chunk any more,
+//! so it never holds more than that.
 
-use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::body::Bytes;
-use datum_view_proto::{AgentLink, BuildStatus, Layout, Params, ServerMsg};
+use datum_view_proto::{AgentLink, BuildStatus, ChunkId, Layout, Params, ServerMsg};
 use tokio::sync::Notify;
+
+use super::parcel::{self, Chunk, EarlyBody, Parcel};
 
 #[derive(Default)]
 pub(super) struct Outbox {
@@ -20,7 +27,8 @@ pub(super) struct Outbox {
 #[derive(Debug, PartialEq)]
 pub(super) enum Frame {
     Text(Box<ServerMsg>),
-    Scene(Bytes),
+    /// Of a scene.
+    Binary(Bytes),
 }
 
 /// In the order they are sent: a layout always follows the scene it is about.
@@ -28,17 +36,83 @@ pub(super) enum Frame {
 pub(super) struct Waiting {
     pub hello: Option<ServerMsg>,
     pub build: Option<BuildStatus>,
-    pub scene: Option<Bytes>,
+    pub scene: Option<Arc<Parcel>>,
     pub layout: Option<Layout>,
     /// `Messages`, `Message`, `Answer`, `ParamsSaved`, `Failed`, `Refused`.
     pub events: VecDeque<ServerMsg>,
     pub params: Option<Option<Params>>,
     pub link: Option<AgentLink>,
+    /// Bodies of the build that runs.
+    pub early: VecDeque<Arc<EarlyBody>>,
     /// Nothing more will come.
     pub closed: bool,
+    tab: Holdings,
+}
+
+/// What the tab has of scenes.
+#[derive(Default)]
+struct Holdings {
+    chunks: BTreeSet<ChunkId>,
+    /// The scene it is just getting, and how many of its chunks are done with.
+    comes: Option<(Arc<Parcel>, usize)>,
+    /// What the scene it shows is made of.
+    shown: BTreeSet<ChunkId>,
+    /// And the bodies of the running build it shows.
+    early: BTreeSet<ChunkId>,
+    /// It may hold more than these.
+    tidy: bool,
+}
+
+impl Holdings {
+    /// The next chunk of the scene that comes.
+    fn next(&mut self) -> Option<Bytes> {
+        let (parcel, done) = self.comes.as_mut()?;
+        while let Some((id, frame)) = parcel.chunks.get(*done) {
+            *done += 1;
+            if self.chunks.insert(*id) {
+                return Some(frame.clone());
+            }
+        }
+        self.shown = parcel.chunks.iter().map(|(id, _)| *id).collect();
+        self.comes = None;
+        self.tidy = true;
+        None
+    }
+
+    /// The word to forget what is not needed any more.
+    fn tidy(&mut self) -> Option<Bytes> {
+        if !std::mem::take(&mut self.tidy) || self.comes.is_some() {
+            return None;
+        }
+        let needed = |id: &ChunkId| self.shown.contains(id) || self.early.contains(id);
+        let gone: Vec<ChunkId> = (self.chunks.iter().copied())
+            .filter(|id| !needed(id))
+            .collect();
+        gone.iter().for_each(|id| {
+            self.chunks.remove(id);
+        });
+        (!gone.is_empty()).then(|| parcel::forget(gone))?
+    }
 }
 
 impl Waiting {
+    /// The build that ran is over, or another one runs. What the tab shows of it, it takes away
+    /// itself: the status says it is over, or the scene comes.
+    pub fn end_early(&mut self) {
+        self.early.clear();
+        self.tab.early.clear();
+        self.tab.tidy = true;
+    }
+
+    /// Another design: nothing of a scene is shown any more, nor completed.
+    pub fn end_scene(&mut self) {
+        self.scene = None;
+        self.layout = None;
+        self.tab.comes = None;
+        self.tab.shown.clear();
+        self.end_early();
+    }
+
     fn pop(&mut self) -> Option<Frame> {
         let text = |msg| Some(Frame::Text(Box::new(msg)));
         if let Some(hello) = self.hello.take() {
@@ -48,7 +122,13 @@ impl Waiting {
             return text(ServerMsg::Build(build));
         }
         if let Some(scene) = self.scene.take() {
-            return Some(Frame::Scene(scene));
+            let word = scene.word.clone();
+            // What the tab has got of an older one that is not complete is not lost: it holds it.
+            self.tab.comes = Some((scene, 0));
+            return Some(Frame::Binary(word));
+        }
+        if let Some(chunk) = self.tab.next() {
+            return Some(Frame::Binary(chunk));
         }
         if let Some(layout) = self.layout.take() {
             return text(ServerMsg::Layout(layout));
@@ -59,12 +139,34 @@ impl Waiting {
         if let Some(params) = self.params.take() {
             return text(ServerMsg::Params { params });
         }
-        let link = self.link.take()?;
-        text(ServerMsg::Agent { link })
+        if let Some(link) = self.link.take() {
+            return text(ServerMsg::Agent { link });
+        }
+        if let Some(body) = self.early.front() {
+            let (id, frame): &Chunk = &body.chunk;
+            self.tab.early.insert(*id);
+            if self.tab.chunks.insert(*id) {
+                return Some(Frame::Binary(frame.clone()));
+            }
+            let word = body.word.clone();
+            self.early.pop_front();
+            return Some(Frame::Binary(word));
+        }
+        self.tab.tidy().map(Frame::Binary)
     }
 }
 
 impl Outbox {
+    /// For a tab that has these chunks from an earlier connection.
+    pub fn new(holds: Vec<ChunkId>) -> Self {
+        let outbox = Outbox::default();
+        outbox.put(|w| {
+            w.tab.chunks = holds.into_iter().collect();
+            w.tab.tidy = true;
+        });
+        outbox
+    }
+
     pub fn put(&self, change: impl FnOnce(&mut Waiting)) {
         change(&mut self.lock());
         self.wake.notify_one();

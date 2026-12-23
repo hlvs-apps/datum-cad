@@ -1,4 +1,4 @@
-//! The viewer's meshes ([`GeometryBackend::display_meshes`]), kept between builds.
+//! The viewer's meshes ([`GeometryBackend::display_meshes_as_made`]), kept between builds.
 //!
 //! Every display build is a process of its own, and meshing a big machine takes it as long as
 //! building it. So a mesh is kept in the persistent geometry cache (`geom_cache`, *Auxiliary
@@ -47,17 +47,18 @@
 //!   index that is lost or out of date costs time and changes nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use datum_core::assembly::Transform;
-use datum_core::geom::display::{DisplayEdge, DisplayFace, DisplayMesh, PlacedMesh};
+use datum_core::geom::display::{DisplayEdge, DisplayFace, DisplayMesh, FaceSurface, PlacedMesh};
 use datum_core::geom::{BBox, GeometryError, GeometryResult, Handle};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::geom_cache::GeomCache;
-use crate::viewer::{self, Model};
+use crate::viewer::{self, Model, OcctCtx};
 use crate::OcctBackend;
 
 /// Counters of one backend's display meshes, for tests and timing reports: each distinct mesh
@@ -93,24 +94,6 @@ fn key_of(domain: &[u8], parts: &[&[u8]]) -> Key {
 
 /// A mesh in the shape's own frame, with its key.
 type Made = (Arc<DisplayMesh>, Key);
-
-/// A shape to mesh in its own frame.
-#[derive(Clone, Copy)]
-struct Job {
-    handle: usize,
-    /// `None` for a shape whose content cannot be told.
-    key: Option<Key>,
-    deflection: f64,
-}
-
-/// A body that was not kept.
-struct NewBody {
-    body: Body,
-    mesh: DisplayMesh,
-    key: Key,
-    /// Its entry for the cache, if it can have one.
-    entry: Option<Vec<u8>>,
-}
 
 /// What a build added to the cache's holdings, written when all of it is there.
 type Fresh = Vec<(Key, Vec<u8>)>;
@@ -185,6 +168,10 @@ mod shared_parts {
 }
 
 impl Body {
+    fn face_names(&self) -> Vec<FaceName> {
+        self.parts.iter().map(|(key, _)| name_of(key)).collect()
+    }
+
     /// The mesh of the body; `None` when it does not fit together.
     fn mesh(&self) -> Option<DisplayMesh> {
         let mut out = DisplayMesh::default();
@@ -217,11 +204,7 @@ impl Body {
                 out.tris.push(t.map(|v| v + first));
                 out.tri_face.push(k);
             }
-            let mut facts = part.facts.clone();
-            facts.move_by(&at);
-            facts.bbox_min = at.apply(facts.bbox_min);
-            facts.bbox_max = at.apply(facts.bbox_max);
-            out.faces.push(facts);
+            out.faces.push(shifted(&part.facts, &at));
         }
         if self.drawn.len() != self.edges.len() {
             return None;
@@ -245,6 +228,23 @@ fn kept_body(cache: &GeomCache, key: &Key) -> Option<Body> {
     decode(key, &cache.load_aux(key)?)
 }
 
+/// `face` moved by `by`, a translation.
+fn shifted(face: &DisplayFace, by: &Transform) -> DisplayFace {
+    let mut face = face.clone();
+    if let FaceSurface::Plane { origin: at, .. }
+    | FaceSurface::Cylinder { origin: at, .. }
+    | FaceSurface::Cone { origin: at, .. }
+    | FaceSurface::Sphere { center: at, .. }
+    | FaceSurface::Torus { center: at, .. } = &mut face.surface
+    {
+        *at = by.apply(*at);
+    }
+    for p in [&mut face.centroid, &mut face.bbox_min, &mut face.bbox_max] {
+        *p = by.apply(*p);
+    }
+    face
+}
+
 /// Which faces the bodies made last have, the latest first: the first bytes of their keys.
 type FaceIndex = Vec<(Key, Vec<FaceName>)>;
 type FaceName = [u8; 8];
@@ -256,33 +256,26 @@ fn name_of(key: &Key) -> FaceName {
     std::array::from_fn(|i| key[i])
 }
 
-/// Where each axis goes and with which sign, when `rot` is made of quarter turns (up to what
-/// rounding leaves of a cosine of 90 degrees).
-fn quarter_turns(rot: &[[f64; 3]; 3]) -> Option<[(usize, f64); 3]> {
-    const ROUNDING: f64 = 1e-15;
-    let mut axes = [(0, 1.0); 3];
-    for (row, axis) in rot.iter().zip(&mut axes) {
-        let along = (0..3).find(|&c| (row[c].abs() - 1.0).abs() <= ROUNDING)?;
-        if (0..3).any(|c| c != along && row[c].abs() > ROUNDING) {
-            return None;
-        }
-        *axis = (along, row[along].signum());
+/// `rot` without what rounding leaves of a cosine of 90 degrees, when it is made of quarter turns.
+/// Such a turn takes boxes to boxes.
+fn straightened(rot: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let straight = rot.map(|row| row.map(f64::round));
+    let off = (rot.iter().flatten().zip(straight.iter().flatten())).map(|(a, b)| (a - b).abs());
+    if off.fold(0.0, f64::max) <= 1e-15 {
+        straight.map(|row| row.map(|v| v + 0.0)) // no negative zero
+    } else {
+        rot
     }
-    Some(axes)
 }
 
-fn quarter_turned(b: &BBox, axes: &[(usize, f64); 3]) -> BBox {
-    let side = |k: usize, low: bool| {
-        let (from, sign) = axes[k];
-        if low == (sign > 0.0) {
-            sign * b.min[from]
-        } else {
-            sign * b.max[from]
-        }
-    };
+fn is_straight(rot: &[[f64; 3]; 3]) -> bool {
+    (rot.iter().flatten()).all(|v| *v == 0.0 || v.abs() == 1.0)
+}
+
+fn box_of(face: &DisplayFace) -> BBox {
     BBox {
-        min: std::array::from_fn(|k| side(k, true)),
-        max: std::array::from_fn(|k| side(k, false)),
+        min: face.bbox_min,
+        max: face.bbox_max,
     }
 }
 
@@ -308,164 +301,118 @@ impl OcctBackend {
         (own, at)
     }
 
-    /// [`GeometryBackend::display_meshes`](datum_core::geom::GeometryBackend::display_meshes).
-    pub(crate) fn kept_display_meshes(
+    /// [`GeometryBackend::display_meshes_as_made`](datum_core::geom::GeometryBackend).
+    pub(crate) fn make_display_meshes(
         &mut self,
         bodies: &[Handle],
         deflection: &dyn Fn(f64) -> f64,
-    ) -> Vec<GeometryResult<PlacedMesh>> {
-        let own: Vec<(Handle, Transform)> = bodies.iter().map(|&h| self.own_frame(h)).collect();
-        // Every shape once, in the order of the bodies.
-        let mut nth: BTreeMap<Handle, usize> = BTreeMap::new();
-        let mut shapes: Vec<Handle> = Vec::new();
-        for (shape, _) in &own {
-            nth.entry(*shape).or_insert_with(|| {
-                shapes.push(*shape);
-                shapes.len() - 1
+        made: &(dyn Fn(usize, GeometryResult<PlacedMesh>) + Sync),
+    ) {
+        let jobs = self.mesh_jobs(bodies, deflection, made);
+        let cache = &self.geom_cache;
+        let kept = viewer::on_all_cores(&self.ctx, &vec![0; jobs.len()], |ctx, i| {
+            let job = &jobs[i];
+            let mut fresh = Fresh::new();
+            let body = job.key.and_then(|key| {
+                let body = kept_body(cache, &key)?;
+                let mesh = Arc::new(body.mesh()?);
+                job.hand_out(ctx, cache, Ok((mesh, key)), made, &mut fresh);
+                Some((key, body))
             });
+            Ok((body, fresh))
+        });
+        let mut known: BTreeMap<Key, Arc<FacePart>> = BTreeMap::new();
+        let mut index: FaceIndex = Vec::new();
+        let mut fresh = Fresh::new();
+        let mut missing: Vec<&Job> = Vec::new();
+        for (job, kept) in jobs.iter().zip(kept) {
+            match kept {
+                Ok((Some((key, body)), boxes)) => {
+                    index.push((key, body.face_names()));
+                    known.extend(body.parts);
+                    fresh.extend(boxes);
+                }
+                _ => missing.push(job),
+            }
         }
+        if !missing.is_empty() {
+            let mut new = self.make_bodies(&missing, known, made, &mut fresh);
+            new.extend(index);
+            fresh.extend(self.grown_index(new));
+        }
+        let stats = &mut self.display_mesh_stats;
+        stats.kept += (jobs.len() - missing.len()) as u64;
+        stats.made += missing.len() as u64;
+        self.geom_cache.store_aux_many(&fresh);
+    }
+
+    /// Every mesh the `bodies` need, once, with the bodies that have it. A body that cannot be
+    /// looked at is told of at once.
+    fn mesh_jobs(
+        &self,
+        bodies: &[Handle],
+        deflection: &dyn Fn(f64) -> f64,
+        made: &(dyn Fn(usize, GeometryResult<PlacedMesh>) + Sync),
+    ) -> Vec<Job> {
+        let own: Vec<(Handle, Transform)> = bodies.iter().map(|&h| self.own_frame(h)).collect();
+        let mut shapes: Vec<Handle> = own.iter().map(|(shape, _)| *shape).collect();
+        shapes.sort_unstable();
+        shapes.dedup();
         let handles: Vec<usize> = shapes.iter().map(|h| h.0).collect();
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let contents = self.mesh_keys(&shapes, false, threads);
         let frames = viewer::side_by_side(&self.ctx, &handles, |ctx, i| {
             viewer::own_frame(ctx, handles[i])
         });
-
-        let mut fresh = Fresh::new();
-        let wanted: Vec<GeometryResult<(Option<Key>, f64)>> = (frames.iter().zip(&contents))
-            .map(|(frame, content)| {
-                let (_, diagonal) = frame.as_ref().map_err(Clone::clone)?;
+        let mut jobs: Vec<Job> = Vec::new();
+        let mut by_key: BTreeMap<Key, usize> = BTreeMap::new();
+        let mut by_shape: BTreeMap<Handle, usize> = BTreeMap::new();
+        for (i, (shape, at)) in own.into_iter().enumerate() {
+            let Ok(nth) = shapes.binary_search(&shape) else {
+                continue; // it is there: `shapes` are the same ones
+            };
+            let (pose, diagonal) = match &frames[nth] {
+                Ok(frame) => frame,
+                Err(e) => {
+                    made(i, Err(e.clone()));
+                    continue;
+                }
+            };
+            let job = *by_shape.entry(shape).or_insert_with(|| {
                 let deflection = deflection(*diagonal);
-                let key = content.as_ref().map(|c| {
+                let key = contents[nth].as_ref().map(|c| {
                     let bits = deflection.to_bits().to_le_bytes();
                     key_of(MESH_DOMAIN, &[&c.content, &bits])
                 });
-                Ok((key, deflection))
-            })
-            .collect();
-        let made = self.made_meshes(&handles, &wanted, &mut fresh);
-        let placed: Vec<GeometryResult<(usize, Transform)>> = (own.iter())
-            .map(|(shape, at)| {
-                let shape = nth[shape];
-                let (pose, _) = frames[shape].as_ref().map_err(Clone::clone)?;
-                Ok((shape, at.compose(pose)))
-            })
-            .collect();
-        let turned = self.turned_boxes(&handles, &made, &placed, &mut fresh);
-        self.geom_cache.store_aux_many(&fresh);
-
-        (placed.into_iter().zip(turned))
-            .map(|(placed, turned)| {
-                let (shape, at) = placed?;
-                let (mesh, key) = made[shape].clone()?;
-                let mut boxes = match turned? {
-                    Some(boxes) => Vec::clone(&boxes),
-                    None => (mesh.faces.iter())
-                        .map(|f| BBox {
-                            min: f.bbox_min,
-                            max: f.bbox_max,
-                        })
-                        .collect(),
-                };
-                for corner in boxes.iter_mut().flat_map(|b| [&mut b.min, &mut b.max]) {
-                    *corner = std::array::from_fn(|k| corner[k] + at.trans[k]);
-                }
-                Ok(PlacedMesh {
-                    mesh,
-                    key,
-                    at,
-                    boxes,
-                })
-            })
-            .collect()
-    }
-
-    /// The mesh of each of the shapes `handles` in its own frame, from the cache or made now;
-    /// shapes with the same key are meshed once. What is made is added to `fresh`.
-    fn made_meshes(
-        &mut self,
-        handles: &[usize],
-        wanted: &[GeometryResult<(Option<Key>, f64)>],
-        fresh: &mut Fresh,
-    ) -> Vec<GeometryResult<Made>> {
-        // The jobs, and which one gives each shape its mesh.
-        let mut by_key: BTreeMap<Key, usize> = BTreeMap::new();
-        let mut jobs: Vec<Job> = Vec::new();
-        let job_of: Vec<GeometryResult<usize>> = (handles.iter().zip(wanted))
-            .map(|(&handle, want)| {
-                let (key, deflection) = want.clone()?;
-                let mut add = || {
+                let new = jobs.len();
+                let job = key.map_or(new, |key| *by_key.entry(key).or_insert(new));
+                if job == new {
                     jobs.push(Job {
-                        handle,
+                        handle: shape.0,
                         key,
                         deflection,
+                        bodies: Vec::new(),
                     });
-                    jobs.len() - 1
-                };
-                Ok(match key {
-                    Some(key) => *by_key.entry(key).or_insert_with(add),
-                    None => add(),
-                })
-            })
-            .collect();
-        let cache = &self.geom_cache;
-        let kept = viewer::on_all_cores(&vec![0; jobs.len()], |i| {
-            Ok(jobs[i].key.and_then(|key| {
-                let body = kept_body(cache, &key)?;
-                let mesh = body.mesh()?;
-                Some((body, mesh))
-            }))
-        });
-        let mut done: Vec<Option<GeometryResult<Made>>> = Vec::with_capacity(jobs.len());
-        let mut known: BTreeMap<Key, Arc<FacePart>> = BTreeMap::new();
-        let mut index: FaceIndex = Vec::new();
-        let mut missing: Vec<Job> = Vec::new();
-        for (job, kept) in jobs.iter().zip(kept) {
-            let (Some(key), Ok(Some((body, mesh)))) = (job.key, kept) else {
-                missing.push(*job);
-                done.push(None);
-                continue;
-            };
-            index.push((key, body.parts.iter().map(|(k, _)| name_of(k)).collect()));
-            known.extend(body.parts);
-            done.push(Some(Ok((Arc::new(mesh), key))));
+                }
+                job
+            });
+            let mut at = at.compose(pose);
+            at.rot = straightened(at.rot);
+            jobs[job].bodies.push((i, at));
         }
-        self.display_mesh_stats.kept += (jobs.len() - missing.len()) as u64;
-        self.display_mesh_stats.made += missing.len() as u64;
-        if !missing.is_empty() {
-            let mut bodies = self.make_bodies(&missing, known).into_iter();
-            let mut made: FaceIndex = Vec::new();
-            for slot in done.iter_mut().filter(|d| d.is_none()) {
-                let body = bodies.next().unwrap_or_else(|| {
-                    Err(GeometryError::new("display_mesh: a body was left out"))
-                });
-                *slot = Some(body.map(|new| {
-                    if let Some(entry) = new.entry {
-                        let names = new.body.parts.iter().map(|(k, _)| name_of(k));
-                        made.push((new.key, names.collect()));
-                        fresh.push((new.key, entry));
-                    }
-                    (Arc::new(new.mesh), new.key)
-                }));
-            }
-            made.extend(index);
-            fresh.extend(self.grown_index(made));
-        }
-        (job_of.into_iter())
-            .map(|job| match &done[job?] {
-                Some(made) => made.clone(),
-                None => Err(GeometryError::new("display_mesh: a body was left out")),
-            })
-            .collect()
+        jobs
     }
 
-    /// The bodies of `jobs`, made of the faces that are `known`, those found in the cache and new
-    /// ones.
+    /// Make the bodies of `jobs` of the faces that are `known`, those found in the cache and new
+    /// ones, and hand each out as soon as its last face is there. Returns the faces of each, and
+    /// adds what the cache should keep to `fresh`.
     fn make_bodies(
         &mut self,
-        jobs: &[Job],
+        jobs: &[&Job],
         mut known: BTreeMap<Key, Arc<FacePart>>,
-    ) -> Vec<GeometryResult<NewBody>> {
+        made: &(dyn Fn(usize, GeometryResult<PlacedMesh>) + Sync),
+        fresh: &mut Fresh,
+    ) -> FaceIndex {
         let handles: Vec<usize> = jobs.iter().map(|j| j.handle).collect();
         let models: Vec<GeometryResult<(Model, Vec<Key>)>> =
             viewer::side_by_side(&self.ctx, &handles, |ctx, i| {
@@ -474,57 +421,95 @@ impl OcctBackend {
                 Ok((model, keys))
             });
         self.find_faces(&models, &mut known);
-        // Every face that is not known yet, once.
-        let mut todo: BTreeMap<Key, (&Model, u32)> = BTreeMap::new();
-        for (model, keys) in models.iter().flatten() {
-            for (k, key) in (0u32..).zip(keys) {
-                if !known.contains_key(key) {
-                    todo.entry(*key).or_insert((model, k));
+
+        // Every face that is not known yet, once, and the bodies that wait for it.
+        let mut todo: Vec<Todo> = Vec::new();
+        let mut nth: BTreeMap<Key, usize> = BTreeMap::new();
+        let mut waits: Vec<AtomicUsize> = Vec::with_capacity(jobs.len());
+        for (i, model) in models.iter().enumerate() {
+            let mut count = 0;
+            for (k, key) in (0u32..).zip(model.iter().flat_map(|(_, keys)| keys)) {
+                if known.contains_key(key) {
+                    continue;
+                }
+                let t = *nth.entry(*key).or_insert_with(|| {
+                    todo.push(Todo {
+                        face: (i, k),
+                        for_bodies: Vec::new(),
+                        part: OnceLock::new(),
+                    });
+                    todo.len() - 1
+                });
+                if todo[t].for_bodies.last() != Some(&i) {
+                    todo[t].for_bodies.push(i);
+                    count += 1;
                 }
             }
+            waits.push(AtomicUsize::new(count));
         }
-        let todo: Vec<(Key, (&Model, u32))> = todo.into_iter().collect();
-        let made = viewer::on_all_cores(&vec![0; todo.len()], |t| {
-            let (_, (model, k)) = todo[t];
-            model.part(k)
-        });
         self.display_mesh_stats.faces_made += todo.len() as u64;
-        let mut failed: BTreeMap<Key, GeometryError> = BTreeMap::new();
-        for ((key, _), part) in todo.into_iter().zip(made) {
-            match part {
-                Ok(part) => drop(known.insert(key, Arc::new(part))),
-                Err(e) => drop(failed.insert(key, e)),
+
+        let part_of = |key: &Key| -> GeometryResult<Arc<FacePart>> {
+            let new = || nth.get(key).and_then(|&t| todo[t].part.get());
+            match known.get(key) {
+                Some(part) => Ok(Arc::clone(part)),
+                None => new().cloned().unwrap_or_else(|| {
+                    Err(GeometryError::new("display_mesh: a face was left out"))
+                }),
             }
-        }
-        viewer::on_all_cores(&vec![0; jobs.len()], |i| {
-            let (model, keys) = models[i].as_ref().map_err(Clone::clone)?;
-            let parts = (keys.iter())
-                .map(|key| match (known.get(key), failed.get(key)) {
-                    (Some(part), _) => Ok((*key, Arc::clone(part))),
-                    (None, Some(e)) => Err(e.clone()),
-                    (None, None) => Err(GeometryError::new("display_mesh: a face was left out")),
-                })
-                .collect::<GeometryResult<Vec<_>>>()?;
-            let body = model.body(&parts)?;
-            let mesh = body.mesh().ok_or_else(|| {
-                GeometryError::new("display_mesh: the faces and edges do not fit together")
-            })?;
-            let (key, entry) = match jobs[i].key {
-                Some(key) => (key, encode(&key, &body)),
-                // A shape that cannot be written has no content to go by, but its mesh has.
-                None => {
-                    let bytes = postcard::to_stdvec(&mesh)
-                        .map_err(|e| GeometryError::new(format!("display_mesh: {e}")))?;
-                    (key_of(UNKEYED_DOMAIN, &[&bytes]), None)
+        };
+        let cache = &self.geom_cache;
+        let finish = |ctx: &OcctCtx, i: usize| -> (Fresh, Option<(Key, Vec<FaceName>)>) {
+            let mut fresh = Fresh::new();
+            let done = models[i]
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|(model, keys)| {
+                    let parts = keys.iter().map(|key| Ok((*key, part_of(key)?)));
+                    new_body(
+                        model,
+                        &parts.collect::<GeometryResult<Vec<_>>>()?,
+                        jobs[i].key,
+                    )
+                });
+            let (mesh, index) = match done {
+                Ok((mesh, key, entry)) => {
+                    let index = entry.map(|(names, bytes)| {
+                        fresh.push((key, bytes));
+                        (key, names)
+                    });
+                    (Ok((Arc::new(mesh), key)), index)
                 }
+                Err(e) => (Err(e), None),
             };
-            Ok(NewBody {
-                body,
-                mesh,
-                key,
-                entry,
-            })
-        })
+            jobs[i].hand_out(ctx, cache, mesh, made, &mut fresh);
+            (fresh, index)
+        };
+        // First what waits for nothing, then the faces, body by body.
+        let ready: Vec<usize> = (0..jobs.len())
+            .filter(|&i| waits[i].load(Ordering::Relaxed) == 0)
+            .collect();
+        let steps =
+            viewer::on_all_cores(&self.ctx, &vec![0; ready.len() + todo.len()], |ctx, n| {
+                let Some(t) = n.checked_sub(ready.len()) else {
+                    return Ok(vec![finish(ctx, ready[n])]);
+                };
+                let (i, k) = todo[t].face;
+                let part = models[i].as_ref().map_err(Clone::clone);
+                let part = part.and_then(|(model, _)| model.part(k)).map(Arc::new);
+                let _ = todo[t].part.set(part); // nobody else sets it
+                let last = |i: &&usize| waits[**i].fetch_sub(1, Ordering::AcqRel) == 1;
+                let done = todo[t].for_bodies.iter().filter(last);
+                Ok(done.map(|&i| finish(ctx, i)).collect())
+            });
+        let mut index = FaceIndex::new();
+        for (entries, faces) in steps.into_iter().flatten().flatten() {
+            fresh.extend(entries);
+            index.extend(faces);
+        }
+        // In the order of the keys, not in the one they were finished in.
+        index.sort_unstable();
+        index
     }
 
     /// Read back the bodies that have faces of `models` which are not `known` yet.
@@ -575,75 +560,130 @@ impl OcctBackend {
         let key = key_of(INDEX_DOMAIN, &[]);
         Some((key, encode(&key, &index)?))
     }
+}
 
-    /// For each body (`placed`: its shape among `handles`, and where it stands) the boxes of its
-    /// faces turned as the body is, in face order; `None` when it is not turned.
+/// A mesh to make or to find, and the bodies that have it.
+struct Job {
+    /// One of the shapes with this mesh.
+    handle: usize,
+    /// `None` for a shape whose content cannot be told.
+    key: Option<Key>,
+    deflection: f64,
+    /// By place in the caller's list, with where each stands.
+    bodies: Vec<(usize, Transform)>,
+}
+
+impl Job {
+    /// Give every body of the job its mesh.
+    fn hand_out(
+        &self,
+        ctx: &OcctCtx,
+        cache: &GeomCache,
+        mesh: GeometryResult<Made>,
+        made: &(dyn Fn(usize, GeometryResult<PlacedMesh>) + Sync),
+        fresh: &mut Fresh,
+    ) {
+        // Equal parts often stand the same way round.
+        let mut turned: BTreeMap<[u64; 9], GeometryResult<Vec<BBox>>> = BTreeMap::new();
+        for (i, at) in &self.bodies {
+            let placed = mesh.as_ref().map_err(Clone::clone).and_then(|(mesh, key)| {
+                let mut bits = [0; 9];
+                for (to, v) in bits.iter_mut().zip(at.rot.iter().flatten()) {
+                    *to = v.to_bits();
+                }
+                let boxes = turned.entry(bits).or_insert_with(|| {
+                    self.turned_boxes(ctx, cache, mesh, key, &at.rot, &bits, fresh)
+                });
+                let shift = |p: [f64; 3]| std::array::from_fn(|k| at.trans[k] + p[k]);
+                let boxes = boxes.as_ref().map_err(Clone::clone)?.iter().map(|b| BBox {
+                    min: shift(b.min),
+                    max: shift(b.max),
+                });
+                Ok(PlacedMesh {
+                    mesh: Arc::clone(mesh),
+                    key: *key,
+                    at: *at,
+                    boxes: boxes.collect(),
+                })
+            });
+            made(*i, placed);
+        }
+    }
+
+    /// The box of every face of `mesh` turned by `rot` (`bits`: the same).
+    #[allow(clippy::too_many_arguments)]
     fn turned_boxes(
         &self,
-        handles: &[usize],
-        made: &[GeometryResult<Made>],
-        placed: &[GeometryResult<(usize, Transform)>],
+        ctx: &OcctCtx,
+        cache: &GeomCache,
+        mesh: &DisplayMesh,
+        key: &Key,
+        rot: &[[f64; 3]; 3],
+        bits: &[u64; 9],
         fresh: &mut Fresh,
-    ) -> Vec<GeometryResult<Option<Arc<Vec<BBox>>>>> {
-        let mut by_key: BTreeMap<Key, usize> = BTreeMap::new();
-        let mut jobs: Vec<(Key, usize, [[f64; 3]; 3])> = Vec::new();
-        let job_of: Vec<Option<usize>> = (placed.iter())
-            .map(|placed| {
-                let (shape, at) = placed.as_ref().ok()?;
-                let (_, mesh_key) = made[*shape].as_ref().ok()?;
-                if at.rot == Transform::IDENTITY.rot {
-                    return None;
+    ) -> GeometryResult<Vec<BBox>> {
+        if is_straight(rot) {
+            let turn = Transform {
+                rot: *rot,
+                trans: [0.0; 3],
+            };
+            let turned = mesh.faces.iter().map(|f| {
+                let b = box_of(f);
+                let (p, q) = (turn.apply_dir(b.min), turn.apply_dir(b.max));
+                BBox {
+                    min: std::array::from_fn(|k| p[k].min(q[k])),
+                    max: std::array::from_fn(|k| p[k].max(q[k])),
                 }
-                let rot: Vec<u8> = (at.rot.iter().flatten())
-                    .flat_map(|v| v.to_bits().to_le_bytes())
-                    .collect();
-                let key = key_of(BOXES_DOMAIN, &[mesh_key, &rot]);
-                Some(*by_key.entry(key).or_insert_with(|| {
-                    jobs.push((key, *shape, at.rot));
-                    jobs.len() - 1
-                }))
-            })
-            .collect();
-        let job_handles: Vec<usize> = jobs.iter().map(|(_, shape, _)| handles[*shape]).collect();
-        let cache = &self.geom_cache;
-        let done = viewer::side_by_side(&self.ctx, &job_handles, |ctx, i| {
-            let (key, shape, rot) = &jobs[i];
-            let (mesh, _) = made[*shape].as_ref().map_err(Clone::clone)?;
-            if let Some(axes) = quarter_turns(rot) {
-                let turned = mesh.faces.iter().map(|f| {
-                    let own = BBox {
-                        min: f.bbox_min,
-                        max: f.bbox_max,
-                    };
-                    quarter_turned(&own, &axes)
-                });
-                return Ok((turned.collect::<Vec<BBox>>(), None));
-            }
-            let kept = (cache.load_aux(key)).and_then(|bytes| decode::<Vec<BBox>>(key, &bytes));
-            if let Some(boxes) = kept.filter(|b| b.len() == mesh.faces.len()) {
-                return Ok((boxes, None));
-            }
-            let boxes = viewer::turned_face_boxes(ctx, job_handles[i], rot)?;
-            let bytes = encode(key, &boxes);
-            Ok((boxes, bytes))
-        });
-        let done: Vec<GeometryResult<Arc<Vec<BBox>>>> = (done.into_iter().zip(&jobs))
-            .map(|(boxes, (key, ..))| {
-                let (boxes, bytes) = boxes?;
-                fresh.extend(bytes.map(|b| (*key, b)));
-                Ok(Arc::new(boxes))
-            })
-            .collect();
-        (job_of.into_iter())
-            .map(|job| job.map(|job| done[job].clone()).transpose())
-            .collect()
+            });
+            return Ok(turned.collect());
+        }
+        let bytes: Vec<u8> = bits.iter().flat_map(|b| b.to_le_bytes()).collect();
+        let key = key_of(BOXES_DOMAIN, &[key, &bytes]);
+        let kept = (cache.load_aux(&key)).and_then(|bytes| decode::<Vec<BBox>>(&key, &bytes));
+        if let Some(boxes) = kept.filter(|b| b.len() == mesh.faces.len()) {
+            return Ok(boxes);
+        }
+        let boxes = viewer::turned_face_boxes(ctx, self.handle, rot)?;
+        fresh.extend(encode(&key, &boxes).map(|bytes| (key, bytes)));
+        Ok(boxes)
     }
+}
+
+/// A face to mesh.
+struct Todo {
+    /// Which model has it, and as which face.
+    face: (usize, u32),
+    /// The models that have it.
+    for_bodies: Vec<usize>,
+    part: OnceLock<GeometryResult<Arc<FacePart>>>,
+}
+
+/// The mesh of a body made of `parts`, with its key (`None`: its content cannot be told) and, if it
+/// can be kept, its faces and its entry for the cache.
+#[allow(clippy::type_complexity)]
+fn new_body(
+    model: &Model,
+    parts: &[(Key, Arc<FacePart>)],
+    key: Option<Key>,
+) -> GeometryResult<(DisplayMesh, Key, Option<(Vec<FaceName>, Vec<u8>)>)> {
+    let body = model.body(parts)?;
+    let mesh = body.mesh().ok_or_else(|| {
+        GeometryError::new("display_mesh: the faces and edges do not fit together")
+    })?;
+    if let Some(key) = key {
+        let entry = encode(&key, &body).map(|bytes| (body.face_names(), bytes));
+        return Ok((mesh, key, entry));
+    }
+    // A shape that cannot be written has no content to go by, but its mesh has.
+    let bytes =
+        postcard::to_stdvec(&mesh).map_err(|e| GeometryError::new(format!("display_mesh: {e}")))?;
+    Ok((mesh, key_of(UNKEYED_DOMAIN, &[&bytes]), None))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datum_core::geom::display::{EdgeCurve, FaceSurface};
+    use datum_core::geom::display::EdgeCurve;
 
     /// A triangle of three edges around one inner point, twice: at home and 5 mm up.
     fn body() -> Body {
@@ -741,15 +781,12 @@ mod tests {
         }
     }
 
-    // Value: protects=a box under a quarter turn is the box of the turned face; fails_when=an axis
-    // or a sign is swapped, or a turn that is none of these is taken for one; why_new=new;
-    // seam=quarter_turns; no_claim=other rotations (measured, tests/viewer.rs)
+    // Value: protects=a body turned by quarters has whole numbers for its rotation, and any other
+    // rotation is left as it is; fails_when=what is left of a cosine of 90 degrees stays (the boxes
+    // are then measured and sent), or a small angle is taken away; why_new=new; seam=straightened;
+    // no_claim=none
     #[test]
-    fn quarter_turns_take_boxes_to_boxes() {
-        let b = BBox {
-            min: [1.0, -2.0, 3.0],
-            max: [4.0, 5.0, 9.0],
-        };
+    fn quarter_turns_are_straight() {
         let quarter = std::f64::consts::FRAC_PI_2;
         let mut turn = Transform::IDENTITY;
         for (x, y, z) in [
@@ -758,20 +795,20 @@ mod tests {
             (0.0, 0.0, 1.0),
             (1.0, 0.0, 0.0),
         ] {
-            turn = Transform::rotation(x, y, z, quarter)
-                .expect("a turn")
-                .compose(&turn);
-            let axes = quarter_turns(&turn.rot).expect("quarter turns");
-            let got = quarter_turned(&b, &axes);
-            let (p, q) = (turn.apply(b.min), turn.apply(b.max));
-            for k in 0..3 {
-                assert!((got.min[k] - p[k].min(q[k])).abs() < 1e-12, "{got:?}");
-                assert!((got.max[k] - p[k].max(q[k])).abs() < 1e-12, "{got:?}");
-            }
+            let next = Transform::rotation(x, y, z, quarter).expect("a turn");
+            turn = next.compose(&turn);
+            assert!(!is_straight(&turn.rot) && is_straight(&straightened(turn.rot)));
+            let p = [3.0, -5.0, 7.0];
+            let straight = Transform {
+                rot: straightened(turn.rot),
+                ..turn
+            };
+            let (a, b) = (straight.apply(p), turn.apply(p));
+            assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-13), "{a:?} {b:?}");
         }
         for angle in [quarter / 2.0, 1e-9, quarter + 1e-9] {
             let t = Transform::rotation(0.0, 0.0, 1.0, angle).expect("a turn");
-            assert_eq!(quarter_turns(&t.rot), None, "{angle}");
+            assert_eq!(straightened(t.rot), t.rot, "{angle}");
         }
     }
 }

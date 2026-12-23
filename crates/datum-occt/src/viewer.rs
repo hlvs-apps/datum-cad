@@ -413,20 +413,23 @@ impl<T> Shared<'_, T> {
     }
 }
 
-/// `make(i)` for each of the `costs`, the dearest first, on as many threads as there are cores;
-/// the results in order. (The dearest first, so no thread starts on one when the others are done.)
+/// `make` for each of the `costs` (by its place), the dearest first, on as many threads as there
+/// are cores; the results in order. (The dearest first, so no thread starts on one when the others
+/// are done.)
 pub(crate) fn on_all_cores<T: Send>(
+    ctx: &OcctCtx,
     costs: &[usize],
-    make: impl Fn(usize) -> GeometryResult<T> + Sync,
+    make: impl Fn(&OcctCtx, usize) -> GeometryResult<T> + Sync,
 ) -> Vec<GeometryResult<T>> {
     let mut order: Vec<usize> = (0..costs.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(costs[i]));
+    let ctx = Shared(ctx);
     let slots: Vec<Mutex<Option<GeometryResult<T>>>> =
         costs.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     let work = || {
         while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let made = make(i);
+            let made = make(ctx.get(), i);
             *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
         }
     };
@@ -459,8 +462,7 @@ pub(crate) fn side_by_side<T: Send>(
 ) -> Vec<GeometryResult<T>> {
     let mut costs = ctx.face_counts(handles).unwrap_or_default();
     costs.resize(handles.len(), 0);
-    let ctx = Shared(ctx);
-    on_all_cores(&costs, |i| mesh(ctx.get(), i))
+    on_all_cores(ctx, &costs, mesh)
 }
 
 /// `GeometryBackend::closest_points`.

@@ -5,11 +5,12 @@ use std::sync::Arc;
 use datum_view_proto::{BBox, Camera, NamedView, Scene};
 
 use crate::scroll::Scrolling;
-use crate::viewport::{Look, Viewport, ViewportOutput};
+use crate::viewport::{EarlyBodies, Look, Viewport, ViewportOutput};
 
 /// What the app needs from the 3D view. Tests put one in that says what the pointer hit.
 pub trait View3d {
     fn set_scene(&mut self, scene: Arc<Scene>);
+    fn set_early(&mut self, bodies: Option<EarlyBodies>);
     fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput;
     fn camera(&self) -> Option<Camera>;
     fn set_camera(&mut self, camera: Camera);
@@ -22,6 +23,9 @@ pub trait View3d {
 impl View3d for Viewport {
     fn set_scene(&mut self, scene: Arc<Scene>) {
         Viewport::set_scene(self, scene);
+    }
+    fn set_early(&mut self, bodies: Option<EarlyBodies>) {
+        Viewport::set_early(self, bodies);
     }
     fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput {
         Viewport::ui(self, ui, look)

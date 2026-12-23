@@ -24,8 +24,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use datum_view_proto::{
-    encode_scene, AgentLink, BuildState, BuildStatus, ClientMsg, MessageRecord, MessageState,
-    PickContext, Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,
+    encode_scene, AgentLink, Arrived, Assembler, BuildState, BuildStatus, ClientMsg, MessageRecord,
+    MessageState, PickContext, Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,
 };
 use datum_view_proto::{
     MeasureContext, MeasureKind, MeasuredEnd, Measurement, PickScope, PickedNode, SnapKind,
@@ -298,21 +298,28 @@ fn text(result: &CallToolResult) -> String {
 // The user's side
 // ---------------------------------------------------------------------------
 
-struct Tab(
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-);
+struct Tab {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    scenes: Assembler,
+}
 
 impl Tab {
     async fn connect(url: &str) -> Self {
         let url = format!("{}ws", url.replace("http://", "ws://"));
-        // A scene is one frame, however big.
+        // A body is one frame, however big.
         let config = WebSocketConfig::default()
             .max_frame_size(None)
             .max_message_size(None);
         let connect = tokio_tungstenite::connect_async_with_config(url, Some(config), false);
-        let mut tab = Tab(soon(connect).await.unwrap().0);
+        let mut tab = Tab {
+            socket: soon(connect).await.unwrap().0,
+            scenes: Assembler::default(),
+        };
         tab.say(&ClientMsg::Hello {
             proto: PROTO_VERSION,
+            holds: vec![],
         })
         .await;
         tab
@@ -320,7 +327,7 @@ impl Tab {
 
     async fn say(&mut self, msg: &ClientMsg) {
         let text = serde_json::to_string(msg).unwrap();
-        soon(self.0.send(Message::text(text))).await.unwrap();
+        soon(self.socket.send(Message::text(text))).await.unwrap();
     }
 
     async fn send(&mut self, client_id: &str, text: &str, picks: Vec<PickContext>) {
@@ -383,10 +390,22 @@ impl Tab {
         .await;
     }
 
+    /// The next frame: a message, or a scene that is complete with it.
+    async fn next(&mut self) -> Result<ServerMsg, Option<Arc<Scene>>> {
+        match soon(self.socket.next()).await.unwrap().unwrap() {
+            Message::Text(text) => Ok(serde_json::from_str(&text).unwrap()),
+            Message::Binary(bytes) => Err(match self.scenes.take(bytes.to_vec()).unwrap() {
+                Some(Arrived::Scene(scene)) => Some(scene),
+                _ => None,
+            }),
+            _ => Err(None),
+        }
+    }
+
     async fn scene(&mut self) -> Scene {
         loop {
-            if let Message::Binary(bytes) = soon(self.0.next()).await.unwrap().unwrap() {
-                return datum_view_proto::decode_scene(&bytes).unwrap();
+            if let Err(Some(scene)) = self.next().await {
+                return (*scene).clone();
             }
         }
     }
@@ -394,8 +413,8 @@ impl Tab {
     /// Skip to the first message `wanted` takes.
     async fn until<T>(&mut self, mut wanted: impl FnMut(ServerMsg) -> Option<T>) -> T {
         loop {
-            if let Message::Text(text) = soon(self.0.next()).await.unwrap().unwrap() {
-                if let Some(found) = wanted(serde_json::from_str(&text).unwrap()) {
+            if let Ok(msg) = self.next().await {
+                if let Some(found) = wanted(msg) {
                     return found;
                 }
             }

@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use datum_view_proto::{
-    decode_scene, Answer, ChainStep, ColorBy, Curve, Diagnostic, Found, Measurement, NodeRole,
-    Query, QueryError, Scene, SectionPlane, Surface, Target,
+    decode_scene, Answer, Body, ChainStep, ChunkId, ColorBy, Curve, Diagnostic, Early, Found,
+    Measurement, NodeRole, Pieces, Placement, Query, QueryError, Scene, SectionPlane, Surface,
+    Target,
 };
 
 // The files the child processes exchange with their parent, as the server compiles them.
@@ -972,6 +973,112 @@ fn a_build_meshes_only_what_an_edit_changed() {
     assert!(build("5mm", &kept).0 == first);
 }
 
+// Value: protects=a part that an edit only moves or turns is sent as a new place and nothing else,
+// and stands there with the right boxes; fails_when=the shape is taken where the body stands (each
+// of the three is then a chunk of its own, and every edit makes new ones), a box is left in the
+// part's own frame or turned with it, or a quarter turn is not told as one;
+// why_new=bodies were meshed where they stood; seam=display/build.rs Meshed, Packing::add;
+// no_claim=what the server does with it (serve/tests), points and distances on such bodies
+// (the_viewers_points_are_the_kernels, what_random_views_catch_is_where_the_kernel_says)
+#[test]
+fn a_part_that_only_moved_is_the_same_chunk_in_another_place() {
+    let build = |h: f64, tilt: f64| {
+        let shown = show_source(&stand(h, tilt));
+        let file = std::fs::read(shown.dir.join("scene.bin")).expect("scene.bin");
+        let chunks = Pieces::of_file(&file).expect("a scene file").chunks.len();
+        let body = |name: &str| {
+            let node = shown.node(name);
+            let found = shown.scene.bodies.iter().find(|b| b.node == node);
+            found.expect("a body").clone()
+        };
+        let bodies = ["foot", "upright", "sideways", "odd"].map(body);
+        (shown, chunks, bodies)
+    };
+    let (shown, chunks, [foot, upright, sideways, odd]) = build(6.0, 25.0);
+    // The table, the foot, and one arm for all three.
+    assert_eq!(chunks, 3);
+    assert_eq!((upright.chunk, sideways.chunk), (odd.chunk, odd.chunk));
+    let straight = [&foot, &upright, &sideways, &odd].map(|b| b.placement.keeps_boxes());
+    assert_eq!(straight, [true, true, true, false]);
+
+    // The box of a face is as tight around its triangles as those are fine.
+    let scene = &shown.scene;
+    let mut around = vec![[[f64::MAX; 3], [f64::MIN; 3]]; scene.faces.len()];
+    for (t, f) in scene.mesh.triangles.iter().zip(&scene.mesh.triangle_face) {
+        let [min, max] = &mut around[*f as usize];
+        for p in t.map(|v| scene.mesh.positions[v as usize].map(f64::from)) {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+    }
+    for (f, [min, max]) in scene.faces.iter().zip(&around) {
+        for k in 0..3 {
+            let beside = [min[k] - f.bbox.min[k], f.bbox.max[k] - max[k]];
+            assert!(
+                beside.iter().all(|d| (-1e-4..0.06).contains(d)),
+                "{f:?}: {min:?} {max:?}"
+            );
+        }
+    }
+    // The kernel measures the shapes where the assembly put them.
+    for name in ["upright", "sideways", "odd"] {
+        let m = shown.measure(
+            Target::Node {
+                node: shown.node(name),
+            },
+            Some(Target::Node {
+                node: shown.node("foot"),
+            }),
+        );
+        assert!(m.distance.is_some_and(|d| near(d, 0.0)), "{name}: {m:?}");
+    }
+
+    let (_, chunks, after) = build(6.5, 31.0);
+    assert_eq!(chunks, 3);
+    assert_ne!(after[0].chunk, foot.chunk);
+    for (now, before) in after[1..].iter().zip([&upright, &sideways, &odd]) {
+        assert_eq!(now.chunk, before.chunk);
+        assert_ne!(now.placement, before.placement);
+    }
+}
+
+/// With `--early` every body is there on its own as soon as it is finished, and the scene is the
+/// same to the last byte.
+// Value: protects=a changed part can be shown while the rest is built; fails_when=a body is not
+// told of, is another one than in the scene, or telling changes what is built.
+#[test]
+fn finished_bodies_are_told_of_before_the_scene() {
+    let design = example("gearbox");
+    let plain = show(&design, &[]);
+    let dir = Dir::new("early");
+    let out = dir.0.to_string_lossy().into_owned();
+    let said = ok(&["__display-build", &design, "--out", &out, "--early"]);
+    let file = std::fs::read(dir.join("scene.bin")).expect("scene.bin");
+    assert!(file == std::fs::read(plain.dir.join("scene.bin")).expect("scene.bin"));
+
+    let mut told: Vec<(String, ChunkId, Placement)> = (said.lines())
+        .map(|line| serde_json::from_str::<Early>(line).expect("an early body"))
+        .map(|body| (body.part, body.chunk, body.placement))
+        .collect();
+    let part = |b: &Body| {
+        let name = plain.scene.nodes[b.node as usize].name.clone();
+        (name, b.chunk, b.placement)
+    };
+    let mut bodies: Vec<_> = plain.scene.bodies.iter().map(part).collect();
+    for list in [&mut told, &mut bodies] {
+        list.sort_by_key(|(name, chunk, at)| (name.clone(), *chunk, at.shift.map(f64::to_bits)));
+    }
+    assert!(bodies.len() > 1);
+    assert_eq!(told, bodies);
+    let pieces = Pieces::of_file(&file).expect("a scene file");
+    for (_, chunk, _) in told {
+        let alone = std::fs::read(dir.join(&format!("{chunk}.chunk"))).expect("its chunk");
+        assert_eq!(alone, pieces.chunks[&chunk]);
+    }
+}
+
 /// The numbers of a report line after `key`.
 fn numbers(report: &str, key: &str) -> Vec<f64> {
     let line = (report.lines())
@@ -1458,7 +1565,11 @@ fn the_viewers_points_are_the_kernels() {
 
     let dir = Dir::new("bought");
     let bought = bought(&dir);
-    for shown in [show_source(TURNED), show(&bought.to_string_lossy(), &[])] {
+    for shown in [
+        show_source(TURNED),
+        show_source(&stand(6.0, 25.0)),
+        show(&bought.to_string_lossy(), &[]),
+    ] {
         let scene = &shown.scene;
         let mut asked: Vec<PointOn> = Vec::new();
         let normal = unit([0.35, -0.8, 0.48]).expect("a direction");
@@ -1732,6 +1843,45 @@ const TURNED: &str = "fn main() {\n    process fdm;\n    \
     let part = cut(cut(cut(base, hole), ball), move(rod, -5.0mm, 6.0mm, 5.0mm));\n    \
     emit move(rotate(part, 3, -5, 8, 25deg), 2000.0mm, -700.0mm, 350.0mm);\n}\n";
 
+/// One part three times on a base of `h` mm, by its mates: upside down, on its side, and at `tilt`
+/// degrees.
+fn stand(h: f64, tilt: f64) -> String {
+    format!(
+        "struct Seat {{ d: Length }}
+fn mark(tilt: Angle, x: Length, y: Length, z: Length) -> Solid {{
+    return move(rotate(cylinder(4mm, 0.2mm, datum_z()), 0, 1, 0, tilt), x, y, z);
+}}
+fn base(h: Length, tilt: Angle) -> Solid {{
+    let bore = move(cylinder(6mm, 30mm, datum_z()), 30mm, 15mm, -5mm);
+    let body = cut(box(60mm, 30mm, h), bore);
+    provide(body.low, Seat {{ d: 4mm }}, mark(0deg, 10mm, 15mm, h));
+    provide(body.side, Seat {{ d: 4mm }}, mark(90deg, 60mm, 15mm, h / 2));
+    provide(body.odd, Seat {{ d: 4mm }}, mark(tilt, 45mm, 15mm, h));
+    return body;
+}}
+fn arm() -> Solid {{
+    let tip = move(cone(8mm, 3mm, 9mm, datum_z()), 6mm, 4mm, 20mm);
+    let across = move(rotate(cylinder(5mm, 20mm, datum_z()), 1, 0, 0, 90deg), 6mm, 14mm, 9mm);
+    let body = cut(fuse(box(12mm, 8mm, 20mm), tip), across);
+    let under = rotate(cylinder(4mm, 0.2mm, datum_z()), 1, 0, 0, 180deg);
+    provide(body.foot, Seat {{ d: 4mm }}, move(under, 6mm, 4mm, 0mm));
+    return body;
+}}
+fn stand(h: Length, tilt: Angle) -> Part {{
+    let foot = base(h, tilt);
+    let upright = arm();
+    let sideways = arm();
+    let odd = arm();
+    glue(foot.low, upright.foot);
+    glue(foot.side, sideways.foot);
+    glue(foot.odd, odd.foot);
+    return assembly(foot, upright, sideways, odd);
+}}
+fn main() {{ process fdm; emit stand({h}mm, {tilt}deg); }}
+"
+    )
+}
+
 /// A bought part with a bore through it.
 fn bought(dir: &Dir) -> PathBuf {
     let cube = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/vendor/widget.step");
@@ -1763,6 +1913,9 @@ fn what_random_views_catch_is_where_the_kernel_says() {
             example("gearbox/main.datum"),
             example("bayonet_mount.datum"),
             dir.write("turned.datum", TURNED)
+                .to_string_lossy()
+                .into_owned(),
+            dir.write("stand.datum", &stand(6.0, 25.0))
                 .to_string_lossy()
                 .into_owned(),
             bought(&dir).to_string_lossy().into_owned(),

@@ -6,10 +6,74 @@ use datum_core::geom::display::{
     DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface, IdColored, PlacedMesh, PointRule, RenderView,
     SubShape,
 };
-use datum_core::geom::{GeometryBackend, Handle, ProfileAxis};
+use datum_core::geom::{GeometryBackend, GeometryResult, Handle, ProfileAxis};
 use datum_occt::OcctBackend;
 
 type V3 = [f64; 3];
+
+/// A mesh where its body stands, as the browser puts it there.
+fn in_place(m: &PlacedMesh) -> DisplayMesh {
+    let mut out = DisplayMesh::clone(&m.mesh);
+    let at = &m.at;
+    let (point, turn) = (
+        |p: &mut V3| *p = at.apply(*p),
+        |d: &mut V3| *d = at.apply_dir(*d),
+    );
+    let drawn = |p: &mut [f32; 3]| *p = at.apply(p.map(f64::from)).map(|v| v as f32);
+    out.positions.iter_mut().for_each(drawn);
+    for n in &mut out.normals {
+        *n = at.apply_dir(n.map(f64::from)).map(|v| v as f32);
+    }
+    for (f, b) in out.faces.iter_mut().zip(&m.boxes) {
+        (f.bbox_min, f.bbox_max) = (b.min, b.max);
+        point(&mut f.centroid);
+        match &mut f.surface {
+            FaceSurface::Plane {
+                origin,
+                normal: axis,
+            }
+            | FaceSurface::Cylinder { origin, axis, .. }
+            | FaceSurface::Cone { origin, axis, .. }
+            | FaceSurface::Torus {
+                center: origin,
+                axis,
+                ..
+            } => {
+                point(origin);
+                turn(axis);
+            }
+            FaceSurface::Sphere { center, .. } => point(center),
+            FaceSurface::Other { .. } => {}
+        }
+    }
+    for e in &mut out.edges {
+        e.points.iter_mut().for_each(drawn);
+        match &mut e.curve {
+            EdgeCurve::Line { direction } => turn(direction),
+            EdgeCurve::Circle { center, axis, .. } => {
+                point(center);
+                turn(axis);
+            }
+            // The kernel tells no ends of an edge that is a point.
+            EdgeCurve::Other { kind } if kind == "point" => continue,
+            EdgeCurve::Other { .. } => {}
+        }
+        e.ends.iter_mut().for_each(point);
+    }
+    out
+}
+
+trait Mesher {
+    fn display_mesh(&mut self, h: Handle, deflection: f64) -> GeometryResult<DisplayMesh>;
+}
+
+impl Mesher for OcctBackend {
+    /// The mesh of one body where it stands.
+    fn display_mesh(&mut self, h: Handle, deflection: f64) -> GeometryResult<DisplayMesh> {
+        let made = self.display_meshes(&[h], &|_| deflection).remove(0)?;
+        Ok(in_place(&made))
+    }
+}
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -415,7 +479,7 @@ fn many_threads_make_the_same_meshes() {
     let mut together = b.display_meshes(&asked, &|_| 0.02);
     assert!(together.remove(3).is_err());
     for ((name, h), mesh) in shapes.into_iter().zip(together) {
-        let mesh = mesh.expect(name).placed();
+        let mesh = in_place(&mesh.expect(name));
         assert_eq!(mesh, b.display_mesh(h, 0.02).expect(name), "{name}");
     }
 }
@@ -730,7 +794,7 @@ fn a_moved_body_keeps_its_mesh_and_has_the_facts_of_its_place() {
             assert_eq!(there.key, home.key, "{name}");
             assert_eq!(there.mesh, home.mesh, "{name}");
             assert_ne!(there.at, home.at, "{name}");
-            let there = there.placed();
+            let there = in_place(&there);
             check(&name, &mut b, placed, &there, 0.05);
             // Read back, it is a shape that never stood anywhere else.
             let path = dir.path().join("placed.shape");

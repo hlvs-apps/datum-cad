@@ -25,7 +25,7 @@ impl Node {
     }
 }
 
-/// Built once per scene; holds indices into the list of boxes it was built from.
+/// Holds indices into the list of boxes it was built from.
 #[derive(Default)]
 pub struct Bvh {
     nodes: Vec<Node>,
@@ -263,7 +263,7 @@ fn split(items: &mut [Item], centers: &Aabb) -> Option<usize> {
 }
 
 /// Where the ray enters the box grown by `pad`; `None` if it misses it.
-fn enter(b: &Aabb, ray: &Ray, pad: f64) -> Option<f64> {
+pub fn enter(b: &Aabb, ray: &Ray, pad: f64) -> Option<f64> {
     let (mut t0, mut t1) = (ray.t_min, f64::INFINITY);
     for k in 0..3 {
         let (lo, hi) = (f64::from(b.min[k]) - pad, f64::from(b.max[k]) + pad);

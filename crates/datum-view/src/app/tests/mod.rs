@@ -4,6 +4,7 @@
 mod connection;
 mod cutting;
 mod demo;
+mod early;
 mod fakes;
 mod full_screen;
 mod measuring;

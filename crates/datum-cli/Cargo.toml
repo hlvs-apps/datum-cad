@@ -16,7 +16,7 @@ datum-core = { path = "../datum-core" }
 # The parametric export (`datum export --target fusion`): the neutral model + the writers.
 datum-param = { path = "../datum-param" }
 # The wire types of the viewer (src/display/, src/serve/, src/mcp/).
-datum-view-proto = { path = "../datum-view-proto" }
+datum-view-proto = { path = "../datum-view-proto", features = ["pack"] }
 datum-occt = { path = "../datum-occt", optional = true }
 serde_json.workspace = true
 serde.workspace = true

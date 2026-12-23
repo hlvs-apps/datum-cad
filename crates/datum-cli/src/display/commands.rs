@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use datum_view_proto::{ColorBy, Diagnostic, QueryError, SectionPlane};
 
 use super::build::{build, compile, construct, BuildArgs, Built, Outcome};
+use super::packing::Packing;
 use super::protocol::{
     Ask, Legend, RenderSpec, Reply, SavedBody, BODIES_FILE, DIAGNOSTICS_FILE, MISSING_FILE,
     SCENE_FILE, SOURCES_FILE, SUMMARY_FILE,
@@ -98,7 +99,7 @@ fn json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, Failed> {
 }
 
 fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
-    own_stdout()?;
+    let out = own_stdout()?;
     exists(&a.design)?;
     std::fs::create_dir_all(&a.out)
         .map_err(|e| usage(format!("cannot create `{}`: {e}", a.out.display())))?;
@@ -112,16 +113,17 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
     let sources = compiled.sources(&a.design, a.wrapper.as_deref());
     write(&a.out.join(SOURCES_FILE), &json(&sources)?)?;
-    match construct(&a.design, &args, compiled) {
+    let packing = Packing::new(a.early.then(|| (a.out.clone(), out)));
+    match construct(&a.design, &args, compiled, Some(&packing)) {
         Outcome::Rejected(diagnostics) => {
             write(&a.out.join(DIAGNOSTICS_FILE), &json(&diagnostics)?)?;
             Ok(ExitCode::FAILURE)
         }
-        Outcome::Built(built) => save(*built, &a.out).map(|()| ExitCode::SUCCESS),
+        Outcome::Built(built) => save(*built, packing, &a.out).map(|()| ExitCode::SUCCESS),
     }
 }
 
-fn save(mut built: Built, dir: &Path) -> Result<(), Failed> {
+fn save(mut built: Built, packing: Packing, dir: &Path) -> Result<(), Failed> {
     use datum_core::geom::GeometryBackend;
     let started = datum_core::profile::Stamp::now();
     let mut saved = Vec::with_capacity(built.bodies.len());
@@ -138,7 +140,7 @@ fn save(mut built: Built, dir: &Path) -> Result<(), Failed> {
             edges: [b.edges.start, b.edges.end],
         });
     }
-    let scene = datum_view_proto::encode_scene(&built.scene)
+    let scene = datum_view_proto::scene_file(&built.scene, &packing.into_chunks())
         .map_err(|e| usage(format!("internal: {e}")))?;
     write(&dir.join(BODIES_FILE), &json(&saved)?)?;
     write(&dir.join(MISSING_FILE), &json(&built.missing)?)?;
