@@ -52,6 +52,9 @@ args of `tube`: Ok(
                 declared_at: Some(
                     885..909,
                 ),
+                set_at: Some(
+                    903..909,
+                ),
             },
             ArgRow {
                 name: "bore_d",
@@ -69,6 +72,9 @@ args of `tube`: Ok(
                 declared_at: Some(
                     911..934,
                 ),
+                set_at: Some(
+                    928..934,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -85,6 +91,9 @@ args of `tube`: Ok(
                 group: None,
                 declared_at: Some(
                     936..959,
+                ),
+                set_at: Some(
+                    953..959,
                 ),
             },
         ],

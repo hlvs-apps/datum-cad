@@ -61,6 +61,7 @@ use crate::ir::{
 };
 use crate::span::Span;
 
+pub mod asset;
 pub mod brep;
 pub mod display;
 pub mod fem;
@@ -109,13 +110,30 @@ pub struct Handle(pub usize);
 /// Phase 4. Today the guard is per-build: the bytes are re-read and re-hashed every
 /// build, so practical determinism — same bytes ⇒ same geometry — already holds.)
 pub fn fnv1a_hex(bytes: &[u8]) -> String {
+    let mut hash = Fnv1a::new();
+    hash.update(bytes);
+    hash.hex()
+}
+
+/// [`fnv1a_hex`] of bytes that come in pieces.
+struct Fnv1a(u64);
+
+impl Fnv1a {
     // FNV-1a 64-bit: offset basis 0xcbf29ce484222325, prime 0x100000001b3.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    fn new() -> Fnv1a {
+        Fnv1a(0xcbf2_9ce4_8422_2325)
     }
-    format!("{hash:016x}")
+
+    fn update(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn hex(&self) -> String {
+        format!("{:016x}", self.0)
+    }
 }
 
 /// A RESOLVED reference to a single concrete face of a solid, as a geometric KEY
@@ -912,13 +930,16 @@ pub struct ArenaMark {
     pub epoch: u64,
 }
 
-/// The boolean one job of a [`GeometryBackend::booleans`] batch builds.
+/// The boolean one job of a [`GeometryBackend::booleans`] batch, or a
+/// [`GeometryBackend::construct`], builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BooleanOp {
     /// [`GeometryBackend::cut`]: `a` with `b` removed.
     Cut,
     /// [`GeometryBackend::intersect`]: the material inside both.
     Intersect,
+    /// [`GeometryBackend::fuse`]: the two welded into one.
+    Fuse,
 }
 
 /// The REFERENCE result of one [`GeometryBackend::booleans`] job: the serial call.
@@ -931,6 +952,7 @@ pub fn boolean_serial<B: GeometryBackend + ?Sized>(
     match op {
         BooleanOp::Cut => backend.cut(a, b),
         BooleanOp::Intersect => backend.intersect(a, b),
+        BooleanOp::Fuse => backend.fuse(a, b),
     }
 }
 
@@ -1411,6 +1433,30 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// A boolean the LOWERING builds a part with: the first of `parts` against the rest, exactly
+    /// as [`Self::cut`] / [`Self::intersect`] (two parts) or [`Self::fuse_many`] return it, the
+    /// same shape and the same error.
+    ///
+    /// A part is often a long chain of booleans, and all that each of them needs is that its
+    /// volume is one its operands allow. A backend that can tell without measuring may leave the
+    /// volume unmeasured and give its bounds ([`Self::volume_bounds`]); [`Self::volume`] then
+    /// measures it when somebody asks.
+    fn construct(&mut self, op: BooleanOp, parts: &[Handle]) -> GeometryResult<Handle> {
+        match (op, parts) {
+            (BooleanOp::Fuse, _) => self.fuse_many(parts),
+            (_, &[a, b]) => boolean_serial(self, op, a, b),
+            _ => Err(GeometryError::new(
+                "a cut or an intersection takes two parts",
+            )),
+        }
+    }
+
+    /// Bounds `(low, high)` of what [`Self::volume`] returns for `h`, when the backend knows
+    /// some without measuring it. The default knows none.
+    fn volume_bounds(&mut self, _h: Handle) -> Option<(f64, f64)> {
+        None
+    }
+
     /// MANY INDEPENDENT booleans at once (a construction batch): for each `(op, a, b)`, in
     /// order, exactly what [`Self::cut`] / [`Self::intersect`] of `a` and `b` returns — the
     /// same shape, the same error — each result added to the arena IN INPUT ORDER, as the
@@ -1833,34 +1879,43 @@ pub trait GeometryBackend {
         ))
     }
 
-    /// Mesh shape `h` for the viewer: triangles tagged with their face ordinal, plus the
-    /// exact facts of every face and edge ([`display::DisplayMesh`]). Deterministic for a
-    /// given shape and deflection. The default errors.
-    fn display_mesh(
-        &mut self,
-        _h: Handle,
-        _deflection: f64,
-    ) -> GeometryResult<display::DisplayMesh> {
-        Err(GeometryError::new(
-            "this backend does not mesh shapes for display (display_mesh unimplemented)",
-        ))
-    }
-
-    /// [`display_mesh`](Self::display_mesh) of many shapes, each with its deflection: the same
-    /// meshes in the same order, however many are made at once. The default makes one after
-    /// the other.
+    /// The meshes of many bodies for the viewer, in order
+    /// ([`display_meshes_as_made`](Self::display_meshes_as_made)).
     fn display_meshes(
         &mut self,
-        shapes: &[(Handle, f64)],
-    ) -> Vec<GeometryResult<display::DisplayMesh>> {
-        shapes
-            .iter()
-            .map(|&(h, deflection)| self.display_mesh(h, deflection))
-            .collect()
+        bodies: &[Handle],
+        deflection: &dyn Fn(f64) -> f64,
+    ) -> Vec<GeometryResult<display::PlacedMesh>> {
+        use std::sync::{Mutex, PoisonError};
+        let slots: Vec<_> = bodies.iter().map(|_| Mutex::new(None)).collect();
+        self.display_meshes_as_made(bodies, deflection, &|i, mesh| {
+            *slots[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(mesh);
+        });
+        let taken = slots.into_iter().map(|slot| {
+            let made = slot.into_inner().unwrap_or_else(PoisonError::into_inner);
+            made.unwrap_or_else(|| Err(GeometryError::new("a shape was not meshed")))
+        });
+        taken.collect()
+    }
+
+    /// The meshes of many bodies for the viewer, each in its own frame with the place where it
+    /// stands ([`display::PlacedMesh`]). `deflection` tells how far (mm) the triangles may lie from
+    /// a body whose box in its own frame has the given diagonal (mm). A mesh is a function of the
+    /// body's geometry and its deflection alone: not of where the body stands, of what was meshed
+    /// before or of how many are made at once. Each is handed to `made` with its place in `bodies`
+    /// as soon as it is there: once, in any order and from any thread. The default errors.
+    fn display_meshes_as_made(
+        &mut self,
+        bodies: &[Handle],
+        _deflection: &dyn Fn(f64) -> f64,
+        made: &(dyn Fn(usize, GeometryResult<display::PlacedMesh>) + Sync),
+    ) {
+        let none = "this backend does not mesh shapes for display (display_meshes_as_made)";
+        (0..bodies.len()).for_each(|i| made(i, Err(GeometryError::new(none))));
     }
 
     /// The smallest exact distance between two sub-shapes (faces and edges by the ordinals
-    /// of [`display_mesh`](Self::display_mesh)). A distance that cannot be told to within
+    /// of [`display_meshes`](Self::display_meshes)). A distance that cannot be told to within
     /// 0.001 mm is an error, never a longer one. The default errors.
     fn closest_points(
         &mut self,
@@ -1893,6 +1948,13 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not save shapes (save_shape unimplemented)",
         ))
+    }
+
+    /// [`save_shape`](Self::save_shape) of many shapes, each to its path: the same files,
+    /// written side by side where the backend can. A failure is that of its shape alone.
+    fn save_shapes(&mut self, shapes: &[(Handle, std::path::PathBuf)]) -> Vec<GeometryResult<()>> {
+        let save = |(h, path): &(Handle, std::path::PathBuf)| self.save_shape(*h, path);
+        shapes.iter().map(save).collect()
     }
 
     /// Read a shape [`save_shape`](Self::save_shape) wrote. The default errors.
@@ -3038,6 +3100,12 @@ pub trait GeometryBackend {
     /// to [`origin_store`](Self::origin_store) for the new handle.
     fn geom_cache_load(&mut self, _key: &memo::GeomDigest) -> Option<Handle> {
         None
+    }
+
+    /// P4 — whether an entry is stored under `key`. (Whether it reads back shows in
+    /// [`geom_cache_load`](Self::geom_cache_load).)
+    fn geom_cache_contains(&self, _key: &memo::GeomDigest) -> bool {
+        false
     }
 
     /// P4 — store shape `h` (just built, before any consumer saw it) under `key`, with the
@@ -4618,7 +4686,8 @@ pub enum CutEffect {
 /// `cut`, `cut_opt` and the parametric export's `cut_opt`.
 ///
 /// The volumes of the base and the result are compared first, and a difference above a
-/// millionth of the base settles it: no further boolean for an ordinary cut. Below that the
+/// millionth of the base settles it: no further boolean for an ordinary cut, and not even the
+/// volumes where the backend knows their bounds ([`GeometryBackend::volume_bounds`]). Below that the
 /// cut is in DOUBT, never refused: a millionth of a 1 m block is 1000 mm³, a Ø10 mm hole 10 mm
 /// deep only 785. The OVERLAP of tool and base, measured on its own, then says what the cut had
 /// to remove, and the difference of the volumes whether it did. Where even that difference is
@@ -4630,15 +4699,13 @@ pub fn cut_effect<B: GeometryBackend + ?Sized>(
     tool: Handle,
     result: Handle,
 ) -> CutEffect {
-    /// A volume (mm³) below which there is no material: a real part is never a fraction of a
-    /// cubic micron.
-    const EMPTY: f64 = 1e-6;
-    /// The part of the base above which a difference of volumes is a cut without a second look.
-    const CLEAR_REL: f64 = 1e-6;
     /// The part of a volume its floating-point sum may be off by, beside the error of its
     /// integration ([`GeometryBackend::volume_error`]).
     const ROUND_OFF: f64 = 1e-11;
 
+    if removed_some(backend, base, result) {
+        return CutEffect::Removed;
+    }
     let unknown = |what: &str, e: GeometryError| {
         CutEffect::Unknown(format!("{what} could not be measured ({})", e.message))
     };
@@ -4657,18 +4724,18 @@ pub fn cut_effect<B: GeometryBackend + ?Sized>(
         (Err(e), _) => return unknown("the volume of the result", e),
         (_, Err(e)) => return unknown("the volume of the base", e),
     };
-    if after <= EMPTY {
+    if after <= EMPTY_VOLUME {
         return CutEffect::Everything;
     }
     let removed = before - after;
-    if removed > EMPTY.max(before * CLEAR_REL) {
+    if removed > clear_cut(before) {
         return CutEffect::Removed;
     }
     let overlap = match common(backend, base) {
         Ok(v) => v,
         Err(e) => return unknown("the overlap of the tool and the base", e),
     };
-    if overlap <= EMPTY {
+    if overlap <= EMPTY_VOLUME {
         return CutEffect::Missed;
     }
     let off = [base, result]
@@ -4740,6 +4807,30 @@ fn hash_guard_diag(desc_path: &str, span: Span) -> Diagnostic {
         span,
     )
     .with_code("E0457")
+}
+
+/// A finished body below this volume (mm³) is treated as null material (`E0467`, `E0490`). A tiny
+/// absolute epsilon: a real part is never a fraction of a cubic micron.
+const EMPTY_VOLUME: f64 = 1e-6;
+
+/// The difference of the volumes above which a cut of a base of volume `base` removed something
+/// without a second look ([`cut_effect`]).
+fn clear_cut(base: f64) -> f64 {
+    f64::max(EMPTY_VOLUME, base.abs() * 1e-6)
+}
+
+/// Whether the bounds the backend knows of both volumes say that a cut of `base` left something
+/// and removed something, so that neither has to be measured. `false` when they do not say.
+fn removed_some(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    base: Handle,
+    result: Handle,
+) -> bool {
+    let (Some(base), Some(result)) = (backend.volume_bounds(base), backend.volume_bounds(result))
+    else {
+        return false;
+    };
+    result.0 > EMPTY_VOLUME && base.0 - result.1 > clear_cut(base.1)
 }
 
 /// The hard ceiling on how many copies a single pattern builder
@@ -6190,7 +6281,8 @@ pub fn explode_imported_assembly(
         .with_code("E0402"));
     };
     let mut lowerer = Lowerer::new(design, backend);
-    lowerer.explode_assembly_members(asset, shape.span)
+    let (members, _) = lowerer.explode_assembly_members(asset, shape.span)?;
+    Ok(members)
 }
 
 /// Look up the placed handle recorded for `id` in a [`Placements`] list. Linear
@@ -6352,6 +6444,10 @@ mod lowering_memo_tests {
         inner: StubBackend,
         memo: LoweringMemo,
         boxes: usize,
+        /// `Some`: a geometry cache that lists the keys it is given and serves none.
+        stored: Option<Vec<memo::GeomDigest>>,
+        /// What `import_step` says the bytes it read hash to (`None`: the stub's own hash).
+        read: Option<String>,
     }
 
     impl MemoStub {
@@ -6360,6 +6456,8 @@ mod lowering_memo_tests {
                 inner: StubBackend::new(),
                 memo,
                 boxes: 0,
+                stored: None,
+                read: None,
             }
         }
     }
@@ -6376,7 +6474,17 @@ mod lowering_memo_tests {
             self.inner.box3(dx, dy, dz)
         }
         fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
-            self.inner.import_step(path)
+            let (h, hash) = self.inner.import_step(path)?;
+            Ok((h, self.read.clone().unwrap_or(hash)))
+        }
+        fn geom_cache_enabled(&self) -> bool {
+            self.stored.is_some()
+        }
+        fn geom_cache_min_build(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+        fn geom_cache_store(&mut self, key: &memo::GeomDigest, _h: Handle) {
+            self.stored.iter_mut().for_each(|keys| keys.push(*key));
         }
         fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
             self.inner.cut(a, b)
@@ -6502,6 +6610,48 @@ mod lowering_memo_tests {
         let after = measure_deliverable(&design, &mut backend, root).unwrap();
         assert_ne!(before.placements, after);
         assert!(backend.memo.is_empty());
+    }
+
+    // Value: protects=a file replaced between the making of the keys and the import puts nothing into the geometry cache: the new file's geometry under the old content's key would be served to every later build of the old file; fails_when=the import's hash is not compared, or the parts built on such an import are still stored; why_new=imports used to have no key; seam=Lowerer::note_import; no_claim=the hash the OCCT backend returns is that of the bytes it built from
+    #[test]
+    fn a_file_replaced_before_it_is_imported_is_kept_nowhere() {
+        let dir = std::env::temp_dir().join(format!("datum_replaced_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("part.step");
+        std::fs::write(&path, b"the old file").unwrap();
+        let span = Span::new(0, 0);
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(crate::ir::ImportedAsset {
+            path: path.display().to_string(),
+            format: crate::ir::AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span,
+        });
+        let part = design.add_shape(ShapeKind::ImportedSolid { asset }, span, Vec::new());
+        let mm = |value| crate::ir::Quantity::new(value, crate::units::Dimension::Length);
+        let tool = design.add_shape(
+            ShapeKind::Box {
+                dx: mm(1.0),
+                dy: mm(1.0),
+                dz: mm(1.0),
+            },
+            span,
+            Vec::new(),
+        );
+        let root = design.add_shape(ShapeKind::Cut, span, vec![part, tool]);
+        let stored = |read: &[u8]| {
+            let mut b = MemoStub::new(LoweringMemo::new(false));
+            b.stored = Some(Vec::new());
+            b.read = Some(fnv1a_hex(read));
+            lower_shape_to(&design, &mut b, root).unwrap();
+            b.stored.unwrap()
+        };
+        let whole = stored(b"the old file");
+        assert_eq!(whole.len(), 3, "the import, the tool and the cut");
+        assert_eq!(stored(b"the new file"), whole[1..2], "the tool alone");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     // Value: protects=an identical design lowered again on one backend is served from the
@@ -7101,7 +7251,7 @@ pub fn part_measurement_digests(design: &Design) -> Vec<Option<memo::GeomDigest>
         .flat_map(|root| crate::assembly::leaf_members(design, root))
         .collect();
     let fuse_poses = std::cell::OnceCell::new();
-    memo::content_digests(design, &|shape| {
+    memo::content_digests(design, None, &|shape| {
         if matches!(shape.kind, ShapeKind::Union) {
             return false;
         }
@@ -7252,6 +7402,12 @@ struct Lowerer<'a, B: GeometryBackend> {
     digests: Option<std::sync::Arc<Vec<Option<memo::GeomDigest>>>>,
     /// Persistent result keys for booleans whose compound operands must still be walked.
     boolean_digests: Option<std::sync::Arc<Vec<Option<memo::GeomDigest>>>>,
+    /// The contents of the imported files the digests were made from ([`asset`]).
+    assets: std::sync::Arc<asset::AssetContents>,
+    /// Shapes this walk built from an imported file that is not (or not alone) what their
+    /// digests name: the import itself and everything on top of it. Their digests are wrong for
+    /// them, so they are never stored ([`Self::note_import`]).
+    unpinned: std::collections::BTreeSet<ShapeId>,
     /// The deliverable this lowering builds ([`lower_root`]'s `root`): its assembly is
     /// PLACED by its own connector graph ([`union_assembly_graph`]) — an emitted
     /// deliverable that is not the design's last-built shape is still solved, never
@@ -7279,9 +7435,14 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             .geom_memo()
             .filter(|m| m.enabled())
             .map(|m| std::sync::Arc::new(m.plan(design)));
-        let digests = backend
-            .geom_cache_enabled()
-            .then(|| memo::content_digests(design, &|c| cacheable_compound(design, c)));
+        let assets = if backend.geom_cache_enabled() {
+            asset::AssetContents::of(design)
+        } else {
+            asset::AssetContents::default()
+        };
+        let digests = backend.geom_cache_enabled().then(|| {
+            memo::content_digests(design, Some(&assets), &|c| cacheable_compound(design, c))
+        });
         let boolean_digests = digests
             .as_ref()
             .filter(|digests| {
@@ -7290,7 +7451,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
                         && digests.get(s.id.0).is_some_and(Option::is_none)
                 })
             })
-            .map(|_| std::sync::Arc::new(memo::boolean_result_digests(design)));
+            .map(|_| std::sync::Arc::new(memo::boolean_result_digests(design, Some(&assets))));
         Lowerer {
             design,
             backend,
@@ -7301,6 +7462,8 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             memo,
             digests: digests.map(std::sync::Arc::new),
             boolean_digests,
+            assets: std::sync::Arc::new(assets),
+            unpinned: std::collections::BTreeSet::new(),
             root: None,
             union_poses: None,
             union_uses_fuse_graph: false,
@@ -7375,13 +7538,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let side_effects = (self.warnings.len(), self.placements.len());
         let started = digest.map(|_| std::time::Instant::now());
         let built = self.build_shape(id)?;
-        if self
-            .design
-            .shapes
-            .get(id.0)
-            .is_some_and(|shape| self.contains_transformed_compound(shape))
-        {
-            self.transformed_compounds.insert(id);
+        if let Some(shape) = self.design.shapes.get(id.0) {
+            if self.contains_transformed_compound(shape) {
+                self.transformed_compounds.insert(id);
+            }
+            if shape.inputs.iter().any(|i| self.unpinned.contains(i)) {
+                self.unpinned.insert(id);
+            }
         }
         if let (Some(sid), Some(h)) = (sid, built) {
             // Belt and braces: an eligible kind's only product is its handle. A build that
@@ -7393,10 +7556,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
         if let (Some(key), Some(h), Some(t0)) = (digest, built, started) {
             // Only a build worth reading back is stored, and only one that raised no
-            // warning (a hit could not replay it). The placements a cacheable subtree
-            // records belong to its `fuse` / `union` members, which nothing reads
-            // ([`cacheable_compound`]).
+            // warning (a hit could not replay it) and whose imported files were the ones its
+            // digest names. The placements a cacheable subtree records belong to its `fuse` /
+            // `union` members, which nothing reads ([`cacheable_compound`]).
             if self.warnings.len() == side_effects.0
+                && !self.unpinned.contains(&id)
+                && !self.kept_by_its_import(id)
                 && t0.elapsed() >= self.backend.geom_cache_min_build()
             {
                 origin::settle(self.design, self.backend, id, h);
@@ -7404,6 +7569,36 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
         }
         Ok(built)
+    }
+
+    /// Whether the import `id` reads one product of a STEP file: the backend stores it itself,
+    /// under this very digest ([`memo::step_product_digest`]) and with the file's other
+    /// products.
+    fn kept_by_its_import(&self, id: ShapeId) -> bool {
+        match self.design.shapes.get(id.0).map(|s| &s.kind) {
+            Some(ShapeKind::ImportedSolid { asset }) => {
+                self.design.asset_products.contains_key(asset)
+            }
+            _ => false,
+        }
+    }
+
+    /// The import `id` of `asset` has just been built from bytes whose hash is `hash`. When its
+    /// digest was made from other bytes (the file was replaced in between), or the backend found
+    /// it no function of these bytes alone (a product of a STEP file that names further files),
+    /// nothing built on it may be stored.
+    fn note_import(&mut self, id: ShapeId, asset: crate::ir::AssetId, hash: &str) {
+        let Some(key) = self
+            .digests
+            .as_ref()
+            .and_then(|d| d.get(id.0).copied().flatten())
+        else {
+            return;
+        };
+        let same = self.assets.get(asset).is_some_and(|a| a.hash == hash);
+        if !same || (self.kept_by_its_import(id) && !self.backend.geom_cache_contains(&key)) {
+            self.unpinned.insert(id);
+        }
     }
 
     fn contains_transformed_compound(&self, shape: &crate::ir::Shape) -> bool {
@@ -7415,7 +7610,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     }
 
     /// Reuse a boolean result only after its operands have been lowered, so every
-    /// recorded placement remains available to the proof and export paths.
+    /// recorded placement remains available to the proof and export paths. Never one whose
+    /// operands are not what its digest names (a transformed compound, a replaced import).
     fn memoized_boolean_result(
         &mut self,
         shape: &crate::ir::Shape,
@@ -7423,6 +7619,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ) -> Result<Handle, Diagnostic> {
         if self.transformed_compounds.contains(&shape.id)
             || self.contains_transformed_compound(shape)
+            || shape.inputs.iter().any(|i| self.unpinned.contains(i))
         {
             return build(self.backend);
         }
@@ -7803,8 +8000,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::CircularPattern { count, radius } => {
                 self.lower_circular_pattern(shape, count.value, radius.value, span)?
             }
-            ShapeKind::ImportedSolid { asset } => self.lower_imported_solid(*asset, span)?,
-            ShapeKind::ImportedAssembly { asset } => self.lower_imported_assembly(*asset, span)?,
+            ShapeKind::ImportedSolid { asset } => {
+                let (h, hash) = self.lower_imported_solid(*asset, span)?;
+                self.note_import(id, *asset, &hash);
+                h
+            }
+            ShapeKind::ImportedAssembly { asset } => {
+                let (h, hash) = self.lower_imported_assembly(*asset, span)?;
+                self.note_import(id, *asset, &hash);
+                h
+            }
             ShapeKind::PocketToFit { mate, fit } => {
                 self.lower_pocket_to_fit(shape, *mate, fit.clone(), span)?
             }
@@ -7907,7 +8112,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .translate(cutter, 0.0, 0.0, z0 - margin)
             .map_err(|e| e.into_diagnostic(span))?;
         self.backend
-            .cut(blank, cutter)
+            .construct(BooleanOp::Cut, &[blank, cutter])
             .map_err(|e| e.into_diagnostic(span))
     }
 
@@ -7983,11 +8188,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// (An UNSUPPORTED extension is E0447, already caught in the evaluator before any
     /// read — a pure path-string check — so a malformed-format asset never reaches a
     /// kernel reader.)
+    ///
+    /// Returns the solid with the hash of the bytes it was built from.
     fn lower_imported_solid(
         &mut self,
         asset: crate::ir::AssetId,
         span: Span,
-    ) -> Result<Handle, Diagnostic> {
+    ) -> Result<(Handle, String), Diagnostic> {
         // Resolve the descriptor + run the build-time read gate (E0402/E0445/E0458) shared
         // with `lower_imported_assembly`.
         let (path, format, desc_path) = self.asset_read_path(asset, span)?;
@@ -8039,7 +8246,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             if hash.is_empty() {
                 return Err(hash_guard_diag(&desc_path, span));
             }
-            return Ok(handle);
+            return Ok((handle, hash));
         }
         let result = match format {
             crate::ir::AssetFormat::Step => self.backend.import_step(&path),
@@ -8057,16 +8264,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0446")
         })?;
-        // The content hash is the per-build DETERMINISM GUARD (§4.2): the bytes are
-        // re-read and re-hashed every build, and a hash that cannot be taken is a hard
-        // E0457 (below), never a silent skip. The hash itself is otherwise advisory at
-        // this slice — a persisted cross-run build-fingerprint that records it to reject
-        // a stale build is future work (the Approach-C manifest, §6 Phase 4), so the
-        // value is consumed for the E0457 check, not stored back on the IR node.
+        // The content hash is the per-build DETERMINISM GUARD (§4.2): a hash that cannot be
+        // taken is a hard E0457, never a silent skip, and one that differs from what the
+        // content digests were made from keeps the build out of the geometry cache
+        // (`note_import`). It is not stored back on the IR node: a persisted build
+        // fingerprint that rejects a stale build is future work (the Approach-C manifest, §6
+        // Phase 4).
         if hash.is_empty() {
             return Err(hash_guard_diag(&desc_path, span));
         }
-        Ok(handle)
+        Ok((handle, hash))
     }
 
     /// The build-time asset-read GATE shared by `lower_imported_solid` and
@@ -8159,21 +8366,25 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// exactly as `union`/`assembly` lower, so the inter-part clearance gap survives. NEVER
     /// a boolean fuse (that would weld the parts into one body). A lone member (N == 1) is
     /// returned directly (a compound of one is that one), matching `lower_union`.
+    ///
+    /// Returns the group with the hash of the bytes it was built from.
     fn lower_imported_assembly(
         &mut self,
         asset: crate::ir::AssetId,
         span: Span,
-    ) -> Result<Handle, Diagnostic> {
-        let handles = self.explode_assembly_members(asset, span)?;
+    ) -> Result<(Handle, String), Diagnostic> {
+        let (handles, hash) = self.explode_assembly_members(asset, span)?;
         // A lone member is itself the deliverable (a compound of one is that one).
         if handles.len() == 1 {
-            return Ok(handles[0]);
+            return Ok((handles[0], hash));
         }
         // Group the N distinct members into a COMPOUND — a non-fused grouping (the
         // clearance gap survives), exactly as `lower_union` does. NEVER a boolean fuse.
-        self.backend
+        let group = self
+            .backend
             .compound(&handles)
-            .map_err(|e| e.into_diagnostic(span))
+            .map_err(|e| e.into_diagnostic(span))?;
+        Ok((group, hash))
     }
 
     /// Explode a [`crate::ir::ShapeKind::ImportedAssembly`] into its N DISTINCT, NON-FUSED
@@ -8184,12 +8395,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// Reuses the SAME build-time read gate as [`Self::lower_imported_solid`]
     /// (E0402/E0445/E0458), routes an STL to E0448 (a mesh has no separable solids), and
     /// enforces the E0457 hash / non-empty guards. NEVER compounds or fuses — the caller
-    /// decides how to group the members.
+    /// decides how to group the members. The hash of the file's bytes comes with them.
     fn explode_assembly_members(
         &mut self,
         asset: crate::ir::AssetId,
         span: Span,
-    ) -> Result<Vec<Handle>, Diagnostic> {
+    ) -> Result<(Vec<Handle>, String), Diagnostic> {
         let (path, format, desc_path) = self.asset_read_path(asset, span)?;
         // Only a STEP carries separable analytic solids. An STL is a triangle mesh — a
         // single facet shell with no `TopAbs_SOLID` to name — so it has no distinct
@@ -8237,7 +8448,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0448"));
         }
-        Ok(handles)
+        Ok((handles, hash))
     }
 
     /// Lower a `chamfer(solid, distance)` to a [`GeometryBackend::chamfer`] that
@@ -9512,11 +9723,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
         }
         for (pocket_id, imported_id) in pairs {
-            // Record the pocket/bevel at its built handle (it is the design root or a
-            // sub-shape; either way it was cached during the root lower).
+            // Record the pocket/bevel at its built handle: it is the design root or a
+            // sub-shape. A sub-shape of a root that the geometry cache read back whole was not
+            // walked, so it is lowered here (one that fails leaves the obligation
+            // INDETERMINATE).
             if placement_of(&self.placements, pocket_id).is_none() {
-                if let Some(Some(ph)) = self.cache.get(pocket_id.0) {
-                    self.placements.push((pocket_id, *ph));
+                let walked = matches!(self.cache.get(pocket_id.0), Some(Some(_)));
+                if walked || self.root.is_some_and(|root| self.is_below(root, pocket_id)) {
+                    if let Ok(Some(ph)) = self.lower_shape(pocket_id) {
+                        self.placements.push((pocket_id, ph));
+                    }
                 }
             }
             // Record the foreign part COAXIALLY seated in the pocket. Find the pocket the
@@ -9533,6 +9749,23 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 }
             }
         }
+    }
+
+    /// Whether shape `id` is `root` or in its sub-tree.
+    fn is_below(&self, root: ShapeId, id: ShapeId) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack = vec![root];
+        while let Some(at) = stack.pop() {
+            if at == id {
+                return true;
+            }
+            if seen.insert(at) {
+                if let Some(shape) = self.design.shapes.get(at.0) {
+                    stack.extend(shape.inputs.iter().copied());
+                }
+            }
+        }
+        false
     }
 
     /// Build a COAXIALLY-SEATED copy of the imported part inside the `pocket_id`
@@ -9732,7 +9965,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .backend
             .translate(cutter, cx, cy, top_z + margin - cutter_height)
             .map_err(|e| e.into_diagnostic(span))?;
-        self.backend.cut(base, cutter).map_err(|e| {
+        let parts = [base, cutter];
+        self.backend.construct(BooleanOp::Cut, &parts).map_err(|e| {
             let span = e.span.unwrap_or(span);
             Diagnostic::error(
                 format!("could not cut the fitted pocket (kernel: {})", e.message),
@@ -10167,17 +10401,21 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0407")
         })?;
-        let carved = self.backend.cut(base, cutter).map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!(
-                    "could not carve the insertion channel (kernel: {})",
-                    e.message
-                ),
-                span,
-            )
-            .with_code("E0459")
-        })?;
+        let parts = [base, cutter];
+        let carved = self
+            .backend
+            .construct(BooleanOp::Cut, &parts)
+            .map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!(
+                        "could not carve the insertion channel (kernel: {})",
+                        e.message
+                    ),
+                    span,
+                )
+                .with_code("E0459")
+            })?;
 
         // The RETRACTION for the build-time check's straight-line path sweep: how far
         // back along `d` the seated insert begins FULLY CLEAR of the carved body, so the
@@ -10340,9 +10578,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
 
         self.memoized_boolean_result(shape, |backend| {
             let result = backend
-                .cut(base, tool)
+                .construct(BooleanOp::Cut, &[base, tool])
                 .map_err(|e| e.into_diagnostic(span))?;
-
             match cut_effect(backend, base, tool, result) {
                 CutEffect::Removed => Ok(result),
                 effect => Err(cut_refused("cut", effect, span)),
@@ -10386,7 +10623,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })?;
         let result = self
             .backend
-            .cut(base, tool)
+            .construct(BooleanOp::Cut, &[base, tool])
             .map_err(|e| e.into_diagnostic(span))?;
         match cut_effect(self.backend, base, tool, result) {
             CutEffect::Removed => Ok(result),
@@ -10419,7 +10656,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         shape: &crate::ir::Shape,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
-        const EMPTY_EPS: f64 = 1e-6;
         let operand = |i: usize| {
             shape.inputs.get(i).copied().ok_or_else(|| {
                 Diagnostic::error("intersect needs two solids", span).with_code("E0490")
@@ -10442,10 +10678,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })?;
         self.memoized_boolean_result(shape, |backend| {
             let result = backend
-                .intersect(a, b)
+                .construct(BooleanOp::Intersect, &[a, b])
                 .map_err(|e| e.into_diagnostic(span))?;
+            if backend
+                .volume_bounds(result)
+                .is_some_and(|(low, _)| low > EMPTY_VOLUME)
+            {
+                return Ok(result);
+            }
             if let Ok(v) = backend.volume(result) {
-                if v <= EMPTY_EPS {
+                if v <= EMPTY_VOLUME {
                     return Err(Diagnostic::error(
                     "intersect is empty: the two solids do not overlap (they are disjoint or only \
                      touch), so no material is inside both. Move them so they overlap.",
@@ -10505,8 +10747,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // One welded body: a single n-ary boolean union (the stub folds binary fuses).
         self.memoized_boolean_result(shape, |backend| {
             let acc = backend
-                .fuse_many(&placed)
+                .construct(BooleanOp::Fuse, &placed)
                 .map_err(|e| e.into_diagnostic(span))?;
+            if backend.volume_bounds(acc).is_some_and(|(low, _)| low > 0.0) {
+                return Ok(acc);
+            }
             // A fuse that measures empty collapsed to nothing — a degenerate weld. On the
             // OCCT-free stub `volume` is unmeasurable (`Err`), so the guard is skipped.
             if let Ok(vol) = backend.volume(acc) {

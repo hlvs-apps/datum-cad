@@ -495,8 +495,7 @@ fn every_body_is_found_alone_and_all_of_them_together() {
         let met = |body: Option<u32>| {
             let mut found = BTreeSet::new();
             let mut reach = f64::INFINITY;
-            let bvh = &model.triangle_bvh;
-            bvh.cast_in(body, &ray, &mut reach, |t, _| {
+            model.cast_in(body, &ray, &mut reach, |t, _| {
                 found.insert(t);
             });
             found

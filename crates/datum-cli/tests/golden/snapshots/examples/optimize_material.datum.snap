@@ -52,6 +52,9 @@ args of `bushing`: Ok(
                 declared_at: Some(
                     1496..1520,
                 ),
+                set_at: Some(
+                    1514..1520,
+                ),
             },
             ArgRow {
                 name: "bore_d",
@@ -69,6 +72,9 @@ args of `bushing`: Ok(
                 declared_at: Some(
                     1522..1545,
                 ),
+                set_at: Some(
+                    1539..1545,
+                ),
             },
             ArgRow {
                 name: "height",
@@ -85,6 +91,9 @@ args of `bushing`: Ok(
                 group: None,
                 declared_at: Some(
                     1547..1570,
+                ),
+                set_at: Some(
+                    1564..1570,
                 ),
             },
         ],

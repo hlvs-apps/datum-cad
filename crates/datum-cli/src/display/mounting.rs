@@ -376,6 +376,7 @@ pub(super) struct Settled<'a> {
 mod tests {
     use super::super::build::{construct, Outcome};
     use super::*;
+    use datum_core::ir::ShapeKind;
 
     const PAIR: &str = "\
 fn plate() -> Solid { return box(20mm, 20mm, 5mm); }
@@ -402,14 +403,22 @@ hole = { standing = \"0mm\" }
     }
 
     fn built_in(dir: tempfile::TempDir, source: &str) -> Left {
+        built_with(dir, source, &[])
+    }
+
+    /// `sets`: the values the user tries.
+    fn built_with(dir: tempfile::TempDir, source: &str, sets: &[&str]) -> Left {
         // Its own project file, so one further up is not looked for.
         std::fs::write(dir.path().join("datum.toml"), "").unwrap();
         let design = dir.path().join("pair.datum");
         std::fs::write(&design, source).unwrap();
-        let args = BuildArgs::default();
+        let args = BuildArgs {
+            sets: sets.iter().map(|set| set.to_string()).collect(),
+            ..BuildArgs::default()
+        };
         let compiled = compile(&design, &args);
         let sources = compiled.sources(&design, None);
-        let Outcome::Built(built) = construct(&design, &args, &compiled) else {
+        let Outcome::Built(built) = construct(&design, &args, &compiled, None) else {
             panic!("it is a good design")
         };
         Left {
@@ -453,6 +462,28 @@ hole = { standing = \"0mm\" }
             ..InsertionOrder::default()
         };
         assert!(no_order(of, &untried).stuck.is_empty());
+    }
+
+    // Value: protects=the mounting order is that of the machine on the screen, with the values the
+    // user tries; fails_when=what the build leaves for the search has lost them; why_new=live
+    // parameters and the mounting are new to each other; no_claim=the order itself
+    #[test]
+    fn the_search_is_about_the_values_the_user_tries() {
+        let source = PAIR.replace("fn post()", "fn post(h: Length = 9mm)");
+        let source = source.replace("5mm, 5mm, 9mm)", "5mm, 5mm, h)");
+        for (sets, high) in [(&[][..], 9.0), (&["post.h=14mm"], 14.0)] {
+            let left = built_with(tempfile::tempdir().unwrap(), &source, sets);
+            // As the child process reads it.
+            let made = serde_json::to_string(&left.made).unwrap();
+            let made: Made = serde_json::from_str(&made).unwrap();
+            let compiled = compile(&made.design, &made.args);
+            let (design, _) = compiled.emitted().unwrap();
+            let is_post = |kind: &ShapeKind| match kind {
+                ShapeKind::Box { dx, dz, .. } => dx.value == 5.0 && dz.value == high,
+                _ => false,
+            };
+            assert!(design.shapes.iter().any(|s| is_post(&s.kind)), "{sets:?}");
+        }
     }
 
     /// On a chain a bolt can hit another link and have no way in either: then the search lists it

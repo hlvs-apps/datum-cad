@@ -52,6 +52,9 @@ args of `disc`: Ok(
                 declared_at: Some(
                     1019..1042,
                 ),
+                set_at: Some(
+                    1036..1042,
+                ),
             },
             ArgRow {
                 name: "thickness",
@@ -69,6 +72,9 @@ args of `disc`: Ok(
                 declared_at: Some(
                     1044..1069,
                 ),
+                set_at: Some(
+                    1064..1069,
+                ),
             },
             ArgRow {
                 name: "sweep",
@@ -85,6 +91,9 @@ args of `disc`: Ok(
                 group: None,
                 declared_at: Some(
                     1071..1092,
+                ),
+                set_at: Some(
+                    1086..1092,
                 ),
             },
         ],

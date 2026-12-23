@@ -461,6 +461,7 @@ fn only_what_is_wrong_is_said_in_words() {
         state: states::rejected(),
         shown: Some(12),
         finished: Some(13),
+        tried: vec![],
     });
     rig.settle();
     rig.must_say("1 error, showing build 12");
@@ -491,6 +492,7 @@ fn a_design_that_was_rejected_leaves_the_tools_of_the_window() {
         state: states::rejected(),
         shown: None,
         finished: Some(1),
+        tried: vec![],
     });
     during.settle();
     for mut rig in [before, during] {

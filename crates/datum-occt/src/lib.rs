@@ -9,9 +9,9 @@
 //! arena of shapes and only ever hands Rust a `usize` index, so no kernel pointer
 //! crosses the FFI and OCCT failures arrive as [`Err`], never as a panic or UB.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use datum_core::geom::memo::GeomDigest;
+use datum_core::geom::memo::{step_product_digest, GeomDigest};
 use datum_core::geom::origin::{FaceHistory, OriginStore, OriginTable};
 use datum_core::geom::{
     canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox,
@@ -25,6 +25,7 @@ use shared_meshes::MeshOf;
 
 mod brep;
 mod display;
+mod display_meshes;
 mod fem;
 mod geom_cache;
 mod measure_batch;
@@ -32,6 +33,7 @@ mod pair_batch;
 pub mod shared_meshes;
 mod viewer;
 
+pub use display_meshes::DisplayMeshStats;
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
 
 /// The XCAF documents open in this process's OCCT application session. Every STEP inspect,
@@ -84,6 +86,28 @@ pub fn check_boolean_volume(
 ) -> GeometryResult<()> {
     let (values, errors): (Vec<f64>, Vec<f64>) = operands.iter().chain([&result]).copied().unzip();
     ffi::check_boolean_volume(kind, &values, &errors).map_err(err)
+}
+
+/// TESTS: whether bounds of the volumes (as [`check_boolean_volume`] takes them) are enough to
+/// say that the measured volumes would pass it.
+#[doc(hidden)]
+pub fn boolean_volume_allowed(kind: u8, operands: &[(f64, f64)], result: (f64, f64)) -> bool {
+    let (values, errors): (Vec<f64>, Vec<f64>) = operands.iter().chain([&result]).copied().unzip();
+    ffi::boolean_volume_allowed(kind, &values, &errors).unwrap_or(false)
+}
+
+/// TESTS: how many times a boolean on this thread put its solids together without the kernel's
+/// point classifier, from the volumes its shells bound (`src/boolean.cpp`).
+#[doc(hidden)]
+pub fn outer_shells_known() -> u64 {
+    ffi::outer_shells_known()
+}
+
+/// TESTS: how many times the check of a boolean on this thread had to ask the kernel's point
+/// classifier on which side of a solid a face lies.
+#[doc(hidden)]
+pub fn boolean_witnesses() -> u64 {
+    ffi::boolean_witnesses()
 }
 
 /// TESTS: how many common booleans on this thread left their inverted-solid check to the
@@ -207,6 +231,7 @@ mod ffi {
 
     unsafe extern "C++" {
         include!("src/shim.h");
+        include!("src/boolean.h");
 
         type OcctCtx;
         /// Shapes moved out of one context's arena, on their way into another's.
@@ -237,6 +262,9 @@ mod ffi {
         /// into twisted loft walls before a boolean.
         fn set_imprint_crossings(on: bool);
         fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
+        fn outer_shells_known() -> u64;
+        fn boolean_witnesses() -> u64;
+        fn boolean_volume_allowed(kind: u8, values: &[f64], errors: &[f64]) -> Result<bool>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
         /// operand facts.
@@ -547,8 +575,11 @@ mod ffi {
         // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
         fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
-        fn brep_bytes(self: Pin<&mut OcctCtx>, h: usize) -> Result<Vec<u8>>;
-        fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8]) -> Result<usize>;
+        fn brep_bytes(self: &OcctCtx, h: usize) -> Result<Vec<u8>>;
+        fn brep_write(self: &OcctCtx, h: usize) -> Result<Vec<u8>>;
+        fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8], check: bool) -> Result<usize>;
+        // Whether `h` holds triangles or polygons, which `brep_bytes` leaves out.
+        fn has_mesh(self: &OcctCtx, h: usize) -> Result<bool>;
         // Parallel lowering: the shapes made since a mark MOVED out into a bundle (their
         // handles written to `handles`; the arena truncated to the mark), and a bundle's
         // shapes pushed into another context's arena (their new handles, in order).
@@ -625,6 +656,9 @@ mod ffi {
         // threads, each result pushed into the arena in pair order once all are built. Per
         // pair `ok` gets 1 (its handle next in `handles`) or 0 (its message in `errors`).
         #[allow(clippy::too_many_arguments)]
+        // `op` as in `booleans`, the first part against the rest: the volume of the result is
+        // bounded where that is enough to check it, not measured (see shim.h).
+        fn construct(self: Pin<&mut OcctCtx>, op: u8, parts: &[usize]) -> Result<usize>;
         fn booleans(
             self: Pin<&mut OcctCtx>,
             ops: &[u8],
@@ -694,6 +728,8 @@ mod ffi {
         ) -> Result<Vec<f64>>;
         /// READS the context only (measurement batches).
         fn volume(self: &OcctCtx, h: usize) -> Result<f64>;
+        // [low, high] of what `volume` returns, when known without measuring it; else empty.
+        fn volume_bounds(self: &OcctCtx, h: usize) -> Result<Vec<f64>>;
         fn volume_error(self: &OcctCtx, h: usize) -> Result<f64>;
         fn open_surface(self: &OcctCtx, h: usize) -> Result<bool>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
@@ -710,7 +746,6 @@ mod ffi {
         // generated by cxx AFTER the struct definition, sidestepping the header
         // include-ordering issue a member method declared in `shim.h` would hit
         // (shim.h is included before the shared struct is defined).
-        fn import_step(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
         fn import_step_product(
             ctx: Pin<&mut OcctCtx>,
             path: &str,
@@ -753,7 +788,10 @@ mod ffi {
         // (centroid, then volume). A member method (returns a `rust::Vec`, not the shared
         // `ImportResult` struct). 0 separable solids -> Err (E0448); symmetric twins that
         // cannot be ordered -> Err (E0466); a malformed read -> Err.
-        fn import_assembly(self: Pin<&mut OcctCtx>, path: &str) -> Result<Vec<usize>>;
+        fn import_assembly(self: Pin<&mut OcctCtx>, path: &str, bytes: &[u8])
+            -> Result<Vec<usize>>;
+        // Every shape of a STEP file, read from its bytes (see shim.h).
+        fn import_step(self: Pin<&mut OcctCtx>, path: &str, bytes: &[u8]) -> Result<usize>;
         // `datum inspect`: measurements only (see shim.h).
         fn inspect_step(
             self: Pin<&mut OcctCtx>,
@@ -895,7 +933,14 @@ mod ffi {
         // `shared_meshes::digest_into`); false when `out` is not 32 bytes long. Called by
         // the shim's key batch from its worker threads.
         fn mesh_key_digest(bytes: &[u8], out: &mut [u8]) -> bool;
+        // Appends `bytes` to `to`. (`push_back` from C++ crosses the bridge four times a byte.)
+        fn append_bytes(to: &mut Vec<u8>, bytes: &[u8]);
     }
+}
+
+/// [`ffi::append_bytes`].
+fn append_bytes(to: &mut Vec<u8>, bytes: &[u8]) {
+    to.extend_from_slice(bytes);
 }
 
 /// [`ffi::mesh_key_digest`]: [`shared_meshes::digest_into`].
@@ -1146,15 +1191,20 @@ fn content_digest(bytes: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// The persistent-cache key of STEP product `product` read from the file bytes `snapshot`.
-fn step_product_key(product: &str, snapshot: &[u8]) -> GeomDigest {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(b"datum:step-product:v1");
-    h.update((product.len() as u64).to_le_bytes());
-    h.update(product.as_bytes());
-    h.update(snapshot);
-    GeomDigest::from(h.finalize())
+/// The bytes of the imported file at `path`.
+fn read_import(path: &Path) -> GeometryResult<Vec<u8>> {
+    std::fs::read(path)
+        .map_err(|e| GeometryError::new(format!("could not open the imported file: {e}")))
+}
+
+/// A boolean's number at the bridge (`boolean_kind` in the shim).
+fn boolean_code(op: datum_core::geom::BooleanOp) -> u8 {
+    use datum_core::geom::BooleanOp;
+    match op {
+        BooleanOp::Cut => 0,
+        BooleanOp::Intersect => 1,
+        BooleanOp::Fuse => 2,
+    }
 }
 
 /// One STEP product transfer at a time in this process, from the cache lookup after a
@@ -1194,6 +1244,8 @@ pub struct OcctBackend {
     /// The collision meshes (`datum_core::collide`) by handle: `None` for a handle that
     /// could not be meshed (not retried). A handle moved from a meshed one shares its mesh.
     meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::MeshInstance>>,
+    /// What each moved shape was moved from, and how (`display_meshes`, *The own frame*).
+    moves: std::collections::BTreeMap<usize, (Handle, datum_core::assembly::Transform)>,
     /// Whether this backend takes part in the process-wide mesh share (`shared_meshes`,
     /// while `DATUM_SHARED_MESHES` is on): true unless a test isolates it.
     share_meshes: bool,
@@ -1202,6 +1254,7 @@ pub struct OcctBackend {
     mesh_memo_stats: CollisionMemoStats,
     /// The exact pairs' memo's counters on this backend ([`Self::exact_pairs_on`]).
     pair_memo_stats: CollisionMemoStats,
+    display_mesh_stats: DisplayMeshStats,
     /// The solids-only collision meshes (`GeometryBackend::solids_collision_mesh`) by handle:
     /// `None` for a handle that has none (not retried).
     solid_meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::SolidsMesh>>,
@@ -1507,20 +1560,14 @@ impl OcctBackend {
         jobs: &[(datum_core::geom::BooleanOp, Handle, Handle)],
         threads: usize,
     ) -> Vec<GeometryResult<Handle>> {
-        use datum_core::geom::{boolean_serial, BooleanOp};
+        use datum_core::geom::boolean_serial;
         if jobs.len() < 2 || threads < 2 {
             return jobs
                 .iter()
                 .map(|&(op, a, b)| boolean_serial(self, op, a, b))
                 .collect();
         }
-        let ops: Vec<u8> = jobs
-            .iter()
-            .map(|j| match j.0 {
-                BooleanOp::Cut => 0,
-                BooleanOp::Intersect => 1,
-            })
-            .collect();
+        let ops: Vec<u8> = jobs.iter().map(|j| boolean_code(j.0)).collect();
         let a: Vec<usize> = jobs.iter().map(|j| j.1 .0).collect();
         let b: Vec<usize> = jobs.iter().map(|j| j.2 .0).collect();
         let mut ok: Vec<u8> = Vec::new();
@@ -1690,9 +1737,11 @@ impl OcctBackend {
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
             meshes: std::collections::BTreeMap::new(),
+            moves: std::collections::BTreeMap::new(),
             share_meshes: true,
             mesh_memo_stats: CollisionMemoStats::default(),
             pair_memo_stats: CollisionMemoStats::default(),
+            display_mesh_stats: DisplayMeshStats::default(),
             solid_meshes: std::collections::BTreeMap::new(),
             lowering: datum_core::geom::LoweringMemo::default(),
             origins: datum_core::geom::origin::OriginStore::default(),
@@ -2408,6 +2457,11 @@ impl OcctBackend {
         self.pair_memo_stats
     }
 
+    /// The counters of the viewer's meshes so far ([`GeometryBackend::display_meshes`]).
+    pub fn display_mesh_stats(&self) -> DisplayMeshStats {
+        self.display_mesh_stats
+    }
+
     /// The persistent geometry cache's counters so far (hits, misses, stores).
     pub fn geom_cache_stats(&self) -> GeomCacheStats {
         self.geom_cache.stats()
@@ -2445,7 +2499,7 @@ impl OcctBackend {
     /// read back to a shape that writes the same bytes), for comparing two shapes bit for
     /// bit. An error for a shape that does not read back exactly.
     pub fn exact_brep_bytes(&mut self, h: Handle) -> GeometryResult<Vec<u8>> {
-        self.ctx.pin_mut().brep_bytes(h.0).map_err(err)
+        self.ctx.brep_bytes(h.0).map_err(err)
     }
 }
 
@@ -3226,7 +3280,7 @@ impl GeometryBackend for OcctBackend {
             .translate(h.0, dx, dy, dz)
             .map(Handle)
             .map_err(err)?;
-        self.alias_mesh(
+        self.note_move(
             h,
             out,
             Some(datum_core::assembly::Transform::translation(dx, dy, dz)),
@@ -3241,7 +3295,7 @@ impl GeometryBackend for OcctBackend {
             .rotate_z(h.0, angle)
             .map(Handle)
             .map_err(err)?;
-        self.alias_mesh(
+        self.note_move(
             h,
             out,
             datum_core::assembly::Transform::rotation(0.0, 0.0, 1.0, angle),
@@ -3272,7 +3326,7 @@ impl GeometryBackend for OcctBackend {
         let t = rot.map(|r| {
             datum_core::assembly::Transform::translation(trans[0], trans[1], trans[2]).compose(&r)
         });
-        self.alias_mesh(h, out, t);
+        self.note_move(h, out, t);
         Ok(out)
     }
 
@@ -3290,7 +3344,7 @@ impl GeometryBackend for OcctBackend {
             .rotate(h.0, ax, ay, az, angle)
             .map(Handle)
             .map_err(err)?;
-        self.alias_mesh(
+        self.note_move(
             h,
             out,
             datum_core::assembly::Transform::rotation(ax, ay, az, angle),
@@ -3947,6 +4001,7 @@ impl GeometryBackend for OcctBackend {
         // Released slots: their meshes go too (a reused slot has a new generation, so a
         // stale entry could never be hit — this only frees the memory).
         self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.moves.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.solid_meshes
             .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.origins.release(|h| (h.0 & 0xFFFF_FFFF) < mark.len);
@@ -3992,6 +4047,7 @@ impl GeometryBackend for OcctBackend {
             .map_err(err)?;
         // The released slots' meshes go too, as on `arena_truncate`.
         self.meshes.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.moves.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.solid_meshes
             .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         let handles: Vec<Handle> = handles.into_iter().map(Handle).collect();
@@ -4116,18 +4172,27 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn geom_cache_load(&mut self, key: &GeomDigest) -> Option<Handle> {
-        let payload = self.geom_cache.load(key)?;
-        let loaded = geom_cache::unpack_shape(&payload).and_then(|(brep, origins)| {
-            let h = self.ctx.pin_mut().brep_load(brep).ok().map(Handle)?;
+        let mut entry = self.geom_cache.load_shape(key)?;
+        let loaded = geom_cache::unpack_shape(&entry.payload).and_then(|(brep, origins)| {
+            // The first time an entry is read, the shape has to write the same bytes again.
+            let h = (self.ctx.pin_mut())
+                .brep_load(brep, !entry.exact())
+                .ok()
+                .map(Handle)?;
             if let Some(table) = OriginTable::from_bytes(origins) {
                 self.give_origins(h, std::sync::Arc::new(table));
             }
             Some(h)
         });
-        if loaded.is_none() {
-            self.geom_cache.unread(payload.len());
+        match loaded {
+            Some(_) => entry.found_exact(),
+            None => self.geom_cache.unread(entry.payload.len()),
         }
         loaded
+    }
+
+    fn geom_cache_contains(&self, key: &GeomDigest) -> bool {
+        self.geom_cache.contains(key)
     }
 
     fn compound_children(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
@@ -4136,12 +4201,16 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn geom_cache_store(&mut self, key: &GeomDigest, h: Handle) {
-        // A shape that does not read back EXACTLY is refused by the shim (`brep_bytes`):
-        // it is simply rebuilt every time — never served inexact.
-        if let Ok(bytes) = self.ctx.pin_mut().brep_bytes(h.0) {
+        // Whether the shape reads back EXACTLY shows when it is read for the first time
+        // (`geom_cache_load`): most of what a changed value builds never is. The bytes hold no
+        // triangles, so a shape that carries some (a STEP file can bring them) is not stored.
+        if self.ctx.has_mesh(h.0).unwrap_or(true) {
+            return;
+        }
+        if let Ok(bytes) = self.ctx.brep_write(h.0) {
             let origins = self.origins.current(h).map(|table| table.to_bytes());
             let entry = geom_cache::pack_shape(&bytes, &origins.unwrap_or_default());
-            self.geom_cache.store(key, &entry);
+            self.geom_cache.store_unread(key, &entry);
         }
     }
 
@@ -4353,6 +4422,26 @@ impl GeometryBackend for OcctBackend {
         self.ctx.volume(h.0).map_err(err)
     }
 
+    fn construct(
+        &mut self,
+        op: datum_core::geom::BooleanOp,
+        parts: &[Handle],
+    ) -> GeometryResult<Handle> {
+        let parts: Vec<usize> = parts.iter().map(|h| h.0).collect();
+        self.ctx
+            .pin_mut()
+            .construct(boolean_code(op), &parts)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn volume_bounds(&mut self, h: Handle) -> Option<(f64, f64)> {
+        match self.ctx.volume_bounds(h.0).ok()?.as_slice() {
+            &[low, high] => Some((low, high)),
+            _ => None,
+        }
+    }
+
     fn has_open_surface(&mut self, h: Handle) -> GeometryResult<bool> {
         self.ctx.open_surface(h.0).map_err(err)
     }
@@ -4377,9 +4466,14 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn import_step(&mut self, path: &Path) -> GeometryResult<(Handle, String)> {
-        let p = path_str(path)?;
-        let r = ffi::import_step(self.ctx.pin_mut(), p).map_err(err)?;
-        Ok((Handle(r.handle), r.hash))
+        // The kernel reads these very bytes, so the hash is that of what was built.
+        let bytes = read_import(path)?;
+        let h = self
+            .ctx
+            .pin_mut()
+            .import_step(path_str(path)?, &bytes)
+            .map_err(err)?;
+        Ok((Handle(h), datum_core::geom::fnv1a_hex(&bytes)))
     }
 
     fn import_step_product(
@@ -4414,9 +4508,14 @@ impl GeometryBackend for OcctBackend {
         } else {
             None
         };
-        let key = snapshot
-            .as_ref()
-            .map(|bytes| step_product_key(product, bytes));
+        // The digest the lowering gives this import: it finds the entry stored here without
+        // calling this method again.
+        let content: Option<[u8; 32]> = snapshot.as_ref().map(|bytes| {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(bytes).into()
+        });
+        let key_of = |product: &str| content.map(|c| step_product_digest(product, &c));
+        let key = key_of(product);
         if let (Some(key), Some(bytes)) = (&key, &snapshot) {
             if let Some(handle) = self.geom_cache_load(key) {
                 return Ok((handle, datum_core::geom::fnv1a_hex(bytes)));
@@ -4438,17 +4537,14 @@ impl GeometryBackend for OcctBackend {
         }
         // The other products are only worth reading when they can be kept, and only those
         // not kept already.
-        let others: Vec<String> = match (&snapshot, self.geom_cache_enabled()) {
-            (Some(bytes), true) => others
-                .iter()
-                .filter(|o| o.as_str() != product)
-                .filter(|o| !self.geom_cache.contains(&step_product_key(o, bytes)))
-                .cloned()
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-            _ => Vec::new(),
-        };
+        let others: Vec<String> = others
+            .iter()
+            .filter(|o| o.as_str() != product)
+            .filter(|o| key_of(o).is_some_and(|k| !self.geom_cache.contains(&k)))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let mut reusable = false;
         let mut other_bytes: Vec<u8> = Vec::new();
         let mut other_lens: Vec<u64> = Vec::new();
@@ -4479,27 +4575,25 @@ impl GeometryBackend for OcctBackend {
         }
         // Each other product the transfer read, under the key its own import looks up (the
         // same snapshot bytes): that import reads it back instead of transferring again.
-        if let Some(bytes) = &snapshot {
-            if other_lens.len() == others.len() {
-                let mut at = 0usize;
-                for (other, &len) in others.iter().zip(&other_lens) {
-                    if len == u64::MAX {
-                        continue;
-                    }
-                    let Some(end) = usize::try_from(len)
-                        .ok()
-                        .and_then(|n| at.checked_add(n))
-                        .filter(|&end| end <= other_bytes.len())
-                    else {
-                        break;
-                    };
-                    // (An imported body has no face history: no origins go with it.)
-                    self.geom_cache.store(
-                        &step_product_key(other, bytes),
-                        &geom_cache::pack_shape(&other_bytes[at..end], &[]),
-                    );
-                    at = end;
+        if other_lens.len() == others.len() {
+            let mut at = 0usize;
+            for (other, &len) in others.iter().zip(&other_lens) {
+                if len == u64::MAX {
+                    continue;
                 }
+                let Some(end) = usize::try_from(len)
+                    .ok()
+                    .and_then(|n| at.checked_add(n))
+                    .filter(|&end| end <= other_bytes.len())
+                else {
+                    break;
+                };
+                if let Some(key) = key_of(other) {
+                    // (An imported body has no face history: no origins go with it.)
+                    self.geom_cache
+                        .store(&key, &geom_cache::pack_shape(&other_bytes[at..end], &[]));
+                }
+                at = end;
             }
         }
         // The path reader hashes the file itself. For a stream transfer the
@@ -4518,28 +4612,19 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn import_assembly(&mut self, path: &Path) -> GeometryResult<(Vec<Handle>, String)> {
-        let p = path_str(path)?;
+        let bytes = read_import(path)?;
         // Explode the multi-body STEP into canonically-ordered member handles (E0448 on no
         // separable solid, E0466 on un-orderable symmetric twins — surfaced by
         // `assembly_err`).
         let handles = self
             .ctx
             .pin_mut()
-            .import_assembly(p)
+            .import_assembly(path_str(path)?, &bytes)
             .map_err(assembly_err)?;
-        // The per-build content hash (§4.2) is the FNV-1a of the file BYTES — identical to
-        // the C++ `hash_file_bytes` `import_step` computes (same offset/prime/format), so
-        // the recorded hash is stable across both readers. Computed Rust-side (a member
-        // method returning a Vec cannot also return the shared struct that carries a
-        // String); the caller has already gated the file's existence (E0445) + sandbox
-        // (E0458), so the read succeeds.
-        let bytes = std::fs::read(path).map_err(|e| {
-            GeometryError::new(format!(
-                "could not read imported assembly bytes for the content hash: {e}"
-            ))
-        })?;
-        let hash = datum_core::geom::fnv1a_hex(&bytes);
-        Ok((handles.into_iter().map(Handle).collect(), hash))
+        Ok((
+            handles.into_iter().map(Handle).collect(),
+            datum_core::geom::fnv1a_hex(&bytes),
+        ))
     }
 
     fn import_step_bodies(&mut self, path: &Path) -> GeometryResult<Vec<(Handle, String)>> {
@@ -4836,19 +4921,13 @@ impl GeometryBackend for OcctBackend {
         })
     }
 
-    fn display_mesh(
+    fn display_meshes_as_made(
         &mut self,
-        h: Handle,
-        deflection: f64,
-    ) -> GeometryResult<datum_core::geom::display::DisplayMesh> {
-        viewer::display_mesh(&self.ctx, h.0, deflection)
-    }
-
-    fn display_meshes(
-        &mut self,
-        shapes: &[(Handle, f64)],
-    ) -> Vec<GeometryResult<datum_core::geom::display::DisplayMesh>> {
-        viewer::display_meshes(&self.ctx, shapes)
+        bodies: &[Handle],
+        deflection: &dyn Fn(f64) -> f64,
+        made: &(dyn Fn(usize, GeometryResult<datum_core::geom::display::PlacedMesh>) + Sync),
+    ) {
+        self.make_display_meshes(bodies, deflection, made);
     }
 
     fn closest_points(
@@ -4871,11 +4950,11 @@ impl GeometryBackend for OcctBackend {
     /// The exact bytes of the geometry cache (they read back to a shape with the same bytes,
     /// or are refused), sealed with a checksum.
     fn save_shape(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
-        let bytes = geom_cache::seal(&self.exact_brep_bytes(h)?);
-        write_atomically(path, |staged| {
-            std::fs::write(staged, &bytes)
-                .map_err(|e| GeometryError::new(format!("write {}: {e}", path.display())))
-        })
+        viewer::save_shape(&self.ctx, h, path)
+    }
+
+    fn save_shapes(&mut self, shapes: &[(Handle, PathBuf)]) -> Vec<GeometryResult<()>> {
+        viewer::save_shapes(&self.ctx, shapes)
     }
 
     fn load_shape(&mut self, path: &Path) -> GeometryResult<Handle> {
@@ -4886,7 +4965,7 @@ impl GeometryBackend for OcctBackend {
         })?;
         self.ctx
             .pin_mut()
-            .brep_load(&bytes)
+            .brep_load(&bytes, false)
             .map(Handle)
             .map_err(err)
     }
@@ -5067,6 +5146,39 @@ mod tests {
             assert_eq!(found.len(), built.len());
             assert!(found.iter().all(|o| !o.exact && o.node() == Some(root)));
         }
+    }
+
+    // Value: protects=a stored shape that does not read back exactly is never served: an entry is written unchecked, and the first reader finds out, once; fails_when=the first read trusts the bytes, or every read checks them again; why_new=the check used to be made before the entry was written; seam=GeomCache::store_unread / ShapeEntry; no_claim=which shapes do not read back
+    #[test]
+    fn an_entry_is_checked_by_whoever_reads_it_first() {
+        use datum_core::geom::lower;
+        let src = "fn main() { process fdm; emit cut(box(9mm, 9mm, 9mm), sphere(5mm)); }";
+        let design = datum_core::pipeline::compile(src).design.expect("design");
+        let root = design.shapes.last().expect("the part").id;
+        let key = datum_core::geom::memo::shape_digests(&design)[root.0].expect("a key");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut b = OcctBackend::new();
+        b.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+        b.set_geom_cache_min_build(std::time::Duration::ZERO);
+        lower(&design, &mut b).expect("build");
+        let mark = |b: &mut OcctBackend| b.geom_cache.load_shape(&key).expect("stored").exact();
+        assert!(!mark(&mut b), "nobody has read it");
+        let built = b.geom_cache_load(&key).expect("read back");
+        assert!(mark(&mut b), "read and compared");
+        let bytes = b.exact_brep_bytes(built).expect("bytes");
+
+        // Bytes the reader takes and does not give back.
+        let payload = b.geom_cache.load(&key).expect("stored");
+        let (brep, origins) = geom_cache::unpack_shape(&payload).expect("an entry");
+        let longer = geom_cache::pack_shape(&[brep, b"?"].concat(), origins);
+        b.geom_cache.store_unread(&key, &longer);
+        let hits = b.geom_cache_stats().hits;
+        for _ in 0..2 {
+            assert_eq!(b.geom_cache_load(&key), None);
+        }
+        assert_eq!(b.geom_cache_stats().hits, hits, "a miss each time");
+        let again = lower(&design, &mut b).expect("built again");
+        assert_eq!(b.exact_brep_bytes(again).expect("bytes"), bytes);
     }
 
     fn tmp(name: &str) -> std::path::PathBuf {
@@ -7912,10 +8024,9 @@ mod tests {
         let bd = boxed(&mut d);
         let (box_content, box_keys) = ladder(&d, bd);
         for k in &box_keys {
-            assert!(d
-                .geom_cache
-                .store_aux(&shared_meshes::refusal_key(k), b"datum: something else\n")
-                .is_some());
+            let damaged = b"datum: something else\n".to_vec();
+            let record = (shared_meshes::refusal_key(k), damaged);
+            assert_eq!(d.geom_cache.store_aux_many(&[record]), 1);
         }
         assert_eq!(
             remembered(&d, &box_keys),

@@ -52,6 +52,9 @@ args of `boss_circle`: Ok(
                 declared_at: Some(
                     1225..1241,
                 ),
+                set_at: Some(
+                    1240..1241,
+                ),
             },
             ArgRow {
                 name: "boss_d",
@@ -68,6 +71,9 @@ args of `boss_circle`: Ok(
                 group: None,
                 declared_at: Some(
                     1247..1269,
+                ),
+                set_at: Some(
+                    1264..1269,
                 ),
             },
             ArgRow {
@@ -86,6 +92,9 @@ args of `boss_circle`: Ok(
                 declared_at: Some(
                     1275..1297,
                 ),
+                set_at: Some(
+                    1292..1297,
+                ),
             },
             ArgRow {
                 name: "radius",
@@ -102,6 +111,9 @@ args of `boss_circle`: Ok(
                 group: None,
                 declared_at: Some(
                     1303..1326,
+                ),
+                set_at: Some(
+                    1320..1326,
                 ),
             },
         ],

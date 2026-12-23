@@ -41,6 +41,12 @@ arrive by themselves from then on.
 The viewer does not notice edits by itself.
 5. reply(message_id, text): say in a sentence or two what you changed. Answer every message.
 
+The user can also try other values for the design's parameters in a panel, and sees the model with \
+them. That changes no source. Values they want to keep arrive as a message that names for each the \
+source line, the old and the new value: write them there. An answer that starts with TRIED VALUES is \
+about a build with values the user is trying, so its numbers are not those of the source. TRIED \
+VALUES FAIL means that only such values break the last build: then there is nothing for you to fix.
+
 When it is not clear what a message means, user_view(message_id) gives you pictures of what the \
 user saw when they clicked, with the selected things in red, blue and so on.
 
@@ -93,8 +99,12 @@ fn tool_list() -> Vec<Tool> {
              Builds and waits for the end (seconds, minutes for a big assembly). Returns OK with \
              the parts and how many faces know their source line, or REJECTED with the errors as \
              `datum check` prints them, CRASHED, or TIMED OUT. On a failure the user keeps seeing \
-             the last good build, marked as out of date. Does not check clearances or strength: \
-             `datum build` and `datum assembly` do.",
+             the last good build, marked as out of date. Values the user has sent you are over \
+             with this call: from here on the viewer has the source's, and the answer names those \
+             the source does not have (NOT IN THE SOURCE). Values they are still trying stay on \
+             their screen (TRIED VALUES); if the build fails for them alone, there is nothing for \
+             you to fix (TRIED VALUES FAIL). Does not check clearances or strength: `datum build` \
+             and `datum assembly` do.",
             false,
         ),
         tool::<LayoutArgs>(
@@ -123,8 +133,9 @@ fn tool_list() -> Vec<Tool> {
              when you would otherwise end your turn. Every message comes once, with its text and, \
              for each thing the user had selected, the breadcrumb, the source line and its code, \
              the call that made it, the exact face (kind, size, position), where they clicked, \
-             whether the build has changed since, and what their view shows. Returns at once when \
-             there is a message; empty after wait_seconds is normal, just call again. Messages \
+             whether the build has changed since, and what their view shows. Values they tried in \
+             the parameter panel and want in the source come with the source line, the old and the \
+             new value. Returns at once when there is a message; empty after wait_seconds is normal, just call again. Messages \
              are never lost between calls. A call may be put into the background by your client \
              when it waits long; its result then comes to you when the user writes. If messages \
              arrive as <channel> events you do not need this tool.",

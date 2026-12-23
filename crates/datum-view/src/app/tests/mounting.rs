@@ -6,6 +6,8 @@ use egui::{Key, Theme};
 
 use super::super::Action;
 use super::demo::Build;
+use super::early::{body, shown, status, wait};
+use super::parameters::{frames, started, Finger};
 use super::shots::shoot;
 use super::*;
 use datum_view_proto::Key as Moment;
@@ -462,6 +464,79 @@ fn the_picture_holds_what_was_in_it() {
     assert!(rig.view.get().fits.is_empty());
 }
 
+/// The same scene, so many times as large.
+fn larger(mut scene: Scene, by: f64) -> Scene {
+    let grown = |b: &mut BBox| {
+        for end in [&mut b.min, &mut b.max] {
+            *end = end.map(|x| x * by);
+        }
+    };
+    let mesh = &mut scene.mesh;
+    for p in mesh.positions.iter_mut().chain(&mut mesh.edge_points) {
+        *p = p.map(|x| x * by as f32);
+    }
+    for ends in &mut mesh.edge_ends {
+        *ends = ends.map(|p| p.map(|x| x * by));
+    }
+    scene.faces.iter_mut().for_each(|f| grown(&mut f.bbox));
+    let boxes = scene.nodes.iter_mut().filter_map(|n| n.bbox.as_mut());
+    boxes.for_each(grown);
+    scene
+}
+
+// Value: protects=who makes a part longer while the parts are apart sees all of it afterwards, with
+// each card and without one; fails_when=the camera goes back to where the smaller model filled the
+// picture; why_new=seen in a review; seam=none, the real viewport; no_claim=a build of the agent,
+// which never moves the camera
+#[test]
+fn a_model_that_grew_while_it_was_apart_is_in_the_picture_afterwards() {
+    for (tuned, next) in [
+        (true, "Close Explode"),
+        (true, "Mounting"),
+        (false, "Close Explode"),
+    ] {
+        let size = [1280.0, 800.0];
+        let mut rig = real(
+            FakeServer::with(machine(12)),
+            size,
+            false,
+            Theme::Dark,
+            false,
+        );
+        let ctx = rig.h.ctx.clone();
+        rig.app_mut().act(&ctx, Action::Fit);
+        rig.settle();
+        let height = |rig: &Rig| rig.app().view.camera().unwrap().height;
+        let before = height(&rig);
+        rig.open("Explode");
+        rig.settle();
+        if tuned {
+            tries(&rig, 13);
+        }
+        rig.server.get().rebuilt(larger(machine(13), 2.0));
+        rig.settle();
+        rig.open(next);
+        rig.settle();
+        let all = rig.app().view.shows_all(&rig.app().look);
+        assert_eq!(all, tuned, "{next}");
+        if tuned {
+            assert!(height(&rig) > 1.5 * before);
+        } else {
+            assert!(
+                (height(&rig) - before).abs() < 1e-6,
+                "where the user looked"
+            );
+        }
+        if next == "Mounting" {
+            // And that is where it goes back to.
+            let now = height(&rig);
+            rig.click("Close Mounting");
+            rig.settle();
+            assert!((height(&rig) - now).abs() < 1e-6);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // What the search says
 // ---------------------------------------------------------------------------
@@ -809,6 +884,230 @@ fn an_explosion_outlives_a_rebuild_and_asks_for_the_new_one() {
     rig.click("Explode");
     rig.must_say("Not checked yet");
     assert_eq!(rig.asked().1, 14);
+}
+
+// Value: protects=dragging a value while the parts are apart is as quick as else: they stay apart,
+// and the search for the order, which takes longer than a build, starts once when the user has let
+// go and the last build is there; fails_when=every live build starts it anew, or it never comes;
+// why_new=live parameters and the exploded view are new to each other
+#[test]
+fn the_order_is_asked_for_once_the_user_has_let_go() {
+    let mut server = FakeServer::with(machine(12));
+    server.params = Some(parameters::params());
+    if let BuildState::Done { seconds, .. } = &mut server.build.state {
+        *seconds = 0.4;
+    }
+    let mut rig = Rig::new(server);
+    rig.click("Explode");
+    rig.slide(0.5);
+    let up = rig.up("2101_kopf");
+    rig.click("Parameters (1 set)");
+    let finger = Finger::down(&mut rig, 0.3);
+    for (generation, x) in [(13, 0.4), (14, 0.5)] {
+        finger.to(&mut rig, x);
+        started(&mut rig);
+        rig.server.get().rebuilt(machine(generation));
+        frames(&mut rig, 2);
+        assert_eq!(rig.scene().generation, generation);
+        assert_eq!(rig.up("2101_kopf"), up, "still apart");
+        assert_eq!(questions(&rig), [12], "build {generation}");
+    }
+    finger.up(&mut rig, 0.7);
+    assert_eq!(questions(&rig), [12], "the last build is still to come");
+    started(&mut rig);
+    rig.server.get().rebuilt(machine(15));
+    rig.settle();
+    rig.settle();
+    assert_eq!(questions(&rig), [12, 15]);
+    assert_eq!(rig.up("2101_kopf"), up);
+}
+
+/// Another page, or the agent, tries a value: build `generation` runs.
+fn tries(rig: &Rig, generation: u64) {
+    let mut server = rig.server.get();
+    server.build.generation = generation - 1;
+    server.tuning();
+}
+
+/// And is there.
+fn tried(rig: &Rig, scene: Scene) {
+    let value = ParamChange {
+        name: "width".into(),
+        source: None,
+        from: Some("100mm".into()),
+        to: "120mm".into(),
+        formula: None,
+    };
+    rig.server.get().rebuilt_with(scene, value);
+}
+
+/// The builds whose mounting order was asked for.
+fn questions(rig: &Rig) -> Vec<u64> {
+    let of_order = |m: &ClientMsg| match m {
+        ClientMsg::Query {
+            query: Query::Mounting,
+            generation,
+            ..
+        } => Some(*generation),
+        _ => None,
+    };
+    let server = rig.server.get();
+    server.heard.iter().filter_map(of_order).collect()
+}
+
+// Value: protects=the part one is changing stays in sight: while values are tried the parts leave
+// along the ways that were found last, marked as not checked, on the card and to the agent, until
+// the new order is there; fails_when=every build falls back to the connectors, where a part may go
+// out of sight, or the old ways pass for checked; why_new=seen in a review; no_claim=which part a
+// way belongs to (datum-view-proto tests/mounting.rs)
+#[test]
+fn the_ways_stay_as_they_were_while_values_are_tried() {
+    let mut rig = Rig::mounted();
+    rig.click("Explode");
+    rig.found();
+    let kopf = rig.node("2101_kopf", 0);
+    let aside = |a: &Arrangement| a.pose(kopf).map(|p| p.shift[1]);
+    assert_eq!(
+        aside(&rig.stands()),
+        Some(5.0),
+        "not where its connector leads"
+    );
+    let earlier = "As before the change, not checked for it yet.";
+    for generation in [13, 14] {
+        rig.view.get().stands.clear();
+        tries(&rig, generation);
+        rig.h.step();
+        tried(&rig, machine(generation));
+        frames(&mut rig, 2);
+        assert_eq!(rig.scene().generation, generation);
+        let stands: Vec<_> = rig.view.get().stands.iter().map(aside).collect();
+        assert!(!stands.is_empty() && stands.iter().all(|y| *y == Some(5.0)));
+        rig.must_say(earlier);
+    }
+    rig.type_message("this one");
+    rig.click("Send");
+    let apart = rig.server.get().sent().last().unwrap().view.apart.clone();
+    let ApartWhy::Explode { standing, .. } = apart.unwrap().why else {
+        panic!("it is an explosion")
+    };
+    assert_eq!(standing, Standing::Earlier);
+
+    // What is found for this build counts, whatever was known.
+    rig.settle();
+    assert_eq!(rig.asked().1, 14);
+    rig.must_say(earlier);
+    let mut order = order(&rig.scene());
+    order.assemblies[0].ways[3].first = [0.0, 9.0, 0.0];
+    rig.answer(Ok(order));
+    assert_eq!(aside(&rig.stands()), Some(9.0));
+    assert!(!rig.says(earlier) && !rig.says("Not checked"));
+    // Nor do they go over to another design, or to one of the same name on another server.
+    for restart in [false, true] {
+        if restart {
+            let mut other = FakeServer::with(machine(12));
+            other.session = 2;
+            rig.server.get().restart(other);
+            while !rig.app().link.online() {
+                rig.settle();
+            }
+        } else {
+            rig.server.get().open("other.datum");
+            rig.settle();
+            rig.server.get().rebuilt(machine(15));
+            rig.settle();
+            rig.click("Explode");
+        }
+        rig.settle();
+        rig.settle();
+        rig.must_say("Not checked yet.");
+        assert_eq!(aside(&rig.stands()), Some(0.0));
+        rig.found();
+        assert_eq!(aside(&rig.stands()), Some(5.0));
+    }
+}
+
+// Value: protects=a search that nobody needs costs nothing, also while a build is awaited, and none
+// is begun for a build that is about to be replaced, whoever changes the values; yet once it is
+// quiet the order comes, also when the last values fail; fails_when=the page only looks at its own
+// slider, or holds back the word that it needs no answer; why_new=seen in a review;
+// seam=FakeServer; no_claim=what the server does with it (serve/query.rs)
+#[test]
+fn the_order_is_asked_for_when_it_is_quiet_and_taken_back_at_once() {
+    let mut server = FakeServer::with(machine(12));
+    server.params = Some(parameters::params());
+    let mut rig = Rig::new(server);
+    rig.click("Explode");
+    let (first, _) = rig.asked();
+    rig.click("Parameters (1 set)");
+    let finger = Finger::down(&mut rig, 0.3);
+    finger.up(&mut rig, 0.6);
+    assert!(rig.app().params_panel.waiting().is_some());
+    assert!(
+        rig.cancelled().is_empty(),
+        "somebody still looks at that build"
+    );
+    rig.click("Close Explode");
+    assert_eq!(rig.cancelled(), [first]);
+
+    // Somebody else drags a value.
+    let mut rig = Rig::mounted();
+    rig.click("Explode");
+    let settled = "The mounting order follows when the values are settled.";
+    for generation in [13, 14, 15] {
+        tries(&rig, generation);
+        rig.h.step();
+        if generation > 13 {
+            rig.must_say(settled);
+        }
+        tried(&rig, machine(generation));
+        frames(&mut rig, 2);
+        assert_eq!(rig.scene().generation, generation);
+        assert_eq!(questions(&rig), [12]);
+        rig.must_say(settled);
+        assert!(!rig.says("Working out"));
+    }
+    // The last ones fail, so this one stays.
+    tries(&rig, 16);
+    frames(&mut rig, 6);
+    rig.must_say(settled);
+    rig.server.get().failed();
+    frames(&mut rig, 2);
+    assert_eq!(questions(&rig), [12]);
+    frames(&mut rig, 4);
+    assert_eq!(questions(&rig), [12, 15]);
+    rig.must_say("Working out the mounting order…");
+    // The agent shows its source: that build comes to its end, and then it is asked at once.
+    rig.server
+        .get()
+        .status(status(17, states::running(), Some(15)));
+    rig.click("Close Explode");
+    rig.click("Explode");
+    rig.must_say("The mounting order follows when the build is done.");
+    assert_eq!(questions(&rig), [12, 15]);
+    rig.server.get().rebuilt(machine(17));
+    frames(&mut rig, 2);
+    assert_eq!(questions(&rig), [12, 15, 17]);
+}
+
+// Value: protects=nothing new stands where it does not belong while the parts are apart, and nobody
+// is told of parts that are not there; fails_when=a finished part of the running build is drawn in
+// its place in the design between the displaced ones
+#[test]
+fn new_parts_wait_for_the_build_while_the_others_are_apart() {
+    let mut rig = Rig::mounted();
+    let running = |generation| status(generation, states::running(), Some(12));
+    rig.server.get().status(running(13));
+    rig.server.get().early("2101_kopf", &body(1.0));
+    wait(&mut rig);
+    assert_eq!(shown(&rig).len(), 1);
+    rig.must_say("1 new part here");
+    rig.open("Explode");
+    rig.slide(0.5);
+    assert_eq!(shown(&rig).len(), 0);
+    rig.server.get().early("2101_kopf", &body(2.0));
+    wait(&mut rig);
+    assert_eq!(shown(&rig).len(), 0);
+    assert!(!rig.says("new part here"));
 }
 
 /// The machine, and beside it a foot with a pin that does not go in.

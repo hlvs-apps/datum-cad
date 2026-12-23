@@ -279,9 +279,10 @@ minutes for a big assembly and is stopped after six times the `--build-timeout` 
 the option). A client that gives up waiting does not stop it: call `layout` again later. `show` never
 searches, and `explode` does not wait: it starts along the connectors and takes over the proven ways
 when they are known. When there is no order the answer names the stuck parts, and only `explode`
-works. A message from such a view says so: which step and its text, or how far
-exploded and whether the ways are proven. Its positions are those of the assembled design, not
-where the user saw them, while `user_view` draws the parts where the user saw them.
+works; with values the user tries that is said of the model with those, and the source was not
+judged. A message from such a view says so: which step and its text, or how far exploded and whether
+the ways are proven, or still those of an earlier build. Its positions are those of the assembled
+design, not where the user saw them, while `user_view` draws the parts where the user saw them.
 
 Name things by part (`cover`), construction step (`blank`), source line (`plates.datum:16`) or id.
 An id carries its build: `face:7@1` is face 7 of build 1. Ids change with every build and an old
@@ -298,19 +299,58 @@ level with. `user_view` draws the line black with a white rim.
 
 An answer that starts with `STALE` is about older source: a file of the design (an import, a STEP
 file and `datum.toml` count too) is not the one the last build read, also when an older version was
-put back, a `.datum` file was added to a module folder, or the last build failed. A file that was only
+put back, a `.datum` file was added to a module folder, or the last build failed and it is not
+certain that only [values the user tries](#values-the-user-tries) are why. A file that was only
 touched or saved again as it was is no change, nor is a new design with a `fn main` of its own beside a
 design that is one file. Call `show` first if that matters.
 
-`open(design, function)` shows one part function alone and gives the user a panel to try its
-parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for
-`alias::part`, and `<file>.<function>.gen.datum` in a folder of designs with a `fn main` each, where
-another one can have a part of that name); the answer says which file. Take the values over into the
-source. If a second design with such a part came later, the values in `<function>.gen.datum` are not taken
-over, since they may be of either, and the answer says so. An earlier file of that kind gives the panel its values back; those the part has no parameter
-for any more are dropped, and the answer says which. Save never replaces a file that somebody has
-changed by hand, nor the values of another part that is still there, or may be: a design beside the file
-has errors, for example. Other numbers in the file are no such change: the panel takes them over.
+### Values the user tries
+
+The user has a panel with the parameters of the design: those of its contexts (`c.tb`), the
+defaulted parameters of the functions `fn main` emits, and the numbers in those calls. They drag a
+slider or type a number and see the model with it, while they drag if builds are quick. No source
+changes by that, and there is no button for it: you write the values they want to keep. You see:
+
+- **A message with values**, when the user presses "Send to agent". It names for each value the
+  place (`plate.datum:3:21`), the expression there, the old and the new value, and says when a
+  formula stands there: a number in its place follows the other values no more. In the data they
+  are `parameters`. Write them into the source, call `show`, then `reply`.
+- **`TRIED VALUES: build 7 was made with …`** at the start of an answer (`tried` in the data): the
+  build has values the source does not have. The numbers are right for what the user sees, and not
+  for the source. `show`, `lookup`, `measure`, `section`, `render`, `user_view`, and `layout` with
+  `explode` or `step` say it, and a message says it of the builds it is about: what the user
+  selected, and what they looked at when they sent it. "This plate is too thick" may be about a
+  thickness the source does not have. Do not write such values into the source unasked. To see the
+  source alone, ask the user to press "Reset all".
+- **`TRIED VALUES FAIL: build 8 failed with …`** at the start of an answer
+  (`tried_and_failed` in the data): the last good build was made from the source as it is now, and
+  only the values the user tries break it. There is nothing for you to fix. The answer names them,
+  and the build it is about.
+- **`NOT IN THE SOURCE: the user sent you …`** at the start of an answer to `show`
+  (`not_in_the_source` in the data). Values you have got are over with your next `show`: from then
+  on the viewer has the source's. This names those the source does not have. Put them in, or tell
+  the user why not. Values the user has not sent you stay on their screen.
+- **`REJECTED` with `TRIED VALUES` before it**, or `STALE` with them: the source is another one too
+  since the last good build, so it may be that or these values. `datum check` looks at the source
+  alone.
+
+With several calls of a function in `fn main`, a parameter has the number of its call in its name
+(`plate@2.w`), or the name of the `let` it is bound to (`plate@left.w`). A number means another call
+as soon as one is added before it. So when you change those calls and it is not certain that the name
+still means the same one, a value the user holds there is dropped, their page tells them, and
+`NOT IN THE SOURCE` does not mention it. With a `let` for each call that does not happen.
+
+`open(design, function)` shows one part function alone, with a panel for its parameters. The user
+can send you the values there too, or save them. Save writes `<function>.gen.datum` next to the
+design (`alias-part.gen.datum` for `alias::part`, and `<file>.<function>.gen.datum` in a folder of
+designs with a `fn main` each, where another one can have a part of that name); the answer says
+which file. Take the values over into the source. If a second design with such a part came later,
+the values in `<function>.gen.datum` are not taken over, since they may be of either, and the answer
+says so. An earlier file of that kind gives the panel its values back; those the part has no
+parameter for any more are dropped, and the answer says which. Save never replaces a file that
+somebody has changed by hand, nor the values of another part that is still there, or may be: a
+design beside the file has errors, for example. Other numbers in the file are no such change: the
+panel takes them over.
 
 ### How messages reach you
 
@@ -339,6 +379,7 @@ arrive, and from then on every message comes in full by itself.
 | `TIMED OUT` | The build took longer than 300 s. Show one part with `open(design, function)`, or register the server with `--build-timeout 900`. |
 | "the search for the mounting order was stopped" | It may take six times as long as a build, 1800 s without the option: a larger `--build-timeout`. `layout(explode = …)` works without it. |
 | The user wrote, the agent got nothing | The page says "Agent is not listening": the message waits, tell the agent to call `inbox`. `claude mcp list` must say `Connected`. For push, the session must have been started with the flag above. |
+| "The server sent something this page could not read" | The page has asked for it once more already, in vain. The next build brings what is missing. If the note comes again, the log says what was wrong. |
 | "This page is out of date" | The page is from another version of datum than the server. Reload it. |
 | "Connection lost", "datum does not answer" | The agent's session has ended and the server with it. `open` in a new session gives a new link. |
 | "cannot listen on …" | Another viewer has that `--bind` port. Take another one, or leave `--bind` out: it then takes a free port. |
@@ -372,7 +413,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
   src/
     token.rs lexer.rs        logos lexer → tokens (+ every `//` comment, recorded)
     doc.rs                   `///` doc comments attached to fn parameters / struct fields / contexts: a parameter's DESCRIPTION (E0960)
-    ast.rs parser.rs         chumsky parser → AST
+    ast.rs parser.rs         chumsky parser → AST (ast/walk.rs: every expression below a node)
     units.rs types.rs        dimensions (f64 + exponent-vector Dimension, unit suffixes) and the type lattice
     typeck.rs                dimensioned type checker
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
@@ -385,10 +426,11 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     part_list.rs             the part list of the exploded sheet: what every body of one assembly is called and which are the same thing, by the names and rules of the bill of materials and the print plan
     context.rs               module `context` parameters: lowered to leading fn parameters + passing at calls (E0122–E0128, N0002)
     text/                    the letters of a `text_profile` as exact areas (outline.rs: loops of lines, arcs and Bézier curves, their box and area; union.rs: areas that overlap become one outline, in the plane and exact; lettering.rs: the technical lettering, a table of centre lines per character, its spacing and widest strokes, golden outlines in lettering/snapshots/; stroke.rs: the outline of a round pen along lines and arcs; solid.rs: `extrude`, one group of separate solids, each shape built once; kernel tests datum-occt/tests/text.rs)
+    tune.rs                  the numbers of a whole design that can be tried out without a file: which expression sets each (`discover`), other values in the loaded program (`apply`), what every formula comes to (`resolve`)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
-    geom/display.rs          what a backend gives the viewer: DisplayMesh (triangles by face, exact face / edge facts), closest points, single exact points, pictures by colour (GeometryBackend::display_mesh, closest_points, point_on, render_ids, …)
+    geom/display.rs          what a backend gives the viewer: PlacedMesh (a body's DisplayMesh — triangles by face, exact face / edge facts — in its own frame with a key, and where it stands), closest points, single exact points, pictures by colour (GeometryBackend::display_meshes, closest_points, point_on, render_ids, …)
     geom/origin.rs           face origins: which construction node made each face of a lowered shape (GeometryBackend::face_history per kernel operation → OriginTable, relative, kept with memo slots / cache entries / worker bundles → face_origins)
     geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
@@ -450,7 +492,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     span.rs lib.rs           source spans + crate root
   tests/integration.rs       end-to-end integration tests
   tests/build_chain.rs       the calls and loop passes of `Design::build_chain`
-crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/calibrate.rs: `datum calibrate coupon` / `record`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/display/: the viewer's display build, exact queries and pictures (hidden `__display-*` children, `protocol.rs`), mounting.rs: how the scene's assemblies are mounted, searched by a child of its own that compiles the same source again, `datum lookup`, `draw --color-by`, sheet.rs: `draw --exploded` (sheet/paper.rs: scale, part list and sheet size, sheet/balloons.rs: where the balloons go, sheet/sight.rs: how far apart the parts are drawn); src/display/ways.rs: which way every body comes off, read off the connectors without the kernel (`Scene::assemblies`), and the scene node of everything a deliverable has (`Placed`); src/display/user_view.rs + raster.rs: the pictures of what the user saw at a click, drawn from the scene's own triangles without the kernel, with same.rs to find a step or face of one build in another (display/tests.rs holds them against the viewer's own picking, compiled in from datum-view); src/serve/: the viewer's server: one session per design (builds in a child process, the last good scene, the files of older builds that a message without an answer or an open tab refers to, the message queue, the parameter panel), the page and its WebSocket, numbers.rs: the check of every number in a message from a page; src/mcp/: `datum mcp`, the agent's tools on that session and the push of messages; src/configure.rs + src/serve/host.rs: `datum configure`; build_viewer.rs + src/web_assets.rs: the viewer compiled to wasm by the build script and embedded; src/plan_view.rs: the plans of `datum configure --render`, the tunable arguments on them as dimensions; src/mounting_pose.rs: the insertion order of every emitted deliverable, searched once per run and settled on its mounting pose; src/part_export.rs: `datum export -o` (the per-part files, staged and committed at once); src/threemf.rs: its 3MF print file per deliverable (welded print meshes, copies as build items, a deterministic ZIP); src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`, as many lanes as the memory holds, `DATUM_ASSEMBLY_LANES`; src/verdict_cache.rs: the verdict cache of the assembly checks, their printed reports replayed on an unchanged design (`DATUM_GATE_CACHE`); src/sources.rs: what a build was made from, every input that can change a shape or a verdict in one table (files, printer calibration, program, switches), for the viewer's "changed since", the mounting search and the cache keys; src/memory.rs: the available memory (`MemAvailable`, cgroup limits) that bounds the lanes and the concurrent spring roots)
+crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; src/calibrate.rs: `datum calibrate coupon` / `record`; src/simulate.rs: `datum simulate`; src/motion.rs: `--motion`; src/inspect.rs: `datum inspect`; src/display/: the viewer's display build, exact queries and pictures (hidden `__display-*` children, `protocol.rs`), mounting.rs: how the scene's assemblies are mounted, searched by a child of its own that compiles the same source again, `datum lookup`, `draw --color-by`, sheet.rs: `draw --exploded` (sheet/paper.rs: scale, part list and sheet size, sheet/balloons.rs: where the balloons go, sheet/sight.rs: how far apart the parts are drawn); src/display/ways.rs: which way every body comes off, read off the connectors without the kernel (`Scene::assemblies`), and the scene node of everything a deliverable has (`Placed`); src/display/user_view.rs + raster.rs: the pictures of what the user saw at a click, drawn from the scene's own triangles without the kernel, with same.rs to find a step or face of one build in another (display/tests.rs holds them against the viewer's own picking, compiled in from datum-view); src/serve/: the viewer's server: one session per design (builds in a child process, the last good scene, the files of older builds that a message without an answer or an open tab refers to, the message queue, panel.rs: the numbers of the design (`datum_core::tune`) or of one part function, and the values the user tries), the page and its WebSocket, numbers.rs: the check of every number in a message from a page; src/mcp/: `datum mcp`, the agent's tools on that session and the push of messages; src/configure.rs + src/serve/host.rs: `datum configure`; build_viewer.rs + src/web_assets.rs: the viewer compiled to wasm by the build script and embedded; src/plan_view.rs: the plans of `datum configure --render`, the tunable arguments on them as dimensions; src/mounting_pose.rs: the insertion order of every emitted deliverable, searched once per run and settled on its mounting pose; src/part_export.rs: `datum export -o` (the per-part files, staged and committed at once); src/threemf.rs: its 3MF print file per deliverable (welded print meshes, copies as build items, a deterministic ZIP); src/param_export.rs: `datum export --target fusion`; src/fusion_push.rs: `datum fusion-push`; src/fusion_sync.rs: its update plan for an existing folder and the `--tree` moves; src/spring_report.rs: the spring proofs' report and write verdict per emitted root; src/phases.rs: `datum assembly`'s independent checks side by side, `DATUM_CONCURRENT_PHASES`, as many lanes as the memory holds, `DATUM_ASSEMBLY_LANES`; src/verdict_cache.rs: the verdict cache of the assembly checks, their printed reports replayed on an unchanged design (`DATUM_GATE_CACHE`); src/sources.rs: what a build was made from, every input that can change a shape or a verdict in one table (files, printer calibration, program, switches), for the viewer's "changed since", the mounting search and the cache keys; src/memory.rs: the available memory (`MemAvailable`, cgroup limits) that bounds the lanes and the concurrent spring roots)
   tests/cli_build.rs         CLI pipeline tests
   tests/cli_iso_threads.rs   the thread geometry of STEP / Fusion files (ISO by default, `--printed-threads`)
   tests/cli_display.rs       the viewer's builds, exact queries and pictures against the real kernel
@@ -472,7 +514,8 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
-  src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_mesh.cpp `display_mesh` (triangles by face ordinal + exact face / edge facts, meshed on a private copy so an export's bytes never change), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
+  src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_faces.cpp the display meshes (the edges of a body discretised together, then triangles and exact facts face by face, on a private copy so an export's bytes never change), viewer_mesh.cpp `tessellate` (the pictures' meshes), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
+  src/display_meshes.rs      GeometryBackend::display_meshes: a body meshed in its own frame (the shape before the assembly placed it) and kept in the geometry cache with its faces; a changed body meshes only the faces it does not find in the bodies kept before, bit for bit the mesh made from nothing
   src/measure.cpp            every volume and area, with the centre of mass and the inertia: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), centroid(), survey(), common_volume(), the areas of FEM regions and spring bearings, and the check of every boolean read it (only the sort key of `import_assembly`'s members is still OCCT's fixed rule: other last digits would renumber them)
   src/overlap.cpp            what two shapes share, measured on their triangles and with its error, without a boolean: what the kernel's answer is held against where a volume, mass or weight counts what solids share once (volume_overlaps()), and the answer itself for two large meshes without a curved face
   src/rays.cpp               where rays cross a shape (`ray_hits`): plane, cylinder, cone, sphere and torus faces by OCCT's closed forms, every other face by a complete search on its polynomial spans (halved until a piece is clear of the ray or provably crossed once), so no opening is too narrow for it; a ray along a face or through the unclosed tip of one is moved a few 1e-6 mm aside, one that still cannot be told is an error. `classify_points` checks OCCT's classifier with these rays in a solid with such a face
@@ -801,35 +844,44 @@ change reads them back instead of building them (the yoke of `hardware/hochhaus-
 computes a CONTENT DIGEST of every cacheable shape (`memo::content_digests`: the memo's pure
 kinds without its closed-subtree rule, plus `fuse` / `union` in a design without connectors,
 assemblies, joints, rides or FEM cases whose members no obligation measures —
-`geom::cacheable_compound`), asks the cache BEFORE building one (a hit skips the subtree) and
+`geom::cacheable_compound`; plus imports and what is built on or measures one, keyed by the
+imported file's content, below), asks the cache BEFORE building one (a hit skips the subtree) and
 stores every shape that took ≥ 40 ms, with the origins of its faces in front of it
 (`geom::origin::OriginTable`: which construction node made each face, for the viewer's picks;
 every build records them, and a table that does not fit its shape is dropped, never the shape).
 `DATUM_GEOM_CACHE` is the directory (`off` / empty
 disables it; default `$XDG_CACHE_HOME/datum/geom` or `~/.cache/datum/geom`; entries live in its own subdirectory `<dir>/datum-geom-cache-v1/`, nothing else there is read or deleted), capped at
-`DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted). It also holds small
+`DATUM_GEOM_CACHE_MAX_MB` MiB (default 1024, least recently used evicted; counted at a process's first store and after every 64th of the cap). It also holds small
 AUXILIARY records about shapes, not counted in its statistics, each kind under its own key
 domain (`GeomCache::load_aux` / `store_aux` / `store_aux_many`): the collision meshings'
 measured refusals (`shared_meshes`, above) and the collision phase's EXACT PAIRS
 (`OcctBackend::exact_pairs_on`: the separation / common volume of two placed shapes, keyed by
 both shapes' exact bytes with their locations, the operand order, whether the separation was
 asked and `eps`; only pairs whose shapes carry no mesh, share no TShape and read back exactly,
-only successful measurements; `datum-occt/tests/separation_local.rs`) — the results are the same
-either way. Trust model: the
+only successful measurements; `datum-occt/tests/separation_local.rs`) — and the viewer's DISPLAY
+MESHES (`src/display_meshes.rs`: a body's triangles and exact facts by its shape's bytes and the
+deflection, the boxes of a turned body's faces, and an index of which body has which face;
+`datum-occt/tests/viewer.rs`). The results are the same either way. Trust model: the
 entry name hashes the digest with a build-time SHA-256 of `datum-core/src` + `datum-occt/src`
 (`geom_cache::geom_source_hash()`; a `datum-core` edit never recompiles the C++ shim), the OpenCascade and the datum version; an entry carries its
 length and SHA-256 (a damaged or foreign file is a miss); the booleans never modify their
 operands (`SetNonDestructive`). Entries are EXACT: the shim writes the binary BRep plus the
 exact location transforms, analytic frames and pcurve end points the BRep reader would
-re-derive (`brep_bytes`), and stores a shape only when its bytes read back to a shape that
-writes the same bytes — so outputs are byte-identical hit or miss
+re-derive (`exact_brep_write`), and a shape is served only when it writes the bytes again that it
+was read from: the first reader of an entry checks that and marks the file (`ShapeEntry`), since
+most of what a changed value builds is never read — so outputs are byte-identical hit or miss
 (`datum-occt/tests/build_ways.rs` compares off / cold / warm on every example).
 
-A named product imported from a self-contained STEP can also use this cache. On each
-lookup datum reads the file again and keys the product by its name and the file bytes.
-OCCT transfers that same snapshot on a miss. STEP files with external references use
-the path reader on every build. The snapshot optimization currently covers files up to
-64 MiB. A miss transfers the file ONCE for every product the design imports from it
+Imports (`crates/datum-core/src/geom/asset.rs`): the digest of an `import_geometry` /
+`import_assembly` holds the SHA-256 of the file's bytes, its format and the `#product`, never
+the path, so an edited file is a miss and the same file elsewhere a hit. A lowering with the
+cache on reads every imported file once, before it walks the design (kept per process by the
+file's stamp), and opens no STEP reader for a part that is read back. An import returns the hash
+of the bytes it built from; when the file was replaced after the digests were made, nothing
+built on it is stored (`Lowerer::note_import`). A shape that carries triangles (a tessellated
+STEP) is not stored either. The backend stores a named product itself, under the digest its
+import has, and only from a self-contained STEP of up to 64 MiB: a STEP with external
+references is read by path on every build, and nothing built on it is kept. A miss transfers the file ONCE for every product the design imports from it
 (`GeometryBackend::import_step_product_among`): the other products are kept as their own
 imports would read them, one transfer at a time per process, so a check lane or a lowering
 worker that misses the same product reads it back instead of transferring the file again.
@@ -858,7 +910,15 @@ Kernel booleans: `fuse(a, b, c, …)` is ONE n-ary General Fuse (`GeometryBacken
 not a fold of binary fuses — folding re-intersected the growing body (every thread flank of
 every earlier operand) against each later one. The faces and the volume of every result are
 compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.cpp`), none is
-re-done. The volumes are integrated from knot to knot (`src/measure.cpp`): OCCT's fixed-order rule was
+re-done. The booleans a part is BUILT with (`GeometryBackend::construct`) only bound the volumes
+(`volume_from`: the shares of the single faces, those of a face taken over from an operand reused)
+and measure them where the bounds do not settle the check; `volume` measures when it is asked and
+returns the full integral, bit for bit (`datum-occt/tests/volume_bounds.rs`). They also skip what
+the kernel does in vain or whose answer the volumes give (`src/boolean.cpp`, `SolidBoolean`): the
+point classifier that tells the outside of a solid from a hole (it meshes every curved face first)
+and the tolerance pass over faces no tool came near. The result is the kernel's own byte for byte
+(`datum-occt/tests/solid_boolean.rs`); where a volume does not settle it, the kernel decides. The volumes are
+integrated from knot to knot (`src/measure.cpp`): OCCT's fixed-order rule was
 up to 300 mm³ off on a banked rail, against the 1e-6 of the operands the check allows. They are
 those of a CLOSED surface: faces meet only to within their edges' tolerances, and the flux through the
 faces alone changed by twice that bound when a part beside a curved rail moved. A

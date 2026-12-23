@@ -64,6 +64,9 @@ args of `gear_chain`: Ok(
                 declared_at: Some(
                     1456..1478,
                 ),
+                set_at: Some(
+                    1473..1478,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -80,6 +83,9 @@ args of `gear_chain`: Ok(
                 group: None,
                 declared_at: Some(
                     1480..1497,
+                ),
+                set_at: Some(
+                    1492..1497,
                 ),
             },
         ],

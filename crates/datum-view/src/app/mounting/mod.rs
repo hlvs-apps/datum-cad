@@ -16,8 +16,8 @@ mod player;
 mod search;
 
 use datum_view_proto::{
-    pose_at, ApartSpec, ApartWhy, Arrangement, Camera, CameraSpec, Explode, Explosion, Layout,
-    Mounting, Scene, Units,
+    pose_at, ApartSpec, ApartWhy, Arrangement, BuildState, Camera, CameraSpec, Explode, Explosion,
+    Layout, Mounting, Scene, Standing, Trigger, Units,
 };
 use egui::{Key, Ui};
 
@@ -33,12 +33,26 @@ const GLIDE: f64 = 0.6;
 /// back after minutes goes on where it was.
 const FRAME: f64 = 0.25;
 
+/// A build with values that somebody tries, on this page or on another one, is mostly on the way to
+/// the next. After so many seconds it is not.
+const STANDS: f64 = 1.0;
+
 /// The cards about how the parts stand. One at a time, and none while something is measured or
 /// cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Explode,
     Mounting,
+}
+
+/// What the question for the mounting order waits for. The search takes longer than a build, so it is
+/// not for one that is about to be replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waits {
+    Connection,
+    Build,
+    /// Somebody is trying values.
+    Values,
 }
 
 /// Something the user asked for.
@@ -89,6 +103,8 @@ pub struct Stage {
     roomy: bool,
     /// Where the camera was before it made room for them, as long as the user has not moved it.
     camera: Option<Camera>,
+    /// Values were tried since then, and the model may be larger now.
+    pub tuned: bool,
     /// egui's time in the last frame, and for how much later the next one was ordered.
     time: f64,
     ordered: f64,
@@ -186,11 +202,11 @@ impl Stage {
         }
     }
 
-    /// Another build is here, whose nodes have other numbers. Whether a mounting was being shown,
-    /// which is over with that.
-    pub fn rebuilt(&mut self, scene: &Scene) -> bool {
+    /// Another build is here, whose nodes have other numbers; `before` it was this one, if both are
+    /// of one design. Whether a mounting was being shown, which is over with that.
+    pub fn rebuilt(&mut self, before: Option<&Scene>, scene: &Scene) -> bool {
         let shown = self.player.begun();
-        self.search.renew();
+        self.search.renew(before, scene);
         self.explosion = None;
         self.player = Player::default();
         self.roomy = false;
@@ -210,7 +226,7 @@ impl Stage {
 
     /// Another design comes, which may have neither this assembly nor groups.
     pub fn forget(&mut self) {
-        self.search.renew();
+        self.search.forget();
         self.assembly = 0;
         self.explode = Explode::default();
     }
@@ -257,7 +273,12 @@ impl Stage {
     fn explosion(&mut self, scene: &Scene, shown: &[bool]) -> &Explosion {
         self.explosion.get_or_insert_with(|| {
             let shown = |n: u32| shown.get(n as usize) == Some(&true);
-            Explosion::new(scene, self.search.known(), self.explode.by, 1.0, &shown)
+            let ways = self.search.ways();
+            let mut all = Explosion::new(scene, ways, self.explode.by, 1.0, &shown);
+            if self.search.is_earlier() {
+                all.standing = Standing::Earlier;
+            }
+            all
         })
     }
 
@@ -382,6 +403,7 @@ impl ViewerApp {
         if !self.view.shows_clear(&self.look) {
             if self.stage.camera.is_none() {
                 self.stage.camera = self.view.heads_for();
+                self.stage.tuned = false;
             }
             self.view.fit(&[], &self.look);
         }
@@ -436,8 +458,9 @@ impl ViewerApp {
         }
         // As it is with the room that was made for the other card, which goes with that one.
         self.before_they_go();
-        if let Some(camera) = self.stage.camera {
-            self.view.set_camera(camera);
+        if self.stage.camera.is_some() {
+            self.camera_back();
+            self.stage.camera = self.view.heads_for();
         }
         self.measure.leave();
         self.section.close();
@@ -462,8 +485,21 @@ impl ViewerApp {
         stage.whole = None;
         stage.explosion = None;
         stage.send();
-        if let Some(camera) = stage.camera.take() {
-            self.view.set_camera(camera);
+        self.camera_back();
+    }
+
+    /// The camera goes back to where it was before it made room for the parts. What has outgrown
+    /// that since is fitted, as it is without a card.
+    fn camera_back(&mut self) {
+        let Some(camera) = self.stage.camera.take() else {
+            return;
+        };
+        self.view.set_camera(camera);
+        if std::mem::take(&mut self.stage.tuned) {
+            self.outgrown = true;
+            self.view.set_arrangement(&Arrangement::default());
+            self.fit_outgrown();
+            self.view.set_arrangement(&self.stage.now);
         }
     }
 
@@ -539,17 +575,52 @@ impl ViewerApp {
         self.stage.show_wanted(scene);
     }
 
-    /// Ask for the mounting order as long as one of the cards needs it, and take it back when none
-    /// does.
-    pub(super) fn ask_for_the_order(&mut self) {
+    /// What the question for the mounting order waits for, if anything.
+    pub(super) fn order_waits(&self) -> Option<Waits> {
+        let build = self.build.as_ref()?;
+        let held = self.params_panel.dragging() || self.params_panel.waiting().is_some();
+        match build.state {
+            _ if !self.link.online() => Some(Waits::Connection),
+            BuildState::Running {
+                trigger: Trigger::Params,
+            } => Some(Waits::Values),
+            BuildState::Running { .. } => Some(Waits::Build),
+            _ if self.outlived => Some(Waits::Build),
+            _ if held || self.stands_in() > 0.0 => Some(Waits::Values),
+            _ => None,
+        }
+    }
+
+    /// In how many seconds the build with the values that are tried has stood long enough.
+    fn stands_in(&self) -> f64 {
+        let tried = self.build.as_ref().is_some_and(|b| !b.tried.is_empty());
+        match tried || self.tuned {
+            true => self.still_since + STANDS - self.now,
+            false => 0.0,
+        }
+    }
+
+    /// Ask for the mounting order as long as one of the cards needs it, and take it back at once
+    /// when none does.
+    pub(super) fn ask_for_the_order(&mut self, ctx: &egui::Context) {
         if !self.link.online() || self.outlived {
             return;
         }
         let build = self.scene.as_ref().filter(|_| self.stage.tool.is_some());
         let build = build.map(|s| s.generation);
+        let waits = self.order_waits();
+        let left = self.stands_in();
+        if build.is_some() && waits == Some(Waits::Values) && left > 0.0 {
+            ctx.request_repaint_after_secs(left as f32);
+        }
         let number = || self.measure.next_request();
-        for msg in self.stage.search.say(build, self.now, number) {
-            self.link.send(&msg);
+        let said = (self.stage.search).say(build, waits.is_none(), self.now, number);
+        for msg in &said {
+            self.link.send(msg);
+        }
+        if !said.is_empty() {
+            // The card says since when it is asked.
+            ctx.request_repaint();
         }
     }
 }

@@ -26,8 +26,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use datum_view_proto::{
-    encode_scene, AgentLink, BuildState, ClientMsg, MessageRecord, MessageState, PickContext,
-    Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,
+    encode_scene, AgentLink, Arrived, Assembler, BuildState, BuildStatus, ClientMsg, MessageRecord,
+    MessageState, PickContext, Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,
 };
 use datum_view_proto::{
     MeasureContext, MeasureKind, MeasuredEnd, Measurement, PickScope, PickedNode, SnapKind,
@@ -300,21 +300,28 @@ fn text(result: &CallToolResult) -> String {
 // The user's side
 // ---------------------------------------------------------------------------
 
-struct Tab(
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-);
+struct Tab {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    scenes: Assembler,
+}
 
 impl Tab {
     async fn connect(url: &str) -> Self {
         let url = format!("{}ws", url.replace("http://", "ws://"));
-        // A scene is one frame, however big.
+        // A body is one frame, however big.
         let config = WebSocketConfig::default()
             .max_frame_size(None)
             .max_message_size(None);
         let connect = tokio_tungstenite::connect_async_with_config(url, Some(config), false);
-        let mut tab = Tab(soon(connect).await.unwrap().0);
+        let mut tab = Tab {
+            socket: soon(connect).await.unwrap().0,
+            scenes: Assembler::default(),
+        };
         tab.say(&ClientMsg::Hello {
             proto: PROTO_VERSION,
+            holds: vec![],
         })
         .await;
         tab
@@ -322,7 +329,7 @@ impl Tab {
 
     async fn say(&mut self, msg: &ClientMsg) {
         let text = serde_json::to_string(msg).unwrap();
-        soon(self.0.send(Message::text(text))).await.unwrap();
+        soon(self.socket.send(Message::text(text))).await.unwrap();
     }
 
     async fn send(&mut self, client_id: &str, text: &str, picks: Vec<PickContext>) {
@@ -345,15 +352,83 @@ impl Tab {
             text: text.into(),
             picks,
             measurements: vec![],
+            parameters: vec![],
             view,
         }))
         .await;
     }
 
+    /// The user tries these values and lets go; the build that has them.
+    async fn tries(&mut self, pins: &[(&str, &str)]) -> BuildStatus {
+        let pins: std::collections::BTreeMap<_, _> = (pins.iter())
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        let count = pins.len();
+        self.say(&ClientMsg::SetParams {
+            pins,
+            live: false,
+            edited: None,
+        })
+        .await;
+        self.until(|m| match m {
+            ServerMsg::Build(b)
+                if !matches!(b.state, BuildState::Running { .. }) && b.tried.len() == count =>
+            {
+                Some(b)
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    /// As [`Self::tries`], and they do not build.
+    async fn tries_in_vain(&mut self, name: &str, value: &str) {
+        self.say(&ClientMsg::SetParams {
+            pins: [(name.to_string(), value.to_string())].into(),
+            live: false,
+            edited: None,
+        })
+        .await;
+        let rejected = |b: &BuildStatus| matches!(b.state, BuildState::Rejected { .. });
+        self.until(|m| match m {
+            ServerMsg::Build(b) => rejected(&b).then_some(()),
+            _ => None,
+        })
+        .await;
+    }
+
+    /// "Send to agent": what the panel holds, as the page puts it together from its rows.
+    async fn asks_for_what_it_tries(&mut self, client_id: &str, status: &BuildStatus) {
+        self.say(&ClientMsg::Send(ViewerMessage {
+            client_id: client_id.into(),
+            text: String::new(),
+            picks: vec![],
+            measurements: vec![],
+            parameters: status.tried.clone(),
+            view: ViewState {
+                generation: status.generation,
+                ..ViewState::default()
+            },
+        }))
+        .await;
+    }
+
+    /// The next frame: a message, or a scene that is complete with it.
+    async fn next(&mut self) -> Result<ServerMsg, Option<Arc<Scene>>> {
+        match soon(self.socket.next()).await.unwrap().unwrap() {
+            Message::Text(text) => Ok(serde_json::from_str(&text).unwrap()),
+            Message::Binary(bytes) => Err(match self.scenes.take(bytes.to_vec()).unwrap() {
+                Some(Arrived::Scene(scene)) => Some(scene),
+                _ => None,
+            }),
+            _ => Err(None),
+        }
+    }
+
     async fn scene(&mut self) -> Scene {
         loop {
-            if let Message::Binary(bytes) = soon(self.0.next()).await.unwrap().unwrap() {
-                return datum_view_proto::decode_scene(&bytes).unwrap();
+            if let Err(Some(scene)) = self.next().await {
+                return (*scene).clone();
             }
         }
     }
@@ -361,8 +436,8 @@ impl Tab {
     /// Skip to the first message `wanted` takes.
     async fn until<T>(&mut self, mut wanted: impl FnMut(ServerMsg) -> Option<T>) -> T {
         loop {
-            if let Message::Text(text) = soon(self.0.next()).await.unwrap().unwrap() {
-                if let Some(found) = wanted(serde_json::from_str(&text).unwrap()) {
+            if let Ok(msg) = self.next().await {
+                if let Some(found) = wanted(msg) {
                     return found;
                 }
             }
@@ -790,7 +865,12 @@ async fn a_saved_wrapper_does_not_lock_the_part_function() {
     let (_, data) = agent.ok("open", open.clone()).await;
     let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
     let pins = [("w".to_string(), "30mm".to_string())].into();
-    tab.say(&ClientMsg::SetParams { pins }).await;
+    tab.say(&ClientMsg::SetParams {
+        pins,
+        live: false,
+        edited: None,
+    })
+    .await;
     tab.built(2).await;
     tab.say(&ClientMsg::SaveParams).await;
     let saved = |m| match m {
@@ -839,6 +919,193 @@ async fn a_saved_wrapper_does_not_lock_the_part_function() {
     agent.close().await;
 }
 
+/// A design with a context, a number in a call and a formula.
+const MACHINE: &str = "\
+struct Cfg { wall: Length }
+context c: Cfg = cfg();
+fn cfg(tb: Length = 3mm) -> Cfg { return Cfg { wall: tb }; }
+fn main() { process fdm; emit plate(30mm); }
+fn plate(w: Length = 20mm, h: Length = w / 2) -> Solid {
+    return bore_hole(cylinder(w, h + c.wall, datum_z()), 5mm, datum_z());
+}
+";
+
+// Value: protects=the agent learns from every answer that the numbers are of tried values and
+// which, gets the values it is to write with place, old and new value and the formula they replace,
+// and hears at its next `show` which of them the source still lacks; fails_when=an answer about
+// tried geometry looks like one about the source, or a value asked for is forgotten silently;
+// why_new=whole designs had no parameters; seam=fake child, real server and reading of the source;
+// no_claim=lookup, section, render and user_view (the real kernel test below)
+#[tokio::test(flavor = "multi_thread")]
+async fn values_the_user_tries_reach_the_agent_and_never_pass_for_the_source() {
+    let agent = Agent::new().await;
+    agent.put("query.sh", "answer");
+    agent.put("plate.datum", MACHINE);
+    let (said, data) = agent.ok("open", json!({"design": agent.design()})).await;
+    assert!(said.starts_with("OK: build 1"), "{said}");
+    assert!(said.contains("other values for 3 parameters"), "{said}");
+    assert_eq!(
+        (&data["parameters"], &data["tried"]),
+        (&json!(3), &json!([]))
+    );
+    let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+    let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
+    assert!(
+        !said.contains("TRIED") && data["tried"] == json!([]),
+        "{said}"
+    );
+
+    let status = tab.tries(&[("c.tb", "4mm"), ("plate.h", "9mm")]).await;
+    let first = "TRIED VALUES: build 2 was made with values the user is trying in the parameter \
+                 panel, not with the source's: ";
+    let named = [
+        "c.tb = 4mm (3mm in the source, plate.datum:3)",
+        "plate.h = 9mm (15mm in the source, from the formula `w / 2`, plate.datum:5)",
+    ];
+    let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
+    let line = said.lines().next().unwrap();
+    assert!(line.starts_with(first), "{said}");
+    assert!(named.iter().all(|n| line.contains(n)), "{said}");
+    let of = |name: &str| {
+        let all = data["tried"].as_array().unwrap();
+        all.iter().find(|v| v["name"] == name).unwrap().clone()
+    };
+    assert_eq!(
+        (&of("c.tb")["from"], &of("c.tb")["to"]),
+        (&json!("3mm"), &json!("4mm"))
+    );
+    assert_eq!(of("c.tb")["source"]["line"], 3);
+    assert_eq!(of("plate.h")["replaces_formula"], "w / 2");
+    // The agent edits something and shows it while the user is trying: both are said.
+    agent.put(
+        "plate.datum",
+        MACHINE.replace("5mm, datum_z", "6mm, datum_z"),
+    );
+    let (said, _) = agent.ok("measure", json!({"a": "plate"})).await;
+    let mut lines = said.lines();
+    assert!(lines.next().unwrap().starts_with("STALE"), "{said}");
+    assert!(lines.next().unwrap().starts_with(first), "{said}");
+    let (said, data) = agent.ok("show", json!({})).await;
+    assert!(said.starts_with("TRIED VALUES: build 3"), "{said}");
+    assert!(said.contains("\nOK: build 3"), "{said}");
+    assert_eq!(data["tried"].as_array().unwrap().len(), 2);
+
+    // "Send to agent".
+    tab.asks_for_what_it_tries("a", &status).await;
+    let (said, data) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    for needed in [
+        "They tried these values in the parameter panel and want them in the source:",
+        "1. plate.h: 9mm instead of 15mm\n     set at plate.datum:5:40  `w / 2`\n     that is a formula",
+        "2. c.tb: 4mm instead of 3mm\n     set at plate.datum:3:21  `3mm`",
+        "The lines are those of build 2.",
+        "reply(message_id = 1",
+    ] {
+        assert!(said.contains(needed), "`{needed}` is missing in:\n{said}");
+    }
+    assert!(!said.contains("Nothing is selected"), "{said}");
+    let values = data["messages"][0]["parameters"].as_array().unwrap();
+    assert_eq!(values.len(), 2);
+
+    // It writes one of the two.
+    agent.put("plate.datum", MACHINE.replace("= 3mm", "= 4mm"));
+    let (said, data) = agent.ok("show", json!({})).await;
+    let missing = "NOT IN THE SOURCE: the user sent you plate.h = 9mm (the source has 15mm, \
+                   plate.datum:5).";
+    assert!(said.starts_with(missing), "{said}");
+    assert!(
+        said.contains("\nOK: build 4") && !said.contains("TRIED"),
+        "{said}"
+    );
+    assert_eq!(data["not_in_the_source"][0]["wanted"], "9mm");
+    assert_eq!(data["tried"], json!([]));
+    let (said, _) = agent.ok("show", json!({})).await;
+    assert!(said.starts_with("OK: build 5"), "said once: {said}");
+
+    // With values that fail it is not the source that is to blame.
+    tab.tries(&[("c.tb", "9mm")]).await;
+    agent.build("echo '[]' > \"$out/diagnostics.json\"; exit 1");
+    let said = agent.refused("show", json!({})).await;
+    assert!(
+        said.starts_with("TRIED VALUES: build 7") && said.contains("REJECTED"),
+        "{said}"
+    );
+    assert!(
+        said.contains("may be these values that fail and not your source"),
+        "{said}"
+    );
+    agent.close().await;
+}
+
+/// The same as a channel event.
+#[tokio::test(flavor = "multi_thread")]
+async fn values_are_pushed_with_their_places() {
+    let mut agent = Agent::with(true, true).await;
+    agent.put("plate.datum", MACHINE);
+    let (mut tab, _) = agent.open().await;
+    let status = tab.tries(&[("c.tb", "4mm")]).await;
+    tab.asks_for_what_it_tries("a", &status).await;
+    let event = agent.event().await;
+    let said = event["content"].as_str().unwrap();
+    assert!(said.contains("c.tb: 4mm instead of 3mm"), "{said}");
+    assert!(said.contains("set at plate.datum:3:21  `3mm`"), "{said}");
+    // A click on what was built with them says so too.
+    tab.send("b", "is this too thin?", vec![pick(2)]).await;
+    let event = agent.event().await;
+    let said = event["content"].as_str().unwrap();
+    assert!(
+        said.contains("\nTRIED VALUES: build 2 was made with"),
+        "{said}"
+    );
+    // And so do words alone: they are about what the user looks at.
+    let view = ViewState {
+        generation: 2,
+        ..ViewState::default()
+    };
+    tab.send_from("c", "is this too thin?", vec![], view).await;
+    let event = agent.event().await;
+    let said = event["content"].as_str().unwrap();
+    assert!(
+        said.contains("\nTRIED VALUES: build 2 was made with"),
+        "{said}"
+    );
+    agent.close().await;
+}
+
+// Value: protects=the agent from writing "2 mm thinner" for a thickness the source never had: a
+// message says so of the build the user looked at, with a selection in another one too, and however
+// many builds come before it is read; fails_when=only what is selected is looked at, or the values
+// of that build are forgotten with its files; why_new=seen in a review; seam=fake child, real
+// server; no_claim=user_view
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_says_which_tried_values_the_user_looked_at() {
+    let agent = Agent::new().await;
+    agent.put("plate.datum", MACHINE);
+    let (mut tab, _) = agent.open().await;
+    tab.tries(&[("c.tb", "5mm")]).await;
+    let view = || ViewState {
+        generation: 2,
+        ..ViewState::default()
+    };
+    tab.send_from("a", "too thick", vec![], view()).await;
+    tab.send_from("b", "as this was", vec![pick(1)], view())
+        .await;
+    tab.message(MessageState::Queued).await;
+    tab.say(&ClientMsg::ResetParams).await;
+    tab.built(3).await;
+    for _ in 0..2 {
+        agent.ok("show", json!({})).await;
+    }
+    let (said, data) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    let line = "TRIED VALUES: build 2 was made with values the user is trying in the parameter \
+                panel, not with the source's: c.tb = 5mm (3mm in the source, plate.datum:3).";
+    assert_eq!(said.matches(line).count(), 2, "{said}");
+    for message in data["messages"].as_array().unwrap() {
+        assert_eq!(message["tried"][0]["build"], 2, "{message}");
+        assert_eq!(message["tried"][0]["values"][0]["to"], "5mm");
+    }
+    agent.close().await;
+}
+
 /// A folder of designs that have nothing to do with each other: a part of the same name in two of
 /// them is two parts, each with a file of its own.
 #[tokio::test(flavor = "multi_thread")]
@@ -854,7 +1121,12 @@ async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
         let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
         if let Some(w) = w {
             let pins = [("w".to_string(), w.to_string())].into();
-            tab.say(&ClientMsg::SetParams { pins }).await;
+            tab.say(&ClientMsg::SetParams {
+                pins,
+                live: false,
+                edited: None,
+            })
+            .await;
         }
         tab.say(&ClientMsg::SaveParams).await;
         let path = tab
@@ -1358,6 +1630,7 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
         text: "make this 150".into(),
         picks: vec![],
         measurements: vec![measured],
+        parameters: vec![],
         view: now,
     }))
     .await;
@@ -2203,6 +2476,176 @@ async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
         .await;
     let answered = tab.message(MessageState::Answered).await;
     assert_eq!(answered.replies, ["Done: 10 mm."]);
+    agent.close().await;
+}
+
+// Value: protects=a value from the panel changes the real geometry of a whole design, and every
+// tool that speaks of it says so first; fails_when=one tool answers about tried geometry without a
+// word, or the value does not reach the kernel; why_new=whole designs had no parameters;
+// seam=none; no_claim=speed
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_real_kernel_every_answer_about_tried_values_says_so() {
+    let agent = Agent::with(false, false).await;
+    agent.put("plate.datum", MACHINE);
+    let (mut tab, data) = agent.open().await;
+    let measured = async || {
+        let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
+        let z = |end: &str| data["measured"]["bbox"][end][2].as_f64().unwrap();
+        (said, z("max") - z("min"))
+    };
+    let height = measured().await.1;
+    assert!((height - 18.0).abs() < 1e-3, "{height}");
+    let status = tab.tries(&[("c.tb", "4mm"), ("plate.w", "40mm")]).await;
+    let (said, height) = measured().await;
+    assert!(said.starts_with("TRIED VALUES: build 2"), "{said}");
+    assert!((height - 24.0).abs() < 1e-3, "{height}");
+    // One that connects now gets the build with those values.
+    let scene = Tab::connect(data["url"].as_str().unwrap())
+        .await
+        .scene()
+        .await;
+    let view = seen_from(&scene, [1.0, -1.0, 0.8], [800.0, 600.0], false);
+    let click = click_on(&scene, 0, scene.faces[0].centroid, &view);
+    assert_eq!(click.generation, status.generation);
+    tab.send("a", "what is this?", vec![click]).await;
+    agent.ok("inbox", json!({"wait_seconds": 100})).await;
+    for (tool, args) in [
+        ("lookup", json!({"point": [15, 0, 3]})),
+        ("section", json!({"plane": "z=3"})),
+        ("render", json!({"view": "iso"})),
+        ("user_view", json!({"message_id": 1})),
+    ] {
+        let result = agent.call(tool, args).await;
+        let said = text(&result);
+        assert_ne!(result.is_error, Some(true), "{tool}: {said}");
+        assert!(said.starts_with("TRIED VALUES: build 2"), "{tool}: {said}");
+        assert!(
+            said.contains("plate.w = 40mm (30mm in the source"),
+            "{tool}: {said}"
+        );
+    }
+    agent.close().await;
+}
+
+// Value: protects=the agent is never sent to fix a source that has no error: when the values the user
+// tries fail, every answer names them, says what is on screen, and that nothing is to be done; and
+// when the source is another one too, neither is blamed; fails_when=a failed build alone makes an
+// answer say "fix the errors", in any tool; why_new=seen in a review; seam=none; no_claim=crashes
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn values_that_fail_are_not_for_the_agent_to_fix() {
+    let agent = Agent::with(false, false).await;
+    let source = MACHINE.replace(
+        "{\n    return",
+        "{\n    require(c.wall <= 10mm);\n    return",
+    );
+    agent.put("plate.datum", &source);
+    let (mut tab, _) = agent.open().await;
+    let tools = [
+        ("measure", json!({"a": "plate"})),
+        ("lookup", json!({"point": [15, 0, 3]})),
+        ("section", json!({"plane": "z=3"})),
+        ("render", json!({"view": "iso"})),
+        ("inbox", json!({"wait_seconds": 100})),
+    ];
+    let fails = |build: u64| format!("TRIED VALUES FAIL: build {build} failed with values");
+    let named = "c.tb = 12mm (3mm in the source, plate.datum:3)";
+    let mut sent = 0;
+    for (with, shown) in [
+        (None, "Build 1, which is still on screen, was made from the source as it is now, and without any such value."),
+        (Some("5mm"), "Build 3, which is still on screen, was made from the source as it is now, with c.tb = 5mm."),
+    ] {
+        if let Some(value) = with {
+            tab.tries(&[("c.tb", value)]).await;
+        }
+        tab.tries_in_vain("c.tb", "12mm").await;
+        sent += 1;
+        tab.send(&sent.to_string(), "hm", vec![]).await;
+        tab.message(MessageState::Queued).await;
+        let build = if with.is_some() { 4 } else { 2 };
+        for (tool, args) in tools.clone() {
+            let result = agent.call(tool, args).await;
+            let said = text(&result);
+            assert_ne!(result.is_error, Some(true), "{tool}: {said}");
+            assert!(
+                tool == "inbox" || said.starts_with(&fails(build)),
+                "{tool}: {said}"
+            );
+            for needed in [
+                &*fails(build),
+                named,
+                shown,
+                "there is nothing to fix in the source",
+            ] {
+                assert!(
+                    said.contains(needed),
+                    "{tool}: `{needed}` is missing in:\n{said}"
+                );
+            }
+            assert!(
+                !said.contains("STALE") && !said.contains("Fix the"),
+                "{tool}: {said}"
+            );
+            // With a picture there is no data.
+            if let Some(data) = result.structured_content.filter(|_| tool != "inbox") {
+                assert_eq!(data["stale"], false);
+                assert_eq!(data["tried_and_failed"][0]["to"], "12mm");
+                let tried = data["tried"].as_array().unwrap().len();
+                assert_eq!(tried, usize::from(with.is_some()));
+            }
+        }
+    }
+    let said = agent.refused("show", json!({})).await;
+    assert!(
+        said.starts_with(&fails(5)) && said.contains("REJECTED: build 5 has 1 error."),
+        "{said}"
+    );
+    assert!(
+        said.contains(named) && said.contains("still shows build 3"),
+        "{said}"
+    );
+    assert!(!said.contains("Fix the source"), "{said}");
+
+    // Now it can be either.
+    let both = |said: &str| {
+        assert!(
+            said.contains(named)
+                && said.contains("may be these values that fail and not your source"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("nothing to fix") && !said.contains("Fix the"),
+            "{said}"
+        );
+    };
+    agent.put(
+        "plate.datum",
+        source.replace("5mm, datum_z", "6mm, datum_z"),
+    );
+    let (first, said) = agent.stale().await;
+    assert!(
+        first && said.contains("older than the source: plate.datum was changed after it"),
+        "{said}"
+    );
+    both(&said);
+    let said = agent.refused("show", json!({})).await;
+    both(&said);
+    assert!(
+        said.contains("If it is the source, fix it and call show again."),
+        "{said}"
+    );
+    // Without a value it is the source.
+    tab.say(&ClientMsg::ResetParams).await;
+    tab.scene().await;
+    agent.put("plate.datum", source.replace("= 3mm", "= 13mm"));
+    let said = agent.refused("show", json!({})).await;
+    assert!(
+        said.starts_with("REJECTED") && said.contains("Fix the source and call show again."),
+        "{said}"
+    );
+    let (_, said) = agent.stale().await;
+    assert!(said.ends_with("Fix the errors and call show."), "{said}");
     agent.close().await;
 }
 

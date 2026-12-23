@@ -46,6 +46,7 @@ fn a_hidden_tab_connects_again_and_counts_the_seconds() {
         },
         shown: Some(12),
         finished: Some(12),
+        tried: vec![],
     });
     rig.hide(30);
     rig.settle();
@@ -270,6 +271,87 @@ fn another_design_in_the_same_session_keeps_the_conversation() {
     assert_eq!(views, [(NamedView::Iso, vec![])]);
 }
 
+// Value: protects=the first model of another design, also in a tab that looks at its frames only now
+// and then (in the background, on a slow line); fails_when=forgetting the old scene is done after
+// the first frames of the new one were taken, so that the rest is waited for until the next build.
+#[test]
+fn a_scene_that_has_begun_to_arrive_is_not_forgotten_with_the_old_one() {
+    let mut rig = Rig::ready();
+    let mut gear = demo::crowd(3, 2);
+    gear.title = "gear.datum".into();
+    let frames = fakes::scene_frames(&gear);
+    let (begun, rest) = frames.split_at(2);
+    {
+        let mut server = rig.server.get();
+        server.open("gear.datum");
+        server.status(fakes::done(gear.generation));
+        begun.iter().for_each(|f| server.frame(f.clone()));
+    }
+    rig.settle();
+    rig.must_say("receiving the model");
+    rest.iter().for_each(|f| rig.server.get().frame(f.clone()));
+    rig.settle();
+    assert_eq!(rig.scene().title, "gear.datum");
+    assert!(!rig.says("receiving the model"));
+
+    // What was half here of the old design stays away.
+    let old = fakes::scene_frames(&demo::scene(12));
+    let mut server = rig.server.get();
+    old[..2].iter().for_each(|f| server.frame(f.clone()));
+    server.open("empty.datum");
+    old[2..].iter().for_each(|f| server.frame(f.clone()));
+    drop(server);
+    rig.settle();
+    assert!(rig.app().scene.is_none());
+}
+
+// Value: protects=a tab from a frame that broke on the way: it gets the scene without the user, and
+// a server that sends nothing better is asked once for each build; fails_when=the broken chunk is
+// kept, the server goes on believing it is here, or the two go on asking and sending for ever.
+#[test]
+fn what_arrives_broken_is_asked_for_once_more_and_only_once() {
+    let mut rig = Rig::ready();
+    let broken = "The server sent something this page could not read";
+    rig.server.get().cut = 1;
+    rig.server.get().rebuilt(demo::scene(13));
+    rig.settle();
+    assert_eq!(rig.scene().generation, 13);
+    assert_eq!(rig.server.get().unusable(), [(1, true)]);
+    assert!(!rig.says(broken));
+
+    // The next one comes no better the second time: its table and its body are asked for once each.
+    let mut other = demo::scene(14);
+    other.nodes[0].name = "other".into();
+    other.mesh.positions[0][0] += 1.0;
+    rig.server.get().cut = usize::MAX;
+    rig.server.get().rebuilt(other);
+    rig.settle();
+    rig.settle();
+    assert_eq!(rig.scene().generation, 13, "the last one that came");
+    let told = rig.server.get().unusable().split_off(1);
+    let asked = told.iter().filter(|(_, again)| *again).count();
+    assert_eq!((asked, told[0], told[1]), (2, (1, true), (2, true)));
+    // So the server knows that nothing of it is here.
+    assert_eq!(told.last(), Some(&(2, false)));
+    rig.must_say(broken);
+
+    rig.server.get().cut = 0;
+    rig.server.get().rebuilt(demo::scene(15));
+    rig.settle();
+    assert_eq!(rig.scene().generation, 15);
+    assert!(!rig.says(broken), "nothing is missing any more");
+    // A new connection tells everything anew, also when that is no scene.
+    rig.server.get().garbage("{");
+    rig.settle();
+    rig.must_say(broken);
+    rig.server.get().scene = None;
+    rig.server.get().build = FakeServer::idle().build;
+    rig.server.get().hang_up();
+    rig.settle();
+    wait(&mut rig, 3.0);
+    assert!(rig.app().link.online() && !rig.says(broken));
+}
+
 /// The server does not take the message with this text.
 fn refuse(rig: &mut Rig, text: &str) {
     let mut server = rig.server.get();
@@ -388,7 +470,10 @@ fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
             let text = serde_json::to_string(&hello).unwrap();
             ws.send(tungstenite::Message::Text(text)).unwrap();
             let scene = encode_scene(&demo::scene(generation)).unwrap();
-            ws.send(tungstenite::Message::Binary(scene)).unwrap();
+            for frame in frames(&scene).unwrap() {
+                let frame = tungstenite::Message::Binary(frame.to_vec());
+                ws.send(frame).unwrap();
+            }
             heard.send(ws.read().unwrap().into_text().unwrap()).unwrap();
             // Dropped without a goodbye, as when a process dies.
         }
@@ -406,10 +491,16 @@ fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
         }
         events.clear();
     };
+    // It comes in one piece, which the original does not say.
+    let is_it = |s: &Scene, generation| {
+        let bodies = s.bodies.clone();
+        let original = demo::scene(generation);
+        *s == Scene { bodies, ..original }
+    };
     for generation in [1, 2] {
         until(
             &mut link,
-            &|e| matches!(e, LinkEvent::Scene(s) if **s == demo::scene(generation)),
+            &|e| matches!(e, LinkEvent::Scene(s) if is_it(s, generation)),
         );
         assert_eq!(link.state, LinkState::Online);
         assert!(link.send(&ClientMsg::Reload));
@@ -421,11 +512,12 @@ fn a_real_socket_carries_the_handshake_the_scene_and_a_reconnect() {
         .iter()
         .map(|t| serde_json::from_str(&t).unwrap())
         .collect();
-    let hello = ClientMsg::Hello {
-        proto: PROTO_VERSION,
+    // The second time it says what it has: the table and the one body.
+    let hello = |n: usize, m: &ClientMsg| match m {
+        ClientMsg::Hello { proto, holds } => (*proto, holds.len()) == (PROTO_VERSION, n),
+        _ => false,
     };
-    assert_eq!(
-        parsed,
-        [hello.clone(), ClientMsg::Reload, hello, ClientMsg::Reload]
-    );
+    assert_eq!(parsed.len(), 4);
+    assert!(hello(0, &parsed[0]) && hello(2, &parsed[2]), "{parsed:?}");
+    assert_eq!([&parsed[1], &parsed[3]], [&ClientMsg::Reload; 2]);
 }

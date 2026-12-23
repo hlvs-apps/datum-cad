@@ -4,7 +4,8 @@
 //! process that answers it, which gets them from the agent too.)
 
 use datum_view_proto::{
-    Apart, Camera, SectionPlane, ViewState, ViewerMessage, MAX_MEASUREMENTS, MAX_PICKS,
+    Apart, Camera, SectionPlane, ViewState, ViewerMessage, MAX_MEASUREMENTS, MAX_PARAMETERS,
+    MAX_PICKS,
 };
 
 /// How wide or high a 3D view can be, points.
@@ -41,6 +42,12 @@ pub(super) fn check(
         let many = m.measurements.len();
         return Err(format!(
             "{many} measurements are attached, at most {MAX_MEASUREMENTS} are allowed"
+        ));
+    }
+    if m.parameters.len() > MAX_PARAMETERS {
+        let many = m.parameters.len();
+        return Err(format!(
+            "{many} values are sent, at most {MAX_PARAMETERS} are allowed"
         ));
     }
     let build = |generation: u64| match generation > newest {

@@ -52,6 +52,9 @@ args of `beam`: Ok(
                 declared_at: Some(
                     528..546,
                 ),
+                set_at: Some(
+                    540..546,
+                ),
             },
             ArgRow {
                 name: "t",
@@ -69,6 +72,9 @@ args of `beam`: Ok(
                 declared_at: Some(
                     548..565,
                 ),
+                set_at: Some(
+                    560..565,
+                ),
             },
             ArgRow {
                 name: "span",
@@ -85,6 +91,9 @@ args of `beam`: Ok(
                 group: None,
                 declared_at: Some(
                     567..588,
+                ),
+                set_at: Some(
+                    582..588,
                 ),
             },
         ],

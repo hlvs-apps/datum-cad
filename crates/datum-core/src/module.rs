@@ -65,7 +65,7 @@ const MANGLE_SEP: char = '\u{00B7}'; // ·
 type ReadError = (String, &'static str);
 
 /// The outcome of loading a module (a file or a directory) into one flat program.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LoadedModule {
     /// The flattened program: the entry module's items plus every imported
     /// module's items, with cross-module paths resolved and imported names
@@ -121,6 +121,39 @@ impl LoadedModule {
         self.diagnostics
             .iter()
             .any(|d| d.severity == crate::diag::Severity::Error)
+    }
+
+    /// Lower the module contexts to ordinary parameters on the FLAT program (they pass
+    /// across module boundaries).
+    fn lower_contexts(&mut self) {
+        // The `<part>_configured` wrappers `datum configure` generated (their file opens
+        // with its header): they enter their module from outside, like `fn main`.
+        let file_of = |at: Span| {
+            let holds = |f: &&SourceFile| (f.start..=f.start + f.len).contains(&at.start);
+            let file = self.files.iter().find(holds)?;
+            self.source.get(file.start..file.start + file.len)
+        };
+        let entries: BTreeSet<String> = (self.program.iter())
+            .filter_map(|item| match item {
+                Item::Fn(f) => Some((&f.name.node, file_of(f.span)?)),
+                _ => None,
+            })
+            .filter(|(name, text)| crate::configure::generated_wrapper_fn(text, name))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let report = crate::context::lower_with_entries(&mut self.program, &entries);
+        self.diagnostics.extend(report.diagnostics);
+        self.contexts = report.contexts;
+    }
+
+    /// Change the program as if its source had been edited: `change` sees it as written, and
+    /// who reads which context is found out again afterwards.
+    pub(crate) fn edit(&mut self, change: impl FnOnce(&mut Program, &str)) {
+        crate::context::raise(&mut self.program);
+        self.diagnostics
+            .retain(|d| d.code.as_deref() != Some(crate::context::ENTRY_NOTE));
+        change(&mut self.program, &self.source);
+        self.lower_contexts();
     }
 }
 
@@ -723,9 +756,6 @@ impl Loader {
         // Flatten: parse each file, rebase its spans, mangle its module's names,
         // rewrite its paths, and collect the items.
         let mut program: Program = Vec::new();
-        // The `<part>_configured` wrappers `datum configure` generated (their file opens
-        // with its header): they enter their module from outside, like `fn main`.
-        let mut entries: BTreeSet<String> = BTreeSet::new();
         let root = self.root.clone();
         for mi in 0..self.modules.len() {
             let prefix = self.modules[mi].prefix.clone();
@@ -766,35 +796,24 @@ impl Loader {
                     if !prefix.is_empty() && matches!(&item, Item::Fn(f) if f.is_main()) {
                         continue;
                     }
-                    if let Some(item) = rw.rewrite_item(item) {
-                        if let Item::Fn(f) = &item {
-                            if crate::configure::generated_wrapper_fn(&text, &f.name.node) {
-                                entries.insert(f.name.node.clone());
-                            }
-                        }
-                        program.push(item);
-                    }
+                    program.extend(rw.rewrite_item(item));
                 }
             }
         }
 
-        // Module contexts lower to ordinary parameters on the FLAT program (they pass
-        // across module boundaries). Only a cleanly loaded program is lowered.
-        let mut contexts = Vec::new();
-        if !self.has_errors() {
-            let report = crate::context::lower_with_entries(&mut program, &entries);
-            self.diagnostics.extend(report.diagnostics);
-            contexts = report.contexts;
-        }
-
-        LoadedModule {
+        let mut loaded = LoadedModule {
             program,
             source,
             diagnostics: self.diagnostics,
             files,
             entry_imports: self.entry_imports,
-            contexts,
+            contexts: Vec::new(),
+        };
+        // Only a cleanly loaded program is lowered.
+        if !loaded.has_errors() {
+            loaded.lower_contexts();
         }
+        loaded
     }
 
     fn has_errors(&self) -> bool {
@@ -1915,19 +1934,19 @@ impl Rewriter<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A throwaway, self-cleaning directory tree under the OS temp dir for the
     /// module-loader tests (no `tempfile` dependency). Removed on drop.
-    struct TempTree {
+    pub(crate) struct TempTree {
         root: PathBuf,
     }
 
     impl TempTree {
         /// Create a unique empty temp directory.
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static COUNTER: AtomicUsize = AtomicUsize::new(0);
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!(
@@ -1942,7 +1961,7 @@ mod tests {
 
         /// Write `contents` to `rel` (a relative path like `a/main.datum`),
         /// creating parent directories. Returns the absolute path written.
-        fn write(&self, rel: &str, contents: &str) -> PathBuf {
+        pub(crate) fn write(&self, rel: &str, contents: &str) -> PathBuf {
             let path = self.root.join(rel);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).expect("create parent dir");
@@ -1951,7 +1970,7 @@ mod tests {
             path
         }
 
-        fn path(&self, rel: &str) -> PathBuf {
+        pub(crate) fn path(&self, rel: &str) -> PathBuf {
             self.root.join(rel)
         }
     }

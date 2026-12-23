@@ -64,6 +64,9 @@ args of `interference_demo`: Ok(
                 declared_at: Some(
                     1604..1626,
                 ),
+                set_at: Some(
+                    1621..1626,
+                ),
             },
             ArgRow {
                 name: "z1",
@@ -80,6 +83,9 @@ args of `interference_demo`: Ok(
                 group: None,
                 declared_at: Some(
                     1628..1642,
+                ),
+                set_at: Some(
+                    1640..1642,
                 ),
             },
             ArgRow {
@@ -98,6 +104,9 @@ args of `interference_demo`: Ok(
                 declared_at: Some(
                     1644..1658,
                 ),
+                set_at: Some(
+                    1656..1658,
+                ),
             },
             ArgRow {
                 name: "pa",
@@ -114,6 +123,9 @@ args of `interference_demo`: Ok(
                 group: None,
                 declared_at: Some(
                     1660..1677,
+                ),
+                set_at: Some(
+                    1672..1677,
                 ),
             },
         ],

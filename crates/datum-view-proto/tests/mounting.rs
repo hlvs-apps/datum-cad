@@ -897,6 +897,137 @@ fn one_arrangement_glides_into_another() {
     ));
 }
 
+/// The same machine, each body from a line of its own in the source.
+fn drawn() -> Scene {
+    let mut scene = machine();
+    for (node, line) in scene.nodes.iter_mut().zip(1u32..) {
+        node.source = Some(SourceRef {
+            file: "machine.datum".into(),
+            line,
+            ..SourceRef::default()
+        });
+    }
+    scene
+}
+
+// Value: protects=the parts stay where one sees them while a value is tried, and what is shown then
+// is never called checked; fails_when=the last known ways are thrown away with the build they were
+// found for, or keep their proof; why_new=seen in a review; no_claim=when the viewer uses them
+// (datum-view app/tests/mounting.rs)
+#[test]
+fn the_ways_of_a_build_hold_for_the_next_one_as_a_picture() {
+    let before = drawn();
+    let mut known = proven();
+    // Not as its connector says.
+    known.assemblies[0].ways[2].out = Some([1.0, 0.0, 0.0]);
+    let apart = |scene: &Scene, known: Option<&Mountings>| {
+        Explosion::new(scene, known, Units::Parts, 1.0, &everything)
+    };
+    let mut after = drawn();
+    let lid = after.nodes[6].bbox.as_mut().unwrap();
+    lid.max[2] += 1.0;
+    let carried = known.carried(&before, &after).unwrap();
+    let ways = &carried.assemblies[0].ways;
+    let bare = |w: &Way| Way {
+        checked: false,
+        ..*w
+    };
+    let was: Vec<Way> = known.assemblies[0].ways.iter().map(bare).collect();
+    assert_eq!((ways, carried.assemblies[0].steps.len()), (&was, 0));
+    assert_eq!(carried.assemblies[0].homes, known.assemblies[0].homes);
+    let (old, new) = (apart(&before, Some(&known)), apart(&after, Some(&carried)));
+    assert_eq!(
+        (old.standing, new.standing),
+        (Standing::Proven, Standing::NotProven)
+    );
+    for node in [3, 4, 5, 6, 7] {
+        let [a, b] = [&old, &new].map(|e| e.at(1.0).pose(node).unwrap().shift);
+        let far = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max);
+        assert!(far < 2.0, "{node}: {a:?} {b:?}");
+    }
+    // And on to the one after that.
+    assert_eq!(carried.carried(&after, &before), Some(carried));
+    // Without an order there is nothing to take over.
+    known.assemblies[0].no_order = Some(NoOrder::default());
+    assert_eq!(known.carried(&before, &after), None);
+}
+
+// Value: protects=no part goes the way of another one: only what the source makes at the same place,
+// and holds in the same way, keeps its way, and the rest goes along its connector; fails_when=parts
+// are told by their names or numbers; why_new=seen in a review; no_claim=what an edit does to the
+// places of the source
+#[test]
+fn a_way_belongs_to_one_part_and_to_no_other() {
+    let before = drawn();
+    let known = proven();
+    let kept = |after: &Scene| -> Vec<u32> {
+        let carried = known.carried(&before, after);
+        let ways = carried.map_or(vec![], |c| c.assemblies[0].ways.clone());
+        ways.iter().map(|w| w.node).collect()
+    };
+    let all = [1, 3, 4, 5, 6, 7];
+    assert_eq!(kept(&before), all);
+    // In a loop the value of its variable may be the one that is tried, but not the pass.
+    let looped = |pass, value: &str| {
+        let mut scene = drawn();
+        scene.nodes[7].chain = vec![ChainStep::Loop {
+            var: "x".into(),
+            pass,
+            value: Some(value.into()),
+            at: SourceRef::default(),
+        }];
+        scene
+    };
+    let same = |pass, value| {
+        let ways = known.carried(&looped(0, "4mm"), &looped(pass, value));
+        ways.unwrap().assemblies[0].ways.len()
+    };
+    assert_eq!((same(0, "5mm"), same(1, "4mm")), (6, 5));
+
+    // The wheel is gone, and the bolt that went onto it has its number and its name.
+    let mut fewer = drawn();
+    fewer.nodes.remove(4);
+    let ways = &mut fewer.assemblies[0].ways;
+    *ways = vec![
+        way(1, None, None),
+        way(3, 1, UP),
+        way(4, 3, [0.0, -1.0, 0.0]),
+        way(5, 3, UP),
+        way(6, 5, UP),
+    ];
+    fewer.nodes[4].name = "wheel".into();
+    assert_eq!(kept(&fewer), [1, 3, 5, 6], "not what is 4 now");
+    let carried = known.carried(&before, &fewer).unwrap();
+    let all = Explosion::new(&fewer, Some(&carried), Units::Parts, 1.0, &everything);
+    let bolt = all.at(1.0).pose(4).unwrap().shift;
+    assert!(
+        bolt[1] < 0.0 && bolt[0] == 0.0,
+        "as its connector: {bolt:?}"
+    );
+
+    // The value has turned the frame over, and the wheel and the lid with it.
+    let mut turned = drawn();
+    turned.assemblies[0].ways[1].out = Some([0.0, 0.0, -1.0]);
+    assert_eq!(kept(&turned), [1]);
+    // One place of the source that makes one more now: nobody can say which is which.
+    let twins = |count: usize| {
+        let mut scene = drawn();
+        for node in [5, 7].into_iter().take(count) {
+            scene.nodes[node].source = None;
+        }
+        scene
+    };
+    let of_twins = known.carried(&twins(1), &twins(2)).unwrap();
+    let nodes: Vec<u32> = of_twins.assemblies[0].ways.iter().map(|w| w.node).collect();
+    assert_eq!(nodes, [1, 3, 4, 6]);
+    // One line more in the source, below the base: what is made on the line of the lid is the bolt.
+    let mut edited = drawn();
+    for node in &mut edited.nodes[5..] {
+        node.source.as_mut().unwrap().line += 1;
+    }
+    assert_eq!(known.carried(&before, &edited), None);
+}
+
 /// What a group is moved by moves everything in it.
 #[test]
 fn what_is_below_a_moved_node_goes_with_it() {
@@ -915,11 +1046,15 @@ fn what_is_below_a_moved_node_goes_with_it() {
 // The wire
 // ---------------------------------------------------------------------------
 
+/// As it is, whatever is wrong with it: [`encode_scene`] refuses what does not fit together.
+fn sent(scene: &Scene) -> Vec<u8> {
+    scene_file(scene, &Default::default()).unwrap()
+}
+
 #[test]
 fn a_mounting_and_what_a_view_showed_survive_the_wire() {
     let scene = machine();
-    let sent = encode_scene(&scene).unwrap();
-    assert_eq!(decode_scene(&sent).unwrap(), scene);
+    assert_eq!(decode_scene(&sent(&scene)).unwrap(), scene);
 
     let mut third = proven();
     third.assemblies[0].steps[1].tracks[0].keys[0].pose = shift(1.0 / 3.0, 0.1 + 0.2, 1e-7);
@@ -1070,15 +1205,17 @@ fn a_scene_with_a_broken_assembly_is_refused() {
     for (what, break_it) in broken {
         let mut s = machine();
         break_it(&mut s.assemblies[0]);
-        match decode_scene(&encode_scene(&s).unwrap()) {
-            Err(ProtoError::Decode(why)) => assert!(why.contains(what), "{what}: {why}"),
-            other => panic!("{what}: {other:?}"),
+        for refused in [decode_scene(&sent(&s)).err(), encode_scene(&s).err()] {
+            match refused {
+                Some(ProtoError::Decode(why)) => assert!(why.contains(what), "{what}: {why}"),
+                other => panic!("{what}: {other:?}"),
+            }
         }
     }
     // JSON has no such number, so it does not even get that far.
     let mut s = machine();
     s.assemblies[0].ways[1].out = Some([0.0, f64::NAN, 1.0]);
-    assert!(decode_scene(&encode_scene(&s).unwrap()).is_err());
+    assert!(decode_scene(&sent(&s)).is_err());
 }
 
 /// It comes from anywhere, and then every track begins where the last one ended: also when they

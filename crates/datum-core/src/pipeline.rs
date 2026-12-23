@@ -441,7 +441,24 @@ pub fn compile_path_up_to_calibrated(
     overrides: &BTreeMap<String, Quantity>,
     calibration: &crate::calibration::Calibration,
 ) -> CompileResult {
-    let loaded = crate::module::load(entry);
+    compile_loaded(
+        crate::module::load(entry),
+        entry,
+        up_to,
+        overrides,
+        calibration,
+    )
+}
+
+/// [`compile_path_up_to_calibrated`] of the module `loaded` from `entry`: what a caller
+/// changed in it ([`crate::tune::apply`]) meets every check of the source on disk.
+pub fn compile_loaded(
+    loaded: crate::module::LoadedModule,
+    entry: &Path,
+    up_to: Phase,
+    overrides: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+) -> CompileResult {
     let mut result = CompileResult {
         program: loaded.program,
         source: loaded.source,
