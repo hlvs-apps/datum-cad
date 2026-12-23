@@ -101,6 +101,13 @@ pub fn outer_shells_known() -> u64 {
     ffi::outer_shells_known()
 }
 
+/// TESTS: how many times the check of a boolean on this thread had to ask the kernel's point
+/// classifier on which side of a solid a face lies.
+#[doc(hidden)]
+pub fn boolean_witnesses() -> u64 {
+    ffi::boolean_witnesses()
+}
+
 /// TESTS: how many common booleans on this thread left their inverted-solid check to the
 /// operand facts (every argument solid known not to be inverted).
 #[doc(hidden)]
@@ -241,6 +248,7 @@ mod ffi {
         fn set_imprint_crossings(on: bool);
         fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
         fn outer_shells_known() -> u64;
+        fn boolean_witnesses() -> u64;
         fn boolean_volume_allowed(kind: u8, values: &[f64], errors: &[f64]) -> Result<bool>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
@@ -7880,10 +7888,9 @@ mod tests {
         let bd = boxed(&mut d);
         let (box_content, box_keys) = ladder(&d, bd);
         for k in &box_keys {
-            assert!(d
-                .geom_cache
-                .store_aux(&shared_meshes::refusal_key(k), b"datum: something else\n")
-                .is_some());
+            let damaged = b"datum: something else\n".to_vec();
+            let record = (shared_meshes::refusal_key(k), damaged);
+            assert_eq!(d.geom_cache.store_aux_many(&[record]), 1);
         }
         assert_eq!(
             remembered(&d, &box_keys),

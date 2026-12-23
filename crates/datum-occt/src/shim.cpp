@@ -2076,6 +2076,12 @@ static std::vector<TopoDS_Shape> imprint_crossings(const std::vector<TopoDS_Shap
   return out;
 }
 
+// How often a boolean on this thread asked the kernel's classifier for the side of a point
+// (`BooleanOperand::certain`; tests).
+static thread_local std::uint64_t t_boolean_witnesses = 0;
+
+std::uint64_t boolean_witnesses() { return t_boolean_witnesses; }
+
 // One operand of a checked boolean: its solids, and on which side of them a point lies.
 //
 // The check asks this for a point of every face, so `side` has to cost little beside the
@@ -2247,6 +2253,24 @@ struct BooleanOperand {
     return on ? TopAbs_ON : TopAbs_OUT;
   }
 
+  // Whether the surface of a solid is too close to `p` for `certain` to hold, whatever the state.
+  bool touches(const gp_Pnt& p) const {
+    try {
+      const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(p).Vertex();
+      for (const Solid& s : solids) {
+        for (TopExp_Explorer ex(s.shape, TopAbs_SHELL); ex.More(); ex.Next()) {
+          const BRepExtrema_DistShapeShape distance(v, ex.Current());
+          if (distance.IsDone() && distance.Value() <= BOOLEAN_SIDE_TOL) {
+            return true;
+          }
+        }
+      }
+    } catch (const Standard_Failure&) {
+      // `certain` meets it again, if it comes to that
+    }
+    return false;
+  }
+
   // Whether `side(p) == state` holds beyond doubt. The surface of every solid has to be further
   // from `p` than BOOLEAN_SIDE_TOL, and two witnesses have to agree about each:
   //
@@ -2285,6 +2309,7 @@ struct BooleanOperand {
         return false;
       }
       int in = 0;
+      ++t_boolean_witnesses;
       for (int k = 0; k < 8; ++k) {
         const gp_Vec d((k & 1) ? 0.53 : -0.47, (k & 2) ? 0.31 : -0.37, (k & 4) ? 0.71 : -0.67);
         in += classified(s, p.Translated(d.Normalized() * (0.9 * room))) == TopAbs_IN ? 1 : 0;
@@ -2369,6 +2394,13 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
     }
     if (kept == wanted(inside_any, inside_all)) {
       return;
+    }
+    // One operand in doubt is enough. The usual doubt is a face that lies on another one, and it is
+    // found in no time; the witnesses for a body with threads take a second.
+    for (std::size_t j = 0; j < operands.size(); ++j) {
+      if (j != k && operands[j].touches(p)) {
+        return;
+      }
     }
     for (std::size_t j = 0; j < operands.size(); ++j) {
       const auto at = std::find(near.begin(), near.end(), j);

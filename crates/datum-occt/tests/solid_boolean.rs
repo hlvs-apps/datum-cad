@@ -4,7 +4,7 @@
 
 use datum_core::geom::{lower, BooleanOp, GeometryBackend, Handle};
 use datum_core::pipeline::compile;
-use datum_occt::{outer_shells_known, OcctBackend};
+use datum_occt::{boolean_witnesses, outer_shells_known, OcctBackend};
 
 fn backend() -> OcctBackend {
     let mut b = OcctBackend::new();
@@ -130,4 +130,19 @@ fn a_cavity_is_the_kernels_to_find() {
     let lid = p.solid("box(20mm, 20mm, 3mm)");
     let lid = p.moved(lid, [0.0, 0.0, 19.0]);
     p.step(BooleanOp::Fuse, &[cup, lid], "a lid on a cup");
+}
+
+// Value: protects=the check of a boolean's faces does not ask the kernel's slow point classifier about a body with threads when the doubt is settled by a face that lies on another; fails_when=parts that touch flat on flat cost a classification of every other part; why_new=it did, a second per face in a printed machine; seam=require_faces (BooleanOperand::touches); no_claim=none
+#[test]
+fn parts_that_touch_do_not_ask_for_witnesses() {
+    let p = &mut Pair::new();
+    let screw = p.solid("printed_thread(8mm, 1.25mm, 9mm)");
+    let block = p.solid("box(9.3mm, 7.1mm, 3.7mm)");
+    // (The two blocks meet as well as two sums of the same lengths do.)
+    for off in [1e-9, -1e-9] {
+        let low = p.moved(block, [1.1, 0.2, 0.7]);
+        let high = p.moved(block, [2.3, 0.6, 0.7 + 3.7 + off]);
+        p.step(BooleanOp::Fuse, &[screw, low, high], "a stack on a screw");
+    }
+    assert_eq!(boolean_witnesses(), 0);
 }

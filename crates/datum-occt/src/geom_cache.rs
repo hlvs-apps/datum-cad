@@ -34,8 +34,8 @@
 //! ## Auxiliary entries
 //!
 //! The same directory keeps small records ABOUT shapes under their own keys
-//! ([`GeomCache::load_aux`] / [`GeomCache::store_aux`] / [`GeomCache::store_aux_many`], not
-//! counted in the statistics, which stay the lowering's), each kind under its own key domain
+//! ([`GeomCache::load_aux`] / [`GeomCache::store_aux_many`], not counted in the
+//! statistics, which stay the lowering's), each kind under its own key domain
 //! so no two kinds can meet: the collision meshes' measured REFUSALS
 //! (`crate::shared_meshes::refusal_key` — a mesh's content key, the SHA-256 of its shape's
 //! exact bytes, together with what was meshed, the deflection and the acceptance bound), the
@@ -303,14 +303,6 @@ impl GeomCache {
         }
     }
 
-    /// [`GeomCache::store`] of an auxiliary entry ([`GeomCache::load_aux`]) without counting
-    /// it: the entry's size when it was written.
-    pub(crate) fn store_aux(&self, key: &[u8; 32], payload: &[u8]) -> Option<u64> {
-        let written = self.write_entry(key, &seal(payload))?;
-        self.evict_when_due(written);
-        Some(written)
-    }
-
     /// Evict down to the size cap, unless this process did so and has stored next to nothing
     /// since: that takes a look at every entry, and a full cache holds ten thousand.
     fn evict_when_due(&self, written: u64) {
@@ -333,8 +325,9 @@ impl GeomCache {
         evict(&dir, self.max_bytes);
     }
 
-    /// [`GeomCache::store_aux`] of every `(key, payload)` of `entries`, evicting once after
-    /// all of them: how many were written.
+    /// [`GeomCache::store`] of every `(key, payload)` of `entries` as auxiliary entries
+    /// ([`GeomCache::load_aux`]), not counted, evicting once after all of them: how many were
+    /// written.
     pub(crate) fn store_aux_many(&self, entries: &[([u8; 32], Vec<u8>)]) -> u64 {
         let written: Vec<u64> = entries
             .iter()

@@ -885,6 +885,8 @@ void set_gap_reference(bool on);
 // TESTS: how many queries the gap engine has measured on this thread (0 where OCCT's version
 // has no engine).
 std::uint64_t gap_engine_queries();
+// TESTS: how many times the check of a boolean on this thread asked the kernel's point classifier.
+std::uint64_t boolean_witnesses();
 // TESTS: `true` measures this thread's commons without operand facts (`SolidFacts`): every
 // boolean checks its solids for inversion itself, every operand volume is measured anew (the
 // same values, bit for bit).
