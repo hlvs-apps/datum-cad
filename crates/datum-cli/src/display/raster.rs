@@ -188,6 +188,32 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// Per node how many pixels its body covers, whatever is before it.
+    pub fn covers(&self, view: &View) -> Vec<usize> {
+        let [width, height] = view.size;
+        let mut covers = vec![0; self.body.len()];
+        let mut last = vec![NOTHING; width * height];
+        for (body, triangles) in &self.triangles {
+            for t in triangles {
+                let points = self.corners(*body, *t);
+                clipped(view, points.map(|p| (view.seen(p), 0.0)), |triangle| {
+                    fill(view, triangle, |x, y, _, _, _| {
+                        let before = std::mem::replace(&mut last[y * width + x], *body);
+                        covers[*body as usize] += usize::from(before != *body);
+                    });
+                });
+            }
+        }
+        covers
+    }
+
+    /// The corners of a triangle of `body` where that stands.
+    fn corners(&self, body: u32, triangle: u32) -> [[f64; 3]; 3] {
+        let mesh = &self.scene.mesh;
+        mesh.triangles[triangle as usize]
+            .map(|v| self.place(body, mesh.positions[v as usize].map(f64::from)))
+    }
+
     /// Per pixel the face it shows; a number past the faces is the cut surface of that body
     /// (a node), [`NOTHING`] the background. `draw` is by face. A body is cut open as a whole:
     /// leaving out its bore does not fill the bore.
@@ -231,8 +257,7 @@ impl<'a> Model<'a> {
                 if how == Draw::No && !open {
                     continue;
                 }
-                let points = scene.mesh.triangles[*t as usize]
-                    .map(|v| self.place(*body, scene.mesh.positions[v as usize].map(f64::from)));
+                let points = self.corners(*body, *t);
                 let over = |p| cut.map_or(-1.0, |(n, offset)| dot(n, p) - offset);
                 // A face IN the plane stays when its material is below and goes when it was above.
                 let lies = cut.is_some_and(|(n, _)| {

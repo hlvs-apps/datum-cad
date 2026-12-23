@@ -1360,6 +1360,68 @@ fn the_cards_leave_the_parts_to_be_seen() {
     }
 }
 
+/// Who had everything in the picture has it there with the next card too, wherever the parts were
+/// on their way in between.
+#[test]
+fn from_one_card_to_the_next_all_stays_in_the_picture() {
+    let size = [1280.0, 800.0];
+    let rig = || {
+        let server = FakeServer::with(machine(12));
+        let mut rig = real(server, size, false, Theme::Dark, false);
+        let ctx = rig.h.ctx.clone();
+        rig.app_mut().act(&ctx, Action::Fit);
+        rig.settle();
+        rig
+    };
+    let clear = |rig: &Rig| rig.app().view.shows_clear(&rig.app().look);
+    let mut steps = rig();
+    steps.open("Mounting");
+    steps.found();
+    for step in 0..4 {
+        steps.stop_in_the_middle();
+        assert_eq!(steps.app().stage.player.step(), Some(step));
+        steps.open("Explode");
+        steps.settle();
+        assert!(clear(&steps), "from the middle of step {step}");
+        steps.open("Mounting");
+        for _ in 0..=step {
+            steps.click("Step on");
+        }
+    }
+
+    // The agent does not look before it goes on.
+    let layout = |request, apart| {
+        ServerMsg::Layout(Layout {
+            generation: 12,
+            request,
+            apart: Some(apart),
+            ..Layout::default()
+        })
+    };
+    let step = ApartSpec::Step {
+        assembly: 0,
+        step: 0,
+    };
+    let explode = ApartSpec::Explode(Explode {
+        amount: 1.0,
+        by: Units::Parts,
+    });
+    let mut both = rig();
+    both.open("Explode");
+    both.found();
+    both.server.get().say(layout(1, step));
+    both.server.get().say(layout(2, explode));
+    both.settle();
+    assert!(both.app().stage.is_apart() && clear(&both));
+
+    let mut early = rig();
+    early.server.get().say(layout(1, step));
+    early.settle();
+    early.found();
+    assert_eq!(early.app().stage.player.step(), Some(0));
+    assert!(clear(&early), "a step that had to be worked out first");
+}
+
 /// Pictures of both cards, to look at. They claim nothing.
 #[test]
 #[ignore = "draws pictures for people"]

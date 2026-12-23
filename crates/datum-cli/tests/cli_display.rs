@@ -1245,6 +1245,26 @@ fn an_exploded_sheet_is_the_same_twice() {
     });
 }
 
+/// The kernel takes minutes for the lines of a large machine: they are not drawn again for every
+/// gap that is tried.
+#[test]
+fn an_exploded_sheet_is_projected_once() {
+    let dir = Dir::new("sheet-once");
+    // Its nut is hidden behind the tub with the first gap.
+    let gland = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/hardware/gland_in_a_lid.datum"
+    );
+    let sheet = dir.join("sheet.svg");
+    let said = datum(&["draw", gland, "--exploded", "-o", &sheet.to_string_lossy()])
+        .env("DATUM_ASSEMBLY_PROFILE", "1")
+        .output()
+        .expect("run datum");
+    assert_eq!(said.status.code(), Some(0), "{}", text(&said.stderr));
+    let times = text(&said.stderr);
+    assert_eq!(times.matches("hidden lines").count(), 1, "{times}");
+}
+
 #[test]
 fn what_cannot_be_pulled_apart_writes_nothing() {
     let dir = Dir::new("no-sheet");

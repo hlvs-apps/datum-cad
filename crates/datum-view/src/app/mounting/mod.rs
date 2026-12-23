@@ -433,11 +433,11 @@ impl ViewerApp {
         if self.stage.tool == Some(tool) {
             return;
         }
+        // As it is with the room that was made for the other card, which goes with that one.
+        self.before_they_go();
         if let Some(camera) = self.stage.camera {
-            // The room it made was for the other card.
             self.view.set_camera(camera);
         }
-        self.before_they_go();
         self.measure.leave();
         self.section.close();
         let stage = &mut self.stage;

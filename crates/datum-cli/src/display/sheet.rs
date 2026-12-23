@@ -3,9 +3,8 @@
 //! ```text
 //!  Scene::assemblies ─┐
 //!                     ├─► Explosion, all the way ─► bodies moved ─► the hidden lines of each
-//!  Mountings ─────────┘        ▲                                             │
-//!                              └── a wider gap ◄── a part nobody sees? ◄─────┤
-//!                                                                            ▼
+//!  Mountings ─────────┘     ▲          │                                      │
+//!              a wider gap ─┘◄─ a part nobody sees in the triangles?          ▼
 //!  the names of the bill of materials ─► part list ─► paper, balloons ─► SheetLayout
 //! ```
 //!
@@ -15,6 +14,7 @@
 mod balloons;
 mod paper;
 mod plane;
+mod sight;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +33,8 @@ use datum_core::profile::Stamp;
 use datum_core::ride_assembly::note;
 use datum_core::spring_pose::resolve_poses;
 use datum_view_proto::{
-    Assembly, BBox, Explosion, Group, Mountings, Pose, Scene, Standing, Units, GROUPS_APART,
+    Arrangement, Assembly, BBox, Explosion, Group, Mountings, Pose, Scene, Standing, Units,
+    GROUPS_APART,
 };
 
 use super::build::Built;
@@ -89,39 +90,27 @@ pub(super) fn draw(built: &mut Built, subject: &Subject<'_>) -> GeometryResult<S
     let whole = built.backend.compound(&machine)?;
     let size = dimensions(overall(&mut built.backend, whole), "mm");
 
-    // The first of those that hide the fewest parts.
-    let mut best: Option<(usize, Picture, Standing)> = None;
-    for spread in SPREADS {
-        let mountings = Some(subject.mountings);
-        let explosion = Explosion::new(&built.scene, mountings, subject.by, spread, &|_| true);
-        let picture = project(built, &bodies, &explosion, subject.by, &list, &holds)?;
-        let hidden = picture.seen().iter().filter(|seen| **seen == 0).count();
-        if best.as_ref().is_none_or(|(least, ..)| hidden < *least) {
-            best = Some((hidden, picture, explosion.standing));
-        }
-        if hidden == 0 {
-            break;
-        }
-    }
-    let Some((_, picture, standing)) = best else {
-        return Err(GeometryError::new("internal: nothing was projected"));
-    };
+    let started = Stamp::now();
+    let explosion = far_enough(&built.scene, subject, &list)
+        .ok_or_else(|| GeometryError::new("internal: nothing was pulled apart"))?;
+    note("exploded sheet: how far apart", started);
+    let picture = project(built, &bodies, &explosion, subject.by, &list, &holds)?;
     if picture.bodies.iter().all(|b| b.seen.is_empty()) {
         let why = "drawing projection produced no visible edges (degenerate or empty solid)";
         return Err(GeometryError::new(why).with_code("E0470"));
     }
 
-    let apart = match subject.by {
+    let units = match subject.by {
         Units::Parts => "parts apart",
         Units::Groups => "groups apart",
     };
-    let said = proof(subject, standing);
+    let said = proof(subject, explosion.standing);
     let remark = remark(subject).unwrap_or_default();
     let started = Stamp::now();
     let layout = paper::layout(&picture, |scale| {
         [
             subject.title.to_string(),
-            format!("exploded view, {apart}; assembled: {size}"),
+            format!("exploded view, {units}; assembled: {size}"),
             said.to_string(),
             remark.clone(),
             format!(
@@ -358,6 +347,31 @@ fn holds(emitted: &Deliverable<'_>, placed: &Placed) -> BTreeMap<u32, [f64; 3]> 
     out
 }
 
+/// With the first of the gaps that hide the fewest parts.
+fn far_enough(scene: &Scene, subject: &Subject<'_>, list: &[Listed]) -> Option<Explosion> {
+    let mut best: Option<(usize, Explosion)> = None;
+    for spread in SPREADS {
+        let mountings = Some(subject.mountings);
+        let explosion = Explosion::new(scene, mountings, subject.by, spread, &|_| true);
+        let hidden = sight::hidden(scene, &apart(&explosion, subject.by), list);
+        if best.as_ref().is_none_or(|(least, _)| hidden < *least) {
+            best = Some((hidden, explosion));
+        }
+        if hidden == 0 {
+            break;
+        }
+    }
+    Some(best?.1)
+}
+
+/// Everything pulled apart, groups closed.
+fn apart(explosion: &Explosion, by: Units) -> Arrangement {
+    explosion.at(match by {
+        Units::Parts => 1.0,
+        Units::Groups => GROUPS_APART,
+    })
+}
+
 /// The view of everything pulled apart.
 fn project(
     built: &mut Built,
@@ -367,9 +381,8 @@ fn project(
     list: &[Listed],
     holds: &BTreeMap<u32, [f64; 3]>,
 ) -> GeometryResult<Picture> {
-    // Groups are drawn closed.
     let closed = by == Units::Groups;
-    let apart = explosion.at(if closed { GROUPS_APART } else { 1.0 });
+    let apart = apart(explosion, by);
     let mut moved = Vec::with_capacity(bodies.len());
     let mut ways: Vec<[[f64; 3]; 2]> = Vec::new();
     for (node, handle) in bodies {

@@ -473,6 +473,7 @@ ways! {
     a_board_that_is_lowered: fixture("mounting/hung_board.datum");
     a_block_under_a_lifted_board: fixture("mounting/under_the_board.datum");
     a_lid_carried_home_by_its_rods: fixture("mounting/carried_group.datum");
+    a_lid_that_waits_for_its_springs: fixture("spring_two_poses.datum");
     a_nut_from_the_side: example("panel_mount_nut.datum");
     a_nut_with_its_lid: fixture("hardware/gland_in_a_lid.datum");
     bolts_and_washers: example("bolted_assembly");
@@ -568,34 +569,6 @@ fn a_part_that_goes_in_lifted_is_lifted_out() {
     assert!(hung.checked);
     let under = board("mounting/under_the_board.datum");
     assert!(!under.checked, "{under:?}");
-}
-
-/// The lid is there from the beginning of the step in which its springs come: they come below it.
-#[test]
-fn a_lid_waits_beyond_the_springs_that_come_first() {
-    let shown = shown(&fixture("spring_two_poses.datum")).unwrap();
-    let mut looked_at = 0;
-    for m in shown.mounted() {
-        let lid = |s: &&Step| s.text.starts_with("Bring `lid` in");
-        let i = m.steps.iter().position(|s| lid(&s)).unwrap();
-        let now = pose_at(&shown.scene, m, i, 0.0);
-        let heights = |n: u32| {
-            let corners = shown.corners(n, now.pose(n).copied().unwrap_or(Pose::STILL));
-            let z = corners.iter().map(|c| c[2]);
-            (
-                z.clone().fold(f64::INFINITY, f64::min),
-                z.fold(f64::NEG_INFINITY, f64::max),
-            )
-        };
-        let (springs, lids): (Vec<u32>, Vec<u32>) =
-            (m.steps[i].brings.iter()).partition(|n| shown.name(**n).starts_with("spring"));
-        assert_eq!((springs.len(), lids.len()), (2, 1));
-        for spring in springs {
-            assert!(heights(spring).1 < heights(lids[0]).0);
-            looked_at += 1;
-        }
-    }
-    assert_eq!(looked_at, 4);
 }
 
 /// A table and a rail bolted to it, what the machine stands on: neither is mounted, and the bolt

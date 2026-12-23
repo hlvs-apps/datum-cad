@@ -304,13 +304,16 @@ impl Stage<'_> {
         }
         let mut runs: BTreeMap<Item, Runs> = BTreeMap::new();
         let mut time = 0.0;
-        let mut before: Vec<BBox> = Vec::new();
         for (k, moves) in told.stages.iter().enumerate() {
             let far = match self.far.get(&(i, k)) {
                 Some(far) => *far,
                 None => {
-                    let taken = self.on_the_machine(&items(moves).collect());
-                    self.begin_in_turn((i, k), moves, &taken, &mut before)?
+                    // What comes from outside in a later stage waits there until then.
+                    let later = told.stages[k + 1..].iter().flatten();
+                    let later = later.filter(|m| m.from.is_some()).flat_map(|m| &m.items);
+                    let away = items(moves).chain(later.copied()).collect();
+                    let taken = self.on_the_machine(&away);
+                    self.begin((i, k), moves, &taken, clear_beyond)?
                 }
             };
             let arrives = match moves.iter().any(|m| m.from.is_some()) {
@@ -452,13 +455,12 @@ impl Stage<'_> {
         let mut machine = self.on_the_machine(&BTreeSet::new());
         let mut taken = machine.clone();
         for (s, step) in self.told.iter().enumerate().take(j + 1).skip(i) {
-            let until = if s == j { k } else { step.stages.len() };
-            let on_it = step.stages.iter().enumerate().take(until);
-            let mut before = Vec::new();
+            let before = if s == j { k } else { step.stages.len() };
+            let on_it = step.stages.iter().enumerate().take(before);
             for (k, moves) in on_it.filter(|_| step.place == Place::Machine) {
-                self.begin_in_turn((s, k), moves, &machine, &mut before)?;
+                let far = self.begin((s, k), moves, &machine, clear_beyond)?;
+                taken.extend(self.swept(moves, far)?.into_iter().map(|x| x.1));
             }
-            taken.extend(before);
             let brings = step.brings.iter().filter(|_| step.place == Place::Machine);
             machine.extend(brings.flat_map(|c| self.bodies.boxed(&c.item, Pose::STILL)));
         }
@@ -486,31 +488,23 @@ impl Stage<'_> {
             .collect()
     }
 
-    /// How far out the `moves` of a stage begin, from now on.
+    /// How far out the `moves` of a stage begin, from now on: also clear of the ways of the stages
+    /// before it in the same step, during which they wait there.
     fn begin(
         &mut self,
-        stage: (usize, usize),
+        (i, k): (usize, usize),
         moves: &[Move],
         taken: &[BBox],
         clear: Clear,
     ) -> Option<f64> {
+        let mut taken = taken.to_vec();
+        for (before, moves) in self.told[i].stages[..k].iter().enumerate() {
+            let far = self.far.get(&(i, before)).copied().unwrap_or_default();
+            taken.extend(self.swept(moves, far)?.into_iter().map(|x| x.1));
+        }
         let own = |item: &Item, pose| self.bodies.boxed(item, pose).collect();
-        let far = self.start(moves, taken, clear, &own)?;
-        self.far.insert(stage, far);
-        Some(far)
-    }
-
-    /// The same on the machine, where the ways of `before` are those of what has come in this step
-    /// already. What comes after it can be seen all the while, so it waits further out.
-    fn begin_in_turn(
-        &mut self,
-        stage: (usize, usize),
-        moves: &[Move],
-        taken: &[BBox],
-        before: &mut Vec<BBox>,
-    ) -> Option<f64> {
-        let far = self.begin(stage, moves, &[taken, before].concat(), clear_beyond)?;
-        before.extend(self.swept(moves, far)?.into_iter().map(|x| x.1));
+        let far = self.start(moves, &taken, clear, &own)?;
+        self.far.insert((i, k), far);
         Some(far)
     }
 

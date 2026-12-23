@@ -428,6 +428,47 @@ fn a_part_behind_another_one_comes_out_or_is_called_hidden() {
     assert_eq!(numbers, [1], "there is nothing of 2 to point at");
 }
 
+/// The triangles choose the gap, the kernel's lines say which parts are hidden: with the gap that is
+/// chosen it must be no more of them than with any other.
+#[test]
+fn the_gap_is_wide_enough_for_the_lines_too() {
+    let gland = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/hardware/gland_in_a_lid.datum"
+    );
+    let mut differs = 0;
+    for (mut fixture, by) in [
+        (covered(false), Units::Parts),
+        (covered(true), Units::Parts),
+        (Fixture::example("glued_assembly.datum"), Units::Parts),
+        (Fixture::example("sub_assembly.datum"), Units::Parts),
+        (Fixture::example("sub_assembly.datum"), Units::Groups),
+        (Fixture::at(std::path::Path::new(gland)), Units::Parts),
+    ] {
+        fixture.with(by, |built, subject| {
+            let root = ShapeId(subject.assembled.shape);
+            let emitted = Deliverable::new(subject.design, Some(root));
+            let list = listed(subject, &emitted, &built.scene);
+            let bodies: Vec<_> = built.bodies.iter().map(|b| (b.node, b.handle)).collect();
+            let scene = built.scene.clone();
+            let mut hidden = |e: &Explosion| {
+                let picture = project(built, &bodies, e, by, &list, &BTreeMap::new());
+                let seen = picture.unwrap().seen();
+                seen.into_iter().filter(|seen| *seen == 0).count()
+            };
+            let of = |spread| {
+                let mountings = Some(subject.mountings);
+                Explosion::new(&scene, mountings, by, spread, &|_| true)
+            };
+            let all = SPREADS.map(|spread| hidden(&of(spread)));
+            let chosen = hidden(&far_enough(&scene, subject, &list).unwrap());
+            assert_eq!(Some(&chosen), all.iter().min(), "{}: {all:?}", list[0].name);
+            differs += usize::from(all[0] > chosen);
+        });
+    }
+    assert!(differs > 1, "the first gap is not always enough: {differs}");
+}
+
 #[test]
 fn a_body_is_moved_as_its_pose_says() {
     let pose = Pose::turned([0.3, -0.7, 1.1]).then(&Pose::shifted([5.0, -2.0, 8.0]));
@@ -549,6 +590,34 @@ fn a_title_too_long_for_the_sheet_is_cut_off() {
     let begins = rows[0].strip_suffix("...").unwrap();
     assert!(begins.len() > 80 && long.starts_with(begins), "{begins}");
     assert_eq!(rows[2..], ["short", "last"], "the empty one is left out");
+}
+
+/// A thread is thousands of lines that are all smaller than a printer's dot.
+#[test]
+fn lines_too_small_to_print_do_not_fill_the_file() {
+    let title = |_: f64| std::array::from_fn(|_| String::new());
+    let lines = |picture: &Picture| {
+        let layout = paper::layout(picture, title).unwrap();
+        let view = of(&layout, &SectionKind::Exploded).lines.iter();
+        view.map(ends).collect::<Vec<_>>()
+    };
+    let mut picture = crowd(2);
+    let plain = lines(&picture);
+    // Ten turns of 1 mm on a part of 20 mm, each in 3000 pieces.
+    let at = |i: usize| {
+        let a = i as f64 / 3000.0 * std::f64::consts::TAU;
+        (10.0 + 0.5 * a.cos(), 10.0 + 0.5 * a.sin() + a * 0.05)
+    };
+    let thread = (0..30_000).map(|i| [at(i), at(i + 1)]);
+    picture.bodies[0].seen.extend(thread);
+    let threaded = lines(&picture);
+    assert!(plain.iter().all(|l| threaded.contains(l)), "as before");
+    let more = threaded.len() - plain.len();
+    assert!((100..10_000).contains(&more), "{more}");
+    // A part of nothing but such lines is a dot.
+    picture.bodies[0].seen.truncate(4);
+    picture.bodies[1].seen = (0..50).map(|i| [at(i), at(i + 1)]).collect();
+    assert!(lines(&picture).len() > 4);
 }
 
 #[test]
