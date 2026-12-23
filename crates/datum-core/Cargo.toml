@@ -14,6 +14,8 @@ serde.workspace = true
 sha2 = "0.11.1"
 rayon.workspace = true
 cavalier_contours = "0.9"
+# Font files (`import_font`): which letters a text needs, where they stand, and their outlines.
+harfrust = { version = "0.15", default-features = false, features = ["std"] }
 # The project file (`datum.toml`) and the name registry: a spanned TOML parse.
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 

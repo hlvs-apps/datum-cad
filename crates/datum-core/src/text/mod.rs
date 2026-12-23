@@ -4,10 +4,12 @@
 //! [`LetterShape`]s (lines, circular arcs, Bézier curves). Everything after them (the kernel's solid,
 //! the laser contours, the Fusion sketches) reads only a [`TextProfile`].
 
+mod font;
 mod outline;
 mod solid;
 mod union;
 
+pub use font::{Font, FontLetters, MAX_FONT_BYTES};
 pub use outline::{Area, Bounds, Edge, Loop, LoopVertex};
 pub(crate) use solid::extrude;
 
@@ -126,6 +128,10 @@ pub struct MissingLetter {
     pub index: usize,
 }
 
+/// The fuel a builtin charges for each character of a text before it asks a [`LetterSource`] for
+/// anything.
+pub const FUEL_PER_CHARACTER: u64 = 16;
+
 /// Where letters come from: the technical lettering or a font file, at one letter height.
 pub trait LetterSource {
     /// Set a run of text: which letters at which pen positions, kerning included.
@@ -134,4 +140,13 @@ pub trait LetterSource {
     fn shape(&self, key: u32) -> LetterShape;
     /// The distance between two baselines (mm).
     fn line_spacing(&self) -> f64;
+    /// The fuel to charge before [`LetterSource::run`] of `text` and the shapes of its letters, on
+    /// top of [`FUEL_PER_CHARACTER`], which pays for asking.
+    fn cost(&self, text: &str) -> u64 {
+        text.chars().count() as u64
+    }
+    /// Why the letter is missing, where there is more to say than that the source has none.
+    fn reason(&self, _missing: MissingLetter) -> Option<String> {
+        None
+    }
 }
