@@ -382,8 +382,9 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion/rigid_path.rs  the last resort of a stalled order: a bounded search for a path with turns, certified over every interval (work counted in mesh judgements)
     insertion/advanced.rs    that search on an assembly state: single parts, pre-assembled groups, and up to two ranged joints opened and closed again within the step
     insertion/fastener_path.rs  a printed screw tilted out after its threads are clear
-    collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates; two certificates for the joint proofs (`proves_overlap`, `clear_of_region`)
+    collide.rs               mesh collision for the sweeps: per-part meshes with a measured deviation, BVH distance / crossing / penetration queries, overlap proofs and volume estimates; three certificates for the joint proofs (`proves_overlap`, `clear_of_region`, `starts_outside`)
     joint.rs                 retained joints: ball_joint/hinge_joint sizing, proofs, kernel cross-check, attachment
+    joint/surface.rs         the free motion of a joint's mover proven from its body's surface mesh, cell by cell; the kernel cuts the body only where that proves nothing, so small detail far from the joint costs next to nothing
     joint_lock.rs            W5c locked snaps (snap_locked) + rigid snap pegs (peg_joint): collar/pawl sizing, strength + lock proofs
     joint_tongue.rs          W5d tongue snaps (tongue_joint): a rigid attachment locked by its own geometry — sizing, seat/tongue geometry, strength + play proofs, kernel keep-out
     dovetail.rs              dovetails (dovetail_joint / lap_dovetail + joint(socket, tail)): a split part's tail on a 45° stop ledge, or the opposed tails of a stacked lap (stop = the lap face; `supported`) — geometry, the analytic undercut / fit / strength / printable proofs (check) and the measured ones (`datum assembly`, its dovetail table), E0793–E0799, W0787–W0789
@@ -663,9 +664,11 @@ or left to the kernel boolean exactly as before. Disagreement with the boolean i
 within the deviation band — below any printable clearance. The insertion search judges a
 member's pairs in parallel (rayon) and replays the reference search's decisions in its order;
 an undecided sample is measured by the kernel only when no proven collision decides its sweep.
-The joint proofs take two certificates from the same meshes, never an estimate: a lifted ball or pin
-that provably overlaps its receiver (`collide::proves_overlap`: a blocked probe of the cross-check) and a
-part provably clear of a swept envelope (`collide::clear_of_region`); that a joint opens (`E0735`)
+The joint proofs take certificates from the same meshes, never an estimate: a lifted ball or pin
+that provably overlaps its receiver (`collide::proves_overlap`: a blocked probe of the cross-check), a
+part provably clear of a swept envelope (`collide::clear_of_region`), and, where the envelopes of a
+body's whole surface are clear, that the part does not start inside the body
+(`collide::starts_outside`, see `joint/surface.rs`); that a joint opens (`E0735`)
 or that bodies collide (`E0734`) is only ever the kernel's finding.
 `DATUM_MESH_COLLISION=off` (or `0` / `false` / `no`) measures every sample with the kernel as
 before; `DATUM_MESH_DEBUG=1` prints rejected meshes and every sample left to the kernel;
