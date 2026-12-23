@@ -438,9 +438,16 @@ impl ViewerApp {
         self.now = (self.clock)(ctx);
         for event in self.link.poll(ctx, self.now) {
             match event {
-                LinkEvent::Online => self.resync(),
+                LinkEvent::Online => {
+                    self.toasts.forget(UNREADABLE);
+                    self.resync();
+                }
                 LinkEvent::Msg(m) => self.heard(*m),
-                LinkEvent::Scene(s) => self.new_scene(s),
+                LinkEvent::Scene(s) => {
+                    // What it lacked has come.
+                    self.toasts.forget(UNREADABLE);
+                    self.new_scene(s);
+                }
                 LinkEvent::Early {
                     generation,
                     body,

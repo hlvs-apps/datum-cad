@@ -339,6 +339,17 @@ fn what_arrives_broken_is_asked_for_once_more_and_only_once() {
     rig.server.get().rebuilt(demo::scene(15));
     rig.settle();
     assert_eq!(rig.scene().generation, 15);
+    assert!(!rig.says(broken), "nothing is missing any more");
+    // A new connection tells everything anew, also when that is no scene.
+    rig.server.get().garbage("{");
+    rig.settle();
+    rig.must_say(broken);
+    rig.server.get().scene = None;
+    rig.server.get().build = FakeServer::idle().build;
+    rig.server.get().hang_up();
+    rig.settle();
+    wait(&mut rig, 3.0);
+    assert!(rig.app().link.online() && !rig.says(broken));
 }
 
 /// The server does not take the message with this text.
