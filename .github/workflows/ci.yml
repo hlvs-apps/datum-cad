@@ -20,66 +20,173 @@ env:
   # workspace root only: without this the FEM tests solve unoptimised and hit their 600 s limit.
   OPTIMISED_DEPENDENCIES: profile.dev.package."*".opt-level=3
   DEBIAN_FRONTEND: noninteractive
-  BUILD_PACKAGES: >-
-    git ca-certificates curl build-essential pkg-config python3 zstd
-    libocct-data-exchange-dev libocct-foundation-dev libocct-modeling-algorithms-dev
-    libocct-modeling-data-dev libocct-ocaf-dev libocct-visualization-dev
-  TEST_PACKAGES: >-
-    git ca-certificates python3 zstd time acl
-    libocct-data-exchange-7.9 libocct-foundation-7.9 libocct-modeling-algorithms-7.9
-    libocct-modeling-data-7.9 libocct-ocaf-7.9 libocct-visualization-7.9
-    libgmsh4.14 xvfb xauth libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers
+  # No gate reads these: every job that runs one deletes them first. A push to main that changes
+  # only them is proven by the run before it.
+  UNREAD: AGENTS.md CHANGELOG.md CLAUDE.md NIGHT_LOG.md README.md TODOS.md VISION.md
 
 jobs:
+  # A push to main whose files a green run has tested already (a merged pull request that was up
+  # to date with main) runs nothing again. Anything unclear leaves `run` empty: everything runs.
+  proven:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, actions: read }
+    defaults: { run: { shell: bash } }
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+      lint_cache: ${{ steps.lint_cache.outputs.cache-hit }}
+      build_cache: ${{ steps.build_cache.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v7
+      - &inputs
+        name: Hash of all files but the unread ones
+        id: inputs
+        run: echo "hash=$(git ls-files -s -- . $(printf ':!%s ' $UNREAD) | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Find a green run of this workflow that tested the same files
+        id: find
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUTS: ${{ steps.inputs.outputs.hash }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-tree&per_page=20" --jq '.artifacts[]
+            | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)
+            | .workflow_run.id' > runs.txt
+          for run in $(cat runs.txt); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.path) \(.status) \(.conclusion)"')
+            [ "$state" = ".github/workflows/ci.yml completed success" ] || continue
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name tested-tree --dir "record-$run"
+            [ "$(jq -r .inputs "record-$run/tree.json")" = "$INPUTS" ] || continue
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+            echo "Run $run tested these files: https://github.com/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+            break
+          done
+      # Pull requests read main's caches only, so a job whose cache is missing there still runs.
+      - name: Look for main's cache of the lint job
+        id: lint_cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &cached |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: &lint-key lint-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
+          lookup-only: true
+      - name: Look for main's cache of the build job
+        id: build_cache
+        uses: actions/cache/restore@v6
+        with:
+          path: *cached
+          key: &build-key dependencies-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
+          lookup-only: true
+
   lint:
+    needs: proven
+    if: ${{ !cancelled() && !(needs.proven.outputs.run && needs.proven.outputs.lint_cache == 'true') }}
     runs-on: ubuntu-24.04
     container: { image: "ubuntu:26.04" }
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
+    env: &build-packages
+      FIRST_PACKAGES: git ca-certificates curl build-essential pkg-config python3 zstd
+      PACKAGES: >-
+        libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev
+        libocct-ocaf-dev libocct-visualization-dev libocct-data-exchange-7.9
+      # Only its headers and links: as a dependency it brings VTK, a JDK and Fortran (470 packages, 760 MB).
+      UNPACKED_PACKAGE: libocct-data-exchange-dev
     steps:
-      - &build-packages
-        name: Packages
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends $BUILD_PACKAGES > /tmp/apt.log || { tail -40 /tmp/apt.log; exit 1; }; apt-get clean
+      - &first-packages
+        name: Packages of the next steps
+        run: |
+          { apt-get update -qq && apt-get install -y -qq --no-install-recommends $FIRST_PACKAGES; } > /tmp/apt.log 2>&1 ||
+            { tail -40 /tmp/apt.log; exit 1; }
+      - &packages
+        name: Start the other packages, beside the next steps
+        run: |
+          cat > /tmp/packages.sh <<'EOF'
+          set -e
+          apt-get install -y -qq --no-install-recommends $PACKAGES
+          if [ -n "$UNPACKED_PACKAGE" ]; then
+            cd "$(mktemp -d)"
+            apt-get download -qq "$UNPACKED_PACKAGE"
+            dpkg-deb -x ./*.deb /
+          fi
+          EOF
+          nohup bash -c 'bash /tmp/packages.sh > /tmp/packages.log 2>&1; echo $? > /tmp/packages.exit' > /dev/null 2>&1 &
       - uses: actions/checkout@v7
+      - &delete-unread
+        name: Delete what no gate may read
+        run: rm -f $UNREAD
       - &rust
         name: Rust
         run: |
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST" -c clippy -c rustfmt -t wasm32-unknown-unknown
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+      - name: Compiled dependencies
+        id: dependencies
+        uses: actions/cache/restore@v6
+        with:
+          path: *cached
+          key: *lint-key
+          restore-keys: lint-
       - name: Format
         run: cargo fmt --all --check
-      - name: Clippy
-        if: ${{ !cancelled() }}
-        run: cargo clippy --all-targets -- -D warnings
       - name: Clippy, browser viewer
         if: ${{ !cancelled() }}
         run: cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
+      - &wait-for-packages
+        name: Wait for the other packages
+        if: ${{ !cancelled() }}
+        run: |
+          timeout 600 bash -c 'until [ -s /tmp/packages.exit ]; do sleep 0.2; done' || true
+          [ "$(cat /tmp/packages.exit)" = 0 ] || { tail -40 /tmp/packages.log; exit 1; }
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets -- -D warnings
+      - &keep-dependencies
+        name: Keep only the dependencies
+        if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
+        run: |
+          find target -type d -path '*/build/datum-*' -prune -exec rm -rf {} +
+          rm -rf target/debug/*datum* target/tmp target/ci-*
+          du -sh target
+      - &save-dependencies
+        name: Save the compiled dependencies
+        if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: *cached
+          key: ${{ steps.dependencies.outputs.cache-primary-key }}
 
   build:
+    needs: proven
+    if: ${{ !cancelled() && !(needs.proven.outputs.run && needs.proven.outputs.build_cache == 'true') }}
     runs-on: ubuntu-24.04
     container:
       image: "ubuntu:26.04"
       volumes: &unused ["/usr/local/lib/android:/host/android", "/usr/share/dotnet:/host/dotnet", "/opt/ghc:/host/ghc"]
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
+    env: *build-packages
     steps:
       - &free-disk
         name: Delete the VM's unused tools (it starts with 13 GB free)
         run: nohup rm -rf /host/android/* /host/dotnet/* /host/ghc/* > /dev/null 2>&1 &
-      - *build-packages
+      - *first-packages
+      - *packages
       - uses: actions/checkout@v7
+      - *delete-unread
       - *rust
       - name: Compiled dependencies
         id: dependencies
         uses: actions/cache/restore@v6
         with:
-          path: &dependency-paths |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: dependencies-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
+          path: *cached
+          key: *build-key
           restore-keys: dependencies-
+      - *wait-for-packages
       - name: Build all tests
         run: cargo --config "$OPTIMISED_DEPENDENCIES" test --workspace --no-run --message-format=json-render-diagnostics > /tmp/messages.json
       - name: Pack
@@ -95,20 +202,12 @@ jobs:
           if-no-files-found: error
       - name: Doc tests
         run: cargo --config "$OPTIMISED_DEPENDENCIES" test --workspace --doc
-      - name: Keep only the dependencies
-        if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
-        run: |
-          rm -rf target/debug/build/datum-* target/debug/deps/*datum* target/debug/.fingerprint/datum-* target/debug/*datum* target/tmp target/ci-*
-          du -sh target
-      - name: Save the compiled dependencies
-        if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: *dependency-paths
-          key: ${{ steps.dependencies.outputs.cache-primary-key }}
+      - *keep-dependencies
+      - *save-dependencies
 
   test:
-    needs: build
+    needs: [proven, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && !needs.proven.outputs.run }}
     runs-on: ubuntu-24.04
     container:
       image: "ubuntu:26.04"
@@ -116,20 +215,29 @@ jobs:
       volumes: *unused
     timeout-minutes: 90
     defaults: { run: { shell: bash } }
+    env:
+      FIRST_PACKAGES: git ca-certificates python3 zstd
+      PACKAGES: >-
+        acl libocct-data-exchange-7.9 libocct-foundation-7.9 libocct-modeling-algorithms-7.9
+        libocct-modeling-data-7.9 libocct-ocaf-7.9 libocct-visualization-7.9
+        libgmsh4.14 xvfb xauth libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        # Two pull requests fit the account's 20 jobs at once.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - *free-disk
-      - name: Packages
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends $TEST_PACKAGES > /tmp/apt.log || { tail -40 /tmp/apt.log; exit 1; }; apt-get clean
+      - *first-packages
+      - *packages
       - uses: actions/checkout@v7
+      - *delete-unread
       - uses: actions/download-artifact@v8
         with:
           name: tests
       - name: Unpack
         run: tar --zstd -xf ci-tests.tar.zst && rm ci-tests.tar.zst
+      - *wait-for-packages
       - name: Tests
         run: |
           (while sleep 5; do free -m | awk '/^Mem/{print $7}'; done > /tmp/available.txt) &
@@ -142,24 +250,41 @@ jobs:
 
   # One name for "all of it passed": the check a branch rule or a script asks for.
   passed:
-    needs: [lint, build, test]
+    needs: [proven, lint, build, test]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    defaults: { run: { shell: bash } }
+    env:
+      PROVEN_BY: ${{ needs.proven.outputs.run }}
     steps:
-      - run: test "${{ needs.lint.result }} ${{ needs.build.result }} ${{ needs.test.result }}" = "success success success"
-      # /gstack-ship takes this run for a local one of the same files (.gstack/pregate.json).
+      - name: Every gate passed, here or in the run that proved these files
+        run: |
+          results="${{ needs.lint.result }} ${{ needs.build.result }} ${{ needs.test.result }}"
+          echo "lint, build, test: $results${PROVEN_BY:+; proven by run $PROVEN_BY}"
+          if [ -n "$PROVEN_BY" ]; then
+            [[ "$results" =~ ^(success|skipped)\ (success|skipped)\ skipped$ ]]
+          else
+            [ "$results" = "success success success" ]
+          fi
+      # /gstack-ship takes this run for a local one of the same files (.gstack/pregate.json), and
+      # `proven` for a run on main. A run that skipped a gate records nothing.
       - uses: actions/checkout@v7
+      - *inputs
       - name: Record what was tested
+        if: ${{ !env.PROVEN_BY }}
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          INPUTS: ${{ steps.inputs.outputs.hash }}
         run: |
           git ls-files 'crates/*/tests/*.rs' 'crates/*/src/*.rs' | jq -R . | jq -s \
             --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
             --arg event "$GITHUB_EVENT_NAME" --arg sha "$GITHUB_SHA" --arg head "$HEAD_SHA" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
-            '{run_id: $run, run_attempt: $attempt, event: $event, sha: $sha, head_sha: $head, tree: $tree, files: .}' > tree.json
+            --arg inputs "$INPUTS" \
+            '{run_id: $run, run_attempt: $attempt, event: $event, sha: $sha, head_sha: $head, tree: $tree, inputs: $inputs, files: .}' > tree.json
           jq 'del(.files)' tree.json
       - uses: actions/upload-artifact@v7
+        if: ${{ !env.PROVEN_BY }}
         with:
           name: tested-tree
           path: tree.json
