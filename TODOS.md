@@ -257,6 +257,21 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   with their panel but no bolts: a carriage that runs into a bolt head is not found.
   _Fix: carry each located bolt with its owner in `check_collisions` and in the motion sweep, as
   `panel_mount` nuts are._
+- **[P2] A bolt that never reaches its thread is ordered**  
+  **Priority:** P2  
+  `cap_screw(M3, 12)` through a 16 mm lid ends inside the lid, and `datum assembly` still says ORDERED and
+  counts the lid as held (exit 0). The same happens when the head comes to rest on a wall beside its seat.
+  A missing or too short hole is found, a too short bolt is not.  
+  _Fix: compare the bolt's tip with the mating plane of the part it is screwed into, from where the head
+  really sits (`insertion/hardware.rs`); no engagement is a rejection that names both lengths._  
+  _Source: review of the bolts in the mounting order (2026-12-23)._
+- **[P3] A gland in a lid that also closes a spring ends INDETERMINATE**  
+  **Priority:** P3  
+  The spring mounting search cannot bring in a closing part with something fastened to it, so
+  `datum assembly` exits 3. Before panel nuts were part of the order it exited 0 without looking at the nut.
+  Without the spring the same lid, gland and nut go in together (`gland_in_a_lid.datum`).  
+  _Fix: let the spring search move a closing part together with what is pre-assembled on it._  
+  _Source: review of the bolts in the mounting order (2026-12-23)._
 - **[P3] Thread-forming screws for plastics (DIN 7981 / ISO 7049, or a generic
   `thread_forming(M2, 6)`)** — not modeled; `cap_screw(M2, 6)` into a pilot hole stands in.
 - **[P3] Legacy (un-located) bolts all export on the `+Z` stack axis** — two legacy bolts on
