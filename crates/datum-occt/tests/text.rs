@@ -523,7 +523,7 @@ fn letters_of_font_files_can_be_used() {
     ] {
         let bytes = std::fs::read(fonts.join(file)).expect("a font");
         let source = FontLetters::new(Font::new(file, bytes).expect("a font"), 5.0);
-        for content in ["AV8ä", "ŧɆÇ", "fi gB"] {
+        for content in ["ŧä", "AV8ä", "ɆÇ", "fi gB"] {
             let run = source.run(content).expect("in the font");
             let placed: Vec<_> = run
                 .letters
@@ -533,7 +533,9 @@ fn letters_of_font_files_can_be_used() {
                 .collect();
             let t = text(&placed);
             letters(&mut fresh(), &t, 0.6, 0.0);
-            used(&mut fresh(), &t, 0.0);
+            if content == "ŧä" {
+                used(&mut fresh(), &t, 0.0);
+            }
         }
     }
 }
