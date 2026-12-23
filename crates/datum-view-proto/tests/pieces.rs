@@ -342,3 +342,92 @@ fn an_early_body_is_not_a_scene() {
         other => panic!("{other:?}"),
     }
 }
+
+/// `frame` without its end.
+fn cut(frame: &[u8]) -> Vec<u8> {
+    frame[..frame.len() - 5].to_vec()
+}
+
+// Value: protects=the page never says that it holds what it can do nothing with, and is whole again
+// as soon as that comes once more; fails_when=a chunk is kept unseen, or the scene goes on waiting
+// for one that was refused.
+#[test]
+fn what_cannot_be_unpacked_is_not_held() {
+    let sent = build(1, &[("a", 1.0, at(0.0)), ("b", 2.0, at(5.0))]);
+    let [table, a, b] = &sent.chunks[..] else {
+        panic!("{:?}", sent.chunks)
+    };
+    let mut page = Assembler::default();
+    assert!(page.take(sent.word.clone()).unwrap().is_none());
+    // Its last bytes, and all of it: a file that was only just made.
+    for bad in [cut(&table.1), table.1[..18].to_vec()] {
+        assert!(matches!(page.take(bad), Err(ProtoError::Decode(_))));
+        assert_eq!((page.holds(), page.unusable()), (vec![], vec![table.0]));
+    }
+    page.take(table.1.clone()).unwrap();
+    page.take(a.1.clone()).unwrap();
+    assert!(page.unusable().is_empty());
+    page.take(cut(&b.1)).unwrap_err();
+    assert_eq!(page.unusable(), [b.0]);
+    // The server says it all again, but what is held.
+    assert!(page.take(sent.word.clone()).unwrap().is_none());
+    let scene = complete(page.take(b.1.clone()).unwrap());
+    assert_eq!(*scene.expect("not complete"), sent.scene);
+    assert_eq!((page.holds().len(), page.unusable()), (3, vec![]));
+
+    // It can be unpacked, but there is no body in it, or not the one the table means.
+    let other = Packed::new(b"no body").unwrap().bytes;
+    for (chunk, word) in [
+        (other, sent.word.clone()),
+        (shape(9.0).pack().unwrap().bytes, sent.word),
+    ] {
+        let mut page = Assembler::default();
+        let wrong = Frame::Chunk(table.0, &chunk).bytes().unwrap();
+        page.take(word).unwrap();
+        page.take(wrong).unwrap_err();
+        assert_eq!((page.holds(), page.unusable()), (vec![], vec![table.0]));
+    }
+}
+
+// Value: protects=one body that broke on the way is one error, not two; fails_when=the word about it
+// is taken for another mistake of the server.
+#[test]
+fn the_word_about_a_broken_body_is_passed_over() {
+    let Packed { id, bytes } = shape(4.0).pack().unwrap();
+    let body = Early {
+        part: "lid".into(),
+        chunk: id,
+        placement: at(0.0),
+    };
+    let word = Frame::Word(SceneWord::Early {
+        generation: 7,
+        body,
+    });
+    let word = word.bytes().unwrap();
+    let chunk = Frame::Chunk(id, &bytes).bytes().unwrap();
+    let mut page = Assembler::default();
+    page.take(cut(&chunk)).unwrap_err();
+    assert_eq!(page.take(word.clone()), Ok(None));
+    page.take(chunk).unwrap();
+    assert!(matches!(page.take(word), Ok(Some(Arrived::Early { .. }))));
+}
+
+// Value: protects=the browser, which cannot tell, from a chunk under a wrong name; fails_when=only
+// its length is looked at, so that another body is shown for the rest of the session.
+#[test]
+fn a_chunk_is_what_it_is_called() {
+    let [one, two] = [1.0, 2.0].map(|size| shape(size).pack().unwrap());
+    assert!(one.id.open(&one.bytes).is_ok());
+    for bad in [&two.bytes[..], &one.bytes[..one.bytes.len() - 1], &[]] {
+        assert!(one.id.open(bad).is_err());
+    }
+    let sent = build(1, &[("a", 1.0, at(0.0))]);
+    let mut file = vec![PROTO_VERSION];
+    let wrong = Frame::Chunk(one.id, &two.bytes).bytes().unwrap();
+    for frame in [&sent.word, &sent.chunks[0].1, &wrong] {
+        file.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        file.extend_from_slice(frame);
+    }
+    let why = decode_scene(&file).unwrap_err().to_string();
+    assert!(why.contains(&one.id.to_string()), "{why}");
+}

@@ -720,7 +720,6 @@ impl ViewerApp {
     }
 
     fn drop_scene(&mut self) {
-        self.link.forget_scene();
         if self.scene.is_some() {
             self.date_back();
             self.outlived = false;

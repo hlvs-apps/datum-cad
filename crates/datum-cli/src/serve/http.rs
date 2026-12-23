@@ -322,6 +322,7 @@ async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, ms
             }
         }
         ClientMsg::RefersTo { builds } => tab.refers_to(builds),
+        ClientMsg::Unusable { chunks, again } => tab.unusable(chunks, again),
         ClientMsg::Query {
             request,
             generation,

@@ -13,9 +13,11 @@
 //! the WebSocket; the file is what the display build writes.
 //!
 //! The server knows what a browser holds: what it sent on this connection and has not taken
-//! back ([`SceneWord::Forget`]), and what the browser said when it connected. The [`Assembler`]
-//! is the browser's side of this.
+//! back ([`SceneWord::Forget`]), and what the browser said when it connected. What turns out to
+//! be of no use there the browser does not hold, and says so ([`crate::ClientMsg::Unusable`]).
+//! The [`Assembler`] is the browser's side of this.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
@@ -144,8 +146,9 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn unpack(chunk: &[u8]) -> Result<Table, ProtoError> {
-        serde_json::from_slice(&unpacked(chunk)?).map_err(|e| wrong(e.to_string()))
+    /// What is in its chunk.
+    fn read(raw: &[u8]) -> Result<Table, ProtoError> {
+        serde_json::from_slice(raw).map_err(|e| wrong(e.to_string()))
     }
 
     /// Of a scene that is cut into bodies with a name each.
@@ -243,11 +246,11 @@ impl Growing {
         })
     }
 
-    /// Add the next bodies, as long as `chunk` finds theirs. The name of the one it did not find;
-    /// `None` when the scene is complete.
-    fn grow<'c>(
+    /// Add the next bodies, as long as `find` finds their shapes. The name of the one it did not
+    /// find; `None` when the scene is complete. After an error the body with it is still the next.
+    fn grow(
         &mut self,
-        chunk: impl Fn(ChunkId) -> Option<&'c [u8]>,
+        find: impl Fn(ChunkId) -> Result<Option<Shape>, ProtoError>,
     ) -> Result<Option<ChunkId>, ProtoError> {
         while let Some(body) = self.bodies.peek() {
             let id = body.chunk;
@@ -259,10 +262,9 @@ impl Growing {
             if let Some((before, old)) = old {
                 self.scene.take_over(before, old, body)?;
             } else {
-                let shape = match (self.shapes.remove(&id), chunk(id)) {
-                    (Some(shape), _) => shape,
-                    (None, Some(packed)) => Shape::unpack(packed)?,
-                    (None, None) => return Ok(Some(id)),
+                let known = self.shapes.remove(&id);
+                let Some(shape) = known.map_or_else(|| find(id), |shape| Ok(Some(shape)))? else {
+                    return Ok(Some(id));
                 };
                 if left > 0 {
                     self.shapes.insert(id, shape.clone());
@@ -276,15 +278,15 @@ impl Growing {
     }
 }
 
-/// Unpack `chunks`, on all cores.
-#[cfg(not(target_arch = "wasm32"))]
+/// Unpack `chunks` and see that they are what they are called, on all cores.
+#[cfg(feature = "pack")]
 fn unpack_all(chunks: &BTreeMap<ChunkId, &[u8]>) -> Result<BTreeMap<ChunkId, Shape>, ProtoError> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let all: Vec<(ChunkId, &[u8])> = chunks.iter().map(|(id, c)| (*id, *c)).collect();
     let next = AtomicUsize::new(0);
     let work = || -> Result<Vec<(ChunkId, Shape)>, ProtoError> {
         let mine = std::iter::from_fn(|| all.get(next.fetch_add(1, Ordering::Relaxed)));
-        mine.map(|(id, chunk)| Ok((*id, Shape::unpack(chunk)?)))
+        mine.map(|(id, chunk)| Ok((*id, Shape::read(&id.open(chunk)?)?)))
             .collect()
     };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -309,7 +311,7 @@ fn unpack_all(chunks: &BTreeMap<ChunkId, &[u8]>) -> Result<BTreeMap<ChunkId, Sha
 // ---------------------------------------------------------------------------
 
 /// The frames of a scene file: just those that a browser gets which holds nothing.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "pack")]
 pub fn frames(file: &[u8]) -> Result<Vec<&[u8]>, ProtoError> {
     let mut rest = after_version(file)?;
     let mut out = Vec::new();
@@ -326,14 +328,14 @@ pub fn frames(file: &[u8]) -> Result<Vec<&[u8]>, ProtoError> {
 }
 
 /// A scene in pieces: what a file has, or what is still to be sent of a build.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "pack")]
 pub struct Pieces<'a> {
     pub generation: u64,
     pub table: ChunkId,
     pub chunks: BTreeMap<ChunkId, &'a [u8]>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "pack")]
 impl<'a> Pieces<'a> {
     pub fn of_file(file: &'a [u8]) -> Result<Self, ProtoError> {
         let mut frames = frames(file)?.into_iter().map(Frame::read);
@@ -354,14 +356,15 @@ impl<'a> Pieces<'a> {
         })
     }
 
-    /// The scene, with every index in it checked, and the chunks of its bodies in their order.
+    /// The scene, and the chunks of its bodies in their order. Every index in it is checked, and
+    /// that every chunk is what it is called.
     pub fn scene(&self) -> Result<(Scene, Vec<ChunkId>), ProtoError> {
         let missing = |id: ChunkId| wrong(format!("the chunk {id} is missing"));
         let table = self
             .chunks
             .get(&self.table)
             .ok_or_else(|| missing(self.table))?;
-        let table = Table::unpack(table)?;
+        let table = Table::read(&self.table.open(table)?)?;
         let ids = table.chunks();
         let find = |id: &ChunkId| {
             self.chunks
@@ -372,7 +375,7 @@ impl<'a> Pieces<'a> {
         let shapes = ids.iter().map(find).collect::<Result<_, _>>()?;
         let mut growing = Growing::new(self.generation, table, None)?;
         growing.shapes = unpack_all(&shapes)?;
-        match growing.grow(|_| None)? {
+        match growing.grow(|_| Ok(None))? {
             Some(id) => Err(missing(id)),
             None => Ok((growing.scene, ids)),
         }
@@ -380,7 +383,7 @@ impl<'a> Pieces<'a> {
 }
 
 /// The scene in a file.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "pack")]
 pub fn decode_scene(file: &[u8]) -> Result<Scene, ProtoError> {
     Ok(Pieces::of_file(file)?.scene()?.0)
 }
@@ -477,6 +480,10 @@ fn check(s: &Scene) -> Result<(), ProtoError> {
 pub struct Assembler {
     /// Their frames.
     chunks: BTreeMap<ChunkId, Vec<u8>>,
+    /// The one that came last, unpacked: what it was sent for mostly follows at once.
+    newest: Option<(ChunkId, Vec<u8>)>,
+    /// Those that were of no use and have not come again since.
+    unusable: BTreeSet<ChunkId>,
     due: Option<Due>,
     /// The last scene, as long as somebody shows it.
     last: Option<(u64, ChunkId, Weak<Scene>)>,
@@ -510,14 +517,25 @@ impl Assembler {
         self.chunks.keys().copied().collect()
     }
 
+    /// The chunks that were sent and are not held, because nothing could be done with them: for
+    /// [`crate::ClientMsg::Unusable`], after an error of [`Self::take`].
+    pub fn unusable(&self) -> Vec<ChunkId> {
+        self.unusable.iter().copied().collect()
+    }
+
     /// What is half here will not be completed: the connection is lost, or nobody wants it now.
     pub fn stop(&mut self) {
         self.due = None;
     }
 
+    /// After an error [`Self::unusable`] names what has to be sent again, and so has the word of
+    /// the scene.
     pub fn take(&mut self, frame: Vec<u8>) -> Result<Option<Arrived>, ProtoError> {
         match Frame::read(&frame)? {
-            Frame::Chunk(id, _) => {
+            Frame::Chunk(id, chunk) => {
+                let raw = unpacked(chunk).map_err(|why| self.refuse([id], why))?;
+                self.newest = Some((id, raw));
+                self.unusable.remove(&id);
                 self.chunks.insert(id, frame);
                 match self.due.take_if(|due| due.lacks == id) {
                     Some(due) => self.go_on(due),
@@ -540,10 +558,15 @@ impl Assembler {
                     growing: None,
                 })
             }
+            // Said already, and the scene has the body too.
+            Frame::Word(SceneWord::Early { body, .. }) if self.unusable.contains(&body.chunk) => {
+                Ok(None)
+            }
             Frame::Word(SceneWord::Early { generation, body }) => {
-                let packed = self.chunk(body.chunk);
-                let packed = packed.ok_or_else(|| wrong("a body before its chunk"))?;
-                let shape = Shape::unpack(packed)?.into();
+                let shape = self
+                    .shape(body.chunk)
+                    .and_then(|shape| shape.ok_or_else(|| wrong("a body before its chunk")));
+                let shape = shape.map_err(|why| self.refuse([body.chunk], why))?.into();
                 Ok(Some(Arrived::Early {
                     generation,
                     body,
@@ -559,24 +582,56 @@ impl Assembler {
         }
     }
 
-    fn chunk(&self, id: ChunkId) -> Option<&[u8]> {
-        self.chunks.get(&id).and_then(|frame| frame.get(HEAD..))
+    /// These are of no use, or one of them is.
+    fn refuse(&mut self, chunks: impl IntoIterator<Item = ChunkId>, why: ProtoError) -> ProtoError {
+        for id in chunks {
+            self.chunks.remove(&id);
+            self.unusable.insert(id);
+        }
+        why
+    }
+
+    /// What is in a chunk, if that is here.
+    fn open(&self, id: ChunkId) -> Result<Option<Cow<'_, [u8]>>, ProtoError> {
+        let Some(chunk) = self.chunks.get(&id).and_then(|frame| frame.get(HEAD..)) else {
+            return Ok(None);
+        };
+        Ok(Some(match &self.newest {
+            Some((newest, raw)) if *newest == id => raw.into(),
+            _ => unpacked(chunk)?.into(),
+        }))
+    }
+
+    fn shape(&self, id: ChunkId) -> Result<Option<Shape>, ProtoError> {
+        let raw = self.open(id)?;
+        raw.map(|raw| Shape::read(&raw)).transpose()
     }
 
     /// As far as the chunks reach.
     fn go_on(&mut self, mut due: Due) -> Result<Option<Arrived>, ProtoError> {
-        let mut growing = match (due.growing.take(), self.chunk(due.table)) {
-            (Some(growing), _) => growing,
-            (None, Some(table)) => {
+        let table = due.table;
+        let mut growing = match due.growing.take() {
+            Some(growing) => growing,
+            None => {
                 let before = self.last.as_ref().and_then(|(_, _, scene)| scene.upgrade());
-                Growing::new(due.generation, Table::unpack(table)?, before)?
-            }
-            (None, None) => {
-                self.due = Some(due);
-                return Ok(None);
+                let begin =
+                    |raw: Cow<[u8]>| Growing::new(due.generation, Table::read(&raw)?, before);
+                match self.open(table).and_then(|raw| raw.map(begin).transpose()) {
+                    Ok(Some(growing)) => growing,
+                    Ok(None) => {
+                        self.due = Some(due);
+                        return Ok(None);
+                    }
+                    Err(why) => return Err(self.refuse([table], why)),
+                }
             }
         };
-        if let Some(lacks) = growing.grow(|id| self.chunk(id))? {
+        let lacks = growing.grow(|id| self.shape(id)).map_err(|why| {
+            // They do not fit together, and which of the two is wrong cannot be told.
+            let body = growing.bodies.peek().map(|b| b.chunk);
+            self.refuse(body.into_iter().chain([table]), why)
+        })?;
+        if let Some(lacks) = lacks {
             due.lacks = lacks;
             due.growing = Some(growing);
             self.due = Some(due);
@@ -584,6 +639,7 @@ impl Assembler {
         }
         let scene = Arc::new(growing.scene);
         self.last = Some((due.generation, due.table, Arc::downgrade(&scene)));
+        self.newest = None;
         Ok(Some(Arrived::Scene(scene)))
     }
 }

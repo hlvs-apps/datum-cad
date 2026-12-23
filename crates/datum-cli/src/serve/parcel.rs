@@ -35,14 +35,21 @@ fn word(word: SceneWord) -> Result<Bytes, ProtoError> {
     Frame::Word(word).bytes().map(Bytes::from)
 }
 
+/// `chunk`, if it is the one of this name: a tab could not tell, and would show a wrong body or
+/// none.
+fn checked(id: ChunkId, chunk: &[u8]) -> Result<Bytes, ProtoError> {
+    id.open(chunk)?;
+    Frame::Chunk(id, chunk).bytes().map(Bytes::from)
+}
+
 /// The word that a tab may drop these.
 pub(super) fn forget(chunks: Vec<ChunkId>) -> Option<Bytes> {
     word(SceneWord::Forget { chunks }).ok()
 }
 
 impl Parcel {
-    /// The scene the build child wrote as build `generation`: checked, and ready to be sent. Chunks
-    /// that `known` has are taken from there, so that what does not change from build to build is in
+    /// The scene the build child wrote as build `generation`: every chunk [`checked`], and ready to
+    /// be sent. Chunks that `known` has are taken from there, so that what does not change from build to build is in
     /// memory once, also while a slow tab is still being sent an older scene.
     pub fn open(
         file: &[u8],
@@ -110,13 +117,14 @@ impl Before {
             // It has only moved.
             Some(frame) => frame.clone(),
             None => {
-                let name = chunk_file(id);
-                let read = tokio::fs::read(out.join(&name)).await;
-                let chunk = read.map_err(|e| format!("{name}: {e}"))?;
-                let frame = Frame::Chunk(id, &chunk)
-                    .bytes()
-                    .map_err(|e| e.to_string())?;
-                frame.into()
+                let file = out.join(chunk_file(id));
+                let read = move || {
+                    let chunk = std::fs::read(file).map_err(|e| e.to_string())?;
+                    checked(id, &chunk).map_err(|e| e.to_string())
+                };
+                let read = tokio::task::spawn_blocking(read).await;
+                let read = read.map_err(|e| e.to_string()).flatten();
+                read.map_err(|e| format!("{}: {e}", chunk_file(id)))?
             }
         };
         let word = word(SceneWord::Early { generation, body }).map_err(|e| e.to_string())?;

@@ -38,7 +38,7 @@ use super::http::HttpServer;
 use super::layout::{self, Wanted};
 use super::messages::{Accepted, Messages};
 use super::numbers::{self, Counts};
-use super::outbox::Outbox;
+use super::outbox::{Outbox, Waiting};
 use super::panel::{Compiler, Of, PanelState, Pins, Reading};
 use super::parcel::{Before, EarlyBody, Parcel};
 use super::query::{Desk, Question, Setup};
@@ -152,6 +152,12 @@ pub(super) enum Cmd {
         tab: u64,
         builds: BTreeSet<u64>,
     },
+    /// A tab does not hold these chunks, and wants what is on screen `again`.
+    Unusable {
+        tab: u64,
+        chunks: Vec<ChunkId>,
+        again: bool,
+    },
     /// A tab sent a message.
     Send {
         message: ViewerMessage,
@@ -190,6 +196,11 @@ impl Tab {
     pub fn refers_to(&self, builds: Vec<u64>) {
         let (tab, builds) = (self.id, builds.into_iter().collect());
         let _ = self.cmds.send(Cmd::RefersTo { tab, builds });
+    }
+
+    pub fn unusable(&self, chunks: Vec<ChunkId>, again: bool) {
+        let tab = self.id;
+        let _ = self.cmds.send(Cmd::Unusable { tab, chunks, again });
     }
 
     /// As [`super::SessionHandle::set_params`]; the rows this tab gets then say that they have
@@ -591,6 +602,17 @@ impl Session {
                     self.forget();
                 }
             }
+            Cmd::Unusable { tab, chunks, again } => {
+                if let Some(outbox) = self.tabs.get(&tab) {
+                    tracing::warn!(tab, ?chunks, again, "a tab cannot use what it was sent");
+                    outbox.put(|w| {
+                        w.unusable(&chunks);
+                        if again {
+                            self.put_model(w);
+                        }
+                    });
+                }
+            }
             Cmd::Send { message, reply } => self.take_in(message, reply),
             Cmd::Early { generation, body } => self.finished_early(generation, body),
             Cmd::Ended(ended) => self.ended(*ended),
@@ -823,7 +845,6 @@ impl Session {
             return;
         }
         self.running = None;
-        self.end_early();
         let sources = Arc::new(ended.finished.sources);
         // A pin that does not fit the source would fail again.
         let fits = |reading: &Reading| reading.pins == self.built_with;
@@ -931,13 +952,14 @@ impl Session {
         let good = matches!(state, BuildState::Done { .. });
         self.status.state = state;
         let mut unknown = Vec::new();
-        if good {
-            if let Some(shows) = &self.shows {
-                for tab in self.tabs.values() {
-                    tab.put(|w| w.scene = Some(shows.parcel.clone()));
-                }
+        if let Some(shows) = self.shows.as_ref().filter(|_| good) {
+            self.early.clear();
+            for tab in self.tabs.values() {
+                tab.put(|w| w.finished(shows.parcel.clone()));
             }
             unknown = self.send_layout().1;
+        } else {
+            self.end_early();
         }
         self.answer_shows(unknown);
         // Of values that wait the tabs hear in one breath with this end: to them the picture for
@@ -1240,8 +1262,7 @@ impl Session {
         outbox.put(|w| {
             w.hello = Some(self.hello());
             w.build = Some(self.status.clone());
-            w.scene = self.shows.as_ref().map(|s| s.parcel.clone());
-            w.early = self.early.iter().cloned().collect();
+            self.put_model(w);
             w.layout = layout;
             w.events.push_back(ServerMsg::Messages {
                 all: self.messages.all(),
@@ -1257,6 +1278,12 @@ impl Session {
             id,
             cmds: self.cmds.clone(),
         }
+    }
+
+    /// The scene on screen, and what is finished of the build that runs.
+    fn put_model(&self, w: &mut Waiting) {
+        w.scene = self.shows.as_ref().map(|s| s.parcel.clone());
+        w.early = self.early.iter().cloned().collect();
     }
 
     fn hello(&self) -> ServerMsg {

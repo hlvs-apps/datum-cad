@@ -3,7 +3,8 @@
 use super::tabs::{Browser, Got};
 use super::*;
 use datum_view_proto::{
-    scene_file, BBox, ChunkId, Early, FaceRun, FaceShape, Packed, Placed, Placement, Shape, Surface,
+    scene_file, Assembler, BBox, ChunkId, ClientMsg, Early, FaceRun, FaceShape, Packed, Placed,
+    Placement, ServerMsg, Shape, Surface,
 };
 
 /// The parts of a machine: name, size, place along X.
@@ -329,7 +330,122 @@ async fn a_build_that_ends_badly_leaves_nothing_behind() {
     assert!(!tab.scenes.holds().contains(&of(7.0)));
 }
 
-/// The same without a socket: a tab that takes one frame at a time while builds come and go is never
+// Value: protects=every tab from a file that is not, or not yet, what it is called: the last good body
+// stays until the scene has the new one; fails_when=what the build child wrote goes out unseen.
+#[tokio::test]
+async fn a_body_whose_file_is_not_whole_is_not_passed_on() {
+    let bench = Bench::new().await;
+    bench.machine(&[("lid", 1.0, 0.0), ("box", 2.0, 5.0), ("foot", 3.0, 0.0)]);
+    bench.show().await;
+    let mut tab = Browser::connect(&bench).await;
+    tab.until_scene().await;
+    let done = [("lid", 1.5, 0.0), ("box", 2.5, 5.0), ("foot", 3.5, 0.0)];
+    let script = done.map(|body| bench.finished(body)).concat();
+    // Nothing is in the first one, and in the second what belongs into the third.
+    let [lid, other, foot] = done.map(|(_, size, _)| format!("{}.chunk", of(size)));
+    bench.put(&lid, &[]);
+    bench.put(&other, &std::fs::read(bench.path(&foot)).unwrap());
+    let gate = bench.pause_point("gate");
+    bench.build(&format!("{script}meet gate; good"));
+    let scene = numbered(bench.machine(&done), 2);
+    tab.chunks.clear();
+    bench.session.reload().await.unwrap();
+    assert_eq!(tab.next_early().await.1.part, "foot");
+    assert_eq!(tab.chunks, [of(3.5)]);
+    gate.reached().await.release();
+    assert_eq!(*tab.until_scene().await, scene);
+    assert_eq!(tab.chunks.len(), 4, "the table, and once each body");
+}
+
+// Value: protects=a tab that something went wrong in: what it dropped it gets again, the scene and the
+// bodies of the running build, and nothing it still has; fails_when=the server goes on believing that
+// it is there, or sends it unasked.
+#[tokio::test]
+async fn what_a_tab_cannot_use_is_sent_again_when_it_asks() {
+    let bench = Bench::new().await;
+    let scene = numbered(bench.machine(&[("lid", 1.0, 0.0), ("box", 2.0, 5.0)]), 1);
+    bench.show().await;
+    let mut tab = Browser::connect(&bench).await;
+    tab.until_scene().await;
+    let table = tab.chunks[0];
+    let gate = bench.pause_point("gate");
+    let early = bench.finished(("lid", 7.0, 0.0));
+    bench.build(&format!("{early}meet gate; good"));
+    bench.session.reload().await.unwrap();
+    tab.next_early().await;
+
+    let lost = |chunks: &[ChunkId], again| ClientMsg::Unusable {
+        chunks: chunks.to_vec(),
+        again,
+    };
+    tab.chunks.clear();
+    // The page is as if it had never had them.
+    tab.scenes = Assembler::default();
+    tab.say(&lost(&[of(1.0)], false)).await;
+    let all = [table, of(1.0), of(2.0), of(7.0)];
+    tab.say(&lost(&all, true)).await;
+    assert_eq!(*tab.until_scene().await, scene);
+    assert_eq!(tab.next_early().await.1.part, "lid");
+    assert_eq!(tab.chunks, all);
+
+    // It is asked for nothing: the next scene has what is missing.
+    tab.chunks.clear();
+    tab.say(&lost(&[of(2.0)], false)).await;
+    let next = numbered(bench.machine(&[("lid", 7.0, 0.0), ("box", 2.0, 5.0)]), 2);
+    // Heard before the build ends.
+    tab.say(&ClientMsg::Query {
+        request: 1,
+        generation: 1,
+        query: measure(),
+    })
+    .await;
+    let answer = |msg| matches!(msg, ServerMsg::Answer { .. }).then_some(());
+    tab.until(answer).await;
+    gate.reached().await.release();
+    assert_eq!(*tab.until_scene().await, next);
+    forgets(&mut tab).await;
+    assert_eq!(tab.chunks[1..], [of(2.0)], "`lid` it has");
+}
+
+// Value: protects=the line to a tab: a body goes out once, early or with the scene; fails_when=the
+// build is over for the early bodies a moment before its scene is there, and the tab is told to
+// forget them in between. Several tabs on several threads, so that one looks at just that moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_early_body_is_not_sent_again_with_its_scene() {
+    const BODIES: usize = 40;
+    let bench = Bench::new().await;
+    let names: Vec<String> = (0..BODIES).map(|i| format!("part {i}")).collect();
+    let parts = |build: usize| -> Vec<(&str, f64, f64)> {
+        let size = |i: usize| (build * BODIES + i + 1) as f64;
+        let all = names.iter().enumerate();
+        all.map(|(i, name)| (name.as_str(), size(i), 0.0)).collect()
+    };
+    bench.machine(&parts(0));
+    bench.show().await;
+    let mut tabs = Vec::new();
+    for _ in 0..4 {
+        let mut tab = Browser::connect(&bench).await;
+        tab.until_scene().await;
+        tabs.push(tab);
+    }
+    for build in 1..=15 {
+        let parts = parts(build);
+        let early: Vec<String> = parts.iter().map(|p| bench.finished(*p)).collect();
+        bench.build(&format!("{}good", early.concat()));
+        bench.machine(&parts);
+        tabs.iter_mut().for_each(|tab| tab.chunks.clear());
+        bench.session.reload().await.unwrap();
+        for tab in &mut tabs {
+            tab.until_scene().await;
+            let mut once = tab.chunks.clone();
+            once.sort();
+            once.dedup();
+            assert_eq!(once.len(), tab.chunks.len(), "build {build}");
+        }
+    }
+}
+
+/// Without a socket: a tab that takes one frame at a time while builds come and go is never
 /// sent the rest of an older scene, and is told to forget what it got of it.
 // Value: protects=a slow tab is not behind and does not fill up; fails_when=the rest of a replaced
 // scene is still sent, or its chunks stay.

@@ -22,6 +22,11 @@ pub enum ClientMsg {
         #[serde(default)]
         holds: Vec<ChunkId>,
     },
+    /// Something of a scene that was sent is of no use. The viewer does not hold `chunks`, whatever
+    /// the server believes. `again`: send the scene and the bodies of the running build once more.
+    /// The viewer asks for that at most once in a build and for a chunk, or the two could go on for
+    /// ever.
+    Unusable { chunks: Vec<ChunkId>, again: bool },
     /// The Reload button: build the opened design again.
     Reload,
     /// The user pressed Send.
