@@ -11,6 +11,10 @@
 // shares in a volume are known (`FaceShare` in measure.h). `OutwardShell` answers from them; where
 // it cannot, OCCT decides as ever.
 //
+// The last step is wasted on a face that no tool came near: OCCT measures every edge and vertex of
+// the result against its faces, to raise the tolerances that say too little, and then does not touch
+// those of an operand.
+//
 // So `BooleanBuilder` runs the steps of `BOPAlgo_BOP` in their order, and puts the solids together
 // itself where every shell is known to be the outside of one (`OuterShells`). Any other case (a
 // hole, a warning, a face left over) goes the kernel's own way from the start of that step.
@@ -33,6 +37,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopTools_DataMapOfShapeShape.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopTools_MapOfShape.hxx>
 #include <TopoDS.hxx>
@@ -299,6 +304,33 @@ class BooleanBuilder : public BOPAlgo_BOP {
     }
     myShape = result;
     return true;
+  }
+
+  // `BOPAlgo_Builder::PostTreat` measures how far the edges and vertices of every face of the
+  // result are from it, and raises the tolerances that say less. It never touches a source shape
+  // (the operands stay as they are), and a source face has nothing else. So only the new faces
+  // are measured.
+  void PostTreat(const Message_ProgressRange& range) override {
+    if (!myNonDestructive || TopExp_Explorer(myShape, TopAbs_EDGE, TopAbs_FACE).More()) {
+      BOPAlgo_BOP::PostTreat(range);
+      return;
+    }
+    TopTools_IndexedMapOfShape sources;
+    for (Standard_Integer i = 0; i < myDS->NbSourceShapes(); ++i) {
+      const TopAbs_ShapeEnum type = myDS->ShapeInfo(i).ShapeType();
+      if (type == TopAbs_VERTEX || type == TopAbs_EDGE || type == TopAbs_FACE) {
+        sources.Add(myDS->ShapeInfo(i).Shape());
+      }
+    }
+    TopoDS_Compound made;
+    BRep_Builder().MakeCompound(made);
+    for (TopExp_Explorer face(myShape, TopAbs_FACE); face.More(); face.Next()) {
+      if (!sources.Contains(face.Current())) {
+        BRep_Builder().Add(made, face.Current());
+      }
+    }
+    BOPTools_AlgoTools::CorrectTolerances(made, sources, 0.05, myRunParallel);
+    BOPTools_AlgoTools::CorrectShapeTolerances(made, sources, myRunParallel);
   }
 
   const OutwardShell& outward_;
