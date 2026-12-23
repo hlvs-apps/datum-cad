@@ -864,11 +864,17 @@ cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings   # sr
 ```
 
 The test run and both clippy runs are gates — they must pass before you land a change.
-**CI runs all of them on every pull request** (`.github/workflows/ci.yml`, about 50 min; the
+**CI runs all of them on every pull request** (`.github/workflows/ci.yml`, about 20 min; the
 check `passed` is green only if every gate is). Do not run the full suite locally: run the tests
 of what you changed (`cargo test -p datum-cli --test cli_ride`), push, and let CI run the rest.
+A test that spends its time in datum-core runs 4 to 8 times faster locally with CI's switch
+`cargo --config 'profile.dev.package.datum-core.opt-level=2' test …` (the first build is slower).
 CI spreads the tests over its machines by `.github/test-times.json`; when they get uneven, rewrite
-that file from a run's job logs (`.github/scripts/shard_tests.py times LOG...`). A check that loops
+that file from one run: `gh run view RUN --log > run.log`, then
+`python3 .github/scripts/shard_tests.py times run.log`. A test with a tight time limit belongs in
+`ALONE` of that script. No gate may read the root documents `ci.yml` lists as `UNREAD` (this file,
+the changelog, …): CI deletes them first. A push to main whose files a green run has tested runs
+nothing again. A check that loops
 over every example belongs in parts (`check_in_parts!`, `crates/datum-cli/tests/in_parts/mod.rs`),
 so that it can be spread too; `DATUM_TEST_ONLY=<part of a path>` runs only those designs of it.
 Before adding such a loop, see whether an existing one already computes what it needs:

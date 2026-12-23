@@ -208,16 +208,16 @@ check_in_parts!(
     batch_answers_as_serial
 );
 
-/// One pose of the moving bodies per batch, against one half of the still ones: 24 batches, each
-/// with facts of its own to compute while its first queries already wait for them.
+/// One pose of the moving bodies per batch, against one half of the still ones: a batch per
+/// part, each with facts of its own to compute while its first queries already wait for them.
 fn batch_answers_as_serial(part: usize, parts: usize) {
-    const POSES: usize = 12;
+    const POSES: usize = 24;
     let mut b = OcctBackend::new();
     let bodies = bodies(&mut b);
     let halves: Vec<_> = bodies.chunks(bodies.len().div_ceil(2)).collect();
     assert_eq!(parts, POSES * halves.len(), "one batch per part");
     let (k, still) = (part % POSES, halves[part / POSES]);
-    let t = k as f64;
+    let t = 0.5 * k as f64;
     let mut queries = Vec::new();
     for &(_, still) in still {
         for &(_, moving) in &bodies {
