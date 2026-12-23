@@ -99,10 +99,13 @@ pub fn fits(request: &ApartRequest, scene: &Scene) -> Result<(), String> {
                 listed()
             ));
         }
-        ApartRequest::Step { of: Some(name), .. } if assembly(scene, Some(name)).is_none() => {
-            let why = match select(name, scene).is_empty() {
-                true => names::hint(scene, name),
-                false => "that is no whole assembly".to_string(),
+        ApartRequest::Step { of: Some(name), .. } => {
+            let meant = select(name, scene);
+            let why = match all.iter().filter(|a| meant.contains(&a.node)).count() {
+                1 => return Ok(()),
+                0 if meant.is_empty() => names::hint(scene, name),
+                0 => "that is no whole assembly".to_string(),
+                n => format!("{n} assemblies are called that; give the id of the one you mean"),
             };
             return Err(format!(
                 "nothing was changed: `step_of` `{name}`: {why}. The assemblies: {}",
@@ -137,8 +140,12 @@ pub async fn step(
     let generation = scene.generation;
     let known = handle.query(Some(generation), Query::Mounting).await;
     let mountings = match known.map(|a| a.answer) {
-        Ok(Answer::Mounting(mountings)) => mountings,
-        Ok(_) => return Err("internal: another question was answered. Try again".to_string()),
+        // The viewer shows nothing of one that does not fit either.
+        Ok(Answer::Mounting(mountings)) if mountings.fits(scene) => mountings,
+        Ok(_) => {
+            let why = "internal: the answer is about other parts than those on screen. Call show";
+            return Err(why.to_string());
+        }
         Err(e) => return Err(unknown(e, generation)),
     };
     let mounting = assembly(scene, of).and_then(|a| mountings.of(a));

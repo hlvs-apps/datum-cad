@@ -178,6 +178,29 @@ async fn the_agent_shows_a_step_and_hears_what_it_is() {
             "{why}"
         );
     }
+    // Two that one function has made: to take the first of them would be a guess.
+    let mut twins = tower();
+    let top = twins.nodes.len() as u32;
+    for (like, parent) in [(0, None), (1, Some(top)), (5, Some(top))] {
+        let node = twins.nodes[like].clone();
+        twins.nodes.push(Node { parent, ..node });
+    }
+    let mut other = twins.assemblies[0].clone();
+    other.node = top;
+    for (way, node) in other.ways.iter_mut().zip([top + 1, top + 2]) {
+        way.node = node;
+        way.onto = way.onto.map(|_| top + 1);
+    }
+    twins.assemblies.push(other);
+    agent.scene(&twins);
+    agent.ok("show", json!({})).await;
+    let why = agent
+        .refused("layout", json!({"step": 1, "step_of": "tower"}))
+        .await;
+    assert!(
+        why.contains("2 assemblies are called that") && why.contains("tower (node:6@3)"),
+        "{why}"
+    );
     assert_eq!(agent.searches(), 1);
     agent.close().await;
 }
