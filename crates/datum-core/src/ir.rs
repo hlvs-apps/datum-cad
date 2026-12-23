@@ -2957,6 +2957,20 @@ impl Design {
             )
     }
 
+    /// Whether member shape `id` stands where the assembly is put together and is not mounted
+    /// itself: marked `reference(…)`, or an imported solid in a design that gets mounting
+    /// instructions ([`crate::mounting::applies`]). In any other design an import (a bought
+    /// bearing glued in) is a part like the others.
+    pub fn is_environment(&self, id: ShapeId) -> bool {
+        if crate::mounting::applies(self) {
+            return self.is_reference(id);
+        }
+        self.references.contains(&id)
+            || self
+                .references
+                .contains(&crate::history::strip_rigid_transforms(self, id))
+    }
+
     /// A copy of this design whose single-root analyses (the assembly graph, the
     /// inferred lowering, the insertion order) are about the deliverable `root` — an
     /// `emit`'s shape — instead of the last unconsumed shape. The IR is otherwise

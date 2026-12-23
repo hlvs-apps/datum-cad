@@ -416,7 +416,8 @@ impl Room {
     /// Find a place for `boxes`, which have gone along with another unit as far as `from`.
     fn settle(&mut self, boxes: Vec<BBox>, from: Vec3, way: Option<Start>) -> Leg {
         let onto = way.and_then(|w| w.onto);
-        // Alone it has nothing to come off.
+        // Alone it has nothing to come off, and what is of a piece stays so.
+        let way = way.filter(|w| w.onto.is_none() || w.out.is_some());
         let way = way.filter(|_| !boxes.is_empty() && !self.taken.is_empty());
         let mut leg = Leg {
             onto,

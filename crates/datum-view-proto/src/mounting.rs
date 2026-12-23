@@ -72,8 +72,8 @@ pub struct Way {
     /// By this much first, where the way out has a corner; mm.
     #[serde(default, skip_serializing_if = "is_nothing")]
     pub first: [f64; 3],
-    /// Then straight on in this direction. `None` for the base, and where no connector says:
-    /// then away from the others.
+    /// Then straight on in this direction. `None` for the base, and for one that is of a piece
+    /// with `onto` and never leaves it. One without either goes away from the others.
     pub out: Option<[f64; 3]>,
     /// datum has checked that it goes in this way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
