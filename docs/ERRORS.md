@@ -60,7 +60,7 @@ equal" you must restructure the logic (e.g. assert the equality you want with `e
 In a string a backslash starts one of four escapes: `\"` (a quote), `\\` (a backslash), `\n` (a new
 line), `\t` (a tab). The caret is on the backslash of
 - any other pair: `` `\q` is no escape: in a string only … ``;
-- a `\n` or `\t` in the path of an `import`, `import_geometry` or `import_assembly`:
+- a `\n` or `\t` in the path of an `import`, `import_geometry`, `import_assembly` or `import_font`:
   `` `\t` is a tab here, and a path has none: write paths with `/` ``;
 - a quote that was meant to close the string: `"a\"` reads as an open string that holds `a"`.
 ```
@@ -4456,7 +4456,8 @@ transitions leave a shorter arc between them, make them take up the whole curve.
   **Fix:** leave the text away where there is nothing to write: `if` around the `cut`.
 - **A character without a letter.** `` the technical lettering has no letter for `€` (U+20AC), character 4
   of "M6 €" ``. It has the letters and digits, `ÄÖÜäöüß`, printable ASCII and `×±°Øµ`
-  ([LANGUAGE §8.5](../LANGUAGE.md#85-text-on-parts)). **Fix:** write it another way (`EUR`).
+  ([LANGUAGE §8.5](../LANGUAGE.md#85-text-on-parts)). With `font:` the message names the font file, and
+  why a letter it has cannot be used. **Fix:** write it another way (`EUR`), or take a font that has it.
 - **A mark of its own.** Some keyboards and files hold `ü` as a `u` and a mark: `… no letter for U+0308,
   character 3 of "Tu\u{308}r": it is a mark over the letter before it, type `ü` as one character`.
 
@@ -4492,6 +4493,25 @@ same. Message: `` 0.0002mm is not zero, but a label shows it as `0mm` (three dec
 smaller unit, `label(a / 1mm * 1000, "µm")` ``. It comes once for each argument, also in a loop. An
 exact zero gives no warning. **Fix:** take the call from the message. A value like `5.55112e-17mm` is
 what floating-point arithmetic leaves of a sum that should be zero: print the zero itself.
+
+### E0544 — a font file that cannot be used
+
+The file of an `import_font` was read and refused. Message: `` cannot use the font `X`: … ``, then the
+reason:
+
+| reason | fix |
+|---|---|
+| there is no such file | the path is relative to the file with the `import_font` |
+| it is larger than 16 MiB | make a subset of the font with the characters you need |
+| the file is cut off | copy or download it again |
+| it is not a TrueType or OpenType font | use the `.ttf` or `.otf` file of the font |
+| it is a web font (WOFF) | convert it to `.ttf` or `.otf`, or take that file of the font |
+| it is a collection of fonts | save the font you want as a file of its own |
+| its letters have no outlines | a bitmap or colour font (emoji) has none: take another font |
+| it does not say which character each letter shows, or how wide its letters are; it has no capital height, or states no distance between lines | the font lacks data that a text needs: take another font |
+
+A path outside the project is `E0389`. "This source came without one" means that the source was
+compiled as a bare string: a font is read when a design file or folder is loaded.
 
 ### E0545 — a text where one closed outline is needed
 
@@ -4860,6 +4880,7 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | no `fn main` | E0390 | add `fn main() { … emit …; }` |
 | `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
 | `import "../x"` / absolute path | E0389 | import only inside the project tree |
+| `import_font f "f.woff2";` / a missing file | E0544 | a `.ttf` or `.otf` file of the project |
 | `require(teeth >= 8)` with too few teeth | E0402 (check) | satisfy the requirement |
 | `ensure(a == b)` that doesn't hold | E0403 (check) | make the equality hold |
 | connect mismatched interfaces | E0404 (check) | connect matching interface kinds/params |

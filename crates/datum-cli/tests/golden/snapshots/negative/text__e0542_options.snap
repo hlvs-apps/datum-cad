@@ -4,7 +4,7 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/text__e0542_options.datum
 exit: 1
 stdout: 0 bytes
-stderr: 24989 bytes, sha256 b18bdda8fbaf0315a1326286accd507d32b00d695785c2eac89042d1f10b2e9e
+stderr: 26414 bytes, sha256 807e5a4b600680b3c544e3d49e2c485dc1ce539de99bc783ff2c307405131107
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
 [E0542] Error: `text_profile` takes its options by name: write `text_profile("M6", 5mm, stroke: 0.8mm)`
@@ -139,13 +139,21 @@ stderr: 24989 bytes, sha256 b18bdda8fbaf0315a1326286accd507d32b00d695785c2eac890
     │                                           ╰── `stroke:` of `text_profile` expects `Length`, found `Count`
 ────╯
 
-[E0100] Error: built-in `extrude` does not take named arguments
-    ╭─[ crates/datum-cli/tests/golden/negative/text__e0542_options.datum:19:20 ]
+[E0100] Error: `font:` of `text_profile` expects `Font`, found `Text`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0542_options.datum:18:43 ]
     │
- 19 │     return extrude(profile: a, 1mm, datum_z());
+ 18 │     let o = text_profile("M6", 5mm, font: "Arial");
+    │                                           ───┬───  
+    │                                              ╰───── `font:` of `text_profile` expects `Font`, found `Text`
+────╯
+
+[E0100] Error: built-in `extrude` does not take named arguments
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0542_options.datum:20:20 ]
+    │
+ 20 │     return extrude(profile: a, 1mm, datum_z());
     │                    ───┬───  
     │                       ╰───── built-in `extrude` does not take named arguments
 ────╯
 
-error: `crates/datum-cli/tests/golden/negative/text__e0542_options.datum` rejected with 17 errors
+error: `crates/datum-cli/tests/golden/negative/text__e0542_options.datum` rejected with 18 errors
 ----- end -----

@@ -820,8 +820,8 @@ fn a_tried_value_that_does_not_fit_is_an_error_in_the_source() {
     assert_eq!(all[0].code.as_deref(), Some("E0381"), "{all:?}");
 }
 
-/// Which files make an answer old when they change: also an import that only holds numbers,
-/// and a STEP file the compiler itself never opens. Listed however the build ends.
+/// Which files make an answer old when they change: also an import that only holds numbers, a
+/// font, and a STEP file the compiler itself never opens. Listed however the build ends.
 #[test]
 fn a_build_lists_every_file_it_depends_on() {
     let dir = Dir::new("sources");
@@ -835,6 +835,12 @@ fn a_build_lists_every_file_it_depends_on() {
         project.join("vendor/cube.step"),
     )
     .expect("the cube");
+    let font = |name: &str| {
+        let fonts =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
+        std::fs::copy(fonts.join(name), project.join("vendor/brand.ttf")).expect("the font");
+    };
+    font("NotoSans-subset.ttf");
     write("datum.toml", "");
     write(
         "lib/numbers.datum",
@@ -846,6 +852,7 @@ fn a_build_lists_every_file_it_depends_on() {
         "fn plate() -> Solid { return box(9mm, 9mm, lib::t()); }\nimport \"../lib\";\n",
     );
     let main = "import_geometry cube \"../vendor/cube.step\";\n\
+                import_font brand \"../vendor/brand.ttf\";\n\
                 fn main() { process fdm; emit plate(); emit cube; }\n";
     write("main/main.datum", main);
     // What a panel saved earlier, for a function that has another name by now.
@@ -890,6 +897,7 @@ fn a_build_lists_every_file_it_depends_on() {
         "lib/numbers.datum",
         "main/helper.datum",
         "main/main.datum",
+        "vendor/brand.ttf",
         "vendor/cube.step",
     ];
     // The panel's own file is no part of the design and cannot break it.
@@ -899,6 +907,10 @@ fn a_build_lists_every_file_it_depends_on() {
     assert_eq!(sources(&[], 0), all);
     write("main/main.datum", &main.replace("plate()", "plate(1mm)"));
     assert_eq!(sources(&[], 1), all);
+    // A font that cannot be used ends the build before the project file is read.
+    write("main/main.datum", main);
+    write("vendor/brand.ttf", "no font");
+    assert_eq!(sources(&[], 1), compiled);
 }
 
 #[test]

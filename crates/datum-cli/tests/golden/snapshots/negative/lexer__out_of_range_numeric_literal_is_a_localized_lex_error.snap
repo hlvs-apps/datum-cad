@@ -4,15 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/lexer__out_of_range_numeric_literal_is_a_localized_lex_error.datum
 exit: 1
 stdout: 0 bytes
-stderr: 16830 bytes, sha256 87432f9f5508678d328fdfa741384c5344961efd1bf721a7c5b5dae85a0549e0
+stderr: 16864 bytes, sha256 f31b2f03b2723848c93e32003cc584177ab9e9d8b800c4c2ec54f1ae4f6e5c7b
 ----- stdout (ANSI styling stripped) -----
 ----- stderr (ANSI styling stripped) -----
-[E0002] Error: expected `context` or `fn` or `import_assembly` or `import_geometry` or `import` or `pub` or `struct`, found `let`
+[E0002] Error: expected `context` or `fn` or `import_assembly` or `import_font` or `import_geometry` or `import` or `pub` or `struct`, found `let`
    ╭─[ crates/datum-cli/tests/golden/negative/lexer__out_of_range_numeric_literal_is_a_localized_lex_error.datum:1:1 ]
    │
  1 │ let x: Length = 99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999.0mm;
    │ ─┬─  
-   │  ╰─── expected `context` or `fn` or `import_assembly` or `import_geometry` or `import` or `pub` or `struct`, found `let`
+   │  ╰─── expected `context` or `fn` or `import_assembly` or `import_font` or `import_geometry` or `import` or `pub` or `struct`, found `let`
 ───╯
 
 [E0004] Error: numeric literal `99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999.0mm` is out of range

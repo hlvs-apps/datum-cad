@@ -147,6 +147,8 @@ struct Checker {
     /// module-scoped, immutable multi-member `Part`s. A free identifier matching one types
     /// as `Type::Part` (it is many bodies, so it never casts back to a single `Solid`).
     module_parts: BTreeSet<String>,
+    /// Names bound by `import_font <name> "path";`: module-scoped `Font`s.
+    module_fonts: BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
     /// Current expression-nesting depth (for the stack-overflow guard).
     expr_depth: usize,
@@ -174,6 +176,7 @@ impl Checker {
             imports: BTreeSet::new(),
             module_solids: BTreeSet::new(),
             module_parts: BTreeSet::new(),
+            module_fonts: BTreeSet::new(),
             diagnostics: Vec::new(),
             expr_depth: 0,
             depth_exceeded: false,
@@ -233,6 +236,9 @@ impl Checker {
                     // multi-member `Part` (assembly-motion inference M0). Record the name
                     // so a free identifier referencing it types as `Part`.
                     self.module_parts.insert(d.name.node.clone());
+                }
+                Item::ImportFont(d) => {
+                    self.module_fonts.insert(d.name.node.clone());
                 }
                 // A module context lowered to parameters (crate::context); its type and
                 // default are checked through its synthesized default function.
@@ -388,6 +394,7 @@ impl Checker {
                 | Item::Import(_)
                 | Item::ImportGeometry(_)
                 | Item::ImportAssembly(_)
+                | Item::ImportFont(_)
                 | Item::Context(_) => {}
             }
         }
@@ -1277,6 +1284,9 @@ impl Checker {
         // here even when not in the local `scope`.
         if self.module_parts.contains(name) {
             return Type::Part;
+        }
+        if self.module_fonts.contains(name) {
+            return Type::Font;
         }
         // A built-in process ident (`fdm`, `cnc_mill`, ...) is an obligation
         // target — the v2 replacement for v1's `target` decls.

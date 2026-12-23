@@ -77,7 +77,7 @@ top-level header and no top-level statements or `let`.
 
 ```ebnf
 program := item*
-item    := import | import_geometry | import_assembly | struct | fn | context
+item    := import | import_geometry | import_assembly | import_font | struct | fn | context
 ```
 
 ### 1.1 Whitespace and comments
@@ -210,8 +210,8 @@ Any other character after a backslash is `E0541`. So the two-inch mark is `"2\""
 ends in a backslash is `"a\\"`: in `"a\"` the quote is escaped and the string is not closed
 (`E0541`; one without its closing quote is `E0001`). A string is a `Text` value
 ([§6.4](#64-texts-text)), a part name ([§7.5](#75-part-names-the-project-file-and-the-name-registry))
-or the path of an `import` / `import_geometry` / `import_assembly`. A path is written with `/`; a new
-line or a tab in it (`"lib\teil"`) is `E0541`, in a part name `E0201`.
+or the path of an `import` / `import_geometry` / `import_assembly` / `import_font`. A path is written
+with `/`; a new line or a tab in it (`"lib\teil"`) is `E0541`, in a part name `E0201`.
 
 ### 1.6 Operators and punctuation (longest match)
 
@@ -281,6 +281,7 @@ type := Ident                              ; a named type
 | Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
 | SpringStrip | `SpringStrip` | stock properties for formed disc and wave springs ([§9.6](#96-springs)) |
 | StopSite | `StopSite` | unilateral contact created by `spring_stop` ([§9.6](#96-springs)) |
+| Font | `Font` | a font file bound by `import_font` ([§3.8](#38-import_font)) |
 | Dovetail | `Dovetail` | `dovetail_joint(…)` / `lap_dovetail(…)` — a dovetail spec; fields `tail`/`socket` (`Solid`), its sizes (`Length`) and `angle` (§9.3) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
@@ -290,7 +291,7 @@ type := Ident                              ; a named type
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
 `Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Text`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
-`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, any declared struct name, plus
+`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, `Font`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
 `struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
@@ -713,6 +714,31 @@ cannot flatten is a usage error: `E0474` (the default is no constructor call, th
 non-constant, the constructor lives in another module or is private, or the exported call passes
 the context something other than a constructor call), `E0491` (a constructor parameter that is
 neither a number of a named dimension nor a `Text`).
+
+### 3.8 `import_font`
+
+```ebnf
+import_font := 'import_font' Ident Str ';'
+```
+
+```datum
+import_font brand "fonts/Brand.ttf";     // a TrueType or OpenType font file, project-relative
+```
+
+Bind a **font file of the project** as a module-scoped **`Font`**, for texts in its letters:
+`text_profile("M6", 5mm, font: brand)`. The path passes the same project-root sandbox (`E0389`) as
+`import`. datum never takes a font of the system, and never another font for a letter this one lacks.
+
+- **`.ttf` and `.otf`, up to 16 MiB.** The outlines are the font's own Bézier curves, exact and
+  without hinting; pieces that overlap are one letter. A variable font is used at its default. The
+  text gets the font's kerning, ligatures and marks.
+- **The file is read when the design is loaded**, like the sources, at `check` too. `E0544` says why
+  a file cannot be used: it is missing, larger than 16 MiB, cut off, no TrueType or OpenType font, a
+  web font (`.woff`), a collection of fonts (`.ttc`), or it has no outlines (bitmap and colour fonts).
+- **The height of a text is the height of the capitals**, as the font states it, else as high as its
+  `H`. The distance between lines is the font's own, scaled with the letters.
+- A `Font` can be passed, returned and held in lists and structs like any opaque value (annotation
+  `Font`). The binding is private to its module; two modules may use the same name.
 
 ---
 
@@ -1457,8 +1483,8 @@ All take **positional arguments only**.
 | `polygon_profile(points)` | `([(Length, Length)])` | `Profile` |
 | `offset_profile(profile, distance)` | `(Profile, Length)` | `Profile` |
 | `fillet_profile(profile, radius)` | `(Profile, Length \| [Length])` | `Profile` |
-| `text_profile(content, height[, stroke:][, align:])` | `(Text, Length[, Length][, left \| center \| right])` | `Profile` ([§8.5](#85-text-on-parts)) |
-| `text_width(content, height[, stroke:])` | `(Text, Length[, Length])` | `Length` ([§8.5](#85-text-on-parts)) |
+| `text_profile(content, height[, stroke: \| font:][, align:])` | `(Text, Length[, Length \| Font][, left \| center \| right])` | `Profile` ([§8.5](#85-text-on-parts)) |
+| `text_width(content, height[, stroke: \| font:])` | `(Text, Length[, Length \| Font])` | `Length` ([§8.5](#85-text-on-parts)) |
 | `extrude(profile, height, axis)` | `(Profile, Length, Axis)` | `Solid` |
 | `arc_path(radius, angle)` | `(Length, Angle)` | `Path` |
 | `helix_path(radius, pitch, turns)` | `(Length, Length, Count)` | `Path` |
@@ -2312,8 +2338,8 @@ the builtin).
 
 ### 8.5 Text on parts
 
-`text_profile` sets a text ([§6.4](#64-texts-text)) as a `Profile` of real letters: lines and arcs, no
-points. `extrude` it, then `cut` it into a part (engraved) or `fuse` it onto one (raised).
+`text_profile` sets a text ([§6.4](#64-texts-text)) as a `Profile` of real letters with exact curves.
+`extrude` it, then `cut` it into a part (engraved) or `fuse` it onto one (raised).
 
 ```datum
 let mark = extrude(text_profile("M6", 5mm), 1mm, datum_z());
@@ -2327,24 +2353,26 @@ any order:
 | Option | Value | Without it |
 |---|---|---|
 | `stroke:` | `Length`, the width of the strokes | `height / 7` |
+| `font:` | `Font`, a font file of the project ([§3.8](#38-import_font)); not with `stroke:` | the technical lettering |
 | `align:` | the word `left`, `center` or `right` (`text_width` has no `align`) | `left` |
 
-An unknown option, one given twice, one without its name (`text_profile("M6", 5mm, 0.8mm)`) or
-another word behind `align:` is `E0542`. The word is no name: a variable called `center` changes
-nothing.
+An unknown option, one given twice, `font:` with `stroke:`, one without its name
+(`text_profile("M6", 5mm, 0.8mm)`) or another word behind `align:` is `E0542`. The word is no name: a
+variable called `center` changes nothing.
 
-- **Letters.** The technical lettering: one stroke width, round ends. It has `A–Z a–z 0–9 Ä Ö Ü ä ö ü
-  ß`, every other printable ASCII character and `× ± ° Ø µ`. Any other character is `E0540`, which names
-  it and its place. A text that is empty or has only blanks is `E0540` too.
+- **Letters.** The technical lettering has one stroke width and round ends, and the characters `A–Z a–z
+  0–9 Ä Ö Ü ä ö ü ß`, every other printable ASCII character and `× ± ° Ø µ`. A font has what its file
+  has: `text_profile("M6", 5mm, font: brand)`. A character without a letter is `E0540`, which names it
+  and its place; no other font stands in. A text that is empty or has only blanks is `E0540` too.
 - **Size.** `height` is the height of a capital letter, 0.1 mm to 10 m. The stroke is a thousandth of the
-  height at least, and 0.001 mm; at most a fifth, and a little less for some letters (`e` 0.19, `s` 0.18, `@` 0.17),
-  whose openings close first. Otherwise `E0543`, which names the limits for this text.
+  height at least, and 0.001 mm; at most a fifth, and a little less for the letters whose openings close
+  first (`e` 0.19, `s` 0.18, `@` 0.17). Otherwise `E0543`, which names the limits for this text.
 - **Place.** The profile is centred: x on the ink, y on half the height of a capital. A letter below the
   line (`g`) does not move the others, so labels of one size stand on one line. All letters are
   upright in the profile's own plane, read from +Z.
-- **Lines.** `\n` starts a new line, 1.75 × `height` below. An empty line counts, also the last one. The
-  block is centred as a whole: y halfway between the top of the first line's capitals and the last
-  baseline.
+- **Lines.** `\n` starts a new line, 1.75 × `height` below, with a font as far below as the font says. An
+  empty line counts, also the last one. The block is centred as a whole: y halfway between the top of
+  the first line's capitals and the last baseline.
 - **`align`** places the lines of a block. With `left` all lines start flush, with their first letter's
   ink; `center` puts the middles of their ink below each other, `right` the ends. One line is the
   same with all three.
@@ -2352,9 +2380,10 @@ nothing.
   columns stand below each other with `left`; `center` and `right` move each line as a whole.
 - **Blanks.** Spaces and tabs before the first letter indent a line with `left`. For `center` and
   `right`, and at the end of a line, they do not count.
-- **`text_width`** is the width of the ink of the widest line: exactly the width of the profile. A line
-  indented by blanks counts from where the other lines start. `require(text_width(name, 5mm) <= w - 4mm)`
-  makes sure that a label fits.
+- **`text_width`** is the width of the ink of the widest line: exactly the width of the profile. It is
+  the same with every `align`, but where blanks indent the widest line: that counts here, and the profile
+  is narrower with `center` and `right`. `require(text_width(name, 5mm) <= w - 4mm)` makes sure that a
+  label fits.
 
 A text has one outline or more for each letter, so only `extrude` takes it. `offset_profile`,
 `fillet_profile`, `revolve`, `sweep`, `sweep_sections`, `loft` and `loft_sections` need one closed
@@ -4721,7 +4750,7 @@ deliverable, `E0366`
 nested part not retained (`datum assembly`), `W0369` a bolt that a later part covers
 (`datum assembly`, a warning), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,
-`E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no
+`E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0544` a font file that cannot be used, `E0390` no
 `fn main`, `E0391` `main` emits nothing, `E0392`/`E0393`/`E0394` `if`/`for` eval,
 `E0395` bad spread, `E0396`–`E0398` index/list eval, `E0399` empty tuple.
 

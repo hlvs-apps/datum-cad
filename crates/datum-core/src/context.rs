@@ -207,6 +207,7 @@ pub fn lower_with_entries(program: &mut Program, entries: &BTreeSet<String>) -> 
             Item::Struct(s) => (s.name.node.as_str(), s.name.span),
             Item::ImportGeometry(d) => (d.name.node.as_str(), d.name.span),
             Item::ImportAssembly(d) => (d.name.node.as_str(), d.name.span),
+            Item::ImportFont(d) => (d.name.node.as_str(), d.name.span),
             _ => continue,
         };
         let (m, n) = match sym.split_once(SEP) {

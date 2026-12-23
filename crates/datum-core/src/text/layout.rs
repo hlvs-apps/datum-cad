@@ -256,7 +256,8 @@ mod tests {
     #[test]
     fn lines_and_columns_stand_where_they_should() {
         use Align::{Center, Left, Right};
-        let cases: [(&str, Align, &[(f64, f64)], f64); 14] = [
+        type Case = (&'static str, Align, &'static [(f64, f64)], f64);
+        let cases: [Case; 14] = [
             // On the middle of the capitals, with a letter below the baseline too.
             ("x", Left, &[(-0.5, -1.5)], 1.0),
             ("g", Right, &[(-0.5, -2.5)], 1.0),

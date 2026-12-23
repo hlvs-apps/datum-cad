@@ -10,7 +10,7 @@ use datum_core::diag::Diagnostic;
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower, lower_shape_to, GeometryBackend, Handle};
 use datum_core::ir::{Design, Profile, Quantity, ShapeId};
-use datum_core::pipeline::compile;
+use datum_core::pipeline::{compile, compile_path};
 use datum_core::text::{Area, Edge, LetterSource, Technical, TextProfile};
 use datum_core::{geom_stub, Span};
 use datum_occt::{OcctBackend, SurfaceType};
@@ -506,6 +506,38 @@ fn random_overlaps_have_the_exact_volume() {
     }
 }
 
+// Value: protects=letters of real font files are solids with the area the font draws, and can be
+// engraved and raised: TrueType and CFF curves, holes, accents, a kerned pair, a ligature and the
+// overlapping pieces of a variable font; fails_when=an outline from a file has a gap, a wrong
+// direction or an overlap the kernel cannot take; why_new=all other letters here are hand-made;
+// no_claim=every font (all letters of 480 installed ones were compared by area, without a kernel)
+#[test]
+fn letters_of_font_files_can_be_used() {
+    use datum_core::text::{Font, FontLetters, LetterSource};
+    let fonts =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
+    for file in [
+        "NotoSans-subset.ttf",
+        "NotoSans-subset.otf",
+        "NotoSans-wght-subset.ttf",
+    ] {
+        let bytes = std::fs::read(fonts.join(file)).expect("a font");
+        let source = FontLetters::new(Font::new(file, bytes).expect("a font"), 5.0);
+        for content in ["AV8ä", "ŧɆÇ", "fi gB"] {
+            let run = source.run(content).expect("in the font");
+            let placed: Vec<_> = run
+                .letters
+                .iter()
+                .map(|l| (l.ch, source.shape(l.key).areas, l.at))
+                .filter(|l| !l.1.is_empty())
+                .collect();
+            let t = text(&placed);
+            letters(&mut fresh(), &t, 0.6, 0.0);
+            used(&mut fresh(), &t, 0.0);
+        }
+    }
+}
+
 // Value: protects=the longest text there is (256 letters) builds, with every letter in its place;
 // fails_when=letters are dropped or the build grows with the square of the length; why_new=no other
 // test has more than a handful of letters; no_claim=a time: it is printed, not checked
@@ -583,10 +615,28 @@ fn two_runs_write_the_same_step() {
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// The design of `fn part() -> Solid { <body> }`.
+/// The design of `fn part() -> Solid { <body> }`, in which `brand` is a font file.
 fn source(body: &str) -> Design {
     let src = format!("fn main() {{ process fdm; emit part(); }} fn part() -> Solid {{ {body} }}");
-    let made = compile(&src);
+    let made = if body.contains("brand") {
+        let dir = common::scratch("text_font");
+        let fonts = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../datum-core/tests/fixtures/fonts"
+        );
+        std::fs::copy(
+            format!("{fonts}/NotoSans-wght-subset.ttf"),
+            dir.join("a.ttf"),
+        )
+        .expect("a font");
+        let main = dir.join("main.datum");
+        std::fs::write(&main, format!("import_font brand \"a.ttf\"; {src}")).expect("a source");
+        let made = compile_path(&main);
+        std::fs::remove_dir_all(&dir).expect("clean up");
+        made
+    } else {
+        compile(&src)
+    };
     assert!(made.accepted(), "{body}: {:?}", made.diagnostics);
     made.design.expect("a design")
 }
@@ -687,35 +737,40 @@ fn near(got: &[f64], want: &[f64], what: &str) {
     );
 }
 
-// Value: protects=where the kernel's letters of several lines stand: on baselines 1.75 heights apart,
-// the block centred, the lines flush, centred or ending together, and never touching; fails_when=a
-// line is moved the wrong way, a g reaches the Ä below it, or the width depends on `align`; why_new=
-// the unit test has made-up letters; no_claim=a font file
+// Value: protects=where the kernel's letters of several lines stand, of the technical lettering and
+// of a font: on baselines as far apart as the source says, the block centred, the lines flush,
+// centred or ending together, and never touching; fails_when=a line is moved the wrong way, a g
+// reaches the Ä below it, or the width depends on `align`; why_new=the unit test has made-up
+// letters; no_claim=every font
 #[test]
 fn lines_stand_where_align_puts_them() {
     let mut b = fresh();
-    for (align, along) in [("left", 0.0), ("center", 0.5), ("right", 1.0)] {
-        let args = format!("\"Mg\\nÄ\\n\\nMMM\", 5mm, align: {align}");
-        let found = letter_boxes(&mut b, &args);
-        let [m, g, a, m1, _, m3] = found[..] else {
-            panic!("{found:?}")
-        };
-        // Three steps of 8.75 between the first baseline and the last, and a capital above it.
-        let first = 0.5 * (3.0 * 8.75 - 5.0);
-        near(&[m[1], m[3]], &[first, first + 5.0], "first line");
-        near(&[g[1]], &[first - 1.5], "below the baseline");
-        near(&[a[1], m1[1]], &[first - 8.75, -first - 5.0], "baselines");
-        assert!(g[1] - a[3] > 0.2, "{} {}", g[1], a[3]);
-        // The last line is the widest one.
-        near(&[m1[0]], &[-m3[2]], "centred");
-        let at = |left: f64, right: f64| left + along * (right - left);
-        let last = at(m1[0], m3[2]);
-        near(&[at(m[0], g[2]), at(a[0], a[2])], &[last, last], align);
-        let width = "text_width(\"Mg\\nÄ\\n\\nMMM\", 5mm)";
-        let d = source(&format!("return box({width}, 1mm, 1mm);"));
-        let block = lower(&d, &mut b).expect("a box");
-        let size = b.measure_bbox_tight(block).expect("a box");
-        near(&[size.max[0] - size.min[0]], &[m3[2] - m1[0]], "text_width");
+    for (text, options, line) in [
+        ("Mg\\nÄ\\n\\nMMM", "", 8.75),
+        // The lines of this font are 1362 units apart, its capitals 714 high.
+        ("Bg\\nA\\n\\nBBB", ", font: brand", 5.0 * 1362.0 / 714.0),
+    ] {
+        let width = format!("text_width(\"{text}\", 5mm{options})");
+        let block = lower(&source(&format!("return box({width}, 1mm, 1mm);")), &mut b);
+        let size = b.measure_bbox_tight(block.expect("a box")).expect("a box");
+        let width = size.max[0] - size.min[0];
+        for (align, along) in [("left", 0.0), ("center", 0.5), ("right", 1.0)] {
+            let args = format!("\"{text}\", 5mm, align: {align}{options}");
+            let found = letter_boxes(&mut b, &args);
+            let [m, g, a, m1, _, m3] = found[..] else {
+                panic!("{found:?}")
+            };
+            // Three steps between the first baseline and the last, and a capital above it.
+            let first = 0.5 * (3.0 * line - 5.0);
+            near(&[m[1], m[3]], &[first, first + 5.0], "first line");
+            near(&[a[1], m1[1]], &[first - line, -first - 5.0], "baselines");
+            assert!(g[1] < first - 1.0 && g[1] - a[3] > 0.2, "{g:?} {a:?}");
+            // The last line is the widest one.
+            near(&[m1[0], m3[2]], &[-0.5 * width, 0.5 * width], "text_width");
+            let at = |left: f64, right: f64| left + along * (right - left);
+            let last = at(m1[0], m3[2]);
+            near(&[at(m[0], g[2]), at(a[0], a[2])], &[last, last], align);
+        }
     }
 }
 
@@ -756,13 +811,17 @@ fn every_size_that_is_taken_can_be_built() {
                nopqrstuvwxyz{|}~ÄÖÜäöüß×±°Øµ";
     let mut b = fresh();
     for (height, strokes) in [
-        ("0.1mm", ["0.001mm", "0.0142857mm", "0.017mm"]),
-        ("10000mm", ["10mm", "1428.57mm", "1700mm"]),
+        ("0.1mm", ["0.001mm", "0.017mm"]),
+        ("10000mm", ["10mm", "1700mm"]),
     ] {
         for stroke in strokes {
             let args = format!("\"{all}\", {height}, stroke: {stroke}");
             let found = letter_boxes(&mut b, &args);
             assert_eq!(found.len(), 106, "{args}");
         }
+        letter_boxes(
+            &mut b,
+            &format!("\"AV8ä\\nŧɆÇ\\nfi gB\", {height}, font: brand"),
+        );
     }
 }

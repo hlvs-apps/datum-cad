@@ -2,14 +2,17 @@
 
 use super::{LetterSource, MissingLetter};
 
-/// Why there is nothing to set in `text`.
-pub(crate) fn no_ink(text: &str) -> Option<&'static str> {
+/// Of a text without a letter in it.
+pub(crate) const ONLY_BLANKS: &str = "the text has only blanks: it needs at least one letter";
+
+/// Whether there is something to set in `text`, or why not.
+pub(crate) fn check(text: &str) -> Result<(), &'static str> {
     if text.is_empty() {
-        Some("the text is empty: it needs at least one letter")
+        Err("the text is empty: it needs at least one letter")
     } else if text.chars().all(char::is_whitespace) {
-        Some("the text has only blanks: it needs at least one letter")
+        Err(ONLY_BLANKS)
     } else {
-        None
+        Ok(())
     }
 }
 

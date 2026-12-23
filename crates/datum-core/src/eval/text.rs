@@ -10,8 +10,8 @@ use crate::text::call::TextCall;
 use crate::text::kept::Kept;
 use crate::text::label::{in_full, in_smaller_unit, print};
 use crate::text::{
-    content, layout, needs_one_outline, size, LetterSource, TextProfile, FUEL_PER_CHARACTER,
-    MAX_TEXT_CHARS,
+    content, layout, needs_one_outline, size, FontLetters, LetterSource, TextProfile,
+    FUEL_PER_CHARACTER, MAX_TEXT_CHARS,
 };
 use crate::units::{Dimension, Quantity};
 
@@ -142,20 +142,34 @@ impl Evaluator<'_> {
             self.fatal(why, call.height.span(), "E0543");
             return Err(Abort);
         }
-        let letters = size::technical(&text.content, height, stroke).map_err(|why| {
-            let at = call.stroke.unwrap_or(call.height).span();
-            self.fatal(why, at, "E0543");
-            Abort
-        })?;
-        let kept = std::mem::take(&mut self.letters);
-        let source = Kept {
-            letters,
-            made: kept,
+        let made = if let Some(font) = call.font {
+            let font = match self.eval_expr(font, scope)? {
+                Value::Font(font) => font,
+                other => {
+                    self.fatal(
+                        format!("`font:` must be a font, found {}", other.kind_name()),
+                        font.span(),
+                        "E0329",
+                    );
+                    return Err(Abort);
+                }
+            };
+            let source = format!("the font `{}`", font.name());
+            let letters = FontLetters::new(font, height);
+            self.set_text(&text, &call, height, &letters, &source, span)?
+        } else {
+            let letters = size::technical(&text.content, height, stroke).map_err(|why| {
+                let at = call.stroke.unwrap_or(call.height).span();
+                self.fatal(why, at, "E0543");
+                Abort
+            })?;
+            let made = std::mem::take(&mut self.letters);
+            let kept = Kept { letters, made };
+            let source = "the technical lettering";
+            let set = self.set_text(&text, &call, height, &kept, source, span);
+            self.letters = kept.made;
+            set?
         };
-        let at = call.content.span();
-        let made = self.set_text(&text, &source, height, call.align, at, span);
-        self.letters = source.made;
-        let made = made?;
         if name == "text_width" {
             let width = made.bounds().map_or(0.0, |b| b.max.0 - b.min.0);
             let fixed = text.numbers.is_empty() && sizes.iter().all(|s| s.1 == Sym::Const);
@@ -201,28 +215,31 @@ impl Evaluator<'_> {
         }
     }
 
-    /// Set `text` in the letters of `source`, paid for before it is done.
+    /// Set `text` as `call` says in `letters`, which messages call `source`. It is paid for before it
+    /// is done.
     fn set_text(
         &mut self,
         text: &Text,
-        source: &dyn LetterSource,
+        call: &TextCall,
         height: f64,
-        align: layout::Align,
-        at: Span,
+        letters: &dyn LetterSource,
+        source: &str,
         span: Span,
     ) -> EvalOut<TextProfile> {
-        if let Some(why) = content::no_ink(&text.content) {
-            self.fatal(why, at, "E0540");
-            return Err(Abort);
-        }
-        self.spend_n(text.chars() * FUEL_PER_CHARACTER, span)?;
-        self.spend_n(source.cost(&text.content), span)?;
-        let made = layout::set(&text.content, source, height, align).map_err(|missing| {
-            let name = "the technical lettering";
-            let why = content::no_letter(&text.content, missing, source, name);
-            self.fatal(why, at, "E0540");
+        let text = &text.content;
+        let refused = |this: &mut Self, why: &str| {
+            this.fatal(why, call.content.span(), "E0540");
             Abort
+        };
+        content::check(text).map_err(|why| refused(self, why))?;
+        self.spend_n(text.chars().count() as u64 * FUEL_PER_CHARACTER, span)?;
+        self.spend_n(letters.cost(text), span)?;
+        let made = layout::set(text, letters, height, call.align).map_err(|missing| {
+            refused(self, &content::no_letter(text, missing, letters, source))
         })?;
+        if made.letters.is_empty() {
+            return Err(refused(self, content::ONLY_BLANKS));
+        }
         self.spend_n(layout::pairs_cost(&made), span)?;
         self.spend_n(layout::solid_cost(&made), span)?;
         Ok(made)

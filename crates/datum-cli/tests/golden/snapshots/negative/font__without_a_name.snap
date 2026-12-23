@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/font__without_a_name.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1201 bytes, sha256 f6db2b60b66ec394258339d355d2feee2526b3e8de11d0dc508fdb77ca31ff91
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0002] Error: expected identifier, found string
+   ╭─[ crates/datum-cli/tests/golden/negative/font__without_a_name.datum:1:13 ]
+   │
+ 1 │ import_font "fonts/brand.ttf";
+   │             ────────┬────────  
+   │                     ╰────────── expected identifier, found string
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/font__without_a_name.datum` rejected with 1 error
+----- end -----

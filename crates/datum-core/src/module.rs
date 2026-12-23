@@ -46,6 +46,7 @@
 //! module tree always lowers to byte-identical output.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::ast::{
@@ -54,6 +55,7 @@ use crate::ast::{
 };
 use crate::diag::{Diagnostic, SourceFile};
 use crate::span::{Span, Spanned};
+use crate::text::{Font, MAX_FONT_BYTES};
 
 /// The character that joins a module prefix to a symbol when mangling an imported
 /// module's names. It is NOT a valid identifier character, so a mangled symbol can
@@ -757,6 +759,7 @@ impl Loader {
         // rewrite its paths, and collect the items.
         let mut program: Program = Vec::new();
         let root = self.root.clone();
+        let mut fonts = BTreeMap::new();
         for mi in 0..self.modules.len() {
             let prefix = self.modules[mi].prefix.clone();
             let dir = self.modules[mi].dir.clone();
@@ -784,6 +787,7 @@ impl Loader {
                     exports: &exports,
                     dir: &dir,
                     root: root.as_deref(),
+                    fonts: &mut fonts,
                     diagnostics: &mut self.diagnostics,
                     locals: Vec::new(),
                 };
@@ -856,6 +860,8 @@ impl Loader {
                         // multi-member `Part`). Registered like `import_geometry` — mangled
                         // per-module, duplicate-checked, module-private (never `pub`).
                         Item::ImportAssembly(d) => (d.name.node.clone(), d.name.span, false),
+                        // A module-scoped `Font`, private like the other imported files.
+                        Item::ImportFont(d) => (d.name.node.clone(), d.name.span, false),
                         // A `context` binds no top-level symbol: its name is read like a
                         // parameter (crate::context checks it against the module's items).
                         Item::Import(_) | Item::Context(_) => continue,
@@ -1182,6 +1188,24 @@ fn resolve_asset_within_root(
     }
 }
 
+/// The font in the file at `path`, called `name` in messages, or why it cannot be used. Only a
+/// regular file is opened (a pipe would wait), and no more of it is read than a font may have.
+fn read_font(path: &Path, name: &str) -> Result<Font, String> {
+    let unreadable = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => "there is no such file".to_string(),
+        _ => format!("the file cannot be read ({e})"),
+    };
+    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err("it is not a file".to_string());
+    }
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FONT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    Font::new(name, bytes)
+}
+
 /// Split a WRITTEN asset string (`"file.stp#product"`) into its file path and STEP
 /// product selector, deciding with the filesystem (relative to the importing module's
 /// `dir`), never by extension — a product name may itself look like a file name
@@ -1280,6 +1304,9 @@ struct Rewriter<'a> {
     /// The project root the asset path must stay inside (the same E0389 sandbox
     /// boundary `import` uses). `None` only for a not-yet-rooted loader.
     root: Option<&'a Path>,
+    /// The fonts read so far, or why one cannot be used, by canonical path: a file that several
+    /// modules import is read once.
+    fonts: &'a mut BTreeMap<String, Result<Font, String>>,
     diagnostics: &'a mut Vec<Diagnostic>,
     /// The LOCAL bindings in scope while a function body is rewritten (parameters,
     /// `let` / tuple names, loop and comprehension variables; block-scoped like the
@@ -1307,6 +1334,7 @@ impl Rewriter<'_> {
             Item::Import(_) => None,
             Item::ImportGeometry(d) => self.rewrite_import_geometry(d).map(Item::ImportGeometry),
             Item::ImportAssembly(d) => self.rewrite_import_assembly(d).map(Item::ImportAssembly),
+            Item::ImportFont(d) => self.rewrite_import_font(d).map(Item::ImportFont),
             Item::Struct(s) => Some(Item::Struct(self.rewrite_struct(s))),
             Item::Fn(f) => Some(Item::Fn(self.rewrite_fn(f))),
             Item::Context(c) => Some(Item::Context(self.rewrite_context(c))),
@@ -1351,35 +1379,68 @@ impl Rewriter<'_> {
         // with the filesystem so a `#` in a directory or file name stays in the path.
         let written = d.written();
         let (file, product) = split_asset_product(self.dir, &written);
-        // Validate + resolve against the E0389 sandbox (reusing `import`'s rule).
-        match resolve_asset_within_root(self.dir, self.root, &file) {
-            Ok(abs) => Some(crate::ast::ImportGeometryDecl {
-                name: Spanned::new(mangle(self.prefix, &d.name.node), name_span),
-                // Record the validated ABSOLUTE path; the raw written path was only
-                // ever needed for resolution + the sandbox check, both done now.
-                path: Spanned::new(abs, path_span),
-                product,
-                // Capture the project root so the lowerer can RE-VALIDATE the asset
-                // path against this boundary at build time (E0458, the TOCTOU guard):
-                // a missing in-tree intermediate dir swapped for an out-of-tree
-                // symlink between check and build is caught at the build-time read.
-                root: self.root.map(|r| r.to_string_lossy().into_owned()),
-                span: item_span,
-            }),
-            Err(()) => {
-                self.err(
-                    format!(
-                        "import_geometry asset `{}` escapes the project root: an asset path must \
-                         resolve to a file INSIDE the project tree (no absolute paths, no `..` \
-                         that climbs out, no symlink out of the tree)",
-                        written
-                    ),
-                    path_span,
-                    "E0389",
-                );
-                None
-            }
+        // Record the validated ABSOLUTE path; the raw written path was only ever needed for
+        // resolution + the sandbox check, both done now.
+        let abs = self.sandboxed("import_geometry asset", &file, &written, path_span)?;
+        Some(crate::ast::ImportGeometryDecl {
+            name: Spanned::new(mangle(self.prefix, &d.name.node), name_span),
+            path: Spanned::new(abs, path_span),
+            product,
+            // Capture the project root so the lowerer can RE-VALIDATE the asset
+            // path against this boundary at build time (E0458, the TOCTOU guard):
+            // a missing in-tree intermediate dir swapped for an out-of-tree
+            // symlink between check and build is caught at the build-time read.
+            root: self.root.map(|r| r.to_string_lossy().into_owned()),
+            span: item_span,
+        })
+    }
+
+    /// The canonical path of `file` (relative to this module's directory), which must lie inside
+    /// the project: else `E0389` at `span`, about the `what` that is written as `written`.
+    fn sandboxed(&mut self, what: &str, file: &str, written: &str, span: Span) -> Option<String> {
+        let inside = resolve_asset_within_root(self.dir, self.root, file);
+        if inside.is_err() {
+            self.err(
+                format!(
+                    "{what} `{written}` escapes the project root: an asset path must \
+                     resolve to a file INSIDE the project tree (no absolute paths, no `..` \
+                     that climbs out, no symlink out of the tree)"
+                ),
+                span,
+                "E0389",
+            );
         }
+        inside.ok()
+    }
+
+    /// Rewrite an `import_font <name> "path";` item: mangle the name, rebase the spans, check the
+    /// path against the project root (`E0389`) and READ the font (`E0544`). An item whose font
+    /// cannot be used stays, without it, so the program still names every file it depends on.
+    fn rewrite_import_font(
+        &mut self,
+        d: crate::ast::ImportFontDecl,
+    ) -> Option<crate::ast::ImportFontDecl> {
+        let written = d.path.node;
+        let span = self.sp(d.path.span);
+        let path = self.sandboxed("import_font file", &written, &written, span)?;
+        let font = self
+            .fonts
+            .entry(path.clone())
+            .or_insert_with(|| read_font(Path::new(&path), &written))
+            .clone();
+        if let Err(why) = &font {
+            self.err(
+                format!("cannot use the font `{written}`: {why}"),
+                span,
+                "E0544",
+            );
+        }
+        Some(crate::ast::ImportFontDecl {
+            name: Spanned::new(mangle(self.prefix, &d.name.node), self.sp(d.name.span)),
+            path: Spanned::new(path, span),
+            font: font.ok(),
+            span: self.sp(d.span),
+        })
     }
 
     /// Rewrite an `import_assembly <name> "path";` item (assembly-motion inference M0):
@@ -1399,28 +1460,14 @@ impl Rewriter<'_> {
         // that survives it is rejected by the evaluator (E0447).
         let written = d.written();
         let (file, product) = split_asset_product(self.dir, &written);
-        match resolve_asset_within_root(self.dir, self.root, &file) {
-            Ok(abs) => Some(crate::ast::ImportAssemblyDecl {
-                name: Spanned::new(mangle(self.prefix, &d.name.node), name_span),
-                path: Spanned::new(abs, path_span),
-                product,
-                root: self.root.map(|r| r.to_string_lossy().into_owned()),
-                span: item_span,
-            }),
-            Err(()) => {
-                self.err(
-                    format!(
-                        "import_assembly asset `{}` escapes the project root: an asset path must \
-                         resolve to a file INSIDE the project tree (no absolute paths, no `..` \
-                         that climbs out, no symlink out of the tree)",
-                        written
-                    ),
-                    path_span,
-                    "E0389",
-                );
-                None
-            }
-        }
+        let abs = self.sandboxed("import_assembly asset", &file, &written, path_span)?;
+        Some(crate::ast::ImportAssemblyDecl {
+            name: Spanned::new(mangle(self.prefix, &d.name.node), name_span),
+            path: Spanned::new(abs, path_span),
+            product,
+            root: self.root.map(|r| r.to_string_lossy().into_owned()),
+            span: item_span,
+        })
     }
 
     fn rewrite_struct(&mut self, s: StructDecl) -> StructDecl {

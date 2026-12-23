@@ -15,6 +15,7 @@ fn plate(brand: Length = 1mm) -> Solid {
     let m = text_width("M6", 5mm, 0.8mm);
     // The values themselves.
     let n = text_profile(6, 5deg, stroke: 2);
+    let o = text_profile("M6", 5mm, font: "Arial");
     // Every other builtin takes no names.
     return extrude(profile: a, 1mm, datum_z());
 }

@@ -214,7 +214,7 @@ fn edge_bounds(from: (f64, f64), edge: Edge, to: (f64, f64)) -> Bounds {
 }
 
 /// An edge between its two ends, as a curve over t from 0 to 1.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Curve {
     pub from: (f64, f64),
     pub edge: Edge,
@@ -236,6 +236,18 @@ impl Curve {
             to,
             circle,
         }
+    }
+
+    /// The same curve from its other end.
+    pub fn turned(&self) -> Curve {
+        let edge = match self.edge {
+            Edge::Cubic { first, second } => Edge::Cubic {
+                first: second,
+                second: first,
+            },
+            same => same,
+        };
+        Curve::new(self.to, edge, self.from)
     }
 
     /// The curve as a cubic Bézier curve; not for an arc.

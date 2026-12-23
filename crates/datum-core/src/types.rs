@@ -142,6 +142,8 @@ pub enum Type {
     /// Which part(s) of a `screw` turn: `turning(hole)`, `turning(hole, thread)`.
     /// Annotatable as `Turning`; consumed by `screw(...)` as its third argument.
     Turning,
+    /// A font file of the project, bound by `import_font`. Annotatable as `Font`.
+    Font,
     /// A homogeneous list `[T]`. An eval-time-only collection; never reaches IR.
     List(Box<Type>),
     /// A heterogeneous, fixed-arity tuple `(T1, T2, ...)`. Eval-time only;
@@ -225,6 +227,7 @@ impl Type {
             "Wheel" => Some(Type::Wheel),
             "RideAssembly" => Some(Type::RideAssembly),
             "Turning" => Some(Type::Turning),
+            "Font" => Some(Type::Font),
             _ => None,
         }
     }
@@ -312,6 +315,7 @@ impl Type {
             Type::Wheel => "Wheel".to_string(),
             Type::RideAssembly => "RideAssembly".to_string(),
             Type::Turning => "Turning".to_string(),
+            Type::Font => "Font".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(
                 "({})",

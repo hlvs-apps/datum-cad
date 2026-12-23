@@ -133,7 +133,7 @@ fn united(strokes: &[Area]) -> Option<Vec<Area>> {
         let near = |c: &&(f64, f64)| (c.0 - p.0).hypot(c.1 - p.1) <= CORNER;
         corners.iter().find(near).copied().unwrap_or(p)
     };
-    let areas = union(strokes, &mut Steps::new()).ok()?;
+    let areas = union(strokes, &Steps::new()).ok()?;
     (areas.is_empty() == strokes.is_empty())
         .then(|| areas.iter().map(|a| a.mapped(exact)).collect())
 }

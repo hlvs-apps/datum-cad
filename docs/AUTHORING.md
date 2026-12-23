@@ -41,7 +41,7 @@ syntax. If a form is not shown here, it does not exist.
 ## 2. Program skeleton
 
 A program is a set of top-level **items**: `import`, `import_geometry`,
-`import_assembly`, `struct`, `fn` and `context` (in any order, no top-level header). The entry
+`import_assembly`, `import_font`, `struct`, `fn` and `context` (in any order, no top-level header). The entry
 point is `fn main`, which:
 
 - takes **no parameters** and returns unit;
@@ -452,8 +452,8 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `polygon_profile(points: [(Length, Length)])` | `Profile` | `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])` — an **arbitrary** closed outline through section-local points (either winding; do **not** repeat the first point). Vertices may be computed (`(w - h * tan(lean), h)`). < 3 / > 1024 points, a repeated point, zero area or a self-intersection → `E0486` at `datum check` |
 | `offset_profile(p: Profile, d: Length)` | `Profile` | `offset_profile(outline, 0.4mm)` — grow `p` outward by `d` (round convex corners), shrink when `d < 0`. An inward offset that collapses/splits the outline → `E0487` |
 | `fillet_profile(p: Profile, r: Length \| [Length])` | `Profile` | `fillet_profile(rect_profile(40.0mm, 20.0mm), 3.0mm)` rounds every sharp corner; `fillet_profile(poly, [0.0mm, 2.0mm, 2.0mm, 0.0mm])` one radius **per corner** in order (polygon: authored order; rect: CCW from lower-left; `0mm` = sharp). A radius that does not fit, a wrong count, or a round base → `E0488` |
-| `text_profile(content: Text, height: Length[, stroke: Length][, align: left])` | `Profile` | `text_profile(label("M", 6), 5mm, stroke: 0.8mm)` — exact letters, centred, `height` = a capital's. `\n` = new line, `\t` = column; `align:` takes the bare word `left` / `center` / `right`. The options ONLY by name (`E0542`). Only `extrude` takes it (`E0545`) (§6.17) |
-| `text_width(content: Text, height: Length[, stroke: Length])` | `Length` | `require(text_width(name, 5mm) <= w - 4mm)` — the ink of the widest line |
+| `text_profile(content: Text, height: Length[, stroke: Length \| font: Font][, align: left])` | `Profile` | `text_profile(label("M", 6), 5mm, stroke: 0.8mm)` — exact letters, centred, `height` = a capital's. `\n` = new line, `\t` = column; `align:` takes the bare word `left` / `center` / `right`. The options ONLY by name (`E0542`). Only `extrude` takes it (`E0545`) (§6.17) |
+| `text_width(content: Text, height: Length[, stroke: Length \| font: Font])` | `Length` | `require(text_width(name, 5mm) <= w - 4mm)` — the ink of the widest line |
 | `extrude(profile: Profile, height: Length, axis: Axis)` | `Solid` | `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — drag a 2D `profile` straight along `axis` (`+Z`) for `height` (a prism). height **positive** else `E0441`; a kernel build failure → `E0443` |
 | `arc_path(radius: Length, angle: Angle)` | `Path` | `arc_path(30.0mm, 90deg)` — a **circular-arc** sweep path of `radius` through `angle` (an elbow/bend). radius **positive**, angle in `(0, 2π]`, else `E0440` |
 | `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440`. `sweep` takes the profile as the helix's **axial section** (local `+X` radially outward, `+Y` along the axis, origin on the helix; the axis runs through `(-radius, 0, 0)`, a right-hand helix) — a V profile on a core is a screw thread; taller than `pitch` or reaching the axis → `E0443` |
@@ -1708,6 +1708,8 @@ fn post(number: Count, length: Length) -> Solid {
 
 - The profile is centred, so `move` it to where the middle of the label belongs. Labels of one size stand
   on one line, whatever their letters.
+- Letters of a font file: `import_font brand "fonts/Brand.ttf";` at the top, then
+  `text_profile(words, size, font: brand)` and the same `font:` in `text_width`.
 - `cut` engraves, `fuse` raises: let a raised text start 0.4 mm inside the part.
 - The letters are read from +Z. Turn the extruded text with `rotate`, never with `mirror`:
   `rotate(mark, 1, 0, 0, 90deg)` is read from the front (−Y), `rotate(mark, 1, 0, 0, 180deg)` from below.

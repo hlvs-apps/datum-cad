@@ -29,6 +29,7 @@ fn unit_literal(t: &Type) -> Option<&'static str> {
 fn option_for(t: &Type) -> Option<&'static str> {
     match t {
         Type::Scalar(Dimension::Length) => Some("stroke"),
+        Type::Font => Some("font"),
         _ => None,
     }
 }
@@ -80,6 +81,7 @@ impl Checker {
             ("argument 1", Some(call.content), Type::Text),
             ("argument 2", Some(call.height), Type::length()),
             ("`stroke:`", call.stroke, Type::length()),
+            ("`font:`", call.font, Type::Font),
         ];
         for (what, value, want) in wanted {
             let Some(value) = value else { continue };

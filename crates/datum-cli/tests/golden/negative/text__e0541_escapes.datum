@@ -2,6 +2,7 @@
 import "lib\teil";
 import "parts\plate";
 import_geometry cube "C:\new\cube.step";
+import_font brand "fonts\times.ttf";
 
 fn main() {
     let right = "a \"quote\", a \\ backslash,\na line and a\ttab";
