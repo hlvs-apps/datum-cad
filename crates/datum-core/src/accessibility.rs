@@ -234,7 +234,8 @@ impl AccessibilityReport {
             Some(name) => format!("`{name}` (part #{m})"),
             None => format!("part #{m}"),
         };
-        let mut covered: Vec<(String, usize, Vec<crate::span::Span>)> = Vec::new();
+        // (bolt, the part over it, whether that part was in before the bolt, where)
+        let mut covered: Vec<(String, usize, bool, Vec<crate::span::Span>)> = Vec::new();
         for f in &mut self.fasteners {
             let screw = design
                 .standard_parts
@@ -263,7 +264,8 @@ impl AccessibilityReport {
                 .mounting_pose
                 .as_ref()
                 .is_some_and(|p| p.emitted.is_some());
-            let goes_in = elsewhere || order.hardware.iter().any(|s| s.connector == f.connector);
+            let step = order.hardware.iter().find(|s| s.connector == f.connector);
+            let goes_in = elsewhere || step.is_some();
             if !order.is_ordered() || !goes_in || f.status == Status::Pass {
                 continue;
             }
@@ -279,16 +281,24 @@ impl AccessibilityReport {
                         .connectors
                         .get(f.connector)
                         .map_or(crate::span::Span::new(0, 0), |c| c.span);
-                    match covered
-                        .iter_mut()
-                        .find(|(s, b, _)| (s.as_str(), *b) == (screw.as_str(), blocker))
-                    {
+                    // (In already: the bolt went in while its parts stood aside, or in the
+                    // pose they are put together in.)
+                    let was_in = step
+                        .is_some_and(|s| order.order.iter().take(s.after).any(|&m| m == blocker));
+                    match covered.iter_mut().find(|(s, b, w, _)| {
+                        (s.as_str(), *b, *w) == (screw.as_str(), blocker, was_in)
+                    }) {
                         Some((.., spans)) => spans.push(span),
-                        None => covered.push((screw.clone(), blocker, vec![span])),
+                        None => covered.push((screw.clone(), blocker, was_in, vec![span])),
                     }
+                    let then = if was_in {
+                        "in its final place"
+                    } else {
+                        "later"
+                    };
                     format!(
                         "a tool reaches the `{screw}` fastener head when it goes in; {} covers it \
-                         later: REACHABLE",
+                         {then}: REACHABLE",
                         part(blocker)
                     )
                 }
@@ -300,20 +310,25 @@ impl AccessibilityReport {
         }
         covered
             .into_iter()
-            .map(|(screw, blocker, spans)| {
+            .map(|(screw, blocker, was_in, spans)| {
                 let (bolts, them) = match spans.len() {
                     1 => (format!("bolt `{screw}` is"), "it"),
                     n => (format!("{n} bolts `{screw}` are"), "them"),
                 };
                 let cover = part(blocker);
-                let warning = crate::diag::Diagnostic::warning(
+                let why = if was_in {
                     format!(
-                        "the {bolts} covered by {cover}, which goes in later: you can put \
-                         {them} in, but to loosen {them} you have to take {cover} off first"
-                    ),
-                    spans[0],
-                )
-                .with_code("W0369");
+                        "the {bolts} covered by {cover} in the finished machine: you can put \
+                         {them} in before the parts are moved to their final place, but to loosen \
+                         {them} you have to move them back first"
+                    )
+                } else {
+                    format!(
+                        "the {bolts} covered by {cover}, which goes in later: you can put {them} \
+                         in, but to loosen {them} you have to take {cover} off first"
+                    )
+                };
+                let warning = crate::diag::Diagnostic::warning(why, spans[0]).with_code("W0369");
                 spans.iter().skip(1).fold(warning, |w, &span| {
                     let same = format!("covered by {cover} too");
                     w.with_label(crate::diag::Label::new(span, same))

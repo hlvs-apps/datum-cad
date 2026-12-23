@@ -564,8 +564,9 @@ pub(super) fn hardware_path(
         .take(MAX_GROUPS)
         .collect();
     for &h in &within_reach {
-        // (Small bodies: a way out, where there is one, is found with a fraction of the work.)
-        let budget = rigid_path::Budget::one_of(MAX_GROUPS);
+        // (The last resort for small bodies: an eighth of one full search for all together, each
+        // its own share.)
+        let budget = rigid_path::Budget::one_of(MAX_GROUPS * within_reach.len());
         let mut leads: Vec<([f64; 3], f64)> = Vec::new();
         for (k, way) in geom.cands[h].iter().enumerate() {
             let Some(lead) = way.pre.filter(|p| !leads.contains(p)) else {
