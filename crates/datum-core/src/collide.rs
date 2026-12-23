@@ -1,6 +1,7 @@
 //! MESH COLLISION for the assembly sweeps — the insertion-order search, its maneuvers, a
 //! keyed joint's turn and the motion check measure each sample against triangle meshes
-//! instead of an exact kernel boolean.
+//! instead of an exact kernel boolean. The joint proofs ([`crate::joint`]) take certificates
+//! from the same meshes: [`proves_overlap`] and [`clear_of_region`].
 //!
 //! ## Why
 //!
@@ -707,9 +708,13 @@ impl CollisionMesh {
         let mut comp_of_root: std::collections::BTreeMap<u32, u32> = Default::default();
         let mut tri_comp = Vec::with_capacity(out_tris.len());
         let mut comps: Vec<Component> = Vec::new();
-        for (ti, t) in out_tris.iter().enumerate() {
+        // The volume is summed about a vertex of the component itself: about an origin far away
+        // (a part modelled a kilometre off) its terms cancel down to noise.
+        let mut about: Vec<V> = Vec::new();
+        for t in &out_tris {
             let r = find(&mut parent, t[0]);
             let c = *comp_of_root.entry(r).or_insert_with(|| {
+                about.push(verts[t[0] as usize]);
                 comps.push(Component {
                     reps: Vec::new(),
                     volume: 0.0,
@@ -725,9 +730,9 @@ impl CollisionMesh {
                 verts[t[2] as usize],
             );
             let comp = &mut comps[c as usize];
-            comp.volume += dot(a, cross(b, cc)) / 6.0;
+            let [u, v, w] = [a, b, cc].map(|p| sub(p, about[c as usize]));
+            comp.volume += dot(u, cross(v, w)) / 6.0;
             comp.area += 0.5 * norm2(cross(sub(b, a), sub(cc, a))).sqrt();
-            let _ = ti;
             for p in [a, b, cc] {
                 comp.bb.grow(p);
             }
@@ -1975,9 +1980,9 @@ pub fn judge_overlap(
     cap: f64,
 ) -> (Verdict, f64) {
     let mut touch = 0.0;
-    let v = match judge_inner(a, b, allowance, cap, false, &mut touch) {
+    let v = match judge_inner(a, b, allowance, cap, Ask::Verdict, &mut touch) {
         Quick::Done(v) => v,
-        // (`quick == false` always certifies.)
+        // (Only a quick question is answered by a depth.)
         Quick::Deep(_) => Verdict::Unsure,
     };
     stats::bump(match v {
@@ -2169,7 +2174,7 @@ pub fn judge_verdict(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f6
 /// poses ([`judge`] on them) instead of every one. Its [`Verdict::Apart`] distance is a
 /// lower bound within a factor `1 + `[`QUICK_DISTANCE_SLACK`] of the gap.
 pub fn judge_quick(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64) -> Quick {
-    let q = judge_inner(a, b, allowance, cap, true, &mut 0.0);
+    let q = judge_inner(a, b, allowance, cap, Ask::Quick, &mut 0.0);
     match q {
         Quick::Done(v) => stats::bump(match v {
             Verdict::Apart(_) => &stats::APART,
@@ -2182,15 +2187,107 @@ pub fn judge_quick(a: &MeshInstance, b: &MeshInstance, allowance: f64, cap: f64)
     q
 }
 
+/// Whether the REAL solids PROVABLY share more than `allowance` (mm³): only a certificate
+/// (disjoint balls inside both, or a whole component), never the volume ESTIMATE that may
+/// also make a pose a [`Verdict::Collide`] — for a caller to whom an overlap is the proof it
+/// is after (the joint cross-check: a lifted ball held by its socket). `false` proves
+/// nothing.
+pub fn proves_overlap(a: &MeshInstance, b: &MeshInstance, allowance: f64) -> bool {
+    judge_inner(a, b, allowance, 1.0, Ask::Proof, &mut 0.0) == Quick::Done(Verdict::Collide)
+}
+
+/// At most this many boxes and triangle pieces are measured by one [`clear_of_region`].
+const MAX_REGION_PROBES: usize = 400_000;
+
+/// Whether the REAL solid of `a` PROVABLY keeps more than `margin` (mm) from a CONNECTED
+/// region of the world: `distance(p)` is a lower bound of the distance of the world point `p`
+/// from the region, `witness` a point of the region. `false` proves nothing.
+///
+/// Every point of a ball about `c` of radius `ρ` is at least `distance(c) − ρ` from the region:
+/// a box of the mesh's hierarchy, or a triangle, is clear when that exceeds the margin and the
+/// mesh's deviation — a triangle that is not is halved across its longest edge, until its
+/// centre itself is too near. With the whole surface clear, the region (connected) lies wholly
+/// inside or wholly outside the solid, and the witness tells which.
+pub fn clear_of_region(
+    a: &MeshInstance,
+    margin: f64,
+    witness: V,
+    distance: impl Fn(V) -> f64,
+) -> bool {
+    let m = &*a.mesh;
+    let need = margin + m.deviation;
+    let mut probes = 0usize;
+    let mut nodes = vec![0u32];
+    while let Some(ni) = nodes.pop() {
+        let node = m.bvh.nodes[ni as usize];
+        let centre = scale(add(node.bb.min, node.bb.max), 0.5);
+        let rho = 0.5 * norm2(sub(node.bb.max, node.bb.min)).sqrt();
+        probes += 1;
+        if distance(a.pose.apply(centre)) - rho > need {
+            continue;
+        }
+        if node.count == 0 {
+            nodes.extend([node.start, node.start + 1]);
+            continue;
+        }
+        let mut pieces: Vec<[V; 3]> = m.bvh.idx
+            [node.start as usize..(node.start + node.count) as usize]
+            .iter()
+            .map(|&t| m.tri(t))
+            .collect();
+        while let Some([p, q, s]) = pieces.pop() {
+            probes += 1;
+            let centre = scale(add(add(p, q), s), 1.0 / 3.0);
+            let rho = [p, q, s]
+                .map(|v| norm2(sub(v, centre)))
+                .into_iter()
+                .fold(0.0, f64::max)
+                .sqrt();
+            let d = distance(a.pose.apply(centre));
+            if d - rho > need {
+                continue;
+            }
+            // (An undefined distance proves nothing either.)
+            if d.is_nan() || d <= need || probes > MAX_REGION_PROBES {
+                return false;
+            }
+            let (pq, qs, sp) = (norm2(sub(p, q)), norm2(sub(q, s)), norm2(sub(s, p)));
+            let [u, v, tip] = if pq >= qs && pq >= sp {
+                [p, q, s]
+            } else if qs >= sp {
+                [q, s, p]
+            } else {
+                [s, p, q]
+            };
+            let mid = scale(add(u, v), 0.5);
+            pieces.push([u, mid, tip]);
+            pieces.push([mid, v, tip]);
+        }
+    }
+    m.inside(a.pose.inverse().apply(witness)) == Some(false)
+}
+
+/// What a caller of [`judge_inner`] wants to know.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// [`judge_quick`]: no proof of an overlap tried.
+    Quick,
+    /// [`judge`]: the whole verdict.
+    Verdict,
+    /// [`proves_overlap`]: a [`Verdict::Collide`] by proof alone.
+    Proof,
+}
+
 fn judge_inner(
     a: &MeshInstance,
     b: &MeshInstance,
     allowance: f64,
     cap: f64,
-    quick: bool,
+    ask: Ask,
     touch: &mut f64,
 ) -> Quick {
     use Quick::Done;
+    let quick = ask == Ask::Quick;
     let rel = a.pose.inverse().compose(&b.pose); // b's frame → a's frame
     let ma = &*a.mesh;
     let mb = &*b.mesh;
@@ -2208,8 +2305,19 @@ fn judge_inner(
     let bbox_b_in_a = mb.bb.moved(&rel);
     let bbox_a_in_b = ma.bb.moved(&inv);
     let mut deep: Vec<Deep> = Vec::new();
-    // Whole components inside the other mesh (no surface contact at all for them).
+    // Whole components inside the other mesh, and the most of what one of them PROVABLY shares
+    // with it: only while the surfaces keep apart by more than round-off. In contact, a
+    // component that no triangle crosses may still leave the other body where its edges end
+    // exactly on that one's surface.
+    let mut contained = false;
     let mut contained_volume = 0.0_f64;
+    // What a shell encloses is not all material: the voids of either body may lie in it.
+    // (All of them are taken off, wherever they are: too much never proves too much.)
+    let band = ma.deviation + mb.deviation;
+    let voids: f64 = (ma.comps.iter().chain(&mb.comps))
+        .filter(|c| c.volume < 0.0)
+        .map(|c| c.volume.abs() + c.area * band)
+        .sum();
     let mut unknown = false;
     let (xs, cofaces) = if d > 0.0 {
         (Vec::new(), Vec::new())
@@ -2261,11 +2369,11 @@ fn judge_inner(
                                 depth,
                             });
                             if !crossed.contains(&(ci as u32)) && comp.volume > 0.0 {
-                                // No surface of this outer shell crosses the other: all of
-                                // it lies inside.
-                                contained_volume = contained_volume.max(
-                                    comp.volume.abs() - comp.area * (ma.deviation + mb.deviation),
-                                );
+                                contained = true;
+                                if d > PLANE_EPS {
+                                    contained_volume = contained_volume
+                                        .max(comp.volume - comp.area * band - voids);
+                                }
                             }
                             break;
                         }
@@ -2291,7 +2399,6 @@ fn judge_inner(
             // proves them apart at all: two nearly tangent cylinders have disjoint
             // inscribed meshes while their real surfaces overlap, by a volume that grows
             // with their length. A closer pair is the kernel's.
-            let band = ma.deviation + mb.deviation;
             if d <= band {
                 unsure_note(|| {
                     format!("meshes apart by {d:.5}, within the deviation band {band:.5}")
@@ -2347,6 +2454,9 @@ fn judge_inner(
         return Done(Verdict::Unsure);
     }
     let shallow = deep.is_empty() && deepest_local <= tol && cofaces.is_empty();
+    if shallow && ask == Ask::Proof {
+        return Done(Verdict::Unsure); // nothing deep enough to prove an overlap from
+    }
     if shallow && !unknown && !flood_unknown {
         // Nothing reaches deeper than the band — but two near-coincident bodies (two
         // spheres a hundredth apart) cross only within the band too, and overlap almost
@@ -2436,7 +2546,9 @@ fn judge_inner(
         allowance,
         contained_volume,
     );
-    if v != Verdict::Unsure || !cofaces.is_empty() || contained_volume > 0.0 {
+    // (The overlap's region below is sought from the crossings: a component that lies wholly
+    // inside is the kernel's.)
+    if v != Verdict::Unsure || !cofaces.is_empty() || contained || ask == Ask::Proof {
         return Done(v);
     }
     // No proof either way. The overlap's region (when it can be bounded) passes the pose
@@ -3294,6 +3406,328 @@ mod tests {
         let b = inst(boxm([40.0; 3], [50.0; 3]));
         assert_eq!(judge(&a, &b, 1.0, 100.0), Verdict::Collide);
         assert_eq!(judge(&b, &a, 1.0, 100.0), Verdict::Collide);
+    }
+
+    // Value: protects=an overlap is called PROVEN only by a certificate, so a joint probe never passes on an estimate or on an overlap within the allowance; fails_when=proves_overlap accepts a volume at or below the allowance, ignores a mesh's deviation, or takes judge's ray estimate for a proof; why_new=proves_overlap is new and reads an overlap as the GOOD outcome, where judge reads it as the bad one; seam=none; no_claim=how thin an overlap it still proves
+    #[test]
+    fn an_overlap_is_proven_only_by_a_certificate_above_the_allowance() {
+        let block = inst(boxm([0.0; 3], [30.0; 3]));
+        // A cube wholly inside: its volume is the overlap.
+        let cube = |volume: f64, deviation: f64| {
+            let (pos, tris) = box_raw([4.0; 3], [4.0 + volume.cbrt(); 3]);
+            inst(CollisionMesh::new(&pos, &tris, deviation).expect("cube"))
+        };
+        for (volume, deviation, proven) in [
+            (0.999, 0.0, false),
+            (1.0, 0.0, false),
+            (1.001, 0.0, true),
+            // The real cube may lie 0.01 mm inside its mesh all round: 0.06 mm³ less.
+            (1.05, 0.01, false),
+            (1.08, 0.01, true),
+        ] {
+            let cube = cube(volume, deviation);
+            assert_eq!(proves_overlap(&cube, &block, 1.0), proven, "{volume}");
+            assert_eq!(proves_overlap(&block, &cube, 1.0), proven, "{volume}");
+        }
+        // A wide, thin overlap (16 mm³, 0.04 mm deep): `judge` fails it on an ESTIMATE; no
+        // ball proves it.
+        let sunk = |depth: f64| inst(boxm([5.0, 5.0, 30.0 - depth], [25.0, 25.0, 40.0]));
+        assert_eq!(judge(&block, &sunk(0.04), 1.0, 1.0), Verdict::Collide);
+        assert!(!proves_overlap(&block, &sunk(0.04), 1.0));
+        assert!(proves_overlap(&block, &sunk(1.0), 1.0));
+        // In contact, and apart: no overlap at all.
+        assert!(!proves_overlap(&block, &sunk(0.0), 1.0));
+        assert!(!proves_overlap(&block, &sunk(-2.0), 1.0));
+        // Corners sunk into the block's corner by every depth: what is proven is there.
+        let mut proven = 0;
+        for i in 1..200 {
+            let d = [0.7, 0.9, 1.1].map(|k| k * 0.02 * f64::from(i));
+            let corner = inst(boxm(d.map(|d| 30.0 - d), [50.0; 3]));
+            if proves_overlap(&block, &corner, 1.0) {
+                proven += 1;
+                assert!(d.iter().product::<f64>() > 1.0, "{d:?}");
+            }
+        }
+        assert!(proven > 20, "{proven}");
+    }
+
+    /// The mesh of the boxes `solid`, with the cavities `voids`.
+    fn boxes(solid: &[(V, V)], voids: &[(V, V)]) -> MeshInstance {
+        let (mut pos, mut tris) = (Vec::new(), Vec::new());
+        for (k, &(lo, hi)) in solid.iter().chain(voids).enumerate() {
+            let (p, t) = box_raw(lo, hi);
+            let n = pos.len() as u32;
+            pos.extend(p);
+            tris.extend(t.iter().map(|&[a, b, c]| {
+                if k < solid.len() {
+                    [n + a, n + b, n + c]
+                } else {
+                    [n + a, n + c, n + b]
+                }
+            }));
+        }
+        inst(CollisionMesh::new(&pos, &tris, 0.0).expect("boxes"))
+    }
+
+    // Value: protects=a part that lies wholly inside another shares only its MATERIAL with it, less the other's cavities; fails_when=the volume a shell encloses is taken for material (a joint probe passes on a hollow part, or on a cavity in the part around it); why_new=proves_overlap makes the contained volume a PASS; seam=none; no_claim=how much of an overlap with cavities is still proven
+    #[test]
+    fn a_contained_part_shares_its_material_not_what_its_shell_encloses() {
+        let block = boxes(&[([0.0; 3], [30.0; 3])], &[]);
+        let hollow = |size: V, wall: f64| {
+            let (lo, hi) = ([4.0; 3], add([4.0; 3], size));
+            let w = [wall; 3];
+            boxes(&[(lo, hi)], &[(add(lo, w), sub(hi, w))])
+        };
+        let both = |a: &MeshInstance, b: &MeshInstance| {
+            let proven = proves_overlap(a, b, 1.0);
+            assert_eq!(proves_overlap(b, a, 1.0), proven);
+            proven
+        };
+        // 0.46 mm³ of material in a shell round 2 mm³; 488 mm³ in one round 1000.
+        assert!(!both(&hollow([1.0, 1.0, 2.0], 0.05), &block));
+        assert!(both(&hollow([10.0; 3], 1.0), &block));
+        // A cube of 1.73 mm³ round a cavity of 1.33 mm³ of the block it lies in.
+        let cube = boxes(&[([4.0; 3], [5.2; 3])], &[]);
+        let cavity = boxes(&[([0.0; 3], [30.0; 3])], &[([4.05; 3], [5.15; 3])]);
+        assert!(both(&cube, &block));
+        assert!(!both(&cube, &cavity));
+    }
+
+    // Value: protects=a part that only dips into another is never taken for one that lies wholly inside it; fails_when=a component with a vertex inside and no PROPER crossing counts as contained although its edges end exactly on the other's surface; why_new=proves_overlap makes the contained volume a PASS; seam=none; no_claim=how small an overlap is still proven
+    #[test]
+    fn a_part_whose_edges_end_on_the_others_surface_is_not_contained() {
+        // A bar of 2 x 2 x 10 with a ring of edges round it, sunk in a block as far as the ring:
+        // that lies in the block's top face, so no triangle crosses it. The tower beside it is
+        // the block's too: the bar is within its box.
+        let other = boxes(
+            &[
+                ([0.0; 3], [30.0; 3]),
+                ([20.0, 0.0, 31.0], [30.0, 30.0, 60.0]),
+            ],
+            &[],
+        );
+        let bar = |sunk: f64| {
+            let ring = (30.0 - sunk + 0.1).max(30.0 * f64::from(sunk < 10.0));
+            let z = [30.0 - sunk, ring, 40.0 - sunk];
+            let corner = [[5.0, 5.0], [7.0, 5.0], [7.0, 7.0], [5.0, 7.0]];
+            let pos: Vec<V> = (0..12)
+                .map(|n| [corner[n % 4][0], corner[n % 4][1], z[n / 4]])
+                .collect();
+            let mut tris = vec![[0, 2, 1], [0, 3, 2], [8, 9, 10], [8, 10, 11]];
+            for k in [0, 4] {
+                for i in 0..4 {
+                    let (a, b) = (k + i, k + (i + 1) % 4);
+                    tris.extend([[a, b, b + 4], [a, b + 4, a + 4]]);
+                }
+            }
+            inst(CollisionMesh::new(&pos, &tris, 0.0).expect("bar"))
+        };
+        for (a, b) in [(&bar(0.1), &other), (&other, &bar(0.1))] {
+            assert!(!proves_overlap(a, b, 1.0), "0.4 mm³");
+            assert_ne!(judge(a, b, 1.0, 1.0), Verdict::Collide, "0.4 mm³");
+        }
+        // Nor when round-off takes the ring off the face, whichever way both are turned.
+        let mut turned = 0;
+        for k in 0..400 {
+            let t = f64::from(k);
+            let axis = [t.sin(), (2.0 * t).cos(), (3.0 * t).sin()];
+            let Some(mut at) = Transform::rotation(axis[0], axis[1], axis[2], 0.7 + t) else {
+                continue;
+            };
+            at.trans = [37.3 * t, -11.7, 0.1 * t];
+            for depth in [0.1, 0.02] {
+                let (bar, other) = (bar(depth).moved(&at), other.moved(&at));
+                assert!(!proves_overlap(&bar, &other, 1.0), "turn {k}");
+                assert!(!proves_overlap(&other, &bar, 1.0), "turn {k}");
+                turned += 1;
+            }
+        }
+        assert!(turned > 700, "{turned}");
+        // Deeper it is no contact either; wholly inside, the surfaces apart, it is proven.
+        for (a, b) in [(&bar(2.0), &other), (&other, &bar(2.0))] {
+            let verdict = judge(a, b, 1.0, 1.0);
+            assert!(
+                matches!(verdict, Verdict::Collide | Verdict::Unsure),
+                "{verdict:?}"
+            );
+        }
+        for (a, b) in [(&bar(15.0), &other), (&other, &bar(15.0))] {
+            assert!(proves_overlap(a, b, 1.0));
+        }
+    }
+
+    // Value: protects=what proves_overlap proves is there, measured exactly on solids whose edges lie on each other's faces almost everywhere (hollow ones, several pieces, one inside the other); fails_when=any rule that makes an overlap PROVEN counts more than the bodies share: a cavity, a part that only dips in, a ball that leaves one of them; why_new=two reviews each found one such rule by thinking of the shape; seam=none; no_claim=curved bodies and their deviation
+    #[test]
+    fn no_overlap_of_cube_solids_is_proven_that_is_not_there() {
+        use rayon::prelude::*;
+        let proven: usize = (1..=16_u64).into_par_iter().map(cube_solids).sum();
+        assert!(proven > 100, "{proven} proven to two fifths");
+    }
+
+    /// 125 pairs of solids drawn from `seed`: how many overlaps are proven to two fifths.
+    fn cube_solids(seed: u64) -> usize {
+        const N: usize = 4;
+        type Cubes = [[[bool; N]; N]; N];
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut random = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        // The faces between a cube that is there and one that is not, two triangles each.
+        let mesh = |cubes: &Cubes| {
+            let there = |c: [i32; 3]| {
+                let at = c.map(|x| usize::try_from(x).ok().filter(|&x| x < N));
+                matches!(at, [Some(x), Some(y), Some(z)] if cubes[x][y][z])
+            };
+            let (mut pos, mut tris): (Vec<V>, Vec<[u32; 3]>) = (Vec::new(), Vec::new());
+            for n in 0..(N * N * N) as i32 {
+                let n3 = N as i32;
+                let c = [n % n3, n / n3 % n3, n / n3 / n3];
+                for (axis, up) in (0..3).flat_map(|axis| [(axis, 0), (axis, 1)]) {
+                    let mut beside = c;
+                    beside[axis] += 2 * up - 1;
+                    if !there(c) || there(beside) {
+                        continue;
+                    }
+                    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                    let first = pos.len() as u32;
+                    for (du, dv) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                        let mut p = c;
+                        p[axis] += up;
+                        p[u] += du;
+                        p[v] += dv;
+                        pos.push(p.map(f64::from));
+                    }
+                    let [a, b, c, d] = [0, 1, 2, 3].map(|k| first + k);
+                    if up == 1 {
+                        tris.extend([[a, b, c], [a, c, d]]);
+                    } else {
+                        tris.extend([[a, c, b], [a, d, c]]);
+                    }
+                }
+            }
+            CollisionMesh::new(&pos, &tris, 0.0)
+        };
+        let mut proven = 0;
+        for _ in 0..125 {
+            // A box of cubes, half of them whole; from the others some are taken out, mostly from
+            // the inside.
+            let mut solid = || {
+                let whole = random(2) == 0;
+                let lo = [0, 1, 2].map(|_| if whole { 0 } else { random(2) as usize });
+                let hi = [0, 1, 2].map(|k| match whole {
+                    true => N,
+                    false => lo[k] + 1 + random((N - lo[k]) as u64) as usize,
+                });
+                let holes = random(2) * random(8);
+                let mut cubes = [[[false; N]; N]; N];
+                for (x, y, z) in (lo[0]..hi[0]).flat_map(|x| {
+                    (lo[1]..hi[1]).flat_map(move |y| (lo[2]..hi[2]).map(move |z| (x, y, z)))
+                }) {
+                    let inner = [x, y, z].iter().all(|&c| c == 1 || c == 2);
+                    cubes[x][y][z] = random(8) >= holes / if inner { 1 } else { 4 };
+                }
+                cubes
+            };
+            let (a, b) = (solid(), solid());
+            let (Some(ma), Some(mb)) = (mesh(&a), mesh(&b)) else {
+                continue; // (cubes that meet in an edge alone: no solid's surface)
+            };
+            // b moved by thirds of a cube and made smaller or not: 1/3 fits into a cavity. Both
+            // as they are, or modelled a kilometre from the origin.
+            let scale = [1.0, 1.0 / 3.0][random(2) as usize];
+            let by = [0, 1, 2].map(|_| (random(13) as f64 - 3.0) / 3.0);
+            let off = [0.0, 1.0e6][random(2) as usize];
+            let placed = |mesh: &CollisionMesh, scale: f64| {
+                let verts: Vec<V> = (mesh.verts.iter())
+                    .map(|p| p.map(|c| c * scale + off))
+                    .collect();
+                CollisionMesh::new(&verts, &mesh.tris, 0.0).map(inst)
+            };
+            let (Some(ma), Some(mb)) = (placed(&ma, 1.0), placed(&mb, scale)) else {
+                continue;
+            };
+            let mb = mb.moved(&Transform {
+                trans: by,
+                ..Transform::IDENTITY
+            });
+            let cells = |cubes: &Cubes| -> Vec<V> {
+                (0..N * N * N)
+                    .map(|n| [n % N, n / N % N, n / N / N])
+                    .filter(|&[x, y, z]| cubes[x][y][z])
+                    .map(|c| c.map(|x| x as f64))
+                    .collect()
+            };
+            let shared: f64 = cells(&a)
+                .iter()
+                .flat_map(|p| cells(&b).into_iter().map(move |q| (*p, q)))
+                .map(|(p, q)| {
+                    (0..3)
+                        .map(|k| {
+                            let lo = q[k] * scale + by[k];
+                            ((p[k] + 1.0).min(lo + scale) - p[k].max(lo)).max(0.0)
+                        })
+                        .product::<f64>()
+                })
+                .sum();
+            for (x, y) in [(&ma, &mb), (&mb, &ma)] {
+                let all = (1.000_001 * shared).max(1.0e-3);
+                assert!(
+                    !proves_overlap(x, y, all),
+                    "more than {shared}: {a:?} {b:?} {scale} {by:?} {off}"
+                );
+                proven += usize::from(shared > 0.0 && proves_overlap(x, y, 0.4 * shared));
+            }
+        }
+        proven
+    }
+
+    // Value: protects=a mesh proves a body clear of a swept envelope only when the REAL body keeps the margin from it; fails_when=clear_of_region forgets the mesh's deviation or the margin, ignores the mesh's pose, reads a region wholly inside the solid as clear (no surface near it), or an undefined distance as far; why_new=clear_of_region is new; seam=none; no_claim=the lower bounds of the envelopes themselves (joint.rs)
+    #[test]
+    fn a_body_is_clear_of_a_region_only_beyond_the_margin_and_its_deviation() {
+        let (pos, tris) = box_raw([0.0; 3], [10.0; 3]);
+        let block = inst(CollisionMesh::new(&pos, &tris, 0.01).expect("block"));
+        // Moved: the region is of the world, not of the mesh's frame.
+        let mut at = Transform::rotation(0.0, 0.0, 1.0, 0.7).expect("rotation");
+        at.trans = [100.0, -20.0, 5.0];
+        let (margin, radius) = (1.0e-3, 1.0);
+        // The region: a ball about `q` (block's frame).
+        let clear = |q: V| {
+            let q = at.apply(q);
+            clear_of_region(&block.moved(&at), margin, q, |p| {
+                norm2(sub(p, q)).sqrt() - radius
+            })
+        };
+        // Over a face, an edge and a corner, `gap` away: clear above 0.011 mm.
+        let d2 = std::f64::consts::FRAC_1_SQRT_2;
+        let d3 = 3.0_f64.sqrt().recip();
+        for dir in [[0.0, 0.0, 1.0], [0.0, d2, d2], [d3, d3, d3]] {
+            let base = dir.map(|d| if d > 0.0 { 10.0 } else { 5.0 });
+            let q = |gap: f64| add(base, scale(dir, radius + gap));
+            assert!(clear(q(0.012)), "{dir:?}");
+            assert!(!clear(q(0.0105)), "{dir:?}");
+            assert!(!clear(q(-0.5)), "{dir:?}");
+        }
+        // Wholly inside the solid, far from its surface.
+        assert!(!clear([5.0; 3]));
+        // The solid wholly inside the region.
+        let centre = at.apply([5.0; 3]);
+        assert!(!clear_of_region(&block.moved(&at), margin, centre, |p| {
+            norm2(sub(p, centre)).sqrt() - 50.0
+        }));
+        // A distance that is undefined, everywhere or in one place, proves nothing.
+        let far = [200.0; 3];
+        assert!(clear_of_region(&block, margin, far, |_| 100.0));
+        assert!(!clear_of_region(&block, margin, far, |_| f64::NAN));
+        assert!(!clear_of_region(&block, margin, far, |p| {
+            if p[0] > 9.9 {
+                f64::NAN
+            } else {
+                0.02
+            }
+        }));
     }
 
     #[test]

@@ -9,6 +9,10 @@
 //! occurrence the export warned about (`W0920`) or a component frozen at export (`W0910`) may
 //! deviate.
 
+#[macro_use]
+#[path = "../../datum-cli/tests/in_parts/mod.rs"]
+mod in_parts;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -217,61 +221,67 @@ fn cases() -> Vec<PathBuf> {
 // joint frame, its direction or its motion drifts from datum's solve, a warned pose is not
 // the only deviation, a fastener stays behind; why_new=Phase 6 joints (poses follow the
 // parameters); seam=the replay (OCCT); no_claim=real Fusion (the acceptance runs)
-#[test]
-fn lowered_assemblies_follow_the_parameters_like_datum() {
-    let mut lines = Vec::new();
-    let mut failures = Vec::new();
-    let mut checked: Vec<String> = Vec::new();
-    let mut skipped: Vec<String> = Vec::new();
-    for path in cases() {
-        let case = path
-            .strip_prefix(repo())
-            .unwrap_or(&path)
-            .display()
-            .to_string();
-        let l = match lowered(&path) {
-            Ok(l) => l,
+check_in_parts!(
+    lowered_assemblies_follow_the_parameters_like_datum,
+    follow_the_parameters
+);
+
+/// Cases that certainly are assemblies the export lowers.
+const LOWERED: [&str; 6] = [
+    "examples/sub_assembly.datum",
+    "examples/bolted_assembly",
+    "examples/panel_mount_nut.datum",
+    "examples/glued_assembly.datum",
+    "crates/datum-param/tests/acceptance/pegboard.datum",
+    "crates/datum-param/tests/acceptance/hinge.datum",
+];
+
+fn follow_the_parameters(part: usize, parts: usize) {
+    let cases = cases();
+    for must in LOWERED {
+        assert!(cases.contains(&repo().join(must)), "{must} is no case");
+    }
+    in_parts::check_part("lowered assembly", &cases, part, parts, |_, path| {
+        let case = path.strip_prefix(repo()).unwrap_or(path);
+        let case = case.display().to_string();
+        match follows(&case, path) {
+            Ok(failures) => failures,
+            Err(why) if LOWERED.contains(&case.as_str()) => vec![format!("not checked: {why}")],
             Err(why) => {
-                skipped.push(format!("{case}: {why}"));
-                continue;
+                eprintln!("{case} is not checked: {why}");
+                Vec::new()
             }
-        };
-        if l.plan.single {
-            continue;
         }
-        let (mut ls, fs) = check(&case, &l, &path);
-        // datum's own build of a deliberately broken example (`bad_fit`: an empty solid)
-        // cannot be measured: nothing to compare the export with.
-        if fs.iter().any(|f| f.contains("measuring datum's shape")) {
-            skipped.push(format!("{case}: datum's own shape cannot be measured"));
-            continue;
-        }
-        let warned: Vec<&str> = l
-            .model
-            .fixed
-            .iter()
-            .filter_map(|f| f.site.strip_prefix("occurrence "))
-            .collect();
-        if !warned.is_empty() {
-            ls.push(format!("{case} | W0920: {}", warned.join(", ")));
-        }
-        lines.append(&mut ls);
-        failures.extend(fs);
-        checked.push(case);
+    });
+}
+
+/// Lowers the assembly `path` and replays it ([`check`]): the failures, or why there is nothing
+/// to check.
+fn follows(case: &str, path: &Path) -> Result<Vec<String>, String> {
+    let l = lowered(path)?;
+    if l.plan.single {
+        return Err("a single part".into());
+    }
+    let (mut lines, failures) = check(case, &l, path);
+    // datum's own build of a deliberately broken example (`bad_fit`: an empty solid)
+    // cannot be measured: nothing to compare the export with.
+    if failures
+        .iter()
+        .any(|f| f.contains("measuring datum's shape"))
+    {
+        return Err("datum's own shape cannot be measured".into());
+    }
+    let warned: Vec<&str> = l
+        .model
+        .fixed
+        .iter()
+        .filter_map(|f| f.site.strip_prefix("occurrence "))
+        .collect();
+    if !warned.is_empty() {
+        lines.push(format!("{case} | W0920: {}", warned.join(", ")));
     }
     eprintln!("{}", lines.join("\n"));
-    eprintln!("not lowered: {}", skipped.join("; "));
-    for must in [
-        "examples/sub_assembly.datum",
-        "examples/bolted_assembly",
-        "examples/panel_mount_nut.datum",
-        "examples/glued_assembly.datum",
-        "crates/datum-param/tests/acceptance/pegboard.datum",
-        "crates/datum-param/tests/acceptance/hinge.datum",
-    ] {
-        assert!(checked.iter().any(|c| c == must), "{must} was not checked");
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(failures)
 }
 
 // Value: protects=the Phase 6 promise on the cases the user named: bolted_assembly's plate b

@@ -5,8 +5,9 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use fieldcraft_model::progress;
 use wait_timeout::ChildExt;
 
 use crate::error::{FemError, Stage};
@@ -58,8 +59,12 @@ impl From<RunError> for FemError {
     }
 }
 
-/// Run `cmd` in `dir`, killing it after `limit`. `log_stem` names the
-/// `<stem>.stdout` / `<stem>.stderr` capture files inside `dir`.
+/// How often a run that may be cancelled is asked whether it was.
+const CANCEL_POLL: Duration = Duration::from_millis(20);
+
+/// Run `cmd` in `dir`, killing it after `limit`, or as soon as the [`progress`] token
+/// installed on this thread is cancelled. `log_stem` names the `<stem>.stdout` /
+/// `<stem>.stderr` capture files inside `dir`.
 pub(crate) fn run_bounded(
     mut cmd: Command,
     dir: &Path,
@@ -86,17 +91,32 @@ pub(crate) fn run_bounded(
         stage,
         source,
     })?;
-    let status = match child
-        .wait_timeout(limit)
-        .map_err(|e| FemError::io(format!("wait for `{program}`"), e))?
-    {
-        Some(status) => status,
-        None => {
-            // Over the limit: kill and reap so no zombie / runaway remains.
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(FemError::Timeout { stage, limit }.into());
+    let start = Instant::now();
+    let token = progress::current();
+    let status = loop {
+        let left = limit.saturating_sub(start.elapsed());
+        let wait = match &token {
+            Some(_) => left.min(CANCEL_POLL),
+            None => left,
+        };
+        if let Some(status) = child
+            .wait_timeout(wait)
+            .map_err(|e| FemError::io(format!("wait for `{program}`"), e))?
+        {
+            break status;
         }
+        let error = if token.as_ref().is_some_and(|t| t.is_cancelled()) {
+            let cancelled = io::Error::from(io::ErrorKind::Interrupted);
+            FemError::io(format!("run `{program}`"), cancelled)
+        } else if start.elapsed() >= limit {
+            FemError::Timeout { stage, limit }
+        } else {
+            continue;
+        };
+        // Kill and reap so no zombie / runaway remains.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error.into());
     };
     let stdout = read_lossy(&out_path)?;
     let stderr = read_lossy(&err_path)?;

@@ -1,5 +1,14 @@
-//! Shared by the STEP product-tree tests: a generator of nested, shared STEP assemblies.
+//! Shared by the STEP product-tree tests: a generator of nested, shared STEP assemblies. Shared
+//! by the tests over every example: [`NO_DESIGN`], and [`observe`] for building one in several
+//! ways.
 #![allow(dead_code)]
+
+pub mod observe;
+pub mod prefilter;
+
+/// The examples (below `examples/`) that are no design: a library module and its directory. A
+/// loop over every example that finds another one without a design has compared nothing there.
+pub const NO_DESIGN: [&str; 2] = ["drivetrain", "drivetrain/gears.datum"];
 
 use std::path::{Path, PathBuf};
 
