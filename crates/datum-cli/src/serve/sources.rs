@@ -13,8 +13,8 @@ use crate::gate_cache::sha_hex;
 /// The files of one build, each as the build read it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sources {
-    /// Everything the build depends on, imports and STEP files included, as the build child
-    /// listed it; only the design when the child did not get that far.
+    /// Everything the build depends on, imports, STEP files and what those load included, as the
+    /// build child listed it; only the design when the child did not get that far.
     pub files: Vec<Source>,
     /// The folders it read as modules, so every `.datum` file in them belongs to the design.
     pub folders: Vec<Folder>,
@@ -61,7 +61,7 @@ impl Sources {
     }
 
     /// The first file that is not what the build read: edited, replaced, removed, or new in a
-    /// folder of the design. Asks the disk.
+    /// folder of the design or where the build missed it. Asks the disk.
     pub fn changed(&self) -> Option<PathBuf> {
         let changed = |file: &&Source| match Stamp::of(&file.path) {
             Ok(now) if Some(now) == file.stamp => false,
@@ -69,7 +69,7 @@ impl Sources {
                 let other_size = file.stamp.is_some_and(|read| read.size != now.size);
                 other_size || file.content.is_none() || content(&file.path) != file.content
             }
-            Err(e) => e.kind() == io::ErrorKind::NotFound,
+            Err(e) => e.kind() == io::ErrorKind::NotFound && !file.missing(),
         };
         let new = |folder: &Folder| {
             let is_new = |path: &PathBuf| !folder.known.contains(&name(path));
@@ -92,6 +92,34 @@ impl Source {
             stamp: Stamp::of(path).ok(),
             content: content(path),
         }
+    }
+
+    /// These files, which the kernel will read, and all that it may read along with them.
+    #[cfg(feature = "occt")]
+    pub fn imported(files: Vec<PathBuf>) -> Vec<Self> {
+        let mut listed: Vec<Source> = Vec::new();
+        let mut open = files;
+        while let Some(path) = open.pop() {
+            if listed.iter().any(|s| s.path == path) {
+                continue;
+            }
+            let stamp = Stamp::of(&path).ok();
+            let bytes = read(&path);
+            if let Some(bytes) = &bytes {
+                open.extend(crate::imported_files::other_files(&path, bytes));
+            }
+            listed.push(Source {
+                content: bytes.map(|b| sha_hex(&b)),
+                path,
+                stamp,
+            });
+        }
+        listed
+    }
+
+    /// It was not there for the build, which did without it.
+    fn missing(&self) -> bool {
+        self.stamp.is_none() && self.content.is_none()
     }
 
     /// A file that was read before, as `text`. An edit between that and now shows too, until it is
@@ -128,9 +156,12 @@ impl Stamp {
 }
 
 fn content(path: &Path) -> Option<String> {
+    read(path).map(|bytes| sha_hex(&bytes))
+}
+
+fn read(path: &Path) -> Option<Vec<u8>> {
     // A pipe would wait for somebody to write into it.
-    let text = path.is_file().then(|| std::fs::read(path))?;
-    Some(sha_hex(&text.ok()?))
+    path.is_file().then(|| std::fs::read(path).ok())?
 }
 
 /// The files the module loader takes from a folder, in its order.

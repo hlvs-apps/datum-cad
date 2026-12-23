@@ -2,7 +2,11 @@
 //!
 //! What was proven with such a file holds for its bytes. A STEP file may name other files, and
 //! then the kernel reads those too ([`names_other_files`]): the bytes of the file alone do not say
-//! what was proven, so a cache stands down for the run ([`fingerprints`]).
+//! what was proven, so a cache stands down for the run ([`fingerprints`]). The viewer, which has
+//! to say whether anything has changed since a build, watches them all ([`other_files`]).
+
+#[cfg(feature = "occt")]
+use std::{collections::BTreeSet, path::Path, path::PathBuf};
 
 use datum_core::ir::Design;
 
@@ -137,6 +141,110 @@ fn names_other_files(bytes: &[u8]) -> bool {
                         .is_some_and(|w| w.eq_ignore_ascii_case(k))
             })
     })
+}
+
+/// The files the kernel may read along with the STEP file `path`, which holds `bytes`; not what
+/// those name in turn. OpenCASCADE takes the name out of one of several entities, whichever leads
+/// to a file (`STEPConstruct_ExternRefs::FileName`), so this is every string that does. A file
+/// that is not there is listed when it is called like a STEP file: the kernel leaves that
+/// component out for as long.
+#[cfg(feature = "occt")]
+pub(crate) fn other_files(path: &Path, bytes: &[u8]) -> BTreeSet<PathBuf> {
+    use datum_core::ir::AssetFormat;
+    let Some(folder) = path.parent().filter(|_| names_other_files(bytes)) else {
+        return BTreeSet::new();
+    };
+    let named: BTreeSet<&[u8]> = strings(bytes).into_iter().collect();
+    let there = |raw: &[u8]| {
+        let name = decoded(&String::from_utf8_lossy(raw)).replace('\\', "/");
+        let file = crate::display::source::clean(&folder.join(name));
+        let step = || AssetFormat::from_path(&file.to_string_lossy()) == Some(AssetFormat::Step);
+        (file != path && (file.is_file() || !file.exists() && step())).then_some(file)
+    };
+    named.into_iter().filter_map(there).collect()
+}
+
+/// The strings of a STEP file, as they are written, by the rules of OpenCASCADE's scanner
+/// (`StepFile/step.lex`): one ends at the first apostrophe before a comma or a closing bracket.
+#[cfg(feature = "occt")]
+fn strings(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut found = Vec::new();
+    let mut rest = bytes;
+    while let Some(at) = rest.iter().position(|b| matches!(b, b'\'' | b'/')) {
+        let (what, after) = (rest[at], &rest[at + 1..]);
+        let ends = |i: &usize| {
+            let mut next = after[i + 1..].iter();
+            after[*i] == b'\''
+                && (next.find(|b| !b" \"\r\n".contains(b))).is_some_and(|b| b",)".contains(b))
+        };
+        rest = match what {
+            b'\'' => {
+                let Some(end) = (0..after.len()).find(ends) else {
+                    break;
+                };
+                found.push(&after[..end]);
+                &after[end + 1..]
+            }
+            _ if after.starts_with(b"*") => {
+                let comment = after[1..].windows(2).position(|w| w == b"*/");
+                comment.map_or(&[], |end| &after[end + 3..])
+            }
+            _ => after,
+        };
+    }
+    found
+}
+
+/// What a string of a STEP file says (ISO 10303-21, 6.4.3): `Geh\X2\00E4\X0\use.stp` is
+/// `Gehäuse.stp`. Of the code pages that `\S\` can mean only the first one, Latin-1.
+#[cfg(feature = "occt")]
+fn decoded(raw: &str) -> String {
+    let code = |digits: &[u8]| {
+        let digits = std::str::from_utf8(digits).ok();
+        let code = digits.and_then(|d| u32::from_str_radix(d, 16).ok());
+        code.unwrap_or(u32::from(char::REPLACEMENT_CHARACTER))
+    };
+    let mut said: Vec<u16> = Vec::new();
+    let mut say = |code: u32| match u16::try_from(code) {
+        // Also half of a pair, whose other half is the next one.
+        Ok(unit) => said.push(unit),
+        Err(_) => {
+            let c = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
+            said.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+        }
+    };
+    let mut rest = raw;
+    while let Some(c) = rest.chars().next() {
+        let bytes = rest.as_bytes();
+        let mut length = match bytes {
+            [b'\\', b'X', width @ (b'2' | b'4'), b'\\', ..] => {
+                let end = rest[4..].find(r"\X0\").map_or(rest.len(), |at| 4 + at);
+                let digits = bytes[4..end].chunks(if *width == b'2' { 4 } else { 8 });
+                digits.map(code).for_each(&mut say);
+                end + 4
+            }
+            [b'\\', b'X', b'\\', digits @ ..] if digits.len() >= 2 => {
+                say(code(&digits[..2]));
+                5
+            }
+            [b'\\', b'S', b'\\', low, ..] => {
+                say(u32::from(low | 0x80));
+                4
+            }
+            [b'\\', b'P', _, b'\\', ..] => 4,
+            _ => {
+                say(u32::from(c));
+                // Either is written twice.
+                let twice = matches!(bytes, [b'\'', b'\'', ..] | [b'\\', b'\\', ..]);
+                c.len_utf8() * (1 + usize::from(twice))
+            }
+        };
+        while !rest.is_char_boundary(length.min(rest.len())) {
+            length += 1;
+        }
+        rest = &rest[length.min(rest.len())..];
+    }
+    String::from_utf16_lossy(&said)
 }
 
 #[cfg(test)]
@@ -306,6 +414,78 @@ mod tests {
             )
         });
         assert_eq!(found, [true; 3]);
+    }
+
+    /// Whichever entity the kernel takes the name from, and however that is written.
+    #[cfg(feature = "occt")]
+    #[test]
+    fn every_way_to_name_another_file_finds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.step");
+        std::fs::create_dir(dir.path().join("teile")).unwrap();
+        for file in ["main.step", "it's.stp", "teile/Gehäuse.prt", "plain"] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let of = |records: &str| -> Vec<String> {
+            let found = other_files(&main, &step_with(records)).into_iter();
+            let name = |f: PathBuf| f.strip_prefix(&dir).unwrap().display().to_string();
+            found.map(name).collect()
+        };
+        let reference = |name: &str| format!("#53=DOCUMENT_FILE({name},'',$,#54,'',$);");
+        for (written, file) in [
+            ("'plain'", "plain"),
+            ("'./teile/../plain'", "plain"),
+            ("/* it's here */ 'plain'", "plain"),
+            ("'it''s.stp'", "it's.stp"),
+            ("'it's.stp'\r\n ", "it's.stp"),
+            (r"'teile\Geh\X2\00E4\X0\use.prt'", "teile/Gehäuse.prt"),
+            (r"'teile\\Geh\X4\000000E4\X0\use.prt'", "teile/Gehäuse.prt"),
+            (r"'teile/Geh\X\E4use.prt'", "teile/Gehäuse.prt"),
+            (r"'teile/Geh\PA\\S\duse.prt'", "teile/Gehäuse.prt"),
+            // Not there yet, and the file itself and a folder.
+            ("'later.STP'", "later.STP"),
+        ] {
+            assert_eq!(of(&reference(written)), [file], "{written}");
+        }
+        for nothing in [
+            "''",
+            "'main.step'",
+            "'teile'",
+            "'a drawing'",
+            "'teile/later'",
+        ] {
+            assert!(of(&reference(nothing)).is_empty(), "{nothing}");
+        }
+        // Cut off, or no reference at all.
+        for records in [
+            "#1=DCMFL('plain",
+            "#1=DCMFL(/* 'plain'",
+            "#1=DOCUMENT('plain');",
+        ] {
+            assert!(of(records).is_empty(), "{records}");
+        }
+    }
+
+    #[cfg(feature = "occt")]
+    #[test]
+    fn a_string_that_breaks_off_is_no_panic() {
+        assert_eq!(decoded(r"\X2\D83DDE00\X0\"), "\u{1F600}");
+        let whole = r"ä\X2\00E4\X0\\X4\0001F600\X0\\X\E4\S\d\PA\''\\ä";
+        assert_eq!(decoded(whole), "ää\u{1F600}ää'\\ä");
+        for (at, _) in whole.char_indices() {
+            decoded(&whole[..at]);
+            decoded(&whole[at..]);
+        }
+        for odd in [
+            r"\X2\X0\",
+            r"\X\ä",
+            r"\X\aä",
+            r"\S\ä",
+            r"\Pä\",
+            r"\X2\00Ä4\X0\",
+        ] {
+            decoded(odd);
+        }
     }
 
     // Value: protects=a self-contained STEP keeps its verdicts cached (documents, document

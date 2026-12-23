@@ -14,6 +14,7 @@ use datum_view_proto::{decode_scene, Answer, Mountings, Query, QueryError, Scene
 #[path = "../src/display/protocol.rs"]
 mod protocol;
 use protocol::{Ask, Reply, DESIGN_FILE, MEMBERS_FILE};
+mod external_step;
 
 /// A design and what its display build left.
 struct Built {
@@ -35,8 +36,14 @@ fn example(name: &str) -> String {
 
 impl Built {
     fn new(source: &str, more: &[&str]) -> Self {
+        Self::beside(|_| {}, source, more)
+    }
+
+    /// `files`: puts what the source imports into the folder.
+    fn beside(files: impl FnOnce(&Path), source: &str, more: &[&str]) -> Self {
         let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         std::fs::write(folder.path().join("datum.toml"), "").unwrap();
+        files(folder.path());
         let mut built = Built {
             folder,
             scene: Scene::default(),
@@ -186,6 +193,28 @@ fn an_edited_source_is_not_searched() {
         example("infer_bayonet_assembly.datum").replace("24.0mm, 26.0mm", "22.0mm, 26.0mm");
     std::fs::write(built.design(), edited).unwrap();
     assert_eq!(built.ask(Query::Mounting), Err(QueryError::SourceChanged));
+}
+
+/// The source and the file it imports are what they were; the kernel reads a third one with it.
+#[test]
+fn a_changed_component_of_an_imported_assembly_is_not_searched() {
+    let source = "\
+import_geometry g \"main.stp#asm\";
+fn main() { process fdm; emit union(g, move(box(5mm, 5mm, 5mm), 20mm, 0mm, 0mm)); }
+";
+    for form in ["document_file", "pdwad_short"] {
+        let assembly = external_step::assembly_step(form);
+        let files = |folder: &Path| {
+            std::fs::write(folder.join("main.stp"), assembly).unwrap();
+            external_step::write_part(folder, 10);
+        };
+        let built = Built::beside(files, source, &[]);
+        assert_eq!(built.mountings().assemblies.len(), 1, "{form}");
+        // Longer now, and in the way of the block.
+        external_step::write_part(built.folder.path(), 30);
+        let found = built.ask(Query::Mounting);
+        assert_eq!(found, Err(QueryError::SourceChanged), "{form}");
+    }
 }
 
 /// Measuring has its own process, and what is missing is said.

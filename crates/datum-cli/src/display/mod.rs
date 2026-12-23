@@ -30,7 +30,7 @@ mod same;
 #[cfg(feature = "occt")]
 mod sheet;
 #[cfg(feature = "occt")]
-mod source;
+pub(crate) mod source;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "occt")]
