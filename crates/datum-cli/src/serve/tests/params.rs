@@ -780,23 +780,50 @@ async fn a_pin_the_source_has_itself_goes_away() {
     assert_eq!(bench.row("h").await.pin, None);
 }
 
-// Value: protects=opening a design takes no longer because its rows are read: the build child is
-// started before the source was read here; fails_when=the rows are read first; why_new=opening a
-// design read nothing here before; seam=fake child, a named pipe as an imported file;
-// no_claim=how long reading takes
+// Value: protects=neither opening a design nor dragging takes longer because its rows are read: the
+// build child is started while the source is still being read here, and only after an edit the
+// pins are checked first; fails_when=the rows are read first, or not after an edit;
+// why_new=opening a design read nothing here before; seam=fake child, a named pipe in the place of
+// an earlier wrapper holds the reading; no_claim=how long reading takes
 #[tokio::test]
-async fn the_build_of_a_design_does_not_wait_for_its_rows() {
+async fn the_build_does_not_wait_for_the_rows() {
     let bench = Bench::new().await;
-    std::fs::create_dir(bench.path("lib")).unwrap();
-    let reading = bench.pause_point("lib/lib.datum");
-    bench.put(
-        "design.datum",
-        format!("import \"lib\";\n{MACHINE}").as_bytes(),
-    );
+    bench.open_panel(BTreeMap::new()).await.unwrap();
+    // The compiler looks for an earlier wrapper before anything else, and is held there.
+    let reading = bench.pause_point("tuned.gen.datum");
     let point = bench.pause_point("point");
     bench.build("meet point; good");
-    bench.session.reload().await.unwrap();
-    let held = point.reached().await;
-    held.release();
-    drop(reading);
+    let show = tokio::spawn({
+        let session = bench.session.clone();
+        async move { session.show().await }
+    });
+    let child = point.reached().await;
+    reading.reached().await.release();
+    child.release();
+    soon(show).await.unwrap().unwrap();
+
+    // The same source: with a value it is no other.
+    bench.set("30mm", true).await;
+    let child = point.reached().await;
+    reading.reached().await.release();
+    child.release();
+    bench.at_rest().await;
+    assert_eq!(bench.tried().await[0].2, "30mm");
+
+    let edited = DESIGN
+        .replace("w: L", "width: L")
+        .replace("w, w, h", "width, width, h");
+    bench.put(
+        "design.datum",
+        edited.replace("= w / 2", "= width / 2").as_bytes(),
+    );
+    std::fs::remove_file(bench.path("tuned.gen.datum")).unwrap();
+    bench.build("good");
+    bench.set("31mm", false).await;
+    bench.at_rest().await;
+    assert!(
+        bench.last_call().ends_with("--fn plate"),
+        "{}",
+        bench.last_call()
+    );
 }

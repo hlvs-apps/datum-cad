@@ -976,6 +976,67 @@ mod tests {
         assert!(said.contains("\ncorner: in free space"), "{said}");
     }
 
+    fn change(name: &str, from: Option<&str>, formula: Option<&str>) -> ParamChange {
+        ParamChange {
+            name: name.into(),
+            source: Some(SourceRef {
+                file: "plate.datum".into(),
+                line: 3,
+                column: 21,
+                excerpt: formula.unwrap_or("3mm").into(),
+                ..SourceRef::default()
+            }),
+            from: from.map(str::to_string),
+            to: "4mm".into(),
+            formula: formula.map(str::to_string),
+        }
+    }
+
+    // Value: protects=each kind of value is told so that the agent can act on it, also one that
+    // nothing sets or whose formula cannot be worked out, and a long list stays readable;
+    // fails_when=a missing old value reads like a value; why_new=new texts; seam=none;
+    // no_claim=when they are said (cli_mcp.rs)
+    #[test]
+    fn values_are_told_with_what_the_source_has() {
+        let all = [
+            change("c.tb", Some("3mm"), None),
+            change("p.h", None, Some("depth(w)")),
+            ParamChange {
+                source: None,
+                ..change("w", None, None)
+            },
+        ];
+        assert_eq!(
+            tried(7, &all).unwrap(),
+            "TRIED VALUES: build 7 was made with values the user is trying in the parameter panel, \
+             not with the source's: c.tb = 4mm (3mm in the source, plate.datum:3); p.h = 4mm (the \
+             formula `depth(w)` in the source, plate.datum:3); w = 4mm (nothing in the source sets \
+             it)."
+        );
+        assert_eq!(
+            wanted(&all),
+            "1. c.tb: 4mm instead of 3mm\n   set at plate.datum:3:21  `3mm`\n\
+             2. p.h: 4mm\n   set at plate.datum:3:21  `depth(w)`\n   that is a formula; with the \
+             value in its place it follows the others no more\n\
+             3. w: 4mm\n   the viewer does not know where it is set"
+        );
+        assert!(tried(7, &[]).is_none() && not_taken(&[]).is_none());
+        let many = vec![change("c.tb", Some("3mm"), None); 14];
+        let said = tried(7, &many).unwrap();
+        assert_eq!(said.matches("c.tb = 4mm").count(), 10);
+        assert!(said.ends_with("; and 4 more."), "{said}");
+        let gone = NotTaken {
+            name: "c.tb".into(),
+            wanted: "4mm".into(),
+            has: None,
+            source: None,
+            gone: true,
+        };
+        let said = not_taken(&[gone]).unwrap();
+        let named = "you c.tb = 4mm (the source has no parameter of that name now).";
+        assert!(said.contains(named), "{said}");
+    }
+
     #[test]
     fn the_view_is_told_in_words() {
         let mut v = ViewState {

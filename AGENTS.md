@@ -286,15 +286,40 @@ put back, a `.datum` file was added to a module folder, or the last build failed
 touched or saved again as it was is no change, nor is a new design with a `fn main` of its own beside a
 design that is one file. Call `show` first if that matters.
 
-`open(design, function)` shows one part function alone and gives the user a panel to try its
-parameters. Save there writes `<function>.gen.datum` next to the design (`alias-part.gen.datum` for
-`alias::part`, and `<file>.<function>.gen.datum` in a folder of designs with a `fn main` each, where
-another one can have a part of that name); the answer says which file. Take the values over into the
-source. If a second design with such a part came later, the values in `<function>.gen.datum` are not taken
-over, since they may be of either, and the answer says so. An earlier file of that kind gives the panel its values back; those the part has no parameter
-for any more are dropped, and the answer says which. Save never replaces a file that somebody has
-changed by hand, nor the values of another part that is still there, or may be: a design beside the file
-has errors, for example. Other numbers in the file are no such change: the panel takes them over.
+### Values the user tries
+
+The user has a panel with the parameters of the design: those of its contexts (`c.tb`), the
+defaulted parameters of the functions `fn main` emits, and the numbers in those calls. They drag a
+slider or type a number and see the model with it, while they drag if builds are quick. No source
+changes by that, and there is no button for it: you write the values they want to keep. You see:
+
+- **A message with values**, when the user presses "Send to agent". It names for each value the
+  place (`plate.datum:3:21`), the expression there, the old and the new value, and says when a
+  formula stands there: a number in its place follows the other values no more. In the data they
+  are `parameters`. Write them into the source, call `show`, then `reply`.
+- **`TRIED VALUES: build 7 was made with …`** at the start of an answer (`tried` in the data): the
+  build has values the source does not have. The numbers are right for what the user sees, and not
+  for the source. `show`, `lookup`, `measure`, `section`, `render` and `user_view` say it. Do not
+  write such values into the source unasked. To see the source alone, ask the user to press
+  "Reset all".
+- **`NOT IN THE SOURCE: the user sent you …`** at the start of an answer to `show`
+  (`not_in_the_source` in the data). Values you have got are over with your next `show`: from then
+  on the viewer has the source's. This names those the source does not have. Put them in, or tell
+  the user why not. Values the user has not sent you stay on their screen.
+- **`REJECTED` with `TRIED VALUES` before it**: perhaps these values fail and not your source.
+  `datum check` looks at the source alone.
+
+`open(design, function)` shows one part function alone, with a panel for its parameters. The user
+can send you the values there too, or save them. Save writes `<function>.gen.datum` next to the
+design (`alias-part.gen.datum` for `alias::part`, and `<file>.<function>.gen.datum` in a folder of
+designs with a `fn main` each, where another one can have a part of that name); the answer says
+which file. Take the values over into the source. If a second design with such a part came later,
+the values in `<function>.gen.datum` are not taken over, since they may be of either, and the answer
+says so. An earlier file of that kind gives the panel its values back; those the part has no
+parameter for any more are dropped, and the answer says which. Save never replaces a file that
+somebody has changed by hand, nor the values of another part that is still there, or may be: a
+design beside the file has errors, for example. Other numbers in the file are no such change: the
+panel takes them over.
 
 ### How messages reach you
 

@@ -292,6 +292,8 @@ pub(super) struct Session {
     design: Option<PathBuf>,
     /// There is one as soon as a design is open.
     panel: Option<Box<PanelState>>,
+    /// What its rows were read from; `None` when a build has failed since.
+    panel_from: Option<Arc<Sources>>,
     /// The messages up to this one are about an earlier panel.
     panel_after: u64,
     status: BuildStatus,
@@ -356,6 +358,7 @@ impl Session {
             workdir: Workdir::create().map_err(StartError::Files)?,
             design: None,
             panel: None,
+            panel_from: None,
             panel_after: 0,
             status: BuildStatus {
                 generation: 0,
@@ -607,6 +610,7 @@ impl Session {
         // a part function are read from its wrapper again.
         if !same || panel.of != Of::Design {
             self.panel = Some(panel);
+            self.panel_from = None;
             self.panel_after = self.messages.newest();
         }
         if !same {
@@ -696,6 +700,7 @@ impl Session {
         let spawner = self.spawner.clone();
         let compiler = self.compiler.clone();
         let cmds = self.cmds.clone();
+        let known = self.panel_from.clone();
         let before = std::mem::take(&mut self.reaping);
         let (cancel, mut cancelled) = oneshot::channel();
         let task = tokio::spawn(async move {
@@ -718,9 +723,15 @@ impl Session {
                 }
             }));
             let mut read = None;
-            // Only pins need to be looked at before the build: some may have no parameter any
-            // more. Else the source is read beside it, and opening a design takes no longer.
-            if !job.pins.is_empty() {
+            // Pins are looked at before the build when the source may be another one by now: some
+            // may have no parameter any more. Else it is read beside the build, so neither
+            // opening a design nor dragging a slider takes longer for it.
+            let unchanged = move || known.is_some_and(|sources| sources.changed().is_none());
+            let first = !job.pins.is_empty()
+                && !tokio::task::spawn_blocking(unchanged)
+                    .await
+                    .unwrap_or(false);
+            if first {
                 read = tokio::select! {
                     biased;
                     _ = &mut cancelled => return,
@@ -778,6 +789,7 @@ impl Session {
         }
         self.running = None;
         let sources = Arc::new(ended.finished.sources);
+        self.panel_from = None;
         self.finished_with = match (&ended.reading, &self.panel) {
             (Some(reading), _) => reading.changes(),
             (None, Some(panel)) => panel.changes(&self.built_with),
@@ -803,6 +815,7 @@ impl Session {
                     (self.tried).insert(ended.generation, self.finished_with.clone());
                 }
                 if let (Some(panel), Some(reading)) = (&mut self.panel, ended.reading) {
+                    self.panel_from = Some(sources.clone());
                     for name in panel.built(reading) {
                         let why =
                             format!("the source has no such parameter now; `{name}` is unpinned");
