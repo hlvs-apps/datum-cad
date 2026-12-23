@@ -54,7 +54,7 @@ fn decimal(v: f64) -> String {
 pub fn in_full(q: Quantity) -> String {
     let (value, unit) = in_unit(q).unwrap_or((q.value, ""));
     let short = format!("{value:.5e}").parse().unwrap_or(value);
-    if value.abs() < 1e-6 {
+    if value != 0.0 && value.abs() < 1e-6 {
         format!("{short:e}{unit}")
     } else {
         format!("{short}{unit}")

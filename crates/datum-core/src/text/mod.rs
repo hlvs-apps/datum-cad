@@ -6,6 +6,8 @@
 //! [`TextProfile`].
 
 pub(crate) mod call;
+pub(crate) mod content;
+pub(crate) mod kept;
 pub(crate) mod label;
 pub(crate) mod layout;
 mod lettering;
@@ -80,6 +82,15 @@ impl LetterShape {
             .map(|a| a.outer.bounds())
             .reduce(Bounds::union)
     }
+
+    /// The number of its outline edges.
+    pub fn edge_count(&self) -> usize {
+        self.areas
+            .iter()
+            .flat_map(Area::loops)
+            .map(|l| l.vertices.len())
+            .sum()
+    }
 }
 
 impl TextProfile {
@@ -101,9 +112,7 @@ impl TextProfile {
         self.letters
             .iter()
             .filter_map(|l| self.shape_of(l))
-            .flat_map(|s| &s.areas)
-            .flat_map(Area::loops)
-            .map(|l| l.vertices.len())
+            .map(LetterShape::edge_count)
             .sum()
     }
 }

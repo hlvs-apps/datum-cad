@@ -7,8 +7,12 @@ use crate::ir::{Profile, ProfileId};
 use crate::param::{ExprId, Sym};
 use crate::span::Span;
 use crate::text::call::TextCall;
+use crate::text::kept::Kept;
 use crate::text::label::{in_full, in_smaller_unit, print};
-use crate::text::{layout, size, LetterSource, TextProfile, FUEL_PER_CHARACTER, MAX_TEXT_CHARS};
+use crate::text::{
+    content, layout, needs_one_outline, size, LetterSource, TextProfile, FUEL_PER_CHARACTER,
+    MAX_TEXT_CHARS,
+};
 use crate::units::{Dimension, Quantity};
 
 /// A number and how the parametric shadow tracks it.
@@ -138,19 +142,20 @@ impl Evaluator<'_> {
             self.fatal(why, call.height.span(), "E0543");
             return Err(Abort);
         }
-        let source = size::technical(&text.content, height, stroke).map_err(|why| {
+        let letters = size::technical(&text.content, height, stroke).map_err(|why| {
             let at = call.stroke.unwrap_or(call.height).span();
             self.fatal(why, at, "E0543");
             Abort
         })?;
-        let made = self.set_text(
-            &text,
-            &source,
-            height,
-            call.align,
-            call.content.span(),
-            span,
-        )?;
+        let kept = std::mem::take(&mut self.letters);
+        let source = Kept {
+            letters,
+            made: kept,
+        };
+        let at = call.content.span();
+        let made = self.set_text(&text, &source, height, call.align, at, span);
+        self.letters = source.made;
+        let made = made?;
         if name == "text_width" {
             let width = made.bounds().map_or(0.0, |b| b.max.0 - b.min.0);
             let fixed = text.numbers.is_empty() && sizes.iter().all(|s| s.1 == Sym::Const);
@@ -160,6 +165,32 @@ impl Evaluator<'_> {
         let id = self.design.add_profile(Profile::Text(Box::new(made)));
         self.record_text(id, &text, &sizes, span);
         Ok(Value::Profile(id))
+    }
+
+    /// Argument `i` of `name` as a profile of one closed outline, which a text is not (`E0545`).
+    pub(super) fn arg_outline(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<ProfileId> {
+        let id = self.arg_profile(name, argv, i, span)?;
+        self.one_outline(name, id, argv.get(i).map_or(span, |a| a.1))
+    }
+
+    pub(super) fn one_outline(
+        &mut self,
+        name: &str,
+        id: ProfileId,
+        at: Span,
+    ) -> EvalOut<ProfileId> {
+        if let Some(Profile::Text(_)) = self.design.profiles.get(id.0) {
+            self.diagnostics.push(needs_one_outline(name, at));
+            self.aborted = true;
+            return Err(Abort);
+        }
+        Ok(id)
     }
 
     /// A length that says how large letters are.
@@ -180,13 +211,20 @@ impl Evaluator<'_> {
         at: Span,
         span: Span,
     ) -> EvalOut<TextProfile> {
+        if let Some(why) = content::no_ink(&text.content) {
+            self.fatal(why, at, "E0540");
+            return Err(Abort);
+        }
         self.spend_n(text.chars() * FUEL_PER_CHARACTER, span)?;
         self.spend_n(source.cost(&text.content), span)?;
         let made = layout::set(&text.content, source, height, align).map_err(|missing| {
-            self.fatal(format!("no letter for `{}`", missing.ch), at, "E0540");
+            let name = "the technical lettering";
+            let why = content::no_letter(&text.content, missing, source, name);
+            self.fatal(why, at, "E0540");
             Abort
         })?;
-        self.spend_n(made.edge_count() as u64, span)?;
+        self.spend_n(layout::pairs_cost(&made), span)?;
+        self.spend_n(layout::solid_cost(&made), span)?;
         Ok(made)
     }
 
@@ -496,5 +534,46 @@ mod tests {
             .collect();
         assert_eq!(untracked.len(), 2);
         assert_eq!(untracked[0].0.value, 3f64.atan2(8.0));
+    }
+
+    // Value: protects=an export knows every parameter a text on a part was made from: in its content,
+    // its height and its stroke; fails_when=the builtin forgets one, and the part keeps old letters
+    // without a warning; why_new=the test above records by hand; no_claim=the warning of the export
+    #[test]
+    fn a_text_profile_records_the_parameters_it_was_made_from() {
+        let reads = |body: &str| {
+            let source = format!(
+                "fn probe(d: Length = 8mm, h: Length = 5mm, s: Length = 0.5mm) -> Length {{
+                     {body}
+                 }}"
+            );
+            let parsed = crate::parser::parse_source(&source);
+            let mut ev = Evaluator::new(&parsed.program, DEFAULT_FUEL);
+            ev.param = Some(ParamState::new("probe"));
+            ev.param_live = true;
+            let pins = [("d", 8.0), ("h", 5.0), ("s", 0.5)];
+            let pins = pins.map(|(n, v)| (n.to_string(), Quantity::mm(v))).into();
+            let Some(Value::Number(_, sym)) = ev.run_parametric("probe", &pins, &BTreeMap::new())
+            else {
+                panic!("{body}: {:?}", ev.diagnostics)
+            };
+            let record = ev.param.take().expect("a record").finish();
+            let of = |t| record.text_reads(t).into_iter().collect::<String>();
+            (record.texts.iter().map(of).collect::<Vec<_>>(), sym)
+        };
+        let whole = "let a = text_profile(label(d), h / 1, stroke: s);
+                     let b = text_profile(\"M\", h, align: right); let c = text_profile(\"M\", 5mm);
+                     return text_width(\"M\", 5mm, stroke: 0.5mm);";
+        let (texts, sym) = reads(whole);
+        assert_eq!(texts, ["dhs", "h", ""]);
+        // A width moves with the text and the sizes, by no expression.
+        assert_eq!(sym, Sym::Const);
+        for width in [
+            "text_width(label(d), 5mm)",
+            "text_width(\"M\", h)",
+            "text_width(\"M\", 5mm, stroke: s)",
+        ] {
+            assert_eq!(reads(&format!("return {width};")), (vec![], Sym::Untracked));
+        }
     }
 }
