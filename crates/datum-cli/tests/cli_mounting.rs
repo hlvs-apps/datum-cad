@@ -1,0 +1,208 @@
+//! The viewer's search for the mounting order as the server starts it: a display build, then the
+//! child that compiles the same source once more and says how it is mounted. Requires the default
+//! `occt` feature.
+#![cfg(feature = "occt")]
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use datum_view_proto::{decode_scene, Answer, Mountings, Query, QueryError, Scene, Target};
+
+// The files and lines the child processes exchange with their parent, as the server compiles them.
+#[allow(dead_code)]
+#[path = "../src/display/protocol.rs"]
+mod protocol;
+use protocol::{Ask, Reply, DESIGN_FILE, MEMBERS_FILE};
+
+/// A design and what its display build left.
+struct Built {
+    /// Its own project file, so one further up is not looked for.
+    folder: tempfile::TempDir,
+    scene: Scene,
+}
+
+fn datum(args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
+    c.args(args).env("DATUM_GEOM_CACHE", "off");
+    c
+}
+
+fn example(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    std::fs::read_to_string(path.join(name)).unwrap()
+}
+
+impl Built {
+    fn new(source: &str, more: &[&str]) -> Self {
+        let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        std::fs::write(folder.path().join("datum.toml"), "").unwrap();
+        let mut built = Built {
+            folder,
+            scene: Scene::default(),
+        };
+        std::fs::write(built.design(), source).unwrap();
+        let (design, out) = (built.design(), built.out());
+        let command = [
+            "__display-build",
+            design.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        let done = datum(&[&command[..], more].concat()).output().unwrap();
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        built.scene = decode_scene(&std::fs::read(out.join("scene.bin")).unwrap()).unwrap();
+        built
+    }
+
+    fn design(&self) -> PathBuf {
+        self.folder.path().join("design.datum")
+    }
+
+    fn out(&self) -> PathBuf {
+        self.folder.path().join("out")
+    }
+
+    fn ask(&self, query: Query) -> Result<Answer, QueryError> {
+        let mut child = datum(&["__display-mounting", self.out().to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ask = serde_json::to_string(&Ask { request: 7, query }).unwrap();
+        writeln!(child.stdin.take().unwrap(), "{ask}").unwrap();
+        let done = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{said}");
+        let reply: Reply = serde_json::from_slice(&done.stdout).unwrap_or_else(|e| {
+            let out = String::from_utf8_lossy(&done.stdout);
+            panic!("not one answer: {e}\n{out}\n{said}")
+        });
+        assert_eq!(reply.request, 7);
+        reply.result
+    }
+
+    fn mountings(&self) -> Mountings {
+        match self.ask(Query::Mounting) {
+            Ok(Answer::Mounting(found)) => found,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn named(&self, node: u32) -> &str {
+        &self.scene.nodes[node as usize].name
+    }
+}
+
+/// Every assembly of the scene has an answer of its own, whichever way it ended, and none of the
+/// shapes the measuring needs is loaded for it.
+#[test]
+fn every_assembly_is_answered_from_the_source_alone() {
+    let two = "\
+fn plate() -> Solid { return box(20mm, 20mm, 5mm); }
+fn post(x: Length) -> Solid { return move(box(5mm, 5mm, 9mm), x, 5mm, 5mm); }
+fn main() {
+    process fdm;
+    emit union(plate(), post(5mm));
+    emit box(1mm, 1mm, 1mm);
+    emit union(plate(), post(5mm), post(14mm));
+}
+";
+    let built = Built::new(two, &[]);
+    for file in std::fs::read_dir(built.out()).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|e| e == "shape") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let found = built.mountings();
+    assert_eq!(found.nodes as usize, built.scene.nodes.len());
+    let nodes = |s: &Scene| s.assemblies.iter().map(|a| a.node).collect::<Vec<_>>();
+    let answered: Vec<u32> = found.assemblies.iter().map(|m| m.assembly).collect();
+    assert_eq!((answered.len(), &answered), (2, &nodes(&built.scene)));
+    // Nothing is in the way of a post on a plate.
+    for m in &found.assemblies {
+        let stuck = m.no_order.as_ref().map_or(0, |n| n.stuck.len());
+        assert_eq!(stuck, 0, "{:?}", m.no_order);
+    }
+}
+
+/// The same verdict as `datum assembly`, with the names of the parts.
+#[test]
+fn without_an_order_the_stuck_part_is_named() {
+    let built = Built::new(&example("infer_bayonet_assembly.datum"), &[]);
+    let found = built.mountings();
+    let none = found.assemblies[0].no_order.as_ref().unwrap();
+    let stuck: Vec<&str> = none.stuck.iter().map(|n| built.named(*n)).collect();
+    assert_eq!(stuck, ["plug"]);
+    assert!(
+        none.why.starts_with("datum found no order") && !none.why.contains('#'),
+        "{}",
+        none.why
+    );
+    let out = datum(&["assembly", built.design().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("NO-ORDER"));
+}
+
+/// Bolts and nuts are bodies of the scene; the search must find the same ones.
+#[test]
+fn an_assembly_with_bolts_is_recognised() {
+    let built = Built::new(&example("panel_mount_nut.datum"), &[]);
+    let found = built.mountings();
+    assert_eq!(found.assemblies[0].assembly, built.scene.assemblies[0].node);
+}
+
+#[test]
+fn one_part_is_not_mounted() {
+    let built = Built::new("fn main() { process fdm; emit box(9mm, 9mm, 9mm); }\n", &[]);
+    assert_eq!(built.ask(Query::Mounting), Err(QueryError::OnePart));
+}
+
+/// A part function with values is built as the panel builds it, not as `fn main` does.
+#[test]
+fn the_parameter_panel_has_its_own_design() {
+    let source = "\
+fn stack(h: Length = 5mm) -> Solid {
+    return union(box(20mm, 20mm, h), move(box(5mm, 5mm, 9mm), 5mm, 5mm, h));
+}
+fn main() { process fdm; emit box(1mm, 1mm, 1mm); }
+";
+    let built = Built::new(source, &["--fn", "stack", "--set", "h=7mm"]);
+    assert_eq!(built.scene.assemblies.len(), 1);
+    assert_eq!(built.mountings().assemblies.len(), 1);
+}
+
+#[test]
+fn an_edited_source_is_not_searched() {
+    let built = Built::new(&example("infer_bayonet_assembly.datum"), &[]);
+    let edited =
+        example("infer_bayonet_assembly.datum").replace("24.0mm, 26.0mm", "22.0mm, 26.0mm");
+    std::fs::write(built.design(), edited).unwrap();
+    assert_eq!(built.ask(Query::Mounting), Err(QueryError::SourceChanged));
+}
+
+/// Measuring has its own process, and what is missing is said.
+#[test]
+fn other_questions_and_lost_files_are_errors() {
+    let built = Built::new(&example("infer_bayonet_assembly.datum"), &[]);
+    let measure = Query::Measure {
+        a: Target::Face { face: 0 },
+        b: None,
+    };
+    let why = |asked: Result<Answer, QueryError>| match asked {
+        Err(QueryError::Kernel { why }) => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(why(built.ask(measure)).contains("knows only how things are mounted"));
+    for file in [MEMBERS_FILE, DESIGN_FILE] {
+        std::fs::remove_file(built.out().join(file)).unwrap();
+        assert!(why(built.ask(Query::Mounting)).contains(file));
+    }
+}

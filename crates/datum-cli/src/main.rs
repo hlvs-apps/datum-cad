@@ -705,6 +705,9 @@ enum Command {
     /// The viewer's exact queries (internal).
     #[command(name = "__display-query", hide = true)]
     DisplayQuery { dir: PathBuf },
+    /// The viewer's search for the mounting order (internal).
+    #[command(name = "__display-mounting", hide = true)]
+    DisplayMounting { dir: PathBuf },
     /// The viewer's pictures (internal).
     #[command(name = "__display-render", hide = true)]
     DisplayRender(display::DisplayRenderArgs),
@@ -1057,6 +1060,7 @@ fn main() -> ExitCode {
         Command::Lookup(args) => display::run(display::DisplayCommand::Lookup(args)),
         Command::DisplayBuild(args) => display::run(display::DisplayCommand::Build(args)),
         Command::DisplayQuery { dir } => display::run(display::DisplayCommand::Query { dir }),
+        Command::DisplayMounting { dir } => display::run(display::DisplayCommand::Mounting { dir }),
         Command::DisplayRender(args) => display::run(display::DisplayCommand::Render(args)),
         Command::Inspect {
             path,

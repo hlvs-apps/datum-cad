@@ -17,6 +17,8 @@ mod commands;
 #[cfg(feature = "occt")]
 mod lookup;
 mod math;
+#[cfg(feature = "occt")]
+mod mounting;
 mod paint;
 #[cfg(feature = "occt")]
 mod picture;
@@ -119,6 +121,7 @@ pub(crate) struct ColorDrawArgs {
 pub(crate) enum DisplayCommand {
     Build(DisplayBuildArgs),
     Query { dir: PathBuf },
+    Mounting { dir: PathBuf },
     Render(DisplayRenderArgs),
     Lookup(LookupArgs),
     Draw(ColorDrawArgs),
