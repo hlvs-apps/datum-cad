@@ -324,22 +324,17 @@ fn a_bolt_into_a_reference_goes_in_where_its_part_stays() {
     );
     assert!(closed.contains("NO-ORDER"), "{closed}");
     after_the_key(&with(&[(spring, ""), (roof, &open)], 0));
-    // The reference itself has to have the hole.
-    let solid = with(
-        &[
-            (roof, &open),
-            (
-                "reference(cut(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm), taps))",
-                "reference(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm))",
-            ),
-            (spring, ""),
-        ],
-        1,
-    );
-    assert!(
-        solid.contains("`field` (part #3) has no hole for its shank there"),
-        "{solid}"
-    );
+    // The reference itself has to have the hole, whatever else is in.
+    let tapped = "reference(cut(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm), taps))";
+    let solid = "reference(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm))";
+    for spring in [(spring, ""), (spring, spring)] {
+        let out = with(&[(roof, &open), (tapped, solid), spring], 1);
+        assert!(
+            out.contains("NO-ORDER")
+                && out.contains("`field` (part #3) has no hole for its shank there"),
+            "{out}"
+        );
+    }
 }
 
 // Value: protects=the nut of a bought part (a lamp, `reference(…)`) on a single part that comes in

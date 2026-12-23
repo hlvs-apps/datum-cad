@@ -1,7 +1,7 @@
 //! Taking an assembly apart, piece by piece: who can leave the state it is in
 //! ([`Judge`]), and what has left it, in order ([`Dismantling`]).
 
-use super::hardware::{HardwareStep, StuckHardware};
+use super::hardware::{HardwareKind, HardwareStep, StuckHardware};
 use super::{
     member_from_pairs, parent_touch, worst, Candidate, LocatedGeom, Mover, OrderSearch, PairMemo,
     PendingPairs, RigidPath,
@@ -511,6 +511,33 @@ pub(super) fn cannot_leave(
     let own = geom.item(h)?.connector;
     let mut all = stuck_hardware(geom, judge, backend, present).into_iter();
     Some((status, all.find(|s| s.connector == own)?))
+}
+
+/// The bolts of the state `present` that go in nowhere, whatever else is in: not past the two
+/// parts they hold themselves, for want of a hole or of room for the tool.
+pub(super) fn hopeless_bolts(
+    geom: &LocatedGeom<'_>,
+    backend: &mut impl GeometryBackend,
+    present: &[bool],
+) -> Vec<StuckHardware> {
+    let mut judge = Judge::new(geom, OrderSearch::Pruned);
+    let mut stuck = Vec::new();
+    for h in geom.hardware().filter(|&h| present[h]) {
+        let bolt = geom.item(h);
+        let Some(bolt) = bolt.filter(|i| matches!(i.kind, HardwareKind::Bolt { .. })) else {
+            continue;
+        };
+        let own: Vec<bool> = (0..present.len())
+            .map(|x| x == h || bolt.members.contains(&x))
+            .collect();
+        let found = cannot_leave(geom, &mut judge, backend, h, &own);
+        let found = found.filter(|(status, _)| *status == Status::Fail);
+        let round = |backend: &mut _| super::advanced::hardware_path(geom, backend, &own).is_some();
+        if let Some((_, why)) = found.filter(|_| !round(backend)) {
+            stuck.push(why);
+        }
+    }
+    stuck
 }
 
 /// Body `o` in words, and its number when it is a member.

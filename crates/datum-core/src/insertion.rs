@@ -207,7 +207,8 @@ mod stack;
 pub mod threading;
 use bench::{Piece, Workbench};
 use dismantle::{
-    cannot_leave, hardware_status, hits_the_chain, stuck_hardware, Dismantling, Judge, Pruned,
+    cannot_leave, hardware_status, hits_the_chain, hopeless_bolts, stuck_hardware, Dismantling,
+    Judge, Pruned,
 };
 pub use fastener_path::{FastenerPath, FastenerPose};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
@@ -2499,7 +2500,7 @@ fn solve_spring_order(
         search.exhausted = false;
         search.states_left = n.saturating_add(BACKTRACK_STATES);
         search.widen = true;
-        searched = if search.withdraw(backend, present).is_ok() {
+        searched = if search.withdraw(backend, present.clone()).is_ok() {
             Ok(())
         } else {
             search.deepest_stall = standard_stall;
@@ -2539,6 +2540,15 @@ fn solve_spring_order(
                     .push_str(" (mounting search state budget exhausted)");
             }
             result.blocked = stall.remaining;
+            // (What this search does not find proves nothing, but for a bolt no order helps.)
+            let stuck = hopeless_bolts(search.geom, backend, &present);
+            if !stuck.is_empty() {
+                let why: Vec<&str> = stuck.iter().map(|s| s.why.as_str()).collect();
+                result.detail = format!("no insertion order: {}", why.join("; "));
+                result.outcome = OrderOutcome::Blocked;
+                result.chain_diagnostics.clear();
+                result.stuck_hardware = stuck;
+            }
             result
         }
         Ok(()) => {
