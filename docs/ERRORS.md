@@ -922,7 +922,8 @@ may have a core hole).
 
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
-nor while the part is moved aside, and its way and its tool have to pass the reference too. With no
+nor while the part is moved aside, and its way and its tool have to pass the reference too. (One that
+nothing else holds is taken to be on the part and to come in with it.) With no
 room there it is `OBSTRUCTED`, however well one could reach it before.
 **Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
 straight way for the tool), widen the hole, or use a shorter bolt.
@@ -3389,9 +3390,10 @@ transition, prove that the closure can hold preload, or finish within its cap.
 For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
-(`reference(…)`, imports) is not mounted, so the search neither orders nor avoids it,
-as the rigid order search does — unless a moving part carries it (`attach`), a spring
-bears on it, or it is the one a bolt or panel nut goes into (that has to pass it).
+(`reference(…)`, imports) is not mounted. What is rigidly fixed to a part goes along with that part
+and is in the way like it; the rest (the field, what is `attach`ed to the ground part) is neither
+ordered nor avoided, unless a spring bears on it, or it is the one a bolt or panel nut goes into
+(that has to pass it).
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and

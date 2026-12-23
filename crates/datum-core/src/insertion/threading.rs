@@ -50,9 +50,9 @@
 //! On a run along a path what hangs on the leaving part or its group (a bought servo on the
 //! carriage) goes along like a part of the group ([`leaving`]), and what is on a carriage that STANDS
 //! is in the way ([`carried`]): the run of a carriage out of its track and of the track off it are
-//! one, and that carriage goes in with the servo on it. One in the way leaves the run undecided.
-//! What is rigidly fixed to the track's side (the field, what is glued to the base) and what
-//! only rests on a carriage is left out, like all of it on every other straight way. On the bench,
+//! one, and that carriage goes in with the servo on it. What is rigidly fixed to any other part that
+//! is in stands with that ([`super::aboard`]). One in the way leaves the run undecided.
+//! The field, and what only rests on a carriage, is left out as everywhere. On the bench,
 //! what is on the group is in the way of the group's parts and bolts that go on after it
 //! ([`Bought`]). What fastens it is on with it, on the run and on the bench, although its bolts go
 //! in only when all of it is in its place.
@@ -140,18 +140,24 @@ pub(super) fn thread_out<B: GeometryBackend>(
     };
     let of = |p: &SubPart| crate::geom::placement_of(&lowered.placements, p.shape);
     let handles: Vec<_> = graph.parts.iter().map(of).collect();
+    // (What is aboard a part is not mounted: the run asks for itself what hangs on what leaves.)
+    let mut parts = present.to_vec();
+    for k in geom.aboard.all_present(present) {
+        parts[k] = false;
+    }
     let state = State {
         geom,
         solved,
         now: &moved_aside(solved, maneuvers),
         handles: &handles,
-        present,
+        present: &parts,
         bought: &[],
         fixed: 0,
         on_the_bench: false,
     };
-    let mut off =
-        |backend: &mut B, h: usize, left: &[bool]| judge.first_clear(geom, backend, h, left);
+    let mut off = |backend: &mut B, h: usize, left: &[bool]| {
+        judge.first_clear(geom, backend, h, &geom.loaded(left))
+    };
     let mut unsure = None;
     for loaded in [false, true] {
         match state.out(backend, &mut off, loaded) {
@@ -181,7 +187,7 @@ fn ties(design: &Design, e: &AssemblyEdge) -> bool {
 }
 
 /// Whether `e` fixes its members to each other: neither moves without the other.
-fn fixes(design: &Design, e: &AssemblyEdge) -> bool {
+pub(super) fn fixes(design: &Design, e: &AssemblyEdge) -> bool {
     let c = design.connectors.get(e.connector);
     c.is_some_and(|c| crate::retention::is_rigid(c.kind))
 }
@@ -478,13 +484,20 @@ impl State<'_, '_> {
         let with: Vec<usize> = (0..n)
             .filter(|&k| env(k) && (group[k] || on_carriages[k]))
             .collect();
-        let present: Vec<bool> = (0..n).map(|k| self.on(k) || with.contains(&k)).collect();
+        // What is fixed to a part that stands is on that ([`super::aboard`]), and in the way as it is.
+        let part = |k: usize| self.geom.aboard.part(k).filter(|&p| self.on(p));
+        let stands = |k: usize| env(k) && !with.contains(&k) && part(k).is_some();
+        let there: Vec<usize> = (0..n).filter(|&k| with.contains(&k) || stands(k)).collect();
+        let present: Vec<bool> = (0..n).map(|k| self.on(k) || there.contains(&k)).collect();
         // (The parts of a group are put together, and hardware and environment geometry are, where
         // the solved pose has them.)
         let stands_loaded = with.iter().any(|&k| on_carriages[k]);
         let aside = |k: usize| self.now.placement(k) != self.solved.placement(k);
-        if (0..n)
-            .any(|k| aside(k) && (!load.is_empty() && group[k] || stands_loaded && on_carriages[k]))
+        let mut its_parts = there.iter().filter_map(|&k| part(k));
+        if its_parts.any(aside)
+            || (0..n).any(|k| {
+                aside(k) && (!load.is_empty() && group[k] || stands_loaded && on_carriages[k])
+            })
         {
             return Thread::Unsure(format!(
                 "{who}'s run out {how}: a part was moved aside, and what is on it is not searched there"
@@ -501,7 +514,7 @@ impl State<'_, '_> {
             held,
             inside,
             bodies: hardware,
-        } = match self.fittings(backend, group, &with) {
+        } = match self.fittings(backend, group, &there) {
             Ok(fittings) => fittings,
             Err(why) => return Thread::Unsure(format!("{who}'s run out {how}: {why}")),
         };
@@ -1201,7 +1214,7 @@ impl<'a> Replay<'a> {
 
 /// The members joined to one of `from` through members that are `on`, over the edges that `count`
 /// toward the member across.
-fn joined(
+pub(super) fn joined(
     graph: &AssemblyGraph,
     from: &[usize],
     on: &dyn Fn(usize) -> bool,

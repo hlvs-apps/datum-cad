@@ -21,8 +21,10 @@
 //!   parts and other hardware (the key works inside the head, whose counterbore is no
 //!   obstacle);
 //! - of some hardware one member is a REFERENCE: environment geometry (`reference(…)`, an
-//!   import), which stands where the machine is set up or is bought, and is never mounted. It is
-//!   there when the hardware goes in, which has to pass it ([`LocatedGeom::with_own_reference`]).
+//!   import), which stands where the machine is set up, or is bought and goes along with the other
+//!   one ([`super::aboard`]), and is never mounted. It is there when the hardware goes in, which has
+//!   to pass it ([`LocatedGeom::with_own_reference`]). (Bought and on a third part, it is that part
+//!   to the hardware.)
 //!   A BOLT into one goes in where its other member stands in the end: never on the bench, never
 //!   while that is moved aside ([`Item::waits`]). (A panel nut may: it needs no tool, and holds a
 //!   bought part to its panel wherever that is.);
@@ -40,6 +42,7 @@
 //! INDETERMINATE. An assembly without located connectors has its own, simpler search
 //! ([`super::stack`]).
 
+use super::aboard::Aboard;
 use super::rigid_path::Solid;
 use super::{
     retraction_along, shifted_box, trusted_box, Candidate, LocatedGeom, RigidPath, SweepFrom,
@@ -326,9 +329,9 @@ pub(super) struct Item {
     pub(super) connector: usize,
     pub(super) kind: HardwareKind,
     pub(super) members: [usize; 2],
-    /// Those of its members that are mounted (the others are environment geometry).
+    /// The parts it joins: its members, or what those go along with ([`super::aboard`]).
     pub(super) mounted: Vec<usize>,
-    /// The one that is not, when the other one is.
+    /// The bought one of its members, when that stands, or goes along with the other one.
     pub(super) reference: Option<usize>,
     /// The members that cannot leave while it is in.
     holds: Vec<usize>,
@@ -368,6 +371,26 @@ impl Item {
         self.reference.is_some() && matches!(self.kind, HardwareKind::Bolt { .. })
     }
 
+    /// Read off what is `aboard` which parts it joins.
+    fn bind(&mut self, aboard: &Aboard) {
+        let members = self.members;
+        let parts = members.map(|m| aboard.part(m));
+        let bought = |m: &usize| aboard.goes_along(*m) || aboard.stands(*m);
+        // (Between two that are bought and go together it is a piece of them.)
+        self.mounted = match parts[0] == parts[1] && members.iter().all(bought) {
+            true => Vec::new(),
+            false => parts.into_iter().flatten().collect(),
+        };
+        self.mounted.dedup();
+        let stands = members.into_iter().find(|&m| aboard.stands(m));
+        let bought = stands.or_else(|| members.into_iter().find(|&m| aboard.goes_along(m)));
+        self.reference = bought.filter(|_| self.mounted.len() == 1);
+        self.holds = match self.kind {
+            HardwareKind::Bolt { .. } => self.mounted.clone(),
+            HardwareKind::PanelNut => vec![parts[0].unwrap_or(members[0])],
+        };
+    }
+
     /// Whether `way` leads straight off along its axis, all the way out.
     pub(super) fn goes_off_along(&self, way: &Candidate) -> bool {
         way.pre.is_none() && dot(self.off, way.axis) >= 1.0 - 1e-9
@@ -382,7 +405,7 @@ pub(super) fn items(
     solved: &SolveResult,
     hardware: &[Hardware],
     (handles, boxes): (&[Handle], &[BBox]),
-    mounted: impl Fn(usize) -> bool,
+    aboard: &Aboard,
     backend: &mut impl GeometryBackend,
 ) -> Vec<Option<(Item, Solid, Vec<Candidate>)>> {
     // How far out a way has to lead: past every part and all hardware.
@@ -418,34 +441,26 @@ pub(super) fn items(
                 let _ = backend.arena_truncate(mark);
                 return None;
             };
-            let mounted: Vec<usize> = h.members.into_iter().filter(|&m| mounted(m)).collect();
-            let holds = match h.kind {
-                HardwareKind::Bolt { .. } => mounted.clone(),
-                HardwareKind::PanelNut => vec![h.members[0]],
+            let mut item = Item {
+                name: h.name().to_string(),
+                connector: h.connector,
+                kind: h.kind,
+                members: h.members,
+                reference: None,
+                mounted: Vec::new(),
+                holds: Vec::new(),
+                rank,
+                home: solid.0,
+                legacy: !h.located,
+                threaded,
+                shank,
+                tool,
+                engaged,
+                off_thread,
+                off: legs.first().map_or([0.0; 3], |l| l.0),
             };
-            let reference = h.members.into_iter().find(|m| !mounted.contains(m));
-            Some((
-                Item {
-                    name: h.name().to_string(),
-                    connector: h.connector,
-                    kind: h.kind,
-                    members: h.members,
-                    reference: reference.filter(|_| !mounted.is_empty()),
-                    mounted,
-                    holds,
-                    rank,
-                    home: solid.0,
-                    legacy: !h.located,
-                    threaded,
-                    shank,
-                    tool,
-                    engaged,
-                    off_thread,
-                    off: legs.first().map_or([0.0; 3], |l| l.0),
-                },
-                solid,
-                ways(&legs, &solid.1, &reach, h.axis),
-            ))
+            item.bind(aboard);
+            Some((item, solid, ways(&legs, &solid.1, &reach, h.axis)))
         })
         .collect()
 }
@@ -727,6 +742,13 @@ impl LocatedGeom<'_> {
             .and_then(Option::as_ref)
     }
 
+    /// Read again which parts the hardware joins, for what is aboard now.
+    pub(super) fn rebind_hardware(&mut self) {
+        for item in self.items.iter_mut().flatten() {
+            item.bind(&self.aboard);
+        }
+    }
+
     /// The indices of the hardware among the search's bodies.
     pub(super) fn hardware(&self) -> std::ops::Range<usize> {
         let n = self.graph.parts.len();
@@ -755,8 +777,9 @@ impl LocatedGeom<'_> {
             .any(|&h| self.item(h).is_some_and(|i| i.holds.contains(&m)))
     }
 
-    /// `members`, then the `present` hardware that moves with them: between them alone. (A bolt
-    /// that [`Item::waits`] does not: it is out before they move.)
+    /// `members`, then what is `present` and moves with them: the hardware between them alone (a
+    /// bolt that [`Item::waits`] does not: it is out before they move), and what is aboard them
+    /// ([`super::aboard`]).
     pub(super) fn with_hardware(&self, members: &[usize], present: &[bool]) -> Vec<usize> {
         let inside = |h: &usize| {
             self.item(*h)
@@ -764,7 +787,10 @@ impl LocatedGeom<'_> {
                 .is_some_and(|i| i.mounted.iter().all(|m| members.contains(m)))
         };
         let hardware = self.hardware().filter(|&h| present[h]).filter(inside);
-        members.iter().copied().chain(hardware).collect()
+        let load = members.iter().flat_map(|&m| self.along(m, present));
+        let load = load.filter(|r| !members.contains(r));
+        let with_it = members.iter().copied().chain(hardware);
+        with_it.chain(load).collect()
     }
 
     /// What has to be out before `members` move as one: the `present` hardware that holds one of
@@ -820,9 +846,9 @@ impl LocatedGeom<'_> {
     /// The nut whose part is out already, so nothing keeps it but the room it lies in.
     pub(super) fn loose(&self, h: usize, present: &[bool]) -> bool {
         self.item(h).is_some_and(|i| {
-            i.kind == HardwareKind::PanelNut
-                && i.mounted.contains(&i.members[1])
-                && !present[i.members[1]]
+            let part = self.aboard.part(i.members[1]);
+            let part = part.filter(|p| i.mounted.contains(p));
+            i.kind == HardwareKind::PanelNut && part.is_some_and(|p| !present[p])
         })
     }
 
@@ -945,8 +971,7 @@ impl LocatedGeom<'_> {
             leave.status = judge(x, &leave.left);
         }
         if leave.status == Status::Pass {
-            let mut out = leave.left.clone();
-            out[x] = false;
+            let out = self.without(x, &leave.left);
             leave.strands = self.hardware().any(|h| {
                 out[h]
                     && self.loose(h, &out)

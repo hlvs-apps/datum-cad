@@ -247,7 +247,8 @@ impl<'a> Writer<'a> {
     /// Whether `m`, a part of a chain, has a step of its own before the chain goes in: it is
     /// known how it goes onto its link, before or after the link's bolts.
     fn put_on_a_link(&self, m: usize) -> bool {
-        self.order.withdrawals.get(m).is_some_and(Option::is_some)
+        let straight = self.order.withdrawals.get(m).is_some_and(Option::is_some);
+        straight || self.order.rigid_paths.contains_key(&m)
     }
 
     /// Parts besides the base.

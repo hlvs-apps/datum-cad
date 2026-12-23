@@ -1426,8 +1426,9 @@ to a union layout.
   a `rest`'s locators sit ON the touching faces — a part `datum assembly` measures more than
   0.025 mm off its support is loose (`E0786`);
 - several identical seats on one part: keep the interface `provide` returns;
-- the field, workpieces, a plug's room: `reference(…)`, fixed to a part with `attach` or set down
-  with `rest`;
+- the field, workpieces: `reference(…)`, set down with `rest`. A bought part, a plug's room:
+  `reference(…)`, fixed to its part with `attach`, `glue` or bolts; it goes in with that part, and
+  the insertion order keeps every way clear of it;
 - poses: write the machine as a function of its drivers (`fn maschine(hub: Length)` with
   `slide(guide, bush, 0mm, travel, hub)`) and emit each pose to check;
 - groups for obligations: `union(..boards)` of members is measured where the assembly puts them.

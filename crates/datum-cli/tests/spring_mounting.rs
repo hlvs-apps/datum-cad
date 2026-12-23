@@ -1116,6 +1116,9 @@ fn the_bolts_that_tie_a_group_to_a_reference_go_in_after_it() {
              provide(plate.screw1, Seat { d: 3mm }, at1), cap_screw(M3, 8));\n    \
              bolt(provide(field.screw2, Seat { d: 3mm }, at2), \
              provide(plate.screw2, Seat { d: 3mm }, at2), cap_screw(M3, 8));\n    \
+             let stands = move(marker, 78mm, -100mm, -12mm);\n    \
+             attach(provide(base.field, Seat { d: 1mm }, stands), \
+             provide(field.base, Seat { d: 1mm }, stands));\n    \
              emit assembly(base, cap, plate, socket, field);",
         ),
     ]
@@ -1135,8 +1138,7 @@ fn the_bolts_that_tie_a_group_to_a_reference_go_in_after_it() {
     let open = format!(
         "cut({roof}, fuse(move({above}, 78mm, -80mm, 6mm), move({above}, 78mm, -120mm, 6mm)))"
     );
-    // (The plate is free to slide on its ledges: W0830, exit 3.)
-    let (out, _) = assemble(&bolted.replace(roof, &open), 3);
+    let (out, _) = assemble(&bolted.replace(roof, &open), 0);
     assert!(
         verdict(&out).starts_with("ORDERED:")
             && verdict(&out).contains("parts #2, #3 go in pre-assembled"),

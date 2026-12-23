@@ -98,14 +98,34 @@ impl Judge {
             return Status::Fail;
         }
         let mv = *p.movers[m].get_or_insert_with(|| geom.mover(backend, m));
-        let seed = match geom.extra[m].press_status(present) {
-            Status::Pass if mv.taint => Status::Indeterminate,
+        let own = geom.to_pass(m, present);
+        let seed = match geom.extra[m].press_status(&own) {
+            Status::Pass if mv.taint || geom.aboard.turns(m, present) => Status::Indeterminate,
             press => press,
         };
         let pending = &mut p.pending;
-        member_from_pairs(&mut p.memos[k], m, present, seed, |o| {
+        let alone = member_from_pairs(&mut p.memos[k], m, &own, seed, |o| {
             geom.pair_settled(backend, pending, &mv, m, k, o)
-        })
+        });
+        if alone == Status::Fail {
+            return alone;
+        }
+        worst(
+            alone,
+            geom.status_of_the_load(backend, &mut p.memos[k], (m, k), present),
+        )
+    }
+
+    /// Forget what is known of the ways of `bodies`.
+    pub(super) fn forget(&mut self, bodies: &[usize]) {
+        let Some(p) = &mut self.pruned else { return };
+        for &m in bodies {
+            for memo in &mut p.memos {
+                (0..p.movers.len()).for_each(|o| memo.clear(m, o));
+            }
+            p.movers[m] = None;
+            p.pending.map.retain(|&(_, x, _), _| x != m);
+        }
     }
 
     /// The verdict of a way `(m, k)` past `o` alone.
@@ -119,6 +139,9 @@ impl Judge {
         let mut pair = vec![false; geom.handles.len()];
         pair[way.0] = true;
         pair[o] = true;
+        for &r in geom.aboard.on(way.0) {
+            pair[r] = true;
+        }
         self.along(geom, backend, way, &pair)
     }
 
@@ -130,6 +153,19 @@ impl Judge {
         o: usize,
     ) -> bool {
         self.past(geom, backend, way, o) == Status::Pass
+    }
+
+    /// What of the state `present` is in `m`'s first way out, first of all.
+    pub(super) fn in_the_way_of(
+        &mut self,
+        geom: &LocatedGeom<'_>,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        present: &[bool],
+    ) -> Option<usize> {
+        let there = geom.without(m, present);
+        let mut others = (0..there.len()).filter(|&o| there[o]);
+        others.find(|&o| !self.passes(geom, backend, (m, 0), o))
     }
 
     /// Whether `x` can leave the state `present`, its own hardware first.
@@ -159,7 +195,8 @@ impl Judge {
             .filter(|&h| present[h])
             .filter(|&h| self.status(geom, backend, h, present) == Status::Pass)
             .collect();
-        for x in (1..present.len()).filter(|&x| present[x]) {
+        let waits = |x: &usize| present[*x] && !geom.aboard.goes_along(*x);
+        for x in (1..present.len()).filter(waits) {
             let own = geom.fittings(x, present);
             let others: Vec<usize> = free
                 .iter()
@@ -254,6 +291,11 @@ impl<'a> Dismantling<'a> {
     /// Leave member `m` out of the search: it is never mounted.
     pub(super) fn leave_out(&mut self, m: usize) {
         self.present[m] = false;
+        self.no_step(m);
+    }
+
+    /// Member `m` has no step of its own: nobody waits for it.
+    pub(super) fn no_step(&mut self, m: usize) {
         for p in parent_touch(self.graph, self.parents, m)
             .into_iter()
             .flatten()
@@ -264,8 +306,19 @@ impl<'a> Dismantling<'a> {
         }
     }
 
-    /// Take member `m` out, along its candidate way `way` (else some other one).
-    pub(super) fn take(&mut self, m: usize, way: Option<usize>) {
+    /// Member `m` has one after all.
+    pub(super) fn a_step(&mut self, m: usize) {
+        for p in parent_touch(self.graph, self.parents, m) {
+            if let Some(d) = p.and_then(|p| self.dependents.get_mut(p)) {
+                *d += 1;
+            }
+        }
+    }
+
+    /// Take member `m` out with what is aboard it, along its candidate way `way` (else some other
+    /// one).
+    pub(super) fn take(&mut self, geom: &LocatedGeom<'_>, m: usize, way: Option<usize>) {
+        self.present = geom.to_pass(m, &self.present);
         self.leave_out(m);
         self.removed.push(m);
         self.taken.push(Taken::Member(m, way));
@@ -541,7 +594,11 @@ pub(super) fn hopeless_bolts(
 }
 
 /// Body `o` in words, and its number when it is a member.
-fn called(geom: &LocatedGeom<'_>, names: &[String], o: usize) -> (Option<usize>, String) {
+pub(super) fn called(
+    geom: &LocatedGeom<'_>,
+    names: &[String],
+    o: usize,
+) -> (Option<usize>, String) {
     match (names.get(o), geom.item(o)) {
         (Some(name), _) => (Some(o), format!("`{name}` (part #{o})")),
         (None, Some(other)) => (None, format!("`{}`", other.name)),
