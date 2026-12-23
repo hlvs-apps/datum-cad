@@ -7,7 +7,9 @@
 
 pub(crate) mod call;
 pub(crate) mod centres;
+pub(crate) mod content;
 mod font;
+pub(crate) mod kept;
 pub(crate) mod label;
 pub(crate) mod layout;
 mod lettering;
@@ -22,6 +24,8 @@ pub use font::{Font, FontLetters, MAX_FONT_BYTES};
 pub use lettering::Technical;
 pub use outline::{Area, Bounds, Edge, Loop, LoopVertex};
 pub(crate) use solid::extrude;
+
+use std::fmt;
 
 use crate::diag::Diagnostic;
 use crate::ir::{Design, Profile, ShapeId, ShapeKind};
@@ -57,14 +61,14 @@ pub(crate) fn raised(design: &Design, shape: ShapeId) -> Option<(&TextProfile, f
 ///
 /// The areas of the technical lettering are apart from each other. Those of a font may overlap (an
 /// accent on its letter, the pieces of a variable font): the letter is their union.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LetterShape {
     /// The filled areas, each outer loop counterclockwise and its holes clockwise.
     pub areas: Vec<Area>,
 }
 
 /// One letter of a [`TextProfile`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct PlacedLetter {
     /// The character it shows (of a ligature the first one).
     pub ch: char,
@@ -88,6 +92,59 @@ pub struct TextProfile {
     pub letters: Vec<PlacedLetter>,
 }
 
+/// `{:?}` has every bit, because the gate cache and the Fusion export hash it. `{:#?}` is short and rounded to
+/// a millionth of a µm: it is what the golden file of a design shows, and letters have golden files
+/// of their own.
+impl fmt::Debug for LetterShape {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !f.alternate() {
+            return f
+                .debug_struct("LetterShape")
+                .field("areas", &self.areas)
+                .finish();
+        }
+        let holes: usize = self.areas.iter().map(|a| a.holes.len()).sum();
+        let filled: f64 = self.areas.iter().map(Area::area).sum();
+        write!(
+            f,
+            "{} areas, {holes} holes, {} edges, {} mm²",
+            self.areas.len(),
+            self.edge_count(),
+            short(filled)
+        )?;
+        self.bounds().map_or(Ok(()), |b| {
+            let ((x0, y0), (x1, y1)) = (shortened(b.min), shortened(b.max));
+            write!(f, ", ({x0}, {y0}) to ({x1}, {y1})")
+        })
+    }
+}
+
+/// As [`LetterShape`].
+impl fmt::Debug for PlacedLetter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let PlacedLetter { ch, shape, at } = self;
+        if !f.alternate() {
+            return f
+                .debug_struct("PlacedLetter")
+                .field("ch", ch)
+                .field("shape", shape)
+                .field("at", at)
+                .finish();
+        }
+        let (x, y) = shortened(*at);
+        write!(f, "{ch:?} is shape {shape} at ({x}, {y})")
+    }
+}
+
+fn short(v: f64) -> f64 {
+    // Adding 0 makes a zero that is not negative.
+    (v * 1e9).round() / 1e9 + 0.0
+}
+
+fn shortened(p: (f64, f64)) -> (f64, f64) {
+    (short(p.0), short(p.1))
+}
+
 impl LetterShape {
     /// The exact box around the shape, `None` without an area.
     pub fn bounds(&self) -> Option<Bounds> {
@@ -95,6 +152,15 @@ impl LetterShape {
             .iter()
             .map(|a| a.outer.bounds())
             .reduce(Bounds::union)
+    }
+
+    /// The number of its outline edges.
+    pub fn edge_count(&self) -> usize {
+        self.areas
+            .iter()
+            .flat_map(Area::loops)
+            .map(|l| l.vertices.len())
+            .sum()
     }
 }
 
@@ -117,9 +183,7 @@ impl TextProfile {
         self.letters
             .iter()
             .filter_map(|l| self.shape_of(l))
-            .flat_map(|s| &s.areas)
-            .flat_map(Area::loops)
-            .map(|l| l.vertices.len())
+            .map(LetterShape::edge_count)
             .sum()
     }
 }
@@ -173,5 +237,35 @@ pub trait LetterSource {
     /// Why the letter is missing, where there is more to say than that the source has none.
     fn reason(&self, _missing: MissingLetter) -> Option<String> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=a cache that hashes `{:?}` of a design sees the smallest change of a letter;
+    // fails_when=the short form of the golden files is used there, and an old verdict is taken for
+    // new letters; why_new=the two forms differ for texts only; no_claim=other caches
+    #[test]
+    fn the_plain_debug_form_has_every_bit() {
+        let letters = Technical {
+            height: 5.0,
+            stroke: 0.7,
+        };
+        let shape = letters.shape(u32::from('a'));
+        let mut other = shape.clone();
+        let at = &mut other.areas[0].outer.vertices[0].at;
+        at.0 = f64::from_bits(at.0.to_bits() + 1);
+        assert_ne!(format!("{shape:?}"), format!("{other:?}"));
+        assert_eq!(format!("{shape:#?}"), format!("{other:#?}"));
+        let letter = |x| PlacedLetter {
+            ch: 'a',
+            shape: 0,
+            at: (x, 0.0),
+        };
+        let (a, b) = (letter(0.1), letter(0.1 + 1e-16));
+        assert_ne!(format!("{a:?}"), format!("{b:?}"));
+        assert_eq!(format!("{a:#?}"), format!("{b:#?}"));
     }
 }

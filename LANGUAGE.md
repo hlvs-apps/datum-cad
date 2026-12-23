@@ -762,7 +762,8 @@ arg  := '..' expr            ; spread (only here)
   gear(2.0mm, teeth: 17, bore: 8.0mm)   // mixed (positional first)
   ```
 - **Builtins and contract forms take positional arguments only**; a named argument to a builtin
-  is an error.
+  is an error. `text_profile` and `text_width` are the exception: their options go by name only
+  ([§8.5](#85-text-on-parts)).
 - A **spread** `..xs` is legal only here, only into a variadic builtin (`union`, `assembly`, `label`);
   see [§6.3](#63-the--spread).
 
@@ -1491,6 +1492,8 @@ All take **positional arguments only**.
 | `polygon_profile(points)` | `([(Length, Length)])` | `Profile` |
 | `offset_profile(profile, distance)` | `(Profile, Length)` | `Profile` |
 | `fillet_profile(profile, radius)` | `(Profile, Length \| [Length])` | `Profile` |
+| `text_profile(content, height[, stroke: \| font:][, align:])` | `(Text, Length[, Length \| Font][, left \| center \| right])` | `Profile` ([§8.5](#85-text-on-parts)) |
+| `text_width(content, height[, stroke: \| font:])` | `(Text, Length[, Length \| Font])` | `Length` ([§8.5](#85-text-on-parts)) |
 | `extrude(profile, height, axis)` | `(Profile, Length, Axis)` | `Solid` |
 | `arc_path(radius, angle)` | `(Length, Angle)` | `Path` |
 | `helix_path(radius, pitch, turns)` | `(Length, Length, Count)` | `Path` |
@@ -2336,11 +2339,76 @@ parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, l
 Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
-The exception is the forms added after user programs existed — `label`, `screw`, `turning`, `pivot`, `slide`,
+The exception is the forms added after user programs existed — `label`, `text_profile`, `text_width`, `screw`, `turning`, `pivot`, `slide`,
 `rail`, `rest`, `attach`, `reference`, `line_to`, `arc_through`, `outline_profile` and
 `sector_profile`. A user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
 the builtin).
+
+### 8.5 Text on parts
+
+`text_profile` sets a text ([§6.4](#64-texts-text)) as a `Profile` of real letters with exact curves.
+`extrude` it, then `cut` it into a part (engraved) or `fuse` it onto one (raised).
+
+```datum
+let mark = extrude(text_profile("M6", 5mm), 1mm, datum_z());
+return cut(box(40mm, 20mm, 4mm), move(mark, 20mm, 10mm, 3.4mm));   // 0.6 mm deep
+```
+
+**`text_profile(content, height, …options) -> Profile`** and **`text_width(content, height,
+…options) -> Length`** take the text and the letter height by position, everything else by name, in
+any order:
+
+| Option | Value | Without it |
+|---|---|---|
+| `stroke:` | `Length`, the width of the strokes | `height / 7` |
+| `font:` | `Font`, a font file of the project ([§3.8](#38-import_font)); not with `stroke:` | the technical lettering |
+| `align:` | the word `left`, `center` or `right` (`text_width` has no `align`) | `left` |
+
+An unknown option, one given twice, `font:` with `stroke:`, one without its name
+(`text_profile("M6", 5mm, 0.8mm)`) or another word behind `align:` is `E0542`. The word is no name: a
+variable called `center` changes nothing.
+
+- **Letters.** The technical lettering has one stroke width and round ends, and the characters `A–Z a–z
+  0–9 Ä Ö Ü ä ö ü ß`, every other printable ASCII character and `× ± ° Ø µ`. A font has what its file
+  has: `text_profile("M6", 5mm, font: brand)`. A character without a letter is `E0540`, which names it
+  and its place; no other font stands in. A text that is empty or has only blanks is `E0540` too.
+- **Size.** `height` is the height of a capital letter, 0.1 mm to 10 m. The stroke is a thousandth of the
+  height at least, and 0.001 mm; at most a fifth, and a little less for the letters whose openings close
+  first (`e` 0.19, `s` 0.18, `@` 0.17). Otherwise `E0543`, which names the limits for this text.
+- **Place.** The profile is centred: x on the ink, y on half the height of a capital. A letter below the
+  line (`g`) does not move the others, so labels of one size stand on one line. All letters are
+  upright in the profile's own plane, read from +Z.
+- **Lines.** `\n` starts a new line, 1.75 × `height` below, with a font as far below as the font says. An
+  empty line counts, also the last one. The block is centred as a whole: y halfway between the top of
+  the first line's capitals and the last baseline.
+- **`align`** places the lines of a block. With `left` all lines start flush, with their first letter's
+  ink; `center` puts the middles of their ink below each other, `right` the ends. One line is the
+  same with all three.
+- **Tabs.** `\t` goes on to the next multiple of 4 × `height`, counted from where its line starts. So
+  columns stand below each other with `left`; `center` and `right` move each line as a whole.
+- **Blanks.** Spaces and tabs before the first letter indent a line with `left`. For `center` and
+  `right`, and at the end of a line, they do not count.
+- **`text_width`** is the width of the ink of the widest line: exactly the width of the profile. It is
+  the same with every `align`, but where blanks indent the widest line: that counts here, and the profile
+  is narrower with `center` and `right`. `require(text_width(name, 5mm) <= w - 4mm)` makes sure that a
+  label fits.
+
+A text has one outline or more for each letter, so only `extrude` takes it. `offset_profile`,
+`fillet_profile`, `revolve`, `sweep`, `sweep_sections`, `loft` and `loft_sections` need one closed
+outline and refuse it (`E0545`). The extruded text is a group of separate solids, which every boolean
+takes. Every letter costs evaluation fuel, more where letters overlap (`E0300`).
+
+What a text looks like on the finished part is checked: `W0540` where it comes out mirrored, `W0541`
+where the centres of its letters fall out ([§6.4](#64-texts-text)). A number that `label` prints as `0`
+though it is not zero is `W0542`.
+
+**In the parametric export** the letters stay as they are at export, because no expression drives their
+outlines; the place and the depth of a text follow the parameters. Where a parameter is behind a number in
+the text, its height or its stroke, `W0910` names it: a change needs a re-export. The same holds for a
+size made from a `text_width`.
+
+See `examples/text_label.datum`.
 
 ---
 
@@ -4730,8 +4798,11 @@ The W3 modeling vocabulary (§8.1): `E0492` a `sphere` with a non-positive diame
 `point_path` / `closed_point_path` (eval), `E0495` a point-path sweep whose path runs along `up`
 (kernel), `E0496` a point-path sweep that folds / self-intersects (kernel), `E0497` a list
 comprehension (or `concat`) longer than 100000 elements (eval, §6.1). Texts (§6.4): `E0540` a
-`Text` over 256 characters, and the **warnings** `W0540` a text that comes out mirrored, `W0541` centres
-of letters that fall out of a part, `W0542` a value that is not zero and prints as `0`. `E0485` also covers
+`Text` over 256 characters, or one that cannot be set on a part: empty, or a character without a letter.
+On parts (§8.5): `E0542` an option of `text_profile` / `text_width` written wrong (typeck), `E0543` a letter
+height or stroke that cannot be made, `E0545` a text where one closed outline is needed, and the
+**warnings** `W0540` a text that comes out mirrored, `W0541` centres of letters that fall out of a part,
+`W0542` a value that is not zero and prints as `0`. `E0485` also covers
 `asin`/`acos` outside `[-1, 1]`.
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:

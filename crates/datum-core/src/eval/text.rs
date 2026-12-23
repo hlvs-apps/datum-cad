@@ -7,8 +7,12 @@ use crate::ir::{Profile, ProfileId};
 use crate::param::{ExprId, Sym};
 use crate::span::Span;
 use crate::text::call::TextCall;
+use crate::text::kept::Kept;
 use crate::text::label::{in_full, in_smaller_unit, print};
-use crate::text::{layout, size, LetterSource, TextProfile, FUEL_PER_CHARACTER, MAX_TEXT_CHARS};
+use crate::text::{
+    content, layout, needs_one_outline, size, FontLetters, LetterSource, TextProfile,
+    FUEL_PER_CHARACTER, MAX_TEXT_CHARS,
+};
 use crate::units::{Dimension, Quantity};
 
 /// A number and how the parametric shadow tracks it.
@@ -138,28 +142,70 @@ impl Evaluator<'_> {
             self.fatal(why, call.height.span(), "E0543");
             return Err(Abort);
         }
-        let source = size::technical(&text.content, height, stroke).map_err(|why| {
-            let at = call.stroke.unwrap_or(call.height).span();
-            self.fatal(why, at, "E0543");
-            Abort
-        })?;
-        let made = self.set_text(
-            &text,
-            &source,
-            height,
-            call.align,
-            call.content.span(),
-            span,
-        )?;
+        let made = if let Some(font) = call.font {
+            let font = match self.eval_expr(font, scope)? {
+                Value::Font(font) => font,
+                other => {
+                    self.fatal(
+                        format!("`font:` must be a font, found {}", other.kind_name()),
+                        font.span(),
+                        "E0329",
+                    );
+                    return Err(Abort);
+                }
+            };
+            let source = format!("the font `{}`", font.name());
+            let letters = FontLetters::new(font, height);
+            self.set_text(&text, &call, height, &letters, &source, span)?
+        } else {
+            let letters = size::technical(&text.content, height, stroke).map_err(|why| {
+                let at = call.stroke.unwrap_or(call.height).span();
+                self.fatal(why, at, "E0543");
+                Abort
+            })?;
+            let made = std::mem::take(&mut self.letters);
+            let kept = Kept { letters, made };
+            let source = "the technical lettering";
+            let set = self.set_text(&text, &call, height, &kept, source, span);
+            self.letters = kept.made;
+            set?
+        };
         if name == "text_width" {
-            let width = made.bounds().map_or(0.0, |b| b.max.0 - b.min.0);
+            let moved = self.record_text(None, &text, &sizes, span);
+            let width = made.bounds().map_or(0.0, |b| b.max.0 - b.min.0) + moved;
             let fixed = text.numbers.is_empty() && sizes.iter().all(|s| s.1 == Sym::Const);
             let sym = if fixed { Sym::Const } else { Sym::Untracked };
             return Ok(Value::Number(Quantity::mm(width), sym));
         }
         let id = self.design.add_profile(Profile::Text(Box::new(made)));
-        self.record_text(id, &text, &sizes, span);
+        self.record_text(Some(id), &text, &sizes, span);
         Ok(Value::Profile(id))
+    }
+
+    /// Argument `i` of `name` as a profile of one closed outline, which a text is not (`E0545`).
+    pub(super) fn arg_outline(
+        &mut self,
+        name: &str,
+        argv: &[(Value, Span)],
+        i: usize,
+        span: Span,
+    ) -> EvalOut<ProfileId> {
+        let id = self.arg_profile(name, argv, i, span)?;
+        self.one_outline(name, id, argv.get(i).map_or(span, |a| a.1))
+    }
+
+    pub(super) fn one_outline(
+        &mut self,
+        name: &str,
+        id: ProfileId,
+        at: Span,
+    ) -> EvalOut<ProfileId> {
+        if let Some(Profile::Text(_)) = self.design.profiles.get(id.0) {
+            self.diagnostics.push(needs_one_outline(name, at));
+            self.aborted = true;
+            return Err(Abort);
+        }
+        Ok(id)
     }
 
     /// A length that says how large letters are.
@@ -170,23 +216,33 @@ impl Evaluator<'_> {
         }
     }
 
-    /// Set `text` in the letters of `source`, paid for before it is done.
+    /// Set `text` as `call` says in `letters`, which messages call `source`. It is paid for before it
+    /// is done.
     fn set_text(
         &mut self,
         text: &Text,
-        source: &dyn LetterSource,
+        call: &TextCall,
         height: f64,
-        align: layout::Align,
-        at: Span,
+        letters: &dyn LetterSource,
+        source: &str,
         span: Span,
     ) -> EvalOut<TextProfile> {
-        self.spend_n(text.chars() * FUEL_PER_CHARACTER, span)?;
-        self.spend_n(source.cost(&text.content), span)?;
-        let made = layout::set(&text.content, source, height, align).map_err(|missing| {
-            self.fatal(format!("no letter for `{}`", missing.ch), at, "E0540");
+        let text = &text.content;
+        let refused = |this: &mut Self, why: &str| {
+            this.fatal(why, call.content.span(), "E0540");
             Abort
+        };
+        content::check(text).map_err(|why| refused(self, why))?;
+        self.spend_n(text.chars().count() as u64 * FUEL_PER_CHARACTER, span)?;
+        self.spend_n(letters.cost(text), span)?;
+        let made = layout::set(text, letters, height, call.align).map_err(|missing| {
+            refused(self, &content::no_letter(text, missing, letters, source))
         })?;
-        self.spend_n(made.edge_count() as u64, span)?;
+        if made.letters.is_empty() {
+            return Err(refused(self, content::ONLY_BLANKS));
+        }
+        self.spend_n(layout::pairs_cost(&made), span)?;
+        self.spend_n(layout::solid_cost(&made), span)?;
         Ok(made)
     }
 
@@ -212,13 +268,20 @@ impl Evaluator<'_> {
         Ok(())
     }
 
-    /// Record what the text profile `profile` was made from: the numbers printed in its `text` and
-    /// the `sizes` (height, stroke) of its letters ([`crate::param::ParamRecord::texts`]).
-    fn record_text(&mut self, profile: ProfileId, text: &Text, sizes: &[Number], span: Span) {
-        if let Some(st) = self.param.as_mut() {
+    /// Record what the text of `profile`, or one that is measured, was made from: the numbers printed
+    /// in `text` and the `sizes` (height, stroke) of its letters
+    /// ([`crate::param::ParamRecord::texts`]). What to add to its width, 0 but in a check.
+    fn record_text(
+        &mut self,
+        profile: Option<ProfileId>,
+        text: &Text,
+        sizes: &[Number],
+        span: Span,
+    ) -> f64 {
+        self.param.as_mut().map_or(0.0, |st| {
             let numbers = text.numbers.iter().chain(sizes).copied();
-            st.text(profile, numbers.collect(), span);
-        }
+            st.text(profile, numbers.collect(), span)
+        })
     }
 }
 
@@ -478,12 +541,13 @@ mod tests {
 
         let height = (Quantity::mm(3.0), Sym::Untracked);
         let span = Span::new(1, 2);
-        ev.record_text(crate::ir::ProfileId(0), &t, &[height], span);
+        ev.record_text(Some(crate::ir::ProfileId(0)), &t, &[height], span);
         let record = ev.param.take().expect("a record").finish();
         let [made] = &record.texts[..] else {
             panic!("{:?}", record.texts)
         };
-        assert_eq!((made.profile, made.span), (crate::ir::ProfileId(0), span));
+        let first = Some(crate::ir::ProfileId(0));
+        assert_eq!((made.profile, made.span), (first, span));
         assert_eq!(
             record.text_reads(made).into_iter().collect::<Vec<_>>(),
             ["a", "d"]
@@ -496,5 +560,66 @@ mod tests {
             .collect();
         assert_eq!(untracked.len(), 2);
         assert_eq!(untracked[0].0.value, 3f64.atan2(8.0));
+    }
+
+    // Value: protects=a letter is paid for when it is made, once for its size; fails_when=many sizes
+    // cost as little as one, and a design makes letters for minutes, or a letter is made for every
+    // text; why_new=making a letter takes as long as thousands of steps; no_claim=the time
+    #[test]
+    fn letters_of_a_new_size_are_paid_for() {
+        let run = |height: &str| {
+            let source = format!(
+                "fn probe() -> Length {{
+                     let all = [text_width(\"W\", {height}) for i in 0..20];
+                     return all[0];
+                 }}"
+            );
+            let (value, diagnostics) = probe(&source, &[], 9_000);
+            (value.is_some(), diagnostics.len())
+        };
+        assert_eq!(run("5mm"), (true, 0));
+        assert_eq!(run("5mm + 0.001mm * i"), (false, 1));
+    }
+
+    // Value: protects=an export knows every parameter a text on a part was made from: in its content,
+    // its height and its stroke; fails_when=the builtin forgets one, and the part keeps old letters
+    // without a warning; why_new=the test above records by hand; no_claim=the warning of the export
+    #[test]
+    fn a_text_profile_records_the_parameters_it_was_made_from() {
+        let reads = |body: &str| {
+            let source = format!(
+                "fn probe(d: Length = 8mm, h: Length = 5mm, s: Length = 0.5mm) -> Length {{
+                     {body}
+                 }}"
+            );
+            let parsed = crate::parser::parse_source(&source);
+            let mut ev = Evaluator::new(&parsed.program, DEFAULT_FUEL);
+            ev.param = Some(ParamState::new("probe"));
+            ev.param_live = true;
+            let pins = [("d", 8.0), ("h", 5.0), ("s", 0.5)];
+            let pins = pins.map(|(n, v)| (n.to_string(), Quantity::mm(v))).into();
+            let Some(Value::Number(_, sym)) = ev.run_parametric("probe", &pins, &BTreeMap::new())
+            else {
+                panic!("{body}: {:?}", ev.diagnostics)
+            };
+            let record = ev.param.take().expect("a record").finish();
+            let of = |t| record.text_reads(t).into_iter().collect::<String>();
+            (record.texts.iter().map(of).collect::<Vec<_>>(), sym)
+        };
+        let whole = "let a = text_profile(label(d), h / 1, stroke: s);
+                     let b = text_profile(\"M\", h, align: right); let c = text_profile(\"M\", 5mm);
+                     return text_width(\"M\", 5mm, stroke: 0.5mm);";
+        let (texts, sym) = reads(whole);
+        assert_eq!(texts, ["dhs", "h", "", ""]);
+        // A width moves with the text and the sizes, by no expression.
+        assert_eq!(sym, Sym::Const);
+        for width in [
+            "text_width(label(d), 5mm)",
+            "text_width(\"M\", h)",
+            "text_width(\"M\", 5mm, stroke: s)",
+        ] {
+            let (texts, sym) = reads(&format!("return {width};"));
+            assert_eq!((texts.len(), texts[0].len(), sym), (1, 1, Sym::Untracked));
+        }
     }
 }

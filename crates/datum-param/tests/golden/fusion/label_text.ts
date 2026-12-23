@@ -408,7 +408,7 @@ function run() {
   app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType);
   DESIGN = app.activeProduct as Design;
   DESIGN.designType = adsk.fusion.DesignTypes.ParametricDesignType;
-  DESIGN.attributes.add('datum', 'export', 'label_text (assembly) bc2b792faa1a1fb2');
+  DESIGN.attributes.add('datum', 'export', 'label_text (assembly) 16ec042f4d56968e');
   const root = DESIGN.rootComponent;
   // ---- parameters (datum name, Fusion name, expression, unit, comment, expected internal value)
   param('w', 'w', '40 mm', 'mm', 'w → label_text', 4);

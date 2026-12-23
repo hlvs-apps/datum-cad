@@ -507,6 +507,8 @@ pub(crate) struct EntrySpec {
     pub only: Option<std::collections::BTreeSet<String>>,
     /// The printer calibration the build uses (LANGUAGE.md §11.4); `None`: tested threads.
     pub calibration: crate::calibration::Calibration,
+    /// What to add to the width of some texts ([`crate::param::text_widths`]).
+    pub moved_widths: BTreeMap<usize, f64>,
 }
 
 /// The build default process (and its settings block) `fn main` ends with: an ordinary
@@ -570,7 +572,7 @@ pub(crate) fn evaluate_entry_point(
     let mut ev = settled(|hints| {
         let mut ev = Evaluator::new(program, fuel);
         if track {
-            ev.param = Some(ParamState::new(&spec.symbol));
+            ev.param = Some(ParamState::new(&spec.symbol).with_moved_widths(&spec.moved_widths));
         }
         ev.calibration = spec.calibration.clone();
         ev.thread_hints = hints;
@@ -1073,7 +1075,6 @@ enum Value {
     /// argument's span), and the call site. Consumed by `screw(...)`; never reaches the IR.
     Turning(Vec<(ShapeId, Span)>, Span),
     /// A font file of the project (`import_font`).
-    #[allow(dead_code)] // read by the builtins that set a text
     Font(crate::text::Font),
     /// A homogeneous, eval-time-only collection. NEVER reaches the IR.
     List(Vec<Value>),
@@ -1291,6 +1292,8 @@ struct Evaluator<'a> {
     uncalibrated_warned: std::collections::BTreeSet<(Option<usize>, u8, u64, u64)>,
     /// The `label` arguments that got a W0542, once each, even inside a loop.
     label_warned: std::collections::BTreeSet<Span>,
+    /// The letters of the technical lettering made so far.
+    letters: crate::text::kept::KeptLetters,
     /// Emit W0486 once per polygon call site, even inside a loop of loft sections.
     polygon_warned: std::collections::BTreeSet<Span>,
     /// The frames of every path a path query (`path_length`, `on_path`, …) read, built once
@@ -1429,6 +1432,7 @@ impl<'a> Evaluator<'a> {
             thread_rerun: None,
             uncalibrated_warned: std::collections::BTreeSet::new(),
             label_warned: std::collections::BTreeSet::new(),
+            letters: Default::default(),
             polygon_warned: std::collections::BTreeSet::new(),
             rails: BTreeMap::new(),
             racks: Vec::new(),
@@ -5617,7 +5621,7 @@ impl<'a> Evaluator<'a> {
             // `datum check` reports it; a profile crossing its axis needs the kernel
             // (E0493 at lowering).
             "revolve" if matches!(argv.first(), Some((Value::Profile(_), _))) => {
-                let profile = self.arg_profile(name, argv, 0, span)?;
+                let profile = self.arg_outline(name, argv, 0, span)?;
                 let angle = self.arg_number(name, argv, 1, span)?;
                 let axis_offset = if argv.len() > 2 {
                     self.arg_number(name, argv, 2, span)?
@@ -5957,7 +5961,7 @@ impl<'a> Evaluator<'a> {
             // profile with round joins. A collapsing/splitting inward offset is only
             // knowable by the kernel: E0487 at lowering.
             "offset_profile" => {
-                let base = self.arg_profile(name, argv, 0, span)?;
+                let base = self.arg_outline(name, argv, 0, span)?;
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::offset_profile(&mut self.design, base, distance);
                 self.bind_args(IrObject::Profile(id), argv, &[1], span);
@@ -5969,7 +5973,7 @@ impl<'a> Evaluator<'a> {
             // degenerate BASE is its own lowering error (E0439), so only E0488 is
             // reported early.
             "fillet_profile" => {
-                let base = self.arg_profile(name, argv, 0, span)?;
+                let base = self.arg_outline(name, argv, 0, span)?;
                 let radii = self.arg_fillet_radii(name, argv, 1, span)?;
                 // The check walks the base's offset_profile chain: one unit of fuel per
                 // link (a deep chain filleted again and again stays bounded).
@@ -6058,7 +6062,7 @@ impl<'a> Evaluator<'a> {
             // degenerate profile (E0439), a degenerate path (E0440), or a kernel build
             // failure (E0443) is rejected at lowering.
             "sweep" => {
-                let profile = self.arg_profile(name, argv, 0, span)?;
+                let profile = self.arg_outline(name, argv, 0, span)?;
                 let path = self.arg_path(name, argv, 1, span)?;
                 let id = geom_stub::sweep(&mut self.design, profile, path, span);
                 Ok(Some(Value::Shape(id)))
@@ -6352,6 +6356,9 @@ impl<'a> Evaluator<'a> {
                         *aspan,
                     );
                 };
+                for section in &sections {
+                    self.one_outline(name, section.profile, *aspan)?;
+                }
                 let id = self
                     .design
                     .add_shape(ShapeKind::PlacedLoft { sections }, span, vec![]);
@@ -13641,9 +13648,9 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Fetch argument `i` as a list of `Profile` ids — every element of a `[Profile]`
-    /// (`[rect_profile(...), circle_profile(...)]`). Used by `loft(profiles, …)`. The
-    /// ≥2-and-bounded count check is a LOWERING-time E0442; this only collects the
+    /// Fetch argument `i` as a list of `Profile` ids, each of one closed outline (`E0545`) —
+    /// every element of a `[Profile]` (`[rect_profile(...), circle_profile(...)]`). Used by
+    /// `loft(profiles, …)`. The ≥2-and-bounded count check is a LOWERING-time E0442; this only collects the
     /// ids (or rejects a non-profile/non-list at runtime). The static type checker
     /// already rejects a non-`[Profile]` in the slot; this is the runtime safety net
     /// (mirrors `arg_face_sets`).
@@ -13659,7 +13666,7 @@ impl<'a> Evaluator<'a> {
                 let mut out = Vec::with_capacity(items.len());
                 for v in items {
                     match v {
-                        Value::Profile(id) => out.push(*id),
+                        Value::Profile(id) => out.push(self.one_outline(fname, *id, *aspan)?),
                         other => {
                             self.fatal(
                                 format!(

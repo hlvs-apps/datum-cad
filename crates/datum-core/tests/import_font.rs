@@ -2,6 +2,7 @@
 //! The letters of a font are tested beside the code that reads them (`src/text/font.rs`).
 
 use datum_core::ast::Item;
+use datum_core::ir::{Profile, ShapeKind};
 use datum_core::pipeline::{compile, compile_path, CompileResult};
 use datum_core::text::Font;
 use std::path::{Path, PathBuf};
@@ -215,4 +216,113 @@ fn a_replaced_file_is_another_font() {
     assert!(first != second && first == again);
     assert_ne!(format!("{first:?}"), format!("{second:?}"));
     assert!(Path::new(&p.0).is_dir());
+}
+
+// Value: protects=a text in the letters of a font: as high as asked for, on lines the font's own
+// distance apart, with columns, and as wide as `text_width` says; fails_when=`font:` is ignored, the
+// letters are scaled by the em, or lines take the distance of the technical lettering; why_new=the
+// builtins read fonts by a path of their own; no_claim=the outlines (src/text/font.rs)
+#[test]
+fn a_text_is_set_in_a_font() {
+    let p = Project::new("text");
+    p.put("design/fonts/a.ttf", TTF);
+    let made = |text: &str, options: &str| {
+        let args = format!("(\"{text}\", 5mm, font: brand");
+        let r = p.compile(&format!(
+            "import_font brand \"fonts/a.ttf\";
+             fn part() -> Solid {{ return extrude(text_profile{args}{options}), 1mm, datum_z()); }}
+             fn main() {{ process fdm; emit part(); emit box(text_width{args}), 1mm, 1mm); }}"
+        ));
+        assert!(
+            r.accepted() && r.diagnostics.is_empty(),
+            "{:?}",
+            r.diagnostics
+        );
+        let d = r.design.expect("a design");
+        let Some(Profile::Text(t)) = d.profiles.first() else {
+            panic!("{:?}", d.profiles)
+        };
+        let width = d.shapes.iter().find_map(|s| match &s.kind {
+            ShapeKind::Box { dx, .. } => Some(dx.value),
+            _ => None,
+        });
+        let all = t.bounds().expect("ink");
+        let width = width.expect("the box");
+        assert!((width - (all.max.0 - all.min.0)).abs() < 1e-12, "{text}");
+        assert!((all.max.0 + all.min.0).abs() < 1e-12, "{text}");
+        t.letters
+            .iter()
+            .map(|l| {
+                let b = t.shape_of(l).and_then(|s| s.bounds()).expect("ink");
+                (b.moved(l.at), b.min.0)
+            })
+            .collect::<Vec<_>>()
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+    // A capital of the font is 714 units high, its lines 1362 units apart.
+    let line = 5.0 * 1362.0 / 714.0;
+    let found = made("B8\\nV", ", align: right");
+    let [(b, _), (eight, _), (v, _)] = found[..] else {
+        panic!("{found:?}")
+    };
+    near(b.max.1 - b.min.1, 5.0);
+    near(b.min.1 - v.min.1, line);
+    near(b.min.1, 0.5 * (line - 5.0));
+    near(eight.max.0, v.max.0);
+    let found = made("A\\tV", "");
+    let [(a, _), (v, side)] = found[..] else {
+        panic!("{found:?}")
+    };
+    near(v.min.0 - a.min.0, 20.0 + side);
+}
+
+// Value: protects=what `font:` does not take, and a character the font lacks named with the font;
+// fails_when=another letter or an empty box stands in for it; why_new=the lettering's refusals are
+// golden, but a golden design has no font beside it; no_claim=files that cannot be read
+#[test]
+fn a_text_the_font_cannot_set_is_refused() {
+    let p = Project::new("refused");
+    p.put("design/fonts/a.ttf", TTF);
+    for (call, code, words) in [
+        (
+            "text_profile(\"A€\", 5mm, font: brand)",
+            "E0540",
+            "the font `fonts/a.ttf` has no letter for `€` (U+20AC), character 2 of \"A€\"",
+        ),
+        (
+            "text_profile(\"\\n\", 5mm, font: brand)",
+            "E0540",
+            "only blanks",
+        ),
+        (
+            "text_profile(\"A\", 5mm, brand)",
+            "E0542",
+            "write `text_profile(\"A\", 5mm, font: brand)`",
+        ),
+        (
+            "text_profile(\"A\", 5mm, font: 5mm)",
+            "E0100",
+            "`font:` of `text_profile` expects `Font`, found `Length`",
+        ),
+        (
+            "text_profile(\"A\", 5mm, stroke: 1mm, font: brand)",
+            "E0542",
+            "exclude each other",
+        ),
+        (
+            "text_profile(\"A\", 0.01mm, font: brand)",
+            "E0543",
+            "letters are 0.1mm",
+        ),
+    ] {
+        let r = p.compile(&format!(
+            "import_font brand \"fonts/a.ttf\";
+             fn main() {{ process fdm; emit extrude({call}, 1mm, datum_z()); }}"
+        ));
+        let said = refused(&r);
+        assert!(
+            said.len() == 1 && said[0].0 == code && said[0].1.contains(words),
+            "{call}: {said:?}"
+        );
+    }
 }

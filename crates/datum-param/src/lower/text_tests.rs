@@ -59,6 +59,28 @@ fn a_text_is_drawn_and_names_what_its_letters_do_not_follow() {
     assert_eq!((codes(&d).len(), m.fixed.len()), (0, 0));
 }
 
+// Value: protects=a size made from the width of a text is exported at its value with a W0910 that
+// names the parameters behind the text, also where rounding hides them; fails_when=the export keeps
+// an old size without a word; seam=lower_part; no_claim=which numbers hold a width
+// (datum-core/src/param/bind_tests.rs)
+#[test]
+fn a_size_from_the_width_of_a_text_is_said_to_be_held() {
+    let (m, d) = part(
+        "d: Length = 8mm, h: Length = 10mm",
+        "return box(text_width(label(d / 25.4mm, \"in\"), 5mm) + 4mm, h, 2mm);",
+    );
+    assert_eq!(codes(&d), ["W0910"]);
+    assert!(
+        d[0].message
+            .contains("holds the width of a text with the letters it has now: it does not follow"),
+        "{}",
+        d[0].message
+    );
+    assert_eq!(m.fixed.len(), 1);
+    assert_eq!(m.fixed[0].depends_on, ["d"]);
+    assert!(m.params.iter().all(|p| !p.structural), "{:?}", m.params);
+}
+
 /// A text lowered after `change` has been at its outlines: what no builder makes from a source.
 fn changed(change: impl Fn(&mut TextProfile)) -> (ParamModel, Vec<String>) {
     let src = "fn main() { process fdm; emit p(); }\n\

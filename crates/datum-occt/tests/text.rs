@@ -10,7 +10,7 @@ use datum_core::diag::Diagnostic;
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower, lower_shape_to, GeometryBackend, Handle};
 use datum_core::ir::{Design, Profile, Quantity, ShapeId};
-use datum_core::pipeline::compile;
+use datum_core::pipeline::{compile, compile_path};
 use datum_core::text::{Area, Edge, LetterSource, Technical, TextProfile};
 use datum_core::{geom_stub, Span};
 use datum_occt::{OcctBackend, SurfaceType};
@@ -609,13 +609,36 @@ fn two_runs_write_the_same_step() {
     for (t, _) in overlapping() {
         assert!(written(&t, 0) == written(&t, 1), "{}", t.content);
     }
+    let label = || {
+        let d = source("return extrude(text_profile(\"Ø 8\\n\\tg\", 5mm), 1mm, datum_z());");
+        text_of(&d).clone()
+    };
+    assert!(written(&label(), 0) == written(&label(), 1), "a label");
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// The design of `fn part() -> Solid { <body> }`.
+/// The design of `fn part() -> Solid { <body> }`, in which `brand` is a font file.
 fn source(body: &str) -> Design {
     let src = format!("fn main() {{ process fdm; emit part(); }} fn part() -> Solid {{ {body} }}");
-    let made = compile(&src);
+    let made = if body.contains("brand") {
+        let dir = common::scratch("text_font");
+        let fonts = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../datum-core/tests/fixtures/fonts"
+        );
+        std::fs::copy(
+            format!("{fonts}/NotoSans-wght-subset.ttf"),
+            dir.join("a.ttf"),
+        )
+        .expect("a font");
+        let main = dir.join("main.datum");
+        std::fs::write(&main, format!("import_font brand \"a.ttf\"; {src}")).expect("a source");
+        let made = compile_path(&main);
+        std::fs::remove_dir_all(&dir).expect("clean up");
+        made
+    } else {
+        compile(&src)
+    };
     assert!(made.accepted(), "{body}: {:?}", made.diagnostics);
     made.design.expect("a design")
 }
@@ -674,4 +697,133 @@ fn a_text_profile_engraves_and_raises() {
         &format!("return fuse({plate}, move({text}, 20mm, 10mm, 2.6mm));"),
     );
     same_volume(&mut b, raised, 2400.0 + 0.6 * area, 0.0, "raised");
+}
+
+/// The boxes (left, bottom, right, top) of the letters of `text_profile(<args>)`, one for each group
+/// of the kernel's solids that belongs to a letter, in reading order.
+fn letter_boxes(b: &mut OcctBackend, args: &str) -> Vec<[f64; 4]> {
+    let d = source(&format!(
+        "return extrude(text_profile({args}), 1mm, datum_z());"
+    ));
+    let t = text_of(&d).clone();
+    let all = lower(&d, b).unwrap_or_else(|e| panic!("{args}: {e:?}"));
+    assert!(b.brep_check_valid(all).expect("checked"), "{args}");
+    let area: f64 = placed_areas(&t).iter().map(Area::area).sum();
+    // Edges under 5e-5 mm are left out, which shows in the smallest letters.
+    same_volume(b, all, area, 1e-7, args);
+    let solids = b.solids_of(all).expect("solids");
+    let boxes: Vec<_> = solids
+        .iter()
+        .map(|s| b.measure_bbox_tight(*s).expect("a box"))
+        .collect();
+    let mut from = 0;
+    let letters = t.letters.iter().map(|l| {
+        let n = t.shapes[l.shape].areas.len();
+        let own = &boxes[from..from + n];
+        from += n;
+        let low = |k: usize| own.iter().map(|b| b.min[k]).fold(f64::INFINITY, f64::min);
+        let high = |k: usize| own.iter().map(|b| b.max[k]).fold(-f64::INFINITY, f64::max);
+        [low(0), low(1), high(0), high(1)]
+    });
+    let letters = letters.collect();
+    assert_eq!(from, boxes.len(), "{args}: every solid belongs to a letter");
+    letters
+}
+
+fn near(got: &[f64], want: &[f64], what: &str) {
+    let off = got.iter().zip(want).map(|(g, w)| (g - w).abs());
+    let off = off.fold(0.0, f64::max);
+    assert!(
+        got.len() == want.len() && off < 1e-6,
+        "{what}: {got:?} {want:?}"
+    );
+}
+
+// Value: protects=where the kernel's letters of several lines stand, of the technical lettering and
+// of a font: on baselines as far apart as the source says, the block centred, the lines flush,
+// centred or ending together, and never touching; fails_when=a line is moved the wrong way, a g
+// reaches the Ä below it, or the width depends on `align`; why_new=the unit test has made-up
+// letters; no_claim=every font
+#[test]
+fn lines_stand_where_align_puts_them() {
+    let mut b = fresh();
+    for (text, options, line) in [
+        ("Mg\\nÄ\\n\\nMMM", "", 8.75),
+        // The lines of this font are 1362 units apart, its capitals 714 high.
+        ("Bg\\nA\\n\\nBBB", ", font: brand", 5.0 * 1362.0 / 714.0),
+    ] {
+        let width = format!("text_width(\"{text}\", 5mm{options})");
+        let block = lower(&source(&format!("return box({width}, 1mm, 1mm);")), &mut b);
+        let size = b.measure_bbox_tight(block.expect("a box")).expect("a box");
+        let width = size.max[0] - size.min[0];
+        for (align, along) in [("left", 0.0), ("center", 0.5), ("right", 1.0)] {
+            let args = format!("\"{text}\", 5mm, align: {align}{options}");
+            let found = letter_boxes(&mut b, &args);
+            let [m, g, a, m1, _, m3] = found[..] else {
+                panic!("{found:?}")
+            };
+            // Three steps between the first baseline and the last, and a capital above it.
+            let first = 0.5 * (3.0 * line - 5.0);
+            near(&[m[1], m[3]], &[first, first + 5.0], "first line");
+            near(&[a[1], m1[1]], &[first - line, -first - 5.0], "baselines");
+            assert!(g[1] < first - 1.0 && g[1] - a[3] > 0.2, "{g:?} {a:?}");
+            // The last line is the widest one.
+            near(&[m1[0], m3[2]], &[-0.5 * width, 0.5 * width], "text_width");
+            let at = |left: f64, right: f64| left + along * (right - left);
+            let last = at(m1[0], m3[2]);
+            near(&[at(m[0], g[2]), at(a[0], a[2])], &[last, last], align);
+        }
+    }
+}
+
+// Value: protects=columns: what stands behind the same number of tabs stands below each other, 4
+// heights from where the lines start; fails_when=a tab counts letters instead of going to a stop, or
+// a short word in front of it moves the column; why_new=as above; no_claim=center and right
+#[test]
+fn tabs_make_columns() {
+    let mut b = fresh();
+    let found = letter_boxes(&mut b, "\"I\\tM\\nMMMMM\\tM\\tM\\n\\tM\", 5mm");
+    let [i, x1, m, .., fifth, x2, y2, x3] = found[..] else {
+        panic!("{found:?}")
+    };
+    let one = letter_boxes(&mut b, "\"MM\", 5mm");
+    // MMMMM is longer than one step: what follows it stands at the second stop.
+    assert!(m[0] + 20.0 < fifth[2]);
+    // An M starts half a gap (0.1 heights) behind its pen.
+    let stop = |k: f64| i[0] + k * 20.0 + 0.5;
+    near(
+        &[m[0], x1[0], x2[0], y2[0], x3[0]],
+        &[i[0], stop(1.0), stop(2.0), stop(3.0), stop(1.0)],
+        "columns",
+    );
+    near(
+        &[x1[2] - x1[0]],
+        &[one[0][2] - one[0][0]],
+        "the same letter",
+    );
+}
+
+// Value: protects=every height and stroke that `check` takes can be built, with every letter;
+// fails_when=the smallest or largest letters lose features or an edge gets too short for the kernel;
+// why_new=the other tests have letters 5 mm high; no_claim=printing them
+#[test]
+fn every_size_that_is_taken_can_be_built() {
+    let all =
+        " !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_\\n`abcdefghijklm\
+               nopqrstuvwxyz{|}~ÄÖÜäöüß×±°Øµ";
+    let mut b = fresh();
+    for (height, strokes) in [
+        ("0.1mm", ["0.001mm", "0.017mm"]),
+        ("10000mm", ["10mm", "1700mm"]),
+    ] {
+        for stroke in strokes {
+            let args = format!("\"{all}\", {height}, stroke: {stroke}");
+            let found = letter_boxes(&mut b, &args);
+            assert_eq!(found.len(), 106, "{args}");
+        }
+        letter_boxes(
+            &mut b,
+            &format!("\"AV8ä\\nŧɆÇ\\nfi gB\", {height}, font: brand"),
+        );
+    }
 }

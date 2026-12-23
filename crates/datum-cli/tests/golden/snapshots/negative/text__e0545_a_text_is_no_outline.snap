@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0545_a_text_is_no_outline.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1953 bytes, sha256 d2edf53204f2ec67f75f3cf905bed38bbaa3f5162d82345b240965e017d3298c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0545] Error: offset_profile needs a profile with one closed outline, and a text_profile has several: extrude the text first, then use the solid
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0545_a_text_is_no_outline.datum:3:35 ]
+   │
+ 3 │     return extrude(offset_profile(marks[1], 0.2mm), 1mm, datum_z());
+   │                                   ────┬───  
+   │                                       ╰───── offset_profile needs a profile with one closed outline, and a text_profile has several: extrude the text first, then use the solid
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0545_a_text_is_no_outline.datum` rejected with 1 error
+----- end -----

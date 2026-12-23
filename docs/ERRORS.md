@@ -2644,6 +2644,11 @@ parameter `d` — a change of it needs a re-export``. It comes also where roundi
 (`label(d / 25.4mm, "in")`). A text in the letters of a font file, or whose letters touch, is a frozen
 body.
 
+A number made from a `text_width` is held at its value in the same way, because it measures the same
+letters: ``value box #0 dx (= 26.9mm) holds the width of a text with the letters it has now: it does not
+follow parameter `d` — a change of it needs a re-export``. A width that only a `require` compares is no
+number of the part and gives no warning.
+
 Every installed spring element always emits `W0910`: a purchased spring of any form
 (compression, extension, torsion, disc, wave, O-ring), a separate printed coil and a
 living-hinge web are each frozen at their operating pose (length, angle or squeeze) and
@@ -4456,10 +4461,43 @@ transitions leave a shorter arc between them, make them take up the whole curve.
 
 ### Text on parts (`text_profile`, `label`, `import_font`)
 
-### E0540 — a text that is too long
+### E0540 — a text that cannot be set
 
-A `Text` has at most **256** characters. Message: `a text has at most 256 characters, this one has N`.
-**Fix:** a part takes several short texts; shorten this one or split it.
+- **Too long.** A `Text` has at most **256** characters: `a text has at most 256 characters, this one has
+  N`. **Fix:** a part takes several short texts; shorten this one or split it.
+- **Nothing to set.** `the text is empty: it needs at least one letter`, or `the text has only blanks: …`.
+  **Fix:** leave the text away where there is nothing to write: `if` around the `cut`.
+- **A character without a letter.** `` the technical lettering has no letter for `€` (U+20AC), character 4
+  of "M6 €" ``. It has the letters and digits, `ÄÖÜäöüß`, printable ASCII and `×±°Øµ`
+  ([LANGUAGE §8.5](../LANGUAGE.md#85-text-on-parts)). With `font:` the message names the font file, and
+  why a letter it has cannot be used. **Fix:** write it another way (`EUR`), or take a font that has it.
+- **A mark of its own.** Some keyboards and files hold `ü` as a `u` and a mark: `… no letter for U+0308,
+  character 3 of "Tu\u{308}r": it is a mark over the letter before it, type `ü` as one character`.
+
+### E0542 — an option of `text_profile` or `text_width` written wrong
+
+The text and the letter height come first, without names. Everything else goes by name: `stroke:`,
+`font:`, and for `text_profile` `align:` with one of the words `left`, `center`, `right`.
+```
+text_profile("M6", 5mm, 0.8mm)                     // [E0542] — write text_profile("M6", 5mm, stroke: 0.8mm)
+text_profile("M6", height: 5mm)                    // [E0542] — the height has no name
+text_profile("M6", 5mm, size: 1mm)                 // [E0542] — no such option
+text_profile("M6", 5mm, stroke: 1mm, stroke: 2mm)  // [E0542] — twice
+text_profile("M6", 5mm, align: middle)             // [E0542] — left, center or right
+text_width("M6", 5mm, align: center)               // [E0542] — the width is the same with every align
+```
+`font` with `stroke` is refused as well, because the letters of a font have their own stroke. **Fix:** take
+the call from the message where it shows one.
+
+### E0543 — a letter height or stroke that cannot be made
+
+- `letters are 0.1mm to 10000mm high, not 0mm`: the height is not positive, or absurdly small or large.
+- `a stroke of 1.5mm is too wide: the openings of the letters close. For this text 5mm high it is 0.005mm
+  to 1mm`. The largest stroke depends on the letters: a fifth of the height, less for `e`, `s` and `@`.
+- `a stroke of 0.001mm is too thin: the dots of the letters get lost. …`: under a thousandth of the
+  height, or under 0.001 mm.
+
+**Fix:** take a stroke between the two numbers, or none: `height / 7` fits every text.
 
 ### W0540 — a text comes out mirrored (warning, non-fatal)
 
@@ -4518,8 +4556,8 @@ compiled as a bare string: a font is read when a design file or folder is loaded
 
 ### E0545 — a text where one closed outline is needed
 
-`offset_profile`, `fillet_profile`, `revolve`, `sweep`, `loft` and the other builders that take a
-profile need one closed outline. A `text_profile` has one or more for each letter. **Fix:**
+`offset_profile`, `fillet_profile`, `revolve`, `sweep`, `sweep_sections`, `loft` and `loft_sections`
+need one closed outline. A `text_profile` has one or more for each letter. **Fix:**
 `extrude` the text first and go on with the solid: `extrude(text_profile("M6", 5mm), 1mm, datum_z())`.
 
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
