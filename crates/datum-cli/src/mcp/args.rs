@@ -61,8 +61,9 @@ pub struct LayoutArgs {
     /// With `explode`: what comes apart; `parts` when left out.
     #[serde(default)]
     pub explode_by: Option<ExplodeBy>,
-    /// Show this step of the mounting, counted from 1 as `datum assembly` prints them: what is
-    /// in after it, without the parts that come later. Not together with `explode` or `section`.
+    /// Show this step of the mounting, counted from 1 as the viewer's Mounting card lists them:
+    /// what is in after it, without the parts that come later. Not together with `explode` or
+    /// `section`.
     #[serde(default)]
     pub step: Option<i64>,
     /// With `step`: of which assembly, when the design emits several.

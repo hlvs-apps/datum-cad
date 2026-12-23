@@ -150,9 +150,21 @@ fn search(
             assemblies.push(without_order(assembled, none));
             continue;
         }
-        let order = settled(&orders, index)
-            .ok_or_else(|| internal("an assembly has no search".to_string()))?;
+        let searched = |index: usize| {
+            let order = settled(&orders, index);
+            order.ok_or_else(|| internal("an assembly has no search".to_string()))
+        };
+        let order = searched(index)?;
         eprintln!("{}: {}", order.outcome.label(), order.detail);
+        // Put together as another emitted pose, it only says which: the ways are in that one's.
+        let as_emitted = order.mounting_pose.as_ref().and_then(|p| p.emitted);
+        let order = match as_emitted.and_then(|number| number.checked_sub(1)) {
+            Some(there) => InsertionOrder {
+                mounting_pose: order.mounting_pose,
+                ..searched(there)?
+            },
+            None => order,
+        };
         assemblies.push(if order.is_ordered() {
             let mounted = mounted_as(design, &shapes, &emitted, &order);
             let mounted = mounted.as_ref();

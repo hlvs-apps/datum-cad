@@ -2636,22 +2636,40 @@ impl<'a> ThreadedChain<'a> {
     /// `phase`: the links, the wheels they turn, the idler.
     pub(crate) fn at(&self, phase: f64) -> Option<Vec<Transform>> {
         let sample = self.ride.sample_at(phase, None).ok()?;
-        let placed = self.setup.place(sample.pose());
         let thetas: Vec<f64> = (0..self.setup.wheels.len())
             .map(|w| self.mode.state(self.setup, w, sample.pose(), None).1)
             .collect();
+        Some(self.motions(&self.setup.place(sample.pose()), &thetas))
+    }
+
+    /// The same once the chain is closed and tensioned, at joint 0's station `phase`.
+    pub(crate) fn closed(&self, phase: f64) -> Option<Vec<Transform>> {
+        let placed = self.setup.place_at(phase).ok()?;
+        let thetas = circulation_turns(self.setup, &self.build.pose, &placed.pose);
+        Some(self.motions(&placed, &thetas))
+    }
+
+    /// The stations the closed chain runs between from where it was closed to its place, the
+    /// shorter way round.
+    pub(crate) fn on(&self) -> (f64, f64) {
+        let lap = self.setup.route.length();
+        let to = self.build.pose.phase - self.entry;
+        (self.entry, self.entry + to - lap * (to / lap).round())
+    }
+
+    fn motions(&self, placed: &ride::RidePlacement, thetas: &[f64]) -> Vec<Transform> {
         let motion = |&c: &Carrier| {
             member_motion(
                 self.setup,
                 &self.track_world,
                 &self.build,
                 c,
-                &placed,
-                &thetas,
+                placed,
+                thetas,
                 &self.wheel_idler,
             )
         };
-        Some(self.carriers.iter().map(motion).collect())
+        self.carriers.iter().map(motion).collect()
     }
 
     /// What moves as one, each with a point it turns about: link by link, then the wheels and

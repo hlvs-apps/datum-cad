@@ -153,7 +153,7 @@ pub struct NoOrder {
 /// One step of the mounting.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Step {
-    /// What to do, as `datum assembly` prints it.
+    /// What to do, in the words of `datum assembly`.
     pub text: String,
     /// The bodies that are there from this step on. Every body comes exactly once.
     pub brings: Vec<u32>,

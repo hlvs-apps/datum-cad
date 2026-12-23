@@ -246,7 +246,7 @@ The client starts it and ends it with the session. One server shows one design a
 | an overview of a design you do not know | `render` | `datum draw <PATH> -o x.png --color-by part` |
 | what the user saw when they clicked | `user_view` | |
 | the user to look at something | `layout` (hide, highlight, camera, cut) | |
-| to show how it goes together | `layout` (`explode`, `step`) | `datum assembly <PATH>` prints the steps |
+| to show how it goes together | `layout` (`explode`, `step`) | `datum assembly <PATH>` prints the verified order, with the steps of a mechanism, bolts or springs |
 
 Measure instead of judging a picture. `render` gives every part one flat colour and a legend with
 names and source lines; sizes and gaps are not to be read off it.
@@ -434,7 +434,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     spring_pose.rs           per-deliverable spring poses on the finished seats, one shape recipe for the proofs and the exports (spring_pose/: general.rs the other kinds, printed.rs printed springs' bearings and roots)
     spring_mount.rs          installing a spring in the insertion order: a compression coil seated, loaded and released along straight withdrawal paths (spring_mount/general.rs: the other kinds' bounded candidates; spring_mount/hold.rs: a closing member HELD by hand until the parts that take its push are in; spring_mount/carry.rs: a closing member CARRIED home on its guides)
     spring_statics.rs        kernel-free quasi-static equilibrium of an emitted assembly: spring energy, `load`s, unilateral `spring_stop` reactions, driver effort (spring_statics/: finished.rs the measured bearing planes, numeric.rs the active-set linear algebra)
-    mounting.rs              mounting instructions written from the verified insertion order (incl. maneuvers, the poses of paths with turns, and the bolts with size and count)
+    mounting.rs              mounting instructions written from the verified insertion order (incl. maneuvers, the poses of paths with turns, and the bolts with size and count): mounting/write.rs every step's words and what moves in it, mounting/moves.rs the motions read off the same order
     mounting_pose.rs         where a spring machine emitted off its end stops is put together: another emitted pose of the same machine, or its own set back onto them, one driven slide / rail away
     profile.rs               wall + process CPU time of a phase for the `DATUM_ASSEMBLY_PROFILE` lines (`Stamp`)
     span.rs lib.rs           source spans + crate root
@@ -445,6 +445,7 @@ crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; s
   tests/cli_iso_threads.rs   the thread geometry of STEP / Fusion files (ISO by default, `--printed-threads`)
   tests/cli_display.rs       the viewer's builds, exact queries and pictures against the real kernel
   tests/cli_mounting.rs      the viewer's search for the mounting order against the real kernel
+  tests/cli_mounting_steps.rs  every step the viewer shows, over all examples and fixtures, and its motions against the kernel: nothing goes through anything
   tests/cli_mcp.rs           `datum mcp` over stdio as a client sees it; tests/cli_viewer.rs: `datum configure` over the socket; tests/cli_configure_render.rs: `--render`
   tests/cli_export_bytes_golden.rs  the bytes of every file `datum export` writes for every example
 crates/datum-view/    the viewer itself, an egui + wgpu app (wasm in the browser, native in its tests)

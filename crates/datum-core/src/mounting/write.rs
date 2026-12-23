@@ -31,8 +31,9 @@ enum LineKind {
     Undo(usize),
     /// A ride's open chain going into its track.
     Chain,
-    /// Its last joint closed.
+    /// Its last joint closed, and the chain then run on to its place.
     Closing,
+    Running,
 }
 
 /// One line on its way into the instructions. In its text a step is referred to as `\0n\0`: a
@@ -1217,11 +1218,12 @@ impl<'a> Writer<'a> {
                     fmt(*travel)
                 ),
             };
+            let (into, on) = self.motions.chain(way);
             self.lines.push(Line {
                 at: last,
                 kind: LineKind::Chain,
                 step: Step {
-                    stages: self.motions.chain(way),
+                    stages: into,
                     ..Step::said(how)
                 },
             });
@@ -1238,6 +1240,20 @@ impl<'a> Writer<'a> {
                 kind: LineKind::Closing,
                 step: Step::about(text, items),
             });
+            if let Some((far, stages)) = on {
+                let text = format!(
+                    "Release the tensioner and pull the closed chain {} mm on along its track.",
+                    fmt(far)
+                );
+                self.lines.push(Line {
+                    at: last,
+                    kind: LineKind::Running,
+                    step: Step {
+                        stages,
+                        ..Step::said(text)
+                    },
+                });
+            }
         }
         let bench = self.fastening.iter();
         let on_links = |f: &&Fastening| {
@@ -1406,6 +1422,7 @@ impl<'a> Writer<'a> {
                 LineKind::Undo(i) => (1, 2 * (last - i) - 1),
                 LineKind::Chain => (2, 0),
                 LineKind::Closing => (2, 1),
+                LineKind::Running => (2, 2),
             };
             (line.at, step)
         });

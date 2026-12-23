@@ -289,6 +289,13 @@ impl Stage<'_> {
             }
             time = ends;
         }
+        // What is only laid out on the bench does not move, and is not in its place either.
+        for come in &told.brings {
+            let stands = self.stands.get(&come.item).copied().unwrap_or_default();
+            if !runs.contains_key(&come.item) && !stands.is_still() {
+                runs.insert(come.item, vec![([0.0; 3], vec![(0.0, stands)])]);
+            }
+        }
         let mut tracks: Vec<Track> = Vec::new();
         if told.place == Place::Travel {
             // Everything back from its home to where the scene has it.

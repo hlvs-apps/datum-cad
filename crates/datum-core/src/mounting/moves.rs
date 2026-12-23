@@ -782,7 +782,7 @@ impl Motions<'_> {
             movers.iter().map(of).collect()
         };
         let pivots: Vec<Vec3> = movers.iter().map(|x| x.1).collect();
-        let samples = sampled(&pivots, (run.from, run.to), &poses)?;
+        let mut samples = sampled(&pivots, (run.from, run.to), &poses)?;
         let is_in = |h: &HardwareStep| h.after <= at;
         let items: Vec<Vec<Item>> = movers
             .iter()
@@ -795,27 +795,31 @@ impl Motions<'_> {
                 shift(self.standing_member(k, self.order.maneuvers.len()))
             })
             .collect();
+        // (Home to the last digit.)
+        samples.last_mut()?.1 = stands.clone();
         Some(rolled_in(&items, &pivots, &stands, samples, 1))
     }
 
-    /// The open chain of ride `way.ride` into its track.
-    pub fn chain(&self, way: &ChainWay) -> Vec<Vec<Move>> {
+    /// The open chain of ride `way.ride` into its track; and once it is closed, how far (mm) it
+    /// then runs on to its place, where it was closed somewhere else.
+    pub fn chain(&self, way: &ChainWay) -> (Vec<Vec<Move>>, Option<(f64, Vec<Vec<Move>>)>) {
         match &way.into {
             ChainInto::Lowered(links) => {
                 let links = links.iter().map(|link| {
                     let items = self.with_hardware(&link.members, |h| h.bench);
                     Move::along(items, Some(link.out), [0.0; 3], vec![Transform::IDENTITY])
                 });
-                vec![links.collect()]
+                (vec![links.collect()], None)
             }
             ChainInto::Threaded {
                 entry,
                 out,
                 travel,
                 window,
-            } => self
-                .threaded_chain(way.ride, (*entry, *travel), *out, *window)
-                .unwrap_or_default(),
+            } => {
+                let found = self.threaded_chain(way.ride, (*entry, *travel), *out, *window);
+                found.map_or((Vec::new(), None), |(into, on)| (into, Some(on)))
+            }
         }
     }
 
@@ -826,7 +830,7 @@ impl Motions<'_> {
         held: (f64, f64),
         out: Option<Vec3>,
         window: (f64, f64),
-    ) -> Option<Vec<Vec<Move>>> {
+    ) -> Option<Threaded> {
         let setup = crate::ride::setups(self.design, self.graph)
             .into_iter()
             .nth(ride)?
@@ -868,10 +872,25 @@ impl Motions<'_> {
             .map(|(_, members, _)| self.with_hardware(members, |_| true))
             .collect();
         let links = movers.iter().filter(|x| matches!(x.0, Carrier::Link(_)));
-        let stands = vec![Transform::IDENTITY; movers.len()];
-        Some(rolled_in(&items, &pivots, &stands, samples, links.count()))
+        let home = vec![Transform::IDENTITY; movers.len()];
+        let slack = samples.last()?.1.clone();
+        let into = rolled_in(&items, &pivots, &home, samples, links.count());
+        // Closed and tensioned it is certified all the way round.
+        let run = chain.on();
+        let closed = |phase: f64| {
+            let now = chain.closed(phase)?;
+            let of = |(_, members, _): &(Carrier, Vec<usize>, Vec3)| now.get(*members.first()?);
+            movers.iter().map(|x| of(x).copied()).collect()
+        };
+        let mut samples = sampled(&pivots, run, &closed)?;
+        samples.last_mut()?.1 = home;
+        let on = rolled_in(&items, &pivots, &slack, samples, 0);
+        Some((into, ((run.1 - run.0).abs(), on)))
     }
 }
+
+/// How a threaded chain goes in, and how far and how it then runs on.
+type Threaded = (Vec<Vec<Move>>, (f64, Vec<Vec<Move>>));
 
 /// Whether two poses are the same within [`CURVE`].
 fn alike(pivot: Vec3, a: &Transform, b: &Transform) -> bool {
@@ -934,7 +953,7 @@ fn sampled(
 }
 
 /// The stages of bodies that move together over `samples`; the first `coming` of them come with
-/// the step. What was there already first turns to where the run begins.
+/// the step. The others stand as `stands` says, and first go to where the run begins.
 fn rolled_in(
     items: &[Vec<Item>],
     pivots: &[Vec3],
@@ -947,7 +966,10 @@ fn rolled_in(
     };
     let at: Vec<f64> = samples
         .iter()
-        .map(|(u, _)| (u - first.0) / (last.0 - first.0))
+        .map(|(u, _)| match last.0 == first.0 {
+            true => 1.0,
+            false => (u - first.0) / (last.0 - first.0),
+        })
         .collect();
     let begin: Vec<Move> = (coming..items.len())
         .filter(|&k| !alike(pivots[k], &stands[k], &first.1[k]))
@@ -957,11 +979,7 @@ fn rolled_in(
         })
         .collect();
     let run = (0..items.len()).map(|k| {
-        let mut poses: Vec<Transform> = samples.iter().map(|(_, p)| p[k]).collect();
-        // (Home to the last digit.)
-        if let Some(home) = poses.last_mut() {
-            *home = stands[k];
-        }
+        let poses: Vec<Transform> = samples.iter().map(|(_, p)| p[k]).collect();
         let mut run = Move::at(items[k].clone(), None, pivots[k], poses, &at);
         run.way = thinned(run.pivot, run.way);
         run
