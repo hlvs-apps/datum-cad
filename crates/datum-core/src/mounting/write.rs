@@ -280,8 +280,13 @@ impl<'a> Writer<'a> {
             .iter()
             .map(|&x| format!("`{}`", self.name(x)))
             .collect();
+        // What it goes onto on the machine: bolts that hold it there come later, and join it too.
         let last = sub.members.last().and_then(|&x| self.place(x));
-        let onto = last.and_then(|at| self.unit_joins(at, sub).first().map(|&(_, _, o)| o));
+        let mut joins = sub.members.iter().flat_map(|&x| self.joins(x));
+        let onto = joins.find(|&(_, o)| {
+            self.group(o) != self.group(m) && self.place(o).zip(last).is_some_and(|(p, at)| p < at)
+        });
+        let onto = onto.map(|(_, o)| o);
         Step {
             place: Place::Bench,
             brings: vec![Come::onto(Item::Member(m), onto)],
