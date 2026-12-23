@@ -357,13 +357,16 @@ impl ViewerApp {
     fn make_room(&mut self, scene: &Scene) {
         let stage = &mut self.stage;
         let all = match stage.tool {
-            Some(Tool::Mounting) if stage.player.begun() => {
-                stage.mounting(scene).map(Mounting::beginnings)
-            }
-            _ => Some(stage.target(scene, &self.shown).0),
+            Some(Tool::Explode) => stage.target(scene, &self.shown).0,
+            Some(Tool::Mounting) if stage.player.begun() => match stage.mounting(scene) {
+                Some(m) => m.beginnings(),
+                None => return,
+            },
+            // Nothing goes anywhere yet.
+            _ => return,
         };
-        self.view.set_arrangement(&all.unwrap_or_default());
-        if !self.view.shows_all(&self.look) {
+        self.view.set_arrangement(&all);
+        if !self.view.shows_clear(&self.look) {
             if self.stage.camera.is_none() {
                 self.stage.camera = self.view.camera();
             }

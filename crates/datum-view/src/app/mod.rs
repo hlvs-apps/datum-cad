@@ -1252,6 +1252,7 @@ impl ViewerApp {
         self.look.section = self.section.plane();
         self.look.arrow = self.section.arrow();
         self.look.covered.top = self.covered(ui, self.room.width());
+        self.clear_of_the_steps(ui, rect);
         self.arrange(ui);
         (self.look.cube_down, self.look.no_cube) = self.cube(ui);
         self.look.quiet = self.only.on && self.only.quiet;
@@ -1298,6 +1299,23 @@ impl ViewerApp {
     /// reach.
     fn covered(&self, ui: &Ui, view: f32) -> f32 {
         overlay::covered(ui, view, &self.section) + mounting::cards::covered(ui, &self.stage)
+    }
+
+    /// Where the steps of the mounting lie over the model: at the side of it if that leaves it half
+    /// of the view, else below it. Not by their height, which is another one at every step.
+    fn clear_of_the_steps(&mut self, ui: &Ui, view: Rect) {
+        self.look.below = 0.0;
+        let shown = self.stage.tool == Some(Tool::Mounting);
+        let card = overlay::place(ui, mounting::cards::MOUNTING).filter(|_| shown);
+        let Some(card) = card.filter(|c| c.intersects(view)) else {
+            return;
+        };
+        if view.right() - card.right() > 0.5 * view.width() {
+            let left = &mut self.look.covered.left;
+            *left = left.max(card.right() - view.left());
+        } else {
+            self.look.below = view.bottom() - card.top();
+        }
     }
 
     /// What of `room` the steps of the mounting leave for notes.

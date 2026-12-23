@@ -1152,6 +1152,96 @@ fn both_cards_can_be_used_on_a_phone() {
     }
 }
 
+/// The app with the real 3D view; `drawn`: and a graphics device that both draw with.
+fn real(server: FakeServer, size: [f32; 2], touch: bool, theme: Theme, drawn: bool) -> Rig {
+    use egui_kittest::wgpu as gpu;
+    let mut viewport = crate::viewport::Viewport::new();
+    let mut builder = Harness::builder();
+    if drawn {
+        let state = gpu::create_render_state(gpu::default_wgpu_setup(), Default::default());
+        viewport.attach_gpu(state.clone());
+        builder = builder.renderer(gpu::WgpuTestRenderer::from_render_state(state));
+    }
+    let server = Server::new(server);
+    let app = ViewerApp::with(
+        Link::new("ws://test/ws".into(), server.dial()),
+        Box::new(viewport),
+        Box::new(|ctx| ctx.input(|i| i.time)),
+        "tab".into(),
+    );
+    let h = builder
+        .with_size(size)
+        .with_theme(theme)
+        .with_context_setup(super::super::theme::install)
+        .build_ui_state(
+            |ui, app: &mut ViewerApp| {
+                app.listen(ui.ctx());
+                app.window(ui);
+            },
+            app,
+        );
+    let (view, hidden) = (View::default(), Rc::default());
+    let mut rig = Rig {
+        h,
+        server,
+        view,
+        hidden,
+    };
+    let ctx = rig.h.ctx.clone();
+    rig.app_mut().use_fingers(&ctx, touch);
+    (0..6).for_each(|_| rig.settle());
+    rig
+}
+
+/// Wherever a part goes, it is in the picture and under none of the cards.
+#[test]
+fn the_cards_leave_the_parts_to_be_seen() {
+    for (size, touch) in [
+        ([1280.0, 800.0], false),
+        ([1700.0, 950.0], false),
+        ([390.0, 760.0], true),
+        ([360.0, 600.0], true),
+        ([844.0, 390.0], true),
+        ([820.0, 1100.0], true),
+    ] {
+        let mut rig = real(
+            FakeServer::with(machine(12)),
+            size,
+            touch,
+            Theme::Dark,
+            false,
+        );
+        let ctx = rig.h.ctx.clone();
+        rig.app_mut().act(&ctx, Action::Fit);
+        rig.settle();
+        let clear = |rig: &Rig| rig.app().view.shows_clear(&rig.app().look);
+        // Where it looks from, and how much it shows.
+        let stands = |rig: &Rig| {
+            let c = rig.app().view.camera().unwrap();
+            [c.eye[0], c.eye[1], c.eye[2], c.height]
+        };
+        let before = stands(&rig);
+        rig.open("Explode");
+        rig.settle();
+        assert!(clear(&rig), "{size:?}: pulled apart");
+        rig.found();
+        assert!(clear(&rig), "{size:?}: along the checked ways");
+        rig.click("Close Explode");
+        rig.settle();
+        let after = stands(&rig);
+        let same = before.iter().zip(after).all(|(a, b)| (a - b).abs() < 1e-6);
+        assert!(same, "{size:?}: {after:?} is not {before:?} again");
+
+        rig.open("Mounting");
+        rig.click("Play");
+        for _ in 0..200 {
+            assert!(clear(&rig), "{size:?}: {:?}", rig.app().stage.player);
+            rig.h.step();
+        }
+        assert!(!rig.app().stage.player.runs());
+    }
+}
+
 /// Pictures of both cards, to look at. They claim nothing.
 #[test]
 #[ignore = "draws pictures for people"]
@@ -1168,10 +1258,7 @@ fn shots_of_the_cards() {
         let fresh = || {
             let mut server = FakeServer::with(machine(12));
             server.messages = messaging::conversation();
-            match touch {
-                true => Rig::touched(server, size, theme),
-                false => Rig::sized(server, size, theme),
-            }
+            real(server, size, touch, theme, true)
         };
         let mut rig = fresh();
         shoot(&mut rig, &format!("{name}_0_tools"));

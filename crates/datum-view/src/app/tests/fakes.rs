@@ -431,6 +431,10 @@ impl View3d for FakeView {
         v.outgrown.is_none_or(|from| now < from) && !apart
     }
 
+    fn shows_clear(&self, look: &Look) -> bool {
+        self.shows_all(look)
+    }
+
     fn set_scrolling(&mut self, scrolling: Scrolling) {
         self.0.get().scrolling = scrolling;
     }

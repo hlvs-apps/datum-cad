@@ -19,6 +19,8 @@ pub trait View3d {
     fn look_from(&mut self, view: NamedView, nodes: &[u32], look: &Look);
     fn fit(&mut self, nodes: &[u32], look: &Look);
     fn shows_all(&self, look: &Look) -> bool;
+    /// The same, and nothing of the app lies over it.
+    fn shows_clear(&self, look: &Look) -> bool;
     fn set_scrolling(&mut self, scrolling: Scrolling);
 }
 
@@ -46,6 +48,9 @@ impl View3d for Viewport {
     }
     fn shows_all(&self, look: &Look) -> bool {
         Viewport::shows_all(self, look)
+    }
+    fn shows_clear(&self, look: &Look) -> bool {
+        Viewport::shows_clear(self, look)
     }
     fn set_scrolling(&mut self, scrolling: Scrolling) {
         Viewport::set_scrolling(self, scrolling);

@@ -75,7 +75,7 @@ use egui_wgpu::wgpu;
 
 use camera::{Motion, View};
 use marks::{CapColor, Marks};
-use math::{Aabb, Vec3};
+use math::{along, Aabb, Vec3};
 use model::{Apart, Model, Shown};
 use pick::Picker;
 use plane::Plane;
@@ -112,6 +112,8 @@ pub struct Look {
     /// So many points along the edges are under the app's tools and panels. Whatever is framed
     /// stays clear of them, and so does the view cube of the panels.
     pub covered: Covered,
+    /// And so many along the lower one: what is framed is above them.
+    pub below: f32,
     /// So far under the upper edge the view cube is, to be clear of the app's tools.
     pub cube_down: f32,
     /// There is no room for it between the app's cards.
@@ -534,7 +536,7 @@ impl Viewport {
         self.size = Some(size);
         if let Framing::Wanted(view, points) = &self.framing {
             let mut view = *view;
-            let deep = view.frame(points, size, look.covered);
+            let deep = framed(&mut view, points, size, look);
             self.middle = deep.map(|deep| Middle { camera: view, deep });
             self.camera = view;
             self.motion = None;
@@ -853,6 +855,23 @@ impl Viewport {
             .is_some_and(|size| self.goal().holds(&self.corners_shown(&[], look), size))
     }
 
+    /// Whether all of that is also clear of what lies over the picture: [`Look::covered`] and
+    /// [`Look::below`].
+    pub fn shows_clear(&self, look: &Look) -> bool {
+        let Some(size) = self.size else {
+            return false;
+        };
+        let view = self.goal();
+        let Covered { left, right, top } = look.covered;
+        let [left, right, top, below] = [left, right, top, look.below].map(f64::from);
+        self.corners_shown(&[], look).iter().all(|p| {
+            view.project(*p, size).is_some_and(|[x, y]| {
+                let across = left - 0.5 <= x && x <= size[0] - right + 0.5;
+                across && top - 0.5 <= y && y <= size[1] - below + 0.5
+            })
+        })
+    }
+
     /// The widget got another size or place in the window.
     ///
     /// The height often changes a little without anybody asking for it, when the message grows by
@@ -896,7 +915,7 @@ impl Viewport {
         }
         let mut goal = self.goal();
         let mut fitted = goal;
-        fitted.frame(&points, from, look.covered);
+        framed(&mut fitted, &points, from, look);
         // Parts may have been hidden meanwhile: then it is not what one sees.
         let fitted = self.fitted && !a_line && held && goal.is_about(&fitted);
         if fitted || held && !goal.holds(&points, to) {
@@ -917,7 +936,7 @@ impl Viewport {
 
     /// Let `view` show `points`, to go there.
     fn frame(&mut self, view: &mut View, points: &[Vec3], size: [f64; 2], look: &Look) {
-        if let Some(deep) = view.frame(points, size, look.covered) {
+        if let Some(deep) = framed(view, points, size, look) {
             self.middle = Some(Middle {
                 camera: *view,
                 deep,
@@ -1496,4 +1515,16 @@ fn upload_look(
         marks::cap_colors(model, s, &node_colors(&model.scene, by), &marks)
     });
     renderer.set_caps(section, &caps);
+}
+
+/// Let `view` show `points` in what of the picture is free, and return the middle of them.
+fn framed(view: &mut View, points: &[Vec3], size: [f64; 2], look: &Look) -> Option<Vec3> {
+    // As in a picture that ends where the free part does, and then the rest is added below it.
+    let below = f64::from(look.below).clamp(0.0, 0.5 * size[1]);
+    let high = (size[1] - below).max(1.0);
+    let middle = view.frame(points, [size[0], high], look.covered)?;
+    let k = view.height / high;
+    view.target = along(view.target, view.up, -0.5 * below * k);
+    view.height = k * size[1].max(1.0);
+    Some(middle)
 }
