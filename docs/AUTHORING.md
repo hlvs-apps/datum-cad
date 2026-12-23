@@ -1815,7 +1815,9 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    cut-plane views that show **internal** features (slots, pockets, channels, wall
    thickness) the outside views hide. Read the PNG back — don't design blind. A plane
    exactly on a face (a slot floor) is cut 0.01 mm past it, and the label says so; a
-   plane outside the part or through empty space is `E0484`: move it.
+   plane outside the part or through empty space is `E0484`: move it. An assembly:
+   `datum draw <path> -o x.pdf --exploded` pulls it apart on one sheet, with numbered balloons and a
+   part list, for whoever puts it together.
 7. **Measure it — or a part you were given.** `datum inspect <path>` reports, for a design's
    built deliverables or any `.step` / `.stp` / `.stl` file, each body's volume, box and
    topology; `--section y=0` lists the exact curves a plane cuts (lines with their angle, arcs
