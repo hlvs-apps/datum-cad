@@ -448,6 +448,175 @@ fn a_group_that_stays_closed_has_one_way_back() {
     assert!(e.trail(3).unwrap()[0][2] >= from[2] && e.trail(4).is_some());
 }
 
+/// A closed tub. The lid went on with a gland in it, that with a ring on it, and with the gland's
+/// nut below; the bolt came after them.
+///
+/// ```text
+/// 0 machine    1 tub    2 lid    3 gland    4 ring    5 nut    6 bolt
+/// ```
+fn closed_tub() -> (Scene, Mountings) {
+    let part = |name, bbox| node(Some(0), NodeRole::Part, name, Some(bbox));
+    let nodes = vec![
+        node(None, NodeRole::Group, "machine", None),
+        part("tub", [[0.0, 0.0, 0.0], [60.0, 40.0, 30.0]]),
+        part("lid", [[0.0, 0.0, 30.0], [60.0, 40.0, 33.0]]),
+        part("gland", [[21.0, 11.0, 21.0], [39.0, 29.0, 37.0]]),
+        part("ring", [[21.0, 11.0, 33.0], [39.0, 29.0, 34.0]]),
+        part("nut", [[20.0, 10.0, 26.0], [40.0, 30.0, 30.0]]),
+        part("bolt", [[3.0, 3.0, 23.0], [8.0, 8.0, 36.0]]),
+    ];
+    let down = [0.0, 0.0, -1.0];
+    let on = |bench, w: Way| Way {
+        bench: Some(bench),
+        ..w
+    };
+    let ways = vec![
+        way(1, None, None),
+        way(2, 1, UP),
+        on(2, way(3, 2, UP)),
+        on(3, way(4, 3, down)),
+        on(2, way(5, 3, down)),
+        way(6, 2, UP),
+    ];
+    let bare = ways.iter().map(|w| Way { bench: None, ..*w });
+    let scene = Scene {
+        nodes,
+        assemblies: vec![Assembly {
+            node: 0,
+            ways: bare.collect(),
+            ..Assembly::default()
+        }],
+        ..Scene::default()
+    };
+    let known = Mountings {
+        nodes: 7,
+        assemblies: vec![Mounting {
+            ways: (ways.into_iter())
+                .map(|w| Way { checked: true, ..w })
+                .collect(),
+            steps: vec![step("Do it.", &[1, 2, 3, 4, 5, 6], vec![])],
+            ..Mounting::default()
+        }],
+    };
+    known.check().unwrap();
+    (scene, known)
+}
+
+/// How far each of `nodes` is up when all is apart, and that nothing is in anything or jumps.
+fn heights(e: &Explosion, scene: &Scene, nodes: &[u32]) -> Vec<f64> {
+    let apart = e.at(1.0);
+    assert_eq!(overlap(&boxes(scene, &apart, nodes)), []);
+    assert_eq!(e.at(0.0), Arrangement::default());
+    let mut before = e.at(0.0);
+    for i in 1..=400 {
+        let now = e.at(f64::from(i) / 400.0);
+        for n in nodes {
+            let [a, b] = [&before, &now].map(|a| at(a, *n, [0.0; 3])[2]);
+            assert!((a - b).abs() < 2.0, "{n} jumps from {a} to {b} at {i}");
+        }
+        before = now;
+    }
+    nodes.iter().map(|n| at(&apart, *n, [0.0; 3])[2]).collect()
+}
+
+/// A group from the bench comes apart around the body it began with, also one that is on another
+/// one, and goes as one from the machine then.
+#[test]
+fn what_was_put_together_on_the_bench_comes_apart_there() {
+    let (scene, known) = closed_tub();
+    let all = [1, 2, 3, 4, 5, 6];
+    let new =
+        |known, by, shown: &[u32]| Explosion::new(&scene, known, by, 1.0, &|n| shown.contains(&n));
+    let e = new(Some(&known), Units::Parts, &all);
+    assert_eq!(e.standing, Standing::Proven);
+    let up = heights(&e, &scene, &all);
+    let [tub, lid, gland, ring, nut, bolt] = up[..] else {
+        panic!("{up:?}")
+    };
+    let gap = 0.05 * f64::sqrt(60.0 * 60.0 + 40.0 * 40.0 + 37.0 * 37.0);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} is not {b}: {up:?}");
+    assert_eq!(tub, 0.0);
+    // The nut is right below the lid, and all of the group above the tub.
+    near(30.0 + lid - (30.0 + nut), gap);
+    near(26.0 + nut, 30.0 + gap);
+    // The ring has left the gland downwards before that left the lid.
+    near(21.0 + gland - (34.0 + ring), gap);
+    near(33.0 + ring - (33.0 + lid), gap);
+    assert!(23.0 + bolt > 33.0 + lid && bolt > lid);
+    // Each line leads to the seat, where the part it goes onto has gone.
+    let ends = |n| e.trail(n).unwrap().map(|p| p[2]);
+    assert_eq!(ends(2), [lid, 0.0, 0.0]);
+    assert_eq!(ends(5), [nut, gland, gland]);
+    // Without the tub it is just as far apart but for the gap, which all of them together make.
+    let alone = new(Some(&known), Units::Parts, &all[1..]);
+    let alone = heights(&alone, &scene, &all[1..]);
+    assert_eq!(alone[0], 0.0);
+    assert!(alone[3] < 0.0 && alone[2] > 0.0, "{alone:?}");
+    // Its first body is hidden: the next one is what the others leave.
+    let headless = new(Some(&known), Units::Parts, &[1, 3, 4, 5]);
+    heights(&headless, &scene, &[1, 3, 4, 5]);
+
+    // Along the connectors alone nobody knows of the bench: the nut goes through the floor.
+    let bare = heights(&new(None, Units::Parts, &all), &scene, &all);
+    assert!(bare[4] < -30.0, "{bare:?}");
+}
+
+/// The groups of the source may be one that went in as one, only a part of it, or go across it.
+#[test]
+fn groups_of_the_source_and_of_the_bench_go_together() {
+    for bodies in [
+        vec![2, 3, 4, 5],
+        vec![3, 4],
+        vec![3, 5],
+        vec![4, 5],
+        vec![4, 6],
+        vec![1, 5],
+        vec![1, 2, 6],
+    ] {
+        let (mut scene, known) = closed_tub();
+        scene.assemblies[0].groups = vec![Group {
+            node: 0,
+            bodies: bodies.clone(),
+        }];
+        let all = [1, 2, 3, 4, 5, 6];
+        let e = Explosion::new(&scene, Some(&known), Units::Groups, 1.0, &everything);
+        heights(&e, &scene, &all);
+        let closed = e.at(GROUPS_APART);
+        let gone = |n: &u32| at(&closed, *n, [0.0; 3]);
+        assert!(bodies.iter().all(|n| gone(n) == gone(&bodies[0])));
+        // The boxes in a closed group are in each other; no others are.
+        let inside = |(a, b): &(u32, u32)| bodies.contains(a) && bodies.contains(b);
+        let mut hit = overlap(&boxes(&scene, &closed, &all));
+        hit.retain(|pair| !inside(pair));
+        assert_eq!(hit, [], "{bodies:?}");
+        if bodies == [3, 4] {
+            assert!(gone(&5)[2] > 0.0 && gone(&5)[2] < gone(&2)[2]);
+        }
+    }
+}
+
+#[test]
+fn on_the_bench_there_is_only_what_is_put_together_there() {
+    let (_, good) = closed_tub();
+    let refused = |change: &dyn Fn(&mut Vec<Way>)| {
+        let mut all = good.clone();
+        change(&mut all.assemblies[0].ways);
+        let why = all.check().map_err(|e| e.to_string());
+        why.is_err_and(|e| e.contains("put together with"))
+    };
+    // With one that comes later, with none, and with itself.
+    assert!(refused(&|w| w[2].bench = Some(6)));
+    assert!(refused(&|w| w[2].bench = Some(9)));
+    assert!(refused(&|w| w[2].bench = Some(3)));
+    // The base is not on the bench.
+    assert!(refused(&|w| w[0].bench = Some(1)));
+    // It goes onto something that is not in its group.
+    assert!(refused(&|w| w[4].onto = Some(1)));
+    assert!(refused(&|w| w[3].onto = Some(2)));
+    // What it goes onto was not put together with that either.
+    assert!(refused(&|w| (w[2].onto, w[2].bench) = (Some(2), Some(1))));
+}
+
 #[test]
 fn a_way_with_a_corner_is_gone_around_the_corner() {
     let mut scene = machine();

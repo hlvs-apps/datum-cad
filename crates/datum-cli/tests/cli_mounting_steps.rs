@@ -11,7 +11,8 @@ use std::process::{Command, Stdio};
 use datum_core::geom::{BBox, GeometryBackend, Handle};
 use datum_occt::OcctBackend;
 use datum_view_proto::{
-    decode_scene, pose_at, Answer, Mounting, Mountings, Pose, Query, Scene, Step, Track,
+    decode_scene, pose_at, Answer, Explosion, Mounting, Mountings, Pose, Query, Scene, Standing,
+    Step, Track, Units,
 };
 
 #[macro_use]
@@ -608,6 +609,47 @@ fn the_ways_are_in_the_order_things_come_to_the_machine() {
     assert_eq!(names, order);
     let onto = m.ways[4].onto.map(|n| shown.name(n));
     assert_eq!(onto, Some("lid"));
+}
+
+/// Lid, gland and nut were put together before they went onto the tub. Pulled apart the nut is below
+/// the lid it was turned on under, not below the floor of the tub; the bolts, which came later, are
+/// above all of it.
+#[test]
+fn what_was_put_on_the_lid_on_the_bench_comes_off_it_above_the_tub() {
+    let shown = shown(&fixture("hardware/gland_in_a_lid.datum")).unwrap();
+    let m = shown.mounted().next().unwrap();
+    let bench: Vec<(&str, Option<&str>)> = (m.ways.iter())
+        .map(|w| (shown.name(w.node), w.bench.map(|b| shown.name(b))))
+        .collect();
+    let bolt = |name: &&(&str, Option<&str>)| name.0.starts_with("ISO 4762");
+    assert_eq!(
+        bench[..4],
+        [
+            ("tub", None),
+            ("lid", None),
+            ("gland", Some("lid")),
+            ("gland nut", Some("lid"))
+        ]
+    );
+    assert_eq!(bench.iter().filter(bolt).count(), 4);
+    assert!(bench[4..].iter().all(|b| b.1.is_none()), "{bench:?}");
+
+    let known = Some(&shown.mountings);
+    let e = Explosion::new(&shown.scene, known, Units::Parts, 1.0, &|_| true);
+    assert_eq!(e.standing, Standing::Proven);
+    let apart = e.at(1.0);
+    let heights = |name: &str| -> [f64; 2] {
+        let own = m.ways.iter().find(|w| shown.name(w.node) == name).unwrap();
+        let pose = apart.pose(own.node).copied().unwrap_or(Pose::STILL);
+        let up = shown.corners(own.node, pose).into_iter().map(|p| p[2]);
+        up.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], z| {
+            [a.min(z), b.max(z)]
+        })
+    };
+    for above in ["gland", "ISO 4762 M3x10"] {
+        let all = ["tub", "gland nut", "lid", above].map(heights);
+        assert!(all.windows(2).all(|p| p[0][1] < p[1][0]), "{all:?}");
+    }
 }
 
 /// A board that is lowered onto its peg in the end comes off it first, and out sideways then.

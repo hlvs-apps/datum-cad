@@ -59,16 +59,24 @@ fn way(w: &Way, count: usize) -> bool {
 
 /// The bodies of an assembly, in order.
 fn bodies(ways: &[Way], count: usize) -> Result<BTreeSet<u32>, ProtoError> {
-    let mut before: BTreeSet<u32> = BTreeSet::new();
+    // Each with what it was put together with.
+    let mut before: BTreeMap<u32, Option<u32>> = BTreeMap::new();
     for w in ways {
         need(way(w, count), "the way of a body")?;
         need(
-            w.onto.is_none_or(|o| before.contains(&o)),
+            w.onto.is_none_or(|o| before.contains_key(&o)),
             "what a body goes onto",
         )?;
-        need(before.insert(w.node), "a body that is there twice")?;
+        // On the bench there is only what is put together there.
+        let with = |b: u32| {
+            let mut up = std::iter::successors(w.onto, |o| before.get(o).copied().flatten());
+            up.any(|o| o == b)
+        };
+        need(w.bench.is_none_or(with), "what a body is put together with")?;
+        let twice = before.insert(w.node, w.bench).is_some();
+        need(!twice, "a body that is there twice")?;
     }
-    Ok(before)
+    Ok(before.into_keys().collect())
 }
 
 impl Assembly {

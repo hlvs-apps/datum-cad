@@ -60,6 +60,7 @@ impl Writer<'_> {
                 0 => Come::onto(item, onto),
                 _ => Come {
                     fixed: true,
+                    bench: Some(Item::Member(members[0])),
                     ..Come::onto(item, Some(members[0]))
                 },
             });

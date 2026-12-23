@@ -72,6 +72,7 @@ impl Come {
         Come {
             item,
             onto: onto.map(Item::Member),
+            bench: None,
             fixed: false,
         }
     }
@@ -90,8 +91,9 @@ pub(super) struct Writer<'a> {
     position: Vec<Option<usize>>,
     /// The pre-assembled group ([`InsertionOrder::subassemblies`]) every member is in.
     group_of: Vec<Option<usize>>,
-    /// The members of the rides' chains, which go in as chains.
-    chained: Vec<usize>,
+    /// The members of the rides' chains, which go in as chains, link by link: the link, then what
+    /// it carries.
+    links: Vec<Vec<usize>>,
     fastening: Vec<Fastening>,
     lines: Vec<Line>,
     /// The release lines of the carries' holds, by the place they stand at.
@@ -119,9 +121,9 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        let chained = match order.chain_ways.is_empty() {
+        let links = match order.chain_ways.is_empty() {
             true => Vec::new(),
-            false => crate::ride_assembly::chain_members(design, graph),
+            false => crate::ride_assembly::chain_links(design, graph),
         };
         Writer {
             design,
@@ -139,7 +141,7 @@ impl<'a> Writer<'a> {
             names: names.collect(),
             position,
             group_of,
-            chained,
+            links,
             fastening: Vec::new(),
             lines: Vec::new(),
             releases: Vec::new(),
@@ -158,7 +160,7 @@ impl<'a> Writer<'a> {
         base.brings = vec![Come::onto(Item::Member(ground), None)];
         self.fastening = self.fastenings();
         for (at, &m) in self.order.order.iter().enumerate().skip(1) {
-            if !self.chained.contains(&m) {
+            if self.link(m).is_none() {
                 self.member(at, m);
             } else if self.put_on_a_link(m) {
                 let step = Step {
@@ -197,6 +199,47 @@ impl<'a> Writer<'a> {
 
     fn group(&self, m: usize) -> Option<usize> {
         self.group_of.get(m).copied().flatten()
+    }
+
+    /// The link of a ride's chain that member `m` is on, or is itself.
+    fn link(&self, m: usize) -> Option<usize> {
+        let link = self.links.iter().find(|l| l.contains(&m));
+        link?.first().copied()
+    }
+
+    /// The first part of what `item` is put together with, when that is done on the bench.
+    fn begins(&self, item: Item) -> Option<usize> {
+        let first = |m: usize| {
+            let group = self.group(m).and_then(|g| self.order.subassemblies.get(g));
+            group.map_or_else(|| self.link(m), |sub| sub.members.first().copied())
+        };
+        match item {
+            Item::Member(m) => first(m),
+            // (It may hold something that is not mounted.)
+            Item::Hardware(c) => {
+                let mut hardware = self.order.hardware.iter();
+                let own = hardware.find(|h| h.connector == c)?;
+                own.members.into_iter().find_map(first)
+            }
+            Item::Spring(site) => {
+                let mut springs = self.order.spring_steps.iter();
+                first(springs.find(|s| s.site == site)?.seat)
+            }
+        }
+    }
+
+    /// `come` on the bench, onto what is there of the same.
+    fn on_the_bench(&self, come: Come) -> Come {
+        let first = self.begins(come.item).map(Item::Member);
+        let Some(bench) = first.filter(|b| *b != come.item) else {
+            return come;
+        };
+        let with_it = |o: &Item| self.begins(*o).map(Item::Member) == Some(bench);
+        Come {
+            onto: come.onto.filter(with_it).or(Some(bench)),
+            bench: Some(bench),
+            ..come
+        }
     }
 
     /// Whether `m`, a part of a chain, has a step of its own before the chain goes in: it is
@@ -682,7 +725,7 @@ impl<'a> Writer<'a> {
         // fastened to its links on the bench, and before what goes in after it.
         let last = self.order.maneuvers.len();
         let end = self.order.order.len().saturating_sub(1);
-        let chained = !self.chained.is_empty();
+        let chained = !self.links.is_empty();
         self.lines.sort_by_key(|line| {
             let step = match line.kind {
                 LineKind::Part | LineKind::Group => (0, 0),
@@ -718,7 +761,8 @@ impl<'a> Writer<'a> {
                 Some(LineKind::Hardware { number, .. }) => vec![*number],
                 // Every part of the chain is in with the chain.
                 Some(LineKind::Chain) => {
-                    self.chained.iter().filter_map(|&m| self.place(m)).collect()
+                    let chained = self.links.iter().flatten();
+                    chained.filter_map(|&m| self.place(m)).collect()
                 }
                 _ => Vec::new(),
             };
@@ -740,8 +784,13 @@ impl<'a> Writer<'a> {
             }
             out
         };
+        let brings = |step: &Step| match step.place {
+            Place::Bench => step.brings.iter().map(|c| self.on_the_bench(*c)).collect(),
+            _ => step.brings.clone(),
+        };
         let steps = indexed.into_iter().map(|(_, _, _, step)| Step {
             text: with_numbers(&step.text),
+            brings: brings(&step),
             ..step
         });
         steps.collect()

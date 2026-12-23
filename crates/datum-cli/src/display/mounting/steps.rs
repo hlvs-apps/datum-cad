@@ -599,12 +599,16 @@ impl Stage<'_> {
             };
             let mut onto = come.onto.and_then(|o| self.bodies.0.get(&o)?.nodes.last());
             let leaves = self.comes.get(&come.item).filter(|_| !come.fixed);
+            let bench = come
+                .bench
+                .and_then(|b| self.bodies.0.get(&b)?.nodes.first());
             for node in &body.nodes {
                 out.push(Way {
                     node: *node,
                     onto: onto.filter(|o| known.contains(o)).copied(),
                     first: leaves.map_or([0.0; 3], Out::first),
                     out: leaves.map(|l| l.out).filter(|_| !known.is_empty()),
+                    bench: bench.filter(|b| known.contains(b)).copied(),
                     checked: leaves.is_none_or(Out::whole),
                 });
                 known.insert(*node);
@@ -641,6 +645,7 @@ impl Stage<'_> {
                 first: leaves.first(),
                 out: Some(leaves.out),
                 checked: leaves.whole(),
+                ..Way::default()
             });
         }
         out

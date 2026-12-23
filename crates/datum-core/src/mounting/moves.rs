@@ -55,6 +55,9 @@ pub struct Come {
     pub item: Item,
     /// What it goes onto; `None` for the base, and for what nothing holds yet.
     pub onto: Option<Item>,
+    /// The first part of what it is put together with on the bench ([`Place::Bench`]): it goes to
+    /// the machine with that. `None` for that part itself, and for what goes in there on its own.
+    pub bench: Option<Item>,
     /// It is of a piece with `onto` and never apart from it (a living hinge's halves).
     pub fixed: bool,
 }

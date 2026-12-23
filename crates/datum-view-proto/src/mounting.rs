@@ -75,6 +75,11 @@ pub struct Way {
     /// Then straight on in this direction. `None` for the base, and for one that is of a piece
     /// with `onto` and never leaves it. One without either goes away from the others.
     pub out: Option<[f64; 3]>,
+    /// The body it was put together with on the bench, before that went in with all that was on it:
+    /// the first one of such a group. That goes the way of the group, and has no `bench` itself
+    /// unless its group was put onto another one there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench: Option<u32>,
     /// datum has checked that it goes in this way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checked: bool,
