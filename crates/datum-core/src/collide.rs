@@ -708,9 +708,13 @@ impl CollisionMesh {
         let mut comp_of_root: std::collections::BTreeMap<u32, u32> = Default::default();
         let mut tri_comp = Vec::with_capacity(out_tris.len());
         let mut comps: Vec<Component> = Vec::new();
-        for (ti, t) in out_tris.iter().enumerate() {
+        // The volume is summed about a vertex of the component itself: about an origin far away
+        // (a part modelled a kilometre off) its terms cancel down to noise.
+        let mut about: Vec<V> = Vec::new();
+        for t in &out_tris {
             let r = find(&mut parent, t[0]);
             let c = *comp_of_root.entry(r).or_insert_with(|| {
+                about.push(verts[t[0] as usize]);
                 comps.push(Component {
                     reps: Vec::new(),
                     volume: 0.0,
@@ -726,9 +730,9 @@ impl CollisionMesh {
                 verts[t[2] as usize],
             );
             let comp = &mut comps[c as usize];
-            comp.volume += dot(a, cross(b, cc)) / 6.0;
+            let [u, v, w] = [a, b, cc].map(|p| sub(p, about[c as usize]));
+            comp.volume += dot(u, cross(v, w)) / 6.0;
             comp.area += 0.5 * norm2(cross(sub(b, a), sub(cc, a))).sqrt();
-            let _ = ti;
             for p in [a, b, cc] {
                 comp.bb.grow(p);
             }
@@ -3604,7 +3608,7 @@ mod tests {
                     }
                 }
             }
-            CollisionMesh::new(&pos, &tris, 0.0).map(inst)
+            CollisionMesh::new(&pos, &tris, 0.0)
         };
         let mut proven = 0;
         for _ in 0..125 {
@@ -3631,14 +3635,21 @@ mod tests {
             let (Some(ma), Some(mb)) = (mesh(&a), mesh(&b)) else {
                 continue; // (cubes that meet in an edge alone: no solid's surface)
             };
-            // b moved by thirds of a cube and made smaller or not: 1/3 fits into a cavity.
+            // b moved by thirds of a cube and made smaller or not: 1/3 fits into a cavity. Both
+            // as they are, or modelled a kilometre from the origin.
             let scale = [1.0, 1.0 / 3.0][random(2) as usize];
             let by = [0, 1, 2].map(|_| (random(13) as f64 - 3.0) / 3.0);
-            let small: Vec<V> = mb.mesh.verts.iter().map(|p| p.map(|c| c * scale)).collect();
-            let Some(mb) = CollisionMesh::new(&small, &mb.mesh.tris, 0.0) else {
+            let off = [0.0, 1.0e6][random(2) as usize];
+            let placed = |mesh: &CollisionMesh, scale: f64| {
+                let verts: Vec<V> = (mesh.verts.iter())
+                    .map(|p| p.map(|c| c * scale + off))
+                    .collect();
+                CollisionMesh::new(&verts, &mesh.tris, 0.0).map(inst)
+            };
+            let (Some(ma), Some(mb)) = (placed(&ma, 1.0), placed(&mb, scale)) else {
                 continue;
             };
-            let mb = inst(mb).moved(&Transform {
+            let mb = mb.moved(&Transform {
                 trans: by,
                 ..Transform::IDENTITY
             });
@@ -3665,7 +3676,7 @@ mod tests {
                 let all = (1.000_001 * shared).max(1.0e-3);
                 assert!(
                     !proves_overlap(x, y, all),
-                    "more than {shared}: {a:?} {b:?} {scale} {by:?}"
+                    "more than {shared}: {a:?} {b:?} {scale} {by:?} {off}"
                 );
                 proven += usize::from(shared > 0.0 && proves_overlap(x, y, 0.4 * shared));
             }
