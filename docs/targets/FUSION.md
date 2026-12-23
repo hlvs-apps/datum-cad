@@ -1310,13 +1310,19 @@ edges. The same: edited in place, every face kept, and stamped (`frozen_compared
 the same, or Fusion does not give one of these: rebuilt. Parts without a frozen body are not touched
 by this.
 
-Offline only: the stamp, the comparison, the update's check and the parameter check's run against
-a fake of the objects they use (`cargo test -p datum-param --test fusion_frozen_edit -- --ignored`, needs node). NOT run
-in Fusion: `attributes` of a `BaseFeature` (those of a `ThreadFeature` are in use),
+**Measured** in a desktop Fusion (`--local`, 2026-12-23) with a frozen plate, an imported STEP with a
+block fused on, whose hole moves by 16 mm (solids, volume, area and box stay): v0.36.0.0 edited it in
+place and stamped it current with the hole at the old place. Now it is rebuilt with the hole at the new
+place, also the document v0.36.0.0 had saved wrong (`… changed (saved without a stamp: compared face
+by face)`). A change of the block alone is an edit in place, for a stamped document as for one of
+v0.36.0.0, there also with a plate of spline faces and edges. So `attributes` of a `BaseFeature`,
 [`BaseFeature.sourceBodies`](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_BaseFeature_sourceBodies.htm)
-(documented since October 2022) and `getData()` of a
+and `getData()` of a
 [`NurbsSurface`](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_NurbsSurface_getData.htm)
-and a [`NurbsCurve3D`](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_NurbsCurve3D_getData.htm).
+and a [`NurbsCurve3D`](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_NurbsCurve3D_getData.htm)
+do what the script expects. Offline only, against a fake of the objects used
+(`cargo test -p datum-param --test fusion_frozen_edit -- --ignored`, needs node): a parameter check
+that finds another frozen body, and a resumed rebuild past one.
 
 **2. RESUMED rebuild** (`<part>.resume.ts`, `stages::with_marks` / `resume_stages`;
 `resumed at mark g of n`): every part script carries a MARK statement
