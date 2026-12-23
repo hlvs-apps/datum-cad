@@ -18,6 +18,7 @@
 //!
 //! Kernel-free and deterministic: it only reads the order, the directions and the IR.
 
+mod motions;
 pub mod moves;
 mod write;
 
