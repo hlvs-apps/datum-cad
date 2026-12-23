@@ -3788,3 +3788,49 @@ fn draw_and_build_place_the_emitted_assembly_even_when_another_shape_is_built_la
     assert_eq!(svgs[0], svgs[1]);
     assert_eq!(steps[0], steps[1]);
 }
+
+// Value: protects=`datum check` and `datum build -o` reject a cylinder or a bore of a dimension
+// that is not positive with the same coded message at the same call, and nothing is written;
+// fails_when=check says OK where the build fails, or either message has no code;
+// why_new=both programs passed the check, and the build failed with the kernel's own words;
+// seam=the binary; no_claim=the other primitives (datum-core's integration tests)
+#[test]
+fn check_and_build_reject_a_degenerate_cylinder_and_bore_alike() {
+    for (body, call, message) in [
+        (
+            "let c = cylinder(10mm, -5mm, datum_z()); emit c;",
+            "cylinder(10mm",
+            "a cylinder's diameter and height must both be positive",
+        ),
+        (
+            "let z = datum_z(); let b = bore_hole(cylinder(20mm, 5mm, z), -3mm, z); emit b;",
+            "bore_hole(",
+            "a bore_hole's diameter must be positive",
+        ),
+    ] {
+        let src = unique_tmp("degenerate_primitive", "datum");
+        let out = unique_tmp("degenerate_primitive", "step");
+        let program = format!("fn main() {{ process fdm; {body} }}\n");
+        std::fs::write(&src, &program).unwrap();
+        let run = |args: &[&str]| {
+            let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+                .args(args)
+                .output()
+                .expect("run datum");
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stderr).into_owned(),
+            )
+        };
+        let checked = run(&["check", src.to_str().unwrap()]);
+        let built = run(&["build", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+        assert_eq!(checked.0, Some(1), "{}", checked.1);
+        assert_eq!(checked, built, "the same code, message and place");
+        let column = program.find(call).unwrap() + 1;
+        for part in ["[E0422]", message, &format!("{}:1:{column}", src.display())] {
+            assert!(checked.1.contains(part), "no `{part}` in: {}", checked.1);
+        }
+        assert!(!out.exists(), "nothing is written");
+        let _ = std::fs::remove_file(&src);
+    }
+}

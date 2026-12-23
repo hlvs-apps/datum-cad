@@ -1443,7 +1443,8 @@ All take **positional arguments only**.
 | `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
-- `cylinder`'s first argument is a **diameter**, not a radius.
+- `cylinder`'s first argument is a **diameter**, not a radius. Diameter and height must be
+  **positive**, and so must the diameter of a `bore_hole` (else `E0422`).
 - `cone(base_diameter, top_diameter, height, axis)` builds an **analytic** right-circular
   cone/frustum about `axis` (`+Z`): **base Ø** at the axis origin (`Z = 0`), **top Ø** at
   `height`. Being analytic (it lowers to OCCT's `BRepPrimAPI_MakeCone`), its tapered side is a
@@ -4512,7 +4513,7 @@ nested part not retained (`datum assembly`), `E0367` robot-plan on located conne
 
 **Geometry-builder guards (`E04xx`)** — every degenerate input to a deep-modeling builder gets a
 localized code at the kernel boundary (each is also documented inline at its builder in §8.1):
-`E0422` non-positive `box` extent, `E0423`/`E0424` empty `linear_pattern` count / non-positive
+`E0422` non-positive `box` extent, `cylinder` diameter or height, or `bore_hole` diameter, `E0423`/`E0424` empty `linear_pattern` count / non-positive
 spacing, `E0425`/`E0426` empty `circular_pattern` count / non-positive radius, `E0427`/`E0428`
 degenerate `revolve` width-or-height / angle outside `(0, 2π]`, `E0429`/`E0430` non-positive
 `fillet` radius / radius too large for the smallest edge, `E0432`/`E0433` non-positive `chamfer`

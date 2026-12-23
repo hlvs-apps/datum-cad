@@ -4400,6 +4400,143 @@ fn finite_param(value: f64, what: &str, span: Span) -> Result<(), Diagnostic> {
     }
 }
 
+/// The value rules of a primitive (`cylinder`, `cone`, `box`, `revolve(width, height, …)`,
+/// `gear`) and of a `bore_hole`'s diameter: what a kernel could only build as a degenerate or
+/// inverted solid is rejected at the call that asks for it. It reads nothing but the shape's
+/// own numbers, so `datum check` ([`crate::check`]) and the lowering of every build ask this
+/// ONE function and cannot disagree. (`sphere` and `revolve(profile, …)` are held to theirs by
+/// the evaluator already, through the same functions of [`crate::modeling`] as here.)
+///
+/// `Ok` for every other kind: those are guarded where they are lowered.
+pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagnostic> {
+    let reject = |message: &str, code: &str| {
+        Err(Diagnostic::error(message.to_string(), span).with_code(code))
+    };
+    match kind {
+        ShapeKind::Cylinder { diameter, height } => {
+            finite_param(diameter.value, "cylinder diameter", span)?;
+            finite_param(height.value, "cylinder height", span)?;
+            if diameter.value <= 0.0 || height.value <= 0.0 {
+                return reject(
+                    "a cylinder's diameter and height must both be positive",
+                    "E0422",
+                );
+            }
+        }
+        ShapeKind::BoreHole { bore } => {
+            finite_param(bore.value, "bore diameter", span)?;
+            if bore.value <= 0.0 {
+                return reject("a bore_hole's diameter must be positive", "E0422");
+            }
+        }
+        ShapeKind::Box { dx, dy, dz } => {
+            finite_param(dx.value, "box x extent", span)?;
+            finite_param(dy.value, "box y extent", span)?;
+            finite_param(dz.value, "box z extent", span)?;
+            if dx.value <= 0.0 || dy.value <= 0.0 || dz.value <= 0.0 {
+                return reject("a box's x, y and z extents must all be positive", "E0422");
+            }
+        }
+        // One diameter may be 0 (a point-tipped cone, e.g. a 90° countersink tip). Equal
+        // diameters are rejected so that authors reach for `cylinder`.
+        ShapeKind::Cone {
+            base_diameter,
+            top_diameter,
+            height,
+        } => {
+            finite_param(base_diameter.value, "cone base diameter", span)?;
+            finite_param(top_diameter.value, "cone top diameter", span)?;
+            finite_param(height.value, "cone height", span)?;
+            if height.value <= 0.0 {
+                return reject("a cone's height must be positive", "E0469");
+            }
+            if base_diameter.value < 0.0 || top_diameter.value < 0.0 {
+                return reject(
+                    "a cone's base and top diameters must both be non-negative",
+                    "E0469",
+                );
+            }
+            if base_diameter.value == 0.0 && top_diameter.value == 0.0 {
+                return reject(
+                    "a cone's base and top diameters cannot both be zero (it would have no volume)",
+                    "E0469",
+                );
+            }
+            if base_diameter.value == top_diameter.value {
+                return reject(
+                    "a cone with equal base and top diameters is a cylinder — use `cylinder` instead",
+                    "E0469",
+                );
+            }
+        }
+        ShapeKind::Revolve {
+            width,
+            height,
+            angle,
+        } => {
+            finite_param(width.value, "revolve width", span)?;
+            finite_param(height.value, "revolve height", span)?;
+            finite_param(angle.value, "revolve angle", span)?;
+            if width.value <= 0.0 || height.value <= 0.0 {
+                return reject(
+                    "a revolve's width and height must both be positive",
+                    "E0427",
+                );
+            }
+            // The angle must be in (0, 2π]: a non-positive angle revolves nothing, and beyond
+            // a full turn the section self-overlaps into a non-manifold solid. `TAU` is
+            // exactly one full revolution (a solid disc).
+            if angle.value <= 0.0 || angle.value > std::f64::consts::TAU {
+                return reject(
+                    "a revolve's angle must be greater than 0 and at most 2π (a full turn)",
+                    "E0428",
+                );
+            }
+        }
+        ShapeKind::Gear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            helix_angle,
+        } => {
+            finite_param(module.value, "gear module", span)?;
+            finite_param(width.value, "gear width", span)?;
+            finite_param(pressure_angle.value, "gear pressure angle", span)?;
+            finite_param(helix_angle.value, "gear helix angle", span)?;
+            if !teeth.value.is_finite() || teeth.value < 1.0 {
+                return reject("a gear needs at least one tooth", "E0404");
+            }
+            // A non-positive module/width (or an out-of-range pressure angle) would build a
+            // degenerate/inverted profile and silently poison pitch_diameter /
+            // center_distance.
+            if module.value <= 0.0 || width.value <= 0.0 {
+                return reject("a gear's module and width must be positive", "E0404");
+            }
+            // Pressure angle in (0°, 85°): at 0 the base = pitch (no involute), near 90° the
+            // base → 0 and the flank degenerates.
+            if pressure_angle.value <= 0.0 || pressure_angle.value >= 85.0_f64.to_radians() {
+                return reject(
+                    "a gear's pressure angle must be between 0° and 85°",
+                    "E0404",
+                );
+            }
+            // Cap the helix angle: twist = width·tan(β)/r grows without bound as β → 90°, and
+            // a steep helix makes the lofted sweep explosive. 45° is already beyond any
+            // practical helical gear.
+            if helix_angle.value.abs() > 45.0_f64.to_radians() {
+                return reject(
+                    "a gear's helix angle must be at most 45° (a steeper helix makes \
+                     the tooth sweep impractical and the loft prohibitively large)",
+                    "E0421",
+                );
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// The E0457 content-hash determinism-guard diagnostic, shared by the imported-solid and
 /// imported-assembly lowerings (§4.2): a hash that cannot be taken means the asset's bytes
 /// are not reproducibly pinned, so the build is not deterministic — a hard error, never a
@@ -7207,74 +7344,37 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0402")
         })?;
         let span = shape.span;
+        check_dimensions(&shape.kind, span)?;
 
         let handle = match &shape.kind {
             ShapeKind::Axis => {
                 // A datum, not geometry: nothing to build.
                 return Ok(None);
             }
-            ShapeKind::Cylinder { diameter, height } => {
-                finite_param(diameter.value, "cylinder diameter", span)?;
-                finite_param(height.value, "cylinder height", span)?;
-                self.backend
-                    .cylinder(diameter.value, height.value)
-                    .map_err(|e| e.into_diagnostic(span))?
-            }
+            ShapeKind::Cylinder { diameter, height } => self
+                .backend
+                .cylinder(diameter.value, height.value)
+                .map_err(|e| e.into_diagnostic(span))?,
             ShapeKind::Cone {
                 base_diameter,
                 top_diameter,
                 height,
-            } => self.lower_cone(*base_diameter, *top_diameter, *height, span)?,
-            ShapeKind::Box { dx, dy, dz } => {
-                finite_param(dx.value, "box x extent", span)?;
-                finite_param(dy.value, "box y extent", span)?;
-                finite_param(dz.value, "box z extent", span)?;
-                // Positivity: a zero/negative extent would build a degenerate (or
-                // inverted) solid with no volume. Reject it before the kernel, like
-                // the gear positivity guards (E0404) do for module/width.
-                if dx.value <= 0.0 || dy.value <= 0.0 || dz.value <= 0.0 {
-                    return Err(Diagnostic::error(
-                        "a box's x, y and z extents must all be positive",
-                        span,
-                    )
-                    .with_code("E0422"));
-                }
-                self.backend
-                    .box3(dx.value, dy.value, dz.value)
-                    .map_err(|e| e.into_diagnostic(span))?
-            }
+            } => self
+                .backend
+                .cone(base_diameter.value, top_diameter.value, height.value)
+                .map_err(|e| e.into_diagnostic(span))?,
+            ShapeKind::Box { dx, dy, dz } => self
+                .backend
+                .box3(dx.value, dy.value, dz.value)
+                .map_err(|e| e.into_diagnostic(span))?,
             ShapeKind::Revolve {
                 width,
                 height,
                 angle,
-            } => {
-                finite_param(width.value, "revolve width", span)?;
-                finite_param(height.value, "revolve height", span)?;
-                finite_param(angle.value, "revolve angle", span)?;
-                // Positivity: a zero/negative width or height revolves a degenerate
-                // section (no volume / inverted), like the box positivity guard
-                // (E0422). Reject it before the kernel.
-                if width.value <= 0.0 || height.value <= 0.0 {
-                    return Err(Diagnostic::error(
-                        "a revolve's width and height must both be positive",
-                        span,
-                    )
-                    .with_code("E0427"));
-                }
-                // The angle must be in (0, 2π]: a non-positive angle revolves nothing,
-                // and beyond a full turn the section self-overlaps into a non-manifold
-                // solid. `TAU` is exactly one full revolution (a solid disc).
-                if angle.value <= 0.0 || angle.value > std::f64::consts::TAU {
-                    return Err(Diagnostic::error(
-                        "a revolve's angle must be greater than 0 and at most 2π (a full turn)",
-                        span,
-                    )
-                    .with_code("E0428"));
-                }
-                self.backend
-                    .revolve(width.value, height.value, angle.value)
-                    .map_err(|e| e.into_diagnostic(span))?
-            }
+            } => self
+                .backend
+                .revolve(width.value, height.value, angle.value)
+                .map_err(|e| e.into_diagnostic(span))?,
             ShapeKind::Gear {
                 module,
                 teeth,
@@ -7282,44 +7382,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 width,
                 helix_angle,
             } => {
-                finite_param(module.value, "gear module", span)?;
-                finite_param(width.value, "gear width", span)?;
-                finite_param(pressure_angle.value, "gear pressure angle", span)?;
-                finite_param(helix_angle.value, "gear helix angle", span)?;
-                if !teeth.value.is_finite() || teeth.value < 1.0 {
-                    return Err(Diagnostic::error("a gear needs at least one tooth", span)
-                        .with_code("E0404"));
-                }
-                // Positivity: a non-positive module/width (or an out-of-range pressure
-                // angle) would build a degenerate/inverted profile and silently poison
-                // pitch_diameter / center_distance. Reject it, like cylinder/box do.
-                if module.value <= 0.0 || width.value <= 0.0 {
-                    return Err(Diagnostic::error(
-                        "a gear's module and width must be positive",
-                        span,
-                    )
-                    .with_code("E0404"));
-                }
-                // Pressure angle in (0°, 85°): at 0 the base = pitch (no involute), near
-                // 90° the base → 0 and the flank degenerates.
-                if pressure_angle.value <= 0.0 || pressure_angle.value >= 85.0_f64.to_radians() {
-                    return Err(Diagnostic::error(
-                        "a gear's pressure angle must be between 0° and 85°",
-                        span,
-                    )
-                    .with_code("E0404"));
-                }
-                // Cap the helix angle: twist = width·tan(β)/r grows without bound as
-                // β → 90°, and a steep helix makes the lofted sweep explosive. 45° is
-                // already beyond any practical helical gear.
-                if helix_angle.value.abs() > 45.0_f64.to_radians() {
-                    return Err(Diagnostic::error(
-                        "a gear's helix angle must be at most 45° (a steeper helix makes \
-                         the tooth sweep impractical and the loft prohibitively large)",
-                        span,
-                    )
-                    .with_code("E0421"));
-                }
                 let z = teeth.value.round() as u32;
                 let profile = crate::gear::involute_profile(module.value, z, pressure_angle.value);
                 let r = crate::gear::gear_radii(module.value, z, pressure_angle.value);
@@ -7564,60 +7626,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         Ok(Some(handle))
     }
 
-    /// Lower a `cone(base_diameter, top_diameter, height, axis)` to the analytic
-    /// [`GeometryBackend::cone`] primitive (`BRepPrimAPI_MakeCone`). Mirrors the
-    /// inline cylinder lowering (finite-check via [`finite_param`] => E0408), then
-    /// adds the cone-specific positivity guards (E0469), mirroring the cylinder /
-    /// revolve positivity guards:
-    ///  - `height` must be positive,
-    ///  - both diameters must be non-negative (`>= 0`),
-    ///  - they must NOT both be zero (a zero-radius "cone" is a line, no volume),
-    ///  - the two diameters must DIFFER — an equal-diameter cone IS a cylinder, so
-    ///    it is rejected so authors reach for `cylinder` instead.
-    ///
-    /// A point-tipped cone (exactly one diameter `0`) is VALID — that is a true
-    /// cone (e.g. a 90° countersink tip).
-    fn lower_cone(
-        &mut self,
-        base_diameter: Quantity,
-        top_diameter: Quantity,
-        height: Quantity,
-        span: Span,
-    ) -> Result<Handle, Diagnostic> {
-        finite_param(base_diameter.value, "cone base diameter", span)?;
-        finite_param(top_diameter.value, "cone top diameter", span)?;
-        finite_param(height.value, "cone height", span)?;
-        if height.value <= 0.0 {
-            return Err(
-                Diagnostic::error("a cone's height must be positive", span).with_code("E0469")
-            );
-        }
-        if base_diameter.value < 0.0 || top_diameter.value < 0.0 {
-            return Err(Diagnostic::error(
-                "a cone's base and top diameters must both be non-negative",
-                span,
-            )
-            .with_code("E0469"));
-        }
-        if base_diameter.value == 0.0 && top_diameter.value == 0.0 {
-            return Err(Diagnostic::error(
-                "a cone's base and top diameters cannot both be zero (it would have no volume)",
-                span,
-            )
-            .with_code("E0469"));
-        }
-        if base_diameter.value == top_diameter.value {
-            return Err(Diagnostic::error(
-                "a cone with equal base and top diameters is a cylinder — use `cylinder` instead",
-                span,
-            )
-            .with_code("E0469"));
-        }
-        self.backend
-            .cone(base_diameter.value, top_diameter.value, height.value)
-            .map_err(|e| e.into_diagnostic(span))
-    }
-
     /// Lower a `bore_hole(blank, bore, axis)` to `cut(blank, cutter)`, where the
     /// cutter is a coaxial cylinder of the bore diameter, slightly taller than the
     /// blank so it punches cleanly through both end faces (a through-bore => a
@@ -7661,7 +7669,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let span_z = z1 - z0;
         let margin = 1.0_f64.max(span_z * 0.1);
         let cutter_height = span_z + 2.0 * margin;
-        finite_param(bore, "bore diameter", span)?;
         finite_param(cutter_height, "bore cutter height", span)?;
         let cutter = self
             .backend
