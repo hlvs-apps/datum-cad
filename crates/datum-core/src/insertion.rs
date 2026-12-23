@@ -9336,7 +9336,7 @@ impl LocatedGeom<'_> {
                 spec.allowance,
                 1,
             ) {
-                MeshSweep::Fail => return PairEval::Done(Status::Fail),
+                MeshSweep::Fail => return PairEval::Blocked(spec.key()),
                 MeshSweep::Pending {
                     offsets,
                     indeterminate,
@@ -9354,7 +9354,7 @@ impl LocatedGeom<'_> {
             }
         }
         if pending.is_empty() {
-            PairEval::Done(Status::Pass)
+            PairEval::Clear
         } else {
             PairEval::Pending(pending)
         }
@@ -9471,10 +9471,22 @@ impl LocatedGeom<'_> {
         // The meshes (the backend, in a fixed order), then the pure part in parallel.
         let mut table: std::collections::BTreeMap<usize, crate::collide::MeshInstance> =
             Default::default();
-        let specs: Vec<PairSpecs> = tasks
-            .iter()
-            .map(|&(k, o)| self.pair_specs(mv, m, k, o))
-            .collect();
+        // Ways that share a first leg share its sweeps: one known to collide decides its pair,
+        // and with it the slot.
+        let mut blocked: BTreeSet<usize> = BTreeSet::new();
+        let mut open: Vec<((usize, usize), PairSpecs)> = Vec::with_capacity(tasks.len());
+        for (k, o) in tasks {
+            let specs = self.pair_specs(mv, m, k, o);
+            let collides = |s: &SweepSpec| self.sweeps.get(&s.key()) == Some(Status::Fail);
+            if specs.sweeps.iter().any(collides) {
+                memos[k].set(m, o, Status::Fail);
+                blocked.insert(k);
+            } else {
+                open.push(((k, o), specs));
+            }
+        }
+        open.retain(|((k, _), _)| !blocked.contains(k));
+        let (tasks, specs): (Vec<_>, Vec<PairSpecs>) = open.into_iter().unzip();
         let mut want: Vec<Handle> = specs
             .iter()
             .flat_map(|p| &p.sweeps)
@@ -9499,13 +9511,13 @@ impl LocatedGeom<'_> {
         };
         for ((k, o), e) in tasks.into_iter().zip(evals) {
             match e {
-                PairEval::Done(st) => {
-                    if st == Status::Fail {
-                        if let Some(b) = pending.blocks.get_mut(o) {
-                            *b += 1;
-                        }
+                PairEval::Clear => memos[k].set(m, o, Status::Pass),
+                PairEval::Blocked(sweep) => {
+                    self.sweeps.set(sweep, Status::Fail);
+                    if let Some(b) = pending.blocks.get_mut(o) {
+                        *b += 1;
                     }
-                    memos[k].set(m, o, st)
+                    memos[k].set(m, o, Status::Fail);
                 }
                 PairEval::Pending(p) => {
                     pending.map.insert((k, m, o), p);
@@ -11021,8 +11033,10 @@ struct PendingSweep {
 /// The mesh half of one `(moving, candidate, other)` pair verdict ([`LocatedGeom::pair_mesh`]).
 #[derive(Clone, Debug, PartialEq)]
 enum PairEval {
-    /// Decided on the meshes alone.
-    Done(Status),
+    /// No sweep collides, on the meshes alone.
+    Clear,
+    /// A proven collision in this sweep.
+    Blocked(SweepKey),
     /// No proven collision; these sweeps' undecided samples are for the kernel.
     Pending(Vec<PendingSweep>),
     /// Not decidable on meshes (a keyed turn, a body without a mesh): the reference pair.
