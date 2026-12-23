@@ -423,15 +423,31 @@ pub(super) mod tests {
     pub(in crate::fusion_push) fn fusion(
         results: Vec<Value>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let mut replies = vec![
-            result(1, json!({})),
-            json!({}),
-            result(2, json!({ "tools": [{ "name": EXECUTE }] })),
-        ];
-        for (k, r) in results.into_iter().enumerate() {
-            let text = json!({ "success": true, "result": r }).to_string();
+        let tools = result(2, json!({ "tools": [{ "name": EXECUTE }] }));
+        scripted(
+            vec![result(1, json!({})), json!({}), tools],
+            "success",
+            results,
+        )
+    }
+
+    /// A cloud session whose scripts result in `results`, in turn.
+    pub(in crate::fusion_push) fn cloud(
+        results: Vec<Value>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        scripted(vec![result(1, json!({})), json!({})], "ok", results)
+    }
+
+    /// A server that answers `replies`, then scripts: a reply whose `ok` field is true.
+    fn scripted(
+        mut replies: Vec<Value>,
+        ok: &str,
+        results: Vec<Value>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        for r in results {
+            let text = json!({ ok: true, "result": r }).to_string();
             let content = json!({ "content": [{ "type": "text", "text": text }] });
-            replies.push(result(3 + k as u64, content));
+            replies.push(result(replies.len() as u64, content));
         }
         answer(replies)
     }

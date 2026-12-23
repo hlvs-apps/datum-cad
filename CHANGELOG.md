@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.40.0.1] - 2026-12-23
+
+### Fixed
+
+- **A part pushed to Fusion through the cloud keeps its link to the parameters.** A part that
+  `datum fusion-push` edited in place lost the link without a word: a parameter changed in Fusion no
+  longer reached it. The cloud push now opens the part first, as `--local` already did (#60).
+- **A push repairs parts that lost the link earlier.** Every push, cloud and `--local`, looks for a
+  lost link and rebuilds such a part, also when nothing in it changed; `--dry-run` names it. The
+  first push opens every document once to look.
+
 ## [0.40.0.0] - 2026-12-23
 
 ### Added
