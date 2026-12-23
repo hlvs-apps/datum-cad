@@ -10,6 +10,7 @@
 //! and report [`Action`]s; [`ViewerApp::act`] is the one place that carries them out, after
 //! the whole window is drawn.
 
+mod early;
 mod geo;
 mod icons;
 mod inspector;
@@ -40,12 +41,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Layout, MeasureContext,
-    MessageRecord, NamedView, Params, PickContext, Scene, ServerMsg, Target, Trigger, ViewState,
-    ViewerMessage, MAX_CLIENT_FRAME,
+    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Early, Layout,
+    MeasureContext, MessageRecord, NamedView, Params, PickContext, Scene, ServerMsg, Shape, Target,
+    Trigger, ViewState, ViewerMessage, MAX_CLIENT_FRAME,
 };
 use egui::{Key, Modifiers, Panel, Rect, Ui};
 
+use self::early::EarlyParts;
 use self::link::{Link, LinkEvent, LinkState};
 use self::measure::card;
 use self::measure::{Act, Entry, Measure};
@@ -84,6 +86,9 @@ const CLICK: f64 = 0.8;
 /// How the note begins that says why a message stays here.
 const TOO_LARGE: &str = "The message is too large";
 
+/// How the note begins that says why a click picked nothing.
+const NOT_YET: &str = "Not yet:";
+
 /// What is remembered from one visit to the next, by name: what the user scrolls with, how wide
 /// the panels are, which snaps are on, and whether the grid stays.
 const HABITS: [&str; 4] = [
@@ -112,6 +117,8 @@ pub struct ViewerApp {
     /// The scene is still the one of an earlier server, until this one has sent its own. This one
     /// may have a build of that number too.
     outlived: bool,
+    /// What is here already of the build that runs.
+    early: Option<EarlyParts>,
     build: Option<BuildStatus>,
     /// When the running build was first heard of.
     build_since: f64,
@@ -326,6 +333,7 @@ impl ViewerApp {
             title: String::new(),
             scene: None,
             outlived: false,
+            early: None,
             build: None,
             build_since: 0.0,
             tuned: false,
@@ -409,7 +417,12 @@ impl ViewerApp {
             match event {
                 LinkEvent::Online => self.resync(),
                 LinkEvent::Msg(m) => self.heard(*m),
-                LinkEvent::Scene(s) => self.new_scene(*s),
+                LinkEvent::Scene(s) => self.new_scene(s),
+                LinkEvent::Early {
+                    generation,
+                    body,
+                    shape,
+                } => self.early_body(generation, body, *shape),
                 LinkEvent::Lost => self.measure.forget_asked(),
                 LinkEvent::Garbage(why) => self.toasts.add(
                     self.now,
@@ -417,6 +430,34 @@ impl ViewerApp {
                     format!("The server sent something this page could not read: {why}"),
                 ),
             }
+        }
+        self.show_early(ctx);
+    }
+
+    fn early_body(&mut self, generation: u64, body: Early, shape: Shape) {
+        let build = self.build.as_ref().filter(|b| b.generation == generation);
+        let runs = build.is_some_and(|b| matches!(b.state, BuildState::Running { .. }));
+        if !runs || self.scene.is_none() {
+            return;
+        }
+        let early = self.early.take().filter(|e| e.generation == generation);
+        let early = self
+            .early
+            .insert(early.unwrap_or_else(|| EarlyParts::new(generation)));
+        early.put(body, shape);
+    }
+
+    fn show_early(&mut self, ctx: &egui::Context) {
+        let (Some(early), Some(scene)) = (&mut self.early, &self.scene) else {
+            return;
+        };
+        match early.due(self.now) {
+            Some(wait) if wait > 0.0 => ctx.request_repaint_after_secs(wait as f32),
+            Some(_) => {
+                let bodies = early.take(scene, self.now);
+                self.view.set_early(Some(bodies));
+            }
+            None => {}
         }
     }
 
@@ -440,6 +481,9 @@ impl ViewerApp {
             // It counts its agent's requests from the start again.
             self.arranged = None;
             self.outlived = self.scene.is_some();
+            // Its builds have the same numbers.
+            self.early = None;
+            self.view.set_early(None);
             self.draft.keep(&self.selection);
             self.selection.picks.clear();
             self.draft.kept.iter_mut().for_each(of_earlier_session);
@@ -610,6 +654,9 @@ impl ViewerApp {
             self.tuned = trigger == Trigger::Params;
         }
         self.look.stale = b.stale();
+        if self.early.take_if(|e| !e.belongs_to(&b)).is_some() {
+            self.view.set_early(None);
+        }
         if b.shown.is_none() {
             self.drop_scene();
         }
@@ -624,6 +671,7 @@ impl ViewerApp {
     }
 
     fn drop_scene(&mut self) {
+        self.link.forget_scene();
         if self.scene.is_some() {
             self.date_back();
             self.outlived = false;
@@ -639,13 +687,14 @@ impl ViewerApp {
             self.look.highlight.clear();
             self.arranged = None;
             self.reframe = true;
+            self.early = None;
             self.view.set_scene(Arc::new(Scene::default()));
         }
     }
 
-    fn new_scene(&mut self, scene: Scene) {
+    fn new_scene(&mut self, scene: Arc<Scene>) {
         // The same build again, after the connection came back: nothing changed.
-        if self.scene.as_deref() == Some(&scene) {
+        if self.scene.as_ref().is_some_and(|s| Arc::ptr_eq(s, &scene)) {
             self.outlived = false;
             self.measured_better();
             return;
@@ -683,7 +732,7 @@ impl ViewerApp {
         if !scene.title.is_empty() {
             self.title = scene.title.clone();
         }
-        let scene = Arc::new(scene);
+        self.early = None;
         let whole = self.view.shows_all(&self.look);
         self.view.set_scene(scene.clone());
         self.scene = Some(scene);
@@ -1379,6 +1428,19 @@ impl ViewerApp {
             ),
             None => spot.map_or(String::new(), |s| words::point(s.at)),
         };
+        if let Some((node, clicked)) = output.early {
+            let part = self.early.as_ref().and_then(|e| e.part(node));
+            let part = part.unwrap_or("?").to_owned();
+            self.readout = format!("{part}    new, can be picked when the build is done");
+            if clicked {
+                self.toasts.forget(NOT_YET);
+                let text = format!(
+                    "{NOT_YET} “{part}” is from the build that still runs. It can be picked when \
+                     that is done."
+                );
+                self.toasts.add(self.now, Tone::Info, text);
+            }
+        }
         let Some(click) = output.click else {
             return;
         };

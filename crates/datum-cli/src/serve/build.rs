@@ -1,5 +1,6 @@
 //! One display build: a child process, watched from its start to one [`Outcome`].
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -7,10 +8,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use datum_view_proto::{decode_scene, encode_scene, Diagnostic, Scene};
+use datum_view_proto::{decode_scene, ChunkId, Diagnostic, Scene};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::ChildStdout;
 use tokio::sync::oneshot;
 
 use super::child::{self, End, Spawner};
+use super::parcel::{Before, EarlyBody, Parcel};
 use super::sources::Sources;
 use super::workdir::GenDir;
 use crate::display::protocol::{Summary, DIAGNOSTICS_FILE, SCENE_FILE, SOURCES_FILE, SUMMARY_FILE};
@@ -29,6 +33,8 @@ pub(super) struct Job {
     /// The design before anything of it was read, until the child has said what it read.
     pub sources: Sources,
     pub dir: GenDir,
+    /// What the tabs show meanwhile: finished bodies take its place one by one.
+    pub before: Option<Before>,
 }
 
 impl Job {
@@ -64,18 +70,20 @@ pub(super) enum Outcome {
 pub(super) struct Built {
     pub scene: Arc<Scene>,
     /// The scene as the tabs get it.
-    pub frame: Bytes,
+    pub parcel: Arc<Parcel>,
     pub summary: Summary,
     pub seconds: f64,
     /// The query child reads the shapes here.
     pub dir: Arc<GenDir>,
 }
 
-/// Build. `None` when cancelled; the child is killed and reaped by then.
+/// Build. `None` when cancelled; the child is killed and reaped by then. `early` gets the bodies
+/// that are finished before the scene is.
 pub(super) async fn run(
     spawner: &Spawner,
-    job: Job,
+    mut job: Job,
     cancel: &mut oneshot::Receiver<()>,
+    early: impl Fn(Arc<EarlyBody>),
 ) -> Option<Finished> {
     let begun = job.begun;
     let of_design = job.sources.clone();
@@ -85,19 +93,39 @@ pub(super) async fn run(
         Err(e) => return failed(not_started(&job.exe, &e), of_design),
     };
     // Not cancellable: it takes no time, and a child nobody holds could not be waited for.
-    let child = match spawner.spawn(command).await {
+    let mut child = match spawner.spawn(command).await {
         Ok(child) => child,
         Err(e) => return failed(not_started(&job.exe, &e), of_design),
+    };
+    let stdout = child.take_stdout();
+    let mut known = BTreeMap::new();
+    let before = job.before.take();
+    let listen = async {
+        if let (Some(stdout), Some(before)) = (stdout, &before) {
+            listen(stdout, &job, before, |body| {
+                known.insert(body.chunk.0, body.chunk.1.clone());
+                early(Arc::new(body));
+            })
+            .await;
+        }
+        // Only the end of the child ends the build, whatever becomes of its stdout.
+        std::future::pending().await
     };
     let cancelled = async {
         let _ = (&mut *cancel).await;
     };
-    let ended = match child::watch(child, job.left(), cancelled).await {
+    let ended = tokio::select! {
+        biased;
+        ended = child::watch(child, job.left(), cancelled) => ended,
+        never = listen => never,
+    };
+    let ended = match ended {
         End::Ended(status) => Some(status),
         End::TimedOut => None,
         End::Cancelled => return None,
     };
     let mut sources = of_design.clone();
+    known.extend(before.map(|b| b.chunks).unwrap_or_default());
     // The files are big: read them off the async threads.
     let read = tokio::task::spawn_blocking(move || {
         match read_json::<Sources>(&job.dir.out().join(SOURCES_FILE)) {
@@ -108,7 +136,7 @@ pub(super) async fn run(
         }
         let outcome = match ended {
             None => Outcome::TimedOut,
-            Some(Ok(status)) => read(job, status, begun),
+            Some(Ok(status)) => read(job, status, begun, &known),
             Some(Err(e)) => Outcome::Crashed {
                 status: format!("it cannot be watched: {e}"),
                 stderr_tail: child::stderr_tail(&job.dir.build_log()),
@@ -129,6 +157,19 @@ pub(super) async fn run(
     }
 }
 
+/// Hear from the build child which bodies are finished, and pass on what is new.
+async fn listen(stdout: ChildStdout, job: &Job, before: &Before, mut news: impl FnMut(EarlyBody)) {
+    let out = job.dir.out();
+    let mut lines = BufReader::new(stdout).lines();
+    // The scene has them all in the end, so nothing that goes wrong here is a failure.
+    while let Ok(Some(line)) = lines.next_line().await {
+        match before.news(&line, &out, job.generation).await {
+            Ok(body) => body.into_iter().for_each(&mut news),
+            Err(why) => tracing::warn!(line, why, "a finished body cannot be shown early"),
+        }
+    }
+}
+
 fn command(job: &Job) -> io::Result<Command> {
     std::fs::create_dir(job.dir.out())?;
     let mut c = Command::new(&job.exe);
@@ -136,6 +177,9 @@ fn command(job: &Job) -> io::Result<Command> {
         .arg(&job.design)
         .arg("--out")
         .arg(job.dir.out());
+    if job.before.is_some() {
+        c.arg("--early");
+    }
     if let Some(mm) = job.deflection {
         c.arg("--deflection").arg(mm.to_string());
     }
@@ -147,7 +191,10 @@ fn command(job: &Job) -> io::Result<Command> {
         }
     }
     c.stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(match job.before {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stderr(std::fs::File::create(job.dir.build_log())?);
     Ok(c)
 }
@@ -160,17 +207,22 @@ fn not_started(exe: &Path, e: &io::Error) -> Outcome {
 }
 
 /// What the ended child left behind (`display/protocol.rs` has the table).
-fn read(job: Job, status: std::process::ExitStatus, begun: Instant) -> Outcome {
+fn read(
+    job: Job,
+    status: std::process::ExitStatus,
+    begun: Instant,
+    known: &BTreeMap<ChunkId, Bytes>,
+) -> Outcome {
     let out = job.dir.out();
     let crashed = |what: String| Outcome::Crashed {
         status: what,
         stderr_tail: child::stderr_tail(&job.dir.build_log()),
     };
     match status.code() {
-        Some(0) => match read_good(&out, job.generation) {
-            Ok((scene, frame, summary)) => Outcome::Done(Box::new(Built {
+        Some(0) => match read_good(&out, job.generation, known) {
+            Ok((scene, parcel, summary)) => Outcome::Done(Box::new(Built {
                 scene: Arc::new(scene),
-                frame,
+                parcel: Arc::new(parcel),
                 summary,
                 seconds: begun.elapsed().as_secs_f64(),
                 dir: Arc::new(job.dir),
@@ -185,17 +237,22 @@ fn read(job: Job, status: std::process::ExitStatus, begun: Instant) -> Outcome {
     }
 }
 
-fn read_good(out: &Path, generation: u64) -> Result<(Scene, Bytes, Summary), String> {
-    let scene = read_scene(out, generation)?;
+fn read_good(
+    out: &Path,
+    generation: u64,
+    known: &BTreeMap<ChunkId, Bytes>,
+) -> Result<(Scene, Parcel, Summary), String> {
+    let file = std::fs::read(out.join(SCENE_FILE)).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
+    let opened = Parcel::open(&file, generation, known);
+    let (scene, parcel) = opened.map_err(|e| format!("{SCENE_FILE}: {e}"))?;
     let summary = read_json(&out.join(SUMMARY_FILE))?;
-    let frame = encode_scene(&scene).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
-    Ok((scene, frame.into(), summary))
+    Ok((scene, parcel, summary))
 }
 
 /// The scene the build child wrote into `out`.
 pub(super) fn read_scene(out: &Path, generation: u64) -> Result<Scene, String> {
-    let bytes = std::fs::read(out.join(SCENE_FILE)).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
-    let mut scene = decode_scene(&bytes).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
+    let file = std::fs::read(out.join(SCENE_FILE)).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
+    let mut scene = decode_scene(&file).map_err(|e| format!("{SCENE_FILE}: {e}"))?;
     // The child counts nothing: only the session knows which build this is.
     scene.generation = generation;
     Ok(scene)

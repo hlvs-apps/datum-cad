@@ -15,10 +15,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use axum::body::Bytes;
 use datum_view_proto::{
-    AgentLink, BuildState, BuildStatus, Layout, MessageRecord, Query, QueryError, Scene, ServerMsg,
-    Trigger, ViewerMessage, PROTO_VERSION,
+    AgentLink, BuildState, BuildStatus, ChunkId, Layout, MessageRecord, Query, QueryError, Scene,
+    ServerMsg, Trigger, ViewerMessage, PROTO_VERSION,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -34,6 +33,7 @@ use super::messages::{Accepted, Messages};
 use super::numbers::{self, Counts};
 use super::outbox::Outbox;
 use super::panel::{Compiler, PanelState, Reading};
+use super::parcel::{Before, EarlyBody, Parcel};
 use super::query::{Desk, Question, Setup};
 use super::render;
 use super::sources::Sources;
@@ -124,8 +124,9 @@ pub(super) enum Cmd {
     SaveParams {
         reply: Reply<Result<PathBuf, SessionError>>,
     },
-    /// A tab connected.
+    /// A tab connected. It has these chunks from an earlier connection.
     Attach {
+        holds: Vec<ChunkId>,
         reply: Reply<Tab>,
     },
     Detach {
@@ -141,7 +142,11 @@ pub(super) enum Cmd {
         message: ViewerMessage,
         reply: Reply<Result<MessageRecord, SessionError>>,
     },
-    /// From the build task.
+    /// From the build task, as is what follows: a body of build `generation` is finished.
+    Early {
+        generation: u64,
+        body: Arc<EarlyBody>,
+    },
     Ended(Box<Ended>),
     Saved {
         path: PathBuf,
@@ -223,7 +228,7 @@ impl Drop for Claim {
 struct Shows {
     generation: u64,
     scene: Arc<Scene>,
-    frame: Bytes,
+    parcel: Arc<Parcel>,
     sources: Arc<Sources>,
     dir: Arc<GenDir>,
     desk: Option<Desk>,
@@ -270,6 +275,8 @@ pub(super) struct Session {
     /// still be asked for ([`Session::forget`]).
     kept: BTreeMap<u64, (Arc<GenDir>, Counts)>,
     running: Option<Running>,
+    /// What the tabs were told is finished of it.
+    early: Vec<Arc<EarlyBody>>,
     /// `show` calls waiting for the running build, with the generation each asked for.
     waiting: Vec<(u64, Reply<Result<Shown, SessionError>>)>,
     /// Pictures being drawn.
@@ -324,6 +331,7 @@ impl Session {
             shows: None,
             kept: BTreeMap::new(),
             running: None,
+            early: Vec::new(),
             waiting: Vec::new(),
             drawing: Vec::new(),
             reaping: Vec::new(),
@@ -497,8 +505,8 @@ impl Session {
             Cmd::Saved { path } => self.tell(&ServerMsg::ParamsSaved {
                 path: path.display().to_string(),
             }),
-            Cmd::Attach { reply } => {
-                let _ = reply.send(self.attach());
+            Cmd::Attach { holds, reply } => {
+                let _ = reply.send(self.attach(holds));
             }
             // Until the next build the files stay: a tab that only lost its connection comes
             // back and names them again.
@@ -514,6 +522,7 @@ impl Session {
                 }
             }
             Cmd::Send { message, reply } => self.take_in(message, reply),
+            Cmd::Early { generation, body } => self.finished_early(generation, body),
             Cmd::Ended(ended) => self.ended(*ended),
             // `run` handles it; here only to have every case.
             Cmd::Shutdown { reply } => drop(reply),
@@ -554,8 +563,7 @@ impl Session {
                 w.hello = Some(hello.clone());
                 w.build = Some(status.clone());
                 if !same {
-                    w.scene = None;
-                    w.layout = None;
+                    w.end_scene();
                 }
             });
         }
@@ -604,6 +612,7 @@ impl Session {
             generation,
             sources,
             dir,
+            before: (self.shows.as_ref()).map(|s| Before::of(&s.scene, &s.parcel)),
         };
         let panel = self.panel.as_ref().map(|p| p.job(&design));
         let spawner = self.spawner.clone();
@@ -647,7 +656,10 @@ impl Session {
                     pins,
                 });
             }
-            if let Some(finished) = build::run(&spawner, job, &mut cancelled).await {
+            let early = |body| {
+                let _ = cmds.send(Cmd::Early { generation, body });
+            };
+            if let Some(finished) = build::run(&spawner, job, &mut cancelled, early).await {
                 ended(finished, reading);
             }
         });
@@ -664,7 +676,29 @@ impl Session {
         };
         let _ = running.cancel.send(());
         self.reaping.push(running.task);
+        self.end_early();
         true
+    }
+
+    fn finished_early(&mut self, generation: u64, body: Arc<EarlyBody>) {
+        // One of a build that was replaced may still be on its way.
+        if self.running.is_none() || generation != self.status.generation {
+            return;
+        }
+        if self.early.is_empty() {
+            tracing::info!(generation, "first new body");
+        }
+        for tab in self.tabs.values() {
+            tab.put(|w| w.early.push_back(body.clone()));
+        }
+        self.early.push(body);
+    }
+
+    fn end_early(&mut self) {
+        self.early.clear();
+        for tab in self.tabs.values() {
+            tab.put(|w| w.end_early());
+        }
     }
 
     fn ended(&mut self, ended: Ended) {
@@ -676,6 +710,7 @@ impl Session {
             return;
         }
         self.running = None;
+        self.end_early();
         let sources = Arc::new(ended.finished.sources);
         let state = match ended.finished.outcome {
             Outcome::Done(built) => {
@@ -686,7 +721,7 @@ impl Session {
                 self.shows = Some(Shows {
                     generation: ended.generation,
                     scene: built.scene,
-                    frame: built.frame,
+                    parcel: built.parcel,
                     sources: sources.clone(),
                     dir: built.dir,
                     desk: None,
@@ -725,6 +760,9 @@ impl Session {
             },
         };
         self.finish(state, sources);
+        // The scene was unpacked on all cores, and what it and the last one took stays with each of
+        // their threads otherwise: after 36 builds of a big machine 850 MB instead of 380.
+        tokio::task::spawn_blocking(crate::memory::give_back_freed);
     }
 
     /// The build of the current generation, made from `sources`, ended like this.
@@ -768,7 +806,7 @@ impl Session {
         if good {
             if let Some(shows) = &self.shows {
                 for tab in self.tabs.values() {
-                    tab.put(|w| w.scene = Some(shows.frame.clone()));
+                    tab.put(|w| w.scene = Some(shows.parcel.clone()));
                 }
             }
             unknown = self.send_layout().1;
@@ -1019,10 +1057,10 @@ impl Session {
     // -----------------------------------------------------------------------
 
     /// A new tab gets the whole current state, in the order the outbox sends it.
-    fn attach(&mut self) -> Tab {
+    fn attach(&mut self, holds: Vec<ChunkId>) -> Tab {
         self.next_tab += 1;
         let id = self.next_tab;
-        let outbox = Arc::new(Outbox::default());
+        let outbox = Arc::new(Outbox::new(holds));
         let layout = match (&self.layout, &self.shows) {
             (Some(wanted), Some(shows)) => Some(layout::resolve(wanted, &shows.scene).0),
             _ => None,
@@ -1030,7 +1068,8 @@ impl Session {
         outbox.put(|w| {
             w.hello = Some(self.hello());
             w.build = Some(self.status.clone());
-            w.scene = self.shows.as_ref().map(|s| s.frame.clone());
+            w.scene = self.shows.as_ref().map(|s| s.parcel.clone());
+            w.early = self.early.iter().cloned().collect();
             w.layout = layout;
             w.events.push_back(ServerMsg::Messages {
                 all: self.messages.all(),

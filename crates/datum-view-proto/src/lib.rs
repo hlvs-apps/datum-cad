@@ -2,22 +2,24 @@
 //! `serve/` + `mcp/`). Both ends compile this crate, so the types are the protocol. Pure
 //! Rust, no I/O, builds for `wasm32-unknown-unknown`.
 //!
-//! - **Scene** ([`scene`]): one build's geometry. Server to viewer, one BINARY WebSocket
-//!   frame per generation ([`codec`]).
+//! - **Scene** ([`scene`]): one build's geometry. Server to viewer, in BINARY WebSocket frames,
+//!   a body each ([`codec`], [`chunk`]): of the next build only what the viewer does not hold.
 //! - **Session** ([`session`]): everything else, one JSON TEXT frame per message:
 //!   [`session::ClientMsg`] from the viewer, [`session::ServerMsg`] to it.
 //!
-//! The first byte of a scene frame and [`session::ClientMsg::Hello`] /
+//! The first byte of a binary frame and [`session::ClientMsg::Hello`] /
 //! [`session::ServerMsg::Hello`] carry [`PROTO_VERSION`]; a viewer that meets another
 //! version shows "reload the page" and stops.
 //!
 //! Lengths are mm, angles degrees, directions unit vectors.
 
+pub mod chunk;
 pub mod codec;
 pub mod scene;
 pub mod session;
 
-pub use codec::{decode_scene, encode_scene, ProtoError};
+pub use chunk::*;
+pub use codec::*;
 pub use scene::*;
 pub use session::*;
 

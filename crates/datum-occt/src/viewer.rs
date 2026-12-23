@@ -305,25 +305,17 @@ impl<T> Shared<'_, T> {
     }
 }
 
-/// `mesh` for each of `handles` (by its place) on as many threads as there are cores; the
-/// results in order.
-fn side_by_side<T: Send>(
-    ctx: &OcctCtx,
-    handles: &[usize],
-    mesh: impl Fn(&OcctCtx, usize) -> GeometryResult<T> + Sync,
-) -> Vec<GeometryResult<T>> {
+/// `work` for each of `handles` (by its place) on as many threads as there are cores.
+fn side_by_side(ctx: &OcctCtx, handles: &[usize], work: impl Fn(&OcctCtx, usize) + Sync) {
     let faces = ctx.face_counts(handles).unwrap_or_default();
     // The big ones first, so no thread starts on one when the others are done.
     let mut order: Vec<usize> = (0..handles.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(faces.get(i).copied().unwrap_or(0)));
     let ctx = Shared(ctx);
-    let slots: Vec<Mutex<Option<GeometryResult<T>>>> =
-        handles.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
-    let work = || {
+    let share = || {
         while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let made = mesh(ctx.get(), i);
-            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
+            work(ctx.get(), i);
         }
     };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -333,9 +325,23 @@ fn side_by_side<T: Send>(
             let _ = std::thread::Builder::new()
                 .name("datum-display-mesh".into())
                 .stack_size(crate::MESH_WORKER_STACK_BYTES)
-                .spawn_scoped(scope, work);
+                .spawn_scoped(scope, share);
         }
-        work();
+        share();
+    });
+}
+
+/// What [`side_by_side`] makes, in order.
+fn made_side_by_side<T: Send>(
+    ctx: &OcctCtx,
+    handles: &[usize],
+    make: impl Fn(&OcctCtx, usize) -> GeometryResult<T> + Sync,
+) -> Vec<GeometryResult<T>> {
+    let slots: Vec<Mutex<Option<GeometryResult<T>>>> =
+        handles.iter().map(|_| Mutex::new(None)).collect();
+    side_by_side(ctx, handles, |ctx, i| {
+        let made = make(ctx, i);
+        *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
     });
     slots
         .into_iter()
@@ -353,9 +359,21 @@ pub(crate) fn display_meshes(
     shapes: &[(Handle, f64)],
 ) -> Vec<GeometryResult<DisplayMesh>> {
     let handles: Vec<usize> = shapes.iter().map(|(h, _)| h.0).collect();
-    side_by_side(ctx, &handles, |ctx, i| {
+    made_side_by_side(ctx, &handles, |ctx, i| {
         display_mesh(ctx, handles[i], shapes[i].1)
     })
+}
+
+/// `GeometryBackend::display_meshes_as_made`.
+pub(crate) fn display_meshes_as_made(
+    ctx: &OcctCtx,
+    shapes: &[(Handle, f64)],
+    made: &(dyn Fn(usize, GeometryResult<DisplayMesh>) + Sync),
+) {
+    let handles: Vec<usize> = shapes.iter().map(|(h, _)| h.0).collect();
+    side_by_side(ctx, &handles, |ctx, i| {
+        made(i, display_mesh(ctx, handles[i], shapes[i].1))
+    });
 }
 
 /// `GeometryBackend::closest_points`.
@@ -453,7 +471,7 @@ pub(crate) fn render_ids(
     let (w, hgt) = (w as usize, hgt as usize);
     let deflection = bridge::picture_deflection(ctx, &handles, &raw, w, hgt).map_err(err)?;
     let kept = Shared(meshes);
-    side_by_side(ctx, &handles, |ctx, i| {
+    made_side_by_side(ctx, &handles, |ctx, i| {
         bridge::picture_mesh(ctx, kept.get(), handles[i], deflection).map_err(err)
     })
     .into_iter()

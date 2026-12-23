@@ -776,9 +776,7 @@ impl Search<'_> {
                 }
             }
         };
-        for bvh in &p.model.piece_bvhs {
-            bvh.around(self.ray, |b| radius(b, bvh.longest), &mut look);
-        }
+        p.model.pieces_around(self.ray, radius, &mut look);
         (out, !enough.get())
     }
 
@@ -952,7 +950,7 @@ impl Search<'_> {
         let reach = POINT_REACH * self.reach;
         let radius = |b: &Aabb| reach * self.mm(b.center());
         let mut found = Vec::new();
-        (picker.model.center_bvh).around(self.ray, radius, |i| found.push(i));
+        (picker.model).centers_around(self.ray, radius, |i| found.push(i));
         for i in found {
             let edge = picker.model.centers[i as usize];
             if !picker.shown.edges[edge as usize] {

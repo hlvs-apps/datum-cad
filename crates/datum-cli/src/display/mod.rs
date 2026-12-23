@@ -17,6 +17,8 @@ mod commands;
 #[cfg(feature = "occt")]
 mod lookup;
 mod math;
+#[cfg(feature = "occt")]
+mod packing;
 mod paint;
 #[cfg(feature = "occt")]
 mod picture;
@@ -64,6 +66,9 @@ pub(crate) struct DisplayBuildArgs {
     /// The folder to write into (created if missing).
     #[arg(long)]
     out: PathBuf,
+    /// Write each body as soon as it is finished too, and say so on stdout.
+    #[arg(long)]
+    early: bool,
     /// One chord tolerance (mm) for every part, instead of one by the size of each.
     #[arg(long, value_parser = crate::parse_deflection)]
     deflection: Option<f64>,

@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use datum_view_proto::{
-    decode_scene, Answer, ChainStep, ColorBy, Curve, Diagnostic, Found, Measurement, NodeRole,
-    Query, QueryError, Scene, SectionPlane, Surface, Target,
+    decode_scene, Answer, Body, ChainStep, ChunkId, ColorBy, Curve, Diagnostic, Early, Found,
+    Measurement, NodeRole, Pieces, Query, QueryError, Scene, SectionPlane, Surface, Target,
 };
 
 // The files the child processes exchange with their parent, as the server compiles them.
@@ -786,6 +786,38 @@ fn two_processes_write_the_same_scene() {
             std::fs::read(s.dir.join("scene.bin")).expect("scene.bin")
         };
         assert!(bytes() == bytes(), "{design}");
+    }
+}
+
+/// With `--early` every body is there on its own as soon as it is finished, and the scene is the
+/// same to the last byte.
+// Value: protects=a changed part can be shown while the rest is built; fails_when=a body is not
+// told of, is another one than in the scene, or telling changes what is built.
+#[test]
+fn finished_bodies_are_told_of_before_the_scene() {
+    let design = example("gearbox");
+    let plain = show(&design, &[]);
+    let dir = Dir::new("early");
+    let out = dir.0.to_string_lossy().into_owned();
+    let said = ok(&["__display-build", &design, "--out", &out, "--early"]);
+    let file = std::fs::read(dir.join("scene.bin")).expect("scene.bin");
+    assert!(file == std::fs::read(plain.dir.join("scene.bin")).expect("scene.bin"));
+
+    let mut told: Vec<(String, ChunkId)> = (said.lines())
+        .map(|line| serde_json::from_str::<Early>(line).expect("an early body"))
+        .inspect(|body| assert!(body.placement.is_here()))
+        .map(|body| (body.part, body.chunk))
+        .collect();
+    told.sort();
+    let part = |b: &Body| (plain.scene.nodes[b.node as usize].name.clone(), b.chunk);
+    let mut bodies: Vec<_> = plain.scene.bodies.iter().map(part).collect();
+    bodies.sort();
+    assert!(bodies.len() > 1);
+    assert_eq!(told, bodies);
+    let pieces = Pieces::of_file(&file).expect("a scene file");
+    for (_, chunk) in told {
+        let alone = std::fs::read(dir.join(&format!("{chunk}.chunk"))).expect("its chunk");
+        assert_eq!(alone, pieces.chunks[&chunk]);
     }
 }
 

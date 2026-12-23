@@ -728,6 +728,47 @@ pub fn machine() -> Scene {
     b.finish("shaft_stand.datum")
 }
 
+/// The scene as it comes from a server, which cuts it into its parts: each a body with a name.
+/// What belongs to a part must follow each other in every list.
+pub fn in_bodies(mut scene: Scene) -> Scene {
+    let part = |scene: &Scene, face: u32| scene.part_of(scene.faces[face as usize].node);
+    let m = &scene.mesh;
+    let mut bodies: Vec<Body> = Vec::new();
+    for f in 0..scene.faces.len() as u32 {
+        let node = part(&scene, f).expect("a face of a part");
+        match bodies.last_mut().filter(|b| b.node == node) {
+            Some(b) => b.faces.end = f + 1,
+            None => {
+                let end = |b: &Body| (b.edges.end, b.vertices.end, b.triangles.end, b.points.end);
+                let (e, v, t, p) = bodies.last().map_or((0, 0, 0, 0), end);
+                bodies.push(Body {
+                    node,
+                    faces: f..f + 1,
+                    edges: e..e,
+                    vertices: v..v,
+                    triangles: t..t,
+                    points: p..p,
+                    ..Body::default()
+                });
+            }
+        }
+        let b = bodies.last_mut().unwrap();
+        while b.triangles.end < m.triangles.len() as u32
+            && m.triangle_face[b.triangles.end as usize] == f
+        {
+            let last = m.triangles[b.triangles.end as usize].iter().max();
+            b.vertices.end = b.vertices.end.max(last.unwrap() + 1);
+            b.triangles.end += 1;
+        }
+        while (scene.edges.get(b.edges.end as usize)).is_some_and(|e| e.faces[0] < b.faces.end) {
+            b.points.end += scene.edges[b.edges.end as usize].count;
+            b.edges.end += 1;
+        }
+    }
+    scene.bodies = bodies;
+    decode_scene(&encode_scene(&scene).unwrap()).unwrap()
+}
+
 /// A row-by-row field of machines with at least this many triangles.
 pub fn field(triangles: usize) -> Scene {
     let one = machine();

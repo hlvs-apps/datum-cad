@@ -1823,6 +1823,17 @@ pub trait GeometryBackend {
             .collect()
     }
 
+    /// The same meshes, each handed to `made` with its place in `shapes` as soon as it is there:
+    /// in any order and from any thread. The default hands them out when all are there.
+    fn display_meshes_as_made(
+        &mut self,
+        shapes: &[(Handle, f64)],
+        made: &(dyn Fn(usize, GeometryResult<display::DisplayMesh>) + Sync),
+    ) {
+        let all = self.display_meshes(shapes).into_iter().enumerate();
+        all.for_each(|(i, mesh)| made(i, mesh));
+    }
+
     /// The smallest exact distance between two sub-shapes (faces and edges by the ordinals
     /// of [`display_mesh`](Self::display_mesh)). A distance that cannot be told to within
     /// 0.001 mm is an error, never a longer one. The default errors.

@@ -329,13 +329,22 @@ impl ViewerApp {
                     Trigger::Params => "Built because a parameter changed",
                 };
                 let r = ui.label(format!("Building… {}", time.replace(".0", "")));
+                let new = self.early.as_ref().map_or(0, |e| e.count());
                 r.on_hover_text(format!(
                     "{why}.{}",
-                    match build.shown {
-                        Some(n) => format!(" You see build {n} meanwhile."),
-                        None => String::new(),
+                    match (build.shown, new) {
+                        (Some(n), 0) => format!(" You see build {n} meanwhile."),
+                        (Some(n), new) => format!(
+                            " You see build {n} meanwhile, but for {} of this one. What is new \
+                             can be picked when the build is done.",
+                            words::some(new, "part")
+                        ),
+                        (None, _) => String::new(),
                     }
                 ));
+                if new > 0 && !brief {
+                    ui.weak(format!("{} here", words::some(new, "new part")));
+                }
                 ui.ctx().request_repaint_after_secs(1.0);
             }
             BuildState::Done {

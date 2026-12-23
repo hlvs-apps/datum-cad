@@ -29,6 +29,7 @@ mod messages;
 mod numbers;
 mod outbox;
 mod panel;
+mod parcel;
 mod query;
 mod render;
 mod session;
